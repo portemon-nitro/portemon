@@ -71,6 +71,7 @@ return S.script({
     -- Root menu.
     S.label({ name = "root" }),
   }, say("msg.hgss.0040.00034", true), {
+    S.label({ name = "root_menu" }),
     S.pcCount({ kind = "pokewalker", result = WALKER_COUNT }),
     -- One logical root row list for every branch: retail rows keep their
     -- message ids and values, and the companion row joins conditionally
@@ -112,7 +113,7 @@ return S.script({
   }, openApplication("pokewalker"), {
     S.label({ name = "walker_return" }),
   }, say("msg.hgss.0040.00034", false), terminalOn(), {
-    S.goto_({ target = "root" }),
+    S.goto_({ target = "root_menu" }),
 
     -- Someone's PC / Storage submenu.
     S.label({ name = "storage" }),

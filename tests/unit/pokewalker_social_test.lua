@@ -7,6 +7,7 @@
 
 local Assert = require("tests.support.Assert")
 local Fixture = require("tests.support.PokewalkerFixture")
+local State = require("game.hgss.src.pokewalker.PokewalkerState")
 
 local T = {}
 
@@ -115,6 +116,7 @@ end
 function T.no_companion_offer_generates_the_third_encounter()
   local world = Fixture.newWorld({ total = 0 })
   local session = depart(world)
+  local uploadedTrio = Fixture.copy(session:view().active.encounters)
   world.source.sampledAt = DAY + 60
   local recalled = session:recall(session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(recalled.ok, "setup recalls the departed mon: " .. tostring(recalled.reason))
@@ -122,9 +124,10 @@ function T.no_companion_offer_generates_the_third_encounter()
   local wrapped = world:reload()
   wrapped.pokewalker.eventLog = {}
   for _ = 1, 23 do
-    wrapped.pokewalker.eventLog[#wrapped.pokewalker.eventLog + 1] = { kind = "radar_fled" }
+    wrapped.pokewalker.eventLog[#wrapped.pokewalker.eventLog + 1] = { kind = "radar_fled", courseId = 0 }
   end
-  wrapped.pokewalker.eventLog[#wrapped.pokewalker.eventLog + 1] = { kind = "stroll_end", courseId = 0, steps = 0 }
+  wrapped.pokewalker.eventLog[#wrapped.pokewalker.eventLog + 1] =
+    { kind = "stroll_end", courseId = 0, steps = 0, species = "CHIKORITA", form = 0, gender = "male" }
   world.store:save(wrapped)
 
   session = world:openOffline()
@@ -144,12 +147,57 @@ function T.no_companion_offer_generates_the_third_encounter()
   Assert.equal(view.active.courseId, 0, "the generated companion walks the uploaded course")
   Assert.equal(
     view.active.mon.species,
-    world.courses[0].encounters[3].species,
-    "the companion is the course's third encounter"
+    uploadedTrio[3].species,
+    "the companion copies the uploaded course's third encounter"
+  )
+  Assert.deepEqual(
+    view.active.encounters,
+    uploadedTrio,
+    "the device keeps its previously uploaded encounter trio instead of reselecting"
   )
   Assert.equal(view.active.mon.friendship, 70, "the generated companion starts at friendship 70")
   Assert.equal(#view.eventLog, 1, "generation clears the diary before logging")
   Assert.equal(view.eventLog[1].kind, "social_new_pokemon", "the generation reaches the diary")
+  session:close()
+end
+
+-- A pending offer keeps its offered kind after normal step progress and
+-- is reconciled before the offer decision; an unoffered kind is refused.
+function T.pending_social_offer_survives_progress_and_rejects_unoffered_kinds()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = depart(world)
+  earn(world, session, 100)
+  Assert.equal(offerWithinTheHour(world, session, "watts_10"), "watts_10", "setup offers ten Watts")
+  earn(world, session, 150)
+  local before = session:view().active.watts
+  Assert.isTrue(
+    not session:acceptSocialOffer("watts_20", session:view().revision).ok,
+    "a kind that was not offered is refused"
+  )
+  local accepted = session:acceptSocialOffer("watts_10", session:view().revision)
+  Assert.isTrue(
+    accepted.ok,
+    "the offered ten-Watt award remains acceptable after progress: " .. tostring(accepted.reason)
+  )
+  Assert.equal(accepted.result.watts, 10, "the accepted reward is the offered award")
+  Assert.equal(session:view().active.watts, before + 10, "exactly the offered award credits")
+  session:close()
+end
+
+-- The offer check reconciles the newest sample before reading hourSteps.
+function T.social_offer_check_reconciles_the_sample_before_deciding()
+  local world = Fixture.newWorld({ total = 0 })
+  local session = depart(world)
+  local sample = world.source.sampledAt + 1
+  while State.mixU32(sample, 100) % 100 >= 40 do
+    sample = sample + 1
+  end
+  world.source.total = 100
+  world.source.daySteps = 100
+  world.source.sampledAt = sample
+  -- No refresh() call: the offer check itself must reconcile the sample.
+  local offer = session:socialOffer()
+  Assert.equal(offer and offer.kind, "watts_10", "the reconciled sample's 100 hourly steps offer ten Watts")
   session:close()
 end
 
@@ -170,15 +218,16 @@ function T.event_course_grant_unlocks_once_through_the_session()
   local again = session:grantEventCourse(21, session:view().revision)
   Assert.isTrue(again.ok, "a repeated grant succeeds")
   Assert.deepEqual(session:view().unlockedCourses, { 0, 1, 21 }, "a repeated grant changes nothing")
-  local refused = session:grantEventCourse(19, session:view().revision)
-  Assert.isFalse(refused.ok, "ordinary courses are not grantable")
+  local ordinary = session:grantEventCourse(19, session:view().revision)
+  Assert.isTrue(ordinary.ok, "ordinary catalog courses are also grantable by Mystery Gift")
+  Assert.deepEqual(session:view().unlockedCourses, { 0, 1, 19, 21 }, "the ordinary course joins the unlocked set")
   session:close()
-  Assert.deepEqual(world:reload().pokewalker.unlockedCourses, { 0, 1, 21 }, "the grant persists")
+  Assert.deepEqual(world:reload().pokewalker.unlockedCourses, { 0, 1, 19, 21 }, "the grant persists")
 end
 
--- Registering a Jirachi on receipt grants its event course in the
--- same transaction (retail update_dex_received).
-function T.receipt_of_a_jirachi_grants_the_event_course()
+-- The walker receipt registers Dex flags only; retail grants course 21
+-- through UpdatePokedexWithReceivedSpecies, which the walker never calls.
+function T.receipt_of_a_jirachi_does_not_grant_the_event_course()
   local world = Fixture.newWorld({ total = 0 })
   local session = depart(world)
   local catchRecord = Fixture.catchRecord(5, 999)
@@ -193,7 +242,7 @@ function T.receipt_of_a_jirachi_grants_the_event_course()
   local recalled = session:recall(session:view().revision, { observation = world.source:snapshot() })
   Assert.isTrue(recalled.ok, "the recall registers the catch: " .. tostring(recalled.reason))
   session:close()
-  Assert.deepEqual(world:reload().pokewalker.unlockedCourses, { 0, 1, 21 }, "the Jirachi registration grants course 21")
+  Assert.deepEqual(world:reload().pokewalker.unlockedCourses, { 0, 1 }, "the walker Jirachi receipt grants no course")
 end
 
 return { tests = T }

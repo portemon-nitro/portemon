@@ -34,8 +34,7 @@ function MainMenuComposition.new(options)
   -- (MainMenu_PrintConnectToPokewalkerButton returns TRUE): story
   -- eligibility and source reachability are per-save picker
   -- diagnoses, never title-entry gates.
-  local pokewalkerAvailable = false
-  do
+  local function pokewalkerAvailable()
     local ok, entries = pcall(function()
       return saveStore:listMetadata()
     end)
@@ -46,12 +45,12 @@ function MainMenuComposition.new(options)
             return saveStore:load(entry.saveId)
           end)
           if loadOk and type(record) == "table" then
-            pokewalkerAvailable = true
-            break
+            return true
           end
         end
       end
     end
+    return false
   end
   -- The menu stages its own standalone GPU image owner over the shared CPU
   -- runtime: the menu lifetime never overlaps field ownership, so no GPU pool
@@ -60,7 +59,14 @@ function MainMenuComposition.new(options)
     queue = assetRuntime.preparationQueue,
     decoded = assetRuntime.decoded,
   })
-  local text = FieldTextRenderer.new({ cacheFs = versionCacheFs, imagePool = imagePool })
+  local textOk, textOrError = pcall(FieldTextRenderer.new, { cacheFs = versionCacheFs, imagePool = imagePool })
+  if not textOk then
+    if imagePool ~= nil then
+      pcall(imagePool.dispose, imagePool)
+    end
+    error(textOrError, 0)
+  end
+  local text = textOrError
   local rendererOk, rendererOrError = pcall(MainMenuRenderer.new, {
     text = text,
     versionId = options.versionId,

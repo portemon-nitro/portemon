@@ -75,9 +75,9 @@ function T.two_saves_consume_the_stream_independently_exactly_once()
   local nextB = saveB:openOffline()
   nextB:refresh()
   local viewB = nextB:view()
-  Assert.equal(viewB.active.steps, 30, "save B gains exactly the twenty new steps")
-  Assert.equal(viewB.active.watts, 1, "save B derives its own Watts")
-  Assert.equal(viewB.active.remainder, 10, "save B derives its own remainder")
+  Assert.equal(viewB.active.steps, 30, "save B gains exactly thirty new steps")
+  Assert.equal(viewB.active.watts, 2, "device Watts derive from the stream total boundaries, not save-local steps")
+  Assert.equal(viewB.active.remainder, 0, "the device remainder follows the stream total")
   nextB:close()
 end
 

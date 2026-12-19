@@ -16,6 +16,7 @@ local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
 local PokewalkerDevice = require("game.hgss.src.pokewalker.PokewalkerDevice")
+local PokewalkerLcd = require("game.hgss.src.pokewalker.PokewalkerLcd")
 local PokewalkerPages = require("game.hgss.src.pokewalker.PokewalkerPages")
 local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
@@ -1229,8 +1230,9 @@ local function deviceFace(screen)
 end
 
 -- The resting companion is drawn large and alternates its first two
--- walk frames every two UI frames (half a second); new steps set it
--- walking small along the ground, alternating every UI frame.
+-- walk frames every two UI frames (half a second); new steps drive the
+-- firmware entry walk to the right edge, then the small sprite
+-- oscillates on its quarter-second cadence and returns to rest.
 function T.home_companion_animates_on_the_firmware_frame_clock()
   local world = Fixture.newWorld({ total = 100 })
   local session = world:openOffline()
@@ -1258,6 +1260,8 @@ function T.home_companion_animates_on_the_firmware_frame_clock()
     run:find(string.rep("1", 29) .. string.rep("2", 30) .. "1", 1, true) ~= nil,
     "half-second frames: " .. run
   )
+  Assert.isFalse(screen._homeAnim.small, "the resting companion starts large")
+  Assert.equal(screen._homeAnim.x, 32, "the resting companion stands at the left edge")
   local frame = assert(screen._lcdImageFrame, "home is on the LCD")
   local sky = false
   for y = 0, 23 do
@@ -1267,20 +1271,118 @@ function T.home_companion_animates_on_the_firmware_frame_clock()
   end
   Assert.isTrue(sky, "the resting companion is drawn large from the top")
   earnSteps(world, session, 30)
+  for _ = 1, 30 do
+    screen:updateFixed({})
+  end
+  Assert.isFalse(screen._homeAnim.small, "motion starts the large entry walk before any switch")
+  Assert.isTrue(screen._homeAnim.x > 32, "the large sprite advances right on the UI refresh")
+  for _ = 1, 300 do
+    screen:updateFixed({})
+  end
+  Assert.isTrue(screen._homeAnim.small, "the entry walk switches to the small sprite at the right edge")
+  Assert.isTrue(
+    screen._homeAnim.x >= 32 and screen._homeAnim.x <= 96,
+    "the small sprite stays inside its motion band"
+  )
   seen = {}
   for _ = 1, 30 do
     screen:updateFixed({})
     seen[#seen + 1] = tostring(screen:status().visualFrameIndex)
   end
   run = table.concat(seen)
-  Assert.isTrue(run:find("1" .. string.rep("2", 15) .. "1", 1, true) ~= nil, "quarter-second frames: " .. run)
-  frame = assert(screen._lcdImageFrame)
-  for y = 0, 23 do
-    for x = 32, 95 do
-      Assert.equal(string.byte(frame, y * 96 + x + 1), 0, "the walking companion leaves the sky blank")
+  Assert.isTrue(
+    run:find(string.rep("1", 14), 1, true) ~= nil and run:find(string.rep("2", 14), 1, true) ~= nil,
+    "quarter-second frames: " .. run
+  )
+  for _ = 1, 2000 do
+    screen:updateFixed({})
+    if not screen._homeAnim.small and screen._homeAnim.x == 32 then
+      break
     end
   end
+  Assert.isFalse(screen._homeAnim.small, "lost motion returns to the large sprite")
+  Assert.equal(screen._homeAnim.x, 32, "the large sprite settles back at the left edge")
   screen:dispose()
+end
+
+-- Fixed-facing species keep their unmirrored walker frame while the
+-- small sprite walks right; flippable species mirror.
+function T.home_walk_mirrors_only_flippable_species()
+  local world = Fixture.newWorld({ total = 100 })
+  local session = world:openOffline()
+  departedCompanion(world, session)
+  local pixels = string.char(240, 240, 240, 255, 20, 20, 20, 255, 20, 20, 20, 255, 20, 20, 20, 255)
+  local provider = {}
+  function provider:decodedFrames()
+    return { frames = { { width = 2, height = 2, durationTicks = 2, pixels = pixels } } }
+  end
+  function provider:prepareKeys()
+    return true
+  end
+  local names = {
+    monCatalog = {
+      species = function(_, key)
+        return { name = key, flip = key == "CHIKORITA" }
+      end,
+    },
+  }
+  local screen = openScreen(world, session, world.source, { iconProvider = provider, names = names })
+  screen:updateFixed({})
+  screen._homeAnim.small = true
+  screen._homeAnim.movingRight = true
+  screen._homeAnim.x = 40
+  local view = session:view()
+  local frameIndex = screen:_walkFrameIndex(view)
+  local raw = assert(screen:_lcdRasters(view).companion)[frameIndex]
+  local fixedModel = screen:_homeModel(view)
+  Assert.deepEqual(
+    fixedModel.view.companion.pixels,
+    raw.pixels,
+    "a fixed-facing species keeps its unmirrored frame while walking right"
+  )
+  names.monCatalog.species = function(_, key)
+    return { name = key, flip = false }
+  end
+  local flipModel = screen:_homeModel(view)
+  Assert.deepEqual(
+    flipModel.view.companion.pixels,
+    PokewalkerLcd.mirror(raw).pixels,
+    "a flippable species mirrors while walking right"
+  )
+  screen:dispose()
+end
+
+-- A failed non-activity LCD upload blanks the LCD with its notice and
+-- retrieves the page once the host accepts the frame again.
+function T.failed_non_activity_upload_blanks_instead_of_showing_stale_pixels()
+  local world = Fixture.newWorld({ total = 100 })
+  local session = world:openOffline()
+  departNow(world, session)
+  local failUploads = false
+  local graphics = fakeLcdGraphics()
+  local newImage = graphics.newImage
+  graphics.newImage = function(data)
+    local image = newImage(data)
+    function image:replacePixels(nextData)
+      if failUploads then
+        error("upload refused", 0)
+      end
+      self.data = nextData
+      return self
+    end
+    return image
+  end
+  local screen = openCatalogScreen(world, session, world.source, { graphics = graphics })
+  Assert.isNil(screen:status().lcd.notice, "the initial page uploads")
+  failUploads = true
+  device(screen, "center")
+  screen:updateFixed({})
+  Assert.equal(screen:status().lcd.notice, "DISPLAY UNAVAILABLE", "a refused replacement blanks the LCD")
+  failUploads = false
+  screen:updateFixed({})
+  Assert.isNil(screen:status().lcd.notice, "the next accepted upload clears the blank notice")
+  screen:dispose()
+  session:close()
 end
 
 -- A device button looks pressed while the pointer holds it, and
@@ -2416,6 +2518,13 @@ function T.pending_reward_keeps_the_status_offers_reachable()
   end
   tapAt(screen, screen:status().targets.status)
   Assert.equal(requests, 2, "tapping the alert reaches the permission retry")
+  screen:updateFixed({})
+  if screen:status().lcd.page == "message" then
+    device(screen, "back")
+  end
+  local choiceTarget = assert(screen:status().targets.status_choice, "the drawn STAT choice is a touch target")
+  tapAt(screen, choiceTarget)
+  Assert.equal(requests, 3, "tapping the drawn STAT choice reaches the permission retry")
   screen:dispose()
   session:close()
 end
@@ -3567,11 +3676,49 @@ function T.social_offer_expires_without_a_press()
   screen:updateFixed({})
   Assert.notNil(screen:status().lcd.feeling, "setup shows the pending offer")
   local before = session:view().active.watts
-  for _ = 1, 120 do
+  for _ = 1, 170 do
+    screen:updateFixed({})
+  end
+  Assert.notNil(screen:status().lcd.feeling, "the offer remains inside its 48-update countdown")
+  for _ = 1, 20 do
     screen:updateFixed({})
   end
   Assert.isNil(screen:status().lcd.feeling, "the offer lapses after its countdown")
   Assert.equal(session:view().active.watts, before, "a lapsed offer credits nothing")
+  screen:dispose()
+  session:close()
+end
+
+-- An offer spanning a sample arrival while a home sub-page is open waits
+-- until the home page is actually presented; it is not created invisible.
+function T.social_offer_waits_for_the_presented_home_page()
+  local State = require("game.hgss.src.pokewalker.PokewalkerState")
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline()
+  departNow(world, session)
+  session:close()
+  local sampledAt = 1704067200
+  while State.mixU32(sampledAt, 100) % 100 >= 40 do
+    sampledAt = sampledAt + 1
+  end
+  world.source.complete = false
+  session = world:openOffline()
+  local screen = openCatalogScreen(world, session, world.source)
+  device(screen, "center")
+  Assert.equal(screen:status().lcd.page, "menu", "setup opens the pictogram menu")
+  world.source.total = 100
+  world.source.daySteps = 100
+  world.source.sampledAt = sampledAt
+  world.source.complete = true
+  screen:updateFixed({})
+  Assert.isNil(screen:status().lcd.feeling, "no social offer is created on a menu page")
+  local before = session:view().active.watts
+  device(screen, "back")
+  Assert.equal(screen:status().lcd.page, "home", "back returns to home")
+  screen:updateFixed({})
+  Assert.notNil(screen:status().lcd.feeling, "the offer appears once the home page is presented")
+  device(screen, "left")
+  Assert.equal(session:view().active.watts, before + 10, "the next device press accepts the visible offer")
   screen:dispose()
   session:close()
 end
@@ -3612,9 +3759,10 @@ function T.course_back_and_empty_course_actions_match_offered_courses()
   emptySession:close()
 end
 
--- Gifts retained by an earlier send-back stay inspectable while a new
--- stroll is away, and the home carry row counts both sets.
-function T.items_and_home_include_retained_gifts_beside_the_active_carry()
+-- Gifts retained by an earlier send-back stay inspectable while no
+-- companion is away; the next departure collects them and clears the
+-- retained carry before the new stroll starts.
+function T.items_and_home_show_retained_gifts_before_the_next_departure()
   local world = Fixture.newWorld({ total = 0 })
   local session = world:openOffline()
   departNow(world, session)
@@ -3626,32 +3774,30 @@ function T.items_and_home_include_retained_gifts_beside_the_active_carry()
   session:close()
 
   session = world:openOffline()
-  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
-  Assert.isTrue(departed.ok, "a new stroll departs with the old gifts retained")
-  session:close()
-  Fixture.stageRewards(world, { items = { "ETHER" } })
-  session = world:openOffline()
   local screen = openCatalogScreen(world, session, world.source)
   local view = session:view()
-  Assert.notNil(view.active, "the new companion is away")
-  Assert.notNil(view.retained, "the earlier gift stays retained")
-  Assert.equal(screen:status().lcd.carried, 2, "home counts the active and retained items")
+  Assert.isNil(view.active, "no companion is away")
+  Assert.notNil(view.retained, "the earlier gift stays retained until departure")
+  Assert.equal(screen:status().lcd.carried, 1, "home counts the retained item")
   device(screen, "center")
   deviceUntil(screen, "right", "the ITEMS item", function(lcd)
     return lcd.item == "items"
   end)
   local items = device(screen, "center")
-  Assert.equal(items.lcd.page, "items", "ITEMS opens with both carries")
-  Assert.equal(items.lcd.count, 3, "the held companion plus both carried items are listed")
+  Assert.equal(items.lcd.page, "items", "ITEMS opens with the retained carry")
+  Assert.equal(items.lcd.count, 1, "the retained item is listed")
   local text = lcdText(screen)
-  device(screen, "right")
-  text = text .. "\n" .. lcdText(screen)
-  device(screen, "right")
-  text = text .. "\n" .. lcdText(screen)
-  Assert.isTrue(text:find("ETHER", 1, true) ~= nil, "the active item is listed")
-  Assert.isTrue(text:find("POTION", 1, true) ~= nil, "the retained item is listed too")
+  Assert.isTrue(text:find("POTION", 1, true) ~= nil, "the retained item is listed")
   screen:dispose()
   session:close()
+
+  session = world:openOffline()
+  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(departed.ok, "the next departure collects the retained gift")
+  session:close()
+  local after = world:reload()
+  Assert.isNil(after.pokewalker.retained, "departure clears the retained carry")
+  Assert.equal(Fixture.bagQuantity(world.context, after, "POTION"), 1, "the retained item reaches the Bag")
 end
 
 -- Follower social events reach the CARD log instead of being dropped,

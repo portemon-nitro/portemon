@@ -34,6 +34,7 @@ local PlayerProgression = require("libs.hgss.src.save.PlayerProgression")
 ---@field catalogError string|nil
 ---@field controller MainMenuController
 ---@field scrollOffset number logical scroll offset retained across layouts
+---@field _pokewalkerAvailableSource (boolean|fun(): boolean)? Pokéwalker entry availability source
 ---@field _measurement DisplayMeasurement|nil fixed facts for direct unit invocation
 ---@field _displayContext DisplayContext|nil shared actual-display owner from the product route
 ---@field _session ApplicationPresentation|nil the per-open presentation session
@@ -245,7 +246,8 @@ function MainMenuState.new(options)
     width = width,
     height = height,
     renderer = options.renderer,
-    globalActions = globalActions(options.pokewalkerAvailable == true),
+    globalActions = { { id = NEW_GAME_ID, kind = "new_game" }, { id = GAME_SELECTION_ID, kind = "game_selection" } },
+    _pokewalkerAvailableSource = options.pokewalkerAvailable,
     saves = {},
     catalogError = nil,
     scrollOffset = 0,
@@ -357,10 +359,20 @@ function MainMenuState:_readSaves()
   return saves, nil
 end
 
+function MainMenuState:_pokewalkerAvailable()
+  local source = self._pokewalkerAvailableSource
+  if type(source) == "function" then
+    local ok, available = pcall(source)
+    return ok and available == true
+  end
+  return source == true
+end
+
 function MainMenuState:refresh()
   local saves, catalogError = self:_readSaves()
   self.saves = saves
   self.catalogError = catalogError
+  self.globalActions = globalActions(self:_pokewalkerAvailable())
   self.controller:setCatalog(self.globalActions, saves)
   return true
 end

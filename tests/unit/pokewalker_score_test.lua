@@ -121,6 +121,24 @@ function T.rests_legato_and_rational_durations_keep_their_pitches()
   score:close()
 end
 
+function T.legato_to_nonlegato_same_pitch_stays_continuous()
+  local scores = Fixture.lcdScores()
+  scores[9] = {
+    events = { ev(100, 440, true), ev(100, 440, false), ev(321, 0, false) },
+    repeatFrom = false,
+  }
+  local recording = Fixture.scoreOutput()
+  local score = newScore(scores, { output = recording.output })
+  score:play(9)
+  Assert.deepEqual(recording.notes, { 440 }, "the note starts once")
+  score:advance(100)
+  Assert.deepEqual(recording.notes, { 440 }, "the retained-pitch successor does not retrigger")
+  Assert.equal(recording.stops, 0, "the source has no separator between retained-pitch records")
+  score:advance(100)
+  Assert.equal(recording.stops, 1, "the explicit rest silences the tone")
+  score:close()
+end
+
 function T.repeat_scores_loop_from_the_marked_event()
   local scores = Fixture.lcdScores()
   scores[11] =

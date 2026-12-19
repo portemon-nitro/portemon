@@ -141,59 +141,59 @@ function MainMenuRenderer:draw(view, plan)
 
       local focus = assert(view.focus)
       local saves = assert(shaped.saves)
-      local shapedSaves = saves --[[@as { viewport: table<string, number>, cards: table<string, table<string, unknown>>, scrollIndicators: { up: ScrollMarks.Rect?, down: ScrollMarks.Rect? }? }]]
+      local shapedSaves = saves --[[@as { viewport: table<string, number>, cardsViewport: table<string, number>, cards: table<string, table<string, unknown>>, scrollIndicators: { up: ScrollMarks.Rect?, down: ScrollMarks.Rect? }? }]]
       LogicalSurface.clip(graphics, shapedSaves.viewport, function()
         if view.catalogError and view.catalogError ~= "" then
           local errorRect = assert(layout.catalogErrorRect)
           local shapedError = errorRect --[[@as table<string, number>]]
-          drawSkinText(
-            "error",
-            displayUpper("Save catalog unavailable"),
-            shapedError.x + CARD_INSET,
-            shapedError.y + CARD_INSET
-          )
+          LogicalSurface.clip(graphics, shapedError, function()
+            drawSkinText("error", displayUpper(view.catalogError), shapedError.x + CARD_INSET, shapedError.y + 4)
+          end)
         end
-        for _, item in ipairs(assert(view.saves)) do
-          local card = shapedSaves.cards[item.saveId or item.id]
-          if card then
-            local shapedCard = card --[[@as { frame: { x: number, y: number, width: number, height: number, button: table<string, unknown> }, body: { x: number, y: number, width: number, height: number }, overflow: table<string, number>|nil }]]
-            local bodyFocused = focus.region == "saves"
-              and focus.saveId == (item.saveId or item.id)
-              and focus.lane == "body"
-            local overflowFocused = focus.region == "saves"
-              and focus.saveId == (item.saveId or item.id)
-              and focus.lane == "overflow"
-            -- Body focus selects the outer card through the shared rounded rim;
-            -- overflow focus leaves the parent neutral for its own inset chrome.
-            -- Stored values keep their exact form; only headings and labels
-            -- are uppercased presentation copy. The badge count is the
-            -- durable progression count from the saved-game view.
-            local rows
-            if item.canContinue then
-              assert(type(item.badgeCount) == "number", "the saved-game view supplies the badge count")
-              rows = {
-                heading = displayUpper("CONTINUE"),
-                { label = "PLAYER", value = item.playerName or "Save unavailable" },
-                { label = "TIME", value = item.playTimeLabel or "0:00" },
-                { label = "BADGES", value = tostring(item.badgeCount) },
-              }
-            else
-              rows = { heading = displayUpper("CONTINUE"), error = displayUpper(cardTitle(item)) }
-            end
-            SaveCardPainter.draw(
-              graphics,
-              text,
-              skin,
-              { button = shapedCard.frame.button, body = shapedCard.body },
-              rows,
-              { focused = bodyFocused, enabled = true }
-            )
-            if shapedCard.overflow then
-              drawSkinCard(shapedCard.overflow, "overflow", overflowFocused)
-              drawSkinText("normal", "...", shapedCard.overflow.x + 3, shapedCard.overflow.y + 4)
+        local cardsViewport = shapedSaves.cardsViewport or shapedSaves.viewport
+        LogicalSurface.clip(graphics, cardsViewport, function()
+          for _, item in ipairs(assert(view.saves)) do
+            local card = shapedSaves.cards[item.saveId or item.id]
+            if card then
+              local shapedCard = card --[[@as { frame: { x: number, y: number, width: number, height: number, button: table<string, unknown> }, body: { x: number, y: number, width: number, height: number }, overflow: table<string, number>|nil }]]
+              local bodyFocused = focus.region == "saves"
+                and focus.saveId == (item.saveId or item.id)
+                and focus.lane == "body"
+              local overflowFocused = focus.region == "saves"
+                and focus.saveId == (item.saveId or item.id)
+                and focus.lane == "overflow"
+              -- Body focus selects the outer card through the shared rounded rim;
+              -- overflow focus leaves the parent neutral for its own inset chrome.
+              -- Stored values keep their exact form; only headings and labels
+              -- are uppercased presentation copy. The badge count is the
+              -- durable progression count from the saved-game view.
+              local rows
+              if item.canContinue then
+                assert(type(item.badgeCount) == "number", "the saved-game view supplies the badge count")
+                rows = {
+                  heading = displayUpper("CONTINUE"),
+                  { label = "PLAYER", value = item.playerName or "Save unavailable" },
+                  { label = "TIME", value = item.playTimeLabel or "0:00" },
+                  { label = "BADGES", value = tostring(item.badgeCount) },
+                }
+              else
+                rows = { heading = displayUpper("CONTINUE"), error = displayUpper(cardTitle(item)) }
+              end
+              SaveCardPainter.draw(
+                graphics,
+                text,
+                skin,
+                { button = shapedCard.frame.button, body = shapedCard.body },
+                rows,
+                { focused = bodyFocused, enabled = true }
+              )
+              if shapedCard.overflow then
+                drawSkinCard(shapedCard.overflow, "overflow", overflowFocused)
+                drawSkinText("normal", "...", shapedCard.overflow.x + 3, shapedCard.overflow.y + 4)
+              end
             end
           end
-        end
+        end)
       end)
 
       if shapedSaves.scrollIndicators ~= nil then

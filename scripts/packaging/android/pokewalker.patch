@@ -1,12 +1,14 @@
 --- a/love/src/main/java/org/love2d/android/GameActivity.java
 +++ b/love/src/main/java/org/love2d/android/GameActivity.java
-@@ -135,8 +135,9 @@
+@@ -135,8 +135,10 @@
  
          super.onCreate(savedInstanceState);
          metrics = getResources().getDisplayMetrics();
          RomPicker.restore(this, savedInstanceState);
          RomPicker.attach(this);
-+        PokewalkerBridge.onNewIntent(this, getIntent());
++        if (savedInstanceState == null) {
++            PokewalkerBridge.onNewIntent(this, getIntent());
++        }
  
          // Set low-latency audio values
          nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());

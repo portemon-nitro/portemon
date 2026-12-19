@@ -847,4 +847,149 @@ function T.real_source_never_reads_the_simulated_ledger()
   real:close()
 end
 
+function T.stream_identity_is_process_unique_and_leaves_global_random_untouched()
+  local function freshModule()
+    package.loaded["app.src.pokewalker.StepSource"] = nil
+    return stepSourceModule()
+  end
+  local function nowSeconds()
+    return dayStart(0) + 12 * 3600
+  end
+  math.randomseed(77)
+  local expectedFirst = math.random()
+  local expectedSecond = math.random()
+  math.randomseed(77)
+  local actualFirst = math.random()
+  local firstModule = freshModule()
+  local first = firstModule.new({
+    storage = SaveFs.global(FakeCache.new()),
+    simulated = true,
+    now = nowSeconds,
+  })
+  local coherentSecond = math.random()
+  first:close()
+  Assert.equal(actualFirst, expectedFirst, "constructing a stream does not disturb math.random")
+  Assert.equal(coherentSecond, expectedSecond, "stream construction consumes no global random draws")
+
+  math.randomseed(77)
+  local secondModule = freshModule()
+  local second = secondModule.new({
+    storage = SaveFs.global(FakeCache.new()),
+    simulated = true,
+    now = nowSeconds,
+  })
+  local firstId = first:snapshot().streamId
+  local secondId = second:snapshot().streamId
+  Assert.isTrue(firstId ~= secondId, "same-instant independent constructions keep distinct stream identities")
+  second:close()
+end
+
+function T.simulated_reinitialization_exposes_a_complete_zero_ledger()
+  local backend = FakeCache.new()
+  local fs = SaveFs.global(backend)
+  Assert.isTrue(fs:write("pokewalker-dev-device.lua", "return { broken"), "setup writes a malformed ledger")
+  local function nowSeconds()
+    return dayStart(0) + 12 * 3600
+  end
+  local source = openSource(backend, nil, nowSeconds, true)
+  Assert.equal(source:snapshot().status, "error", "the malformed ledger is diagnosed")
+  Assert.equal(source:snapshot().complete, false, "an unusable ledger is not complete")
+  Assert.equal(source:requestPermission(), "ready", "the explicit retry reinitializes the simulated stream")
+  local snapshot = source:snapshot()
+  Assert.equal(snapshot.status, "ready", "the reinitialized simulated stream is ready")
+  Assert.equal(snapshot.total, 0, "the reinitialized stream starts at zero")
+  Assert.equal(snapshot.complete, true, "synchronous simulated publication is complete")
+  local boundary = source:requestCommitBoundary()
+  Assert.equal(boundary.snapshot and boundary.snapshot.complete, true, "the boundary snapshot is complete")
+  source:close()
+end
+
+function T.refused_next_range_start_aborts_batch_completeness()
+  local walker = { failStart = false, count = 50 }
+  local pending = nil
+  function walker:status()
+    return "ready"
+  end
+  function walker:requestPermission()
+    return "ready"
+  end
+  function walker:beginQuery(requestId, startMs, endMs)
+    if self.failStart then
+      return false
+    end
+    pending = {
+      requestId = requestId,
+      startMs = startMs,
+      endMs = endMs,
+      status = "ok",
+      count = self.count,
+    }
+    return true
+  end
+  function walker:pollQuery()
+    local response = pending
+    pending = nil
+    return response
+  end
+  function walker:hasPending()
+    return pending ~= nil
+  end
+  local function nowSeconds()
+    return dayStart(0) + 12 * 3600
+  end
+  local source = openSource(FakeCache.new(), walker, nowSeconds)
+  source:requestPermission()
+  settle(source, walker)
+  Assert.equal(source:snapshot().total, 50, "setup completes a clean batch")
+  Assert.equal(source:snapshot().complete, true, "the clean batch is complete")
+
+  walker.failStart = true
+  Assert.isFalse(source:refresh(), "a refused query start aborts the new batch")
+  Assert.equal(source:snapshot().status, "error", "the refused start is diagnosed")
+  Assert.equal(source:snapshot().complete, false, "an aborted batch never stays complete")
+  Assert.equal(source:snapshot().total, 50, "the last published total stands")
+  source:close()
+end
+
+function T.future_sealed_boundaries_and_ranges_are_rejected()
+  local function nowSeconds()
+    return dayStart(0) + 12 * 3600
+  end
+  local future = dayStart(20)
+  local function tryLedger(record, label)
+    local backend = FakeCache.new()
+    local fs = SaveFs.global(backend)
+    Assert.isTrue(fs:writeLua("pokewalker-device.lua", record), "setup writes the malformed ledger")
+    local walker = fakeNativeWalker({}, nowSeconds, 10 * DAY_SECONDS)
+    local source = openSource(backend, walker, nowSeconds)
+    local snapshot = source:snapshot()
+    Assert.equal(snapshot.status, "error", label .. " is diagnosed")
+    Assert.isNil(snapshot.total, label .. " exposes no forged total")
+    source:refresh()
+    Assert.equal(walker.calls.beginQuery, 0, label .. " triggers no provider query")
+    source:close()
+  end
+  tryLedger({
+    schema = "portemon-steps-v1",
+    streamId = "forged",
+    trackingStart = dayStart(0),
+    sealedBoundary = future,
+    sealedTotal = 123456,
+    ranges = {},
+    sampledAt = dayStart(0) + 12 * 3600,
+    historyGap = false,
+  }, "a future sealed boundary")
+  tryLedger({
+    schema = "portemon-steps-v1",
+    streamId = "forged",
+    trackingStart = dayStart(0),
+    sealedBoundary = dayStart(0),
+    sealedTotal = 0,
+    ranges = { [future] = 123456 },
+    sampledAt = dayStart(0) + 12 * 3600,
+    historyGap = false,
+  }, "a future range day")
+end
+
+
 return { tests = T }

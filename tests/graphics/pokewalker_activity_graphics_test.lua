@@ -472,9 +472,16 @@ function T.tests.the_radar_and_battle_frames_present_uniformly()
       while screen:status().activity.selectedPatch ~= target do
         guard = guard + 1
         Assert.isTrue(guard <= 8, "navigation reaches the bubbled patch")
+        local before = screen:status().activity.selectedPatch
+        for _ = 1, 600 do
+          if screen._activityScore == nil or not screen._activityScore:active() then
+            break
+          end
+          screen:updateFixed({})
+        end
         edge({ type = "navigate", direction = "right" })
         tickUntil("the selection to move", function(s)
-          return s.activity == nil or s.activity.selectedPatch == target
+          return s.activity == nil or s.activity.selectedPatch ~= before
         end, 600)
       end
       -- Re-issue the confirm edge periodically: a poll spent while

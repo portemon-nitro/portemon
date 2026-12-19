@@ -574,8 +574,10 @@ local function compileBundle(romFs)
     if referencedMembers[memberId] == true then
       local frameRecords = {}
       for frameIndex, frame in ipairs(frames) do
-        local path = assetDir .. "/walker-icon-" .. memberId .. "-" .. (frameIndex - 1) .. ".g4im"
-        assets[path] = RasterEncoder.encode(frame.width, frame.height, frame.pixels)
+        local encoded = RasterEncoder.encode(frame.width, frame.height, frame.pixels)
+        local digest = Hashing.sha1hex(encoded):sub(1, 16)
+        local path = assetDir .. "/walker-icon-" .. digest .. "-" .. (frameIndex - 1) .. ".g4im"
+        assets[path] = encoded
         frameRecords[frameIndex] = {
           image = path,
           width = frame.width,
@@ -658,10 +660,24 @@ function PokewalkerAssets.compile(romFs)
   return UiAssetHelpers.compileWithGuard(compileBundle, romFs)
 end
 
+---@param marker unknown
+---@return boolean
+local function markerShapeValid(marker)
+  if type(marker) ~= "string" then
+    return false
+  end
+  local format, sha, depHash = marker:match("^([^:]+):([^:]+):([^:]+)$")
+  return format == PokewalkerCache.FORMAT
+    and type(sha) == "string"
+    and sha ~= ""
+    and type(depHash) == "string"
+    and depHash ~= ""
+end
+
 ---@param bundle table<string, unknown>
 local function validateBundle(bundle)
-  if type(bundle) ~= "table" or type(bundle.marker) ~= "string" or bundle.marker == "" then
-    error(Errors.new(PokewalkerAssets.ERROR.BUNDLE_INVALID, "walker bundle carries no marker", {}), 0)
+  if type(bundle) ~= "table" or not markerShapeValid(bundle.marker) then
+    error(Errors.new(PokewalkerAssets.ERROR.BUNDLE_INVALID, "walker bundle carries no valid marker", {}), 0)
   end
   if type(bundle.manifest) ~= "table" or type(bundle.assets) ~= "table" then
     error(Errors.new(PokewalkerAssets.ERROR.BUNDLE_INVALID, "walker bundle carries no manifest payload", {}), 0)
@@ -669,7 +685,10 @@ local function validateBundle(bundle)
   if type(bundle.dependencies) ~= "table" then
     error(Errors.new(PokewalkerAssets.ERROR.BUNDLE_INVALID, "walker bundle carries no dependency record", {}), 0)
   end
-  if bundle.dependencies.cacheFormat ~= PokewalkerCache.FORMAT then
+  if
+    bundle.dependencies.cacheFormat ~= PokewalkerCache.FORMAT
+    or bundle.dependencies.schema ~= PokewalkerCache.SCHEMA
+  then
     error(
       Errors.new(PokewalkerAssets.ERROR.BUNDLE_INVALID, "walker bundle dependencies identify the wrong cache", {}),
       0
@@ -702,7 +721,11 @@ local function stageBundle(stage, bundle)
   stage:writeLua(PokewalkerCache.provenancePath(), bundle.dependencies)
   stage:writeLua(PokewalkerCache.manifestPath(), bundle.manifest)
   local dependencies = stage:loadLua(PokewalkerCache.provenancePath())
-  if type(dependencies) ~= "table" or dependencies.cacheFormat ~= PokewalkerCache.FORMAT then
+  if
+    type(dependencies) ~= "table"
+    or dependencies.cacheFormat ~= PokewalkerCache.FORMAT
+    or dependencies.schema ~= PokewalkerCache.SCHEMA
+  then
     error(Errors.new(PokewalkerAssets.ERROR.BUNDLE_INVALID, "walker dependencies readback is invalid", {}), 0)
   end
   local manifest = stage:loadLua(PokewalkerCache.manifestPath())

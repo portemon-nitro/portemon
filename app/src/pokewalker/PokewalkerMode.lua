@@ -107,6 +107,8 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 ---@field private _pickerText table<string, unknown>?
 ---@field private _pickerPreviews PokewalkerCompanionPreviews? away-companion names and LCD frames
 ---@field private _pickerThumbnails table<string, love.Image> LCD thumbnails by species/form
+---@field private _pickerError string? diagnosed picker preparation failure
+---@field private _pickerThumbnailFailures table<string, boolean> keys whose preview failed permanently
 ---@field private _thumbnailRetrySeconds number time since the last attempt at a missing thumbnail
 ---@field private _pickerPlan MenuSurface.Plan?
 ---@field private _pickerPlanKey string?
@@ -165,7 +167,6 @@ local PICKER_CONTENT_WIDTH = 320
 local PICKER_CARD_HEIGHT = 84
 local PICKER_CARD_GAP = 6
 local PICKER_CARD_INSET = 10
-local PICKER_NOTICE_HEIGHT = 44
 local THUMBNAIL_WIDTH = 36
 local THUMBNAIL_HEIGHT = 28
 
@@ -477,6 +478,8 @@ function PokewalkerMode.new(opts)
     _pickerText = nil,
     _pickerPreviews = nil,
     _pickerThumbnails = {},
+    _pickerError = nil,
+    _pickerThumbnailFailures = {},
     _thumbnailRetrySeconds = 0,
     _pickerPlan = nil,
     _pickerPlanKey = nil,
@@ -576,7 +579,7 @@ function PokewalkerMode:view()
     versionId = self._loadedVersionId,
     picker = picker,
     pickerScroll = self._pickerScroll,
-    error = self._error,
+    error = self._error or self._pickerError,
     lastSelectedSaveId = self._lastSelectedSaveId,
     origin = self._origin,
   }
@@ -709,10 +712,16 @@ function PokewalkerMode:pickerPlan()
   local contentX = PixelScale.snapLogical((width - contentWidth) / 2)
   local listBottom = height - PICKER_MARGIN
   local notice = nil
-  local noticeMessage = self._error ~= nil and self._error:upper() or nil
+  local rawNotice = self._error or self._pickerError
+  local noticeMessage = rawNotice ~= nil and rawNotice:upper() or nil
   if noticeMessage ~= nil then
-    notice =
-      { x = contentX, y = listBottom - PICKER_NOTICE_HEIGHT, width = contentWidth, height = PICKER_NOTICE_HEIGHT }
+    local lineHeight = SaveCardPainter.lineHeight(self._pickerText)
+    local lines = SaveCardPainter.noticeLines(self._pickerText, noticeMessage, contentWidth - 20)
+    local maxTotalHeight = math.max(20, height - PICKER_MARGIN * 2 - PICKER_CARD_HEIGHT - PICKER_CARD_GAP)
+    local maxLines = math.max(1, math.floor((maxTotalHeight - 12) / lineHeight))
+    local usedLines = math.min(#lines, maxLines)
+    local noticeHeight = math.min(maxTotalHeight, 12 + usedLines * lineHeight)
+    notice = { x = contentX, y = listBottom - noticeHeight, width = contentWidth, height = noticeHeight }
     listBottom = notice.y - PICKER_CARD_GAP
   end
   local viewport = {
@@ -743,6 +752,7 @@ function PokewalkerMode:pickerPlan()
     tostring(self._width),
     tostring(self._height),
     tostring(self._error),
+    tostring(self._pickerError),
   }, "|")
   if planKey == self._pickerPlanKey and self._pickerPlan ~= nil then
     return self._pickerPlan, placement
@@ -825,27 +835,40 @@ function PokewalkerMode:_preparePicker(dt)
   if runtime == nil or type(runtime.preparationQueue) ~= "table" or type(runtime.decoded) ~= "table" then
     return
   end
-  if self._pickerText == nil then
+  if self._pickerText == nil or self._pickerPreviews == nil then
     if self._pickerPool == nil then
       local okPool, pool = pcall(ImageAssetPool.new, self._cacheFs, {
         queue = runtime.preparationQueue,
         decoded = runtime.decoded,
       })
       if not okPool then
+        self._pickerError = "Companion data is unavailable: " .. tostring(pool)
         return
       end
       self._pickerPool = pool
     end
-    local okText, text = pcall(FieldTextRenderer.new, { cacheFs = self._cacheFs, imagePool = self._pickerPool })
-    if not okText then
-      return
+    if self._pickerText == nil then
+      local okText, text = pcall(FieldTextRenderer.new, { cacheFs = self._cacheFs, imagePool = self._pickerPool })
+      if not okText then
+        self._pickerError = "Companion text is unavailable: " .. tostring(text)
+        return
+      end
+      self._pickerText = text
     end
-    self._pickerText = text
   end
   local previews = self._pickerPreviews
   if previews == nil then
-    previews = PokewalkerComposition.companionPreviews({ cacheFs = self._cacheFs, imagePool = self._pickerPool })
+    local okPreviews, created = pcall(PokewalkerComposition.companionPreviews, {
+      cacheFs = self._cacheFs,
+      imagePool = self._pickerPool,
+    })
+    if not okPreviews then
+      self._pickerError = "Companion data is unavailable: " .. tostring(created)
+      return
+    end
+    previews = created
     self._pickerPreviews = previews
+    self._pickerError = nil
     self._thumbnailRetrySeconds = 1
   end
   self._thumbnailRetrySeconds = self._thumbnailRetrySeconds + dt
@@ -855,15 +878,24 @@ function PokewalkerMode:_preparePicker(dt)
   self._thumbnailRetrySeconds = 0
   for _, entry in ipairs(self._entries) do
     local key = self:_thumbnailKey(entry)
-    if key ~= nil and self._pickerThumbnails[key] == nil then
-      local okFrame, data = pcall(function()
+    if key ~= nil and self._pickerThumbnails[key] == nil and self._pickerThumbnailFailures[key] ~= true then
+      local okFrame, dataOrError = pcall(function()
         return previews:lcdFrame(entry.companionSpecies --[[@as string]], entry.companionForm or 0)
       end)
-      if okFrame and data ~= nil then
-        local image = love.graphics.newImage(data)
-        data:release()
-        image:setFilter("nearest", "nearest")
-        self._pickerThumbnails[key] = image
+      if not okFrame then
+        self._pickerThumbnailFailures[key] = true
+        self._pickerError = "Companion data is unavailable: " .. tostring(dataOrError)
+      elseif dataOrError ~= nil then
+        local okImage, imageOrError = pcall(love.graphics.newImage, dataOrError)
+        dataOrError:release()
+        if not okImage then
+          self._pickerThumbnailFailures[key] = true
+          self._pickerError = "Companion preview is unavailable: " .. tostring(imageOrError)
+        else
+          local image = imageOrError
+          image:setFilter("nearest", "nearest")
+          self._pickerThumbnails[key] = image
+        end
       end
     end
   end
@@ -1194,6 +1226,7 @@ function PokewalkerMode:_releasePickerResources()
     image:release()
   end
   self._pickerThumbnails = {}
+  self._pickerThumbnailFailures = {}
   if self._pickerPreviews ~= nil then
     self._pickerPreviews:release()
     self._pickerPreviews = nil

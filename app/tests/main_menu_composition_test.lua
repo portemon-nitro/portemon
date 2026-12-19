@@ -27,10 +27,14 @@ local function withCompositionStubs(fn)
     textReleased = 0,
     rendererCreated = 0,
     rendererDisposed = 0,
+    poolDisposed = 0,
   }
   local textRenderer = {}
   function textRenderer.new(options)
     Assert.equal(options.cacheFs.versionId, "heartgold")
+    if observed.textFailure then
+      error(observed.textFailure, 0)
+    end
     observed.textCreated = observed.textCreated + 1
     local text = {}
     function text:release()
@@ -95,7 +99,9 @@ local function withCompositionStubs(fn)
   package.loaded["libs.hgss.src.presentation.ImageAssetPool"] = {
     new = function()
       return {
-        dispose = function() end,
+        dispose = function()
+          observed.poolDisposed = observed.poolDisposed + 1
+        end,
       }
     end,
   }
@@ -156,6 +162,23 @@ function T.tests.menu_composition_preserves_resource_ownership_on_success_and_fa
     Assert.isTrue(tostring(rendererError):find(observed.rendererFailure, 1, true) ~= nil)
     Assert.equal(observed.textReleased, 2, "renderer failure releases the acquired text once")
     Assert.equal(observed.rendererDisposed, 1, "no renderer exists to dispose after its constructor fails")
+
+    local poolsBeforeTextFailure = observed.poolDisposed
+    observed.textFailure = "injected text construction failure"
+    local textOk, textError = pcall(Composition.new, {
+      versionId = "heartgold",
+      cacheFs = generatedView,
+      assetRuntime = assetRuntime,
+      onResult = onResult,
+    })
+    Assert.isFalse(textOk, "text renderer failure must propagate")
+    Assert.isTrue(tostring(textError):find(observed.textFailure, 1, true) ~= nil)
+    Assert.equal(
+      observed.poolDisposed,
+      poolsBeforeTextFailure + 1,
+      "text renderer failure disposes the created image pool once"
+    )
+    observed.textFailure = nil
 
     observed.rendererFailure = nil
     observed.stateFailure = "injected state construction failure"

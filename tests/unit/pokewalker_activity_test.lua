@@ -45,7 +45,7 @@ local function expectedTrio(world, companionSpecies, seedSeconds)
       end
     end
   end
-  local rng = Lcrng.new(seedSeconds)
+  local rng = Lcrng.new(seedSeconds % 86400)
   local trio = {}
   for pair = 0, 2 do
     local draw = rng:nextU16() % 2
@@ -76,8 +76,10 @@ function T.encounter_selection_is_pairwise_seeded_and_advantage_adjusted()
   reopened:close()
 
   -- A companion whose types match no advantage type keeps the provider
-  -- thresholds whole.
+  -- thresholds whole; a non-midnight sample seeds with its RTC time-of-day
+  -- seconds, not the full Unix epoch.
   local plain = Fixture.newWorld({ total = 0 })
+  plain.source.sampledAt = plain.source.sampledAt + 3661
   local plainSession = depart(plain, 0, 1)
   Assert.deepEqual(
     plainSession:view().active.encounters,
@@ -85,6 +87,7 @@ function T.encounter_selection_is_pairwise_seeded_and_advantage_adjusted()
     "a non-matching companion selects without the threshold reduction"
   )
   plainSession:close()
+  Assert.equal(persisted(plain).active.encounterSeed, 3661, "the durable seed is the time-of-day second")
 end
 
 function T.paid_attempts_debit_once_and_denials_change_nothing()
@@ -465,11 +468,11 @@ function T.reward_events_are_logged_at_store_not_at_offer()
   session:close()
 end
 
--- Event-course bonus rewards: the bonus item offers through the
--- same pending-reward carry, the bonus Watts award credits without
--- an item, and storing either reward marks its receipt so the
--- descriptor stops offering it.
-function T.bonus_rewards_offer_store_and_mark_receipts()
+-- Event-course bonus rewards store immediately in the device event
+-- slots, stamp their receipts at acquisition, leave the three-slot
+-- carry untouched, and end the paid attempt at the reveal/confirm
+-- decision.
+function T.bonus_rewards_store_in_event_slots_and_mark_receipts()
   local courses = Fixture.courses()
   courses[0].bonus = {
     item = { item = "GREAT_BALL", minimumSteps = 0, chance = 100, receipt = 7 },
@@ -491,15 +494,12 @@ function T.bonus_rewards_offer_store_and_mark_receipts()
   Assert.equal(dowsing.bonusItem.receipt, 7, "the descriptor names the item receipt")
   local offered = Fixture.applyActivity(session, dowsing.id, { kind = "offer_bonus_item" }, revision(session))
   Assert.isTrue(offered.ok, "the bonus item offer persists: " .. tostring(offered.reason))
-  local pending = session:view().active.pendingReward
-  Assert.equal(pending.itemKey, "GREAT_BALL", "the pending reward is the bonus item")
-  Assert.equal(pending.bonusReceipt, 7, "the pending reward carries its receipt")
-  Assert.isTrue(
-    Fixture.applyActivity(session, dowsing.id, { kind = "resolve_reward", choice = "accept" }, revision(session)).ok,
-    "accepting the bonus item succeeds"
-  )
-  Assert.deepEqual(session:view().active.items, { "GREAT_BALL" }, "the bonus item joins the carry")
-  Assert.deepEqual(session:view().bonusReceipts, { 7 }, "storing marks the item receipt")
+  local view = session:view()
+  Assert.isNil(view.active.pendingReward, "the event item is not a pending carry reward")
+  Assert.equal(view.eventItem, "GREAT_BALL", "the event item occupies the device event slot")
+  Assert.deepEqual(view.active.items, {}, "the ordinary item carry stays untouched")
+  Assert.deepEqual(view.bonusReceipts, { 7 }, "storing marks the item receipt immediately")
+  Assert.isTrue(view.eventLog[#view.eventLog].kind == "dowsing_bonus_item", "the bonus diary entry is distinct")
 
   local second = Fixture.activityDescriptor(Fixture.beginActivity(session, "dowsing", revision(session)))
   Assert.isNil(second.bonusItem, "a received bonus item is no longer offered")
@@ -515,12 +515,11 @@ function T.bonus_rewards_offer_store_and_mark_receipts()
   Assert.notNil(radar.bonusEncounter, "the descriptor carries the unreceived bonus encounter")
   local caught = Fixture.applyActivity(session, radar.id, { kind = "offer_catch", index = 4 }, revision(session))
   Assert.isTrue(caught.ok, "the bonus catch offer persists: " .. tostring(caught.reason))
-  Assert.equal(session:view().active.pendingReward.bonusReceipt, 9, "the catch mirrors the pokemon receipt")
-  Assert.isTrue(
-    Fixture.applyActivity(session, radar.id, { kind = "resolve_reward", choice = "accept" }, revision(session)).ok,
-    "accepting the bonus catch succeeds"
-  )
-  Assert.deepEqual(session:view().bonusReceipts, { 7, 9 }, "storing marks both receipts in order")
+  view = session:view()
+  Assert.isNil(view.active.pendingReward, "the event catch is not a pending carry reward")
+  Assert.notNil(view.eventCatch, "the event catch occupies the device event slot")
+  Assert.deepEqual(view.active.catches, {}, "the ordinary catch carry stays untouched")
+  Assert.deepEqual(view.bonusReceipts, { 7, 9 }, "storing marks both receipts in order")
   session:close()
 end
 

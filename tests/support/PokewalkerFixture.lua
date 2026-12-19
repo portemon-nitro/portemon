@@ -1105,26 +1105,45 @@ Fixture.battleCodeForRoll = battleCodeForRoll
 -- patch, with the initial delay/response counters.
 function Fixture.radarConstruction(descriptor)
   local state = descriptor.seed % 4294967296
-  local chanceDraw = Fixture.pwNext(state)
-  state = chanceDraw
-  local chanceRoll = chanceDraw % 100
-  local encounterIndex = 3
-  for index = 1, 3 do
-    local row = descriptor.encounters[index]
-    if descriptor.dailySteps >= row.minimumSteps and chanceRoll < row.chance then
-      encounterIndex = index
-      break
+  local chanceRoll = nil
+  local encounterIndex = nil
+  if descriptor.bonusEncounter ~= nil then
+    local bonus = descriptor.bonusEncounter
+    if descriptor.dailySteps >= bonus.minimumSteps then
+      local bonusDraw = Fixture.pwNext(state)
+      state = bonusDraw
+      if bonusDraw % 100 < bonus.chance then
+        encounterIndex = 4
+      end
+    end
+  end
+  if encounterIndex ~= 4 then
+    local chanceDraw = Fixture.pwNext(state)
+    state = chanceDraw
+    chanceRoll = chanceDraw % 100
+    encounterIndex = 3
+    for index = 1, 3 do
+      local row = descriptor.encounters[index]
+      if descriptor.dailySteps >= row.minimumSteps and chanceRoll < row.chance then
+        encounterIndex = index
+        break
+      end
     end
   end
   local roundsDraw = Fixture.pwNext(state)
   state = roundsDraw
-  local rounds = (4 - encounterIndex) + math.floor(roundsDraw / 8) % 2
+  local rounds
+  if encounterIndex == 4 then
+    rounds = 3 + math.floor(roundsDraw / 8) % 2
+  else
+    rounds = (4 - encounterIndex) + math.floor(roundsDraw / 8) % 2
+  end
   local patchDraw = Fixture.pwNext(state)
   state = patchDraw
   local activePatch = math.floor((patchDraw % 65536) / 32) % 4
   return {
     state = state,
-    chanceRoll = chanceRoll,
+    chanceRoll = chanceRoll or 0,
     encounterIndex = encounterIndex,
     rounds = rounds,
     activePatch = activePatch,

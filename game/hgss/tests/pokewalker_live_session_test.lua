@@ -483,6 +483,62 @@ function T.live_receive_and_recall_transfer_through_borrowed_owners()
   Assert.isNil(reloaded.pokewalker.active, "the saved record restores the ended stroll")
 end
 
+function T.live_durable_bucket_publications_notify_the_host()
+  local world, service, state = liveWorld(0)
+  local commits = 0
+  local session = openLive(world, service, state, {
+    onLiveCommit = function()
+      commits = commits + 1
+    end,
+  })
+  local function bump(label, action)
+    local before = commits
+    local result = action()
+    Assert.isTrue(result == nil or result.ok, label .. " succeeds: " .. tostring(result and result.reason))
+    Assert.equal(commits, before + 1, label .. " notifies the field host")
+  end
+  bump("granting an event course", function()
+    return session:grantEventCourse(21, session:view().revision)
+  end)
+  bump("live departure", function()
+    return session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
+  end)
+  world.source.total = 100
+  bump("stepped refresh", function()
+    return session:refresh()
+  end)
+  bump("starting an activity", function()
+    return session:beginActivity("dowsing", session:view().revision)
+  end)
+  local activityId = session:view().active.activity.id
+  bump("abandoning an activity", function()
+    return session:applyActivity(activityId, { kind = "abandon" }, session:view().revision)
+  end)
+  bump("live recall", function()
+    return session:recall(session:view().revision, { observation = world.source:snapshot() })
+  end)
+  bump("live erase with nobody away", function()
+    return session:eraseRecords(session:view().revision)
+  end)
+  session:close()
+
+  local second = openLive(world, service, state, {
+    onLiveCommit = function()
+      commits = commits + 1
+    end,
+  })
+  Assert.isTrue(
+    second:depart(0, 1, 0, second:view().revision, { observation = world.source:snapshot() }).ok,
+    "second live departure succeeds"
+  )
+  world.source.total = 200
+  Assert.isTrue(second:refresh().ok, "second stroll credits steps")
+  Assert.isTrue(second:beginActivity("dowsing", second:view().revision).ok, "second activity starts")
+  local closeBefore = commits
+  second:close()
+  Assert.equal(commits, closeBefore + 1, "closing a live attempt abandons it durably through the host")
+end
+
 function T.live_capacity_and_bag_failures_change_no_borrowed_owner()
   local world, service, state, bag, dex = liveWorld(0)
   local session = openLive(world, service, state, { bagService = bag, dexKnowledge = dex })

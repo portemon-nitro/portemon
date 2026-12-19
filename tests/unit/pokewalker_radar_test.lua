@@ -274,6 +274,9 @@ function T.first_round_wrong_spends_no_counter_and_later_timeout_is_exact()
   Assert.isNil(session:view().active.activity, "acknowledgement finishes the paid attempt")
   Assert.isNil(session:view().active.pendingReward, "a failed search offers no reward")
   Assert.equal(session:view().active.watts, wattsAfterFee, "the fee is spent once and never refunded")
+  for _, entry in ipairs(session:view().eventLog) do
+    Assert.isTrue(entry.kind ~= "radar_fled", "a failed search records no flee entry")
+  end
   driver.act:close()
   session:close()
 end
@@ -416,6 +419,63 @@ end
 
 -- A bonus encounter rolls ahead of the trio: with its gates met
 -- the attempt opens on encounter four with three or four rounds.
+-- A failed bonus roll falls through to a fresh ordinary chance draw;
+-- reusing the failed bonus roll shifts the encounter, rounds, and patch.
+function T.bonus_miss_draws_a_fresh_ordinary_chance_roll()
+  local courses = Fixture.courses()
+  courses[0].bonus = {
+    pokemon = {
+      minimumSteps = 0,
+      chance = 0,
+      receipt = 9,
+      encounter = Fixture.copy(courses[0].encounters[1]),
+    },
+  }
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline({ courses = courses })
+  local departed = session:depart(0, 0, 0, revision(session), { observation = world.source:snapshot() })
+  Assert.isTrue(departed.ok, "setup departs: " .. tostring(departed.reason))
+  earn(world, session, 400)
+  -- Compare each begun attempt against the retired single-roll oracle;
+  -- keep one whose fresh ordinary roll changes the outcome.
+  local descriptor, construction
+  for _ = 1, 200 do
+    local candidate = Fixture.activityDescriptor(Fixture.beginActivity(session, "radar", revision(session)))
+    local fresh = Fixture.radarConstruction(candidate)
+    local state = candidate.seed % 4294967296
+    local chanceDraw = Fixture.pwNext(state)
+    local chanceRoll = chanceDraw % 100
+    local index = 3
+    for row = 1, 3 do
+      local encounter = candidate.encounters[row]
+      if candidate.dailySteps >= encounter.minimumSteps and chanceRoll < encounter.chance then
+        index = row
+        break
+      end
+    end
+    local roundsDraw = Fixture.pwNext(chanceDraw)
+    local rounds = (4 - index) + math.floor(roundsDraw / 8) % 2
+    local patchDraw = Fixture.pwNext(roundsDraw)
+    local patch = math.floor((patchDraw % 65536) / 32) % 4
+    if fresh.encounterIndex ~= index or fresh.rounds ~= rounds or fresh.activePatch ~= patch then
+      descriptor, construction = candidate, fresh
+      break
+    end
+    Assert.isTrue(
+      Fixture.applyActivity(session, candidate.id, { kind = "abandon" }, revision(session)).ok,
+      "a non-distinguishing attempt abandons cleanly"
+    )
+  end
+  Assert.notNil(descriptor, "a distinguishing attempt exists")
+  local driver = Fixture.newRadarDriver({ session = session, descriptor = descriptor })
+  local status = driver:status()
+  Assert.equal(status.encounterIndex, construction.encounterIndex, "the ordinary encounter follows its own fresh roll")
+  Assert.equal(status.roundCount, construction.rounds, "rounds draw after the ordinary roll")
+  Assert.equal(driver.activePatch, construction.activePatch, "the active patch follows the shifted draw stream")
+  driver.act:close()
+  session:close()
+end
+
 function T.bonus_encounter_is_chosen_ahead_of_the_trio()
   local world = Fixture.newWorld({ total = 0 })
   local session = depart(world)

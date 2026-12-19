@@ -549,6 +549,59 @@ function T.state_deletes_unavailable_save_only_after_confirmation()
   Assert.equal(menu:view().focusedId, "new-game")
 end
 
+function T.state_recomputes_the_pokewalker_action_after_catalog_changes()
+  local available = true
+  local entries = {
+    { saveId = "save-1", playerData = {}, versionId = "heartgold", playTimeSeconds = 0 },
+  }
+  local menu = state({
+    saveStore = {
+      listMetadata = function()
+        return entries
+      end,
+    },
+    pokewalkerAvailable = function()
+      return available
+    end,
+  })
+  local function hasWalker()
+    for _, action in ipairs(menu:view().globalActions) do
+      if action.kind == "pokewalker" then
+        return true
+      end
+    end
+    return false
+  end
+  Assert.isTrue(hasWalker(), "the walker action follows its owner predicate")
+  available = false
+  menu:refresh()
+  Assert.isFalse(hasWalker(), "deleting the last save removes the walker action")
+  available = true
+  menu:refresh()
+  Assert.isTrue(hasWalker(), "a later loadable save restores the walker action")
+end
+
+function T.catalog_error_banner_stays_pinned_above_the_scrolled_cards()
+  local many = saves({ "one", "two", "three", "four", "five" })
+  local layout = MainMenuLayout.compute(
+    twoGlobalActions(),
+    many,
+    { region = "saves", saveId = "five", lane = "body" },
+    320,
+    240,
+    0,
+    nil,
+    nil,
+    true
+  )
+  Assert.isTrue(layout.saves.offset > 0, "focusing the last card scrolls the list")
+  local banner = assert(layout.catalogErrorRect, "the error banner has geometry")
+  Assert.equal(banner.y, layout.saves.viewport.y, "the banner stays pinned to the top of the save region")
+  Assert.isTrue(banner.y + banner.height <= layout.saves.cardsViewport.y, "cards begin below the pinned banner")
+  local card = assert(layout.saves.cards["five"])
+  Assert.isTrue(card.frame.y >= layout.saves.cardsViewport.y, "scrolled cards stay inside the cards viewport")
+end
+
 function T.state_keeps_delete_failure_visible_and_save_available_for_retry()
   local failure = Errors.new("GAME_SAVE_DELETE_FAILED", "save could not be deleted")
   local entries = {

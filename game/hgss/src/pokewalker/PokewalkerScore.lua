@@ -32,6 +32,7 @@
 ---@field private _eventElapsed integer
 ---@field private _elapsed integer
 ---@field private _sounding boolean
+---@field private _frequency number? currently programmed tone frequency
 ---@field private _gra integer retained Timer W compare A of the last started event (0 at boot)
 ---@field private _initialTicks integer ticks until the loaded score's first event is interpreted
 local PokewalkerScore = {}
@@ -87,6 +88,7 @@ function PokewalkerScore.new(opts)
     _eventElapsed = 0,
     _elapsed = 0,
     _sounding = false,
+    _frequency = nil,
     _gra = 0,
     _initialTicks = 0,
   }, PokewalkerScore)
@@ -123,10 +125,14 @@ function PokewalkerScore:_startEvent(index)
   local frequency = event.frequency
   assert(type(frequency) == "number" and frequency >= 0, "score event frequency is exact")
   if frequency > 0 then
-    if self._sounding and event.legato ~= true then
-      self:_emitStop()
+    -- The preceding record's legato bit gates pitch reprogramming on
+    -- the device: a retained-pitch successor keeps the continuous
+    -- tone without a stop or retrigger, while a changed frequency
+    -- re-programs the same timer in place.
+    if not self._sounding or frequency ~= self._frequency then
+      self:_emitNote(frequency)
     end
-    self:_emitNote(frequency)
+    self._frequency = frequency
     -- Sounding tracks audible output, not the logical event: while
     -- muted or held nothing sounds, so release can resume it.
     self._sounding = not (self._muted or self._held)
@@ -135,6 +141,7 @@ function PokewalkerScore:_startEvent(index)
       self:_emitStop()
     end
     self._sounding = false
+    self._frequency = nil
   end
 end
 
@@ -223,6 +230,7 @@ function PokewalkerScore:_resumeCurrent()
   local event = self._events[self._eventIndex]
   if event ~= nil and type(event.frequency) == "number" and event.frequency > 0 and not self._sounding then
     self:_emitNote(event.frequency)
+    self._frequency = event.frequency
     self._sounding = true
   end
 end

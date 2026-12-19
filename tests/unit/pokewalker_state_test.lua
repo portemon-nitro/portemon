@@ -82,6 +82,7 @@ function T.malformed_buckets_are_diagnosed_never_erased()
   rejected({ unlockedCourses = { 0, 1 }, lifetimeSteps = 0, lifetimeWatts = 0 }, "a missing version fails")
   rejected(validBucket({ lifetimeSteps = math.huge }), "an infinite lifetime step count fails")
   rejected(validBucket({ lifetimeSteps = 1.5 }), "a fractional lifetime step count fails")
+  rejected(validBucket({ lifetimeSteps = 10000000 }), "a lifetime step count above the retail cap fails")
   rejected(validBucket({ lifetimeWatts = -1 }), "negative lifetime Watts fail")
   rejected(validBucket({ unlockedCourses = { 0, 0 } }), "duplicate unlocked courses fail")
   rejected(validBucket({ unlockedCourses = { 1, 0 } }), "unsorted unlocked courses fail")
@@ -166,9 +167,9 @@ function T.malformed_v2_economy_and_carry_fields_are_diagnosed()
     v2Active({
       activity = dowsing,
       nextActivityId = 2,
-      pendingReward = { activityId = 1, kind = "item", index = 1, itemKey = "POTION", bonusReceipt = 5 },
+      pendingReward = { activityId = 1, kind = "item", index = 11, itemKey = "POTION" },
     }),
-    "an ordinary item reward cannot carry an event receipt"
+    "a pending item beyond the ten ordinary rows fails"
   )
   rejectedActive(
     v2Active({
@@ -177,14 +178,15 @@ function T.malformed_v2_economy_and_carry_fields_are_diagnosed()
       pendingReward = {
         activityId = 1,
         kind = "catch",
-        index = 1,
+        index = 4,
         catchDescriptor = encounter,
         receiptSeed = 5,
-        bonusReceipt = 5,
       },
     }),
-    "an ordinary catch reward cannot carry an event receipt"
+    "a pending catch beyond the three ordinary encounters fails"
   )
+  rejectedActive(v2Active({ eventItem = "" }), "an empty event item slot fails")
+  rejectedActive(v2Active({ eventCatch = { species = "CHIKORITA" } }), "an incomplete event catch fails")
   rejectedActive(
     v2Active({
       activity = dowsing,
@@ -218,6 +220,10 @@ end
 function T.restore_rejects_unknown_fields_at_every_level()
   rejected(validBucket({ futureExtension = { schema = "probe-v3" } }), "an unknown bucket field fails")
   rejected(
+    validBucket({ active = v2Active(), retained = { items = {}, catches = {}, watts = 0 } }),
+    "an away stroll cannot coexist with retained gifts"
+  )
+  rejected(
     validBucket({ active = v2Active({ originalBox = 2, courseId = 1, steps = 3, futureNote = "keep" }) }),
     "an unknown active-stroll field fails"
   )
@@ -226,6 +232,18 @@ function T.restore_rejects_unknown_fields_at_every_level()
     "an unknown checkpoint field fails"
   )
   rejected(validBucket({ eventLog = { { kind = "bogus_event" } } }), "an unknown event-log kind fails")
+  rejected(
+    validBucket({ eventLog = { { kind = "dowsing_item", courseId = 0 } } }),
+    "an item event without its item key fails"
+  )
+  rejected(
+    validBucket({ eventLog = { { kind = "stroll_end", courseId = 0, steps = 0 } } }),
+    "a stroll-end event without its species fails"
+  )
+  rejected(
+    validBucket({ eventLog = { { kind = "stroll_start", courseId = 0, itemKey = "POTION" } } }),
+    "an event carrying a field outside its kind fails"
+  )
   rejected(
     validBucket({
       retained = { items = { "POTION", "ETHER", "P1", "P2" }, catches = {}, watts = 0 },
@@ -239,12 +257,11 @@ function T.restore_rejects_unknown_fields_at_every_level()
   rejected(validBucket({ eventLog = entries }), "an event log beyond the retail 24 entries fails")
 
   -- The party page sentinel (originalBox 18) restores, and known
-  -- retained/event-log fields round-trip whole.
+  -- active/event-log fields round-trip whole.
   local captured = State.restore(validBucket({
     unlockedCourses = { 0, 1 },
     active = v2Active({ originalBox = 18 }),
     eventLog = { { kind = "dowsing_item", courseId = 0, itemKey = "POTION" } },
-    retained = { items = { "ETHER" }, catches = {}, watts = 25 },
   })):capture()
   Assert.equal(captured.version, 4, "the current bucket version is four")
   Assert.equal(captured.active.originalBox, 18, "the party-page origin sentinel survives restore")
@@ -253,7 +270,10 @@ function T.restore_rejects_unknown_fields_at_every_level()
     { { kind = "dowsing_item", courseId = 0, itemKey = "POTION" } },
     "event entries survive"
   )
-  Assert.deepEqual(captured.retained, { items = { "ETHER" }, catches = {}, watts = 25 }, "retained gifts survive")
+  local retained = State.restore(validBucket({
+    retained = { items = { "ETHER" }, catches = {}, watts = 25 },
+  })):capture()
+  Assert.deepEqual(retained.retained, { items = { "ETHER" }, catches = {}, watts = 25 }, "retained gifts survive")
 end
 
 function T.reconcile_credits_delta_rebases_and_never_fabricates()
@@ -562,6 +582,7 @@ function T.reconcile_saturates_stroll_and_daily_step_caps()
   })
   Assert.equal(credited.active.steps, 9999999, "stroll steps saturate at the retail cap")
   Assert.equal(credited.active.dailySteps, 99999, "daily steps saturate at the retail cap")
+  Assert.equal(credited.lifetimeSteps, 9999999, "lifetime steps saturate at the retail cap")
   local ok = pcall(State.validateBucket, credited)
   Assert.isTrue(ok, "the saturated candidate still validates")
 end
@@ -663,9 +684,8 @@ function T.reconcile_tracks_hour_steps_with_and_without_a_companion()
   Assert.equal(idleCredited.hourSteps, 150, "idle samples still accrue hour steps")
 end
 
--- Event-course grants are idempotent and sorted; ordinary courses
--- are never granted out of band.
-function T.grant_course_unlocks_event_courses_once()
+-- Mystery Gift grants any catalog course id (0..26) idempotently and sorted.
+function T.grant_course_unlocks_catalog_courses_once()
   local bucket = validBucket()
   local granted = State.grantCourse(bucket, 21)
   Assert.isTrue(granted ~= nil, "the grant returns the unlocked bucket")
@@ -673,8 +693,11 @@ function T.grant_course_unlocks_event_courses_once()
   local again = State.grantCourse(granted, 21)
   Assert.isTrue(again ~= nil, "a repeated grant still succeeds")
   Assert.deepEqual(again.unlockedCourses, { 0, 1, 21 }, "a repeated grant changes nothing")
-  Assert.isNil(State.grantCourse(bucket, 19), "an ordinary course is never granted out of band")
+  local ordinary = State.grantCourse(bucket, 19)
+  Assert.isTrue(ordinary ~= nil, "an ordinary catalog course is grantable")
+  Assert.deepEqual(ordinary.unlockedCourses, { 0, 1, 19 }, "the ordinary course joins the unlocked set")
   Assert.isNil(State.grantCourse(bucket, 27), "an out-of-catalog course is never granted")
+  Assert.isNil(State.grantCourse(bucket, -1), "a negative course id is never granted")
 end
 
 function T.closed_session_refuses_further_actions_and_close_is_idempotent()

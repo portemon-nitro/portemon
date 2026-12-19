@@ -13,6 +13,7 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
 local FakeCache = require("tests.support.FakeCache")
 local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
+local Hashing = require("romdump.src.digest.Hashing")
 local ItemSources = require("romdump.src.config.ItemSources")
 local MonSources = require("romdump.src.config.MonSources")
 local NarcBuilder = require("tests.support.NarcBuilder")
@@ -703,10 +704,22 @@ function T.compiled_fixture_decodes_bitplanes_and_keys_icons_by_selector()
   Assert.equal(route.routeImageHeight, 24, "route scenes are 24 tall")
 
   local iconShades = { 0, 190, 118, 36 }
+  local pikachuIcon = nil
+  for _, icon in ipairs(manifest.walkerIcons) do
+    if icon.selector == "PIKACHU/f0" then
+      pikachuIcon = icon
+    end
+  end
+  Assert.notNil(pikachuIcon, "the Pikachu selector publishes")
+  assert(pikachuIcon ~= nil)
   Assert.equal(
-    assets["assets/generated/pokewalker/walker-icon-25-0.g4im"],
+    assets[pikachuIcon.frames[1].image],
     RasterEncoder.encode(32, 24, expectedPixels(32, 24, iconShades, MARKS)),
     "the walker icon bitplanes decode to the marked shades"
+  )
+  Assert.isTrue(
+    pikachuIcon.frames[1].image:match("^assets/generated/pokewalker/walker%-icon%-[0-9a-f]+%-0%.g4im$") ~= nil,
+    "walker icon paths derive from semantic content, not a raw archive member id"
   )
 
   local bySelector = {}
@@ -720,13 +733,21 @@ function T.compiled_fixture_decodes_bitplanes_and_keys_icons_by_selector()
     assert(icon ~= nil)
     return icon.frames[1].image
   end
-  local dir = "assets/generated/pokewalker/"
-  Assert.equal(firstFramePath("NONE/f0"), dir .. "walker-icon-0-0.g4im", "the empty species keys member zero")
-  Assert.equal(firstFramePath("BULBASAUR/f0"), dir .. "walker-icon-1-0.g4im", "the first species keys its member")
-  Assert.equal(firstFramePath("PIKACHU/f0"), dir .. "walker-icon-25-0.g4im", "Pikachu keys its species member")
-  Assert.equal(firstFramePath("UNOWN/f1"), dir .. "walker-icon-500-0.g4im", "the Unown form keys its form member")
-  Assert.equal(firstFramePath("BULBASAUR/egg"), dir .. "walker-icon-494-0.g4im", "the shared egg keys the egg member")
-  Assert.equal(firstFramePath("MANAPHY/egg"), dir .. "walker-icon-495-0.g4im", "the Manaphy egg keys its own member")
+  for _, selector in ipairs({
+    "NONE/f0",
+    "BULBASAUR/f0",
+    "PIKACHU/f0",
+    "UNOWN/f1",
+    "BULBASAUR/egg",
+    "MANAPHY/egg",
+  }) do
+    local path = firstFramePath(selector)
+    Assert.isTrue(
+      path:match("^assets/generated/pokewalker/walker%-icon%-[0-9a-f]+%-0%.g4im$") ~= nil,
+      "the selector's frame path carries content identity: " .. selector
+    )
+  end
+  Assert.isTrue(firstFramePath("BULBASAUR/f0") ~= firstFramePath("PIKACHU/f0"), "distinct icon content has distinct paths")
   Assert.equal(
     firstFramePath("ARCEUS/f5"),
     firstFramePath("ARCEUS/f0"),
@@ -1026,7 +1047,7 @@ local function syntheticManifest()
         selector = "BULBASAUR/f0",
         frames = {
           {
-            image = "assets/generated/pokewalker/walker-icon-0-0.g4im",
+            image = "assets/generated/pokewalker/walker-icon-0123456789abcdef-0.g4im",
             width = 32,
             height = 24,
             durationTicks = 8,
@@ -1186,6 +1207,24 @@ function T.cache_manifest_validation()
   end)
   Assert.notNil(err, "a mask without eight columns is rejected")
 
+  local infiniteFrequency = syntheticManifest()
+  infiniteFrequency.scores[0].events[1].frequency = math.huge
+  err = Assert.throws(function()
+    PokewalkerCache.assertManifest(infiniteFrequency)
+  end)
+  Assert.notNil(err, "a non-finite note frequency is rejected")
+
+  local references = {}
+  for _, path in ipairs(PokewalkerCache.referencedPaths(manifest)) do
+    references[path] = true
+  end
+  for courseId = 20, 26 do
+    Assert.isTrue(
+      references[manifest.courses[courseId].scene] == true,
+      "event course " .. courseId .. " scene is referenced"
+    )
+  end
+
   local zeroDuration = syntheticManifest()
   zeroDuration.scores[0].events[1].durationNumerator = 0
   err = Assert.throws(function()
@@ -1222,6 +1261,21 @@ function T.staged_bundle_publishes_a_ready_catalog()
   Assert.equal(catalog.courses[0].name, "Course 0", "the staged catalog loads back")
   Assert.equal(catalog.courses[19].requiredWatts, 190, "the last ordinary threshold loads back")
   Assert.equal(catalog.walkerIcons[1].selector, "BULBASAUR/f0", "the staged walker icon keeps its selector")
+end
+
+function T.missing_event_course_scene_blocks_readiness()
+  local cache = CacheFs.forVersion("soulsilver", FakeCache.new())
+  local marker = PokewalkerCache.marker("abc", "dep")
+  Assert.isTrue(
+    ResidentArtifactFixture.publish(cache, "pokewalker", "global", function(artifact)
+      return PokewalkerAssets.stage(artifact, syntheticBundle(marker))
+    end),
+    "the complete family publishes"
+  )
+  Assert.isTrue(PokewalkerCache.isReady(cache, marker), "ready after a complete publication")
+  local manifest = PokewalkerCache.loadCatalog(cache)
+  cache:remove(PokewalkerCache.manifestPath() and manifest.courses[26].scene)
+  Assert.isFalse(PokewalkerCache.isReady(cache, marker), "a missing event-course scene blocks readiness")
 end
 
 function T.catalog_readiness_ignores_rom_sha_but_requires_dep_hash_and_valid_marker()
@@ -1262,15 +1316,33 @@ function T.catalog_readiness_ignores_rom_sha_but_requires_dep_hash_and_valid_mar
 end
 
 function T.malformed_bundle_publishes_nothing()
+  local marker = PokewalkerCache.marker("abc", "dep")
   local cache = CacheFs.forVersion("soulsilver", FakeCache.new())
-  local bad = syntheticBundle(PokewalkerCache.marker("abc", "dep"))
+  local bad = syntheticBundle(marker)
   bad.manifest = { schema = PokewalkerCache.SCHEMA }
   Assert.throws(function()
     ResidentArtifactFixture.publish(cache, "pokewalker", "global", function(artifact)
       return PokewalkerAssets.stage(artifact, bad)
     end)
   end)
-  Assert.isNil(cache:read(PokewalkerCache.markerPath()), "no ready marker after rejection")
+  Assert.isNil(cache:read(PokewalkerCache.markerPath()), "no ready marker after manifest rejection")
+
+  local badSchema = syntheticBundle(marker)
+  badSchema.dependencies.schema = "bogus"
+  Assert.throws(function()
+    ResidentArtifactFixture.publish(cache, "pokewalker", "global", function(artifact)
+      return PokewalkerAssets.stage(artifact, badSchema)
+    end)
+  end)
+  Assert.isNil(cache:read(PokewalkerCache.markerPath()), "no ready marker after provenance rejection")
+
+  local badMarker = syntheticBundle("garbage")
+  Assert.throws(function()
+    ResidentArtifactFixture.publish(cache, "pokewalker", "global", function(artifact)
+      return PokewalkerAssets.stage(artifact, badMarker)
+    end)
+  end)
+  Assert.isNil(cache:read(PokewalkerCache.markerPath()), "no ready marker after malformed marker rejection")
 end
 
 function T.incomplete_family_never_replaces_a_ready_catalog()

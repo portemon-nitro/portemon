@@ -86,12 +86,27 @@ local streamCounter = 0
 ---@return string opaque unique lowercase hex stream identity
 local function newStreamId()
   streamCounter = streamCounter + 1
-  local parts = {}
-  for _ = 1, 16 do
-    parts[#parts + 1] = string.format("%x", math.random(0, 15))
+  local now = math.floor(os.time() or 0)
+  local clock = math.floor((os.clock() or 0) * 1000000)
+  local mono = 0
+  if type(love) == "table" and type(love.timer) == "table" and type(love.timer.getTime) == "function" then
+    local ok, value = pcall(love.timer.getTime)
+    if ok and type(value) == "number" then
+      mono = math.floor(value * 1000000)
+    end
   end
-  parts[#parts + 1] = string.format("%x", streamCounter % 16)
-  parts[#parts + 1] = string.format("%x", math.floor((os.time() or 0) % 16))
+  -- A fresh table's address adds process-local entropy without touching
+  -- Lua's shared math.random stream.
+  local address = tonumber(tostring({}):match("0x(%x+)") or "0", 16) or 0
+  local state = (now + clock * 131 + mono * 17 + address % 2147483647 + streamCounter * 1000003) % 2147483647
+  if state == 0 then
+    state = 1
+  end
+  local parts = {}
+  for _ = 1, 6 do
+    state = (state * 16807) % 2147483647
+    parts[#parts + 1] = string.format("%08x", state)
+  end
   return table.concat(parts)
 end
 
@@ -165,12 +180,16 @@ local function validateLedger(record)
   if type(record.historyGap) ~= "boolean" then
     return nil
   end
+  local sampleDay = dayStartOf(record.sampledAt)
+  if record.sealedBoundary > sampleDay then
+    return nil
+  end
   if type(record.ranges) ~= "table" then
     return nil
   end
   local ranges = {}
   for day, count in pairs(record.ranges) do
-    if not isNonnegativeInteger(day) or day % DAY_SECONDS ~= 0 or day < record.sealedBoundary then
+    if not isNonnegativeInteger(day) or day % DAY_SECONDS ~= 0 or day < record.sealedBoundary or day > sampleDay then
       return nil
     end
     if not isNonnegativeInteger(count) then
@@ -437,18 +456,14 @@ function StepSource:_beginNextRange()
   local requestId = self._nextRequestId
   local walker = self._walker
   if walker == nil then
-    self._fault = "step query could not start"
-    self._commitRequestedAt = nil
-    self._batch = nil
+    self:_abortBatch("step query could not start")
     return false
   end
   local ok, accepted = pcall(function()
     return walker:beginQuery(requestId, range.start * 1000, range.finish * 1000)
   end)
   if not ok or accepted ~= true then
-    self._fault = "step query could not start"
-    self._commitRequestedAt = nil
-    self._batch = nil
+    self:_abortBatch("step query could not start")
     return false
   end
   batch.awaiting = {
@@ -773,6 +788,9 @@ function StepSource:_tryInitialize()
   self._ledgerInvalid = false
   self._initializing = false
   self._lastAttemptAt = fresh.sampledAt
+  if self._simulated then
+    self._lastBatchComplete = true
+  end
   return true
 end
 

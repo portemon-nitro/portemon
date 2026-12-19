@@ -331,6 +331,43 @@ function T.unusable_save_card_is_not_selectable()
   mode:dispose()
 end
 
+function T.picker_notice_height_fits_long_wrapped_messages_inside_the_drawable()
+  local mode = newMode()
+  mode._entries = { pickerEntry("save-a", true) }
+  mode._pickerFocus = "save-a"
+  mode._error = string.rep("A long companion failure message ", 6)
+  local plan, placement = mode:pickerPlan()
+  local notice, viewport = nil, nil
+  MenuSurface.emit(plan, "cards", {
+    custom = function(op)
+      if op.name == "notice" then
+        notice = op
+      end
+    end,
+  })
+  Assert.notNil(notice, "the error notice publishes geometry")
+  Assert.isTrue(
+    notice.rect.y >= 0 and notice.rect.y + notice.rect.height <= placement.logicalHeight,
+    "the notice stays inside the logical drawable"
+  )
+  Assert.isTrue(notice.rect.height > 44, "a wrapped multi-line notice grows beyond the old fixed height")
+  local target = MenuSurface.targetById(plan, "save:save-a")
+  Assert.notNil(target, "cards still publish above a bounded notice")
+end
+
+function T.picker_surfaces_preparation_failure_instead_of_looping_silently()
+  local mode = newMode()
+  mode._assetRuntime = { preparationQueue = {}, decoded = {} }
+  mode:_preparePicker(1)
+  Assert.isTrue(
+    type(mode._pickerError) == "string" and mode._pickerError:find("unavailable", 1, true) ~= nil,
+    "a failed picker resource preparation is diagnosed"
+  )
+  local view = mode:view()
+  Assert.isTrue(tostring(view.error):find("unavailable", 1, true) ~= nil, "the picker view exposes that failure")
+  mode:dispose()
+end
+
 function T.picker_window_follows_focus_over_a_long_save_list()
   local mode = newMode()
   local entries = {}

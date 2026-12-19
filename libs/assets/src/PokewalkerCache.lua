@@ -247,7 +247,10 @@ local function assertScores(scores)
       )
       assert(isInteger(event.periodTicks) and event.periodTicks >= 1, "note period is present: " .. scoreId)
       assert(
-        type(event.frequency) == "number" and event.frequency >= 0 and event.frequency == event.frequency,
+        type(event.frequency) == "number"
+          and event.frequency >= 0
+          and event.frequency == event.frequency
+          and event.frequency < math.huge,
         "note frequency is exact: " .. scoreId
       )
       assert(type(event.legato) == "boolean", "note event carries legato: " .. scoreId)
@@ -437,7 +440,7 @@ function PokewalkerCache.referencedPaths(manifest)
       paths[#paths + 1] = path
     end
   end
-  for courseId = 0, 19 do
+  for courseId = 0, 26 do
     addPath(courses[courseId].scene)
   end
   -- Selectors sharing one retail source share its frame images, so the

@@ -416,6 +416,16 @@ function T.defeat_applies_the_capped_loss_once_with_frozen_retry()
     Assert.equal(driver:status().completed, true, "any edge after the loss returns home")
     Assert.isNil(session:view().active.activity, "the loss acknowledgement finishes the attempt")
     Assert.isNil(session:view().active.pendingReward, "a defeat offers no reward")
+    local lostEvents, fledEvents = 0, 0
+    for _, entry in ipairs(session:view().eventLog) do
+      if entry.kind == "radar_lost" then
+        lostEvents = lostEvents + 1
+      elseif entry.kind == "radar_fled" then
+        fledEvents = fledEvents + 1
+      end
+    end
+    Assert.equal(lostEvents, 1, "the defeat records one loss entry")
+    Assert.equal(fledEvents, 0, "the defeat does not also record a flee entry")
     driver.act:close()
     session:close()
   end
@@ -666,6 +676,7 @@ function T.full_catch_carry_uses_the_common_overflow()
   Assert.equal(status.phase, "overflow", "a full carry opens the common overflow picker")
   Assert.equal(status.pendingKind, "catch", "the picker names the catch kind")
   Assert.equal(status.slot, 1, "the picker starts on the middle slot")
+  driver:refresh()
   Assert.equal(pixel(driver.act:frame(), 24, 32), 3, "ball markers stand over the catch slots")
   driver:step({ center = true })
   Assert.equal(driver:status().completed, true, "replacing the middle slot completes the attempt")

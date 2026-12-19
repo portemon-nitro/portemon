@@ -167,18 +167,27 @@ function MainMenuLayout.compute(
     width = contentWidth,
     height = math.max(1, actionsTop - regionGap - margin),
   }
+  local cardsViewport = saveViewport
+  if hasCatalogError then
+    cardsViewport = {
+      x = saveViewport.x,
+      y = saveViewport.y + errorHeight + errorGap,
+      width = saveViewport.width,
+      height = math.max(1, saveViewport.height - errorHeight - errorGap),
+    }
+  end
 
   local totalCardsHeight = #saves * cardHeight + math.max(0, #saves - 1) * cardGap
-  local totalContentHeight = errorHeight + errorGap + totalCardsHeight
-  local maxOffset = math.max(0, totalContentHeight - saveViewport.height)
+  local totalContentHeight = totalCardsHeight
+  local maxOffset = math.max(0, totalContentHeight - cardsViewport.height)
   -- The retained offset survives resize verbatim in logical units: a
   -- viewport that grew can leave the offset past its own maximum until
   -- navigation or another resize moves it. Only invalid input clamps low.
   local offset = math.max(0, previousOffset or 0)
   local focusedIndex = focusIndex(saves, focus)
-  local focusedTop = errorHeight + errorGap + (focusedIndex - 1) * (cardHeight + cardGap)
+  local focusedTop = (focusedIndex - 1) * (cardHeight + cardGap)
   if focus.region == "saves" then
-    offset = ScrollViewport.reveal(offset, saveViewport.height, focusedTop, cardHeight)
+    offset = ScrollViewport.reveal(offset, cardsViewport.height, focusedTop, cardHeight)
   end
   offset = math.max(0, offset)
 
@@ -186,7 +195,7 @@ function MainMenuLayout.compute(
   local frameWidth = math.max(1, saveViewport.width - gutter)
 
   local cards = {}
-  local firstCardY = saveViewport.y + errorHeight + errorGap - offset
+  local firstCardY = cardsViewport.y - offset
   for index, save in ipairs(saves) do
     local id = saveId(save)
     local y = firstCardY + (index - 1) * (cardHeight + cardGap)
@@ -210,13 +219,14 @@ function MainMenuLayout.compute(
     cards[id] = { frame = frame, body = body, overflow = overflow }
   end
 
-  local scrollIndicators = ScrollMarks.layout(saveViewport, offset, maxOffset)
+  local scrollIndicators = ScrollMarks.layout(cardsViewport, offset, maxOffset)
 
   local result = {
     viewport = viewport,
     global = { region = actions[assert(globalActions[1]).id], actions = actions },
     saves = {
       viewport = saveViewport,
+      cardsViewport = cardsViewport,
       cards = cards,
       offset = offset,
       totalContentHeight = totalContentHeight,
@@ -227,8 +237,8 @@ function MainMenuLayout.compute(
   if hasCatalogError then
     result.catalogErrorRect = {
       x = saveViewport.x,
-      y = saveViewport.y - offset,
-      width = frameWidth,
+      y = saveViewport.y,
+      width = saveViewport.width,
       height = BASE_CATALOG_ERROR_HEIGHT,
     }
   end

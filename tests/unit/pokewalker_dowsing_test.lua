@@ -677,14 +677,19 @@ function T.malformed_course_rows_and_descriptor_fields_fail_loudly()
   Assert.isTrue(pcall(construct, Fixture.lcdCatalog(), Fixture.dowsingDescriptor()), "complete inputs construct")
 end
 
--- Bonus-course dowsing: a passed bonus roll offers the event item
--- through the found flow; a failed roll pays the flat Watts award
--- (attempts left times four plus two) and ends the attempt.
-function T.bonus_dowsing_offers_the_event_item_or_pays_watts()
-  local function bonusWorld(chance)
+-- Bonus-course dowsing: a passed bonus roll stores the event item
+-- immediately in the event slot; a miss or below-gate find pays the
+-- flat Watts award and shows the received panel until acknowledged.
+function T.bonus_dowsing_stores_the_event_item_or_pays_watts()
+  local function bonusWorld(chance, minimumSteps)
     local courses = Fixture.courses()
     courses[0].bonus = {
-      item = { item = "GREAT_BALL", minimumSteps = 0, chance = chance, receipt = 7 },
+      item = {
+        item = "GREAT_BALL",
+        minimumSteps = minimumSteps or 0,
+        chance = chance,
+        receipt = 7,
+      },
     }
     local world = Fixture.newWorld({ total = 0 })
     local session = world:openOffline({ courses = courses })
@@ -700,10 +705,15 @@ function T.bonus_dowsing_offers_the_event_item_or_pays_watts()
   driver:confirmPatch(driver.hidden)
   local status = driver:finishReveal()
   Assert.equal(status.phase, "found", "the bonus item opens the found flow")
-  Assert.equal(session:view().active.pendingReward.itemKey, "GREAT_BALL", "the found reward is the event item")
+  Assert.equal(status.pendingKind, "bonus_item", "the found flow names the event item")
+  Assert.isNil(session:view().active.pendingReward, "the event item is not a pending carry reward")
+  Assert.equal(session:view().eventItem, "GREAT_BALL", "the event item is stored in the event slot")
+  Assert.deepEqual(session:view().active.items, {}, "the ordinary item carry stays untouched")
+  Assert.deepEqual(session:view().bonusReceipts, { 7 }, "the reveal marks the bonus receipt")
+  Assert.equal(messageIdAt(driver.act:frame(), 49), 24, "the found message fills the bottom strip")
   driver.act:step({ center = true })
-  Assert.deepEqual(session:view().active.items, { "GREAT_BALL" }, "accepting stores the event item")
-  Assert.deepEqual(session:view().bonusReceipts, { 7 }, "storing marks the bonus receipt")
+  Assert.equal(driver.act:status().completed, true, "acknowledgement returns home")
+  Assert.deepEqual(session:view().active.items, {}, "acknowledgement stores no ordinary carry item")
   driver.act:close()
   session:close()
 
@@ -711,12 +721,65 @@ function T.bonus_dowsing_offers_the_event_item_or_pays_watts()
   local wattsDriver = newDriver(wattsWorld, wattsSession)
   local before = wattsSession:view().active.watts
   wattsDriver:confirmPatch(wattsDriver.hidden)
-  local done = wattsDriver:finishReveal()
-  Assert.equal(done.phase, "done", "the failed bonus roll ends the attempt")
+  local found = wattsDriver:finishReveal()
+  Assert.equal(found.phase, "found", "the failed bonus roll stays on the received panel")
+  Assert.equal(found.pendingKind, "bonus_watts", "the received panel names the Watts award")
   Assert.equal(wattsSession:view().active.watts, before + 10, "the first-try award pays ten Watts")
   Assert.isNil(wattsSession:view().bonusReceipts[1], "no receipt is marked without the item")
+  Assert.isNil(wattsSession:view().eventItem, "no event item slot is occupied")
+  Assert.isNil(wattsSession:view().active.activity, "the award ends the attempt durably")
+  Assert.equal(messageIdAt(wattsDriver.act:frame(), 49), 15, "the received message fills the bottom strip")
+  wattsDriver.act:step({})
+  Assert.equal(wattsDriver.act:status().completed, false, "an idle poll keeps the received panel")
+  wattsDriver.act:step({ left = true })
+  Assert.equal(wattsDriver.act:status().completed, true, "acknowledgement returns home")
   wattsDriver.act:close()
   wattsSession:close()
+
+  local gatedWorld, gatedSession = bonusWorld(100, 200)
+  local gatedDriver = newDriver(gatedWorld, gatedSession)
+  local gatedBefore = gatedSession:view().active.watts
+  gatedDriver:confirmPatch(gatedDriver.hidden)
+  local gated = gatedDriver:finishReveal()
+  Assert.equal(gated.pendingKind, "bonus_watts", "a below-gate find awards Watts without rolling the item")
+  Assert.equal(gatedSession:view().active.watts, gatedBefore + 10, "the below-gate award pays the flat Watts")
+  gatedDriver.act:close()
+  gatedSession:close()
+end
+
+-- A refused durable write during a bonus reward freezes the exact
+-- operation and retries it on the next poll without rerolling.
+function T.bonus_dowsing_refusal_freezes_and_retries_the_same_reward()
+  local courses = Fixture.courses()
+  courses[0].bonus = {
+    item = { item = "GREAT_BALL", minimumSteps = 0, chance = 100, receipt = 7 },
+  }
+  local world = Fixture.newWorld({ total = 0 })
+  local session = world:openOffline({ courses = courses })
+  local departed = session:depart(0, 0, 0, session:view().revision, { observation = world.source:snapshot() })
+  Assert.isTrue(departed.ok, "setup departs: " .. tostring(departed.reason))
+  earn(world, session, 100)
+  local driver = newDriver(world, session)
+  driver:confirmPatch(driver.hidden)
+  world.wrappedStore.failSave = true
+  for _ = 1, 4 do
+    driver:refresh()
+  end
+  driver:advancePastScore()
+  driver:step({})
+  local frozen = driver.act:status()
+  Assert.equal(frozen.error, "save_error", "the refused bonus item freezes on the reveal boundary")
+  Assert.equal(frozen.phase, "reveal", "the frozen attempt stays on the valid reveal frame")
+  Assert.isNil(session:view().eventItem, "the refused write stores no event item")
+  world.wrappedStore.failSave = false
+  driver:step({})
+  local recovered = driver.act:status()
+  Assert.equal(recovered.phase, "found", "the retry lands the same bonus reward")
+  Assert.equal(recovered.pendingKind, "bonus_item", "the retried result is the event item")
+  Assert.equal(session:view().eventItem, "GREAT_BALL", "the event item slot fills after recovery")
+  Assert.deepEqual(session:view().bonusReceipts, { 7 }, "the receipt marks once")
+  driver.act:close()
+  session:close()
 end
 
 return { tests = T }

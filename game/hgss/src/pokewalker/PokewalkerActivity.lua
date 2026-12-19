@@ -46,6 +46,8 @@ local U32 = require("libs.codec.src.U32")
 ---@field private _encounters table<string, unknown>[] the fixed chosen trio rows
 ---@field private _encounterIndex integer? one-based chosen encounter (radar only)
 ---@field private _bonusItem { itemKey: string, minimumSteps: integer, chance: integer, receipt: integer }? unreceived event-course bonus item (dowsing only)
+---@field private _bonusWatts integer? event-course Watts award shown on the found panel
+---@field private _bonusCatch boolean whether the pending capture is the event-course encounter
 ---@field private _round integer? zero-based radar round
 ---@field private _roundCount integer? required radar rounds
 ---@field private _activePatch integer active radar patch 0..3
@@ -84,6 +86,7 @@ local SCORE_CRITICAL = 13
 local SCORE_ESCAPE = 14
 local SCORE_THROW = 15
 
+local MESSAGE_RECEIVED = 15
 local MESSAGE_SEARCH = 23
 local MESSAGE_FOUND = 24
 local MESSAGE_EMPTY = 25
@@ -277,6 +280,8 @@ function PokewalkerActivity.new(opts)
     _encounters = {},
     _encounterIndex = nil,
     _bonusItem = nil,
+    _bonusWatts = nil,
+    _bonusCatch = false,
     _round = nil,
     _roundCount = nil,
     _activePatch = 0,
@@ -473,14 +478,10 @@ function PokewalkerActivity:_initRadar(descriptor)
   )
   self._kind = "radar"
   self._encounters = copyCarry(descriptor.encounters)
-  local chanceDraw = nextDraw(self._rng)
-  self._rng = chanceDraw
-  local chanceRoll = chanceDraw % 100
   local encounterIndex = nil
-  -- The bonus encounter rolls ahead of the trio on the same shared
-  -- roll: met gates win the attempt (encounter four, three or four
-  -- rounds); a miss falls through to the ordinary trio search on
-  -- the same roll, exactly as the firmware branches.
+  -- The bonus encounter rolls first only inside its met step gate; a
+  -- miss falls through to a fresh ordinary chance draw, exactly as
+  -- the firmware branches.
   if descriptor.bonusEncounter ~= nil then
     local bonus = descriptor.bonusEncounter
     assert(type(bonus) == "table" and type(bonus.encounter) == "table", "a bonus radar attempt names its encounter")
@@ -488,31 +489,41 @@ function PokewalkerActivity:_initRadar(descriptor)
       type(bonus.minimumSteps) == "number" and type(bonus.chance) == "number" and type(bonus.receipt) == "number",
       "the bonus encounter carries its gates and receipt"
     )
-    if self._dailySteps >= bonus.minimumSteps and chanceRoll < bonus.chance then
-      encounterIndex = 4
-      local bonusRecord = {}
-      for key, item in pairs(bonus.encounter) do
-        bonusRecord[key] = item
+    if self._dailySteps >= bonus.minimumSteps then
+      local bonusDraw = nextDraw(self._rng)
+      self._rng = bonusDraw
+      if bonusDraw % 100 < bonus.chance then
+        encounterIndex = 4
+        local bonusRecord = {}
+        for key, item in pairs(bonus.encounter) do
+          bonusRecord[key] = item
+        end
+        self._encounters[4] = bonusRecord
+        assert(
+          framePair(self._visuals.encounterFrames[4]) and type(self._visuals.encounterStrips[4]) == "table",
+          "a bonus encounter needs its prepared frames and strip"
+        )
       end
-      self._encounters[4] = bonusRecord
+    end
+  end
+  if encounterIndex == nil then
+    local chanceDraw = nextDraw(self._rng)
+    self._rng = chanceDraw
+    local chanceRoll = chanceDraw % 100
+    for index = 1, 3 do
+      local row = self._encounters[index]
+      assert(type(row) == "table", "radar encounter rows are present in source order")
       assert(
-        framePair(self._visuals.encounterFrames[4]) and type(self._visuals.encounterStrips[4]) == "table",
-        "a bonus encounter needs its prepared frames and strip"
+        type(row.minimumSteps) == "number" and type(row.chance) == "number" and type(row.fixedFacing) == "boolean",
+        "radar encounter rows carry their selection fields"
       )
+      if self._dailySteps >= row.minimumSteps and chanceRoll < row.chance then
+        encounterIndex = index
+        break
+      end
     end
+    encounterIndex = encounterIndex or 3
   end
-  for index = 1, 3 do
-    local row = self._encounters[index]
-    assert(type(row) == "table", "radar encounter rows are present in source order")
-    assert(
-      type(row.minimumSteps) == "number" and type(row.chance) == "number" and type(row.fixedFacing) == "boolean",
-      "radar encounter rows carry their selection fields"
-    )
-    if encounterIndex == nil and self._dailySteps >= row.minimumSteps and chanceRoll < row.chance then
-      encounterIndex = index
-    end
-  end
-  encounterIndex = encounterIndex or 3
   local roundsDraw = nextDraw(self._rng)
   self._rng = roundsDraw
   self._encounterIndex = encounterIndex
@@ -625,10 +636,11 @@ end
 -- score (false for none) so a refused finish retries the same
 -- operation with the same cue. Success completes the attempt.
 ---@param scoreId integer|false|nil
+---@param reason string? terminal reason carried into the finish operation
 ---@return boolean committed
-function PokewalkerActivity:_tryFinish(scoreId)
+function PokewalkerActivity:_tryFinish(scoreId, reason)
   self._finishScore = scoreId
-  if self:_commit({ kind = "finish" }) then
+  if self:_commit({ kind = "finish", reason = reason }) then
     self._finishScore = nil
     if type(scoreId) == "number" then
       self._score:play(scoreId)
@@ -666,10 +678,29 @@ function PokewalkerActivity:_retryFrozen()
     end
     return true
   end
+  if operation.kind == "offer_bonus_item" then
+    if self:_commit(operation) then
+      self._offeredIndex = 11
+      self._pendingKind = "bonus_item"
+      self._phase = "found"
+      self._score:play(SCORE_FOUND)
+    end
+    return true
+  end
+  if operation.kind == "bonus_watts" then
+    if self:_commit(operation) then
+      self._bonusWatts = type(operation.amount) == "number" and operation.amount or nil
+      self._pendingKind = "bonus_watts"
+      self._phase = "found"
+      self._score:play(SCORE_FOUND)
+    end
+    return true
+  end
   if operation.kind == "offer_catch" then
     if self:_commit(operation) then
       self._pendingKind = "catch"
       self._offeredIndex = type(operation.index) == "number" and operation.index or nil
+      self._bonusCatch = operation.index == 4
       self._score:play(SCORE_CONFIRM)
       self:_enterBattlePhase("battle_capture_stars", 6)
     end
@@ -859,6 +890,7 @@ function PokewalkerActivity:_tryOfferCatch()
   if self:_commit({ kind = "offer_catch", index = index }) then
     self._pendingKind = "catch"
     self._offeredIndex = index
+    self._bonusCatch = index == 4
     self._score:play(SCORE_CONFIRM)
     self:_enterBattlePhase("battle_capture_stars", 6)
     return true
@@ -994,7 +1026,7 @@ function PokewalkerActivity:_stepBattle(edgesLeft, edgesCenter, edgesRight)
   end
   if phase == "battle_watts_lost" then
     if anyEdge then
-      self:_tryFinish(false)
+      self:_tryFinish(false, "defeated")
     end
     return
   end
@@ -1068,7 +1100,9 @@ function PokewalkerActivity:_stepBattle(edgesLeft, edgesCenter, edgesRight)
   end
   if phase == "battle_capture_confirm" then
     if atLimit and anyEdge then
-      if #self._catches >= MAX_CARRY then
+      if self._bonusCatch then
+        self:_complete()
+      elseif #self._catches >= MAX_CARRY then
         self._phase = "overflow"
         self._slot = 1
       elseif self:_commit({ kind = "resolve_reward", choice = "accept" }) then
@@ -1142,21 +1176,32 @@ function PokewalkerActivity:step(edges)
     if self._revealLeft == 0 and not self._score:active() then
       if self._selected == self._hidden then
         if self._bonusItem ~= nil then
-          -- Bonus-course dowsing: one roll against the event item's
-          -- gates; a miss pays the flat award instead of an item.
-          local draw = nextDraw(self._rng)
-          self._rng = draw
-          local roll = math.floor(draw / 8) % 256 % 100
-          if self._dailySteps >= self._bonusItem.minimumSteps and roll < self._bonusItem.chance then
+          -- Bonus-course dowsing: the step gate is checked before any
+          -- chance draw; a passed roll stores the event item, while a
+          -- miss or below-gate find awards the flat Watts and stays on
+          -- the received panel until acknowledged.
+          local offerItem = false
+          if self._dailySteps >= self._bonusItem.minimumSteps then
+            local draw = nextDraw(self._rng)
+            self._rng = draw
+            local roll = math.floor(draw / 8) % 256 % 100
+            offerItem = roll < self._bonusItem.chance
+          end
+          if offerItem then
             if self:_commit({ kind = "offer_bonus_item", index = 11 }) then
               self._offeredIndex = 11
-              self._pendingKind = "item"
+              self._pendingKind = "bonus_item"
               self._phase = "found"
               self._score:play(SCORE_FOUND)
             end
-          elseif self:_commit({ kind = "bonus_watts", amount = self._attempts * 4 + 2 }) then
-            self._score:play(SCORE_FOUND)
-            self:_complete()
+          else
+            local amount = self._attempts * 4 + 2
+            if self:_commit({ kind = "bonus_watts", amount = amount }) then
+              self._bonusWatts = amount
+              self._pendingKind = "bonus_watts"
+              self._phase = "found"
+              self._score:play(SCORE_FOUND)
+            end
           end
         else
           -- The offer commits before anything is revealed: on refusal
@@ -1196,14 +1241,19 @@ function PokewalkerActivity:step(edges)
     end
   elseif self._phase == "found" then
     if left or center or right then
-      local full = self._pendingKind == "catch" and #self._catches >= MAX_CARRY
-        or self._pendingKind ~= "catch" and #self._items >= MAX_CARRY
-      if full then
-        self._phase = "overflow"
-        self._slot = 1
-      elseif self:_commit({ kind = "resolve_reward", choice = "accept" }) then
+      if self._pendingKind == "bonus_item" or self._pendingKind == "bonus_watts" then
         self._score:play(SCORE_CONFIRM)
         self:_complete()
+      else
+        local full = self._pendingKind == "catch" and #self._catches >= MAX_CARRY
+          or self._pendingKind ~= "catch" and #self._items >= MAX_CARRY
+        if full then
+          self._phase = "overflow"
+          self._slot = 1
+        elseif self:_commit({ kind = "resolve_reward", choice = "accept" }) then
+          self._score:play(SCORE_CONFIRM)
+          self:_complete()
+        end
       end
     end
   elseif self._phase == "empty" then
@@ -1324,18 +1374,33 @@ function PokewalkerActivity:_composeDowsing(lcd)
     lcd:message(48, MESSAGE_SEARCH, ALL_BORDERS, false, self._uiFrame)
   elseif self._phase == "found" then
     lcd:blit(16 * self._selected + 4, 24, lcd:raster("treasure"))
-    if self._pendingKind == "catch" then
-      lcd:blit(0, 32, visuals.catchStrip)
+    if self._pendingKind == "bonus_watts" then
+      local watts = assert(self._bonusWatts, "a Watts reveal carries its amount")
+      lcd:nameFrame(false)
+      lcd:fillRect(1, 40, 94, 8, 0)
+      lcd:decimal(10, 32, watts, false)
+      lcd:blit(18, 32, lcd:raster("watts"))
+      lcd:message(
+        48,
+        MESSAGE_RECEIVED,
+        PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT,
+        true,
+        self._uiFrame
+      )
     else
-      lcd:blit(0, 32, visuals.itemStrip)
+      if self._pendingKind == "catch" then
+        lcd:blit(0, 32, visuals.catchStrip)
+      else
+        lcd:blit(0, 32, visuals.itemStrip)
+      end
+      lcd:message(
+        48,
+        MESSAGE_FOUND,
+        PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT,
+        true,
+        self._uiFrame
+      )
     end
-    lcd:message(
-      48,
-      MESSAGE_FOUND,
-      PokewalkerLcd.BORDER_BOTTOM + PokewalkerLcd.BORDER_LEFT + PokewalkerLcd.BORDER_RIGHT,
-      true,
-      self._uiFrame
-    )
   elseif self._phase == "empty" then
     lcd:message(48, MESSAGE_EMPTY, ALL_BORDERS, true, self._uiFrame)
     if self._attempts == 0 then

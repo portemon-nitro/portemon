@@ -120,9 +120,10 @@ local PokewalkerVisuals = require("game.hgss.src.pokewalker.PokewalkerVisuals")
 ---@field private _tick integer fixed-tick clock for feedback
 ---@field private _animTick integer fixed-tick clock for the LCD UI frame
 ---@field private _seenSteps integer? stroll steps last seen, to notice new steps
+---@field private _homeAnim { x: integer, small: boolean, movingRight: boolean, identity: string?, lastFrame: integer? }
 ---@field private _walkingUntil integer tick until which the home companion walks after new steps
 ---@field private _socialChecked boolean whether this opening already consumed its social offer check
----@field private _socialOffer { kind: string, expiresTick: integer }? pending social offer and its lapse tick
+---@field private _socialOffer { kind: string, elapsedTicks: integer, lastTick: integer }? pending social offer and its home-update countdown
 ---@field private _socialSequence { kind: string, frame: integer, result: { itemKey: string?, watts: integer?, species: string?, form: integer?, messageVariant: integer? }? }? accepted social reward sequence being paged
 ---@field private _heldButton ("left"|"center"|"right")? device button the pointer holds down
 ---@field private _flashButton ("left"|"center"|"right")? device button a key press just pressed
@@ -204,6 +205,12 @@ local COMMIT_TIMEOUT_TICKS = 600
 -- queue holds only the newest few poll payloads.
 local MAIN_POLL_TICKS = 2048
 local REFRESH_TICKS = 8192
+local WATCH_CLOCK_HZ = 32768
+local HOST_FIXED_HZ = 60
+-- One foreground HomeUpdate runs per Timer B1 poll (16 per second), so
+-- the firmware's 48-update social offer countdown spans 180 host ticks.
+local SOCIAL_OFFER_HOME_UPDATES = 0x30
+local SOCIAL_OFFER_FIXED_TICKS = SOCIAL_OFFER_HOME_UPDATES * MAIN_POLL_TICKS * HOST_FIXED_HZ / WATCH_CLOCK_HZ
 local SUSPEND_RETRY_TICKS = 12
 local ACTIVITY_RETRY_TICKS = 30
 local MAX_EDGE_QUEUE = 4
@@ -234,7 +241,12 @@ local BUTTON_FLASH_TICKS = 6
 -- Home companion motion: the resting companion stands large at the
 -- left edge of its band; a walking one paces the ground between the
 -- two edges, one step per second.
-local COMPANION_LEFT_X, COMPANION_RIGHT_X, COMPANION_STEP = 32, 64, 4
+local HOME_COMPANION_INITIAL_X = 32
+local HOME_COMPANION_LEFT_X = 32
+local HOME_COMPANION_ENTRY_RIGHT_X = 96
+local HOME_COMPANION_IDLE_RIGHT_X = 64
+local HOME_COMPANION_OFFSCREEN_X = 104
+local HOME_COMPANION_STEP = 4
 -- Pictogram menu items in device order; STATUS only while offered.
 local MENU_ITEMS = { "radar", "dowsing", "connect", "card", "items" }
 local CONNECT_MENU_INDEX = 3
@@ -249,6 +261,7 @@ local LCD_SCALE = PokewalkerDevice.LCD_RECT.width / 96
 -- one that opens the step-source status offers, and the reward page's
 -- NO that asks before declining.
 local STATUS_CHOICE = "status"
+local STATUS_CHOICE_ALIAS = "status_choice"
 local DECLINE_CHOICE = "decline"
 -- The cartridge message raster reading "Reward".
 local REWARD_MESSAGE = 66
@@ -435,6 +448,7 @@ function PokewalkerScreen.new(opts)
     _animTick = 0,
     _seenSteps = nil,
     _walkingUntil = 0,
+    _homeAnim = { x = 32, small = false, movingRight = false, identity = nil, lastFrame = nil },
     _socialChecked = false,
     _socialOffer = nil,
     _socialSequence = nil,
@@ -638,7 +652,7 @@ function PokewalkerScreen:_actions(view)
     end
   else
     actions[#actions + 1] = "depart"
-    if view.retained ~= nil then
+    if view.retained ~= nil or view.eventItem ~= nil or view.eventCatch ~= nil then
       actions[#actions + 1] = "receive_gifts"
     end
   end
@@ -735,13 +749,25 @@ end
 -- session decides it once a complete sample exists, the offer
 -- then rides a 48-tick countdown, and any lapse consumes the wake.
 function PokewalkerScreen:_checkSocialOffer()
-  if
-    self._phase ~= "home"
-    or self._socialChecked
-    or self._socialOffer ~= nil
-    or self._socialSequence ~= nil
-    or type(self._session.socialOffer) ~= "function"
-  then
+  local presentedHome = self._phase == "home"
+    and self._nav.page == "home"
+    and self._socialSequence == nil
+    and self._pendingCommit == nil
+    and self:_overlayText() == nil
+  if self._socialOffer ~= nil then
+    -- The firmware counts HomeUpdate calls, so time on sub-pages or in
+    -- a modal pauses the offer countdown.
+    if presentedHome then
+      local lastTick = self._socialOffer.lastTick or self._tick
+      self._socialOffer.elapsedTicks = (self._socialOffer.elapsedTicks or 0) + math.max(0, self._tick - lastTick)
+    end
+    self._socialOffer.lastTick = self._tick
+    if (self._socialOffer.elapsedTicks or 0) >= SOCIAL_OFFER_FIXED_TICKS then
+      self._socialOffer = nil
+    end
+    return
+  end
+  if not presentedHome or self._socialChecked or type(self._session.socialOffer) ~= "function" then
     return
   end
   local view = self:_view()
@@ -755,7 +781,7 @@ function PokewalkerScreen:_checkSocialOffer()
   if ok and type(offer) == "table" then
     self._socialChecked = true
     if offer.kind ~= nil then
-      self._socialOffer = { kind = offer.kind, expiresTick = self._tick + 48 }
+      self._socialOffer = { kind = offer.kind, elapsedTicks = 0, lastTick = self._tick }
     end
   end
 end
@@ -863,6 +889,22 @@ function PokewalkerScreen:_appearance(view)
   return appearance
 end
 
+---@param record { species: string?, form: integer? }?
+---@return boolean species keeps a fixed facing while walking
+function PokewalkerScreen:_fixedFacing(record)
+  if type(record) ~= "table" or type(record.species) ~= "string" then
+    return false
+  end
+  local names = self._names
+  if names == nil or type(names.monCatalog) ~= "table" then
+    return false
+  end
+  local ok, definition = pcall(function()
+    return names.monCatalog:species(record.species)
+  end)
+  return ok and type(definition) == "table" and definition.flip == true
+end
+
 -- The visible icon selector set for the current phase: every occupied
 -- slot of the selected box in the box phase, the selected occupant in
 -- the course phases, and the away companion whenever one is out.
@@ -907,6 +949,13 @@ function PokewalkerScreen:_visibleIconSelectors(view)
       if type(record) == "table" then
         demandSelector(record.species, record.form, false)
       end
+    end
+    local course = view.courses[view.active.courseId]
+    local bonus = type(course) == "table" and type(course.bonus) == "table" and course.bonus or nil
+    local bonusPokemon = bonus ~= nil and type(bonus.pokemon) == "table" and bonus.pokemon or nil
+    if bonusPokemon ~= nil and type(bonusPokemon.encounter) == "table" then
+      local record = bonusPokemon.encounter
+      demandSelector(record.species, record.form, false)
     end
   end
   return selectors
@@ -1214,6 +1263,12 @@ function PokewalkerScreen:_prepareActivityVisuals(view, pending, need)
       catchStrips[index] =
         compositor:strip(self:_speciesName(encounters ~= nil and encounters[index] or nil), 80, foundBorders)
     end
+    local course = view.courses[active.courseId]
+    local bonus = type(course) == "table" and type(course.bonus) == "table" and course.bonus or nil
+    local bonusPokemon = bonus ~= nil and type(bonus.pokemon) == "table" and bonus.pokemon or nil
+    if bonusPokemon ~= nil and type(bonusPokemon.encounter) == "table" then
+      catchStrips[4] = compositor:strip(self:_speciesName(bonusPokemon.encounter), 80, foundBorders)
+    end
     catchStrip = catchStrips[1] or blankStrip(80, foundBorders)
   end
   local slotStrips, catchSlotStrips = nil, nil
@@ -1476,7 +1531,11 @@ end
 function PokewalkerScreen:_activityApply(visuals)
   local function applyActivity(id, operation)
     local outcome = self._session:applyActivity(id, operation, self._session:view().revision)
-    if outcome.ok == true and operation.kind == "offer_item" and type(operation.index) == "number" then
+    if
+      outcome.ok == true
+      and (operation.kind == "offer_item" or operation.kind == "offer_bonus_item")
+      and type(operation.index) == "number"
+    then
       local strips = self._activityItemStrips
       if strips ~= nil and type(strips[operation.index]) == "table" then
         visuals.itemStrip = strips[operation.index]
@@ -1888,6 +1947,25 @@ function PokewalkerScreen:_beginRadar()
   if ready and visuals ~= nil then
     for index = 1, 3 do
       if not framePair(visuals.encounterFrames[index]) or type(visuals.encounterStrips[index]) ~= "table" then
+        ready = false
+      end
+    end
+  end
+  if ready and visuals ~= nil then
+    local course = view.courses[view.active.courseId]
+    local bonus = type(course) == "table" and type(course.bonus) == "table" and course.bonus or nil
+    local bonusPokemon = bonus ~= nil and type(bonus.pokemon) == "table" and bonus.pokemon or nil
+    local bonusEligible = false
+    if bonusPokemon ~= nil and view.eventCatch == nil then
+      bonusEligible = true
+      for _, owned in ipairs(view.bonusReceipts or {}) do
+        if owned == bonusPokemon.receipt then
+          bonusEligible = false
+        end
+      end
+    end
+    if bonusEligible then
+      if not framePair(visuals.encounterFrames[4]) or type(visuals.encounterStrips[4]) ~= "table" then
         ready = false
       end
     end
@@ -2692,7 +2770,7 @@ function PokewalkerScreen:_dispatch(actionId, action)
     return
   elseif actionId == "receive_gifts" then
     if
-      (view.active == nil and view.retained == nil)
+      (view.active == nil and view.retained == nil and view.eventItem == nil and view.eventCatch == nil)
       or (view.active ~= nil and (view.active.pendingReward ~= nil or view.active.activity ~= nil))
     then
       self._error = "Receiving gifts is unavailable right now"
@@ -3046,9 +3124,16 @@ function PokewalkerScreen:_cardPages(view)
       label = "Stroll ended: " .. species .. " " .. tostring(entry.steps or 0) .. " steps"
     elseif entry.kind == "dowsing_item" then
       label = "Dowsing found: " .. self:_itemName(entry.itemKey)
+    elseif entry.kind == "dowsing_bonus_item" then
+      label = "Bonus course found: " .. self:_itemName(entry.itemKey)
     elseif entry.kind == "radar_caught" then
       local species = type(entry.species) == "string" and self:_speciesName({ species = entry.species }) or "POKEMON"
       label = "Radar caught: " .. species
+    elseif entry.kind == "radar_caught_event" then
+      local species = type(entry.species) == "string"
+          and self:_speciesName({ species = entry.species, form = entry.form })
+        or "POKEMON"
+      label = "Bonus course caught: " .. species
     elseif entry.kind == "radar_fled" then
       label = "Radar: escaped"
     elseif entry.kind == "radar_lost" then
@@ -3086,20 +3171,77 @@ function PokewalkerScreen:_cardPages(view)
   return pages
 end
 
--- The home companion's pose: resting large at the left edge of its
--- band, or, after new steps, pacing small along the ground between the
--- band's edges one step a second, facing the way it walks.
+-- Advances the firmware home-entry/oscillation state on UI refresh
+-- boundaries: the large sprite walks 32..96 while motion is present,
+-- then the small sprite oscillates 32..64 every fourth UI frame and
+-- parks offscreen before the large sprite returns to rest.
+---@param view PokewalkerView
+function PokewalkerScreen:_advanceHomeAnim(view)
+  local anim = self._homeAnim
+  local active = view.active
+  if self._phase ~= "home" or active == nil or type(active.mon) ~= "table" then
+    anim.identity = nil
+    anim.lastFrame = nil
+    return
+  end
+  local identity = tostring(active.mon.personality or "")
+    .. ":"
+    .. tostring(active.mon.species)
+    .. ":"
+    .. tostring(active.mon.form)
+  if anim.identity ~= identity then
+    anim.identity = identity
+    anim.x = HOME_COMPANION_INITIAL_X
+    anim.small = false
+    anim.movingRight = false
+    anim.lastFrame = nil
+  end
+  local uiFrame = self:_uiFrame()
+  if anim.lastFrame == nil then
+    anim.lastFrame = uiFrame
+    return
+  end
+  while anim.lastFrame < uiFrame do
+    anim.lastFrame = anim.lastFrame + 1
+    local motion = self._walkingUntil ~= nil and self._tick < self._walkingUntil
+    if not anim.small then
+      if anim.movingRight then
+        anim.x = math.min(HOME_COMPANION_ENTRY_RIGHT_X, anim.x + HOME_COMPANION_STEP)
+        if anim.x >= HOME_COMPANION_ENTRY_RIGHT_X then
+          anim.small = true
+          anim.movingRight = false
+        end
+      else
+        anim.x = math.max(HOME_COMPANION_LEFT_X, anim.x - HOME_COMPANION_STEP)
+      end
+      if motion and anim.x <= HOME_COMPANION_LEFT_X then
+        anim.movingRight = true
+      end
+    elseif anim.lastFrame % 4 == 0 then
+      if anim.movingRight then
+        anim.x = math.min(HOME_COMPANION_IDLE_RIGHT_X, anim.x + HOME_COMPANION_STEP)
+        if anim.x >= HOME_COMPANION_IDLE_RIGHT_X then
+          anim.movingRight = false
+        end
+      else
+        anim.x = math.max(HOME_COMPANION_LEFT_X, anim.x - HOME_COMPANION_STEP)
+        if anim.x <= HOME_COMPANION_LEFT_X then
+          anim.movingRight = true
+        end
+      end
+      if not motion then
+        anim.x = HOME_COMPANION_OFFSCREEN_X
+        anim.small = false
+        anim.movingRight = false
+      end
+    end
+  end
+end
+
 ---@return { large: boolean, x: integer, facingRight: boolean }
 function PokewalkerScreen:_companionPose()
-  if self._tick >= self._walkingUntil then
-    return { large = true, x = COMPANION_LEFT_X, facingRight = false }
-  end
-  local span = (COMPANION_RIGHT_X - COMPANION_LEFT_X) / COMPANION_STEP
-  local step = math.floor(self:_uiFrame() / 4) % (2 * span)
-  if step < span then
-    return { large = false, x = COMPANION_LEFT_X + step * COMPANION_STEP, facingRight = true }
-  end
-  return { large = false, x = COMPANION_RIGHT_X - (step - span) * COMPANION_STEP, facingRight = false }
+  local anim = self._homeAnim
+  return { large = not anim.small, x = anim.x, facingRight = anim.small and anim.movingRight }
 end
 
 -- The transfers CONNECT starts, as offered now: the walk out or the
@@ -3117,6 +3259,8 @@ function PokewalkerScreen:_transfers(view)
   end
   local active = view.active
   local gifts = view.retained ~= nil
+    or view.eventItem ~= nil
+    or view.eventCatch ~= nil
     or (active ~= nil and (active.watts > 0 or #active.items > 0 or #active.catches > 0))
   if offered.receive_gifts and gifts then
     transfers[#transfers + 1] = "receive_gifts"
@@ -3193,6 +3337,9 @@ function PokewalkerScreen:_homeModel(view)
   local alert = offered.permission == true or offered.pin_shortcut == true
   local nav = self._nav
   local uiFrame = self:_uiFrame()
+  if self._socialSequence ~= nil then
+    return self:_socialModel(view)
+  end
   if nav.page == "status" then
     local labels = { permission = "ALLOW", pin_shortcut = "PIN" }
     local choices = {}
@@ -3209,9 +3356,6 @@ function PokewalkerScreen:_homeModel(view)
       return { page = "status", view = page }
     end
     return self:_choiceModel("status", page, choices)
-  end
-  if self._socialSequence ~= nil then
-    return self:_socialModel(view)
   end
   local reward = active ~= nil and active.pendingReward or nil
   if reward ~= nil then
@@ -3338,7 +3482,7 @@ function PokewalkerScreen:_homeModel(view)
   local frameIndex = self:_walkFrameIndex(view)
   if frameIndex ~= nil then
     companion = assert(self:_lcdRasters(view).companion)[frameIndex]
-    if pose.facingRight then
+    if pose.facingRight and not self:_fixedFacing(active ~= nil and active.mon or nil) then
       companion = PokewalkerLcd.mirror(companion)
     end
   end
@@ -3719,9 +3863,12 @@ function PokewalkerScreen:_targets(model)
       height = rect.height * LCD_SCALE,
     }
   end
+  local statusChoice = nil
   if model.actions ~= nil then
     for index, id in ipairs(model.actions) do
-      if id and id ~= STATUS_CHOICE then
+      if id == STATUS_CHOICE then
+        statusChoice = onPane(PokewalkerPages.choiceRect(model.view --[[@as PokewalkerTextPage]], index))
+      elseif id then
         targets[id] = onPane(PokewalkerPages.choiceRect(model.view --[[@as PokewalkerTextPage]], index))
       end
     end
@@ -3729,6 +3876,13 @@ function PokewalkerScreen:_targets(model)
   local alert = model.view ~= nil and PokewalkerPages.alertRect(model.view) or nil
   if alert ~= nil then
     targets[STATUS_CHOICE] = onPane(alert)
+  end
+  if statusChoice ~= nil then
+    if targets[STATUS_CHOICE] == nil then
+      targets[STATUS_CHOICE] = statusChoice
+    else
+      targets[STATUS_CHOICE_ALIAS] = statusChoice
+    end
   end
   return targets
 end
@@ -3854,9 +4008,9 @@ function PokewalkerScreen:_press(input)
     -- Any device button accepts the pending offer and is consumed
     -- by the acceptance, like the firmware's home press.
     local kind = self._socialOffer.kind
-    self._socialOffer = nil
     local outcome = self._session:acceptSocialOffer(kind, view.revision)
     if outcome.ok then
+      self._socialOffer = nil
       self._socialSequence = { kind = kind, frame = 1, result = outcome.result }
       self._error = nil
     else
@@ -3938,10 +4092,14 @@ end
 function PokewalkerScreen:_navTargetAt(x, y)
   local published = self._publishedView
   local targets = published ~= nil and published.targets --[[@as table<string, MenuSurface.Rect>]] or nil
-  for _, id in ipairs({ STATUS_CHOICE, DECLINE_CHOICE }) do
-    local rect = targets ~= nil and targets[id] or nil
+  for _, entry in ipairs({
+    { key = STATUS_CHOICE, id = STATUS_CHOICE },
+    { key = DECLINE_CHOICE, id = DECLINE_CHOICE },
+    { key = STATUS_CHOICE_ALIAS, id = STATUS_CHOICE },
+  }) do
+    local rect = targets ~= nil and targets[entry.key] or nil
     if rect ~= nil and x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height then
-      return id
+      return entry.id
     end
   end
   return nil
@@ -4338,7 +4496,7 @@ function PokewalkerScreen:_buildMenuPlan(view, status)
     table.sort(ids)
     for _, id in ipairs(ids) do
       -- Navigation choices route by hit testing, like the device buttons.
-      if id ~= STATUS_CHOICE and id ~= DECLINE_CHOICE then
+      if id ~= STATUS_CHOICE and id ~= STATUS_CHOICE_ALIAS and id ~= DECLINE_CHOICE then
         add(MenuSurface.control({
           id = "action:" .. id,
           layer = "rows",
@@ -4452,12 +4610,19 @@ end
 -- realized (no LCD art, or a host that refused the image) leaves the
 -- LCD blank rather than failing the screen.
 ---@param page PokewalkerPage
+---@return boolean
 function PokewalkerScreen:_presentPage(page)
   local compositor = self:_lcdCompositorInstance()
   if compositor == nil or not self:_stageLcdImage() then
-    return
+    self._displaySuspended = true
+    return false
   end
-  self:_uploadLcdFrame(PokewalkerPages.compose(compositor, page))
+  if not self:_uploadLcdFrame(PokewalkerPages.compose(compositor, page)) then
+    self._displaySuspended = true
+    return false
+  end
+  self._displaySuspended = false
+  return true
 end
 
 ---@return table<string, unknown>? the newly published view snapshot
@@ -4469,9 +4634,6 @@ function PokewalkerScreen:_publish()
     return (self:_domainStatus(self:_view()))
   end
   local view = self:_view()
-  if self._socialOffer ~= nil and self._tick > self._socialOffer.expiresTick then
-    self._socialOffer = nil
-  end
   local notice = self:_notice()
   if notice ~= self._noticeText then
     self._noticeText, self._noticeSince = notice, self._tick
@@ -4481,14 +4643,21 @@ function PokewalkerScreen:_publish()
     self._walkingUntil = self._tick + WALKING_TICKS
   end
   self._seenSteps = steps
+  self:_advanceHomeAnim(view)
   local measurement = self._measureDisplay()
   local publishKey = self:_planKey(view) .. "|" .. measurement.signature
-  if publishKey == self._publishKey and self._publishedView ~= nil then
+  local suspendedRetry = self._phase ~= "dowsing" and self._displaySuspended
+  if not suspendedRetry and publishKey == self._publishKey and self._publishedView ~= nil then
     return self._publishedView
   end
   local status, model = self:_domainStatus(view)
   if model.view ~= nil then
-    self:_presentPage(model.view)
+    if not self:_presentPage(model.view) then
+      model.notice = DISPLAY_NOTICE
+      if type(status.lcd) == "table" then
+        status.lcd.notice = DISPLAY_NOTICE
+      end
+    end
   end
   status.visualFrameIndex = self:_walkFrameIndex(view)
   local menuPlan = self:_buildMenuPlan(view, status)

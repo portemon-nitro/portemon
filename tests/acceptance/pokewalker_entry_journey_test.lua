@@ -227,22 +227,23 @@ function T.tests.standalone_route_skips_picker_for_one_save_and_resumes_the_last
   end
 end
 
-function T.tests.cross_version_selection_provisions_the_chosen_version(context)
+function T.tests.cross_version_selection_hands_off_the_requested_version(context)
   local harness = AcceptanceHarness.new()
   if #harness.versions < 2 then
     context:skip("cross-version companion selection needs a HeartGold ROM dump beside SoulSilver")
   end
-  local cacheFs, assetRuntime, release = Journey.assetRuntime(harness.versions[2])
+  local firstCache, firstRuntime, releaseFirst = Journey.assetRuntime(harness.versions[1])
   local ok, err = xpcall(function()
     local store = Journey.isolatedStore()
     local firstId = Journey.seedSave(store, templateRecord(harness.versions[1]), "FIRST")
     local secondId = Journey.seedSave(store, templateRecord(harness.versions[2]), "SECOND")
+    local source = Journey.countingSource(0, "ready")
     local mode = openMode({
       versionId = harness.versions[1],
-      cacheFs = cacheFs,
-      assetRuntime = assetRuntime,
+      cacheFs = firstCache,
+      assetRuntime = firstRuntime,
       store = store,
-      source = Journey.countingSource(0, "ready"),
+      source = source,
       lastSelectedSaveId = "save-missing",
       onResult = function() end,
     })
@@ -250,14 +251,43 @@ function T.tests.cross_version_selection_provisions_the_chosen_version(context)
     Assert.isTrue(type(view.picker) == "table", "two actionable saves across versions show the picker")
     mode:select(secondId)
     local selected = modeView(mode)
-    Assert.equal(selected.saveId, secondId, "the picker opens the chosen cross-version save")
-    Assert.equal(selected.versionId, harness.versions[2], "the chosen version is provisioned, never the origin version")
+    Assert.isNil(selected.saveId, "a foreign save never opens in the origin epoch's mode")
+    local request = mode:takePendingVersionRequest()
+    Assert.notNil(request, "the foreign selection records one App-owned version request")
+    Assert.equal(request.versionId, harness.versions[2], "the request names the save's version")
+    Assert.equal(request.saveId, secondId, "the request carries the exact chosen save")
+    Assert.equal(request.origin, "title", "the request preserves the route origin")
+    Assert.isNil(mode:takePendingVersionRequest(), "the version request is delivered exactly once")
+    mode:close()
+  end, debug.traceback)
+  releaseFirst()
+  if not ok then
+    error(err, 0)
+  end
+
+  local secondCache, secondRuntime, releaseSecond = Journey.assetRuntime(harness.versions[2])
+  local ok2, err2 = xpcall(function()
+    local store = Journey.isolatedStore()
+    local firstId = Journey.seedSave(store, templateRecord(harness.versions[1]), "FIRST")
+    local secondId = Journey.seedSave(store, templateRecord(harness.versions[2]), "SECOND")
+    local mode = openMode({
+      versionId = harness.versions[2],
+      cacheFs = secondCache,
+      assetRuntime = secondRuntime,
+      store = store,
+      source = Journey.countingSource(0, "ready"),
+      initialSaveId = secondId,
+      onResult = function() end,
+    })
+    local selected = modeView(mode)
+    Assert.equal(selected.saveId, secondId, "the handed-off epoch opens the exact chosen save")
+    Assert.equal(selected.versionId, harness.versions[2], "the opened session uses the save's own version")
     Assert.isTrue(selected.saveId ~= firstId, "the other save stays untouched")
     mode:close()
   end, debug.traceback)
-  release()
-  if not ok then
-    error(err, 0)
+  releaseSecond()
+  if not ok2 then
+    error(err2, 0)
   end
 end
 

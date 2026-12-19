@@ -129,8 +129,41 @@ function SaveCardPainter.draw(graphics, text, skin, card, rows, state, rowWidth)
   end
 end
 
+---@param text table<string, function>|nil
+---@return number
+function SaveCardPainter.lineHeight(text)
+  local shapedText = text --[[@as { fontDef: FieldFontDef|nil }|nil]]
+  return (shapedText and shapedText.fontDef and shapedText.fontDef.lineHeight) or FALLBACK_LINE_HEIGHT
+end
+
+---@param text table<string, function>|nil
+---@param message string
+---@param width number
+---@return string[]
+function SaveCardPainter.noticeLines(text, message, width)
+  if text ~= nil and type(text.textWidth) == "function" then
+    return wrap(text, message, width)
+  end
+  local approximated = {}
+  local lineWidth = math.max(1, math.floor(width / 7))
+  local line = nil
+  for word in message:gmatch("%S+") do
+    local candidate = line == nil and word or line .. " " .. word
+    if line ~= nil and #candidate > lineWidth then
+      approximated[#approximated + 1] = line
+      line = word
+    else
+      line = candidate
+    end
+  end
+  if line ~= nil then
+    approximated[#approximated + 1] = line
+  end
+  return approximated
+end
+
 -- A message card: the skinned card chrome with the message wrapped in the
--- error role from its top-left inset.
+-- error role from its top-left inset, clipped to the fitted line budget.
 ---@param graphics love.graphics
 ---@param text table<string, function>
 ---@param skin ProductMenuSkin
@@ -139,10 +172,21 @@ end
 function SaveCardPainter.drawNotice(graphics, text, skin, button, message)
   ProductMenuSkin.drawCard(graphics, skin, button, "normal", false, false)
   local rect = button.rect --[[@as { x: number, y: number, width: number, height: number }]]
-  local shapedText = text --[[@as { fontDef: FieldFontDef|nil }]]
-  local lineHeight = (shapedText.fontDef and shapedText.fontDef.lineHeight) or FALLBACK_LINE_HEIGHT
+  local lineHeight = SaveCardPainter.lineHeight(text)
   local x = rect.x + CARD_INSET
-  for index, line in ipairs(wrap(text, message, rect.width - CARD_INSET * 2)) do
+  local maxWidth = rect.width - CARD_INSET * 2
+  local maxLines = math.max(1, math.floor((rect.height - 12) / lineHeight))
+  local lines = SaveCardPainter.noticeLines(text, message, maxWidth)
+  local used = math.min(#lines, maxLines)
+  for index = 1, used do
+    local line = lines[index]
+    if index == used and #lines > maxLines and type(text.textWidth) == "function" then
+      local trimmed = line
+      while #trimmed > 1 and text:textWidth(trimmed .. "...") > maxWidth do
+        trimmed = trimmed:sub(1, #trimmed - 1)
+      end
+      line = trimmed .. "..."
+    end
     ProductMenuSkin.drawText(graphics, text, skin, "error", line, x, rect.y + 6 + (index - 1) * lineHeight)
   end
 end

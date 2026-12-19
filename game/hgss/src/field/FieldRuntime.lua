@@ -2312,6 +2312,10 @@ function FieldRuntime:_composeFieldServices(boot)
     if walkerCourses() == nil then
       return false
     end
+    local monService = self.monService
+    if monService == nil or monService:pcEmptySpace() < 5 or monService:storedMonCount() == 0 then
+      return false
+    end
     return walkerSourceAdmits()
   end
   self._walkerAvailable = walkerAvailable
