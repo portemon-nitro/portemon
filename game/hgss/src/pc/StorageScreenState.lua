@@ -133,6 +133,62 @@ local function encodeFact(value)
   end
 end
 
+local function encodeAddress(address)
+  if type(address) ~= "table" then
+    return "-"
+  end
+  return tostring(address.kind) .. ":" .. tostring(address.box) .. ":" .. tostring(address.slot)
+end
+
+local function encodeMonIdentity(mon)
+  if type(mon) ~= "table" then
+    return "-"
+  end
+  return table.concat({
+    tostring(mon.personality),
+    tostring(mon.species),
+    tostring(mon.form),
+    tostring(mon.nickname),
+    tostring(mon.isEgg),
+    tostring(mon.heldItem),
+    tostring(mon.iconKey),
+    tostring(mon.itemIconKey),
+  }, "|")
+end
+
+local function semanticCarryKey(carry)
+  if carry == nil then
+    return "-"
+  end
+  return table.concat({
+    tostring(carry.kind),
+    tostring(carry.action),
+    tostring(carry.holding == true),
+    tostring(carry.buttonOrigin == true),
+    encodeAddress(carry.source),
+    encodeMonIdentity(carry.mon),
+  }, ":")
+end
+
+local function semanticDragKey(drag)
+  if drag == nil then
+    return "-"
+  end
+  return table.concat({
+    tostring(drag.pointerId),
+    tostring(drag.kind),
+    tostring(drag.action),
+    encodeAddress(drag.source),
+    tostring(drag.sourceRevision),
+    tostring(drag.mode),
+    tostring((drag.panelLowered or 0) >= 1),
+    tostring(drag.panelSide),
+    tostring(drag.trayBefore),
+    tostring(drag.boxTrayBefore),
+    encodeMonIdentity(drag.mon),
+  }, ":")
+end
+
 function StorageScreenState.new(options)
   assert(type(options) == "table", "Storage opens with concrete collaborators")
   assert(
@@ -266,9 +322,10 @@ end
 
 -- Refreshes the private visible-box/party snapshot when its identity moved.
 -- The identity is the pair of live revisions plus the screen's active box, so
--- off-screen boxes never widen display reads. Publication is all-or-nothing:
--- every narrow read must succeed and the revisions must still match, otherwise
--- the prior complete contents stay in place for that attempt.
+-- off-screen boxes never widen display reads. The settled rows carry their
+-- derived icon keys, cached until the contents revision moves. Publication is
+-- all-or-nothing: every narrow read must succeed and the revisions must still
+-- match, otherwise the prior complete contents stay in place for that attempt.
 function StorageScreenState:_refreshContents()
   local current = self._contents
   if
@@ -294,6 +351,18 @@ function StorageScreenState:_refreshContents()
       party[slot + 1] = self._mons:partyMon(slot)
     end
     if boxRevision == self._mons:boxRevision() and partyRevision == self._mons:partyRevision() then
+      local catalog = self._mons:catalog()
+      local itemCatalog = self._bag:catalog()
+      for _, mon in ipairs(boxSlots) do
+        if mon ~= false then
+          mon.iconKey = storageIconKey(catalog, mon)
+          mon.itemIconKey = itemCatalog:item(mon.heldItem).icon
+        end
+      end
+      for _, mon in ipairs(party) do
+        mon.iconKey = storageIconKey(catalog, mon)
+        mon.itemIconKey = itemCatalog:item(mon.heldItem).icon
+      end
       self._contents = {
         boxRevision = boxRevision,
         partyRevision = partyRevision,
@@ -315,8 +384,9 @@ end
 -- Builds a transient display view from the retained contents plus live
 -- interaction state. Selection, menus, carry, release progress, editor drafts
 -- and transition ticks stay outside the revision-keyed contents, so they keep
--- advancing while the domain snapshot is unchanged. Every returned fact is a
--- detached copy; the retained rows never escape.
+-- advancing while the domain snapshot is unchanged. The view borrows the
+-- retained render rows through fresh slot arrays; public status() copies the
+-- projections before handing them to callers.
 -- Message bank 25 ids for refusals, by action and reason (resolvers ov14_021F685C,
 -- ov14_021F67B0 and ov14_021F68C0). Reasons without a source message stay silent.
 local REFUSAL_MESSAGES = {
@@ -589,11 +659,13 @@ end
 function StorageScreenState:_selectedInfo()
   local mon = self._carry and self._carry.mon
   if mon == nil then
+    local contents = assert(self._contents, "Storage selection info reads the current contents snapshot")
     local address = self:_address(self._focus)
     if address.kind == "party" then
-      mon = address.slot < self._mons:partyCount() and self._mons:partyMon(address.slot) or nil
+      mon = contents.party[address.slot + 1]
     else
-      mon = self._mons:boxMon(address.box, address.slot)
+      local row = contents.boxSlots[address.slot + 1]
+      mon = row ~= false and row or nil
     end
   end
   if mon == nil then
@@ -658,21 +730,11 @@ function StorageScreenState:_buildView()
   local contents = assert(self._contents, "Storage projection refreshes before building its view")
   local boxSlots = {}
   for index, mon in ipairs(contents.boxSlots) do
-    if mon == false then
-      boxSlots[index] = false
-    else
-      local shown = copy(mon)
-      shown.iconKey = storageIconKey(self._mons:catalog(), shown)
-      shown.itemIconKey = self._bag:catalog():item(shown.heldItem).icon
-      boxSlots[index] = shown
-    end
+    boxSlots[index] = mon
   end
   local party = {}
   for index, mon in ipairs(contents.party) do
-    local shown = copy(mon)
-    shown.iconKey = storageIconKey(self._mons:catalog(), shown)
-    shown.itemIconKey = self._bag:catalog():item(shown.heldItem).icon
-    party[index] = shown
+    party[index] = mon
   end
   local metadata = contents.metadata
   local transferGeneration = self._transferGeneration
@@ -706,7 +768,7 @@ function StorageScreenState:_buildView()
     boxTray = self:_boxTrayView(),
     release = self:_releaseView(),
     carry = copy(self._carry),
-    drag = copy(self._drag),
+    drag = self._drag,
     menu = copy(self._menu),
     editor = copy(self._editor),
     wallpaperUnlocks = copy(contents.unlocks),
@@ -969,6 +1031,22 @@ function StorageScreenState:_cursorView()
 end
 
 function StorageScreenState:_monVisual(address)
+  local contents = self._contents
+  if
+    contents ~= nil
+    and contents.boxRevision == self._mons:boxRevision()
+    and contents.partyRevision == self._mons:partyRevision()
+    and contents.activeBox == self._activeBox
+  then
+    if address.kind == "party" then
+      local mon = contents.party[address.slot + 1]
+      return mon ~= nil and copy(mon) or nil
+    end
+    if address.box == contents.activeBox then
+      local row = contents.boxSlots[address.slot + 1]
+      return row ~= false and row ~= nil and copy(row) or nil
+    end
+  end
   local mon = address.kind == "party" and self._mons:partyMon(address.slot)
     or self._mons:boxMon(address.box, address.slot)
   if mon == nil then
@@ -2112,8 +2190,8 @@ function StorageScreenState:_semanticKey()
     tostring(self._boxTray),
     tostring(self._trayBox),
     tostring(self._boxTrayChangeBox),
-    encodeFact(self._carry),
-    encodeFact(self._drag),
+    semanticCarryKey(self._carry),
+    semanticDragKey(self._drag),
     encodeFact(self._menu),
     encodeFact(self._editor),
     encodeFact(self._releaseCheck),
@@ -3783,6 +3861,19 @@ function StorageScreenState:updateFixed(events)
   self:_ensurePublished()
 end
 
+function StorageScreenState:_attachChildStatus(status)
+  if self._child ~= nil then
+    if self._childKind == "heldItemPicker" then
+      status.bagChildStatus = self._child:status()
+    elseif self._childKind == "summary" then
+      status.summaryChildStatus = self._child:status()
+    elseif self._childKind == "boxName" then
+      status.boxNameChildStatus = self._child:status()
+    end
+  end
+  return status
+end
+
 function StorageScreenState:status()
   local view = self:_ensurePublished()
   local status = {
@@ -3816,16 +3907,20 @@ function StorageScreenState:status()
     -- reference is read-only for composition and is never persisted.
     admittedParentView = self._admittedParentView,
   }
-  if self._child ~= nil then
-    if self._childKind == "heldItemPicker" then
-      status.bagChildStatus = self._child:status()
-    elseif self._childKind == "summary" then
-      status.summaryChildStatus = self._child:status()
-    elseif self._childKind == "boxName" then
-      status.boxNameChildStatus = self._child:status()
-    end
-  end
-  return status
+  return self:_attachChildStatus(status)
+end
+
+-- The narrow presentation snapshot the field update reads each tick: the
+-- published view, child status and active child kind without the detached
+-- slot projections public status() owns.
+function StorageScreenState:presentationStatus()
+  local view = self:_ensurePublished()
+  return self:_attachChildStatus({
+    childKind = self._childKind,
+    editor = self._editor,
+    visualView = view,
+    admittedParentView = self._admittedParentView,
+  })
 end
 
 --- Records the exact presented parent pair once the host admits it:

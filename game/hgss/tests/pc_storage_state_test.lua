@@ -6507,4 +6507,254 @@ function T.item_tray_holding_disables_tray_nodes()
   state:dispose()
 end
 
+-- Drag coordinates are paint-only: the published view and resolved plan
+-- stay in place while the live drag record follows the stylus.
+function T.drag_coordinate_moves_reuse_the_published_view_and_plan()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  local builds, prepares = 0, 0
+  local buildView = PcStorageState._buildView
+  state._buildView = function(self)
+    builds = builds + 1
+    return buildView(self)
+  end
+  local prepare = state._session.prepare
+  state._session.prepare = function(self, measurement, view)
+    prepares = prepares + 1
+    return prepare(self, measurement, view)
+  end
+  local ok, failure = pcall(function()
+    rawDown(state, PcStorageGeometry.boxSlotRect(4), "pen")
+    Assert.equal(state:status().phase, "carry", "the press picks the mon up")
+    local startedBuilds, startedPrepares = builds, prepares
+    Assert.isTrue(startedBuilds >= 1, "the drag start publishes the new carry")
+    local toX, toY = boxCenter(7)
+    state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
+    Assert.equal(builds, startedBuilds, "a coordinate-only drag move reuses the published view")
+    Assert.equal(prepares, startedPrepares, "a coordinate-only drag move reuses the resolved plan")
+    local drag = assert(state:status().visualView.drag, "the published view carries the live drag")
+    Assert.equal(drag.x, math.floor(toX), "the live drag follows the stylus")
+    Assert.equal(drag.y, math.floor(toY), "the live drag follows the stylus")
+  end)
+  state._buildView = buildView
+  state._session.prepare = prepare
+  state:dispose()
+  Assert.isTrue(ok, "drag coordinate publication: " .. tostring(failure))
+end
+
+-- The semantic publication key keeps drag identity and panel facts while
+-- excluding paint-only coordinates, and carry identity changes republish.
+function T.semantic_key_tracks_drag_and_carry_identity_without_coordinates()
+  local mons = monService()
+  addPartyMon(mons, 0x1234)
+  local state = PcStorageState.new(openOptions(mons, 0, "wide"))
+  local rect = PcStorageGeometry.partySlotRect(0, "left")
+  touchDownAt(state, rect, "pen")
+  local drag = assert(state._drag, "the party touch starts a deposit drag")
+  Assert.notNil(state:status().visualView.drag, "the drag publishes its record")
+  local semantic = state:_semanticKey()
+  local x, y = drag.x, drag.y
+  drag.x, drag.y = x + 4, y + 5
+  Assert.equal(state:_semanticKey(), semantic, "coordinate-only drag fields stay out of the semantic key")
+  drag.x, drag.y = x, y
+  local originalLowered = drag.panelLowered
+  drag.panelLowered = 1
+  Assert.isTrue(state:_semanticKey() ~= semantic, "lowering the party panel changes the semantic key")
+  drag.panelLowered = originalLowered
+  Assert.equal(state:_semanticKey(), semantic, "restoring the panel restores the key")
+  local originalTrayBefore = drag.trayBefore
+  drag.trayBefore = "right"
+  Assert.isTrue(state:_semanticKey() ~= semantic, "drag tray facts change the semantic key")
+  drag.trayBefore = originalTrayBefore
+  local builds = 0
+  local buildView = PcStorageState._buildView
+  state._buildView = function(self)
+    builds = builds + 1
+    return buildView(self)
+  end
+  local ok, failure = pcall(function()
+    local toX, toY = boxCenter(5)
+    state:updateFixed({ dragMoveTo(state, toX, toY, "pen") })
+    Assert.equal(builds, 1, "lowering the party panel republishes the view")
+    Assert.isTrue(state:status().visualView.partyPanelLowered, "the published view carries the lowered panel")
+    local loweredKey = state:_semanticKey()
+    state:updateFixed({ dragMoveTo(state, toX + 2, toY + 2, "pen") })
+    Assert.equal(state:_semanticKey(), loweredKey, "a latched panel keeps the semantic key stable")
+    Assert.equal(builds, 1, "sliding the lowered drag still reuses the published view")
+    state:updateFixed({ { type = "pointer_cancel", pointerId = "pen" } })
+    Assert.isTrue(builds > 1, "drag cancellation republishes the view")
+    Assert.isNil(state:status().visualView.drag, "the cancelled drag retires from the view")
+  end)
+  state._buildView = buildView
+  state:dispose()
+  Assert.isTrue(ok, "drag semantic publication: " .. tostring(failure))
+
+  local carryMons = monService()
+  storePartyMon(carryMons, 0, 0, 4)
+  local carryState = PcStorageState.new(openOptions(carryMons, 2, "wide"))
+  carryState:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
+  carryState:updateFixed({ { type = "confirm" } })
+  carryState:updateFixed({ { type = "confirm" } })
+  local carry = assert(carryState._carry, "the MOVE row holds the mon")
+  Assert.isTrue(carryState:status().carry.holding, "the held carry is marked")
+  local carryKey = carryState:_semanticKey()
+  local carryOk, carryFailure = pcall(function()
+    for _, field in ipairs({ "kind", "action", "holding", "buttonOrigin" }) do
+      local original = carry[field]
+      if field == "holding" or field == "buttonOrigin" then
+        carry[field] = not original
+      else
+        carry[field] = tostring(original) .. "-changed"
+      end
+      Assert.isTrue(carryState:_semanticKey() ~= carryKey, "carry " .. field .. " changes the semantic key")
+      carry[field] = original
+    end
+    Assert.equal(carryState:_semanticKey(), carryKey, "restoring the carry restores the key")
+    local originalSource = carry.source
+    carry.source = { kind = "party", slot = 0 }
+    Assert.isTrue(carryState:_semanticKey() ~= carryKey, "carry source changes the semantic key")
+    carry.source = originalSource
+    local originalIconKey = carry.mon.iconKey
+    carry.mon.iconKey = tostring(originalIconKey) .. "-changed"
+    Assert.isTrue(carryState:_semanticKey() ~= carryKey, "carry mon identity changes the semantic key")
+    carry.mon.iconKey = originalIconKey
+  end)
+  carryState:dispose()
+  Assert.isTrue(carryOk, "carry semantic publication: " .. tostring(carryFailure))
+end
+
+-- Semantic republishes reuse the revision snapshot's derived icon keys
+-- rather than re-running catalog lookups across all visible slots.
+function T.publications_reuse_cached_storage_icon_keys_until_contents_change()
+  local mons = monService()
+  local factory = CatalogFixture.makeFactory(0x61626364, mons:catalog())
+  local boxed = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))
+  storePartyMon(mons, 0, 0, 4)
+  local seeded = assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 5, mon = boxed } } }))
+  seeded.publish()
+  local catalog = mons:catalog()
+  local iconCalls = 0
+  local originalIconSelection = catalog.iconSelection
+  catalog.iconSelection = function(self, mon)
+    iconCalls = iconCalls + 1
+    return originalIconSelection(self, mon)
+  end
+  local ok, failure = pcall(function()
+    local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+    Assert.isTrue(iconCalls >= 2, "the initial contents snapshot resolves its icon keys")
+    local settled = iconCalls
+    state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
+    state:updateFixed({ { type = "confirm" } })
+    Assert.equal(iconCalls, settled, "semantic republishes reuse the cached icon keys")
+    local newcomer = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))
+    local drifted = assert(mons:preparePcChanges({
+      partyRevision = mons:partyRevision(),
+      boxRevision = mons:boxRevision(),
+    }, { boxUpdates = { { box = 0, slot = 6, mon = newcomer } } }))
+    drifted.publish()
+    state:updateFixed({})
+    Assert.isTrue(iconCalls > settled, "a contents revision resolves the new row's icon")
+    local afterRevision = iconCalls
+    state:updateFixed({ { type = "cancel" } })
+    Assert.equal(iconCalls, afterRevision, "overlay changes reuse the refreshed icon keys")
+    state:dispose()
+  end)
+  catalog.iconSelection = originalIconSelection
+  Assert.isTrue(ok, "cached icon projection: " .. tostring(failure))
+end
+
+-- Selection info and custody visuals read the settled contents snapshot
+-- while matching revisions/active box, falling back safely to the domain
+-- when the snapshot is stale.
+function T.custody_visuals_and_selection_info_reuse_the_contents_snapshot()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
+  local boxReads, partyReads, iconReads = 0, 0, 0
+  local catalog = mons:catalog()
+  local originalBoxMon, originalPartyMon = mons.boxMon, mons.partyMon
+  local originalIconSelection = catalog.iconSelection
+  mons.boxMon = function(self, box, slot)
+    boxReads = boxReads + 1
+    return originalBoxMon(self, box, slot)
+  end
+  mons.partyMon = function(self, slot)
+    partyReads = partyReads + 1
+    return originalPartyMon(self, slot)
+  end
+  catalog.iconSelection = function(self, mon)
+    iconReads = iconReads + 1
+    return originalIconSelection(self, mon)
+  end
+  local ok, failure = pcall(function()
+    local info = assert(state:_selectedInfo(), "the focused mon publishes its info")
+    Assert.equal(info.nickname, Mon.displayName(originalBoxMon(mons, 0, 4), catalog))
+    local visual = assert(state:_monVisual({ kind = "box", box = 0, slot = 4 }), "the occupied visual resolves")
+    Assert.notNil(visual.iconKey, "the cached visual carries its mon icon key")
+    Assert.notNil(visual.itemIconKey, "the cached visual carries its item icon key")
+    Assert.isNil(state:_monVisual({ kind = "box", box = 0, slot = 5 }), "an empty slot publishes no visual")
+    Assert.notNil(state:_monVisual({ kind = "party", slot = 0 }), "the party visual resolves")
+    Assert.equal(boxReads + partyReads, 0, "selection info and custody visuals reuse the settled contents")
+    Assert.equal(iconReads, 0, "cached icon keys need no catalog re-resolution")
+    local originalVisualNickname = visual.nickname
+    visual.nickname = "TAMPERED"
+    Assert.equal(
+      assert(state:_monVisual({ kind = "box", box = 0, slot = 4 })).nickname,
+      originalVisualNickname,
+      "mutating a custody visual never corrupts the cached contents snapshot"
+    )
+    local boxed = originalBoxMon(mons, 0, 4)
+    local drifted = assert(mons:preparePcChanges({
+      partyRevision = mons:partyRevision(),
+      boxRevision = mons:boxRevision(),
+    }, {
+      boxUpdates = {
+        { box = 0, slot = 4, mon = false },
+        { box = 0, slot = 5, mon = boxed },
+      },
+    }))
+    drifted.publish()
+    Assert.isNil(state:_monVisual({ kind = "box", box = 0, slot = 4 }), "a stale snapshot never hides a cleared occupant")
+    local moved = assert(state:_monVisual({ kind = "box", box = 0, slot = 5 }), "a stale snapshot falls back to the domain")
+    Assert.notNil(moved.iconKey, "fallback visuals still carry their mon icon key")
+    Assert.isTrue(boxReads > 0, "the stale snapshot reads the domain occupant")
+    local stored = assert(originalBoxMon(mons, 0, 5))
+    local storedNickname = stored.nickname
+    moved.nickname = "TAMPERED"
+    Assert.equal(assert(originalBoxMon(mons, 0, 5)).nickname, storedNickname, "fallback visuals stay detached from the domain")
+  end)
+  mons.boxMon = originalBoxMon
+  mons.partyMon = originalPartyMon
+  catalog.iconSelection = originalIconSelection
+  Assert.isTrue(ok, "contents snapshot reuse: " .. tostring(failure))
+  state:dispose()
+end
+
+-- The presentation snapshot borrows the published view and child facts
+-- without allocating detached slot projections; public status still detaches.
+function T.presentation_status_borrows_published_facts_without_slot_copies()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  Assert.isTrue(type(state.presentationStatus) == "function", "Storage publishes a presentation snapshot")
+  local presentation = assert(state:presentationStatus())
+  local published = state:_ensurePublished()
+  Assert.isTrue(presentation.visualView == published, "the snapshot borrows the exact published view")
+  Assert.isNil(presentation.boxSlots, "the presentation path allocates no detached box slots")
+  Assert.isNil(presentation.party, "the presentation path allocates no detached party rows")
+  Assert.isNil(presentation.carry, "the presentation path allocates no detached carry")
+  Assert.isNil(presentation.childKind, "browsing publishes no child kind")
+  local public = state:status()
+  Assert.isTrue(public.visualView == published, "public status still rides the published view")
+  Assert.isTrue(public.boxSlots ~= published.boxSlots, "public status detaches its box slot array")
+  Assert.isTrue(public.boxSlots[5] ~= published.boxSlots[5], "public status detaches each box row")
+  Assert.isTrue(public.party[1] ~= published.party[1], "public status detaches each party row")
+  state:dispose()
+end
+
 return { tests = T }

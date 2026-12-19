@@ -657,7 +657,7 @@ function FieldState:update(dt)
   if pcHost ~= nil and pcHost:isActive() then
     local handle = assert(pcHost:activeHandle(), "active PC host publishes its handle")
     local resources = assert(self.presentationResources, "PC presentation resources are unavailable")
-    local hostStatus = assert(pcHost:status(), "active PC host publishes its status")
+    local hostStatus = assert(pcHost:presentationStatus(), "active PC host publishes its presentation status")
     local ready, failure
     if hostStatus.app == "hallOfFame" then
       ready, failure = self:_prepareHallOfFameShowcase()

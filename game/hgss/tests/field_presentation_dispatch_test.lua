@@ -3560,4 +3560,62 @@ function T.menu_flow_easy_chat_routes_to_the_shared_editor_draw()
   end
 end
 
+-- The PC host exposes a narrow presentation snapshot for the per-tick
+-- preparation path: the child owns the lightweight facts, while the
+-- public status still publishes the full read-only child status.
+function T.pc_application_host_prefers_the_child_presentation_snapshot()
+  local fullCalls, presentationCalls = 0, 0
+  local visualView = { mode = 2 }
+  local child = {
+    updateFixed = function() end,
+    takeResult = function()
+      return nil
+    end,
+    status = function()
+      fullCalls = fullCalls + 1
+      return { heavy = true, mode = 2 }
+    end,
+    presentationStatus = function()
+      presentationCalls = presentationCalls + 1
+      return { childKind = "summary", visualView = visualView, editor = nil }
+    end,
+    dispose = function() end,
+  }
+  local host = PcApplicationHost.new({
+    createStorage = function()
+      return child
+    end,
+    createMailbox = function()
+      error("mailbox unused", 0)
+    end,
+    createPhotoAlbum = function()
+      error("photo album unused", 0)
+    end,
+    createHallOfFame = function()
+      error("Hall of Fame is unused", 0)
+    end,
+    createPokewalker = function()
+      error("companion is unused", 0)
+    end,
+  })
+  Assert.isTrue(type(host.presentationStatus) == "function", "the PC host publishes a presentation snapshot")
+  local handle = host:open({ app = "storage", mode = 2 })
+  local presentation = assert(host:presentationStatus(), "the open host publishes its presentation snapshot")
+  Assert.equal(presentation.app, "storage", "the snapshot names the active application")
+  Assert.isFalse(presentation.presentationReady, "the snapshot carries host readiness")
+  Assert.isTrue(presentation.visualView == visualView, "the snapshot borrows the child's published view")
+  Assert.equal(presentation.childKind, "summary", "the snapshot carries the active child kind")
+  Assert.isNil(presentation.heavy, "the presentation path never copies the full child status")
+  Assert.equal(presentationCalls, 1, "the snapshot delegates to the child presentation path")
+  Assert.equal(fullCalls, 0, "the presentation path never calls the full child status")
+  host:setPresentationReady(handle, true)
+  Assert.isTrue(assert(host:presentationStatus()).presentationReady, "the snapshot reflects ready admission")
+  local public = assert(host:status(), "the public host status still publishes")
+  Assert.isTrue(public.heavy == true, "public host status carries the full child status")
+  Assert.equal(public.app, "storage", "public host status names the active application")
+  Assert.equal(fullCalls, 1, "public host status reads the full child status once")
+  host:close(handle)
+  Assert.isNil(host:presentationStatus(), "a closed host publishes no presentation snapshot")
+end
+
 return { tests = T }

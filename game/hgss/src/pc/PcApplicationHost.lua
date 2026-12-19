@@ -60,6 +60,16 @@ local function disposeChild(child)
   end
 end
 
+local function composeStatus(active, childStatus)
+  local status = {}
+  for key, value in pairs(childStatus) do
+    status[key] = value
+  end
+  status.app = active.app
+  status.presentationReady = active.presentationReady
+  return status
+end
+
 function PcApplicationHost:open(request)
   assert(not self._disposed, "disposed PC application host cannot open a child")
   assert(self._active == nil, "a PC application already owns the script modal")
@@ -185,13 +195,24 @@ function PcApplicationHost:status()
   if active == nil then
     return nil
   end
-  local status = {}
-  for key, value in pairs(active.child:status()) do
-    status[key] = value
+  return composeStatus(active, active.child:status())
+end
+
+-- The narrow read-only snapshot the field preparation path consumes each
+-- tick. Children that publish a lightweight presentation projection answer
+-- directly; every other child publishes its full read-only status.
+function PcApplicationHost:presentationStatus()
+  local active = self._active
+  if active == nil then
+    return nil
   end
-  status.app = active.app
-  status.presentationReady = active.presentationReady
-  return status
+  local childStatus
+  if type(active.child.presentationStatus) == "function" then
+    childStatus = active.child:presentationStatus()
+  else
+    childStatus = active.child:status()
+  end
+  return composeStatus(active, childStatus)
 end
 
 function PcApplicationHost:draw(resources)
@@ -218,7 +239,7 @@ function PcApplicationHost:draw(resources)
   if active.app ~= "storage" or type(active.child.admitParentPresentation) ~= "function" then
     return
   end
-  if active.child:status().admittedParentView == nil then
+  if active.child:presentationStatus().admittedParentView == nil then
     return
   end
   active.child:draw(resources, false)
@@ -235,7 +256,7 @@ function PcApplicationHost:presentationPlan()
     if active.presentationReady then
       return active.child:presentationPlan(true)
     end
-    if active.child:status().admittedParentView == nil then
+    if active.child:presentationStatus().admittedParentView == nil then
       return nil
     end
     return active.child:presentationPlan(false)

@@ -117,6 +117,9 @@ function T.pc_presentation_failure_cancels_its_script_task_before_freezing_runti
   function host:status()
     return {}
   end
+  function host:presentationStatus()
+    return {}
+  end
   function host:setPresentationReady(_, _)
     return false
   end
