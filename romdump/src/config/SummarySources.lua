@@ -1730,8 +1730,8 @@ SummarySources.performanceNatureMods = {
 -- `MonMetCondition` and the notepad switch in the retail ROM. The
 -- first condition whose predicate holds selects the template; line
 -- numbers place each formatted run, with 0 meaning the run is absent.
--- Location predicates use packed map-section ids (normal mapsec,
--- 4000 + gift offset, 6000 + external offset). Every entry participates
+-- Location predicates use native map-section ids (normal mapsec,
+-- gift 2000 + offset, external 3000 + offset). Every entry participates
 -- in first-match runtime selection except entries flagged as closure
 -- helpers, which only document template inheritance for the compiler.
 -- Predicate classes are producer-side semantics: `egg`/`fateful`/`mine`
@@ -1905,7 +1905,6 @@ SummarySources.memoConditions = {
     egg = false,
     fateful = true,
     mine = true,
-    eggLocation = "hatched",
   },
   {
     key = "fatefulEggHatchedTraded",
@@ -1918,7 +1917,6 @@ SummarySources.memoConditions = {
     egg = false,
     fateful = true,
     mine = false,
-    eggLocation = "hatched",
   },
   {
     key = "eggHatchedGift",
@@ -1996,7 +1994,6 @@ SummarySources.memoConditions = {
     egg = true,
     fateful = true,
     mine = true,
-    eggLocation = "egg",
   },
   {
     key = "fatefulEggTraded",
@@ -2009,7 +2006,6 @@ SummarySources.memoConditions = {
     egg = true,
     fateful = true,
     mine = false,
-    eggLocation = "egg",
   },
   {
     key = "egg",
@@ -2022,7 +2018,6 @@ SummarySources.memoConditions = {
     egg = true,
     fateful = false,
     mine = true,
-    eggLocation = "egg",
   },
   {
     key = "eggTraded",
@@ -2035,7 +2030,6 @@ SummarySources.memoConditions = {
     egg = true,
     fateful = false,
     mine = false,
-    eggLocation = "egg",
   },
 }
 
@@ -2066,45 +2060,39 @@ SummarySources.memoFieldSemantics = {
 -- rather than the landmark binding.
 SummarySources.memoMigrationTemplates = { [64] = true }
 
--- Exact gift-egg origin set in display-consumer spelling, transcribing
--- the non-player egg sources of the gift landmark bank in bank order:
--- the traveling giver, the island, route, and city gifters, the mystery
--- zone, the egg researcher, and the lottery presenter. Day-care breeding
--- stays outside this set: bred eggs read the ordinary hatched branch.
--- Link-trade eggs and ranger-arrived eggs keep their own singleton
--- classes and never enter this set.
-SummarySources.memoGiftEggOrigins = { 4009, 4010, 4011, 4012, 4013, 4014 }
+-- Exact gift-egg origin set in native map-section ids, transcribing
+-- MonMetCondition's egg-hatched gift checks: link trade, the Day-Care
+-- couple, the traveling giver, Riley, Cynthia, Mr. Pokemon, and Primo.
+-- Mystery zone (2012) is not in the set, and a bred egg that hatched in
+-- the Day-Care's named location reads the ordinary hatched branch only
+-- after its egg receipt differs; current unhatched eggs ignore the
+-- receipt location unless fateful and ranger-arrived.
+SummarySources.memoGiftEggOrigins = { 2000, 2001, 2009, 2010, 2011, 2013, 2014 }
 
--- Packed map-section bases for the location predicates above, transcribing
--- the sub_02017FE4 pack table: normal mapsec ids pass through, gift ids
--- add 2000, external ids add 3000. The display consumer classifies the
--- synthetic 4000 range as gifts; both spellings resolve through the same
--- gift bank below.
+-- Native map-section bases, transcribing Mapsec_FromTypeAndIndex: normal
+-- mapsec ids pass through, gift ids start at 2000, external ids at 3000.
 SummarySources.memoLocationBases = { normal = 0, gift = 2000, external = 3000 }
 
--- Packed map-section ids for the location predicates above in the display
--- consumer's spelling: normal mapsec ids pass through, gift offsets add
--- 4000, external offsets add 6000. The source pack table uses 2000/3000
--- bases instead; see memoLocationBases above for the source spelling.
+-- Native map-section ids for the location predicates and landmark banks.
 SummarySources.memoLocations = {
   palPark = 55,
-  linkTrade = 4001,
-  linkTrade2 = 4002,
-  dayCareCouple = 4000,
-  travelingMan = 4009,
-  riley = 4010,
-  cynthia = 4011,
-  mrPokemon = 4013,
-  primo = 4014,
-  ranger = 6001,
-  mysteryZone = 4012,
-  farawayPlace = 6002,
-  kanto = 4003,
-  johto = 4004,
-  hoenn = 4005,
-  sinnoh = 4006,
-  dashes = 4007,
-  distantLand = 4008,
+  linkTrade = 2001,
+  linkTrade2 = 2002,
+  dayCareCouple = 2000,
+  travelingMan = 2009,
+  riley = 2010,
+  cynthia = 2011,
+  mrPokemon = 2013,
+  primo = 2014,
+  ranger = 3001,
+  mysteryZone = 2012,
+  farawayPlace = 3002,
+  kanto = 2003,
+  johto = 2004,
+  hoenn = 2005,
+  sinnoh = 2006,
+  dashes = 2007,
+  distantLand = 2008,
 }
 
 -- Characteristic messages by stat and lowest-IV remainder, transcribing

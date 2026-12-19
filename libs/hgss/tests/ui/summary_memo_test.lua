@@ -168,21 +168,27 @@ local function applyMemoFields(manifest, service, slot, fields)
       local eggValue = fields.eggLocation
       if eggValue == "none" then
         mon.egg.location = 0
-      elseif eggValue == "hatched" then
-        mon.egg.location = wildLocation(manifest)
-        if mon.egg.location == 0 then
-          mon.egg.location = 7
-        end
-      elseif eggValue == "giftSet" then
-        mon.egg.location = locations.giftEggOrigins[1]
-      elseif eggValue == "linkTrade2" then
-        mon.egg.location = locations.linkTrade2
-      elseif eggValue == "ranger" then
-        mon.egg.location = locations.ranger
-      elseif eggValue == "egg" then
-        mon.egg.location = 0
       else
-        error("unknown egg location class " .. tostring(eggValue), 0)
+        -- Every real egg receipt carries the egg date beside its location.
+        if mon.egg.date == nil then
+          mon.egg.date = CatalogFixture.metDate()
+        end
+        if eggValue == "hatched" then
+          mon.egg.location = wildLocation(manifest)
+          if mon.egg.location == 0 then
+            mon.egg.location = 7
+          end
+        elseif eggValue == "giftSet" then
+          mon.egg.location = locations.giftEggOrigins[1]
+        elseif eggValue == "linkTrade2" then
+          mon.egg.location = locations.linkTrade2
+        elseif eggValue == "ranger" then
+          mon.egg.location = locations.ranger
+        elseif eggValue == "egg" then
+          mon.egg.location = 0
+        else
+          error("unknown egg location class " .. tostring(eggValue), 0)
+        end
       end
     end
     if fields.metLocation ~= nil then
@@ -450,6 +456,23 @@ function T.migration_fateful_and_hatched_variants_follow_source_order()
   )
 end
 
+function T.hatched_fateful_gift_receipt_reads_the_fateful_hatched_branch()
+  local catalog = CatalogFixture.makeCatalog()
+  local service = openService(catalog, 0xB7B7B7B7)
+  gift(service, "CHIKORITA")
+  local manifest = SummaryPresentationFixture.manifest()
+  applyMemoFields(manifest, service, 0, {
+    traded = false,
+    fateful = true,
+    eggLocation = "giftSet",
+    metLocation = "wild",
+    metLevel = 5,
+  })
+  checkBranchLines(manifest, build(service, 0, nil, manifest), "fatefulEggHatched")
+  Assert.equal(manifest.memo.locations.linkTrade, 2001, "the published predicate uses the native gift mapsec")
+  Assert.equal(manifest.memo.locations.ranger, 3001, "the published ranger predicate uses the native external mapsec")
+end
+
 function T.fateful_link_trade_hatched_cases_follow_their_own_branches()
   local catalog = CatalogFixture.makeCatalog()
   local service = openService(catalog, 0xB6B6B6B6)
@@ -482,20 +505,23 @@ function T.current_eggs_follow_ownership_fateful_and_ranger_branches()
   gift(service, "EEVEE")
   gift(service, "TOTODILE")
   gift(service, "CHIKORITA")
+  gift(service, "EEVEE")
   local manifest = SummaryPresentationFixture.manifest()
   local function makeEgg(slot, fields)
     setMon(service, slot, function(mon)
       mon.isEgg = true
       mon.moves = {}
+      mon.egg.date = CatalogFixture.metDate()
     end)
     applyMemoFields(manifest, service, slot, fields)
   end
-  makeEgg(0, { traded = false, fateful = false, eggLocation = "egg" })
+  makeEgg(0, { traded = false, fateful = false, eggLocation = "giftSet" })
   makeEgg(1, { traded = true, fateful = false, eggLocation = "egg" })
   makeEgg(2, { traded = false, fateful = true, eggLocation = "egg" })
   makeEgg(3, { traded = true, fateful = true, eggLocation = "egg" })
   makeEgg(4, { traded = false, fateful = true, eggLocation = "ranger" })
-  local expectations = { "egg", "eggTraded", "fatefulEgg", "fatefulEggTraded", "fatefulEggArrived" }
+  makeEgg(5, { traded = false, fateful = true, eggLocation = "giftSet" })
+  local expectations = { "egg", "eggTraded", "fatefulEgg", "fatefulEggTraded", "fatefulEggArrived", "fatefulEgg" }
   for slot, expect in ipairs(expectations) do
     local facts = build(service, slot - 1, nil, manifest)
     Assert.isTrue(facts.isEgg, "the egg flag is observed")
@@ -519,14 +545,12 @@ function T.cleared_gift_egg_renders_its_receipt_date_without_a_meeting_date()
     "the setup gift enters the party"
   )
   local manifest = SummaryPresentationFixture.manifest()
-  local locations = assert(manifest.memo.locations, "the family carries memo locations")
-  setMon(service, 0, function(mon)
-    Assert.isNil(mon.met.date, "the setup gift clears its meeting record")
-    mon.egg.location = locations.giftEggOrigins[1]
-  end)
+  local giftEgg = service:partyMon(0)
+  Assert.isNil(giftEgg.met.date, "the setup gift clears its meeting record")
+  Assert.equal(giftEgg.egg.location, 2014, "the setup gift records its native gift receipt location")
   local facts = build(service, 0, nil, manifest)
   Assert.isTrue(facts.isEgg, "the gift stays an egg")
-  Assert.equal(facts.memo.condition, "eggGift", "the gift egg reads the gift branch")
+  Assert.equal(facts.memo.condition, "egg", "a non-fateful current egg reads the ordinary egg branch")
   Assert.equal(facts.identity.displayName, "EGG", "the unnamed gift keeps the localized egg label")
   Assert.equal(facts.identity.species, "EGG", "the gift portrait keeps the egg identity")
   local text = memoText(facts.memo.blocks)
@@ -1275,7 +1299,10 @@ function T.hatched_and_arrival_years_share_the_two_digit_rule_without_changing_b
     metLevel = 5,
   })
   local monthWord = labelOf(manifest, manifest.memo.months[9])
-  setMeetingYear(service, 0, 2000)
+  setMon(service, 0, function(mon)
+    mon.met.date.year = 2000
+    mon.egg.date.year = 2000
+  end)
   local hatched = build(service, 0, nil, manifest)
   Assert.equal(hatched.memo.condition, "eggHatchedGift", "the hatched gift keeps its branch")
   local hatchedBranch = findBranch(manifest, hatched.memo.condition)

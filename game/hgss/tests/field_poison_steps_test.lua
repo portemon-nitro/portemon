@@ -315,4 +315,66 @@ function T.tests.day_care_steps_feed_after_poison_and_before_the_encounter()
   Assert.deepEqual(order, {}, "a claiming cure tick ends the step before the Day Care feed and the encounter")
 end
 
+
+-- Safari runs before the Day Care step feed: an active visit counts the step
+-- ahead of the Day Care counters, and a spent final ball claims the step for
+-- the balls-out scene before any Day Care feed or hatch claim.
+function T.tests.safari_step_handling_precedes_the_day_care_feed()
+  local function orderRun(balls)
+    local order = {}
+    local runtime = poisonRuntime({ stepCount = 1 })
+    runtime.daycare = {
+      noteCommittedStep = function()
+        order[#order + 1] = "daycare"
+        return false
+      end,
+    }
+    runtime.safariZone = {
+      isActive = function()
+        return true
+      end,
+      noteSteps = function(_, count)
+        order[#order + 1] = "safari-note:" .. tostring(count)
+      end,
+      safariBalls = function()
+        return balls
+      end,
+      areaIndexAt = function()
+        return 0
+      end,
+      encounterSlots = function()
+        return {}
+      end,
+    }
+    runtime.scripts.scheduler = {
+      resolveComposition = function(_, key)
+        order[#order + 1] = "resolve:" .. key
+        return { key = key }
+      end,
+      foregroundEnvironmentId = function()
+        return nil
+      end,
+      createForeground = function(_, composed)
+        order[#order + 1] = "start:" .. composed.key
+      end,
+    }
+    runtime._encounters.attempt = function()
+      order[#order + 1] = "encounter"
+      return { kind = "none", reason = "test-miss" }
+    end
+    runtime:_consumeCommittedStep()
+    return order
+  end
+  Assert.deepEqual(
+    orderRun(5),
+    { "safari-note:1", "daycare", "encounter" },
+    "the safari visit counts the step before the Day Care feed"
+  )
+  Assert.deepEqual(
+    orderRun(0),
+    { "safari-note:1", "resolve:common.safari_balls_out", "start:common.safari_balls_out" },
+    "a spent final ball claims the step before the Day Care feed"
+  )
+end
+
 return T

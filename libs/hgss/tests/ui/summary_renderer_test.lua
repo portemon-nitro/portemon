@@ -922,6 +922,18 @@ function T.static_labels_draw_through_fixed_roles()
   assertRoleValue(eggSub, fixed.exitLabel, "SYN-CANCEL", family)
 end
 
+function T.egg_info_subpane_skips_the_cleared_identity_windows()
+  local record = facts({ isEgg = true })
+  record.identity.speciesName = nil
+  record.identity.types = nil
+  record.info.dexText = nil
+  local _, textCalls, _, portraits, shader, renderer = composition()
+  local family = manifest()
+  local bundle = readyBundle(family, textDouble(textCalls), portraits, shader, realizeVisuals(family), {})
+  local ok, err = pcall(renderer.drawPane, renderer, openStatus(record, "info"), "sub", bundle)
+  Assert.isTrue(ok, "an egg info sub-pane draws without the cleared identity facts: " .. tostring(err))
+end
+
 function T.unrelated_entries_never_move_placed_content()
   local _, firstCalls, _, firstPortraits, firstShader, firstRenderer = composition()
   local family = manifest()

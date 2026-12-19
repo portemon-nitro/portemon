@@ -528,9 +528,15 @@ function PartyView:details(record, projection)
   choice("ball", "Ball", origin.ball, ballOptions, "origin")
   local met = record.met
   integer("location", "Met location", met.location, 0, 65535, nil, "met")
-  integer("year", "Met year", met.date.year, 2000, 2255, nil, "met")
-  integer("month", "Met month", met.date.month, 1, 12, nil, "met")
-  integer("day", "Met day", met.date.day, 1, 31, nil, "met")
+  if type(met.date) == "table" then
+    integer("year", "Met year", met.date.year, 2000, 2255, nil, "met")
+    integer("month", "Met month", met.date.month, 1, 12, nil, "met")
+    integer("day", "Met day", met.date.day, 1, 31, nil, "met")
+  else
+    for _, entry in ipairs({ { "year", "Met year" }, { "month", "Met month" }, { "day", "Met day" } }) do
+      readonly(entry[1], entry[2], "Cleared")
+    end
+  end
   rows[#rows + 1] = {
     role = "integer value",
     targetId = "party:field:metLevel",
@@ -540,7 +546,7 @@ function PartyView:details(record, projection)
     editor = {
       kind = "integer",
       value = met.level,
-      min = 1,
+      min = 0,
       max = 100,
       base = "decimal",
       setter = "met",

@@ -70,6 +70,18 @@ local function splitIvDraw(draw)
   }
 end
 
+-- CalcMonLevelAndStats' Shedinja special case: its maximum and current
+-- health are always one regardless of the ordinary HP formula.
+---@param species string
+---@param derived { hp: integer }
+---@return integer
+local function conditionHp(species, derived)
+  if species == "SHEDINJA" then
+    return 1
+  end
+  return derived.hp
+end
+
 ---@param record table<string, unknown>
 ---@return table<string, unknown>
 function MonFactory:_finish(record)
@@ -147,10 +159,7 @@ function MonFactory:_normalRecord(request)
   local nature = Personality.nature(personality)
   local evs = { hp = 0, attack = 0, defense = 0, speed = 0, specialAttack = 0, specialDefense = 0 }
   local derived = Stats.calculate(form.baseStats, ivs, evs, request.level, nature)
-  local maxHp = derived.hp
-  if request.species == "SHEDINJA" then
-    maxHp = 1
-  end
+  local maxHp = conditionHp(request.species, derived)
 
   local record = {
     schema = Mon.SCHEMA,
@@ -337,7 +346,7 @@ function MonFactory:createBredEgg(request)
   mon.moves = moves
   local form = self._catalog:form(request.species, request.form)
   local derived = Stats.calculate(form.baseStats, mon.ivs, mon.evs, 1, Personality.nature(mon.personality))
-  mon.condition = { currentHp = derived.hp, effects = {} }
+  mon.condition = { currentHp = conditionHp(request.species, derived), effects = {} }
   return self:_finish(mon)
 end
 
@@ -395,7 +404,7 @@ function MonFactory:createHatchedMon(request)
     },
     ball = "POKE_BALL",
     location = egg.met.location,
-    terrain = egg.met.terrain,
+    terrain = 0,
     date = metDate or egg.egg.date,
     personality = personality,
   })
@@ -442,7 +451,7 @@ function MonFactory:createHatchedMon(request)
   mon.met = {
     location = egg.met.location,
     level = 0,
-    terrain = egg.met.terrain,
+    terrain = 0,
   }
   if metDate ~= nil then
     mon.met.date = { year = metDate.year, month = metDate.month, day = metDate.day }
@@ -451,7 +460,7 @@ function MonFactory:createHatchedMon(request)
   mon.nickname = nil
   local form = self._catalog:form(species, mon.form)
   local derived = Stats.calculate(form.baseStats, mon.ivs, mon.evs, 1, Personality.nature(personality))
-  mon.condition = { currentHp = derived.hp, effects = {} }
+  mon.condition = { currentHp = conditionHp(species, derived), effects = {} }
   return self:_finish(mon)
 end
 
@@ -579,7 +588,7 @@ function MonFactory:createNpcTrade(request)
   -- keeps its own full health from the values it now carries.
   local form = self._catalog:form(request.species, mon.form)
   local derived = Stats.calculate(form.baseStats, mon.ivs, mon.evs, request.level, Personality.nature(mon.personality))
-  mon.condition = { currentHp = derived.hp, effects = {} }
+  mon.condition = { currentHp = conditionHp(request.species, derived), effects = {} }
   return self:_finish(mon)
 end
 

@@ -249,6 +249,18 @@ local function hatchManifest()
     pictures = {
       heights = { ["PICHU/f0/male/plain"] = 32 },
       animations = { PICHU = { cryDelay = 20, steps = steps } },
+      motion = {
+        species = {
+          PICHU = { program = 0, delay = 0, totalTicks = 1 },
+        },
+        programs = {
+          [0] = {
+            samples = {
+              { durationTicks = 1, dx = 0, dy = 0, scaleX = 1, scaleY = 1, rotationTurns = 0, visible = true },
+            },
+          },
+        },
+      },
     },
     particles = { egg = particleSet, manaphy = particleSet },
   }

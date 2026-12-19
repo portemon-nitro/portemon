@@ -45,6 +45,17 @@ local function buildCatalog()
           },
           tmhm = { "IRON_TAIL", "THUNDER_WAVE" },
         },
+        -- Alternate forms still create with the base-form level-one learnset
+        -- (CreateMon runs before the form write), while their own machines
+        -- and shared-move learnset apply afterwards.
+        [1] = {
+          levelUpMoves = {
+            { level = 1, move = "TACKLE" },
+            { level = 5, move = "TAIL_WHIP" },
+            { level = 10, move = "THUNDER_WAVE" },
+          },
+          tmhm = { "IRON_TAIL" },
+        },
       },
     },
     PICHU = {
@@ -536,6 +547,16 @@ function T.moves_inherit_in_source_order()
       moveKeys(inherit(mother, father, "RATTATA")),
       { "TACKLE" },
       "only a Pichu inherits Volt Tackle"
+    )
+  end
+
+  do
+    local mother = parent({ species = "PIKACHU", personality = 0, moves = {} })
+    local father = parent({ species = "PIKACHU", personality = 200, moves = moveEntries({ "IRON_TAIL" }) })
+    Assert.deepEqual(
+      moveKeys(inherit(mother, father, "PIKACHU", 1)),
+      { "THUNDERSHOCK", "CHARM", "IRON_TAIL" },
+      "the initial learnset comes from base form zero while machines follow the egg form"
     )
   end
 end

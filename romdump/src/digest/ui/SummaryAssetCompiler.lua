@@ -1723,11 +1723,11 @@ local function normalizeMemoTemplate(key, msgId, template)
   return normalized
 end
 
--- Resolves packed locations to their landmark labels the way the source
+-- Resolves native map sections to their landmark labels the way the source
 -- landmark reader does: normal ids read the normal bank directly, gift
 -- and external ids read their own banks, and anything unmapped reads the
--- source out-of-range fallback (external bank message 2). The consumer
--- gift range keys the gift bank in source order beside the packed ids.
+-- source out-of-range fallback (external bank message 2). The gift bank
+-- keys both maps in native 2000-range source order.
 ---@param landmarks table<string, { names: string[], list: string[] }>
 ---@return table<string, unknown>
 local function compileLandmarkMaps(landmarks)
@@ -1741,7 +1741,7 @@ local function compileLandmarkMaps(landmarks)
   end
   local giftByLocation = {}
   for offset, name in ipairs(gift.names) do
-    giftByLocation[4000 + offset - 1] = name
+    giftByLocation[bases.gift + offset - 1] = name
     wildByLocation[bases.gift + offset - 1] = name
   end
   for offset, name in ipairs(external.names) do

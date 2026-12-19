@@ -498,7 +498,6 @@ function T.primitive_date_limits_and_move_validation_remain_owned_by_the_catalog
     { "day", 32 },
     { "location", 65536 },
     { "terrain", 256 },
-    { "level", 0 },
     { "level", 101 },
   }) do
     Assert.isFalse(draft:setMet(field[1], field[2]), "out-of-range met value should not enter the raw draft")
@@ -563,6 +562,31 @@ function T.primitive_date_limits_and_move_validation_remain_owned_by_the_catalog
   local invalidPp, ppError = ppDraft:validate()
   Assert.isNil(ppError)
   Assert.notNil(invalidPp)
+end
+
+function T.cleared_meeting_records_support_met_history_edits()
+  local catalog, context = CatalogFixture.makeCatalog(), nil
+  context = CatalogFixture.domainContext(catalog)
+  local factory = CatalogFixture.makeFactory(0xCAFE0001, catalog)
+  local egg = factory:createScriptEgg({
+    species = "PICHU",
+    profile = CatalogFixture.profile(),
+    location = 2014,
+    date = CatalogFixture.metDate(),
+  })
+  Assert.isNil(egg.met.date, "the fixture starts from the cleared meeting shape")
+  local draft = draftFor(egg, context)
+  Assert.isTrue(draft:setMet("level", 0), "the cleared meeting record accepts its legal level zero")
+  Assert.isTrue(draft:setMet("year", 2020), "a cleared meeting date becomes editable")
+  Assert.deepEqual(draft:record().met.date, { year = 2020, month = 1, day = 1 }, "date edits seed the source-valid date")
+  local valid, err = draft:validate()
+  Assert.isNil(err, "the dated record validates")
+  Assert.notNil(valid)
+
+  local normal = validMon(catalog, "CHIKORITA", 9)
+  local normalDraft = draftFor(normal, context)
+  Assert.isTrue(normalDraft:setMet("level", 0), "a dated meeting record accepts level zero")
+  Assert.isTrue(normalDraft:setMet("level", 100), "a dated meeting record accepts level one hundred")
 end
 
 return { tests = T }

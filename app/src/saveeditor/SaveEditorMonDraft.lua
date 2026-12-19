@@ -128,7 +128,7 @@ local function hasPrimitiveType(value, kind)
   elseif kind == "gender" then
     return type(value) == "number" and value % 1 == 0 and (value == 0 or value == 1)
   elseif kind == "level" then
-    return type(value) == "number" and value % 1 == 0 and value >= 1 and value <= Stats.MAX_LEVEL
+    return type(value) == "number" and value % 1 == 0 and value >= 0 and value <= Stats.MAX_LEVEL
   elseif kind == "year" then
     return type(value) == "number" and value % 1 == 0 and value >= 2000 and value <= 2255
   elseif kind == "month" then
@@ -633,6 +633,11 @@ function SaveEditorMonDraft:setMet(fieldId, value)
   end
   local dateKey = dateField(fieldId)
   if dateKey then
+    if type(self._record.met.date) ~= "table" then
+      -- A cleared meeting record restores from the minimum legal date when
+      -- any date component is edited; subsequent edits adjust from there.
+      self._record.met.date = { year = 2000, month = 1, day = 1 }
+    end
     if self._record.met.date[dateKey] ~= value then
       self._record.met.date[dateKey] = value
       self:_changed()

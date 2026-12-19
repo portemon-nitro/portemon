@@ -7597,25 +7597,13 @@ function FieldRuntime:_consumeCommittedStep()
   if self:_tickFieldPoison() == "survive" then
     return
   end
-  -- The one Day Care step feed: every occupied parent advances its stored step
-  -- counter once for this committed, unclaimed walking step, after the poison
-  -- tick and before any repel or encounter attempt. Loaded steps never reached
-  -- this seam, so this is the whole counter.
-  if self.daycare ~= nil then
-    if self.daycare:noteCommittedStep() then
-      self:_claimEggHatchStep()
-      return
-    end
-  end
-  local map = session.currentMap --[[@as table<string, unknown>]]
-  local method = self:_stepEncounterMethod(map, self.player)
   -- The native visit step counter advances on every committed step
-  -- inside a live visit, ahead of the repel wear-off claim below:
-  -- the visit counts the step even when the repel scene claims it.
-  -- A spent final ball claims the step for the native balls-out
-  -- close (FieldSystem_UpdateSafari) before any repel or encounter
-  -- work, and never queues a second close while one is already
-  -- scheduled through the receipt warp slot or this fallback.
+  -- inside a live visit, ahead of the Day Care feed and the repel wear-off
+  -- claim: the visit counts the step even when another owner claims it.
+  -- A spent final ball claims the step for the native balls-out close
+  -- (FieldSystem_UpdateSafari) before any Day Care, repel, or encounter
+  -- work, and never queues a second close while one is already scheduled
+  -- through the receipt warp slot or this fallback.
   if self.safariZone ~= nil and self.safariZone:isActive() then
     self.safariZone:noteSteps(1)
     if self.safariZone:safariBalls() == 0 then
@@ -7642,6 +7630,18 @@ function FieldRuntime:_consumeCommittedStep()
       return
     end
   end
+  -- The one Day Care step feed: every occupied parent advances its stored step
+  -- counter once for this committed, unclaimed walking step, after the poison
+  -- and Safari updates and before any repel or encounter attempt. Loaded steps
+  -- never reached this seam, so this is the whole counter.
+  if self.daycare ~= nil then
+    if self.daycare:noteCommittedStep() then
+      self:_claimEggHatchStep()
+      return
+    end
+  end
+  local map = session.currentMap --[[@as table<string, unknown>]]
+  local method = self:_stepEncounterMethod(map, self.player)
   -- One repel tick per committed step that reaches method resolution,
   -- matching the native per-step update: the encounter check below reads
   -- the post-decrement counter. The step that spends the last repel step

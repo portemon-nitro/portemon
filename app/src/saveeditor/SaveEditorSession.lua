@@ -14,6 +14,7 @@ local Mon = require("libs.mons.src.Mon")
 local NativeLegality = require("libs.mons.src.gen4.NativeLegality")
 local SaveEditorMonDraft = require("app.src.saveeditor.SaveEditorMonDraft")
 local PokegearState = require("libs.hgss.src.save.PokegearState")
+local DaycareState = require("libs.hgss.src.save.DaycareState")
 
 local SaveEditorSession = {}
 SaveEditorSession.__index = SaveEditorSession
@@ -408,6 +409,21 @@ function SaveEditorSession.new(options)
         })
     end
     error(partyError, 0)
+  end
+  if baseline.daycare ~= nil then
+    local daycareValid, daycareError = pcall(DaycareState.restore, baseline.daycare, function(mon)
+      return Mon.validate(mon, monValidationContext)
+    end)
+    if not daycareValid then
+      if Errors.is(daycareError) then
+        return nil,
+          Errors.new("SAVE_EDITOR_DAYCARE_INVALID", "The selected save's Day Care is invalid.", {
+            saveId = record.saveId,
+            reason = Errors.format(daycareError),
+          })
+      end
+      error(daycareError, 0)
+    end
   end
   local monService = newMonService(monServiceOptions, baseline.mons --[[@as table<string, unknown>]])
   local session = setmetatable({

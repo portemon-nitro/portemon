@@ -64,7 +64,7 @@ local function semanticMemo()
         },
       },
     },
-    locations = { palPark = 55, linkTrade = 4001, linkTrade2 = 4002, ranger = 6001, giftEggOrigins = { 4009 } },
+    locations = { palPark = 55, linkTrade = 2001, linkTrade2 = 2002, ranger = 3001, giftEggOrigins = { 2000, 2001, 2009, 2010, 2011, 2013, 2014 } },
     migrationRegions = { heartgold = "synRegion", soulsilver = "synRegion" },
   }
 end

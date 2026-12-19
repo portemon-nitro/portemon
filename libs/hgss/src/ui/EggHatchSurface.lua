@@ -513,11 +513,39 @@ function Renderer:_drawMain(status)
   if status.pictureVisible and self._picture ~= nil then
     local frameIndex = status.pictureFrame == 1 and 2 or 1
     local prepared = assert(self._picture.frames[frameIndex], "the hatched picture carries both portrait frames")
+    local centerX = 128 + (status.pictureXOffset or 0) + (status.pictureOffsetX or 0)
+    local centerY = assert(self._picture.centerY, "the hatched picture carries its centre y")
+      + (status.pictureOffsetY or 0)
+    local scaleX = status.pictureScaleX or 1
+    local scaleY = status.pictureScaleY or 1
+    local rotation = (status.pictureRotationTurns or 0) * math.pi * 2
+    local red, green, blue = 1, 1, 1
+    local blend = status.picturePaletteBlend
+    if type(blend) == "table" and type(blend.target) == "table" then
+      local k = (blend.coefficient or 0) / 16
+      red = 1 - k + k * (blend.target.r or 31) / 31
+      green = 1 - k + k * (blend.target.g or 31) / 31
+      blue = 1 - k + k * (blend.target.b or 31) / 31
+    end
+    lg.setColor(red, green, blue, 1)
+    if
+      type(lg.push) == "function"
+      and type(lg.pop) == "function"
+      and type(lg.translate) == "function"
+      and type(lg.rotate) == "function"
+      and type(lg.scale) == "function"
+      and (scaleX ~= 1 or scaleY ~= 1 or rotation ~= 0)
+    then
+      lg.push()
+      lg.translate(centerX, centerY)
+      lg.rotate(rotation)
+      lg.scale(scaleX, scaleY)
+      PreparedMenuVisual.drawPrepared(lg, prepared, { x = 0, y = 0 })
+      lg.pop()
+    else
+      PreparedMenuVisual.drawPrepared(lg, prepared, { x = centerX, y = centerY })
+    end
     lg.setColor(1, 1, 1, 1)
-    PreparedMenuVisual.drawPrepared(lg, prepared, {
-      x = 128 + status.pictureXOffset,
-      y = assert(self._picture.centerY, "the hatched picture carries its centre y"),
-    })
   end
 
   local variant = self._variant

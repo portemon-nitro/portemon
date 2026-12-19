@@ -205,7 +205,7 @@ function T.withdraw_hands_out_the_parent_and_compacts_the_second_slot()
   Assert.equal(missingReason, "empty")
 end
 
-function T.step_advance_counts_every_parent_once_and_saturates()
+function T.step_advance_counts_every_parent_once_and_wraps_at_u32()
   local bucket = DaycareState.initial()
   bucket.slots[1] = { mon = mon("CHIKORITA"), steps = 0 }
   bucket.slots[2] = { mon = mon("TOTODILE"), steps = 0xFFFFFFFF }
@@ -214,7 +214,7 @@ function T.step_advance_counts_every_parent_once_and_saturates()
   Assert.isTrue(prepared.changed)
   prepared.publish()
   Assert.equal(state:steps(0), 1, "one committed step advances the first parent once")
-  Assert.equal(state:steps(1), 0xFFFFFFFF, "the unsigned counter saturates at its ceiling")
+  Assert.equal(state:steps(1), 0, "DaycareMon_AddSteps wraps the unsigned counter")
   local revision = state:revision()
   local empty = stateWith(nil)
   local preparedEmpty = assert(empty:prepareStepAdvance(empty:revision()))

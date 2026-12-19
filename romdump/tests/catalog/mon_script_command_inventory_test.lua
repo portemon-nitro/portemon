@@ -48,6 +48,8 @@ local EXPECTED_SOURCE_MEMBERS = {
   [659] = "mon",
   [701] = "mon",
   [621] = "starter",
+  [652] = "mon",
+  [656] = "mon",
 }
 
 local function join(inventory, catalog)
@@ -56,6 +58,16 @@ local function join(inventory, catalog)
     joined[opcode] = { inventory = record, catalog = catalog[opcode] }
   end
   return joined
+end
+
+function T.tutor_commands_match_the_mon_inventory_and_feature()
+  local members = join(MonScriptCommands.byOpcode, ScriptCommands.byOpcode)
+  for _, opcode in ipairs({ 652, 653, 654, 655, 656 }) do
+    local row = assert(members[opcode], "tutor command " .. opcode .. " has an inventory and catalog row")
+    Assert.equal(row.inventory.category, "mon", "tutor commands belong to the mon family")
+    Assert.equal(row.catalog.feature, "mons", "tutor commands carry the mon feature tag")
+    Assert.equal(row.catalog.disposition, "supported", "tutor commands are supported")
+  end
 end
 
 function T.inventory_shape_is_valid()

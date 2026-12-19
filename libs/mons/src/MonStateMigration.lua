@@ -163,13 +163,33 @@ function MonStateMigration.upgradeBucket(bucket, context)
     MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy bucket requires a party snapshot", {})
   end
   assert(type(party) == "table", "legacy party validated above")
+  for key in pairs(party) do
+    if key ~= "max" and key ~= "mons" then
+      MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy party carries an unknown field", { field = key })
+    end
+  end
+  if party.max ~= 6 then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy party capacity must be six", { max = party.max })
+  end
   if type(party.mons) ~= "table" then
     MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy bucket requires a party mon array", {})
   end
   assert(type(party.mons) == "table", "legacy party mons validated above")
+  local count = 0
+  for key, mon in pairs(party.mons) do
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > 6 or type(mon) ~= "table" then
+      MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy party mon array is invalid", {})
+    end
+    count = math.max(count, key)
+  end
+  for index = 1, count do
+    if party.mons[index] == nil then
+      MonsErrors.raise(MonsErrors.SAVE_INVALID, "legacy party is sparse", {})
+    end
+  end
   local mons = {}
-  for index, mon in ipairs(party.mons) do
-    mons[index] = MonStateMigration.upgradeMon(mon, context)
+  for index = 1, count do
+    mons[index] = MonStateMigration.upgradeMon(party.mons[index], context)
   end
   local rows = {}
   for index = 1, #mons do

@@ -1419,6 +1419,26 @@ function T.move_overlay_refreshes_its_title_after_the_draft_move_changes()
   )
 end
 
+function T.party_details_present_cleared_meeting_records_without_crashing()
+  local _, view = structuredView()
+  local _, _, mon = structuredMon("EEVEE", 9)
+  mon.met = { location = 0, level = 0, terrain = 0 }
+  local Draft = require("app.src.saveeditor.SaveEditorMonDraft")
+  local projection = Draft.projectRecord(mon, { catalog = CatalogFixture.makeCatalog() })
+  local rowsById = {}
+  for _, row in ipairs(view:details(mon, projection).rows) do
+    rowsById[row.id] = row
+  end
+  Assert.notNil(rowsById.year, "a cleared meeting record still exposes its year row")
+  Assert.notNil(rowsById.month, "a cleared meeting record still exposes its month row")
+  Assert.notNil(rowsById.day, "a cleared meeting record still exposes its day row")
+  Assert.isNil(rowsById.year.editor, "a cleared date is read-only until restored")
+  Assert.equal(rowsById.year.value, "Cleared", "the cleared date state is explicit")
+  Assert.equal(rowsById.metLevel.value, 0, "a cleared meeting level is legal")
+  Assert.equal(rowsById.metLevel.editor.min, 0, "the met-level editor admits zero")
+  Assert.equal(rowsById.metLevel.editor.max, 100)
+end
+
 function T.party_details_project_held_item_and_ball_options_from_mixed_catalog()
   local _, _, mon, projection = structuredMon("EEVEE", 9)
   local root = ItemFixture.buildAssetRoot()

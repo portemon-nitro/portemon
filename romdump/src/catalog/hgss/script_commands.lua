@@ -5045,6 +5045,7 @@ return {
     },
     [652] = {
       classification = "continue_same_tick",
+      feature = "mons",
       disposition = "supported",
       name = "ScrCmd_GetTutorMoveListPageCount",
       widths = {
@@ -5055,6 +5056,7 @@ return {
     },
     [653] = {
       classification = "native_wait",
+      feature = "mons",
       disposition = "supported",
       name = "ScrCmd_MoveTutorChooseMove",
       widths = {
@@ -5066,6 +5068,7 @@ return {
     },
     [654] = {
       classification = "continue_same_tick",
+      feature = "mons",
       disposition = "supported",
       name = "ScrCmd_TutorMoveTeachInSlot",
       widths = {
@@ -5076,6 +5079,7 @@ return {
     },
     [655] = {
       classification = "continue_same_tick",
+      feature = "mons",
       disposition = "supported",
       name = "ScrCmd_TutorMoveGetPrice",
       widths = {
@@ -5085,6 +5089,7 @@ return {
     },
     [656] = {
       classification = "continue_same_tick",
+      feature = "mons",
       disposition = "supported",
       name = "ScrCmd_MonCanLearnHeadbuttFromTutor",
       widths = {

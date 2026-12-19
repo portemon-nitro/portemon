@@ -8,6 +8,7 @@
 
 local BinaryReader = require("libs.codec.src.BinaryReader")
 local Errors = require("libs.errors.src.Errors")
+local Hashing = require("romdump.src.digest.Hashing")
 local ItemSources = require("romdump.src.config.ItemSources")
 local MonSources = require("romdump.src.config.MonSources")
 local PokemonCareAssetSchema = require("libs.assets.src.PokemonCareAssetSchema")
@@ -66,16 +67,6 @@ end
 ---@param context table<string, unknown>?
 local function uiSourceError(message, context)
   sourceError("POKEMON_CARE_SOURCE_INVALID", message, context or {})
-end
-
----@param archive table<string, unknown>
----@param memberId integer
----@param role string
----@param dependencies table<string, unknown>[]
----@param archiveLabel string
----@return string
-local function readMember(archive, memberId, role, dependencies, archiveLabel)
-  return UiAssetHelpers.readMember(archive, memberId, role, dependencies, archiveLabel, uiSourceError)
 end
 
 -- ReadFromPersonalPmsNarc: one u16 per species at species * 2.
@@ -329,7 +320,23 @@ local function readTrades(romFs, dependencies)
   local trades = {}
   for tradeId = 0, TRADE_TABLE.count - 1 do
     local role = "trade-" .. tradeId
-    local member = readMember(archive, tradeId, role, dependencies, "trade-table")
+    -- NPCTrade records are raw fixed structs, not compressed G2D members, so
+    -- they are read without the LZ10 first-byte probe.
+    local member, memberErr = archive:readMember(tradeId)
+    if member == nil then
+      return nil,
+        sourceError("POKEMON_CARE_SOURCE_INVALID", "the trade record is unreadable", {
+          table = TRADE_TABLE.path,
+          memberId = tradeId,
+          cause = tostring(memberErr),
+        })
+    end
+    assert(member ~= nil, "unreadable trade records fail above")
+    dependencies[#dependencies + 1] = {
+      name = "trade-table:member:" .. tradeId,
+      role = role,
+      sha1 = Hashing.sha1hex(member),
+    }
     if #member < TRADE_TABLE.entrySize then
       return nil,
         sourceError("POKEMON_CARE_SOURCE_TRUNCATED", "the trade record is shorter than its source layout", {

@@ -63,6 +63,17 @@ local function namingSubject(mons, slot0)
     mon.species
 end
 
+---@param overworld table<string, unknown>
+local function restoreOverworld(overworld)
+  local phase = overworld:phase()
+  if phase == "absent" or phase == "leaving" then
+    if phase == "leaving" then
+      overworld:updateFixed()
+    end
+    overworld:restore()
+  end
+end
+
 ---@param spec table<string, unknown>
 ---@param ctx table<string, unknown>
 ---@return table<string, unknown>
@@ -77,12 +88,10 @@ function EggHatchTask.create(spec, ctx)
     })
   end
   assert(type(hatch) == "table", "the active hatch claim publishes its subject")
-  local overworld = service(ctx, "overworld")
-  overworld:leave()
   local subject = assert(hatch.subject, "the hatch claim carries its subject")
   local gender = subject.gender == "female" and "female" or "male"
   assert(type(subject.shiny) == "boolean", "the hatch subject carries its portrait palette flag")
-  care:open({
+  local request = {
     kind = "hatch",
     variant = assert(subject.variant, "the hatch subject names its scene"),
     species = assert(subject.speciesId, "the hatch subject carries its native species identity"),
@@ -91,7 +100,14 @@ function EggHatchTask.create(spec, ctx)
     gender = gender,
     shiny = subject.shiny,
     nickname = assert(subject.nickname, "the hatch subject carries its default name"),
-  })
+  }
+  local overworld = service(ctx, "overworld")
+  overworld:leave()
+  local ok, err = pcall(care.open, care, request)
+  if not ok then
+    restoreOverworld(overworld)
+    error(err, 0)
+  end
   return {
     stage = STAGES.APPLICATION,
     slot = assert(hatch.slot, "the hatch claim carries its party slot"),
@@ -194,7 +210,10 @@ function EggHatchTask.poll(state, ctx)
   if state.stage == STAGES.NAMING then
     return pollNaming(state, ctx)
   end
-  assert(state.stage == STAGES.RESTORE or state.stage == STAGES.COMPLETE, "unknown hatch stage")
+  if state.stage == STAGES.COMPLETE then
+    return { complete = true, state = state, result = nil }
+  end
+  assert(state.stage == STAGES.RESTORE, "unknown hatch stage")
   service(ctx, "daycare"):releaseHatch()
   service(ctx, "overworld"):restore()
   state.stage = STAGES.COMPLETE
@@ -213,21 +232,33 @@ function EggHatchTask.cancel(state, reason, ctx)
   if ctx == nil or state.stage == STAGES.COMPLETE then
     return
   end
-  finishReceipt(state, ctx)
+  local receiptError = nil
+  if not state.finished then
+    local ok, err = pcall(finishReceipt, state, ctx)
+    if not ok then
+      receiptError = err
+    end
+  end
   closeChild(state, ctx, reason)
+  local naming = ctx.services and ctx.services.monNaming
+  if
+    type(naming) == "table"
+    and type(naming.isActive) == "function"
+    and naming:isActive()
+    and type(naming.close) == "function"
+  then
+    naming:close()
+  end
   local daycare = ctx.services and ctx.services.daycare
   if type(daycare) == "table" and type(daycare.releaseHatch) == "function" then
     daycare:releaseHatch()
   end
   local overworld = ctx.services and ctx.services.overworld
   if type(overworld) == "table" then
-    local phase = overworld:phase()
-    if phase == "absent" or phase == "leaving" then
-      if phase == "leaving" then
-        overworld:updateFixed()
-      end
-      overworld:restore()
-    end
+    restoreOverworld(overworld)
+  end
+  if receiptError ~= nil then
+    error(receiptError, 0)
   end
 end
 

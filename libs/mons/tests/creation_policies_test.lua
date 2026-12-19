@@ -256,4 +256,71 @@ function T.script_gift_alternate_form_takes_its_own_ability_slot()
   )
 end
 
+-- Hatch reconstruction keeps the source's derived-health and cleared-terrain
+-- rules: a Shedinja always stays at one HP, and the source copies no meeting
+-- terrain through HatchEgg_RecreateMon.
+function T.bred_and_hatched_records_clamp_shedinja_and_clear_hatch_terrain()
+  local catalog = CatalogFixture.makeCatalog()
+  local MonFactory = require("libs.mons.src.gen4.MonFactory")
+  local factory = MonFactory.new(CatalogFixture.factoryArgs(0x42424242, catalog))
+
+  local mother = {
+    species = "SHEDINJA",
+    form = 0,
+    heldItem = "NONE",
+    personality = 0,
+    moves = {},
+    ivs = { hp = 1, attack = 2, defense = 3, speed = 4, specialAttack = 5, specialDefense = 6 },
+    origin = { trainerId = 1, language = "english" },
+  }
+  local father = {
+    species = "SHEDINJA",
+    form = 0,
+    heldItem = "NONE",
+    personality = 1,
+    moves = {},
+    ivs = { hp = 7, attack = 8, defense = 9, speed = 10, specialAttack = 11, specialDefense = 12 },
+    origin = { trainerId = 2, language = "english" },
+  }
+  local bred = factory:createBredEgg({
+    species = "SHEDINJA",
+    form = 0,
+    personality = 0x12345678,
+    moves = {},
+    parents = { mother, father },
+    profile = CatalogFixture.profile(),
+    location = 2014,
+    date = CatalogFixture.metDate(),
+  })
+  Assert.equal(bred.condition.currentHp, 1, "a bred Shedinja egg keeps the source one-HP condition")
+
+  local egg = factory:createScriptEgg({
+    species = "SHEDINJA",
+    profile = CatalogFixture.profile(),
+    location = 2014,
+    date = CatalogFixture.metDate(),
+  })
+  egg.met.terrain = 12
+  local hatched = factory:createHatchedMon({ egg = egg })
+  Assert.equal(hatched.condition.currentHp, 1, "a hatched Shedinja keeps the source one-HP condition")
+  Assert.equal(hatched.met.terrain, 0, "HatchEgg_RecreateMon copies no meeting terrain")
+
+  local traded = factory:createNpcTrade({
+    species = "SHEDINJA",
+    level = 1,
+    personality = 0x12345678,
+    otId = 9,
+    otName = "BLUE",
+    otGender = 1,
+    language = "english",
+    heldItem = "NONE",
+    nickname = "SHEDINJA",
+    ivs = { hp = 1, attack = 2, defense = 3, speed = 4, specialAttack = 5, specialDefense = 6 },
+    contest = { cool = 0, beauty = 0, cute = 0, smart = 0, tough = 0 },
+    location = 7,
+    date = CatalogFixture.metDate(),
+  })
+  Assert.equal(traded.condition.currentHp, 1, "the NPC trade recompute also clamps Shedinja")
+end
+
 return { tests = T }

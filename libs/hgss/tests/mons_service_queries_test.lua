@@ -89,6 +89,16 @@ function T.nickname_mutation_publishes_one_slot_and_survives_capture()
   Assert.equal(restored:partyMon(0).nickname, "LEAF")
 end
 
+-- MON_DATA_NICKNAME_STRING_AND_FLAG clears the custom-name bit when the
+-- entered text matches the localized species name.
+function T.nickname_equal_to_the_species_name_clears_the_custom_name()
+  local catalog, service = twoMonService()
+  service:setNickname(0, catalog:species("CHIKORITA").name)
+  Assert.isNil(service:partyMon(0).nickname, "the default species name is not a custom nickname")
+  service:setNickname(0, "LEAF")
+  Assert.equal(service:partyMon(0).nickname, "LEAF", "a differing name stays custom")
+end
+
 -- ScrCmd_PlayerHasSpecies answers for a non-egg member of one native species
 -- identity: the source compares the raw species value and never counts eggs.
 function T.player_has_species_answers_for_non_egg_members_only()

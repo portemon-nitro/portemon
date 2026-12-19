@@ -1881,8 +1881,12 @@ function SummaryRenderer:drawPane(status, pane, assets)
       end
     else
       if group == "info" then
-        drawInfo(scope, facts)
-        drawTypeIcons(scope, facts)
+        -- PokemonSummary_PrintInfo clears every identity/type window for
+        -- an unhatched egg and returns before drawing them.
+        if facts.isEgg ~= true then
+          drawInfo(scope, facts)
+          drawTypeIcons(scope, facts)
+        end
       elseif group == "skills" then
         drawMoves(scope, status, facts, tick)
       else

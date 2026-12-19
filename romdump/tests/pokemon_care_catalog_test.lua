@@ -345,6 +345,23 @@ function T.projects_the_source_trade_records()
   Assert.equal(first.sheen, nil, "the source's unused sheen column is never published")
 end
 
+function T.reads_a_trade_record_whose_first_species_byte_is_lz10_marker()
+  local speciesKey, speciesId = nil, nil
+  for key, nativeId in pairs(SPECIES_IDS) do
+    if nativeId >= 1 and nativeId <= 493 and nativeId % 256 == 0x10 then
+      speciesKey, speciesId = key, nativeId
+    end
+  end
+  Assert.notNil(speciesKey, "the catalog has a species whose low byte is 0x10")
+  Assert.equal(speciesId % 256, 0x10)
+  local catalog, err = PokemonCareCatalogCompiler.compile(romFsFor({
+    tradeMembers = { [0] = tradeMember({ offeredSpecies = speciesKey }) },
+  }))
+  Assert.isNil(err, "a raw trade record is read without LZ10 decompression")
+  Assert.notNil(catalog)
+  Assert.equal(assert(catalog).trades[1].offeredSpecies, speciesKey, "the first record keeps its species")
+end
+
 function T.rejects_a_truncated_trade_record()
   local catalog, err = PokemonCareCatalogCompiler.compile(romFsFor({
     tradeMembers = { [0] = tradeMember():sub(1, 40) },

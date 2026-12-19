@@ -434,12 +434,11 @@ local function expandSegments(mon, manifest, segments)
   assert(type(metLevel) == "number", "memo met levels are numeric")
   local egg = assert(mon.egg, "memo records carry their egg record")
   assert(type(egg) == "table", "memo egg records are records")
-  -- Gift eggs carry their receipt as a separate egg date; hatched and
-  -- older records without one keep reading the meeting date for the egg
-  -- bindings.
-  local eggDate = metDate
-  if type(egg.date) == "table" then
-    eggDate = egg.date
+  -- Egg bindings read the stored egg date directly; the source never
+  -- substitutes the meeting date for absent egg fields.
+  local eggDate = egg.date
+  if eggDate ~= nil then
+    assert(type(eggDate) == "table", "memo egg dates are records")
   end
   local eggLocation = assert(egg.location, "memo egg records carry a location")
   assert(type(eggLocation) == "number" and eggLocation % 1 == 0, "memo egg locations are integers")

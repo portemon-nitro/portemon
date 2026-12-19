@@ -809,6 +809,7 @@ function T.roster_and_selected_facts_carry_exact_portrait_selectors()
   setMon(service, 4, function(mon)
     mon.isEgg = true
     mon.moves = {}
+    mon.egg.date = CatalogFixture.metDate()
   end)
   local manifest = SummaryPresentationFixture.manifest()
   local context = SummaryPresentationFixture.context(service:partyCount())

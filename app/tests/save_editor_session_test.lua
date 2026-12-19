@@ -251,6 +251,27 @@ function T.tests.invalid_party_is_rejected_at_session_entry_without_mutating_the
   Assert.isNil(fixture.store:load(fixture.saveId).mons.party.mons[1], "validation does not publish a save write")
 end
 
+function T.tests.invalid_day_care_bucket_is_rejected_at_session_entry()
+  local fixture = Fixture.new()
+  local invalid = fixture.copy(fixture.initial)
+  invalid.daycare = require("libs.hgss.src.save.DaycareState").initial()
+  invalid.daycare.pendingEggPid = -1
+  local before = fixture.copy(invalid)
+  local session, failure = Session.new({
+    record = invalid,
+    context = fixture.context,
+    saveStore = fixture.store,
+    saveFs = fixture.saveFs,
+    validateRecord = fixture.validateRecord,
+    symbols = fixture.symbols,
+  })
+  Assert.isNil(session, "a malformed Day Care bucket is rejected before the editor opens")
+  Assert.equal(failure.code, "SAVE_EDITOR_DAYCARE_INVALID", "the opening error identifies the Day Care domain")
+  Assert.equal(failure.context.saveId, fixture.saveId)
+  Assert.isTrue(failure.context.reason:find("pending egg pid", 1, true) ~= nil, "the domain cause survives")
+  Assert.deepEqual(invalid, before, "rejected Day Care validation leaves the source save unchanged")
+end
+
 function T.tests.party_with_non_array_effects_is_rejected_at_session_entry()
   local fixture = Fixture.new()
   local validSession = assert(Session.new({

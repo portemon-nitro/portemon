@@ -112,6 +112,9 @@ local CONTEST_KEYS = { "cool", "beauty", "cute", "smart", "tough", "sheen" }
 -- (include/constants/map_sections.h, BoxMonSetTrainerMemo case 6).
 local HGSS_GIFT_LOCATION_BASE = 2000
 local HGSS_MYSTERY_ZONE_SECTION = 0
+-- The original Togepi gift always records Mr. Pokemon's gift map section
+-- (Mapsec_FromTypeAndIndex(MAPSECTYPE_GIFT, MAPLOC(METLOC_MR_POKEMON))).
+local HGSS_MR_POKEMON_GIFT_LOCATION = 2013
 
 -- Generated catalog type keys project to the native Gen-IV identities only
 -- when a script result crosses the HGSS adapter boundary.
@@ -752,7 +755,9 @@ end
 ---@param mon table<string, unknown>
 ---@return boolean
 function HgssMonService:_isOwned(mon)
-  return mon.origin.trainerId == self._profile.trainerId and mon.origin.trainerName == self._profile.name
+  return mon.origin.trainerId == self._profile.trainerId
+    and mon.origin.trainerGender == self._profile.gender
+    and mon.origin.trainerName == self._profile.name
 end
 
 ---@param mon table<string, unknown>
@@ -1631,6 +1636,38 @@ function HgssMonService:finishHatch(slot0)
   if mapSection > HGSS_GIFT_LOCATION_BASE then
     mapSection = HGSS_MYSTERY_ZONE_SECTION
   end
+  -- MonSetTrainerMemo strategy 6: a non-owner egg first carries its pre-hatch
+  -- meeting record into the egg receipt fields; every hatch then writes the
+  -- new meeting record and makes the hatching player the original trainer.
+  if not self:_isOwned(mon) then
+    local egg = { location = mon.met.location }
+    if mon.met.date ~= nil then
+      egg.date = {
+        year = mon.met.date.year,
+        month = mon.met.date.month,
+        day = mon.met.date.day,
+      }
+    end
+    staged.egg = egg
+  else
+    local egg = { location = mon.egg.location }
+    if mon.egg.date ~= nil then
+      egg.date = {
+        year = mon.egg.date.year,
+        month = mon.egg.date.month,
+        day = mon.egg.date.day,
+      }
+    end
+    staged.egg = egg
+  end
+  staged.origin = {
+    trainerId = self._profile.trainerId,
+    trainerName = self._profile.name,
+    trainerGender = self._profile.gender,
+    game = mon.origin.game,
+    ball = mon.origin.ball,
+    language = mon.origin.language,
+  }
   staged.met = {
     location = mapSection,
     date = self:_metDate({}),
@@ -1668,9 +1705,13 @@ end
 ---@return table<string, unknown>
 function HgssMonService:createTogepiEgg(request)
   assert(type(request) == "table", "the gift-egg creation requires a request record")
+  local location = request.location
+  if location == nil then
+    location = HGSS_MR_POKEMON_GIFT_LOCATION
+  end
   return self._factory:createTogepiEgg({
     profile = self._profile,
-    location = self:_metLocation(request),
+    location = self:_metLocation({ location = location }),
     date = self:_metDate(request),
   })
 end
@@ -2202,7 +2243,13 @@ end
 ---@param nickname string
 function HgssMonService:setNickname(slot0, nickname)
   local mon = self:_liveMon(slot0)
-  mon.nickname = nickname
+  -- MON_DATA_NICKNAME_STRING_AND_FLAG keeps hasNickname false when the
+  -- entered text equals the localized species name.
+  if nickname == self._catalog:species(mon.species).name then
+    mon.nickname = nil
+  else
+    mon.nickname = nickname
+  end
   self:_store(slot0, mon)
 end
 

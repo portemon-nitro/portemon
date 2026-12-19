@@ -342,9 +342,12 @@ end
 -- with isFrontpic 1, then Pokepic_StartAnim).
 ---@param romFs table<string, unknown>
 ---@param dependencies table<string, unknown>[]
----@return table<string, { cryDelay: integer, steps: { next: integer, duration: integer, xOffset: integer }[] }>
-local function compileTradePictureAnimations(romFs, dependencies)
-  local symbol = assert(PokemonCareSources.tradePicture.animationArchive --[[@as string]])
+---@param withMotion boolean
+---@return table<string, { cryDelay: integer, steps: { next: integer, duration: integer, xOffset: integer }[] }> animations
+---@return { species: table<string, { program: integer, delay: integer, totalTicks: integer }>, programs: table<integer, { samples: table[] }> }? motion
+local function compileTradePictureAnimations(romFs, dependencies, withMotion)
+  local source = withMotion and PokemonCareSources.hatchPicture or PokemonCareSources.tradePicture
+  local symbol = assert(source.animationArchive --[[@as string]])
   local archive, archiveErr = romFs:openNarc(symbol)
   if archive == nil then
     sourceError("the picture animation archive is unavailable", { archive = symbol, cause = archiveErr })
@@ -360,6 +363,45 @@ local function compileTradePictureAnimations(romFs, dependencies)
     role = "picture-animation",
     sha1 = Hashing.sha1hex(bytes),
   }
+  local motionArchive = nil
+  local motionSource = nil
+  if withMotion then
+    local motionSymbol = assert(source.motionArchive --[[@as string]])
+    local openErr
+    motionArchive, openErr = romFs:openNarc(motionSymbol)
+    if motionArchive == nil then
+      sourceError("the picture motion archive is unavailable", { archive = motionSymbol, cause = openErr })
+    end
+    assert(motionArchive ~= nil, "a missing motion archive fails above")
+    motionSource = {
+      symbol = motionSymbol,
+      fallback = assert(source.motionFallbackLimit --[[@as integer]]),
+    }
+  end
+  local motionWordsByProgram = {}
+  local motionPrograms = {}
+  local motionSpecies = {}
+  local function wordsForProgram(programId)
+    local cached = motionWordsByProgram[programId]
+    if cached ~= nil then
+      return cached
+    end
+    assert(motionArchive ~= nil and motionSource ~= nil)
+    local member = readMember(motionArchive, programId, "picture-motion-" .. programId, dependencies, "picture-motion")
+    if #member % 4 ~= 0 then
+      sourceError("a picture motion program is not a word stream", { program = programId, size = #member })
+    end
+    local words = {}
+    for offset = 1, #member, 4 do
+      local unsigned = string.byte(member, offset)
+        + string.byte(member, offset + 1) * 256
+        + string.byte(member, offset + 2) * 65536
+        + string.byte(member, offset + 3) * 16777216
+      words[#words + 1] = unsigned >= 0x80000000 and unsigned - 0x100000000 or unsigned
+    end
+    motionWordsByProgram[programId] = words
+    return words
+  end
   local animations = {}
   for speciesId = 1, MonSources.MAX_SPECIES do
     local speciesKey = assert(MonSources.speciesKeys[speciesId], "every species carries its key")
@@ -369,8 +411,23 @@ local function compileTradePictureAnimations(romFs, dependencies)
       steps[index] = { next = step.next, duration = step.duration, xOffset = step.xOffset }
     end
     animations[speciesKey] = { cryDelay = record.cryDelay, steps = steps }
+    if motionSource ~= nil then
+      local programId = record.program
+      if programId >= motionSource.fallback then
+        programId = 0
+      end
+      local words = wordsForProgram(programId)
+      if motionPrograms[programId] == nil then
+        motionPrograms[programId] = { samples = SummaryPictureCompiler.simulateBattleMotionSamples(words).samples }
+      end
+      local baked = SummaryPictureCompiler.simulateBattleMotion(words, record)
+      motionSpecies[speciesKey] = { program = programId, delay = baked.delay, totalTicks = baked.endTick }
+    end
   end
-  return animations
+  if motionSource == nil then
+    return animations
+  end
+  return animations, { species = motionSpecies, programs = motionPrograms }
 end
 
 -- Compiles the hatch presentation from one cartridge view: the main scene
@@ -389,6 +446,7 @@ function PokemonCareAssetCompiler.compileHatch(romFs)
     local executor = LegacyUiAssets.new(romFs, dependencies, sourceError, assets)
     local results = executor:run(EggHatchUiAssets.declare(romFs:version()))
     local fragments = EggHatchUiAssets.assemble(results)
+    local animations, motion = compileTradePictureAnimations(romFs, dependencies, true)
     local manifest = {
       schema = PokemonCareAssetSchema.HATCH_SCHEMA,
       background = fragments.background,
@@ -400,7 +458,8 @@ function PokemonCareAssetCompiler.compileHatch(romFs)
       textColors = fragments.textColors,
       pictures = {
         heights = compileTradePictureHeights(romFs, dependencies),
-        animations = compileTradePictureAnimations(romFs, dependencies),
+        animations = animations,
+        motion = motion,
       },
       particles = compileParticles(romFs, dependencies, assets),
     }
@@ -1047,7 +1106,7 @@ function PokemonCareAssetCompiler.compileTrade(romFs)
         sentTileX = assert(PokemonCareSources.tradePicture.sentTileX --[[@as integer]]),
         receivedTileX = assert(PokemonCareSources.tradePicture.receivedTileX --[[@as integer]]),
         heights = compileTradePictureHeights(romFs, dependencies),
-        animations = compileTradePictureAnimations(romFs, dependencies),
+        animations = compileTradePictureAnimations(romFs, dependencies, false),
       },
       messages = {
         send = compileTradeMessage(bank, messagesSource.memberId, lines.send, "send"),

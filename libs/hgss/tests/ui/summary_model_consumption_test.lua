@@ -244,6 +244,7 @@ function T.tests.prepared_native_family_drives_facts(context)
 
     setMon(service, 2, function(mon)
       mon.egg.location = 7
+      mon.egg.date = CatalogFixture.metDate()
     end)
     local hatched = build(service, 2, manifest)
     Assert.equal(hatched.memo.condition, "eggHatched", "egg origin reads hatched independent of meeting level")
@@ -387,6 +388,7 @@ function T.tests.prepared_native_family_drives_facts(context)
       mon.isEgg = true
       mon.moves = {}
       mon.fatefulEncounter = false
+      mon.egg.date = CatalogFixture.metDate()
     end)
     local egg = build(service, 0, manifest)
     Assert.equal(egg.memo.condition, "egg", "the unhatched record reads the egg branch")

@@ -490,7 +490,11 @@ function Breeding.inheritedMoves(opts)
   local mother = assert(opts.mother, "move inheritance needs the mother record")
   local father = assert(opts.father, "move inheritance needs the father record")
   local form = catalog:form(offspring.species, offspring.form)
-  local moves = Moves.initial(form.levelUpMoves, 1, catalog)
+  -- CreateMon runs before SetMonData(..., MON_DATA_FORM, ...), so the initial
+  -- level-one moveset comes from base form zero; the egg's own form still
+  -- governs the machine and shared-move lookups below.
+  local baseForm = catalog:form(offspring.species, 0)
+  local moves = Moves.initial(baseForm.levelUpMoves, 1, catalog)
   local eggMoves = care.eggMoves[offspring.species] or {}
   local fatherMoves = knownMoves(father)
   local motherMoves = knownMoves(mother)

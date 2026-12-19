@@ -78,6 +78,13 @@ function T.hatch_pictures_carry_the_species_metadata(romFs, _)
   Assert.isTrue(type(pictures.heights[selector]) == "number", "the species picture height is published")
   local animation = assert(pictures.animations.PICHU, "the species picture animation is published")
   Assert.equal(#animation.steps, 10, "the species front animation keeps its ten source steps")
+  local motion = assert(pictures.motion, "the hatch manifest carries its picture motion table")
+  local header = assert(motion.species.PICHU, "the species front motion header is published")
+  Assert.isTrue(type(header.program) == "number", "the motion header names its program")
+  Assert.isTrue(type(header.delay) == "number" and header.delay >= 0, "the motion header carries its delay")
+  Assert.isTrue(type(header.totalTicks) == "number", "the motion header carries its hold span")
+  local program = assert(motion.programs[header.program], "the selected motion program is baked")
+  Assert.isTrue(#program.samples >= 1, "the motion program carries at least one sample")
 end
 
 function T.hatch_particles_carry_both_scene_resources(romFs, _)

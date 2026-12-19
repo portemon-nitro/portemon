@@ -276,7 +276,7 @@ local TEXT_KEYS = { "hatched", "nicknameQuestion", "yes", "no" }
 local TEXT_COLOR_FIELDS = { foreground = true, shadow = true, background = true }
 local MESSAGE_FIELDS = { id = true, text = true, align = true }
 local COLOR_FIELDS = { r = true, g = true, b = true }
-local PICTURE_FIELDS = { heights = true, animations = true }
+local PICTURE_FIELDS = { heights = true, animations = true, motion = true }
 local PICTURE_ANIMATION_FIELDS = { cryDelay = true, steps = true }
 local PICTURE_STEP_FIELDS = { next = true, duration = true, xOffset = true }
 local PARTICLE_VARIANTS = { egg = true, manaphy = true }
@@ -472,6 +472,91 @@ local function requirePictureAnimation(value, what)
   end
 end
 
+local MOTION_FIELDS = { species = true, programs = true }
+local MOTION_HEADER_FIELDS = { program = true, delay = true, totalTicks = true }
+local MOTION_SAMPLE_FIELDS = {
+  durationTicks = true,
+  dx = true,
+  dy = true,
+  scaleX = true,
+  scaleY = true,
+  rotationTurns = true,
+  visible = true,
+  paletteBlend = true,
+}
+local MOTION_BLEND_FIELDS = { target = true, coefficient = true }
+local MOTION_TARGET_FIELDS = { r = true, g = true, b = true }
+
+---@param value unknown
+---@param what string
+local function requireHatchMotion(value, what)
+  local record = requireRecord(value, what)
+  assert(type(record) == "table")
+  SchemaCheck.checkKeys(record, MOTION_FIELDS, {}, HATCH_ERROR, what)
+  local species = requireRecord(record.species, what .. ".species")
+  assert(type(species) == "table" and next(species) ~= nil)
+  local programs = requireRecord(record.programs, what .. ".programs")
+  assert(type(programs) == "table" and next(programs) ~= nil)
+  for programId, program in pairs(programs) do
+    if type(programId) ~= "number" or programId % 1 ~= 0 or programId < 0 or programId > 142 then
+      fail(HATCH_ERROR, what .. ".programs carries a malformed program identity", {})
+    end
+    local programWhere = what .. ".programs[" .. tostring(programId) .. "]"
+    local typedProgram = requireRecord(program, programWhere)
+    assert(type(typedProgram) == "table")
+    SchemaCheck.checkKeys(typedProgram, { samples = true }, {}, HATCH_ERROR, programWhere)
+    local samples = requireArray(typedProgram.samples, programWhere .. ".samples")
+    if #samples == 0 then
+      fail(HATCH_ERROR, programWhere .. ".samples must carry at least one sample", {})
+    end
+    for index, sample in ipairs(samples) do
+      local sampleWhere = programWhere .. ".samples[" .. index .. "]"
+      local typedSample = requireRecord(sample, sampleWhere)
+      assert(type(typedSample) == "table")
+      SchemaCheck.checkKeys(typedSample, MOTION_SAMPLE_FIELDS, {}, HATCH_ERROR, sampleWhere)
+      requireIntegerField(typedSample.durationTicks, sampleWhere .. ".durationTicks", 1, 65536)
+      requireIntegerField(typedSample.dx, sampleWhere .. ".dx", -256, 256)
+      requireIntegerField(typedSample.dy, sampleWhere .. ".dy", -256, 256)
+      if type(typedSample.scaleX) ~= "number" or type(typedSample.scaleY) ~= "number" then
+        fail(HATCH_ERROR, sampleWhere .. " carries numeric motion scales", {})
+      end
+      if type(typedSample.rotationTurns) ~= "number" then
+        fail(HATCH_ERROR, sampleWhere .. " carries a numeric motion rotation", {})
+      end
+      if type(typedSample.visible) ~= "boolean" then
+        fail(HATCH_ERROR, sampleWhere .. " carries a motion visibility flag", {})
+      end
+      if typedSample.paletteBlend ~= nil then
+        local blendWhere = sampleWhere .. ".paletteBlend"
+        local blend = requireRecord(typedSample.paletteBlend, blendWhere)
+        assert(type(blend) == "table")
+        SchemaCheck.checkKeys(blend, MOTION_BLEND_FIELDS, {}, HATCH_ERROR, blendWhere)
+        local targetWhere = blendWhere .. ".target"
+        local target = requireRecord(blend.target, targetWhere)
+        assert(type(target) == "table")
+        SchemaCheck.checkKeys(target, MOTION_TARGET_FIELDS, {}, HATCH_ERROR, targetWhere)
+        for _, channel in ipairs({ "r", "g", "b" }) do
+          requireIntegerField(target[channel], targetWhere .. "." .. channel, 0, 31)
+        end
+        requireIntegerField(blend.coefficient, blendWhere .. ".coefficient", 1, 16)
+      end
+    end
+  end
+  for speciesKey, header in pairs(species) do
+    SchemaCheck.checkNonEmptyString(speciesKey, {}, HATCH_ERROR, what .. ".species key")
+    local headerWhere = what .. ".species." .. tostring(speciesKey)
+    local typedHeader = requireRecord(header, headerWhere)
+    assert(type(typedHeader) == "table")
+    SchemaCheck.checkKeys(typedHeader, MOTION_HEADER_FIELDS, {}, HATCH_ERROR, headerWhere)
+    requireIntegerField(typedHeader.program, headerWhere .. ".program", 0, 142)
+    requireIntegerField(typedHeader.delay, headerWhere .. ".delay", 0, 255)
+    requireIntegerField(typedHeader.totalTicks, headerWhere .. ".totalTicks", 0, 65536)
+    if programs[typedHeader.program] == nil then
+      fail(HATCH_ERROR, headerWhere .. " names an unpublished motion program", {})
+    end
+  end
+end
+
 ---@param value unknown
 local function requirePictures(value)
   local record = requireRecord(value, "pictures")
@@ -485,6 +570,12 @@ local function requirePictures(value)
   for speciesKey, animation in pairs(animations) do
     SchemaCheck.checkNonEmptyString(speciesKey, {}, HATCH_ERROR, "pictures.animations species")
     requirePictureAnimation(animation, "pictures.animations." .. tostring(speciesKey))
+  end
+  requireHatchMotion(record.motion, "pictures.motion")
+  for speciesKey in pairs(animations) do
+    if record.motion.species[speciesKey] == nil then
+      fail(HATCH_ERROR, "pictures.motion.species must cover " .. tostring(speciesKey), {})
+    end
   end
   local heights = requireRecord(record.heights, "pictures.heights")
   assert(type(heights) == "table")

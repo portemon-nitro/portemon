@@ -238,6 +238,10 @@ PokemonCareSources.hatchPicture = {
   centerX = 128,
   centerYBase = 96,
   animationArchive = "NARC_a_1_8_0",
+  -- NARC_StartPokepicAnim reads the front entry's motion program id and
+  -- delay from NARC_a_1_8_0 and plays the program from NARC_a_0_9_0.
+  motionArchive = "NARC_a_0_9_0",
+  motionFallbackLimit = 143,
 }
 
 -- The move reminder / singleton tutor application's own art

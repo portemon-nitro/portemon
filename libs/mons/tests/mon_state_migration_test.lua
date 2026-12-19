@@ -180,4 +180,26 @@ function T.legacy_buckets_restore_under_unrelated_catalog_edits()
   Assert.deepEqual(bucket, oldBytes, "current capture never rewrites the old bytes")
 end
 
+function T.malformed_legacy_party_shapes_are_refused()
+  local Migration = requireOwner("libs.mons.src.MonStateMigration", "legacy mon and bucket upgrade")
+  local function bucketWith(party)
+    return {
+      schema = "g4-mon-v1",
+      catalogFingerprint = "stale",
+      rng = { state = 0x0F1E2D3C, calls = 41 },
+      party = party,
+    }
+  end
+  local function refused(party, label)
+    Assert.throws(function()
+      Migration.upgradeBucket(bucketWith(party), nil)
+    end, label)
+  end
+  refused({ max = 6, mons = { [1] = legacyMon(), [3] = legacyMon() } }, "a sparse party array fails")
+  refused({ max = 5, mons = { legacyMon() } }, "a party with the wrong capacity fails")
+  refused({ max = 6, mons = { legacyMon() }, extra = true }, "a party with an unknown field fails")
+  local empty = Migration.upgradeBucket(bucketWith({ max = 6, mons = {} }), nil)
+  Assert.equal(#empty.party.mons, 0, "an empty legacy party is valid")
+end
+
 return { tests = T }

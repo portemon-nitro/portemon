@@ -245,6 +245,14 @@ function DaycareService:_genderSymbol(mon)
   return gender == "female" and "♀" or "♂"
 end
 
+-- Source ItemIdIsMail: only a mail-pocket held item keeps its authored Mail
+-- through Day Care custody.
+---@param item string
+---@return boolean
+function DaycareService:_isMailItem(item)
+  return self._bag:catalog():item(item).pocket == "mail"
+end
+
 -- Source Save_Daycare_BufferStoredMonNicks: parent nicknames in buffers 0 and
 -- 1 and the first parent's OT name in buffer 2.
 ---@return table<integer, string> buffer index -> display text
@@ -268,7 +276,7 @@ end
 function DaycareService:tailMon()
   local slot0 = self._state:tailSlot()
   if slot0 == nil then
-    return { species = 0 }
+    return { species = 0, nickname = "" }
   end
   local mon = assert(self._state:mon(slot0), "the tail slot holds its parent")
   return { species = self._catalog:species(mon.species).nativeId, nickname = self:_displayName(mon) }
@@ -286,7 +294,7 @@ function DaycareService:growth(slot0)
     return { growth = 0 }
   end
   local level, curve, mon = self:_storedLevel(slot0)
-  local updated = Experience.level(curve, mon.experience + steps)
+  local updated = Experience.level(curve, U32.add(mon.experience, steps))
   local growth = updated - level
   return { growth = growth, bufferedGrowth = paddedInteger(growth, 3), nickname = self:_displayName(mon) }
 end
@@ -299,7 +307,7 @@ function DaycareService:withdrawCost(slot0)
   checkSlotIndex(slot0, "withdrawal price")
   local steps = self._state:steps(slot0)
   if steps == nil then
-    return { price = 0 }
+    return { price = 100, bufferedPrice = paddedInteger(100, 5), nickname = "" }
   end
   local growth = self:growth(slot0).growth
   local price = (growth + 1) * 100
@@ -318,10 +326,12 @@ function DaycareService:monStats(slot0)
   checkSlotIndex(slot0, "parent statistics")
   local steps = self._state:steps(slot0)
   if steps == nil then
-    return nil
+    -- The source buffers the zero box mon directly: empty nickname, level
+    -- one on the default medium-fast curve, and no gender symbol.
+    return { nickname = "", level = paddedInteger(1, 3), gender = "" }
   end
   local _, curve, mon = self:_storedLevel(slot0)
-  local level = Experience.level(curve, mon.experience + steps)
+  local level = Experience.level(curve, U32.add(mon.experience, steps))
   return {
     nickname = self:_displayName(mon),
     level = paddedInteger(level, 3),
@@ -344,6 +354,9 @@ function DaycareService:_storedCopy(mon)
   end
   stored.condition = { currentHp = self._mons:derive(stored).maxHp, effects = {} }
   stored.capsule = { id = 0, seals = {} }
+  if not self:_isMailItem(stored.heldItem) then
+    stored.mail = {}
+  end
   return stored
 end
 
@@ -470,12 +483,15 @@ function DaycareService:withdraw(slot0)
   local mon = staged.mon
   mon.condition = { currentHp = self._mons:derive(mon).maxHp, effects = {} }
   mon.capsule = { id = 0, seals = {} }
+  if not self:_isMailItem(mon.heldItem) then
+    mon.mail = {}
+  end
   local curve = self._catalog:growthCurve(self._catalog:species(mon.species).growthCurve)
   local level = Experience.level(curve, mon.experience)
   -- The source skips the step feed entirely for a mon already at the
   -- ceiling; otherwise the steps join the experience under that ceiling.
   if level ~= 100 then
-    local added = mon.experience + staged.steps
+    local added = U32.add(mon.experience, staged.steps)
     local ceiling = Experience.expFor(curve, 100)
     mon.experience = added > ceiling and ceiling or added
     self:_learnCrossedMoves(mon, curve, level)
@@ -528,7 +544,8 @@ function DaycareService:sanitizeMon(partySlot0)
       return 0
     end
   end
-  if mon.form > 0 then
+  local species = mon.species
+  if mon.form > 0 and (species == "GIRATINA" or species == "ROTOM" or species == "SHAYMIN") then
     local partyPrep = self:_sanitizeParty(partySlot0, mon)
     assert(partyPrep.isCurrent(), "the sanitized parent stayed current")
     partyPrep.publish()
@@ -866,22 +883,21 @@ function DaycareService:finishHatch()
     return
   end
   if hatch.monCommitted ~= true then
-    local wantGift = self:isTogepiGift(self._mons:partyMon(hatch.slot))
-    if wantGift then
-      assert(
-        type(self._phone) == "table" and type(self._phone.state) == "table",
-        "the hatched egg call needs the phone state owner"
-      )
-      assert(
-        type(self._events) == "table" and type(self._events.state) == "table",
-        "the hatched gift needs the field event state"
-      )
-    end
     self._mons:finishHatch(hatch.slot)
     hatch.monCommitted = true
-    hatch.wantGift = wantGift
+    -- Strategy 6 rewrites the OT before the source checks the gift matcher,
+    -- so the classification reads the post-receipt record.
+    hatch.wantGift = self:isTogepiGift(self._mons:partyMon(hatch.slot))
   end
   if hatch.wantGift == true and hatch.giftApplied ~= true then
+    assert(
+      type(self._phone) == "table" and type(self._phone.state) == "table",
+      "the hatched egg call needs the phone state owner"
+    )
+    assert(
+      type(self._events) == "table" and type(self._events.state) == "table",
+      "the hatched gift needs the field event state"
+    )
     self:_raiseElmEggHatched()
     hatch.giftApplied = true
   end

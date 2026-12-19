@@ -217,6 +217,62 @@ function T.tests.an_interrupted_application_finalizes_once_and_restores_the_fiel
   Assert.equal(record.releases or record.released, 1, "the claim releases exactly once")
 end
 
+function T.tests.cancelling_during_naming_closes_the_naming_screen()
+  local ctx, record = fixture({ wantToName = true })
+  local state = Task.create({}, ctx)
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  Assert.equal(#record.namingOpens, 1, "the naming screen opened")
+  Assert.isTrue(record.namingOpened, "the naming screen is active")
+  Task.cancel(state, "acceptance interrupted naming", ctx)
+  Assert.isFalse(record.namingOpened, "cancellation closes the active naming screen")
+  Assert.equal(record.namingCloses, 1, "the naming screen closes exactly once")
+  Assert.equal(record.restores, 1, "the field still restores")
+  Assert.equal(record.released, 1, "the claim still releases")
+end
+
+function T.tests.cancelling_after_a_receipt_failure_still_restores_the_field()
+  local ctx, record = fixture({ wantToName = true })
+  local state = Task.create({}, ctx)
+  Task.poll(state, ctx)
+  ctx.services.daycare.finishHatch = function()
+    error("receipt publication fault", 0)
+  end
+  local ok, err = pcall(Task.cancel, state, "acceptance interrupted", ctx)
+  Assert.isFalse(ok, "the receipt failure propagates")
+  assert(tostring(err):find("receipt publication fault", 1, true) ~= nil, "the original failure survives cleanup")
+  Assert.equal(record.closes, 1, "the child still closes")
+  Assert.equal(record.released, 1, "the claim still releases")
+  Assert.equal(record.restores, 1, "the field still restores")
+end
+
+function T.tests.a_completed_task_poll_is_idempotent()
+  local ctx, record = fixture({ wantToName = false })
+  local state = Task.create({}, ctx)
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  local completed = Task.poll(state, ctx)
+  Assert.isTrue(completed.complete, "the first completion poll finishes the task")
+  Assert.equal(record.restores, 1, "the field restored once")
+  local again = Task.poll(state, ctx)
+  Assert.isTrue(again.complete, "a repeated completion poll stays complete")
+  Assert.equal(record.restores, 1, "the field never restores twice")
+  Assert.equal(record.released, 1, "the claim never releases twice")
+end
+
+function T.tests.a_hatch_open_failure_restores_the_overworld()
+  local ctx, record = fixture({})
+  ctx.services.pokemonCare.open = function()
+    error("hatch manifest missing", 0)
+  end
+  local ok, err = pcall(Task.create, {}, ctx)
+  Assert.isFalse(ok, "the open failure propagates")
+  assert(tostring(err):find("hatch manifest missing", 1, true) ~= nil, "the original failure survives")
+  Assert.equal(record.leaves, 1, "the field left the overworld")
+  Assert.equal(record.restores, 1, "a failed hatch open restores the overworld")
+end
+
 function T.tests.a_script_without_a_waiting_egg_faults_loudly()
   local ctx = fixture({})
   ctx.services.daycare.activeHatch = function()

@@ -7,6 +7,11 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- Revision 27 / pokemonCare cache v7 / hatch schema v3: the hatch manifest
+-- carries the source picture motion programs and per-species front motion
+-- headers; the summary memo publishes native map-section ids and corrected
+-- gift-egg origin sets/predicates. Stale care/summary artifacts must rebuild.
+--
 -- Revision 26 / battlePresentation effect v9: the StretchBattler callback
 -- (selector 42) lowers to the pokemon-picture-stretch-battler-transition
 -- task kind with its source X/Y scale words, divisor, cycle count, hold
@@ -337,7 +342,7 @@
 
 local DerivedAssetContract = {}
 
-DerivedAssetContract.revision = 26
+DerivedAssetContract.revision = 27
 
 DerivedAssetContract.map = {
   cacheFormat = "map-cache-v8",
@@ -793,11 +798,11 @@ DerivedAssetContract.followerInteractions = {
 -- the hatch presentation beside the catalog, so a stale v1 cache without it
 -- must fail readiness.
 DerivedAssetContract.pokemonCare = {
-  -- v6 adds the Frontier move-tutor inventory and its per-species
-  -- compatibility lists to the same care catalog.
-  cacheFormat = "pokemon-care-cache-v6",
+  -- v7 carries the hatch picture motion programs and per-species motion
+  -- headers beside the frame animation scripts.
+  cacheFormat = "pokemon-care-cache-v7",
   catalogSchema = "g4-pokemon-care-catalog-v2",
-  hatchSchema = "g4-pokemon-care-hatch-v2",
+  hatchSchema = "g4-pokemon-care-hatch-v3",
   tradeSchema = "g4-pokemon-care-trade-v4",
   reminderSchema = "g4-pokemon-care-reminder-v1",
 }

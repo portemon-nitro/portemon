@@ -525,6 +525,37 @@ function CatalogFixture.makeCatalog()
   return Catalog.new(CatalogFixture.buildAssetRoot(), CatalogFixture.makeItemCatalog())
 end
 
+-- A catalog extension carrying the story-gift Togepi species and its
+-- Extrasensory move needed by the Day Care gift-egg tests, without changing
+-- the shared fixture's key census.
+function CatalogFixture.makeTogepiCatalog()
+  local Catalog = require("libs.mons.src.MonCatalog")
+  local root = CatalogFixture.buildAssetRoot()
+  root.species.TOGEPI = speciesEntry({
+    nativeId = 175,
+    name = "TOGEPI",
+    growthCurve = "medium_fast",
+    genderRatio = 31,
+    eggGroups = { "undiscovered", "undiscovered" },
+    baseExpYield = 40,
+    evYield = statSet(0, 0, 0, 0, 0, 1),
+    forms = {
+      [0] = formEntry(
+        statSet(35, 20, 65, 20, 40, 65),
+        { "normal" },
+        { "SERENE_GRACE" },
+        { "TOXIC" },
+        learnset({ { 1, "GROWL" } }),
+        "TOGEPI/f0",
+        "TOGEPI/f0/male/plain"
+      ),
+    },
+  })
+  root.moves.EXTRASENSORY = moveEntry(248, "Extrasensory", "Attacks with a strange power.", "special", 80, "psychic", 100, 30)
+  assert(MonAssetSchema.assertCatalog(root))
+  return Catalog.new(root, CatalogFixture.makeItemCatalog())
+end
+
 function CatalogFixture.domainContext(catalog)
   return {
     catalog = catalog,

@@ -390,8 +390,16 @@ function PokemonCareScriptHost:open(request)
     local textsManifest = assert(manifest.texts, "the hatch manifest carries its message lines")
     local hatched = assert(textsManifest.hatched, "the hatch manifest carries the hatch line")
     local question = assert(textsManifest.nicknameQuestion, "the hatch manifest carries the nickname question")
-    local animation =
-      assert(assert(manifest.pictures, "the hatch manifest carries its pictures").animations[typed.speciesKey])
+    local pictures = assert(manifest.pictures, "the hatch manifest carries its pictures")
+    local animation = assert(pictures.animations[typed.speciesKey])
+    local motionManifest = assert(pictures.motion, "the hatch manifest carries its picture motion")
+    local motionHeader = assert(
+      motionManifest.species[typed.speciesKey],
+      "the hatch manifest carries a motion header for " .. tostring(typed.speciesKey)
+    )
+    local motionProgram =
+      assert(motionManifest.programs[motionHeader.program], "the hatch manifest carries the selected motion program")
+    local pictureMotion = { delay = assert(motionHeader.delay), samples = assert(motionProgram.samples) }
     local playerOptions = runtime.playerData and runtime.playerData.options or nil
     local function particlesRunning()
       local activeLease = leaseRef.lease
@@ -414,6 +422,7 @@ function PokemonCareScriptHost:open(request)
       },
       textSpeed = playerOptions and playerOptions.textSpeed or nil,
       pictureAnimation = animation,
+      pictureMotion = pictureMotion,
       answerPressTicks = assert(
         assert(manifest.sub, "the hatch manifest carries its touch screen").cursor.press.totalTicks
       ),

@@ -438,7 +438,7 @@ function DaycareState:prepareWithdraw(expectedRevision, slot0)
 end
 
 -- Stages one committed walking step: every occupied parent advances its
--- counter (saturating at its unsigned 32-bit ceiling), and the caller's own
+-- counter with the source's unsigned 32-bit wrap, and the caller's own
 -- egg-field outcome replaces the stored pending identity and cycle progress.
 -- The source increments the cycle counter on every processed step, so an empty
 -- Day Care still stages that field.
@@ -452,9 +452,7 @@ function DaycareState:prepareStepAdvance(expectedRevision, advance)
   end
   local slots = self:_copySlots()
   for _, slot in ipairs(slots) do
-    if slot.steps < DaycareState.MAX_STEPS then
-      slot.steps = slot.steps + 1
-    end
+    slot.steps = (slot.steps + 1) % (DaycareState.MAX_STEPS + 1)
   end
   local pendingEggPid = self._pendingEggPid
   local eggCycleCounter = self._eggCycleCounter

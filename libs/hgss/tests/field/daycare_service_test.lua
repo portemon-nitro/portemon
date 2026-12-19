@@ -274,9 +274,19 @@ function T.growth_and_price_reads_never_mutate()
   Assert.equal(world.state:mon(0).experience, experience)
   local empty = world.service:growth(1)
   Assert.equal(empty.growth, 0, "an empty slot answers zero growth")
-  Assert.isNil(empty.nickname, "an empty slot buffers nothing")
-  Assert.isNil(world.service:monStats(1))
-  Assert.equal(world.service:withdrawCost(1).price, 0)
+  Assert.isNil(empty.nickname, "the growth command skips its buffers on an empty slot")
+  local emptyWorld = fixture()
+  local emptyTail = emptyWorld.service:tailMon()
+  Assert.equal(emptyTail.species, 0, "an empty Day Care has no tail species")
+  Assert.equal(emptyTail.nickname, "", "the tail command writes the source empty nickname buffer")
+  local emptyStats = assert(emptyWorld.service:monStats(0))
+  Assert.equal(emptyStats.nickname, "", "the stats command writes the source empty nickname")
+  Assert.equal(emptyStats.level, "1  ", "the zero box mon reads level one on the default curve")
+  Assert.equal(emptyStats.gender, "", "the stats command writes the genderless symbol")
+  local emptyCost = emptyWorld.service:withdrawCost(0)
+  Assert.equal(emptyCost.price, 100, "the source price command still computes from a zero-growth empty mon")
+  Assert.equal(emptyCost.bufferedPrice, "100  ")
+  Assert.equal(emptyCost.nickname, "")
 end
 
 function T.withdrawal_restores_the_parent_and_learns_crossed_levels()
@@ -824,6 +834,80 @@ function T.deposit_loses_the_row_and_withdrawal_starts_at_zero()
     { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
     "a withdrawn parent re-enters the party at zero"
   )
+end
+
+function T.the_togepi_gift_records_the_fixed_mr_pokemon_receipt_location()
+  local world = fixture(CatalogFixture.makeTogepiCatalog())
+  Assert.isTrue(world.service:giveTogepiEgg(), "the original gift enters an empty party")
+  local egg = world.mons:partyMon(0)
+  Assert.isTrue(egg.isEgg, "the gift is an unhatched egg")
+  Assert.equal(egg.egg.location, 2013, "SetEggStats receives METLOC_MR_POKEMON regardless of the field map")
+end
+
+function T.the_hatch_receipt_applies_source_strategy_six_ownership_and_egg_migration()
+  local world = fixture()
+  Assert.isTrue(world.mons:giveEgg({ species = "PICHU", locationOffset = 14 }), "the fixture stages an egg")
+  -- Turn the staged egg into a foreign-OT record whose pre-hatch meeting
+  -- record carries a location and date, so strategy 6 has something to
+  -- migrate into the egg receipt fields.
+  local staged = world.mons:partyMon(0)
+  staged.origin.trainerId = 4321
+  staged.origin.trainerName = "SILVER"
+  staged.origin.trainerGender = 1
+  staged.egg = { location = 2014, date = { year = 2020, month = 12, day = 31 } }
+  staged.met = { location = 7, date = { year = 2020, month = 1, day = 1 }, level = 0, terrain = 0 }
+  staged.friendship = 0
+  local rev = world.mons:partyRevision()
+  local prep = assert(world.mons:preparePartyChanges(rev, { { slot = 0, mon = staged } }))
+  prep.publish()
+
+  for _ = 1, 255 do
+    world.service:noteCommittedStep()
+  end
+  local hatch = assert(world.service:activeHatch(), "the zero-friendship egg starts its hatch claim")
+  Assert.equal(hatch.slot, 0)
+  world.service:finishHatch()
+  local mon = world.mons:partyMon(0)
+  local profile = CatalogFixture.profile()
+  Assert.equal(mon.origin.trainerId, profile.trainerId, "strategy 6 rewrites the hatching player's OT id")
+  Assert.equal(mon.origin.trainerName, profile.name, "strategy 6 rewrites the hatching player's OT name")
+  Assert.equal(mon.origin.trainerGender, profile.gender, "strategy 6 rewrites the hatching player's OT gender")
+  Assert.equal(mon.egg.location, 7, "a foreign egg's pre-hatch met location becomes its egg location")
+  Assert.deepEqual(
+    mon.egg.date,
+    { year = 2020, month = 1, day = 1 },
+    "a foreign egg's pre-hatch met date becomes its egg date"
+  )
+  Assert.equal(mon.met.location, 7, "the new meeting record uses the current map section")
+  Assert.deepEqual(mon.met.date, CatalogFixture.metDate(), "the new meeting record uses the current date")
+  world.service:releaseHatch()
+end
+
+
+function T.deposit_clears_authored_mail_when_the_item_is_not_mail()
+  local world = fixture()
+  local slot = gift(world, { species = "TOTODILE", level = 5 })
+  stageMon(world, slot, function(mon)
+    mon.mail = {
+      schema = "g4-mail-v2",
+      type = 0,
+      author = { trainerId = CatalogFixture.profile().trainerId, name = "RED", gender = 0, language = 2, game = 7 },
+      icons = { false, false, false },
+      lines = { false, false, false },
+    }
+  end)
+  world.service:deposit(slot)
+  local stored = assert(world.state:mon(0))
+  Assert.deepEqual(stored.mail, {}, "BoxMonIsHoldingMail gates the stored DaycareMail extras")
+end
+
+function T.sanitize_ignores_unsupported_alternate_forms_without_a_revision()
+  local world = fixture()
+  local slot = gift(world, { species = "EEVEE", level = 5, form = 1 })
+  local before = world.mons:partyRevision()
+  Assert.equal(world.service:sanitizeMon(slot), 0)
+  Assert.equal(world.mons:partyRevision(), before, "the source switch leaves unsupported forms untouched")
+  Assert.equal(world.mons:partyMon(slot).form, 1, "the unsupported form stays on the parent")
 end
 
 return { tests = T }

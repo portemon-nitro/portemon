@@ -370,6 +370,7 @@ function T.egg_only_demand_carries_no_portrait_selector()
   })
   egg.isEgg = true
   egg.moves = {}
+  egg.egg = { location = 2014, date = CatalogFixture.metDate() }
   Assert.isTrue(service:addMon(egg), "the egg enters the party")
   local captured = {}
   local state = SummaryScreenState.new(capturingComposition(service, captured))

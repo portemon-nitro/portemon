@@ -20,8 +20,8 @@ local SummaryPresentationFixture = {}
 SummaryPresentationFixture.SCHEMA = "g4-summary-manifest-v4"
 
 SummaryPresentationFixture.WILD_LOCATION = 7
-SummaryPresentationFixture.GIFT_LOCATION = 4001
-SummaryPresentationFixture.PAL_PARK_LOCATION = 0
+SummaryPresentationFixture.GIFT_LOCATION = 2001
+SummaryPresentationFixture.PAL_PARK_LOCATION = 55
 SummaryPresentationFixture.UNKNOWN_LOCATION = 60000
 
 local function sample()
@@ -631,13 +631,13 @@ local MEMO_BRANCHES = {
   },
   {
     key = "fatefulEggHatched",
-    match = { isEgg = false, fateful = true, mine = true, eggLocation = "hatched" },
+    match = { isEgg = false, fateful = true, mine = true },
     lines = { 1, 2, 9, 0, 0 },
     template = hatchedSegments,
   },
   {
     key = "fatefulEggHatchedTraded",
-    match = { isEgg = false, fateful = true, mine = false, eggLocation = "hatched" },
+    match = { isEgg = false, fateful = true, mine = false },
     lines = { 1, 2, 9, 0, 0 },
     template = hatchedSegments,
   },
@@ -673,33 +673,25 @@ local MEMO_BRANCHES = {
   },
   {
     key = "fatefulEgg",
-    match = { isEgg = true, fateful = true, mine = true, eggLocation = "egg" },
+    match = { isEgg = true, fateful = true, mine = true },
     lines = { 0, 1, 0, 0, 6 },
     template = eggSegments,
   },
   {
     key = "fatefulEggTraded",
-    match = { isEgg = true, fateful = true, mine = false, eggLocation = "egg" },
+    match = { isEgg = true, fateful = true, mine = false },
     lines = { 0, 1, 0, 0, 6 },
     template = eggSegments,
   },
   {
     key = "egg",
-    match = { isEgg = true, fateful = false, mine = true, eggLocation = "egg" },
+    match = { isEgg = true, fateful = false, mine = true },
     lines = { 0, 1, 0, 0, 6 },
     template = eggSegments,
   },
   {
     key = "eggTraded",
-    match = { isEgg = true, fateful = false, mine = false, eggLocation = "egg" },
-    lines = { 0, 1, 0, 0, 6 },
-    template = eggSegments,
-  },
-  -- An unhatched gift egg kept at its gift location renders its
-  -- receipt date like any other egg, without a meeting date.
-  {
-    key = "eggGift",
-    match = { isEgg = true, fateful = false, mine = true, eggLocation = "giftSet" },
+    match = { isEgg = true, fateful = false, mine = false },
     lines = { 0, 1, 0, 0, 6 },
     template = eggSegments,
   },
@@ -737,15 +729,15 @@ local function memoSection()
     conditions = conditions,
     locations = {
       palPark = 55,
-      linkTrade = 4001,
-      linkTrade2 = 4002,
-      ranger = 6001,
-      giftEggOrigins = { 4009, 4010, 4011, 4012, 4013, 4014 },
+      linkTrade = 2001,
+      linkTrade2 = 2002,
+      ranger = 3001,
+      giftEggOrigins = { 2000, 2001, 2009, 2010, 2011, 2013, 2014 },
     },
     months = months,
     landmarks = {
       wildByLocation = { [7] = "synLandmarkHome" },
-      giftByLocation = { [4001] = "synLandmarkGift", [4004] = "synLandmarkJohto" },
+      giftByLocation = { [2001] = "synLandmarkGift", [2004] = "synLandmarkJohto" },
       fallback = "synLandmarkFar",
     },
     migrationRegions = { heartgold = "synLandmarkJohto", soulsilver = "synLandmarkJohto" },
