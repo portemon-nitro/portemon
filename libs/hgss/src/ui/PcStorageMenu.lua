@@ -2266,7 +2266,7 @@ function PcStorageMenu.paintFrame(prepared, view, frame)
   if not any then
     return nil
   end
-  local plan = MenuSurface.build(LAYER_ORDER, composePaintOnly(prepared, view, frame, replaced), {
+  local plan = MenuSurface.buildPaintOnly(LAYER_ORDER, composePaintOnly(prepared, view, frame, replaced), {
     customOps = STORAGE_CUSTOM_OPS,
   })
   return { plan = plan, replaced = replaced }
