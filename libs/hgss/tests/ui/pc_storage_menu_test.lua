@@ -613,4 +613,169 @@ function T.tray_pickup_dip_pose_and_carried_icon_are_consumed_by_paint()
   Assert.equal(fourthY, firstY, "the carried icon holds its slot height during the descent")
 end
 
+function T.ordinary_cursor_pose_and_focus_movement_reuses_the_rest_plan_while_paint_follows()
+  local prepared = requirePrepared()
+  local base = workspaceView()
+  local moved = workspaceView({
+    cursor = { x = 72, y = 76, pose = "browse" },
+    focus = { domain = "box", slot = 7 },
+  })
+  local baseKey = PcStorageMenu.restKey(prepared, base, REVISIONS)
+  Assert.equal(
+    baseKey,
+    PcStorageMenu.restKey(prepared, moved, REVISIONS),
+    "ordinary cursor and focus movement keeps the resting key"
+  )
+  local plan = assert(PcStorageMenu.planFor(prepared, base, REVISIONS), "the base view composes its resting plan")
+  Assert.notNil(plan)
+  Assert.isNil(
+    PcStorageMenu.paintFrame(prepared, base, PcStorageAnimation.restFrame(base)),
+    "a sample matching the last composed plan needs no transient replacement"
+  )
+  local transient = assert(
+    PcStorageMenu.paintFrame(prepared, moved, PcStorageAnimation.restFrame(moved)),
+    "cursor movement at the same resting key still supplies sampled cursor paint"
+  )
+  Assert.deepEqual(transient.replaced, { cursor = true }, "cursor movement replaces only the cursor layer")
+  Assert.equal(#MenuSurface.targets(transient.plan), 0, "transient cursor paint admits no input")
+  local cursorOps = layerOps(transient.plan, "cursor")
+  Assert.equal(#cursorOps, 1, "one cursor sprite paints")
+  Assert.deepEqual(cursorOps[1].anchor, { x = 72, y = 76 }, "the cursor paints at its current position")
+  Assert.equal(cursorOps[1].value.pose, "browse", "the resting pose stands")
+  Assert.isNil(
+    PcStorageMenu.paintFrame(prepared, base, PcStorageAnimation.restFrame(base)),
+    "returning to the plan's resting cursor reuses the resting paint"
+  )
+
+  local posed = workspaceView({ cursor = { x = 24, y = 52, pose = "menu" } })
+  Assert.equal(baseKey, PcStorageMenu.restKey(prepared, posed, REVISIONS), "a cursor pose change keeps the resting key")
+  local poseTransient = assert(
+    PcStorageMenu.paintFrame(prepared, posed, PcStorageAnimation.restFrame(posed)),
+    "a cursor pose change supplies sampled cursor paint"
+  )
+  Assert.deepEqual(poseTransient.replaced, { cursor = true }, "a pose-only change replaces only the cursor layer")
+  local posedOps = layerOps(poseTransient.plan, "cursor")
+  Assert.equal(posedOps[1].value.pose, "menu", "the cursor paints its current pose")
+end
+
+function T.focus_only_keys_sensitive_where_focus_changes_rest_paint()
+  local prepared = requirePrepared()
+  local first = workspaceView({ focus = { domain = "box", slot = 0 } })
+  local second = workspaceView({ focus = { domain = "box", slot = 1 } })
+  Assert.equal(
+    PcStorageMenu.restKey(prepared, first, REVISIONS),
+    PcStorageMenu.restKey(prepared, second, REVISIONS),
+    "ordinary selection focus does not rebuild the resting workspace"
+  )
+  local menu = { actions = { "summary", "cancel" }, selected = 1, address = { kind = "box", slot = 0 } }
+  local menuFirst = workspaceView({ focus = { domain = "box", slot = 0 }, menu = menu })
+  local menuSecond = workspaceView({ focus = { domain = "box", slot = 1 }, menu = menu })
+  Assert.isTrue(
+    PcStorageMenu.restKey(prepared, menuFirst, REVISIONS) ~= PcStorageMenu.restKey(prepared, menuSecond, REVISIONS),
+    "focus that outlines a selected icon inside an open menu rekeys"
+  )
+  local editor = { kind = "markings", mask = 0, selected = 0 }
+  local markingFirst = workspaceView({ focus = { domain = "box", slot = 0 }, editor = editor })
+  local markingSecond = workspaceView({ focus = { domain = "box", slot = 1 }, editor = editor })
+  Assert.isTrue(
+    PcStorageMenu.restKey(prepared, markingFirst, REVISIONS)
+      ~= PcStorageMenu.restKey(prepared, markingSecond, REVISIONS),
+    "focus that dims markings editor icons rekeys"
+  )
+  local function iconValue(plan, iconKey)
+    for _, op in ipairs(layerOps(plan, "boxIcons")) do
+      if type(op.value) == "table" and op.value.iconKey == iconKey then
+        return op.value
+      end
+    end
+  end
+  local menuPlan = assert(PcStorageMenu.planFor(prepared, menuFirst, REVISIONS))
+  Assert.isTrue(iconValue(menuPlan, "mon:bulbasaur").outlined, "the focused cell paints its menu outline")
+  Assert.isFalse(iconValue(menuPlan, "mon:eevee").outlined, "other cells paint no menu outline")
+  local markingPlan = assert(PcStorageMenu.planFor(prepared, markingFirst, REVISIONS))
+  Assert.equal(iconValue(markingPlan, "mon:bulbasaur").alpha, 1, "the focused marking cell paints undimmed")
+  Assert.equal(iconValue(markingPlan, "mon:eevee").alpha, 0.375, "other marking cells paint dimmed")
+end
+
+function T.tray_cursor_node_rekeys_and_swaps_the_wide_plate_control()
+  local prepared = requirePrepared()
+  local boxes = {}
+  for column = 0, 5 do
+    boxes[column + 1] =
+      { box = column, name = "BOX " .. (column + 1), count = 0, wallpaperId = column, dots = {}, active = column == 0 }
+  end
+  local tray = { mode = "box", trayBox = 0, page = 0, changeBox = true, boxes = boxes }
+  local function trayView(cursor)
+    return workspaceView({ tray = "right", boxTray = tray, cursor = cursor })
+  end
+  local onOccupied = trayView({ x = 24, y = 40, pose = "browse", layout = "tray", node = 0 })
+  local onOccupiedElsewhere = trayView({ x = 99, y = 80, pose = "menu", layout = "tray", node = 0 })
+  local onThumbnail = trayView({ x = 43, y = 27, pose = "browse", layout = "tray", node = 37 })
+  Assert.equal(
+    PcStorageMenu.restKey(prepared, onOccupied, REVISIONS),
+    PcStorageMenu.restKey(prepared, onOccupiedElsewhere, REVISIONS),
+    "tray cursor coordinates and pose do not rekey while the plate stays on the same node"
+  )
+  Assert.isTrue(
+    PcStorageMenu.restKey(prepared, onOccupied, REVISIONS) ~= PcStorageMenu.restKey(prepared, onThumbnail, REVISIONS),
+    "a tray cursor node that changes the wide plate rekeys the resting plan"
+  )
+  local occupiedPlan = assert(PcStorageMenu.planFor(prepared, onOccupied, REVISIONS))
+  local summaryHit = assert(MenuSurface.hitTest(occupiedPlan, 68, 180), "the occupied tray node admits its wide plate")
+  Assert.deepEqual(
+    summaryHit.action.event,
+    { type = "action", action = "summary", subject = { kind = "box", box = 0, slot = 0 } }
+  )
+  local thumbnailPlan = assert(PcStorageMenu.planFor(prepared, onThumbnail, REVISIONS))
+  local changeHit = assert(MenuSurface.hitTest(thumbnailPlan, 68, 180), "the thumbnail node admits its wide plate")
+  Assert.deepEqual(changeHit.action.event, { type = "box_tray_change", box = 0 })
+end
+
+function T.reused_rest_plan_moves_carried_and_held_item_sprites_with_the_cursor()
+  local prepared = requirePrepared()
+  local carry = { kind = "mon", action = "move", holding = true, mon = { iconKey = "mon:bulbasaur" } }
+  local base = workspaceView({ carry = carry, cursor = { x = 24, y = 52, pose = "carry" } })
+  local moved = workspaceView({ carry = carry, cursor = { x = 72, y = 76, pose = "carry" } })
+  Assert.equal(
+    PcStorageMenu.restKey(prepared, base, REVISIONS),
+    PcStorageMenu.restKey(prepared, moved, REVISIONS),
+    "cursor movement while carrying keeps the resting key"
+  )
+  Assert.notNil(PcStorageMenu.planFor(prepared, base, REVISIONS))
+  local carriedTransient = assert(PcStorageMenu.paintFrame(prepared, moved, PcStorageAnimation.restFrame(moved)))
+  Assert.deepEqual(
+    carriedTransient.replaced,
+    { cursor = true, carried = true },
+    "cursor movement carries only the cursor and carried layers"
+  )
+  local carriedOps = layerOps(carriedTransient.plan, "carried")
+  Assert.equal(#carriedOps, 1, "one carried sprite paints")
+  Assert.deepEqual(carriedOps[1].anchor, { x = 72, y = 76 }, "the carried sprite follows the moved hand")
+  Assert.equal(carriedOps[1].value.dy, -12, "the resting carry drop stays at its source offset")
+
+  local items = {
+    kind = "items",
+    action = "swapItems",
+    holding = true,
+    mon = { iconKey = "mon:eevee", heldItem = "POTION", itemIconKey = "potion" },
+  }
+  local itemBase = workspaceView({ mode = 3, carry = items, cursor = { x = 24, y = 52, pose = "carry" } })
+  local itemMoved = workspaceView({ mode = 3, carry = items, cursor = { x = 72, y = 76, pose = "carry" } })
+  Assert.equal(
+    PcStorageMenu.restKey(prepared, itemBase, REVISIONS),
+    PcStorageMenu.restKey(prepared, itemMoved, REVISIONS),
+    "cursor movement while carrying an item keeps the resting key"
+  )
+  Assert.notNil(PcStorageMenu.planFor(prepared, itemBase, REVISIONS))
+  local itemTransient = assert(PcStorageMenu.paintFrame(prepared, itemMoved, PcStorageAnimation.restFrame(itemMoved)))
+  Assert.deepEqual(
+    itemTransient.replaced,
+    { cursor = true, heldItem = true },
+    "cursor movement carries only the cursor and held-item layers"
+  )
+  local itemOps = layerOps(itemTransient.plan, "heldItem")
+  Assert.equal(#itemOps, 1, "one held-item sprite paints")
+  Assert.deepEqual(itemOps[1].anchor, { x = 72, y = 84 }, "the held item rides the moved hand offset")
+end
+
 return { tests = T }

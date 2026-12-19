@@ -201,6 +201,7 @@ local BOX_ICON_SIZE = 32
 ---@field trayVisuals table<string, table<string, unknown>>?
 ---@field thumbnail table<string, unknown>?
 ---@field press table<string, { box: table<integer, MenuSurface.Rect>, party: table<integer, MenuSurface.Rect> }>
+---@field restCursor PcStorageMenu.CursorPaint? the paint-only cursor anchor/pose baked into the last composed resting plan
 
 local PRESS_LAYOUTS = {
   "deposit",
@@ -252,6 +253,7 @@ function PcStorageMenu.prepare(manifest, commands)
     trayVisuals = ui.tray,
     thumbnail = storage.boxThumbnail,
     press = press,
+    restCursor = nil,
   }
 end
 
@@ -1188,44 +1190,148 @@ local function dragNodes(view)
   return nodes
 end
 
+---@class PcStorageMenu.CursorPaint
+---@field present boolean
+---@field x number?
+---@field y number?
+---@field pose unknown
+
+---@class PcStorageMenu.CursorProps
+---@field x number
+---@field y number
+---@field pose unknown
+
 ---@param view table<string, unknown>
+---@return PcStorageMenu.CursorPaint
+local function restCursorPaint(view)
+  local rest = PcStorageAnimation.restFrame(view)
+  local cursor = view.cursor
+  return {
+    present = type(cursor) == "table",
+    x = rest.cursor.x,
+    y = rest.cursor.y,
+    pose = type(cursor) == "table" and cursor.pose or nil,
+  }
+end
+
 ---@param frame PcStorageAnimation.Frame
----@return MenuSurface.Node?
-local function carriedNode(view, frame)
-  local carry = view.carry
-  if
-    type(carry) ~= "table"
-    or type(carry.mon) ~= "table"
-    or carry.kind == "items"
-    or view.drag ~= nil
-    or type(frame.cursor) ~= "table"
-    or type(frame.cursor.x) ~= "number"
-    or type(frame.cursor.y) ~= "number"
-  then
+---@return number? x
+---@return number? y
+local function frameCursorCoords(frame)
+  local cursor = type(frame) == "table" and frame.cursor or nil
+  if type(cursor) ~= "table" or type(cursor.x) ~= "number" or type(cursor.y) ~= "number" then
+    return nil, nil
+  end
+  return cursor.x, cursor.y
+end
+
+---@param view table<string, unknown>
+---@param present boolean
+---@param x unknown
+---@param y unknown
+---@param pose unknown
+---@return PcStorageMenu.CursorProps?
+local function cursorProps(view, present, x, y, pose)
+  if not present or view.drag ~= nil then
     return nil
   end
-  return MonIcon({
-    layer = "carried",
-    x = frame.cursor.x,
-    y = frame.cursor.y,
-    dx = -16,
-    -- During the tray pick-up descent the icon holds its slot height
-    -- while the dipping hand sinks around it (frame.carryDrop).
-    dy = -12 + (type(frame.carryDrop) == "number" and frame.carryDrop or 0),
-    iconKey = carry.mon.iconKey,
-    size = 32,
-    alpha = 1,
-    outlined = false,
-  })
+  if type(x) ~= "number" or type(y) ~= "number" then
+    return nil
+  end
+  return { x = x, y = y, pose = pose }
+end
+
+---@param view table<string, unknown>
+---@param paint PcStorageMenu.CursorPaint
+---@return PcStorageMenu.CursorProps?
+local function bakedCursorProps(view, paint)
+  return cursorProps(view, paint.present, paint.x, paint.y, paint.pose)
 end
 
 ---@param view table<string, unknown>
 ---@param frame PcStorageAnimation.Frame
----@return MenuSurface.Node[]
-local function heldItemNodes(view, frame)
-  local nodes = {}
+---@return PcStorageMenu.CursorProps?
+local function sampledCursorProps(view, frame)
+  local present = type(view.cursor) == "table"
+  local x, y = frameCursorCoords(frame)
+  local pose = present and (frame.cursorPose or view.cursor.pose) or nil
+  return cursorProps(view, present, x, y, pose)
+end
+
+---@param props PcStorageMenu.CursorProps?
+---@return MenuSurface.Node?
+local function cursorNodeFromProps(props)
+  if props == nil then
+    return nil
+  end
+  return MenuSurface.custom({
+    layer = "cursor",
+    name = "storageCursor",
+    anchor = { x = props.x, y = props.y },
+    -- The animation frame's pose wins during the pick-up dip (the open
+    -- hand); the view's resting pose stands otherwise.
+    value = { pose = props.pose },
+  })
+end
+
+---@param view table<string, unknown>
+---@param x unknown
+---@param y unknown
+---@param drop unknown
+---@return PcStorageMenu.MonIconProps?
+local function carriedPropsFor(view, x, y, drop)
+  local carry = view.carry
+  if type(carry) ~= "table" or type(carry.mon) ~= "table" or carry.kind == "items" or view.drag ~= nil then
+    return nil
+  end
+  if type(x) ~= "number" or type(y) ~= "number" then
+    return nil
+  end
+  return {
+    layer = "carried",
+    x = x,
+    y = y,
+    dx = -16,
+    -- During the tray pick-up descent the icon holds its slot height
+    -- while the dipping hand sinks around it (frame.carryDrop).
+    dy = -12 + (type(drop) == "number" and drop or 0),
+    iconKey = carry.mon.iconKey,
+    size = 32,
+    alpha = 1,
+    outlined = false,
+  }
+end
+
+---@param view table<string, unknown>
+---@param frame PcStorageAnimation.Frame
+---@return PcStorageMenu.MonIconProps?
+local function sampledCarriedProps(view, frame)
+  local x, y = frameCursorCoords(frame)
+  return carriedPropsFor(view, x, y, frame.carryDrop)
+end
+
+---@param view table<string, unknown>
+---@param frame PcStorageAnimation.Frame
+---@return MenuSurface.Node?
+local function carriedNode(view, frame)
+  local props = sampledCarriedProps(view, frame)
+  if props == nil then
+    return nil
+  end
+  return MonIcon(props)
+end
+
+---@param view table<string, unknown>
+---@param cursorX unknown
+---@param cursorY unknown
+---@param carryDrop unknown
+---@param heldItemScale unknown
+---@param heldItemShrink unknown
+---@return PcStorageMenu.ItemIconProps[]
+local function heldItemPropsFor(view, cursorX, cursorY, carryDrop, heldItemScale, heldItemShrink)
+  local props = {}
   if view.mode ~= 3 or view.drag ~= nil then
-    return nodes
+    return props
   end
   local itemKey, anchorX, anchorY = nil, nil, nil
   local carry = view.carry
@@ -1233,9 +1339,9 @@ local function heldItemNodes(view, frame)
     if carry.mon.heldItem ~= "NONE" then
       itemKey = carry.mon.itemIconKey
     end
-    if type(frame.cursor) == "table" and type(frame.cursor.x) == "number" and type(frame.cursor.y) == "number" then
-      anchorX = frame.cursor.x
-      anchorY = frame.cursor.y + 8 + (type(frame.carryDrop) == "number" and frame.carryDrop or 0)
+    if type(cursorX) == "number" and type(cursorY) == "number" then
+      anchorX = cursorX
+      anchorY = cursorY + 8 + (type(carryDrop) == "number" and carryDrop or 0)
     end
   elseif type(view.menu) == "table" then
     local focus = view.focus
@@ -1258,9 +1364,9 @@ local function heldItemNodes(view, frame)
       end
     end
   end
-  local scale = type(frame.heldItemScale) == "number" and frame.heldItemScale or 1
+  local scale = type(heldItemScale) == "number" and heldItemScale or 1
   if itemKey ~= nil and anchorX ~= nil and anchorY ~= nil and scale > 0 then
-    nodes[#nodes + 1] = ItemIcon({
+    props[#props + 1] = {
       layer = "heldItem",
       x = anchorX,
       y = anchorY,
@@ -1269,20 +1375,43 @@ local function heldItemNodes(view, frame)
       iconKey = itemKey,
       size = 32 * scale,
       outlined = true,
-    })
+    }
   end
-  local shrink = frame.heldItemShrink
-  if type(shrink) == "table" and type(shrink.scale) == "number" and shrink.scale > 0 and type(shrink.x) == "number" then
-    nodes[#nodes + 1] = ItemIcon({
+  if
+    type(heldItemShrink) == "table"
+    and type(heldItemShrink.scale) == "number"
+    and heldItemShrink.scale > 0
+    and type(heldItemShrink.x) == "number"
+  then
+    props[#props + 1] = {
       layer = "heldItem",
-      x = shrink.x,
-      y = shrink.y,
+      x = heldItemShrink.x,
+      y = heldItemShrink.y,
       dx = -12,
       dy = -12,
-      iconKey = shrink.iconKey,
-      size = 32 * shrink.scale,
+      iconKey = heldItemShrink.iconKey,
+      size = 32 * heldItemShrink.scale,
       outlined = true,
-    })
+    }
+  end
+  return props
+end
+
+---@param view table<string, unknown>
+---@param frame PcStorageAnimation.Frame
+---@return PcStorageMenu.ItemIconProps[]
+local function heldItemProps(view, frame)
+  local x, y = frameCursorCoords(frame)
+  return heldItemPropsFor(view, x, y, frame.carryDrop, frame.heldItemScale, frame.heldItemShrink)
+end
+
+---@param view table<string, unknown>
+---@param frame PcStorageAnimation.Frame
+---@return MenuSurface.Node[]
+local function heldItemNodes(view, frame)
+  local nodes = {}
+  for _, props in ipairs(heldItemProps(view, frame)) do
+    nodes[#nodes + 1] = ItemIcon(props)
   end
   return nodes
 end
@@ -1291,20 +1420,42 @@ end
 ---@param frame PcStorageAnimation.Frame
 ---@return MenuSurface.Node?
 local function cursorNode(view, frame)
-  if type(view.cursor) ~= "table" or view.drag ~= nil then
-    return nil
+  return cursorNodeFromProps(sampledCursorProps(view, frame))
+end
+
+---@param a PcStorageMenu.MonIconProps|PcStorageMenu.ItemIconProps|PcStorageMenu.CursorProps|nil
+---@param b PcStorageMenu.MonIconProps|PcStorageMenu.ItemIconProps|PcStorageMenu.CursorProps|nil
+---@return boolean
+local function samePaintFields(a, b)
+  if a == nil or b == nil then
+    return a == b
   end
-  if type(frame.cursor) ~= "table" or type(frame.cursor.x) ~= "number" or type(frame.cursor.y) ~= "number" then
-    return nil
+  for key, value in pairs(a) do
+    if b[key] ~= value then
+      return false
+    end
   end
-  return MenuSurface.custom({
-    layer = "cursor",
-    name = "storageCursor",
-    anchor = { x = frame.cursor.x, y = frame.cursor.y },
-    -- The animation frame's pose wins during the pick-up dip (the open
-    -- hand); the view's resting pose stands otherwise.
-    value = { pose = frame.cursorPose or view.cursor.pose },
-  })
+  for key in pairs(b) do
+    if a[key] == nil then
+      return false
+    end
+  end
+  return true
+end
+
+---@param a table[]
+---@param b table[]
+---@return boolean
+local function samePaintList(a, b)
+  if #a ~= #b then
+    return false
+  end
+  for index = 1, #a do
+    if not samePaintFields(a[index], b[index]) then
+      return false
+    end
+  end
+  return true
 end
 
 ---@param label { x: integer, y: integer, width: integer, height: integer, messageId: integer, target: table<string, unknown> }
@@ -1609,8 +1760,9 @@ end
 -- beneath the marking editor it carries that editor's admitted
 -- scope (workspace controls disabled); other specialized overlays
 -- keep their own controls outside this plan. One admitted token
--- carrying both press admission and settled paint. Pure over its
--- inputs; the caller owns memoization.
+-- carrying both press admission and settled paint. Composition is pure
+-- over the view; the prepared record retains the cursor paint baseline
+-- so later samples can replace only the paint-only cursor layers.
 ---@param prepared PcStorageMenu.Prepared
 ---@param view table<string, unknown>
 ---@param revisions { box: integer, party: integer }
@@ -1622,11 +1774,13 @@ function PcStorageMenu.planFor(prepared, view, revisions)
   )
   assert(type(view) == "table", "workspace plans compose from a storage view")
   assert(type(revisions) == "table", "workspace plans stamp their source revisions")
-  return MenuSurface.build(LAYER_ORDER, composeRest(prepared, view, revisions), {
+  local plan = MenuSurface.build(LAYER_ORDER, composeRest(prepared, view, revisions), {
     commands = prepared.commands,
     customOps = STORAGE_CUSTOM_OPS,
     strictHitRects = true,
   })
+  prepared.restCursor = restCursorPaint(view)
+  return plan
 end
 
 ---@param value unknown
@@ -1657,8 +1811,10 @@ end
 -- A compact fingerprint of every fact the resting composition reads:
 -- mode, active box, custody revisions, tray and menu scope, carry and
 -- drag existence (never drag coordinates), release address and subject,
--- editor and prompt gates, focus/cursor pose and the occupied visual identities.
--- Frame ticks, pointer positions and display measurement stay out.
+-- editor and prompt gates, focus where it selects resting icon paint,
+-- the tray cursor node where it selects the wide plate, and the occupied
+-- visual identities. Frame ticks, pointer positions and display
+-- measurement stay out.
 ---@param prepared PcStorageMenu.Prepared
 ---@param view table<string, unknown>
 ---@param revisions { box: integer, party: integer }
@@ -1679,15 +1835,23 @@ function PcStorageMenu.restKey(prepared, view, revisions)
     "party=" .. encodeSlots(view.party, 6),
   }
   local focus = view.focus
-  parts[#parts + 1] = "focus="
-    .. (type(focus) == "table" and (tostring(focus.domain or focus.kind) .. ":" .. tostring(focus.slot)) or "-")
-  local cursor = view.cursor
-  parts[#parts + 1] = "cursor="
-    .. (
-      type(cursor) == "table"
-        and (tostring(cursor.pose) .. ":" .. tostring(cursor.layout) .. ":" .. tostring(cursor.node))
-      or "-"
-    )
+  local focusRelevant = (type(view.editor) == "table" and view.editor.kind == "markings") or type(view.menu) == "table"
+  if focusRelevant then
+    parts[#parts + 1] = "focus="
+      .. (type(focus) == "table" and (tostring(focus.domain or focus.kind) .. ":" .. tostring(focus.slot)) or "-")
+  else
+    parts[#parts + 1] = "focus=-"
+  end
+  local boxTray = view.boxTray
+  local trayCursor = "-"
+  if type(boxTray) == "table" and boxTray.mode == "box" then
+    local cursor = view.cursor
+    local node = type(cursor) == "table" and cursor.node or nil
+    if type(cursor) == "table" and cursor.layout == "tray" and type(node) == "number" then
+      trayCursor = tostring(node)
+    end
+  end
+  parts[#parts + 1] = "trayCursor=" .. trayCursor
   local menu = view.menu
   if type(menu) == "table" then
     parts[#parts + 1] = "menu="
@@ -1756,7 +1920,6 @@ function PcStorageMenu.restKey(prepared, view, revisions)
     .. (type(release) == "table" and (encodeAddress(release.address) .. ":" .. tostring(release.phase)) or "-")
     .. ":subject="
     .. encodeAddress(view.releaseSubject)
-  local boxTray = view.boxTray
   if type(boxTray) == "table" then
     local encoded = {}
     for column = 1, PcStorageGeometry.TRAY_PAGE_SIZE do
@@ -1981,11 +2144,42 @@ local function hasEntries(slots)
   return false
 end
 
+---@param restCursor PcStorageMenu.CursorPaint
+---@param view table<string, unknown>
+---@param frame PcStorageAnimation.Frame
+---@return boolean
+local function cursorPaintMatchesBaseline(restCursor, view, frame)
+  local present = type(view.cursor) == "table"
+  if present ~= restCursor.present then
+    return false
+  end
+  local x, y = frameCursorCoords(frame)
+  if x ~= restCursor.x or y ~= restCursor.y then
+    return false
+  end
+  if present and (frame.cursorPose or view.cursor.pose) ~= restCursor.pose then
+    return false
+  end
+  if type(frame.carryDrop) == "number" and frame.carryDrop ~= 0 then
+    return false
+  end
+  if type(frame.heldItemScale) == "number" and frame.heldItemScale ~= 1 then
+    return false
+  end
+  if frame.heldItemShrink ~= nil then
+    return false
+  end
+  return true
+end
+
 -- Builds at most one transient paint-only plan for a sampled frame:
 -- the replacement layers are chosen from the frame facts that differ
--- from the resting sample (an intentionally empty replacement hides
--- the resting paint), and every node is paint, never input. Returns
--- nil when the sample matches the resting paint.
+-- from the last resting plan sample (an intentionally empty replacement
+-- hides the resting paint), and every node is paint, never input.
+-- Paint-only cursor, carried and held-item layers compare against the
+-- cursor baseline the resting plan baked, so a plan reused across
+-- cursor movement still paints them at the latest frame's position.
+-- Returns nil when the sample matches the resting paint.
 ---@param prepared PcStorageMenu.Prepared
 ---@param view table<string, unknown>
 ---@param frame PcStorageAnimation.Frame
@@ -2045,15 +2239,23 @@ function PcStorageMenu.paintFrame(prepared, view, frame)
   if type(view.drag) == "table" then
     replaced.dragPreview = true
   end
-  local frameCursor = frame.cursor
-  local restCursor = rest.cursor
-  if type(frameCursor) == "table" and (frameCursor.x ~= restCursor.x or frameCursor.y ~= restCursor.y) then
-    replaced.cursor = true
-    replaced.carried = true
-    replaced.heldItem = true
-  end
-  if frame.heldItemScale ~= nil or frame.heldItemShrink ~= nil then
-    replaced.heldItem = true
+  local restCursor = prepared.restCursor or restCursorPaint(view)
+  if not cursorPaintMatchesBaseline(restCursor, view, frame) then
+    local bakedCursor = bakedCursorProps(view, restCursor)
+    local sampledCursor = sampledCursorProps(view, frame)
+    if not samePaintFields(bakedCursor, sampledCursor) then
+      replaced.cursor = true
+    end
+    local bakedCarried = carriedPropsFor(view, restCursor.x, restCursor.y, nil)
+    local sampledCarried = sampledCarriedProps(view, frame)
+    if not samePaintFields(bakedCarried, sampledCarried) then
+      replaced.carried = true
+    end
+    local bakedHeld = heldItemPropsFor(view, restCursor.x, restCursor.y, nil, nil, nil)
+    local sampledHeld = heldItemProps(view, frame)
+    if not samePaintList(bakedHeld, sampledHeld) then
+      replaced.heldItem = true
+    end
   end
 
   local any = false
