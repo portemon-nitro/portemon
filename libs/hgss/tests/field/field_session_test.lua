@@ -7349,6 +7349,24 @@ function T.trainer_sight_throw_propagates_without_partial_claim()
   Assert.isTrue(tostring(err):find("sight boom", 1, true) ~= nil, "the invariant failure propagates")
 end
 
+-- Retail FieldInput_Process checks trainer sight on the arrival frame, after
+-- the avatar has moved onto the committed tile and before the step reaches
+-- poison, repel, or random-encounter work. A step into a sight ray must
+-- therefore be claimed by sight instead of being published for an encounter
+-- roll on the arrival tile.
+function T.trainer_sight_on_the_arrival_tile_claims_the_step_before_encounter_admission()
+  local player = steppingPlayer()
+  local sightTiles = {}
+  local session = FieldSession.new(baseOptions({ player = player }))
+  session:setTrainerSightClaim(function()
+    sightTiles[#sightTiles + 1] = player.fieldX
+    return player.fieldX == 5
+  end)
+  session:updateFixed({})
+  Assert.equal(sightTiles[#sightTiles], 5, "sight is evaluated on the committed arrival tile")
+  Assert.isNil(session:takeCommittedStep(), "the sight-claimed step never reaches encounter admission")
+end
+
 -- The Fuchsia verdict belongs to the on-foot blocked path only: bike and
 -- surf bumps keep the generic thud without asking the mechanism, a ledge
 -- bump never asks, and a warp-silent bump asks nothing (so it can start

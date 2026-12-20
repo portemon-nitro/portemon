@@ -2498,9 +2498,11 @@ function FieldRuntime:_composeFieldServices(boot)
     return self.monService:countAliveMons() >= 2
   end
   -- The source checks trainer sight from the field's own ordinary-input
-  -- arbitration, before new player movement (TryGetSeenByNpcTrainers runs at
-  -- the head of the field input frame). The session owns that arbitration,
-  -- so sight hangs off its one admission seam instead of a parallel list.
+  -- arbitration before new player movement, and again on the committed
+  -- arrival tile before step effects and the wild-encounter roll
+  -- (TryGetSeenByNpcTrainers in FieldInput_Process). The session owns that
+  -- arbitration, so sight hangs off its one admission seam instead of a
+  -- parallel list.
   local function trainerFieldReady()
     local session = self.session
     if session == nil then
@@ -3115,7 +3117,6 @@ function FieldRuntime:_startFieldSession(boot)
       return coordinator:tryEngage()
     end)
   end
-  -- Native trainer sight runs inside the session's authoritative ordinary-input
   if boot.loadedGame and boot.loadedGame.weatherId ~= nil then
     self:_setLiveWeather(self.runtimeMap, boot.loadedGame.weatherId)
   else

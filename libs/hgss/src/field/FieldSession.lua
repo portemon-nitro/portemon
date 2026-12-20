@@ -2989,7 +2989,10 @@ function FieldSession:updateFixed(inputSnapshot)
   -- fresh lower-priority edges (registered item, Start menu, incoming
   -- phone call) so a trainer standing in a sight ray cannot be postponed
   -- by opening the menu on the same tick. World presentation has not
-  -- stepped yet, so a successful claim freezes actors/player/camera.
+  -- stepped yet, so a successful claim freezes actors/player/camera. The
+  -- arrival frame checks sight again after the committed move (see the
+  -- completed-step boundary below), matching PlayerAvatar_UpdateMovement
+  -- running before FieldInput_Process in FieldSystem_Control.
   if self.initController and self.initController.startLifecycle then
     local evaluateFrame = self.initController.evaluateFrame
     -- On-frame map scripts start only on a settled player boundary. A script
@@ -3442,6 +3445,18 @@ function FieldSession:updateFixed(inputSnapshot)
     -- never ends the avatar's movement, so it raises no completed-step
     -- event; the slide's last tile off the ice does.
     if not zoneChanged and not self.player:isForcedMoving() then
+      -- FieldInput_Process checks trainer sight before ProcessStep and the
+      -- wild-encounter check, using the avatar's arrival tile. This is the
+      -- completed-step admission point, so a trainer that sees the player on
+      -- the arrival tile claims the step before coordinate scripts, warps,
+      -- passive signs, or the encounter roll on that tile.
+      if self._trainerSightClaim ~= nil then
+        if self._trainerSightClaim() == true then
+          self:cancelNavigation()
+          self:_advanceTick()
+          return
+        end
+      end
       -- The one gym mechanism owner is asked first: the source tries its
       -- completed-step action straight after the physical move and before the
       -- coordinate event, warp and ordinary-step owners run. A claimed step
