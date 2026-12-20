@@ -125,16 +125,21 @@ function T.tests.escalator_source_lifecycle_orders_effects_and_pause_ownership()
   local stepCount = 0
   local propPlayCount = 0
   local sourcePropPolls = 0
+  local playedAnimation
   local prop = {
     play = function(self, animation)
       events[#events + 1] = "prop:" .. animation
       propPlayCount = propPlayCount + 1
+      playedAnimation = animation
       if propPlayCount == 1 then
         sourcePropPolls = 0
       end
       self.finished = false
     end,
-    isFinished = function(_)
+    isFinished = function(_, animation)
+      if animation == nil or animation ~= playedAnimation then
+        error("MAP_PROP_ANIM_UNKNOWN: map prop has no animation named " .. tostring(animation), 0)
+      end
       if propPlayCount == 1 then
         sourcePropPolls = sourcePropPolls + 1
         return sourcePropPolls >= 3

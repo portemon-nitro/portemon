@@ -71,6 +71,7 @@
 -- follower hidden and its trail-step observation owns the reveal.
 
 local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
+local AnimationClip = require("libs.assets.src.model.AnimationClip")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local FieldTransitionProfile = require("libs.hgss.src.transition.FieldTransitionProfile")
@@ -79,6 +80,8 @@ local FieldAreaPreview = require("libs.hgss.src.transition.FieldAreaPreview")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
+
+local ESCALATOR_ROLE = AnimationClip.ROLES.ESCALATOR
 
 ---@class FieldTransition
 ---@field loader FieldMapLoader
@@ -458,7 +461,7 @@ local function beginProfileMotion(self, phase)
       "escalator player resume required"
     )
     assert(self.player and type(self.player.beginTransitionStep) == "function", "escalator step required")
-    self.escalator:play("escalator")
+    self.escalator:play(ESCALATOR_ROLE)
     self.player:pauseTransitionAnimation()
     self.ownsPlayerAnimationPause = true
     local direction = phase == "exit" and self.facing or self.destinationFacing
@@ -921,7 +924,7 @@ local function advanceSourceChoreo(self)
     advanceProfileMotion(self)
     if not self.player or (self.player.motion ~= "transition" and self.player.motion ~= "walking") then
       if self.profileId == FieldTransitionProfile.ESCALATOR then
-        local propFinished = not self.escalator or self.escalator:isFinished() ~= false
+        local propFinished = not self.escalator or self.escalator:isFinished(ESCALATOR_ROLE) ~= false
         if propFinished and self.fadeAlpha == 1 then
           resumeOwnedPlayerAnimation(self)
           stopProfileSound(self)
@@ -930,7 +933,7 @@ local function advanceSourceChoreo(self)
         end
         return
       end
-      if not self.escalator or self.escalator:isFinished() ~= false then
+      if not self.escalator or self.escalator:isFinished(ESCALATOR_ROLE) ~= false then
         notifyProfileMotionComplete(self, "exit")
         self.sourceChoreo = "done"
       end
@@ -1013,7 +1016,7 @@ local function advanceDestinationChoreo(self)
     advanceProfileMotion(self)
     if not self.player or (self.player.motion ~= "transition" and self.player.motion ~= "walking") then
       if self.profileId == FieldTransitionProfile.ESCALATOR then
-        if self.escalator and self.escalator:isFinished() == false then
+        if self.escalator and self.escalator:isFinished(ESCALATOR_ROLE) == false then
           return
         end
         resumeOwnedPlayerAnimation(self)
