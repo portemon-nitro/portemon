@@ -83,7 +83,11 @@ function T.white_apricorns_are_exempt_from_the_total_limit_shave()
     flavors = flavors(30, 30, 30, 30, 30),
     mildness = 0,
   })
-  Assert.deepEqual(blended.flavors, flavors(28, 28, 28, 28, 28), "white lowers every flavor without the hundred-total shave")
+  Assert.deepEqual(
+    blended.flavors,
+    flavors(28, 28, 28, 28, 28),
+    "white lowers every flavor without the hundred-total shave"
+  )
 end
 
 function T.mixing_returns_detached_values_and_preserves_the_input()
@@ -160,6 +164,82 @@ function T.mixer_record_validation_refuses_malformed_juice()
   })
   Assert.isNil(MartSave.validate(foreignFlavor, catalog), "an unknown flavor field is refused")
   Assert.isNil(MartSave.validate(bucketWith(nil), catalog), "a missing mixer record is refused")
+
+  for _, mixState in ipairs({ 0, 1, 2, 3 }) do
+    local accepted = bucketWith({
+      queue = {},
+      flavors = flavors(0, 0, 0, 0, 0),
+      mildness = 0,
+      servings = 0,
+      mixState = mixState,
+      mixProgress = 0,
+      ageRemainder = 0,
+    })
+    Assert.notNil(MartSave.validate(accepted, catalog), "completion discriminator " .. mixState .. " validates")
+  end
+  for _, mixState in ipairs({ -1, 4 }) do
+    local outOfRange = bucketWith({
+      queue = {},
+      flavors = flavors(0, 0, 0, 0, 0),
+      mildness = 0,
+      servings = 0,
+      mixState = mixState,
+      mixProgress = 0,
+      ageRemainder = 0,
+    })
+    Assert.isNil(MartSave.validate(outOfRange, catalog), "an out-of-range completion discriminator is refused")
+  end
+  local negativeProgress = bucketWith({
+    queue = {},
+    flavors = flavors(0, 0, 0, 0, 0),
+    mildness = 0,
+    servings = 0,
+    mixState = 0,
+    mixProgress = -1,
+    ageRemainder = 0,
+  })
+  Assert.isNil(MartSave.validate(negativeProgress, catalog), "negative step progress is refused")
+  local overRemainder = bucketWith({
+    queue = {},
+    flavors = flavors(0, 0, 0, 0, 0),
+    mildness = 0,
+    servings = 0,
+    mixState = 0,
+    mixProgress = 0,
+    ageRemainder = 100,
+  })
+  Assert.isNil(MartSave.validate(overRemainder, catalog), "an aging remainder at the threshold is refused")
+end
+
+function T.presets_return_detached_records_and_missing_indices_are_nil()
+  local preset = assert(Aprijuice.preset(0))
+  preset.flavors.power = 63
+  preset.flavors.skill = 0
+  preset.mildness = 0
+  preset.fanCount = 99
+  Assert.deepEqual(
+    Aprijuice.preset(0),
+    { fanCount = 0, mildness = 116, flavors = flavors(22, 0, 10, 0, 0) },
+    "returned presets are detached from later caller edits"
+  )
+  Assert.isNil(Aprijuice.preset(-1), "a negative preset index has no record")
+  Assert.isNil(Aprijuice.preset(Aprijuice.PRESET_COUNT), "an index at the preset count has no record")
+end
+
+function T.malformed_mixer_inputs_raise_instead_of_producing_values()
+  Assert.throws(function()
+    Aprijuice.mix({
+      queue = { "NOT_APRICORN" },
+      flavors = flavors(0, 0, 0, 0, 0),
+      mildness = 0,
+    })
+  end, "an unknown queued Apricorn is an internal error")
+  Assert.throws(function()
+    Aprijuice.modifiers({ flavors = flavors(64, 0, 0, 0, 0), mildness = 0 })
+  end, "a flavor above the supported range is an internal error")
+  Assert.throws(function()
+    Aprijuice.rank({ flavors = flavors(0, 0, 0, 0, 0), mildness = 256 })
+  end, "mildness above the source range is an internal error")
 end
 
 return { tests = T }

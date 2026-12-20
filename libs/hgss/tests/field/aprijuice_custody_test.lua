@@ -9,9 +9,12 @@ local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
+local MartSave = require("libs.hgss.src.save.MartSave")
+local MartService = require("libs.hgss.src.items.MartService")
 local MonsSave = require("libs.mons.src.MonsSave")
 local Party = require("libs.mons.src.Party")
 local PcStorageActions = require("libs.hgss.src.field.PcStorageActions")
+local PokeathlonPerformance = require("libs.mons.src.gen4.PokeathlonPerformance")
 
 local T = {}
 
@@ -169,6 +172,23 @@ local function seedServiceRows(service, rows)
   preparation.publish()
 end
 
+local function juiceMartWithFiveRedApricorns()
+  local itemCatalog = ItemFixture.makeCatalog()
+  local bag = HgssBagService.new({ catalog = itemCatalog })
+  local catalog = { cards = {}, apricorns = { RED_APRICORN = true }, seals = {} }
+  local profile = { money = 1000, badges = {}, nationalDex = false }
+  local bucket = MartSave.empty()
+  bucket.apricorns.RED_APRICORN = 5
+  local service = MartService.new({
+    profile = profile,
+    bag = bag,
+    itemCatalog = itemCatalog,
+    catalog = catalog,
+    bucket = bucket,
+  })
+  return service, profile
+end
+
 function T.service_rows_survive_ordinary_updates_and_require_explicit_pc_rosters()
   local service = monServiceWithMons(2)
   local rows = { row(31, 32, 33, 34, 35), row(-41, -42, -43, -44, -45) }
@@ -283,6 +303,69 @@ function T.storage_moves_carry_compact_and_zero_rows_by_custody()
   commit({ kind = "release", source = { kind = "party", slot = 1 } })
   Assert.equal(service:partyCount(), 1)
   Assert.deepEqual(serviceRow(service, 0), keeper, "release compacts the remaining row")
+end
+
+function T.feeding_moves_the_party_row_and_mood_with_the_recipient_through_storage_custody()
+  local mons = monServiceWithMons(2)
+  local mart, profile = juiceMartWithFiveRedApricorns()
+  for _ = 1, 5 do
+    Assert.isTrue(mart:queueApricornForJuice("RED_APRICORN"), "the fixture queues a Red Apricorn")
+  end
+  mart:noteAprijuiceSteps(100)
+  local expectedRow = row(40, -20, 0, 0, 0)
+
+  local fed = mart:feedAprijuice(8, 0, mons:partyRevision(), mons)
+  Assert.isTrue(fed ~= nil and fed ~= false, "feeding the lead party member is accepted")
+  Assert.deepEqual(serviceRow(mons, 0), expectedRow, "the accepted feeding publishes the computed modifiers")
+  Assert.equal(mons:partyMon(0).mood, 20, "the accepted feeding raises the recipient mood")
+  Assert.deepEqual(serviceRow(mons, 1), zeroRow(), "the other occupant keeps its zero row")
+  Assert.equal(mons:partyMon(1).mood, 0, "the other occupant keeps its mood")
+  Assert.equal(profile.money, 1000, "own feeding leaves the profile wallet untouched")
+
+  local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local function commit(request)
+    local result = actions:commit(actions:preview(request), true)
+    Assert.equal(result.kind, "changed", "storage move commits: " .. tostring(result.reason))
+    return result
+  end
+
+  commit({ kind = "swap", source = { kind = "party", slot = 0 }, destination = { kind = "party", slot = 1 } })
+  Assert.deepEqual(serviceRow(mons, 0), zeroRow(), "the swap moves the untouched occupant row to the lead slot")
+  Assert.equal(mons:partyMon(0).mood, 0, "the swap moves the untouched occupant mood to the lead slot")
+  Assert.deepEqual(serviceRow(mons, 1), expectedRow, "the swap carries the fed row with its occupant")
+  Assert.equal(mons:partyMon(1).mood, 20, "the swap carries the fed mood with its occupant")
+
+  commit({
+    kind = "deposit",
+    source = { kind = "party", slot = 0 },
+    destination = { kind = "box", box = 0, slot = 0 },
+  })
+  Assert.equal(mons:partyCount(), 1)
+  Assert.deepEqual(serviceRow(mons, 0), expectedRow, "deposit compacts the fed occupant row")
+  Assert.equal(mons:partyMon(0).mood, 20, "deposit keeps the fed occupant mood")
+
+  commit({
+    kind = "withdraw",
+    source = { kind = "box", box = 0, slot = 0 },
+    destination = { kind = "party", slot = 1 },
+  })
+  Assert.deepEqual(serviceRow(mons, 0), expectedRow, "withdrawal preserves the resident fed row")
+  Assert.equal(mons:partyMon(0).mood, 20, "withdrawal preserves the resident fed mood")
+  Assert.deepEqual(serviceRow(mons, 1), zeroRow(), "a withdrawn mon enters the party at zero")
+
+  local bounds = {}
+  for _, stat in ipairs(PokeathlonPerformance.STAT_ORDER) do
+    bounds[stat] = { base = 50, min = 0, max = 99 }
+  end
+  local calculated = PokeathlonPerformance.calculate(mons:partyMon(0), 13, serviceRow(mons, 0), bounds)
+  for _, stat in ipairs(PokeathlonPerformance.STAT_ORDER) do
+    Assert.equal(
+      calculated[stat].modifier,
+      expectedRow[stat],
+      "the performance calculation reads the live custody modifier for " .. stat
+    )
+  end
 end
 
 return { tests = T }
