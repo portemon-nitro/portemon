@@ -7,6 +7,7 @@
 local Assert = require("tests.support.Assert")
 local PokemonCareAssetSchema = require("libs.assets.src.PokemonCareAssetSchema")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local RomSuite = require("tests.rom.support.RomSuite")
 
 local T = {}
@@ -46,6 +47,34 @@ function T.hatch_manifest_carries_the_source_scene_surfaces(romFs, _)
     manifest.window.width == 27 * 8 and manifest.window.height == 4 * 8,
     "the message window keeps the source tile geometry"
   )
+end
+
+function T.hatch_egg_frames_keep_the_source_cell_vertical_layout(romFs, _)
+  local bundle = compiled(romFs)
+  local function alphaAt(raster, x, y)
+    local pixel = y * raster.width + x
+    if raster.representation == "r8" then
+      local base = raster.indexData:byte(pixel + 1) * 4 + 1
+      return raster.paletteData:byte(base + 3)
+    end
+    return raster.indexData:byte(pixel * 4 + 4)
+  end
+  for _, frame in ipairs(bundle.manifest.egg.frames) do
+    local raster = RasterImageFormat.read(
+      assert(bundle.assets[frame.image], "egg frame staged: " .. frame.image),
+      function()
+        return ""
+      end
+    )
+    Assert.equal(raster.width, frame.width, "the egg frame keeps its source width")
+    Assert.equal(raster.height, frame.height, "the egg frame keeps its source height")
+    -- The egg cell bank is 1D_64-mapped: each 32x32 cell starts on its own
+    -- tile block. A mapping override reuses the previous frame's tile rows and
+    -- wraps the lower half of the egg onto the top row.
+    for x = 0, raster.width - 1 do
+      Assert.equal(alphaAt(raster, x, 0), 0, frame.image .. " keeps its top row transparent")
+    end
+  end
 end
 
 function T.hatch_texts_come_from_the_scene_message_bank(romFs, _)

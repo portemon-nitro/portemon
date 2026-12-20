@@ -69,7 +69,6 @@ function EggHatchUiAssets.declare(versionId)
     }, {
       sequenceId = sequenceId,
       paletteOverride = group.paletteBank,
-      mapping = 0,
       emptyCell = "transparent_pixel",
     }, {
       kind = "id",

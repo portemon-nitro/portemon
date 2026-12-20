@@ -1,19 +1,21 @@
--- The single-pane egg-hatch surface: one canonical 256x192 host pane, its
--- MenuSurface controls, and the native renderer. The pane shows the main
--- hatch scene normally and switches to the source touch Yes/No menu while the
--- nickname answer owns the scene. The single pane sits on an opaque black
+-- The single-pane egg-hatch surface: one canonical 256x192 host pane and the
+-- native renderer. The pane shows the main hatch scene throughout; while the
+-- nickname answer owns the scene the shared field Yes/No widget host, layout
+-- and renderer are overlaid above its message window instead of switching to
+-- the source touch-screen menu. The single pane sits on an opaque black
 -- backdrop so the scene's own entry and exit palette fades run over black
 -- instead of revealing the paused field around or beneath the pane. Draw and
--- pointer inverse share the identical plan.
+-- pointer inverse share the field widget's identical layout.
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+local FieldInput = require("libs.hgss.src.field.FieldInput")
+local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldYesNoHost = require("libs.hgss.src.ui.FieldYesNoHost")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
-local MenuInteraction = require("libs.ui.src.MenuInteraction")
-local MenuSurface = require("libs.ui.src.MenuSurface")
-local MenuVisual = require("libs.assets.src.MenuVisual")
 local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
+local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SplParticleDraw = require("libs.hgss.src.presentation.SplParticleDraw")
 local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSimulation")
 local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
@@ -25,68 +27,8 @@ EggHatchSurface.NATIVE = { id = "content", width = 256, height = 192 }
 EggHatchSurface.INPUT_KEY = "egg-hatch"
 EggHatchSurface.INACTIVE_INPUT_KEY = "egg-hatch-inactive"
 
-local LAYER = "controls"
-
--- Retail touch hitboxes (include/touchscreen.h rect union: top, bottom,
--- left, right with right exclusive): Yes spans rows 50..91 and No rows
--- 99..139, both across columns 3..250 of the touch screen. They resolve
--- through MenuSurface so pointer and keyboard stages share one plan.
-EggHatchSurface.YES_HIT_RECT = { x = 3, y = 50, width = 248, height = 42 }
-EggHatchSurface.NO_HIT_RECT = { x = 3, y = 99, width = 248, height = 41 }
--- Cursor sprite positions (sHatchEggYesNoCursorPositions): the cell origin is
--- centred on the selected row's frame.
-EggHatchSurface.CURSOR_POSITIONS = {
-  yes = { x = 128, y = 72 },
-  no = { x = 128, y = 120 },
-}
-
----@param view table<string, unknown> hatch status
----@return boolean true while the source touch Yes/No menu is presented
-function EggHatchSurface.subActive(view)
-  return type(view) == "table" and view.question == true
-end
-
----@param view table<string, unknown> hatch status
----@return table<string, string[]> stage kind allowlist
-function EggHatchSurface.stageKinds(view)
-  if view ~= nil and view.phase == PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME then
-    return { "yes", "no" }
-  end
-  return {}
-end
-
--- Builds the touch-pane control surface for one view: the two source touch
--- rows are activate-on-down controls while the scene accepts its nickname
--- answer, and every other stage admits no controls at all.
----@param view table<string, unknown> hatch status
----@param commands table<string, unknown> the screen's one executable command binding
----@return MenuSurface.Plan
-function EggHatchSurface.buildSurface(view, commands)
-  local controls = {}
-  local kinds = EggHatchSurface.stageKinds(view)
-  if #kinds > 0 then
-    for _, row in ipairs({
-      { id = "yes", rect = EggHatchSurface.YES_HIT_RECT },
-      { id = "no", rect = EggHatchSurface.NO_HIT_RECT },
-    }) do
-      controls[#controls + 1] = MenuSurface.control({
-        id = row.id,
-        layer = LAYER,
-        gesture = "activateOnDown",
-        rect = row.rect,
-        hitRect = row.rect,
-        action = { kind = row.id },
-        children = MenuSurface.list({}),
-      })
-    end
-  end
-  local subset = {}
-  for _, kind in ipairs(kinds) do
-    subset[kind] = assert(commands[kind], "hatch command binding needs its " .. kind .. " definition")
-  end
-  return MenuSurface.build({ LAYER }, MenuSurface.group({ children = MenuSurface.list(controls) }), {
-    commands = subset,
-  })
+local function noMappedInput()
+  return nil
 end
 
 ---@param inputKey string
@@ -98,16 +40,14 @@ local function inactivePlan(inputKey)
     content = {},
     inputKey = inputKey,
     render = EggHatchSurface.render,
-    mapInput = EggHatchSurface.mapInput,
+    mapInput = noMappedInput,
   }
 end
 
 ---@param context table<string, unknown>
 ---@param inputKey string
----@param view table<string, unknown>
----@param commands table<string, unknown>
 ---@return table<string, unknown>
-local function centeredPlan(context, inputKey, view, commands)
+local function centeredPlan(context, inputKey)
   local geometry = ApplicationLayout.centered(context, EggHatchSurface.NATIVE, {})
   local placement = geometry ~= nil and geometry.placements[EggHatchSurface.NATIVE.id] or nil
   if placement == nil then
@@ -122,10 +62,10 @@ local function centeredPlan(context, inputKey, view, commands)
       { id = EggHatchSurface.NATIVE.id, placement = placement, interactive = true },
     },
     frames = geometry.frames or {},
-    content = { menuSurface = EggHatchSurface.buildSurface(view, commands) },
+    content = {},
     inputKey = inputKey,
     render = EggHatchSurface.render,
-    mapInput = EggHatchSurface.mapInput,
+    mapInput = noMappedInput,
   }
 end
 
@@ -138,13 +78,10 @@ local function inputKeyFor(view)
   return EggHatchSurface.INPUT_KEY
 end
 
----@param commands table<string, unknown> the screen's one executable command binding
 ---@return table<string, fun(context: table<string, unknown>, view: table<string, unknown>): table<string, unknown>>
-function EggHatchSurface.defaults(commands)
-  assert(type(commands) == "table", "the hatch interface binds its command set")
-
+function EggHatchSurface.defaults()
   local function centered(context, view)
-    return centeredPlan(context, inputKeyFor(view), view, commands)
+    return centeredPlan(context, inputKeyFor(view))
   end
 
   return { dualDisplay = centered, nativeLike = centered, wide = centered, tall = centered }
@@ -164,33 +101,6 @@ function EggHatchSurface.render(resources, view, plan)
     "hatch rendering requires its committed renderer port"
   )
   renderer:drawPair(graphics, view, plan)
-end
-
--- Maps one session-inverted pointer event into the single canonical pane while
--- the source touch answer menu owns it; the session already selected the
--- interactive pane and inverted host units exactly once.
----@param event table<string, unknown> session-inverted logical input
----@param view table<string, unknown> hatch status
----@return table<string, unknown>? logical touch event, or nil when consumed
-function EggHatchSurface.mapInput(event, view, _)
-  if event.outside == true or not EggHatchSurface.subActive(view) then
-    return nil
-  end
-  if event.paneId ~= EggHatchSurface.NATIVE.id then
-    return nil
-  end
-  if type(event.x) ~= "number" or type(event.y) ~= "number" then
-    return nil
-  end
-  local x, y = event.x, event.y
-  if event.type == "pointer_down" then
-    return { type = "touch", phase = "down", x = x, y = y, pane = "content", pointerId = event.pointerId }
-  elseif event.type == "pointer_move" then
-    return { type = "touch", phase = "move", x = x, y = y, pane = "content", pointerId = event.pointerId }
-  elseif event.type == "pointer_up" then
-    return { type = "touch", phase = "up", x = x, y = y, pane = "content", pointerId = event.pointerId }
-  end
-  return nil
 end
 
 -- Splices one compiled hatch message template's species-name substitution
@@ -238,6 +148,35 @@ function EggHatchSurface.glyphCount(tokens, value)
   return glyphs
 end
 
+-- Renders one compiled single-line message to the display text the field
+-- Yes/No widget prints for its answer labels: alignment and other style
+-- controls keep their zero-width semantics and every glyph contributes its
+-- frozen charmap text.
+---@param tokens table<string, unknown> compiled message tokens
+---@param what string diagnostic label for malformed templates
+---@return string
+function EggHatchSurface.plainText(tokens, what)
+  assert(type(tokens) == "table", what .. " carries its tokens")
+  local parts = {}
+  for _, token in ipairs(tokens) do
+    if token.kind == "glyph" then
+      assert(type(token.text) == "string" and token.text ~= "", what .. " glyph carries its display text")
+      parts[#parts + 1] = token.text
+    elseif token.kind == "eos" then
+      break
+    elseif
+      token.kind ~= "style"
+      and token.kind ~= "focus_indicator"
+      and token.control ~= FieldMessageText.ALN_CENTER
+      and token.control ~= FieldMessageText.ALN_RIGHT
+    then
+      assert(false, what .. " carries an unsupported token kind " .. tostring(token.kind))
+    end
+  end
+  assert(#parts > 0, what .. " carries at least one glyph")
+  return table.concat(parts)
+end
+
 -- Reveals the glyph prefix of one positioned line under a remaining glyph
 -- budget. Non-glyph tokens before the cut stay for their control semantics.
 ---@param tokens table<string, unknown>[]
@@ -276,11 +215,15 @@ end
 ---@field _manifest table<string, unknown>
 ---@field _prepared table<string, unknown> prepared records by image path
 ---@field _images table<string, table<string, unknown>> borrowed pool leases by image path
----@field _texts table<string, unknown> prepared script lines by message id and answer role
----@field _clips table<string, table<string, unknown>> prepared cursor clips (idle, press)
+---@field _texts table<string, unknown> prepared script lines by message id
 ---@field _text1 table<string, unknown> borrowed Font1 renderer
----@field _text4 table<string, unknown> borrowed Font4 renderer
 ---@field _window table<string, unknown>? borrowed framed window renderer
+---@field _yesNoRenderer table<string, unknown> borrowed field Yes/No widget renderer
+---@field _yesNoLabels { yes: string, no: string } localized field Yes/No labels
+---@field _yesNoDialogueBox { x: number, y: number, width: number, height: number } hatch window anchored by the widget
+---@field _yesNoHost table<string, unknown> borrowed field Yes/No presentation host
+---@field _yesNoGeometryKey string? host geometry key behind the widget layout
+---@field _yesNoContext table<string, unknown>? host presentation context for the current geometry
 ---@field _frameIndex integer? selected player window frame
 ---@field _picture table<string, unknown>? the hatched species portrait record
 ---@field _measureDisplay fun(): table<string, unknown> live display facts
@@ -290,12 +233,8 @@ end
 ---@field _sims table<string, table<string, unknown>> live particle simulations per variant
 ---@field _variant string? variant whose simulation is live
 ---@field _windowPalette table<string, unknown>
----@field _answerPalette table<string, unknown>
 ---@field _session table<string, unknown> presentation placement session
----@field _interaction table<string, unknown> menu interaction owner
----@field _commands table<string, unknown> bound command set
 ---@field _measurement table<string, unknown>? latest display facts behind the published plan
----@field _pendingAnswer string? answer chosen by the current pointer batch
 ---@field _released boolean
 local Renderer = {}
 Renderer.__index = Renderer
@@ -320,7 +259,7 @@ local function paletteTriple(colors, transparentBackground)
   }
 end
 
----@param opts table<string, unknown> { manifest, prepared, images, texts, clips, text1, text4, window, frameIndex, picture, measureDisplay }
+---@param opts table<string, unknown> { manifest, prepared, images, texts, text1, window, frameIndex, picture, yesNo, measureDisplay }
 ---@return EggHatchSurface.Renderer
 local function newRenderer(opts)
   assert(type(opts) == "table", "hatch renderer requires its options")
@@ -330,14 +269,20 @@ local function newRenderer(opts)
   assert(type(opts.prepared) == "table", "hatch renderer borrows its prepared records")
   assert(type(opts.images) == "table", "hatch renderer borrows its realized images")
   assert(type(opts.texts) == "table", "hatch renderer borrows its prepared text lines")
-  assert(type(opts.clips) == "table", "hatch renderer borrows its prepared cursor clips")
   local text1 = assert(opts.text1, "hatch renderer borrows the Font1 renderer")
-  local text4 = assert(opts.text4, "hatch renderer borrows the Font4 renderer")
   assert(
     type(text1.drawLineWithPalette) == "function" and type(text1.windowBackgroundColor) == "function",
     "hatch renderer requires the shared Font1 text renderer"
   )
-  assert(type(text4.drawLineWithPalette) == "function", "hatch renderer requires the Font4 text renderer")
+  local yesNo = assert(opts.yesNo, "hatch renderer requires its field yes/no widget")
+  local yesNoRenderer = assert(yesNo.renderer, "hatch yes/no widget requires its renderer")
+  assert(type(yesNoRenderer.draw) == "function", "hatch yes/no widget renderer draws the choice")
+  local yesNoLabels = assert(yesNo.labels, "hatch yes/no widget requires its labels")
+  local yesNoMeasure = assert(yesNo.measureText, "hatch yes/no widget requires its text measurement")
+  assert(type(yesNoMeasure) == "function", "hatch yes/no widget requires its text measurement")
+  local frameIndex = assert(opts.frameIndex, "hatch renderer requires the player frame index")
+  assert(type(frameIndex) == "number" and frameIndex % 1 == 0 and frameIndex >= 0, "hatch frame index is invalid")
+  local windowSpec = assert(manifest.window, "hatch manifest carries its message window") --[[@as table]]
   local textColors = assert(manifest.textColors, "hatch manifest carries text colors") --[[@as table]]
   local ordinals, particleMeta = {}, {}
   for _, variant in ipairs({ "egg", "manaphy" }) do
@@ -362,11 +307,15 @@ local function newRenderer(opts)
     _prepared = opts.prepared,
     _images = opts.images,
     _texts = opts.texts,
-    _clips = opts.clips,
     _text1 = text1,
-    _text4 = text4,
     _window = opts.window,
-    _frameIndex = opts.frameIndex,
+    _yesNoRenderer = yesNoRenderer,
+    _yesNoLabels = yesNoLabels,
+    _yesNoDialogueBox = windowSpec,
+    _yesNoHost = nil,
+    _yesNoGeometryKey = nil,
+    _yesNoContext = nil,
+    _frameIndex = frameIndex,
     _picture = opts.picture,
     _measureDisplay = assert(opts.measureDisplay, "hatch renderer requires the display facts"),
     _ordinals = ordinals,
@@ -375,28 +324,21 @@ local function newRenderer(opts)
     _sims = {},
     _variant = nil,
     _windowPalette = paletteTriple(assert(textColors.window), false),
-    _answerPalette = paletteTriple(assert(textColors.answer), true),
     _session = nil,
-    _interaction = nil,
-    _commands = nil,
     _measurement = nil,
-    _pendingAnswer = nil,
     _released = false,
   }, Renderer)
-  local function executeYes()
-    self._pendingAnswer = "yes"
+  local function yesNoPresentation()
+    return self:_yesNoPresentationContext()
   end
-  local function executeNo()
-    self._pendingAnswer = "no"
-  end
-  local function validateAnswer() end
-  local commands = {
-    yes = { gestures = { activateOnDown = true }, validate = validateAnswer, execute = executeYes },
-    no = { gestures = { activateOnDown = true }, validate = validateAnswer, execute = executeNo },
-  }
-  self._commands = commands
-  self._interaction = assert(opts.interaction or MenuInteraction.new({ commands = commands }))
-  self._session = assert(opts.session or ApplicationPresentation.new(EggHatchSurface.defaults(commands)))
+  self._yesNoHost = FieldYesNoHost.new({
+    width = EggHatchSurface.NATIVE.width,
+    height = EggHatchSurface.NATIVE.height,
+    input = FieldInput.new(),
+    measureText = yesNoMeasure,
+    presentation = yesNoPresentation,
+  })
+  self._session = assert(opts.session or ApplicationPresentation.new(EggHatchSurface.defaults()))
   return self
 end
 
@@ -589,36 +531,105 @@ function Renderer:_drawMain(status)
   lg.setColor(1, 1, 1, 1)
 end
 
----@param status table<string, unknown>
-function Renderer:_drawSub(status)
-  local lg = assert(self._graphics)
-  local manifest = self._manifest
-  local sub = assert(manifest.sub, "hatch manifest carries its touch screen") --[[@as table]]
-  lg.setColor(1, 1, 1, 1)
-  self:_drawPrepared(assert(sub.background.image --[[@as string]]), 0, 0)
-  if status.question == true then
-    self:_drawPrepared(assert(sub.overlay.image --[[@as string]]), 0, 0)
-    local windows = assert(sub.windows, "hatch manifest carries its touch windows")
-    local yes = assert(self._texts.yes, "hatch prepared text carries Yes")
-    local no = assert(self._texts.no, "hatch prepared text carries No")
-    self:_drawLines(yes, self._text4, self._answerPalette, windows.yes.x, windows.yes.y, nil)
-    self:_drawLines(no, self._text4, self._answerPalette, windows.no.x, windows.no.y, nil)
-    local clip = self._clips.idle
-    local elapsed = 0
-    if status.phase == PokemonCareInterface.HATCH_PHASES.ANSWER_PRESS then
-      clip = self._clips.press
-      elapsed = status.cursorElapsed or 0
+---@return table<string, unknown>
+function Renderer:_yesNoPresentationContext()
+  return assert(self._yesNoContext, "hatch yes/no host geometry is unresolved")
+end
+
+-- Keeps the field Yes/No host's presentation context on the current pane
+-- placement so its layout, draw rows and pointer inversion share one geometry
+-- with the centered hatch pane at any host scale.
+---@param plan table<string, unknown>
+---@return boolean resolved
+function Renderer:_syncYesNoGeometry(plan)
+  local panePlacement = nil
+  for _, pane in ipairs(assert(plan.panes, "hatch plan carries its panes")) do
+    if pane.id == EggHatchSurface.NATIVE.id then
+      panePlacement = pane.placement
+      break
     end
-    local visual = assert(MenuVisual.sample(clip, elapsed), "cursor clip samples a frame")
-    local position = assert(EggHatchSurface.CURSOR_POSITIONS[status.selection], "selection names a cursor position")
-    local prepared = self:_preparedRecord(assert(visual.image, "cursor frame names its image"))
-    PreparedMenuVisual.drawPrepared(lg, prepared, { x = position.x, y = position.y })
   end
-  -- The single-pane adaptation keeps the printed nickname question visible
-  -- beneath the source touch menu, where its 216x32 window fits the 32px
-  -- strip below the button rows.
-  self:_drawWindow(status)
-  lg.setColor(1, 1, 1, 1)
+  if panePlacement == nil then
+    return false
+  end
+  local origin = panePlacement.origin or panePlacement.frame
+  local scale = assert(panePlacement.scale, "hatch pane carries its host scale")
+  local measurement = self._measurement
+  local pixelRatio = panePlacement.pixelRatio or (type(measurement) == "table" and measurement.pixelRatio) or 1
+  local key = table.concat({ origin.x, origin.y, scale, pixelRatio }, "|")
+  if key ~= self._yesNoGeometryKey then
+    local rect = {
+      x = origin.x,
+      y = origin.y,
+      width = EggHatchSurface.NATIVE.width * scale,
+      height = EggHatchSurface.NATIVE.height * scale,
+    }
+    local dialogueBox = self._yesNoDialogueBox
+    local topology = ScreenTopology.oneDisplay({
+      id = "hatch",
+      rect = rect,
+      role = "world",
+      touch = true,
+    })
+    self._yesNoContext = {
+      topology = topology,
+      bounds = rect,
+      dialogueBox = {
+        x = rect.x + dialogueBox.x * scale,
+        y = rect.y + dialogueBox.y * scale,
+        width = dialogueBox.width * scale,
+        height = dialogueBox.height * scale,
+      },
+      preferredScale = math.max(1, math.floor(scale)),
+      pixelRatio = pixelRatio,
+      menuScaleMode = "fit",
+      mode = "fit",
+      placement = {
+        frame = rect,
+        origin = { x = rect.x, y = rect.y },
+        scale = scale,
+      },
+    }
+    self._yesNoHost:setScreenTopology(topology)
+    self._yesNoGeometryKey = key
+  end
+  return true
+end
+
+---@param status table<string, unknown>
+---@return { active: boolean, selectedIndex: integer, yesText: string, noText: string }
+function Renderer:_yesNoStatus(status)
+  return {
+    active = true,
+    selectedIndex = status.selection == "no" and 1 or 0,
+    yesText = self._yesNoLabels.yes,
+    noText = self._yesNoLabels.no,
+  }
+end
+
+-- Draws the shared field Yes/No widget in host coordinates above the pane
+-- while the nickname question owns the scene.
+---@param status table<string, unknown>
+---@param plan table<string, unknown>
+function Renderer:_drawYesNo(status, plan)
+  if status.question ~= true or status.phase ~= PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME then
+    self._yesNoHost:clearBorrowedChoice()
+  end
+  if status.question ~= true then
+    return
+  end
+  if not self:_syncYesNoGeometry(plan) then
+    return
+  end
+  local choiceStatus = self:_yesNoStatus(status)
+  local layout = self._yesNoHost:layoutFor(choiceStatus)
+  self._yesNoRenderer:draw({
+    active = true,
+    selectedIndex = choiceStatus.selectedIndex,
+    yesText = choiceStatus.yesText,
+    noText = choiceStatus.noText,
+    frameIndex = self._frameIndex,
+  }, layout)
 end
 
 ---@param status table<string, unknown>
@@ -627,21 +638,15 @@ function Renderer:_resolvePlan(status)
   local measurement = self._measureDisplay()
   self._measurement = measurement
   self._session:resolve(measurement, status)
-  local plan = self._session:plan()
-  local token = plan.content.menuSurface
-  local allowedKinds = EggHatchSurface.stageKinds(status)
-  local adopt = self._interaction:preparePublish(token, { allowedKinds = allowedKinds })
-  adopt()
-  return plan
+  if status.phase ~= PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME or status.question ~= true then
+    self._yesNoHost:clearBorrowedChoice()
+  end
+  return self._session:plan()
 end
 
 ---@param status table<string, unknown>
 function Renderer:_drawPane(status)
-  if EggHatchSurface.subActive(status) then
-    self:_drawSub(status)
-  else
-    self:_drawMain(status)
-  end
+  self:_drawMain(status)
 end
 
 ---@param status table<string, unknown>
@@ -661,6 +666,7 @@ function Renderer:draw(status, _)
       end
     end)
   end
+  self:_drawYesNo(status, plan)
   lg.setColor(1, 1, 1, 1)
 end
 
@@ -686,6 +692,7 @@ function Renderer:drawPair(graphics, status, plan)
         end
       end)
     end
+    self:_drawYesNo(status, plan)
     lg.setColor(1, 1, 1, 1)
   end)
   self._graphics = previous
@@ -736,47 +743,34 @@ function Renderer:releaseParticles(variant)
   end
 end
 
--- Maps the scheduler's pointer edges through the published MenuSurface plan
--- into the source answer rows. Activation happens on the press edge, exactly
--- as the retail touch-new handler answers.
+-- Maps one scheduler UI event batch through the shared field Yes/No host
+-- into semantic choice events while the nickname question owns the scene.
+-- Press focus, same-row release confirmation, drag/outside rejection and
+-- capture cancellation all follow the field widget's own translation.
 ---@param uiEvents table[]
 ---@param status table<string, unknown>
----@return string? semantic answer
-function Renderer:mapPointer(uiEvents, status)
-  if self._released then
-    return nil
+---@return table[] semantic choice events
+function Renderer:mapChoiceEvents(uiEvents, status)
+  assert(not self._released, "a released hatch renderer maps no choice input")
+  assert(type(uiEvents) == "table", "hatch choice mapping requires its UI events")
+  assert(
+    status.phase == PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME and status.question == true,
+    "hatch choice mapping requires the open nickname question"
+  )
+  local plan = self:_resolvePlan(status)
+  if not self:_syncYesNoGeometry(plan) then
+    return {}
   end
-  self._pendingAnswer = nil
-  self:_resolvePlan(status)
-  local mapped = self._session:mapInput(uiEvents or {}, status)
-  for _, event in ipairs(mapped) do
-    if event.type == "touch" then
-      self._interaction:pointer({
-        type = event.phase,
-        pointerId = event.pointerId,
-        x = event.x,
-        y = event.y,
-      })
-    elseif event.type == "pointer_cancel" then
-      self._interaction:pointerCancel(event.pointerId)
-    end
-    if self._pendingAnswer ~= nil then
-      local answer = self._pendingAnswer
-      self._pendingAnswer = nil
-      return answer
-    end
-  end
-  return nil
+  return self._yesNoHost:inputEventsFor(self:_yesNoStatus(status), uiEvents)
 end
 
 function Renderer:cancelPointerCapture()
+  if self._yesNoHost ~= nil then
+    self._yesNoHost:clearBorrowedChoice()
+  end
   if self._session ~= nil then
     self._session:cancelPointers()
   end
-  if self._interaction ~= nil then
-    self._interaction:invalidate()
-  end
-  self._pendingAnswer = nil
 end
 
 function Renderer:release()
@@ -784,11 +778,11 @@ function Renderer:release()
     return
   end
   self._released = true
+  if self._yesNoHost ~= nil then
+    self._yesNoHost:clearBorrowedChoice()
+  end
   if self._session ~= nil then
     self._session:dispose()
-  end
-  if self._interaction ~= nil then
-    self._interaction:publish(nil)
   end
   self._sims = {}
   self._variant = nil

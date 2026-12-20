@@ -24,7 +24,21 @@ local function fixture(options)
     namingCloses = 0,
     nicknames = {},
     children = 0,
+    audio = {},
   }
+  local audio = record.audio
+  audio.suspended = {}
+  audio.resumed = {}
+  audio.stops = 0
+  function audio.suspendFieldPolicy(_, token)
+    audio.suspended[#audio.suspended + 1] = token
+  end
+  function audio.resumeFieldPolicy(_, token, restoreMusic)
+    audio.resumed[#audio.resumed + 1] = { token = token, restoreMusic = restoreMusic }
+  end
+  function audio.stopMusic()
+    audio.stops = audio.stops + 1
+  end
   local care = {
     open = function(_, request)
       record.opens[#record.opens + 1] = request
@@ -134,6 +148,7 @@ local function fixture(options)
       overworld = overworld,
       monNaming = naming,
       mons = mons,
+      audio = audio,
     },
     input = {},
   }
@@ -282,6 +297,39 @@ function T.tests.a_script_without_a_waiting_egg_faults_loudly()
   Assert.isFalse(ok, "a hatch scene without a waiting egg fails")
   assert(type(err) == "table", "the failure is structured")
   Assert.equal(err.code, "FEATURE_UNAVAILABLE", "the failure names the missing claim")
+end
+
+function T.tests.the_task_owns_the_field_music_policy_across_the_whole_hatch()
+  local ctx, record = fixture({ wantToName = true, nameText = "SPARKY" })
+  local state = Task.create({}, ctx)
+  Assert.equal(#record.audio.suspended, 1, "the hatch stops the field music policy when the scene opens")
+  Assert.equal(record.audio.suspended[1], state, "the hatch task owns the policy hold")
+  Assert.equal(record.audio.stops, 1, "the field music stops when the hatch scene opens")
+  Assert.equal(#record.audio.resumed, 0, "the field music stays stopped while the scene runs")
+
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  Assert.equal(#record.audio.resumed, 0, "the hatch music stays through the naming screen")
+  local completed = Task.poll(state, ctx)
+  Assert.isTrue(completed.complete, "the task completes after restoring the field")
+  Assert.equal(record.audio.stops, 2, "restoring the field stops the hatch music")
+  Assert.equal(#record.audio.resumed, 1, "restoring the field releases the music policy once")
+  Assert.equal(record.audio.resumed[1].token, state, "the matching task token restores the field policy")
+  Assert.isTrue(record.audio.resumed[1].restoreMusic, "the field policy restores the map music")
+end
+
+function T.tests.an_interrupted_hatch_stops_the_hatch_music_and_restores_the_policy_once()
+  local ctx, record = fixture({ wantToName = true })
+  local state = Task.create({}, ctx)
+  Task.poll(state, ctx)
+  Task.cancel(state, "acceptance interrupted the hatch", ctx)
+  Assert.equal(record.audio.stops, 2, "cancellation stops the hatch music")
+  Assert.equal(#record.audio.resumed, 1, "cancellation restores the field music policy once")
+  Task.cancel(state, "a second interruption", ctx)
+  Assert.equal(record.audio.stops, 2, "a repeated cancellation stops nothing again")
+  Assert.equal(#record.audio.resumed, 1, "a repeated cancellation restores nothing again")
 end
 
 return T

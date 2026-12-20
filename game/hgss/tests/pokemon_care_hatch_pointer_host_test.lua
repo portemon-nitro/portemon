@@ -65,10 +65,10 @@ local function hatchManifest()
       cursor = { idle = clip("loop", 4), press = clip("once", 14) },
     },
     texts = {
-      hatched = { id = 0, tokens = { { kind = "glyph", code = 65 } } },
-      nicknameQuestion = { id = 1, tokens = { { kind = "glyph", code = 65 } } },
-      yes = { id = 2, tokens = { { kind = "glyph", code = 65 } } },
-      no = { id = 3, tokens = { { kind = "glyph", code = 65 } } },
+      hatched = { id = 0, tokens = { { kind = "glyph", code = 65, text = "A" } } },
+      nicknameQuestion = { id = 1, tokens = { { kind = "glyph", code = 65, text = "A" } } },
+      yes = { id = 2, tokens = { { kind = "glyph", code = 65, text = "Yes" } } },
+      no = { id = 3, tokens = { { kind = "glyph", code = 65, text = "No" } } },
     },
     textColors = { window = triple, answer = triple },
     pictures = {
@@ -116,6 +116,7 @@ local function measurement()
 end
 
 local function rendererFor(manifest)
+  local FieldYesNoRenderer = require("libs.hgss.src.ui.FieldYesNoRenderer")
   local graphics = {
     draw = function() end,
     setColor = function() end,
@@ -130,17 +131,35 @@ local function rendererFor(manifest)
       end,
       prepareLineQuads = function() end,
       drawLineWithPalette = function() end,
+      drawTextWithPalette = function() end,
     }
   end
+  local function windowRenderer()
+    return {
+      drawWindow = function() end,
+      drawStandardWindow = function() end,
+      standardFramePalette = function()
+        return {}
+      end,
+    }
+  end
+  local text = textRenderer()
   local renderer = EggHatchSurface.newRenderer({
     graphics = graphics,
     manifest = manifest,
     prepared = {},
     images = {},
-    texts = { script = { [0] = { lines = {} }, [1] = { lines = {} } }, yes = { lines = {} }, no = { lines = {} } },
-    clips = { idle = {}, press = {} },
-    text1 = textRenderer(),
-    text4 = textRenderer(),
+    texts = { script = { [0] = { lines = {} }, [1] = { lines = {} } } },
+    text1 = text,
+    window = windowRenderer(),
+    frameIndex = 0,
+    yesNo = {
+      renderer = FieldYesNoRenderer.new({ text = text, window = windowRenderer(), graphics = graphics }),
+      labels = { yes = "Yes", no = "No" },
+      measureText = function(value)
+        return #value * 8
+      end,
+    },
     picture = nil,
     measureDisplay = measurement,
   })
@@ -152,15 +171,16 @@ local function rendererFor(manifest)
   return renderer
 end
 
--- Single-pane touch coordinates: the source Yes row y 50..91 and No row
--- y 99..139 sit in the canonical 256x192 pane.
+-- Single-pane touch coordinates: the field Yes/No widget's adapted rows sit
+-- right-aligned above the 216x32 message window at (16, 152): its 40px body
+-- spans x 168..208 with row centres at (188, 118) and (188, 134).
 local YES_POINTER = {
-  { type = "pointer_down", pointerId = "touch:1", x = 128, y = 70 },
-  { type = "pointer_up", pointerId = "touch:1", x = 128, y = 70 },
+  { type = "pointer_down", pointerId = "touch:1", x = 188, y = 118 },
+  { type = "pointer_up", pointerId = "touch:1", x = 188, y = 118 },
 }
 local NO_POINTER = {
-  { type = "pointer_down", pointerId = "touch:no", x = 128, y = 120 },
-  { type = "pointer_up", pointerId = "touch:no", x = 128, y = 120 },
+  { type = "pointer_down", pointerId = "touch:no", x = 188, y = 134 },
+  { type = "pointer_up", pointerId = "touch:no", x = 188, y = 134 },
 }
 
 function T.tests.ready_hatch_routes_answer_pointer_and_pending_hatch_discards_it()
@@ -223,14 +243,35 @@ function T.tests.ready_hatch_routes_answer_pointer_and_pending_hatch_discards_it
     end
   end
   Assert.isTrue(assert(host:snapshot()).question, "the ready scene reaches its nickname question")
+  Assert.equal(host:snapshot().selection, "yes", "the field widget opens on Yes")
+
+  host:step(handle, {
+    uiEvents = {
+      { type = "pointer_down", pointerId = "outside", x = 12, y = 20 },
+      { type = "pointer_up", pointerId = "outside", x = 188, y = 118 },
+    },
+  })
+  Assert.equal(host:snapshot().phase, "choose_nickname", "a press outside the widget never answers")
+
   host:step(handle, { uiEvents = {
-    { type = "pointer_down", pointerId = "abandoned", x = 128, y = 70 },
+    { type = "pointer_down", pointerId = "cross", x = 188, y = 134 },
+  } })
+  Assert.equal(host:snapshot().selection, "no", "pressing a row focuses it immediately like the field widget")
+  Assert.equal(host:snapshot().phase, "choose_nickname", "the press only focuses the row")
+  host:step(handle, { uiEvents = {
+    { type = "pointer_up", pointerId = "cross", x = 188, y = 118 },
+  } })
+  Assert.equal(host:snapshot().phase, "choose_nickname", "releasing on another row answers nothing")
+
+  host:step(handle, { uiEvents = {
+    { type = "pointer_down", pointerId = "abandoned", x = 188, y = 118 },
   } })
   host:cancelPointerCapture()
   host:step(handle, { uiEvents = {
-    { type = "pointer_up", pointerId = "abandoned", x = 128, y = 70 },
+    { type = "pointer_up", pointerId = "abandoned", x = 188, y = 118 },
   } })
-  Assert.isTrue(assert(host:snapshot()).question, "focus cancellation discards the abandoned answer gesture")
+  Assert.equal(host:snapshot().phase, "choose_nickname", "focus cancellation discards the abandoned answer gesture")
+  Assert.equal(host:snapshot().selection, "yes", "pressing Yes focused the Yes row before cancellation")
   host:step(handle, { uiEvents = YES_POINTER })
   Assert.equal(host:snapshot().phase, "answer_press", "the mapped Yes enters the cursor press transition")
 
@@ -245,12 +286,18 @@ function T.tests.ready_hatch_routes_answer_pointer_and_pending_hatch_discards_it
 
   local noHandle = host:open(request)
   for _ = 1, 2000 do
-    host:step(noHandle, {})
-    if assert(host:snapshot()).question then
+    local snap = host:snapshot()
+    if snap.question then
       break
     end
+    host:step(noHandle, {})
   end
-  host:step(noHandle, { uiEvents = NO_POINTER })
+  Assert.isTrue(assert(host:snapshot()).question, "the second hatch reaches its nickname question")
+  host:step(noHandle, { uiEvents = { NO_POINTER[1] } })
+  Assert.equal(host:snapshot().selection, "no", "pressing No focuses the No row")
+  Assert.equal(host:snapshot().phase, "choose_nickname", "the No press waits for its release")
+  host:step(noHandle, { uiEvents = { NO_POINTER[2] } })
+  Assert.equal(host:snapshot().phase, "answer_press", "releasing on the pressed No row confirms it")
   for _ = 1, 40 do
     host:step(noHandle, {})
     if host:result(noHandle) ~= nil then

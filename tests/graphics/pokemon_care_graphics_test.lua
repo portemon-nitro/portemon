@@ -360,11 +360,26 @@ local function openScene(scope)
     pixelRatio = 1,
     signature = "care-graphics:hatch-single",
   }
-  local fontDef = { charmap = {}, lineHeight = 16, glyphs = { [0] = { advance = 8 } } }
-  local recorded = { windows = {}, lines = {} }
+  local fontDef = {
+    charmap = {},
+    lineHeight = 16,
+    glyphs = { [0] = { advance = 8 } },
+    palette = {
+      [2] = { r = 248 / 255, g = 248 / 255, b = 248 / 255 },
+      [3] = { r = 88 / 255, g = 88 / 255, b = 88 / 255 },
+      [16] = { r = 0, g = 0, b = 0 },
+    },
+  }
+  local recorded = { windows = {}, lines = {}, textLines = {} }
   local window = {
     drawWindow = function(_, box, frameIndex, background)
       recorded.windows[#recorded.windows + 1] = { box = box, frameIndex = frameIndex, background = background }
+    end,
+    drawStandardWindow = function(_, box, background)
+      recorded.windows[#recorded.windows + 1] = { box = box, background = background, standard = true }
+    end,
+    standardFramePalette = function()
+      return {}
     end,
   }
   local function textRenderer()
@@ -377,7 +392,9 @@ local function openScene(scope)
       drawLineWithPalette = function(_, tokens, x, y, palette)
         recorded.lines[#recorded.lines + 1] = { tokens = tokens, x = x, y = y, palette = palette }
       end,
-      drawTextWithPalette = function() end,
+      drawTextWithPalette = function(_, value, x, y, palette)
+        recorded.textLines[#recorded.textLines + 1] = { text = value, x = x, y = y, palette = palette }
+      end,
       drawFocusIndicator = function() end,
     }
   end
@@ -488,10 +505,11 @@ function T.the_manaphy_scene_runs_its_own_frames(scope)
   )
 end
 
--- While the nickname question is interactive the single pane switches to the
--- source touch Yes/No background, button plates, answer text, cursor and the
--- printed question window beneath them; the cursor follows the selected row.
-function T.the_hatch_touch_screen_shows_the_source_yes_no_menu(scope)
+-- While the nickname question is interactive the single pane keeps the main
+-- hatch scene visible and draws the shared field Yes/No widget above the
+-- message window; changing the selection moves its cursor row without
+-- switching to the source touch-screen menu.
+function T.the_hatch_question_uses_the_field_yes_no_widget_over_the_main_scene(scope)
   local scene = openScene(scope)
   local manifest = scene.manifest
   local texts = assert(manifest.texts)
@@ -505,26 +523,37 @@ function T.the_hatch_touch_screen_shows_the_source_yes_no_menu(scope)
     question = true,
     selection = "yes",
   }
-  local withoutMenu = drawScene(
-    scope,
-    scene.renderer,
-    snapshot(manifest, "egg", {
-      eggFrame = -1,
-      bars = false,
-      pictureVisible = true,
-      messageId = question.messageId,
-      messageRevealed = 99,
-      question = false,
-    })
-  )
+  local base = {
+    eggFrame = -1,
+    bars = false,
+    pictureVisible = true,
+    messageId = question.messageId,
+    messageRevealed = 99,
+  }
+  local withoutMenu = drawScene(scope, scene.renderer, snapshot(manifest, "egg", base))
   scene.recorded.windows = {}
+  scene.recorded.textLines = {}
   local withMenu = drawScene(scope, scene.renderer, snapshot(manifest, "egg", question))
-  Assert.isTrue(
-    hatchChangedPixels(withoutMenu, withMenu, 128, 0, 383, 191) > 0,
-    "the single pane shows the touch Yes/No menu while the question is interactive"
+  Assert.equal(
+    hatchChangedPixels(withoutMenu, withMenu, 128, 0, 383, 191),
+    0,
+    "the pane keeps the main hatch scene instead of switching to the touch-screen view"
   )
-  Assert.equal(#scene.recorded.windows, 1, "the printed nickname question stays visible above the single pane")
-  local noMenu = drawScene(
+  local _, _, _, topLeftAlpha = withMenu:getPixel(130, 2)
+  Assert.isTrue(topLeftAlpha > 0.99, "the main hatch background still covers the pane")
+  Assert.equal(#scene.recorded.windows, 2, "the message window and the Yes/No widget frame both draw")
+  local labels = {}
+  for _, line in ipairs(scene.recorded.textLines) do
+    labels[line.text] = line
+  end
+  Assert.notNil(labels["‣"], "the field Yes/No cursor draws")
+  Assert.notNil(labels["Yes"], "the localized Yes label draws")
+  Assert.notNil(labels["No"], "the localized No label draws")
+  Assert.isTrue(labels["Yes"].y < labels["No"].y, "the field Yes/No rows stack vertically")
+
+  scene.recorded.windows = {}
+  scene.recorded.textLines = {}
+  drawScene(
     scope,
     scene.renderer,
     snapshot(manifest, "egg", {
@@ -537,26 +566,17 @@ function T.the_hatch_touch_screen_shows_the_source_yes_no_menu(scope)
       selection = "no",
     })
   )
-  Assert.isTrue(
-    hatchChangedPixels(withMenu, noMenu, 128, 48, 383, 143) > 0,
-    "moving the cursor between the source rows changes the single pane"
-  )
-  local sawYesRow, sawNoRow = false, false
-  for _, line in ipairs(scene.recorded.lines) do
-    if line.y == manifest.sub.windows.yes.y then
-      sawYesRow = true
-      Assert.equal(line.palette.background.a, 0, "the answer glyph background stays transparent")
-      Assert.equal(
-        line.palette.foreground.r,
-        manifest.textColors.answer.foreground.r,
-        "the answer ink is the scene palette"
-      )
-    elseif line.y == manifest.sub.windows.no.y then
-      sawNoRow = true
+  local cursorY = {}
+  local cursorCount = 0
+  for _, line in ipairs(scene.recorded.textLines) do
+    if line.text == "‣" then
+      cursorCount = cursorCount + 1
+      cursorY[cursorCount] = line.y
     end
   end
-  Assert.isTrue(sawYesRow, "the Yes label draws inside its source window row")
-  Assert.isTrue(sawNoRow, "the No label draws inside its source window row")
+  Assert.equal(cursorCount, 1, "the widget draws its cursor once")
+  local selected = assert(labels["‣"])
+  Assert.isTrue(cursorY[1] > selected.y, "moving the selection to No moves the widget cursor down")
 end
 
 -- The hatched species picture appears at the source centre in the single

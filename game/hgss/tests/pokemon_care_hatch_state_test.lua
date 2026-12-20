@@ -45,6 +45,8 @@ local function scene(variant, options)
     variant = variant or "egg",
     species = 172,
     form = 0,
+    yesText = "Yes",
+    noText = "No",
     audio = recordingAudio(options),
     hatched = { messageId = 0, frames = 2 },
     question = { messageId = 1, frames = 2 },
@@ -70,6 +72,8 @@ function T.tests.the_scene_starts_music_after_the_fade()
     variant = "egg",
     species = 172,
     form = 0,
+    yesText = "Yes",
+    noText = "No",
     audio = audio,
     hatched = { messageId = 0, frames = 2 },
     question = { messageId = 1, frames = 2 },
@@ -90,6 +94,8 @@ function T.tests.the_egg_shakes_four_times_before_the_fanfare()
     variant = "egg",
     species = 172,
     form = 0,
+    yesText = "Yes",
+    noText = "No",
     audio = audio,
     hatched = { messageId = 0, frames = 2 },
     question = { messageId = 1, frames = 2 },
@@ -122,8 +128,8 @@ function T.tests.pointer_answer_uses_the_existing_nickname_phase_transition()
   advanceUntil(yes, function(phase)
     return phase == PHASES.CHOOSE_NICKNAME
   end)
-  yes:handlePointer("yes")
-  Assert.equal(yes:phase(), PHASES.ANSWER_PRESS, "touch Yes begins the cursor press animation")
+  yes:handleChoiceEvents({ { type = "focus", row = 0 }, { type = "confirm" } })
+  Assert.equal(yes:phase(), PHASES.ANSWER_PRESS, "confirming Yes begins the cursor press animation")
   Assert.isTrue(yes:snapshot().question, "the answer menu stays on screen during the press blink")
   advanceUntil(yes, function(phase)
     return phase == PHASES.FADE_OUT
@@ -133,18 +139,18 @@ function T.tests.pointer_answer_uses_the_existing_nickname_phase_transition()
   advanceUntil(yes, function(phase)
     return phase == PHASES.DONE
   end)
-  Assert.isTrue(yes:result().wantToName, "touch Yes requests the naming application")
+  Assert.isTrue(yes:result().wantToName, "confirming Yes requests the naming application")
 
   local no = scene("egg")
   advanceUntil(no, function(phase)
     return phase == PHASES.CHOOSE_NICKNAME
   end)
-  no:handlePointer("no")
-  Assert.equal(no:phase(), PHASES.ANSWER_PRESS, "touch No begins the cursor press animation")
+  no:handleChoiceEvents({ { type = "focus", row = 1 }, { type = "confirm" } })
+  Assert.equal(no:phase(), PHASES.ANSWER_PRESS, "confirming No begins the cursor press animation")
   advanceUntil(no, function(phase)
     return phase == PHASES.DONE
   end)
-  Assert.isFalse(no:result().wantToName, "touch No declines the naming application")
+  Assert.isFalse(no:result().wantToName, "confirming No declines the naming application")
 end
 
 function T.tests.the_scene_requests_the_source_particles()
@@ -152,6 +158,8 @@ function T.tests.the_scene_requests_the_source_particles()
     variant = "egg",
     species = 172,
     form = 0,
+    yesText = "Yes",
+    noText = "No",
     audio = recordingAudio(),
     hatched = { messageId = 0, frames = 2 },
     question = { messageId = 1, frames = 2 },
@@ -177,6 +185,8 @@ function T.tests.the_manaphy_scene_runs_its_own_frames_and_emitters()
     variant = "manaphy",
     species = 490,
     form = 0,
+    yesText = "Yes",
+    noText = "No",
     audio = audio,
     hatched = { messageId = 0, frames = 2 },
     question = { messageId = 1, frames = 2 },
@@ -207,6 +217,8 @@ function T.tests.answers_follow_the_source_yes_no()
       variant = "egg",
       species = 172,
       form = 0,
+      yesText = "Yes",
+      noText = "No",
       audio = recordingAudio(),
       hatched = { messageId = 0, frames = 2 },
       question = { messageId = 1, frames = 2 },
@@ -258,7 +270,11 @@ function T.tests.shake_phase_durations_and_hit_frame_follow_the_source()
     return ticks
   end
   Assert.equal(ticksUntil(PHASES.WAIT_BEFORE_SHAKE), 7, "the fade-in keeps its seven source ticks")
-  Assert.equal(ticksUntil(PHASES.SHAKE_ONCE), 27, "wait-before-shake runs its setup, 25 timer ticks and transition tick")
+  Assert.equal(
+    ticksUntil(PHASES.SHAKE_ONCE),
+    27,
+    "wait-before-shake runs its setup, 25 timer ticks and transition tick"
+  )
   Assert.equal(ticksUntil(PHASES.SHAKE_TWICE), 23, "shake once runs setup plus two source pattern passes")
   local hitSnapshot = nil
   local hitParticle = nil
@@ -275,8 +291,8 @@ function T.tests.shake_phase_durations_and_hit_frame_follow_the_source()
   Assert.equal(ticks, 12, "shake twice runs its setup, one pattern pass and the finish tick")
   Assert.notNil(hitSnapshot, "the second shake reaches its hit frame")
   assert(hitSnapshot)
-  Assert.equal(hitSnapshot.eggOffsetX, 2, "the hit uses the sixth pattern entry's x offset")
-  Assert.equal(hitSnapshot.eggOffsetY, -1, "the hit uses the sixth pattern entry's y offset")
+  Assert.equal(hitSnapshot.eggOffsetX, 0, "the hit keeps the cumulative sixth pattern entry x offset")
+  Assert.equal(hitSnapshot.eggOffsetY, 1, "the hit keeps the cumulative sixth pattern entry y offset")
   Assert.equal(hitSnapshot.scaleX, 1.1, "the hit uses the sixth pattern entry's x scale")
   Assert.equal(hitSnapshot.scaleY, 0.9, "the hit uses the sixth pattern entry's y scale")
   Assert.equal(hitParticle, 0, "the hit emits the first source particle")
@@ -305,6 +321,8 @@ function T.tests.picture_motion_starts_after_the_reveal_and_gates_the_question()
     variant = "egg",
     species = 172,
     form = 0,
+    yesText = "Yes",
+    noText = "No",
     audio = recordingAudio(),
     hatched = { messageId = 0, frames = 0 },
     question = { messageId = 1, frames = 0 },
@@ -349,12 +367,14 @@ function T.tests.picture_motion_starts_after_the_reveal_and_gates_the_question()
   Assert.equal(chosen.pictureScaleX, 2)
 end
 
-function T.tests.yes_no_input_uses_source_precedence_and_touch_plays_select_twice()
+function T.tests.yes_no_choice_uses_the_field_widget_controller_semantics()
   local audio = recordingAudio()
   local state = EggHatchState.new({
     variant = "egg",
     species = 172,
     form = 0,
+    yesText = "Yes",
+    noText = "No",
     audio = audio,
     hatched = { messageId = 0, frames = 2 },
     question = { messageId = 1, frames = 2 },
@@ -364,16 +384,29 @@ function T.tests.yes_no_input_uses_source_precedence_and_touch_plays_select_twic
   end)
   local before = #audio.effects
   state:handleInput({ pressedDirection = "down", pressedAction = true })
-  Assert.equal(state:snapshot().selection, "no", "the direction moves the cursor")
-  Assert.equal(state:phase(), PHASES.CHOOSE_NICKNAME, "a same-tick action is ignored while a direction is pressed")
-  Assert.equal(#audio.effects, before + 1, "the cursor move plays one select sound")
-  state:handleInput({ pressedDirection = "up", pressedAction = true })
-  Assert.equal(state:snapshot().selection, "yes", "up returns the cursor to Yes")
-  Assert.equal(state:phase(), PHASES.CHOOSE_NICKNAME, "the action is still ignored on the same tick")
-  local beforeTouch = #audio.effects
-  state:handlePointer("yes")
-  Assert.equal(#audio.effects, beforeTouch + 2, "a touch answer plays the source's duplicate select sound")
-  Assert.equal(state:phase(), PHASES.ANSWER_PRESS, "the touch answer begins the press animation")
+  Assert.equal(state:snapshot().selection, "no", "field event order navigates before confirming")
+  Assert.equal(state:phase(), PHASES.ANSWER_PRESS, "the same batch confirms the newly selected No")
+  Assert.equal(#audio.effects, before + 2, "the cursor move and confirmation each play one select sound")
+
+  local cancelAudio = recordingAudio()
+  local cancel = EggHatchState.new({
+    variant = "egg",
+    species = 172,
+    form = 0,
+    yesText = "Yes",
+    noText = "No",
+    audio = cancelAudio,
+    hatched = { messageId = 0, frames = 2 },
+    question = { messageId = 1, frames = 2 },
+  })
+  advanceUntil(cancel, function(phase)
+    return phase == PHASES.CHOOSE_NICKNAME
+  end)
+  local beforeCancel = #cancelAudio.effects
+  cancel:handleChoiceEvents({ { type = "cancel" } })
+  Assert.equal(cancel:phase(), PHASES.ANSWER_PRESS, "cancel answers No through the press transition")
+  Assert.equal(cancel:snapshot().selection, "yes", "cancel keeps the field cursor on its current row")
+  Assert.equal(#cancelAudio.effects, beforeCancel + 1, "cancel plays one select sound")
 end
 
 function T.tests.presentation_readiness_is_reported_not_awaited()

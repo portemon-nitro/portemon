@@ -10,8 +10,12 @@
 -- the summary family the child screen draws with, so one acquisition covers the
 -- reminder's own art and the replacement Summary alike.
 
+local AudioCache = require("libs.assets.src.audio.AudioCache")
+local CryPlayer = require("libs.hgss.src.audio.CryPlayer")
 local EggHatchRenderer = require("libs.hgss.src.ui.EggHatchRenderer")
 local EggHatchSurface = require("libs.hgss.src.ui.EggHatchSurface")
+local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
+local FieldYesNoRenderer = require("libs.hgss.src.ui.FieldYesNoRenderer")
 local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
 local MenuVisual = require("libs.assets.src.MenuVisual")
 local MoveRelearnerRenderer = require("libs.hgss.src.ui.MoveRelearnerRenderer")
@@ -24,6 +28,49 @@ local SummaryCache = require("libs.assets.src.SummaryCache")
 local WindowTextLayout = require("libs.hgss.src.ui.WindowTextLayout")
 
 local POOLED_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
+
+-- The hatch scene's own sound-effect sequences. Their bank is not part of the
+-- fixed field-runtime roster, and party prefetch skips Eggs, so the hatch
+-- lease demands both the scene's sound bank and the hatched species' cry bank
+-- before gameplay can run a scene that would fault on its first sound.
+local HATCH_SFX_SEQUENCES = {
+  egg = { "SEQ_SE_DP_EGG01", "SEQ_SE_DP_BOWA3" },
+  manaphy = { "SEQ_SE_DP_W278", "SEQ_SE_DP_W080C", "SEQ_SE_DP_W361" },
+}
+
+-- Resolves the distinct audio-bank identities behind one sequence reference
+-- list (symbol strings and numeric sequence ids) from the generated audio
+-- index. Answers nil when the index or any named sequence is unavailable so
+-- the caller can fail loudly.
+---@param cacheFs table<string, unknown>
+---@param references (string|integer)[]
+---@return integer[]? banks
+local function sequenceBanks(cacheFs, references)
+  local ok, index = pcall(cacheFs.loadLua, cacheFs, AudioCache.indexPath())
+  if not ok or type(index) ~= "table" then
+    return nil
+  end
+  local sequences = index.sequences
+  local bySymbol = index.sequenceBySymbol
+  if type(sequences) ~= "table" or type(bySymbol) ~= "table" then
+    return nil
+  end
+  local banks, seen = {}, {}
+  for _, reference in ipairs(references) do
+    local id = type(reference) == "number" and reference or bySymbol[reference]
+    local entry = type(id) == "number" and sequences[id] or nil
+    local bank = type(entry) == "table" and entry.bankId or nil
+    if type(bank) ~= "number" or bank % 1 ~= 0 or bank < 0 then
+      return nil
+    end
+    if not seen[bank] then
+      seen[bank] = true
+      banks[#banks + 1] = bank
+    end
+  end
+  table.sort(banks)
+  return banks
+end
 
 ---@class PokemonCarePresentationResources
 ---@field private _cacheFs table<string, unknown> borrowed version cache reader
@@ -233,39 +280,7 @@ function PokemonCarePresentationResources:_buildHatchRenderer(lease, manifest, i
       prepareRecord(frame)
     end
   end
-  local sub = assert(manifest.sub, "hatch manifest carries its touch screen")
-  prepareRecord(assert(sub.background, "hatch touch screen carries its background"))
-  prepareRecord(assert(sub.overlay, "hatch touch screen carries its overlay"))
-  local cursor = assert(sub.cursor, "hatch manifest carries its cursor clips")
-  local function prepareClip(clip)
-    local frames = {}
-    for _, frame in ipairs(assert(clip.frames, "hatch cursor clip carries its frames")) do
-      prepareRecord(frame)
-      frames[#frames + 1] = {
-        visual = MenuVisual.visual({
-          image = assert(frame.image, "cursor frame carries its image"),
-          width = assert(frame.width, "cursor frame carries its width"),
-          height = assert(frame.height, "cursor frame carries its height"),
-          offsetX = assert(frame.offsetX, "cursor frame carries its origin x"),
-          offsetY = assert(frame.offsetY, "cursor frame carries its origin y"),
-        }),
-        durationTicks = assert(frame.durationTicks, "cursor frame carries its duration"),
-      }
-    end
-    return MenuVisual.prepareClip({
-      frames = frames,
-      direction = "forward",
-      playback = clip.playback == "loop" and "loop" or "once",
-      loopFrom = assert(clip.loopFrom, "cursor clip carries its loop origin"),
-    })
-  end
-  local clips = {
-    idle = prepareClip(assert(cursor.idle, "hatch manifest carries the idle cursor clip")),
-    press = prepareClip(assert(cursor.press, "hatch manifest carries the press cursor clip")),
-  }
-
   local fontDef1 = assert(self._text1.fontDef, "hatch message text borrows the Font1 definition")
-  local fontDef4 = assert(self._text4.fontDef, "hatch answer text borrows the Font4 definition")
   local textsManifest = assert(manifest.texts, "hatch manifest carries its message templates")
   local window = assert(manifest.window, "hatch manifest carries its message window")
   local function prepareTextTokens(tokens, fontDef, font, width, x, y)
@@ -290,16 +305,30 @@ function PokemonCarePresentationResources:_buildHatchRenderer(lease, manifest, i
   end
   prepareScript("hatched")
   prepareScript("nicknameQuestion")
-  local answerWidth = assert(assert(sub.windows, "hatch touch screen carries its windows").yes.width)
-  local function prepareAnswer(key)
-    local record = assert(textsManifest[key], "hatch manifest carries its " .. key .. " template")
-    local tokens = assert(record.tokens, "hatch answer template carries tokens")
-    return { lines = prepareTextTokens(tokens, fontDef4, self._text4, answerWidth, 0, 0) }
-  end
-  local texts = {
-    script = script,
-    yes = prepareAnswer("yes"),
-    no = prepareAnswer("no"),
+  local texts = { script = script }
+  local fieldText = assert(self._text, "hatch yes/no widget borrows the field text renderer")
+  local fieldWindow = assert(self._window, "hatch yes/no widget borrows the field window renderer")
+  local yesNo = {
+    renderer = FieldYesNoRenderer.new({
+      text = fieldText,
+      window = fieldWindow,
+    }),
+    labels = {
+      yes = EggHatchSurface.plainText(
+        assert(
+          assert(textsManifest.yes, "hatch manifest carries its Yes label").tokens,
+          "hatch Yes label carries tokens"
+        ),
+        "hatch Yes label"
+      ),
+      no = EggHatchSurface.plainText(
+        assert(assert(textsManifest.no, "hatch manifest carries its No label").tokens, "hatch No label carries tokens"),
+        "hatch No label"
+      ),
+    },
+    measureText = FieldDialogueTheme.measureText(
+      assert(self._text.fontDef, "hatch yes/no widget borrows the field font")
+    ),
   }
 
   -- The species portrait page frames are regions of one borrowed page lease;
@@ -337,14 +366,78 @@ function PokemonCarePresentationResources:_buildHatchRenderer(lease, manifest, i
     prepared = prepared,
     images = images,
     texts = texts,
-    clips = clips,
     text1 = self._text1,
-    text4 = self._text4,
     window = self._window,
     frameIndex = self._frameIndex,
     picture = pictureRecord,
+    yesNo = yesNo,
     measureDisplay = assert(self._measureDisplay, "the hatch resolves its single centered pane"),
   })
+end
+
+-- Demands the hatch scene's own sound-effect bank and the hatched species'
+-- cry bank through the semantic provisioner. Answers ready once every bank
+-- is staged, pending while any demand is still compiling, and a failure
+-- cause when a bank is terminal.
+---@param request table<string, unknown>
+---@return boolean ready
+---@return string? failure
+function PokemonCarePresentationResources:_demandHatchAudioBanks(request)
+  local derived = self._derivedAssets
+  local requestBank = type(derived) == "table" and derived.requestAudioBank or nil
+  if type(requestBank) ~= "function" then
+    return true, nil
+  end
+  local variant = assert(request.variant, "the hatch request names its variant") --[[@as string]]
+  local symbols = assert(HATCH_SFX_SEQUENCES[variant], "the hatch request names a known variant")
+  ---@type (string|integer)[]
+  local references = {
+    CryPlayer.STANDARD_CRY_SEQUENCE_ID --[[@as integer]],
+  }
+  for _, symbol in ipairs(symbols) do
+    references[#references + 1] = symbol
+  end
+  local sfxBanks = sequenceBanks(self._cacheFs, references)
+  if sfxBanks == nil then
+    return false, "the hatch scene sound bank is unavailable from the audio index"
+  end
+  local species = assert(request.species, "the hatch request carries its species") --[[@as integer]]
+  local form = assert(request.form, "the hatch request carries its form") --[[@as integer]]
+  local banks, seen = {}, {}
+  local function add(bankId)
+    assert(
+      type(bankId) == "number" and bankId % 1 == 0 and bankId >= 0,
+      "hatch audio banks are non-negative integer identities"
+    )
+    if not seen[bankId] then
+      seen[bankId] = true
+      banks[#banks + 1] = bankId
+    end
+  end
+  add(CryPlayer.bankFor(species, form))
+  for _, bankId in
+    ipairs(sfxBanks --[[@as integer[] ]])
+  do
+    add(bankId)
+  end
+  table.sort(banks)
+  local pending = false
+  for _, bankId in ipairs(banks) do
+    local ok, ready, failure = pcall(requestBank, bankId, "required")
+    if not ok then
+      return false, "hatch audio bank demand failed for bank " .. tostring(bankId) .. ": " .. tostring(ready)
+    end
+    if failure ~= nil then
+      return false, "hatch audio bank demand failed for bank " .. tostring(bankId) .. ": " .. tostring(failure)
+    end
+    if ready ~= true then
+      pending = true
+    end
+  end
+  if pending then
+    return false, nil
+  end
+  return true, nil
 end
 
 -- Prepares one hatch lease over the shared scoped image lane: resolves the
@@ -388,11 +481,18 @@ function PokemonCarePresentationResources:_prepareHatchLease(lease, request)
   end
   local scope = assert(lease._scope, "a live hatch lease owns its image scope")
   local result = scope:prepare(paths, { remaining = 64 })
-  if result.kind == "pending" then
-    return { kind = "pending" }
-  end
   if result.kind == "failed" then
     return self:_failHatchCandidate(lease, assert(result.error, "failed hatch image preparation names its cause"))
+  end
+  local audioReady, audioFailure = self:_demandHatchAudioBanks(request)
+  if audioFailure ~= nil then
+    return self:_failHatchCandidate(lease, audioFailure)
+  end
+  if not audioReady then
+    return { kind = "pending" }
+  end
+  if result.kind == "pending" then
+    return { kind = "pending" }
   end
   local candidate = assert(result.candidate, "a ready hatch preparation carries its candidate")
   local images = candidate.images

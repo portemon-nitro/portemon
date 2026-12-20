@@ -9,6 +9,9 @@ local CryPlayer = {}
 CryPlayer.__index = CryPlayer
 
 local STANDARD_CRY_SEQUENCE_ID = 2
+-- The shared cry-note sequence plays for every patterned cry; consumers that
+-- stage its audio closure resolve this identity through the audio index.
+CryPlayer.STANDARD_CRY_SEQUENCE_ID = STANDARD_CRY_SEQUENCE_ID
 local MAX_STANDARD_SPECIES = 493
 local SHAYMIN = 492
 local SHAYMIN_SKY_BANK = 494

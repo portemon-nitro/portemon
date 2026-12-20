@@ -6,6 +6,7 @@
 -- is idempotent.
 
 local Assert = require("tests.support.Assert")
+local AudioCache = require("libs.assets.src.audio.AudioCache")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local MonCache = require("libs.assets.src.MonCache")
@@ -80,8 +81,8 @@ local function manifest()
     texts = {
       hatched = { id = 0, tokens = tokens },
       nicknameQuestion = { id = 1, tokens = tokens },
-      yes = { id = 2, tokens = { { kind = "glyph", code = 65 } } },
-      no = { id = 3, tokens = { { kind = "glyph", code = 65 } } },
+      yes = { id = 2, tokens = { { kind = "glyph", code = 65, text = "Yes" } } },
+      no = { id = 3, tokens = { { kind = "glyph", code = 65, text = "No" } } },
     },
     textColors = { window = triple(), answer = triple() },
     pictures = {
@@ -107,6 +108,7 @@ end
 local function graphics()
   return {
     draw = function() end,
+    setColor = function() end,
     newQuad = function(x, y, width, height, textureWidth, textureHeight)
       return {
         getViewport = function()
@@ -123,6 +125,10 @@ end
 local function recordingWindow()
   return {
     drawWindow = function() end,
+    drawStandardWindow = function() end,
+    standardFramePalette = function()
+      return {}
+    end,
   }
 end
 
@@ -142,13 +148,47 @@ local function textRenderer()
     end,
     prepareLineQuads = function() end,
     drawLineWithPalette = function() end,
+    drawTextWithPalette = function() end,
   }
+end
+
+-- The audio index entries the hatch scene's variant sound effects resolve
+-- through, plus an optional override per symbol (false drops the symbol).
+---@param overrides table<string, integer|boolean>?
+---@return table<string, unknown> index
+local function hatchAudioIndex(overrides)
+  local symbols = {
+    { key = "SEQ_SE_DP_EGG01", id = 10, bankId = 751 },
+    { key = "SEQ_SE_DP_BOWA3", id = 11, bankId = 751 },
+    { key = "SEQ_SE_DP_W278", id = 12, bankId = 751 },
+    { key = "SEQ_SE_DP_W080C", id = 13, bankId = 751 },
+    { key = "SEQ_SE_DP_W361", id = 14, bankId = 751 },
+  }
+  local sequences = {
+    [2] = { id = 2, bankId = 1, symbol = "SEQ_PV" },
+  }
+  local sequenceBySymbol = {
+    SEQ_PV = 2,
+  }
+  for _, entry in ipairs(symbols) do
+    local bankId = overrides and overrides[entry.key]
+    if bankId == nil then
+      bankId = entry.bankId
+    end
+    if bankId ~= false then
+      sequences[entry.id] = { id = entry.id, bankId = bankId, symbol = entry.key }
+      sequenceBySymbol[entry.key] = entry.id
+    end
+  end
+  return { schema = "g4-audio-index-v5", sequences = sequences, sequenceBySymbol = sequenceBySymbol }
 end
 
 -- One cache holding the hatch family and its portrait subject page.
 ---@param seedManifest boolean
+---@param options { audioIndex: table<string, unknown>?, derivedAssets: table<string, unknown>? }?
 ---@return table owner, table pool
-local function owner(seedManifest)
+local function owner(seedManifest, options)
+  options = options or {}
   local cacheFs = CacheFs.forVersion("soulsilver", FakeCache.new())
   cacheFs:writeLua(MonCache.portraitManifestPath(), {
     entries = {
@@ -161,6 +201,9 @@ local function owner(seedManifest)
       },
     },
   })
+  if options ~= nil and options.audioIndex ~= nil then
+    cacheFs:writeLua(AudioCache.indexPath(), options.audioIndex)
+  end
   if seedManifest then
     cacheFs:writeLua(PokemonCareCache.hatchManifestPath(), manifest())
   end
@@ -180,6 +223,7 @@ local function owner(seedManifest)
     measureDisplay = function()
       return {}
     end,
+    derivedAssets = options ~= nil and options.derivedAssets or nil,
   }),
     pool
 end
@@ -236,6 +280,62 @@ function T.tests.one_lease_owns_the_presented_lifetime()
   nextLease:release()
   resources:release()
   resources:release()
+end
+
+-- Records the semantic audio-bank demands and answers according to the
+-- configured ready set or terminal failure bank.
+---@param config { ready: boolean|table<integer, boolean>, failureBank: integer? }
+---@return table record
+local function audioDemandHost(config)
+  local record = {
+    calls = {},
+    ready = config.ready,
+    failureBank = config.failureBank,
+    derivedAssets = {},
+  }
+  function record.derivedAssets.requestAudioBank(bankId, urgency)
+    record.calls[#record.calls + 1] = { bankId = bankId, urgency = urgency }
+    if record.failureBank == bankId then
+      return nil, "audio bank " .. tostring(bankId) .. " could not compile"
+    end
+    if record.ready == true or (type(record.ready) == "table" and record.ready[bankId] == true) then
+      return true, nil
+    end
+    return nil, nil
+  end
+  return record
+end
+
+function T.tests.the_hatch_lease_demands_its_scene_and_cry_audio_banks_before_committing()
+  local audio = audioDemandHost({ ready = false })
+  local resources = owner(true, { audioIndex = hatchAudioIndex(), derivedAssets = audio.derivedAssets })
+  local lease = resources:acquire(request())
+  local pending = lease:prepare()
+  Assert.equal(pending.kind, "pending", "the lease waits for its audio banks before committing")
+  Assert.isNil(lease:presentation(), "no renderer commits while the audio banks are still pending")
+  local demanded = {}
+  for _, call in ipairs(audio.calls) do
+    demanded[call.bankId] = call.urgency
+  end
+  Assert.equal(demanded[1], "required", "the standard cry sequence bank is demanded at required urgency")
+  Assert.equal(demanded[172], "required", "the hatched species cry bank is demanded at required urgency")
+  Assert.equal(demanded[751], "required", "the hatch scene sound-effect bank is demanded at required urgency")
+  audio.ready = true
+  local ready = lease:prepare()
+  Assert.equal(ready.kind, "ready", "the lease commits once its audio banks are ready")
+  Assert.notNil(ready.presentation.renderer, "the committed bundle carries its renderer")
+  lease:release()
+end
+
+function T.tests.a_failed_hatch_cry_bank_fails_the_lease_before_the_scene_runs()
+  local audio = audioDemandHost({ ready = false, failureBank = 172 })
+  local resources = owner(true, { audioIndex = hatchAudioIndex(), derivedAssets = audio.derivedAssets })
+  local lease = resources:acquire(request())
+  local outcome = lease:prepare()
+  Assert.equal(outcome.kind, "failed", "a missing cry bank fails the lease instead of starting the scene")
+  Assert.isTrue(tostring(outcome.error):find("172", 1, true) ~= nil, "the failure names the missing bank")
+  Assert.isNil(lease:presentation(), "a failed lease commits no renderer bundle")
+  lease:release()
 end
 
 function T.tests.release_returns_every_image_lease_once()

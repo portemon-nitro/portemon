@@ -6,6 +6,7 @@
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
+local Experience = require("libs.mons.src.gen4.Experience")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 
@@ -240,9 +241,22 @@ function T.tests.committed_grass_steps_respect_repel_then_meet_wild_encounters_a
     game:waitForFieldEntry()
     local runtime = game.runtime
     Assert.isTrue(
-      runtime.monService:giveMon({ species = "CHIKORITA", level = 20, heldItem = "NONE", form = 0, location = 7 }),
-      "the high-level lead joins the party"
+      runtime.monService:giveMon({ species = "CHIKORITA", level = 1, heldItem = "NONE", form = 0, location = 7 }),
+      "the lead joins the party"
     )
+    -- A leveled or hatched mon carries a meeting level unrelated to its
+    -- current level; repel suppression reads the current level.
+    local lead = runtime.monService:partyMon(0)
+    local species = runtime.monCatalog:species(lead.species)
+    lead.experience = Experience.expFor(runtime.monCatalog:growthCurve(species.growthCurve), 20)
+    lead.met.level = 0
+    local prep = assert(
+      runtime.monService:preparePartyChanges(runtime.monService:partyRevision(), { { slot = 0, mon = lead } }),
+      "the leveled lead stages through the party owner"
+    )
+    prep.publish()
+    Assert.equal(runtime.monService:partyMonDerived(0).level, 20, "the lead is level 20")
+    Assert.equal(runtime.monService:partyMon(0).met.level, 0, "the lead's meeting level stays unrelated")
     local grassX, grassZ = findTile(game, function(behavior)
       return behavior == 2
     end)
@@ -251,6 +265,10 @@ function T.tests.committed_grass_steps_respect_repel_then_meet_wild_encounters_a
     game:step()
     game:face(approach)
     scriptDraws(game, {})
+    -- Past the native entry grace so the next grass step rolls encounters.
+    runtime._encounters:noteStep()
+    runtime._encounters:noteStep()
+    runtime._encounters:noteStep()
 
     runtime.roamerState:setRepelSteps(5)
     game:move(approach)

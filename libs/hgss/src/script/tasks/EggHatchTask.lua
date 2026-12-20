@@ -63,6 +63,42 @@ local function namingSubject(mons, slot0)
     mon.species
 end
 
+-- The task owns the field-music policy across the whole hatch: the source
+-- application stops all sound as it initializes, its scene starts the hatch
+-- music after the fade-in, the music continues through the optional naming
+-- screen, and restoring the overworld stops the hatch music and brings the
+-- field music back. Tasks without the policy seam (headless tests) keep only
+-- the explicit stop calls their host offers.
+---@param state table<string, unknown>
+---@param ctx table<string, unknown>
+local function claimFieldMusic(state, ctx)
+  local audio = ctx.services and ctx.services.audio
+  if type(audio) ~= "table" then
+    return
+  end
+  if type(audio.suspendFieldPolicy) == "function" then
+    audio:suspendFieldPolicy(state)
+  end
+  if type(audio.stopMusic) == "function" then
+    audio:stopMusic()
+  end
+end
+
+---@param state table<string, unknown>
+---@param ctx table<string, unknown>
+local function releaseFieldMusic(state, ctx)
+  local audio = ctx.services and ctx.services.audio
+  if type(audio) ~= "table" then
+    return
+  end
+  if type(audio.stopMusic) == "function" then
+    audio:stopMusic()
+  end
+  if type(audio.resumeFieldPolicy) == "function" then
+    audio:resumeFieldPolicy(state, true)
+  end
+end
+
 ---@param overworld table<string, unknown>
 local function restoreOverworld(overworld)
   local phase = overworld:phase()
@@ -108,12 +144,14 @@ function EggHatchTask.create(spec, ctx)
     restoreOverworld(overworld)
     error(err, 0)
   end
-  return {
+  local state = {
     stage = STAGES.APPLICATION,
     slot = assert(hatch.slot, "the hatch claim carries its party slot"),
     namingOpened = false,
     finished = false,
   }
+  claimFieldMusic(state, ctx)
+  return state
 end
 
 -- Publishes the hatch receipt exactly once: the scene's own answer is the
@@ -216,6 +254,7 @@ function EggHatchTask.poll(state, ctx)
   assert(state.stage == STAGES.RESTORE, "unknown hatch stage")
   service(ctx, "daycare"):releaseHatch()
   service(ctx, "overworld"):restore()
+  releaseFieldMusic(state, ctx)
   state.stage = STAGES.COMPLETE
   return { complete = true, state = state, result = nil }
 end
@@ -257,6 +296,7 @@ function EggHatchTask.cancel(state, reason, ctx)
   if type(overworld) == "table" then
     restoreOverworld(overworld)
   end
+  releaseFieldMusic(state, ctx)
   if receiptError ~= nil then
     error(receiptError, 0)
   end

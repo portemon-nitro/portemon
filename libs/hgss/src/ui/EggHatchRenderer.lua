@@ -1,6 +1,7 @@
 -- The egg-hatch renderer's public constructor. The single-pane drawing, prepared
--- visuals, particle port and MenuSurface interaction live in EggHatchSurface;
--- this module keeps the care presentation's renderer require stable.
+-- visuals, particle port and shared field Yes/No widget interaction live in
+-- EggHatchSurface; this module keeps the care presentation's renderer require
+-- stable.
 
 local EggHatchSurface = require("libs.hgss.src.ui.EggHatchSurface")
 

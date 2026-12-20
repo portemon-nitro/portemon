@@ -390,6 +390,20 @@ function PokemonCareScriptHost:open(request)
     local textsManifest = assert(manifest.texts, "the hatch manifest carries its message lines")
     local hatched = assert(textsManifest.hatched, "the hatch manifest carries the hatch line")
     local question = assert(textsManifest.nicknameQuestion, "the hatch manifest carries the nickname question")
+    local yesText = EggHatchSurface.plainText(
+      assert(
+        assert(textsManifest.yes, "the hatch manifest carries its Yes label").tokens,
+        "hatch Yes label carries tokens"
+      ),
+      "hatch Yes label"
+    )
+    local noText = EggHatchSurface.plainText(
+      assert(
+        assert(textsManifest.no, "the hatch manifest carries its No label").tokens,
+        "hatch No label carries tokens"
+      ),
+      "hatch No label"
+    )
     local pictures = assert(manifest.pictures, "the hatch manifest carries its pictures")
     local animation = assert(pictures.animations[typed.speciesKey])
     local motionManifest = assert(pictures.motion, "the hatch manifest carries its picture motion")
@@ -420,6 +434,8 @@ function PokemonCareScriptHost:open(request)
         messageId = assert(question.id),
         glyphs = EggHatchSurface.glyphCount(assert(question.tokens), typed.nickname),
       },
+      yesText = yesText,
+      noText = noText,
       textSpeed = playerOptions and playerOptions.textSpeed or nil,
       pictureAnimation = animation,
       pictureMotion = pictureMotion,
@@ -553,18 +569,43 @@ function PokemonCareScriptHost:step(handle, input)
   if pointerEvents == nil then
     pointerEvents = drained
   end
+  local isHatch = active.request ~= nil and active.request.kind == PokemonCareInterface.KINDS.hatch
+  local choiceEvents = nil
+  if isHatch and not active.state:isDone() then
+    local before = active.state:snapshot()
+    if before.phase == PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME and before.question == true then
+      local sourceEvents = supplied
+      if sourceEvents == nil and pointerEvents ~= nil and #pointerEvents > 0 then
+        sourceEvents = pointerEvents
+      end
+      if sourceEvents ~= nil then
+        local presented = lease ~= nil and lease:presentation() or nil
+        local renderer = presented ~= nil and presented.renderer or nil
+        if renderer ~= nil and type(renderer.mapChoiceEvents) == "function" then
+          choiceEvents = renderer:mapChoiceEvents(sourceEvents, before)
+        end
+      end
+    end
+  end
+  if choiceEvents ~= nil then
+    local routed = {}
+    if type(effectiveInput) == "table" then
+      for key, value in pairs(effectiveInput) do
+        routed[key] = value
+      end
+    end
+    routed.choiceEvents = choiceEvents
+    effectiveInput = routed
+  end
   active.state:updateFixed(effectiveInput)
   local nestedOwnsInput = type(active.state.activeSummary) == "function" and active.state:activeSummary() ~= nil
-  local hatchAnswering = active.request ~= nil
-    and active.request.kind == PokemonCareInterface.KINDS.hatch
-    and active.state:snapshot().phase == PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME
   if
     not nestedOwnsInput
+    and not isHatch
     and pointerEvents ~= nil
     and #pointerEvents > 0
     and type(active.state.handlePointer) == "function"
     and not active.state:isDone()
-    and (active.request == nil or active.request.kind ~= PokemonCareInterface.KINDS.hatch or hatchAnswering)
   then
     local presented = lease ~= nil and lease:presentation() or nil
     local renderer = presented ~= nil and presented.renderer or nil

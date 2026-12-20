@@ -14,6 +14,7 @@
 -- the palette fades and the yes/no menu) and src/application/hatch_egg_gfx.c
 -- (sHatchEggShakeOffsetsX/Y, sHatchEggShakeScalesX/Y).
 
+local FieldYesNoController = require("libs.hgss.src.ui.FieldYesNoController")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 local PokepicAnim = require("libs.hgss.src.presentation.PokepicAnim")
 local TextSpeedPolicy = require("libs.hgss.src.ui.TextSpeedPolicy")
@@ -42,8 +43,10 @@ local MANAPHY_EFFECT_FRAMES = {
 }
 local MANAPHY_REVEAL_FRAMES = 160
 -- sHatchEggShakeOffsetsX/Y and sHatchEggShakeScalesX/Y: pattern -> ten frames
--- of horizontal offset, vertical offset, and affine scale. 0xFF ends a source
--- pattern frame; 0 ends the scale.
+-- of per-frame horizontal and vertical position deltas and affine scale. The
+-- source applies the offsets through ManagedSprite_OffsetPositionXY, so each
+-- frame's entry is relative to the sprite's current position. 0xFF ends a
+-- source pattern frame; 0 ends the scale.
 local SHAKE_TABLE = {
   {
     offsetsX = { -1, 1, 1, -1, -1, 1, 1, -1, 0xFF, 0xFF },
@@ -92,6 +95,8 @@ end
 ---@field audio table<string, unknown> source audio host
 ---@field hatched EggHatchState.Line the hatch line
 ---@field question EggHatchState.Line the nickname question
+---@field yesText string? localized field Yes/No widget Yes label
+---@field noText string? localized field Yes/No widget No label
 ---@field textSpeed string? player text speed
 ---@field pictureAnimation { cryDelay?: integer, steps: table[] }? front picture animation
 ---@field pictureMotion { delay: integer, samples: table[] }? baked front picture motion program
@@ -105,6 +110,9 @@ end
 ---@field private _form integer form for the cry
 ---@field private _hatched EggHatchState.Line the hatch line
 ---@field private _question EggHatchState.Line the nickname question
+---@field private _yesText string localized field Yes/No widget Yes label
+---@field private _noText string localized field Yes/No widget No label
+---@field private _yesNoController FieldYesNoController semantic field choice owner
 ---@field private _printerPolicy table<string, unknown> text printer cadence
 ---@field private _pictures { steps: table[] } front picture animation script
 ---@field private _pictureMotionSource { delay: integer, samples: table[] }?
@@ -180,6 +188,10 @@ function EggHatchState.new(opts)
   assert(type(opts.form) == "number", "the hatch scene requires the hatched form")
   local hatched = assert(opts.hatched, "the hatch scene requires its hatch line")
   local question = assert(opts.question, "the hatch scene requires its nickname question")
+  local yesText = opts.yesText or "Yes"
+  local noText = opts.noText or "No"
+  assert(type(yesText) == "string" and yesText ~= "", "the hatch scene requires a string Yes label")
+  assert(type(noText) == "string" and noText ~= "", "the hatch scene requires a string No label")
   local textSpeed = opts.textSpeed or "fast"
   TextSpeedPolicy.forSpeed(textSpeed)
   local pictureAnimation = opts.pictureAnimation
@@ -222,6 +234,9 @@ function EggHatchState.new(opts)
     _form = opts.form,
     _hatched = hatched,
     _question = question,
+    _yesText = yesText,
+    _noText = noText,
+    _yesNoController = FieldYesNoController.new({ audio = opts.audio }),
     _printerPolicy = TextSpeedPolicy.forSpeed(textSpeed),
     _pictures = pictureAnimation ~= nil and { steps = pictureAnimation.steps } or { steps = TERMINAL_PICTURE_SCRIPT },
     _pictureMotionSource = pictureMotion,
@@ -413,13 +428,13 @@ function EggHatchState:_applyShakeFrame(pattern, frame)
   if scaleX == 0 then
     finished = finished + 1
   end
+  self._eggOffsetX = self._eggOffsetX + offsetX
+  self._eggOffsetY = self._eggOffsetY + offsetY
   if finished == 3 then
     self._eggOffsetX = 0
     self._eggOffsetY = 0
     return "ended"
   end
-  self._eggOffsetX = offsetX
-  self._eggOffsetY = offsetY
   if scaleX ~= 0 then
     self._scaleX = scaleX
     self._scaleY = scaleY
@@ -806,27 +821,35 @@ function EggHatchState:_updateManaphyScene()
   end
   local stage = self._hatchStage
   if stage == "manaphyWait" then
-    local frame = self._frame
-    local sound = MANAPHY_EFFECT_FRAMES[frame]
-    if sound ~= nil then
-      playSound(self._audio, sound)
-    end
-    if frame == 1 then
-      -- HatchEggApp_HatchManaphyEgg emits its four emitters before the reveal
-      -- timer starts.
+    -- HatchEggApp_HatchManaphyEgg sub-state 0 emits its four emitters and
+    -- hides the message window layer before its 160-frame timer starts.
+    if self._subState == 0 then
       self._particles[#self._particles + 1] = 0
       self._particles[#self._particles + 1] = 1
       self._particles[#self._particles + 1] = 2
       self._particles[#self._particles + 1] = 3
+      self._windowVisible = false
+      self._subState = 1
+      return
     end
-    if frame >= MANAPHY_REVEAL_FRAMES then
-      self._frame = 0
-      self._timer = 0
-      self._whiteLevel = 0
-      self._pictureFade = 0
-      self._barsOffset = 0
-      self._hatchStage = "flashUp"
+    -- Sub-state 1 checks the effect table with the timer value before the
+    -- frame increments it, then advances the 160-frame reveal count.
+    local timer = self._timer
+    local sound = MANAPHY_EFFECT_FRAMES[timer]
+    if sound ~= nil then
+      playSound(self._audio, sound)
     end
+    self._timer = timer + 1
+    if self._timer < MANAPHY_REVEAL_FRAMES then
+      return
+    end
+    self._frame = 0
+    self._timer = 0
+    self._subState = 0
+    self._whiteLevel = 0
+    self._pictureFade = 0
+    self._barsOffset = 0
+    self._hatchStage = "flashUp"
     return
   end
   self:_updateHatchReveal(false)
@@ -874,6 +897,8 @@ function EggHatchState:_updateTail()
       return
     end
     self._questionShown = true
+    self._selection = "yes"
+    self._yesNoController:open({ yesText = self._yesText, noText = self._noText })
     self._phase = PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME
     self._frame = 0
     return
@@ -886,7 +911,7 @@ function EggHatchState:_updateTail()
   end
 end
 
----@param input { pressedAction: boolean?, pressedCancel: boolean?, pressedDirection: string? }?
+---@param input { choiceEvents: table[]?, pressedAction: boolean?, pressedCancel: boolean?, pressedDirection: string? }?
 function EggHatchState:updateFixed(input)
   if self._done then
     return
@@ -916,7 +941,6 @@ function EggHatchState:updateFixed(input)
         self._phase = PokemonCareInterface.HATCH_PHASES.HATCH
         self._hatchStage = "manaphyWait"
         self._eggFrame = -1
-        self._windowVisible = false
         self._bars = true
         self._barsOffset = 0
         self._whiteLevel = 0
@@ -956,68 +980,79 @@ function EggHatchState:updateFixed(input)
   end
 end
 
--- Commits one Yes/No answer into the source press-blink wait. Keyboard and
--- pointer answers share this transition; the menu stays on screen until the
+-- Commits the field choice result into the nickname press wait. Keyboard and
+-- pointer answers share this transition; the field choice controller owns the
+-- selection, answer sound and result, and the menu stays on screen until the
 -- cursor blink sequence finishes.
----@param answer string "yes"|"no"
----@param touch boolean? whether the touch handler already played its hit sound
-function EggHatchState:_beginAnswer(answer, touch)
-  assert(answer == "yes" or answer == "no", "the hatch answer names Yes or No")
-  self._selection = answer
+function EggHatchState:_beginAnswer()
   self._phase = PokemonCareInterface.HATCH_PHASES.ANSWER_PRESS
   self._frame = 0
   self._answerTicks = 0
-  playSound(self._audio, "SEQ_SE_DP_SELECT")
-  if touch == true then
-    -- HatchEggYesNoMenu_HandleInput plays the touch hit sound and then the
-    -- common pressed sound for the same press.
-    playSound(self._audio, "SEQ_SE_DP_SELECT")
+  self._yesNoController:close()
+end
+
+-- One ordered batch of semantic field choice events: the shared field Yes/No
+-- controller owns focus, navigation, confirm/cancel and the answer sound.
+---@param events table[]
+function EggHatchState:handleChoiceEvents(events)
+  if self._phase ~= PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME then
+    return
+  end
+  assert(type(events) == "table", "the hatch choice consumes semantic choice events")
+  for _, event in ipairs(events) do
+    self._yesNoController:handleEvent(event)
+    local status = self._yesNoController:status()
+    self._selection = status.selectedIndex == 0 and "yes" or "no"
+    local result = self._yesNoController:takeResult()
+    if result ~= nil then
+      self._wantToName = result.accepted == true
+      self:_beginAnswer()
+      return
+    end
   end
 end
 
--- The source yes/no menu: up/down move the cursor, A confirms the current
--- answer and B answers no. Frames outside the question ignore input, exactly
--- like the source's own scene states.
----@param input { pressedAction: boolean?, pressedCancel: boolean?, pressedDirection: string? }?
+-- Frames outside the nickname question ignore input. The scheduler's
+-- normalized choice events drive the shared controller directly; direct raw
+-- button edges translate in the field UI snapshot order (navigate, confirm,
+-- cancel) so both lanes answer identically.
+---@param input { choiceEvents: table[]?, pressedAction: boolean?, pressedCancel: boolean?, pressedDirection: string? }?
 function EggHatchState:handleInput(input)
   if self._phase ~= PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME then
     return
   end
   local typed = input or {}
-  local direction = typed.pressedDirection
-  if direction == "up" then
-    if self._selection ~= "yes" then
-      self._selection = "yes"
-      playSound(self._audio, "SEQ_SE_DP_SELECT")
-    end
-    return
-  elseif direction == "down" then
-    if self._selection ~= "no" then
-      self._selection = "no"
-      playSound(self._audio, "SEQ_SE_DP_SELECT")
-    end
-    return
-  elseif typed.pressedAction == true then
-    self._wantToName = self._selection == "yes"
-    self:_beginAnswer(self._selection)
-    return
-  elseif typed.pressedCancel == true then
-    self._wantToName = false
-    self:_beginAnswer("no")
+  if type(typed.choiceEvents) == "table" then
+    self:handleChoiceEvents(typed.choiceEvents)
     return
   end
+  local events = {}
+  if typed.pressedDirection ~= nil then
+    events[#events + 1] = { type = "navigate", direction = typed.pressedDirection }
+  end
+  if typed.pressedAction == true then
+    events[#events + 1] = { type = "confirm" }
+  end
+  if typed.pressedCancel == true then
+    events[#events + 1] = { type = "cancel" }
+  end
+  if #events == 0 then
+    return
+  end
+  self:handleChoiceEvents(events)
 end
 
--- The care host maps a completed answer gesture through the hatch renderer;
--- preserve the same source selection and answer transition as button input.
+-- Compatibility entry for callers holding a completed answer target: the
+-- shared field controller still owns the focus and confirmation events.
 ---@param target unknown
 function EggHatchState:handlePointer(target)
   if self._phase ~= PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME then
     return
   end
-  if target == "yes" or target == "no" then
-    self._wantToName = target == "yes"
-    self:_beginAnswer(target, true)
+  if target == "yes" then
+    self:handleChoiceEvents({ { type = "focus", row = 0 }, { type = "confirm" } })
+  elseif target == "no" then
+    self:handleChoiceEvents({ { type = "focus", row = 1 }, { type = "confirm" } })
   end
 end
 
@@ -1030,6 +1065,7 @@ end
 -- Releases nothing: the scene owns no lease. The host owns the presentation
 -- bundle and the field owns the audio host.
 function EggHatchState:dispose()
+  self._yesNoController:close()
   self._done = true
 end
 

@@ -436,10 +436,16 @@ function T.repel_compares_against_the_first_alive_mon()
   Fixture.pastGrace(host)
   -- Seed 0 selects the first land slot at level 4. The slot-0 lead sits
   -- at level 3 while the first alive mon sits at level 10: the repel
-  -- reads the first alive mon and suppresses.
+  -- reads the first alive mon's current level and suppresses. The
+  -- meeting levels contradict the current levels so reading met.level
+  -- cannot pass.
+  local blockedLead = Fixture.mon("TOTODILE", 3, 11)
+  blockedLead.met.level = 10
+  local blockedAlive = Fixture.mon("TOTODILE", 10, 11)
+  blockedAlive.met.level = 1
   local blockedContext = Fixture.context({
-    lead = Fixture.mon("TOTODILE", 3, 11),
-    firstAlive = Fixture.mon("TOTODILE", 10, 11),
+    lead = blockedLead,
+    firstAlive = blockedAlive,
   })
   blockedContext.modifiers = Fixture.modifiers({ repel = true })
   local blocked = attemptResult(host, blockedContext, Fixture.spyStream(0))
@@ -448,9 +454,13 @@ function T.repel_compares_against_the_first_alive_mon()
   -- Reversed fortunes pass: the slot-0 lead at level 10 cannot suppress
   -- a wild the first alive mon at level 3 would admit. Misses hold no
   -- preparation, so the next attempt supersedes without consuming.
+  local passedLead = Fixture.mon("TOTODILE", 10, 11)
+  passedLead.met.level = 3
+  local passedAlive = Fixture.mon("TOTODILE", 3, 11)
+  passedAlive.met.level = 10
   local passedContext = Fixture.context({
-    lead = Fixture.mon("TOTODILE", 10, 11),
-    firstAlive = Fixture.mon("TOTODILE", 3, 11),
+    lead = passedLead,
+    firstAlive = passedAlive,
   })
   passedContext.modifiers = Fixture.modifiers({ repel = true })
   local passedStream = Fixture.spyStream(0)
