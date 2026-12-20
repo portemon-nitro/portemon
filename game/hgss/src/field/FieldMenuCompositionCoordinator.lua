@@ -821,19 +821,27 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   end
   local apricornBoxManifest
   local function makeApricornBox(mode)
-    if apricornBoxManifest == nil then
-      apricornBoxManifest = ApricornBoxAssetCache.loadManifest(cacheFs)
+    if mode == "kurt_select" then
+      if apricornBoxManifest == nil then
+        apricornBoxManifest = ApricornBoxAssetCache.loadManifest(cacheFs)
+      end
+      return ApricornBoxScreenState.new({
+        mode = mode,
+        service = assert(runtime.martService, "the Box borrows the live Apricorn stock service"),
+        manifest = apricornBoxManifest,
+        messageProvider = assert(runtime.messageProvider, "the Box borrows the field message provider"),
+        fontDef = assert(runtime.fontDef, "the Box formats source messages with the generated font"),
+        uiManifest = assert(runtime.uiManifest, "the Box composes its generated prompt art"),
+        measureDisplay = measureDisplay,
+        effect = playBagSequence,
+        overrides = runtime.presentationOverrides ~= nil and runtime.presentationOverrides.apricorn_box or nil,
+      })
     end
-    return ApricornBoxScreenState.new({
-      mode = mode,
-      service = assert(runtime.martService, "the Box borrows the live Apricorn stock service"),
-      manifest = apricornBoxManifest,
-      messageProvider = assert(runtime.messageProvider, "the Box borrows the field message provider"),
-      fontDef = assert(runtime.fontDef, "the Box formats source messages with the generated font"),
-      uiManifest = assert(runtime.uiManifest, "the Box composes its generated prompt art"),
+    assert(mode == "browse", "Apricorn Box mode must be browse or kurt_select")
+    local BlendWorkshopComposition = require("game.hgss.src.apricorn.BlendWorkshopComposition")
+    return BlendWorkshopComposition.open(runtime, {
       measureDisplay = measureDisplay,
       effect = playBagSequence,
-      overrides = runtime.presentationOverrides ~= nil and runtime.presentationOverrides.apricorn_box or nil,
     })
   end
   -- The shared word editor opens through the same C02 factory the

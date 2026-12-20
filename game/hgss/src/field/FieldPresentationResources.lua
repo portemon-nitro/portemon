@@ -308,6 +308,21 @@ local function drawApplicationFrames(graphics, owner, plan)
   end
 end
 
+-- Shared narrow dispatch for the original blend workshop plan at both
+-- nested and registered entry seams: draws the accepted plan with the
+-- borrowed field text renderer and host graphics, never the legacy Box
+-- renderer. Frame painting stays with each caller's existing step.
+---@param owner FieldPresentationResources
+---@param graphics table<string, unknown> host graphics namespace
+---@param status table<string, unknown> accepted status carrying presentation
+---@param plan table<string, unknown> accepted application plan
+local function drawBlendWorkshopPlan(owner, graphics, status, plan)
+  ApplicationPresentation.draw(graphics, {
+    graphics = graphics,
+    textRenderer = owner.textRenderer,
+  }, status, plan)
+end
+
 ---@param owner FieldPresentationResources
 ---@return table<string, FieldPresentationApplicationPresenter>
 local function buildPresenters(owner)
@@ -413,7 +428,12 @@ local function buildPresenters(owner)
       inputKey = assert(transition.inputKey, "menu return retains its plan role")
       panes = assert(transition.panes, "menu return retains pane placements")
     end
-    if inputKey == "bag-inactive" or inputKey == "party-inactive" or inputKey == "summary-inactive" then
+    if
+      inputKey == "bag-inactive"
+      or inputKey == "party-inactive"
+      or inputKey == "summary-inactive"
+      or inputKey == "blend-workshop-inactive"
+    then
       return
     end
     local mainId, subId
@@ -433,6 +453,9 @@ local function buildPresenters(owner)
       summaryExit = true
     elseif inputKey == "apricorn-box" then
       mainId, subId = "lower", "upper"
+    elseif inputKey == "blend-workshop" then
+      mainId, subId = "main", nil
+      summaryExit = true
     else
       error("menu transitions cannot present plan " .. tostring(inputKey), 0)
     end
@@ -533,6 +556,8 @@ local function buildPresenters(owner)
         graphics = hostGraphics,
         apricornBoxRenderer = owner:getApricornBoxRenderer(),
       }, status, plan)
+    elseif inputKey == "blend-workshop" or inputKey == "blend-workshop-inactive" then
+      drawBlendWorkshopPlan(owner, hostGraphics, status, plan)
     elseif inputKey == "mail-view" or inputKey == "mail-view-inactive" then
       -- Native MailView panes draw through the shared stationery
       -- renderer with no generic outer frame: the source chrome is
@@ -1991,15 +2016,20 @@ function FieldPresentationResources:endingTradeKind(mon, runtime)
   return nil
 end
 
----@param status table<string, unknown> Kurt selector status carrying its resolved plan
+---@param status table<string, unknown> Apricorn Box status carrying its resolved plan
 function FieldPresentationResources:drawApricornBox(status)
   local hostGraphics = love and love.graphics
-  assert(type(hostGraphics) == "table", "Kurt selector drawing requires its host graphics namespace")
-  local plan = assert(status.presentation, "Kurt selector carries its resolved application plan")
-  ApplicationPresentation.draw(hostGraphics, {
-    graphics = hostGraphics,
-    apricornBoxRenderer = self:getApricornBoxRenderer(),
-  }, status, plan)
+  assert(type(hostGraphics) == "table", "Apricorn Box drawing requires its host graphics namespace")
+  local plan = assert(status.presentation, "Apricorn Box carries its resolved application plan")
+  local inputKey = assert(plan.inputKey, "Apricorn Box plan carries its input key")
+  if inputKey == "blend-workshop" or inputKey == "blend-workshop-inactive" then
+    drawBlendWorkshopPlan(self, hostGraphics, status, plan)
+  else
+    ApplicationPresentation.draw(hostGraphics, {
+      graphics = hostGraphics,
+      apricornBoxRenderer = self:getApricornBoxRenderer(),
+    }, status, plan)
+  end
   drawApplicationFrames(hostGraphics, self, plan)
 end
 

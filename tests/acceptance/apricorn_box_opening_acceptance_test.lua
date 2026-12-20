@@ -12,7 +12,6 @@ local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldState = require("game.hgss.src.field.FieldState")
 local FieldMovement = require("tests.acceptance.support.FieldMovement")
 local BagSave = require("libs.hgss.src.save.BagSave")
-local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 
 local T = {
   metadata = {
@@ -56,28 +55,10 @@ end
 
 local function apricornBoxView(game)
   local view = bagView(game)
-  Assert.equal(view.mode, "browse", "the Bag flow keeps the Box in browse mode")
+  local plan = assert(view.presentation, "the workshop status publishes its accepted plan")
+  Assert.equal(plan.inputKey, "blend-workshop", "the Bag flow opens the blend workshop plan")
+  Assert.notNil(plan.content and plan.content.menuSurface, "the workshop publishes its genuine menu surface plan")
   return view
-end
-
-local function tapBrowseAction(game, view, actionIndex)
-  local menu = assert(view.controls.actions.browse, "the browse action menu uses generated hit geometry")
-  local pane
-  for _, candidate in ipairs(assert(view.presentation.panes, "the Box plan publishes pane placements")) do
-    if candidate.id == "lower" then
-      pane = candidate
-      break
-    end
-  end
-  local placement = assert(assert(pane, "the Box plan has a lower pane").placement)
-  local logicalX = (menu.x + 1) * 8 + menu.width * 4
-  local logicalY = (menu.y + 1) * 8 + 24 * (actionIndex - 1) + 8
-  local hostX, hostY = LayoutGeometry.logicalToHost(placement, logicalX, logicalY)
-  local source = "acceptance:apricorn-box-action:" .. tostring(actionIndex)
-  game.runtime.input:pointerDown(source, hostX, hostY)
-  game:step()
-  game.runtime.input:pointerUp(source, hostX, hostY)
-  game:step()
 end
 
 local function pressConfirm(game)
@@ -396,25 +377,20 @@ function T.tests.route_30_apricorn_box_is_obtained_and_used_without_a_party_targ
     Assert.equal(bag:revision(), bagBeforeUse, "opening the Box does not change Bag inventory")
     Assert.equal(bag:quantity(BOX_KEY), 1, "the Box remains in the Bag while open")
     local boxView = apricornBoxView(game)
-    Assert.equal(boxView.mode, "browse", "Bag Use opens the read-only browse mode")
-    Assert.equal(boxView.phase, "browse")
-    Assert.isFalse(type(boxView.flowMessage) == "string", "Bag browsing never shows Kurt's selection instruction")
+    Assert.equal(boxView.view.stage, "dashboard", "Bag Use opens the workshop dashboard")
+    Assert.equal(boxView.view.stock[1].key, "RED_APRICORN", "the workshop lists the live Apricorn stock")
+    Assert.equal(boxView.view.stock[1].quantity, 3, "the workshop dashboard shows the stocked Red Apricorns")
     Assert.equal(mart:apricornTotal(), apricornBefore, "viewing the Box does not change Apricorn stock")
     Assert.deepEqual(mart:capture(), martBefore, "the read-only Box does not publish mart state")
 
     pressConfirm(game)
-    -- Retail browse keeps no USE/TASTE/CANCEL menu: selecting a stocked
-    -- row only moves the hand cursor and stays in browse.
+    -- With no focused control yet, confirm leaves the workshop and stock alone.
     for _ = 1, 10 do
       game:step()
     end
     boxView = apricornBoxView(game)
-    Assert.equal(boxView.phase, "browse", "retail browse keeps no action menu on selection")
-    Assert.isFalse(type(boxView.flowMessage) == "string", "retail browse never shows Kurt-only wording")
-    Assert.equal(boxView.selectedIndex, 1, "retail browse keeps the selected stock row")
-    Assert.equal(boxView.mode, "browse", "retail browse stays in browse mode")
-    Assert.deepEqual(boxView.actionsEnabled, { false, false, true }, "browse keeps its retail action enablement")
-    Assert.equal(boxView.selectedAction, 3, "browse keeps focus on its retail action")
+    Assert.equal(boxView.view.stage, "dashboard", "confirm without focus stays on the workshop dashboard")
+    Assert.equal(boxView.view.stock[1].quantity, 3, "confirming an unfocused dashboard leaves stock untouched")
     Assert.equal(mart:apricornTotal(), apricornBefore, "browsing stock leaves stock untouched")
     Assert.deepEqual(mart:capture(), martBefore, "browsing stock does not publish mart state")
     Assert.equal(
@@ -506,11 +482,15 @@ end
 local function assertBoxOpened(game, label)
   game:advanceUntil(label, function()
     local status = game.runtime.kurtBoxHost:status()
-    return status ~= nil and status.hostMode == "browse" and status.phase == "browse"
+    return status ~= nil
+      and status.hostMode == "browse"
+      and status.presentation ~= nil
+      and status.presentation.inputKey == "blend-workshop"
   end, 120)
   local status = assert(game.runtime.kurtBoxHost:status(), "the registered shortcut opens the Apricorn Box")
-  Assert.equal(status.hostMode, "browse", "the registered shortcut opens the browse screen")
-  Assert.equal(status.phase, "browse", "the registered shortcut uses the native browse mode")
+  Assert.equal(status.hostMode, "browse", "the registered shortcut opens the workshop host mode")
+  Assert.equal(status.presentation.inputKey, "blend-workshop", "the registered shortcut opens the workshop plan")
+  Assert.equal(status.view.stage, "dashboard", "the registered workshop starts on its dashboard")
   game.runtime.kurtBoxHost:setPresentationReady(assert(game.runtime.kurtBoxHost:activeHandle()), true)
   Assert.equal(hostStatus(game).phase, FieldApplicationHost.PHASES.closed, "the shortcut does not open Start Menu")
 end
