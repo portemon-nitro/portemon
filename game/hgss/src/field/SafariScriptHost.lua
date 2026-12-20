@@ -396,6 +396,11 @@ function SafariScriptHost:interactionEligibility()
   if not zone:isActive() or not self:_systemFlagActive() then
     return refused
   end
+  -- Native placement and removal both require the personal area set
+  -- to be active (SafariZone_GetActiveAreaSet == 0).
+  if zone:capture().activeSet ~= 0 then
+    return refused
+  end
   local _, _, _, facingX, facingZ = self:_facingCell()
   local inside = facingX >= AREA_MIN and facingX < AREA_MIN + 96 and facingZ >= AREA_MIN and facingZ < AREA_MIN + 64
   if not inside then

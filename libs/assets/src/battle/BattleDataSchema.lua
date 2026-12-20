@@ -617,15 +617,15 @@ local function assertBugContestRecord(record)
   return true
 end
 
--- One compiled solo Safari slot: species and one fixed level.
-local function assertSafariSlot(slot, context, field)
-  checkRecord(
-    slot,
-    { species = true, level = true, minLevel = true, maxLevel = true, requires = true },
-    context,
-    "BATTLE_DATA_INVALID",
-    field
-  )
+-- One compiled solo Safari slot: species and one fixed level. Only bonus
+-- slots carry their unlock conditions; a base slot with conditions is
+-- malformed.
+local function assertSafariSlot(slot, context, field, allowRequires)
+  local allowed = { species = true, level = true, minLevel = true, maxLevel = true }
+  if allowRequires then
+    allowed.requires = true
+  end
+  checkRecord(slot, allowed, context, "BATTLE_DATA_INVALID", field)
   checkNonEmptyString(slot.species, context, "BATTLE_DATA_INVALID", field .. ".species")
   checkInt(slot.level, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".level")
   checkInt(slot.minLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".minLevel")
@@ -649,6 +649,19 @@ local function assertSafariRecord(record)
   end
   local methods = { "land", "surf", "oldRod", "goodRod", "superRod" }
   local times = { "morning", "day", "night" }
+  local methodKeys = {}
+  for _, method in ipairs(methods) do
+    methodKeys[method] = true
+  end
+  local timeKeys = {}
+  for _, time in ipairs(times) do
+    timeKeys[time] = true
+  end
+  for areaKey in pairs(record.areas) do
+    if type(areaKey) ~= "number" or areaKey % 1 ~= 0 or areaKey < 0 or areaKey > 11 then
+      fail("BATTLE_DATA_INVALID", "safari areas carry only type identities 0..11", context)
+    end
+  end
   for areaType = 0, 11 do
     local area = record.areas[areaType]
     local field = "safari area " .. areaType
@@ -663,12 +676,14 @@ local function assertSafariRecord(record)
         fail("BATTLE_DATA_INVALID", field .. " requires its " .. groupName .. " tables", context)
       end
       assert(type(group) == "table")
+      checkRecord(group, methodKeys, context, "BATTLE_DATA_INVALID", field .. " " .. groupName)
       for _, method in ipairs(methods) do
         local byMethod = group[method]
         if type(byMethod) ~= "table" then
           fail("BATTLE_DATA_INVALID", field .. " requires its " .. method .. " tables", context)
         end
         assert(type(byMethod) == "table")
+        checkRecord(byMethod, timeKeys, context, "BATTLE_DATA_INVALID", field .. " " .. groupName .. " " .. method)
         for _, time in ipairs(times) do
           local slots = byMethod[time]
           local slotField = field .. " " .. groupName .. " " .. method .. " " .. time
@@ -683,7 +698,7 @@ local function assertSafariRecord(record)
             fail("BATTLE_DATA_INVALID", slotField .. " carries more bonus slots than seats", context)
           end
           for position, slot in ipairs(slots) do
-            assertSafariSlot(slot, context, slotField .. " slot " .. position)
+            assertSafariSlot(slot, context, slotField .. " slot " .. position, groupName == "bonus")
             if groupName == "bonus" then
               local requires = slot.requires
               if not Validate.isArray(requires) or #requires < 1 or #requires > 2 then
@@ -713,6 +728,11 @@ local function assertSafariRecord(record)
   end
   if type(record.objects) ~= "table" then
     fail("BATTLE_DATA_INVALID", "safari tables require their object facts", context)
+  end
+  for objectKey in pairs(record.objects) do
+    if type(objectKey) ~= "number" or objectKey % 1 ~= 0 or objectKey < 0 or objectKey > 23 then
+      fail("BATTLE_DATA_INVALID", "safari objects carry only source identities 0..23", context)
+    end
   end
   for objectId = 0, 23 do
     local facts = record.objects[objectId]

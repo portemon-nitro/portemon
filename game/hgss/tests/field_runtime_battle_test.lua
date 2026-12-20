@@ -948,10 +948,11 @@ function T.field_attempts_keep_their_lookup_while_recording_live_provenance()
       "libs.hgss.src.encounters.WildMonFactory",
       "source wild identity and held-item generation"
     )
+    local monCatalog = CatalogFixture.makeCatalog()
     return Service.new({
       catalog = Catalog.new(EncounterFixture.vectorCatalog()),
       wildFactory = WildMonFactory.new({
-        catalog = CatalogFixture.makeCatalog(),
+        catalog = monCatalog,
         items = ItemFixture.makeCatalog(),
         charmap = CatalogFixture.CHARMAP,
         games = CatalogFixture.GAMES,
@@ -959,6 +960,7 @@ function T.field_attempts_keep_their_lookup_while_recording_live_provenance()
         game = "soulsilver",
         language = "english",
       }),
+      levelOf = EncounterFixture.levelProvider(monCatalog),
     })
   end
 
@@ -1948,10 +1950,11 @@ local function producerContestEncounter()
   local Catalog = require("libs.hgss.src.encounters.HgssEncounterCatalog")
   local Service = require("libs.hgss.src.encounters.HgssEncounterService")
   local WildMonFactory = require("libs.hgss.src.encounters.WildMonFactory")
+  local monCatalog = CatalogFixture.makeCatalog()
   local service = Service.new({
     catalog = Catalog.new(EncounterFixture.vectorCatalog()),
     wildFactory = WildMonFactory.new({
-      catalog = CatalogFixture.makeCatalog(),
+      catalog = monCatalog,
       items = ItemFixture.makeCatalog(),
       charmap = CatalogFixture.CHARMAP,
       games = CatalogFixture.GAMES,
@@ -1959,6 +1962,7 @@ local function producerContestEncounter()
       game = "soulsilver",
       language = "english",
     }),
+    levelOf = EncounterFixture.levelProvider(monCatalog),
   })
   local slots = {}
   for index = 1, 10 do
@@ -1977,10 +1981,11 @@ local function producerGrassEncounter()
   local Catalog = require("libs.hgss.src.encounters.HgssEncounterCatalog")
   local Service = require("libs.hgss.src.encounters.HgssEncounterService")
   local WildMonFactory = require("libs.hgss.src.encounters.WildMonFactory")
+  local monCatalog = CatalogFixture.makeCatalog()
   local service = Service.new({
     catalog = Catalog.new(EncounterFixture.vectorCatalog()),
     wildFactory = WildMonFactory.new({
-      catalog = CatalogFixture.makeCatalog(),
+      catalog = monCatalog,
       items = ItemFixture.makeCatalog(),
       charmap = CatalogFixture.CHARMAP,
       games = CatalogFixture.GAMES,
@@ -1988,6 +1993,7 @@ local function producerGrassEncounter()
       game = "soulsilver",
       language = "english",
     }),
+    levelOf = EncounterFixture.levelProvider(monCatalog),
   })
   EncounterFixture.pastGrace(service)
   local result = service:attempt(EncounterFixture.context(), EncounterFixture.spyStream(0))

@@ -4695,9 +4695,11 @@ local BALL_THROW_FOE_TARGETS = {
 }
 
 -- Safari throw profiles (BattleAnimUtil_LookupScreenPos(0, 1) plus the
--- kind offsets in BallThrow_InitThrowTarget): bait is kind 12 to the foe
--- screen position +16y over 12 ticks at height 16; mud is kind 13 at
--- x-20/y+38 over 16 ticks at height 32. The foe screen position is
+-- kind offsets in BallThrow_InitThrowTarget): script 0227 throws Bait as
+-- GAME_THROW_SAFARI_BAIT (kind 13: x-20/y+38 over 16 ticks at height 32,
+-- ball 1026, no impact voice); script 0228 throws Mud as
+-- GAME_THROW_SAFARI_ROCK (kind 12: +16y over 12 ticks at height 16,
+-- ball 1025, W202B impact voice). The foe screen position is
 -- gBattleAnimBattlerScreenPositions set 0 index 1 (192, 48); the own
 -- screen position (index 0, (64, 112)) is where BallThrow_CreateSprite
 -- places the projectile at creation for kinds 12/13. Both kinds spin
@@ -4710,8 +4712,8 @@ CaptureActor.SAFARI_PROFILES = {
   foeX = 192,
   foeY = 48,
   spinStep = 0x2000,
-  bait = { motionTicks = 12, arcHeight = 16, targetDX = 0, targetDY = 16, impact = true },
-  mud = { motionTicks = 16, arcHeight = 32, targetDX = -20, targetDY = 38, impact = false },
+  bait = { motionTicks = 16, arcHeight = 32, targetDX = -20, targetDY = 38, impact = false },
+  mud = { motionTicks = 12, arcHeight = 16, targetDX = 0, targetDY = 16, impact = true },
 }
 
 -- The safari projectile's single NitroSystem G2D animation
@@ -4873,6 +4875,14 @@ end
 ---@param event table<string, unknown> capture throw event under translation
 local function translateThrow(self, event)
   local payload = event.payload --[[@as table<string, unknown>]]
+  if payload.noRoom == true then
+    -- subscript_0275_ThrowSafariBall _NO_PC_SPACE: CheckSafariGameDone
+    -- jumps before the throw line and the ball animation entirely, so
+    -- the spent ball only prints the full-PC refusal and the battle
+    -- ends as player-fled.
+    enqueueMessage(self, messageText(self, "battle/narration/safari-no-room", {}), false, 30, true)
+    return
+  end
   assert(type(payload.ball) == "string", "capture throws name their ball")
   local ballKey = payload.ball --[[@as string]]
   local ball = itemName(self, ballKey)
@@ -5235,6 +5245,14 @@ local function translateBrokeFree(self, event)
   -- 30 frames once printing ends.
   self._inBall = nil
   enqueueMessage(self, sourceText, false, 30)
+  local payload = event.payload --[[@as table<string, unknown>? ]]
+  if type(payload) == "table" and payload.safariOutOfBalls == true then
+    -- subscript_0275_ThrowSafariBall after WaitCatchMonTask: a failed
+    -- throw that spent the last Safari Ball plays PINPON and prints the
+    -- out-of-balls game-over line before the player-fled close.
+    emitSound(self, effectCue(BattleAudio.SINK_SOUNDS.safariOutOfBalls))
+    enqueueMessage(self, messageText(self, "battle/narration/safari-out-of-balls", {}), false, 30, true)
+  end
 end
 
 ---@param self BattleTimeline
@@ -7964,7 +7982,7 @@ end
 
 -- One safari throw occurrence: the trainer windup follows the staged
 -- throw offsets, releases on source frame 3 with the throw voice, and
--- the mode-0 ball task then arcs, lands (bait voices its impact), and
+-- the mode-0 ball task then arcs, lands (mud voices its impact), and
 -- holds the landed cells through its sixteen-update tail. Like the
 -- native ball task, the projectile sprite ticks once after each mode
 -- step -- on the release tick's arc setup, through the impact beat,

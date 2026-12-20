@@ -35,7 +35,7 @@ local function terrain(heights)
   end
 end
 
----@param opts { mapId?: integer, heights?: table<string, number>, player?: table, active?: boolean }
+---@param opts { mapId?: integer, heights?: table<string, number>, player?: table, active?: boolean, activeSet?: integer }
 ---@return table host, table runtime, fun(): integer
 local function hostWith(opts)
   opts = opts or {}
@@ -79,7 +79,7 @@ local function hostWith(opts)
       return { areas = { { objects = {} } } }
     end,
     capture = function()
-      return { unlockLevel = 1 }
+      return { unlockLevel = 1, activeSet = opts.activeSet or 0 }
     end,
   }
   runtime = {
@@ -187,6 +187,16 @@ function T.interaction_eligibility_gates_cheaply_and_fails_closed()
   })
   local levelFacts = level:interactionEligibility()
   Assert.isTrue(levelFacts.placeEligible, "a level unlocked safari cell offers arrangement")
+end
+
+-- Native placement and removal require the active personal area set
+-- (SafariZone_GetActiveAreaSet == 0), not only a live visit and the
+-- safari system flag.
+function T.interaction_eligibility_requires_the_personal_area_set()
+  local host = hostWith({ activeSet = 1 })
+  local eligibility = host:interactionEligibility()
+  Assert.isFalse(eligibility.placeEligible, "a non-personal active set never offers placement")
+  Assert.isFalse(eligibility.removeEligible, "a non-personal active set never offers removal")
 end
 
 -- Removal publishes through the narrow removal facts against the

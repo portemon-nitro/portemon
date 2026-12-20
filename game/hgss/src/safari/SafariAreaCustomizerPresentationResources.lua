@@ -351,23 +351,59 @@ function Renderer:_drawCursor(graphics, view, pane, subBgY)
   end
 end
 
+-- One field-font palette slot as a byte-valued RGB triple. The source
+-- MAKE_TEXT_COLOR(fg, shadow, bg) slots index the field font palette;
+-- normalized fixtures (0..1 components) and ROM palettes (0..255) both
+-- normalize to byte RGB for the palette shader.
+---@param self SafariAreaCustomizerRenderer
+---@param slot integer
+---@return { r: number, g: number, b: number }
+function Renderer:_fontSlot(slot)
+  local fontDef = self._text0.fontDef
+  local palette = fontDef and fontDef.palette
+  local color = type(palette) == "table" and palette[slot + 1] or nil
+  assert(type(color) == "table", "customizer text requires field font palette slot " .. tostring(slot))
+  local r = assert(tonumber(color.r or color[1]), "font palette slot carries red")
+  local g = assert(tonumber(color.g or color[2]), "font palette slot carries green")
+  local b = assert(tonumber(color.b or color[3]), "font palette slot carries blue")
+  if r > 1 or g > 1 or b > 1 then
+    return { r = r, g = g, b = b }
+  end
+  return { r = r * 255, g = g * 255, b = b * 255 }
+end
+
+---@param self SafariAreaCustomizerRenderer
+---@param foregroundSlot integer
+---@param shadowSlot integer
+---@param backgroundSlot integer
+---@return { foreground: { r: number, g: number, b: number }, shadow: { r: number, g: number, b: number }, background: { r: number, g: number, b: number } }
+function Renderer:_textPalette(foregroundSlot, shadowSlot, backgroundSlot)
+  return {
+    foreground = self:_fontSlot(foregroundSlot),
+    shadow = self:_fontSlot(shadowSlot),
+    background = self:_fontSlot(backgroundSlot),
+  }
+end
+
 ---@param self SafariAreaCustomizerRenderer
 ---@param tokens table<string, unknown>?
 ---@param x number
 ---@param y number
-function Renderer:_drawTokens(tokens, x, y)
+---@param palette table<string, unknown>
+function Renderer:_drawTokens(tokens, x, y, palette)
   if tokens == nil then
     return
   end
-  self._text0:drawLine(tokens, x, y)
+  self._text0:drawLineWithPalette(tokens, x, y, palette)
 end
 
 ---@param self SafariAreaCustomizerRenderer
 ---@param messageId integer
 ---@param x number
 ---@param y number
-function Renderer:_drawMessage(messageId, x, y)
-  self:_drawTokens(self._manifest.messages[messageId], x, y)
+---@param palette table<string, unknown>
+function Renderer:_drawMessage(messageId, x, y, palette)
+  self:_drawTokens(self._manifest.messages[messageId], x, y, palette)
 end
 
 -- Centers one message in a pixel span when its line width resolves.
@@ -376,14 +412,15 @@ end
 ---@param spanX integer
 ---@param spanWidth integer
 ---@param y number
-function Renderer:_drawMessageCentered(messageId, spanX, spanWidth, y)
+---@param palette table<string, unknown>
+function Renderer:_drawMessageCentered(messageId, spanX, spanWidth, y, palette)
   local tokens = self._manifest.messages[messageId]
   if tokens == nil then
     return
   end
   local width = self._text0:lineWidth(tokens)
   local x = spanX + math.max(0, math.floor((spanWidth - width) / 2))
-  self._text0:drawLine(tokens, x, y)
+  self._text0:drawLineWithPalette(tokens, x, y, palette)
 end
 
 -- Draws one message with its buffer substitutions expanded: each
@@ -395,14 +432,15 @@ end
 ---@param replacements table<integer, string> one-based by buffer index
 ---@param x number
 ---@param y number
-function Renderer:_drawExpanded(tokens, replacements, x, y)
+---@param palette table<string, unknown>
+function Renderer:_drawExpanded(tokens, replacements, x, y, palette)
   local cursor = x
   local run = {}
   local function flush()
     if #run == 0 then
       return
     end
-    self._text0:drawLine(run, cursor, y)
+    self._text0:drawLineWithPalette(run, cursor, y, palette)
     cursor = cursor + self._text0:lineWidth(run)
     run = {}
   end
@@ -412,7 +450,7 @@ function Renderer:_drawExpanded(tokens, replacements, x, y)
       local args = token.args
       local key = (type(args) == "table" and args[1] or 0) + 1
       local replacement = assert(replacements[key], "expanded messages resolve every buffer")
-      self._text0:drawText(replacement, cursor, y)
+      self._text0:drawTextWithPalette(replacement, cursor, y, palette)
       cursor = cursor + self._text0:textWidth(replacement)
     else
       run[#run + 1] = token
@@ -464,12 +502,14 @@ function Renderer:_drawMainTexts(view)
   elseif stage == "moveArea" then
     heading = 2
   end
-  self:_drawMessage(heading, 8, 172)
+  -- MAIN window 0/1 text: MAKE_TEXT_COLOR(13, 12, 14).
+  local headingPalette = self:_textPalette(13, 12, 14)
+  self:_drawMessage(heading, 8, 172, headingPalette)
   -- The confirmation window lives exactly as long as its prompt:
   -- accepting clears it before the return scroll starts, even
   -- though the logical stage still names the outgoing mode.
   if view.prompt ~= nil then
-    self:_drawMessage(3, 8, 156)
+    self:_drawMessage(3, 8, 156, headingPalette)
   end
   local scrolling = view.animating == true and view.animKind == "pageScroll"
   if stage == "slotMenu" and not scrolling then
@@ -477,7 +517,7 @@ function Renderer:_drawMainTexts(view)
     -- menu too (the other stages carry it as the exit control's
     -- own text child over the same rect); the destroyed list menu
     -- takes its chrome with it when the scroll starts.
-    self:_drawMessageCentered(4, 200, 48, 172)
+    self:_drawMessageCentered(4, 200, 48, 172, self:_textPalette(11, 6, 0))
   end
   -- The page number prints when the area page arrives (the start
   -- of the incoming scroll) and again when a page change lands;
@@ -492,7 +532,7 @@ function Renderer:_drawMainTexts(view)
       local replacements = { tostring(shownPage + 1) }
       local width = self:_expandedWidth(template, replacements)
       local x = 104 + math.max(0, math.floor((48 - width) / 2))
-      self:_drawExpanded(template, replacements, x, 0)
+      self:_drawExpanded(template, replacements, x, 0, self:_textPalette(3, 1, 2))
     end
   end
 end
@@ -569,6 +609,7 @@ function Renderer:_drawSubTexts(_, view)
   -- StartPageScroll clears the SUB name window in both directions;
   -- the names reprint only when the scroll lands.
   local scrolling = view.animating == true and view.animKind == "pageScroll"
+  local namePalette = self:_textPalette(8, 11, 12)
   if not scrolling then
     -- On the cancel row (selectedSlot 6..8) no slot record is
     -- selected; the slot-specific texts rest.
@@ -576,7 +617,7 @@ function Renderer:_drawSubTexts(_, view)
     if selected ~= nil then
       -- Area-name window (window 4 on SUB_3 at tile (1,21)): the
       -- selected slot's name centered in the left 96px span at y172.
-      self:_drawMessageCentered(16 + selected.areaType, 8, 96, 172)
+      self:_drawMessageCentered(16 + selected.areaType, 8, 96, 172, namePalette)
     end
     if view.stage == "selectArea" or view.stage == "confirmArea" then
       -- A page change leaves the outgoing names on screen until
@@ -587,19 +628,23 @@ function Renderer:_drawSubTexts(_, view)
         shownCursor = assert(view.animFromCursor, "page-change views carry the outgoing cursor")
       end
       if shownCursor < 6 then
-        self:_drawMessageCentered(16 + shownPage * 6 + shownCursor, 152, 96, 172)
+        self:_drawMessageCentered(16 + shownPage * 6 + shownCursor, 152, 96, 172, namePalette)
       end
     end
   end
   -- Category labels print once at open and stand on every row
   -- (the cancel row clears only the numbers); counts right-align
-  -- in the native width-2 field.
+  -- in the native width-2 field. Label windows sit at tile row
+  -- i*4+1; count windows sit one tile below for i<4 and on the same
+  -- final row for i==4 (making y 16,48,80,112,136).
   if view.objectsUnlocked == true then
     for category = 0, 4 do
       local y = 8 + category * 32
-      self:_drawMessage(10 + category, 8, y)
+      local countY = category < 4 and y + 8 or y
+      local labelPalette = self:_textPalette(11, 10, category % 2 == 0 and 8 or 9)
+      self:_drawMessage(10 + category, 8, y, labelPalette)
       if view.counts ~= nil then
-        self._text0:drawText(string.format("%2d", view.counts[category + 1]), 208, y)
+        self._text0:drawTextWithPalette(string.format("%2d", view.counts[category + 1]), 208, countY, labelPalette)
       end
     end
   end

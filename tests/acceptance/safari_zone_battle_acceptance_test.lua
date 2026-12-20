@@ -277,7 +277,8 @@ function T.tests.safari_battle_offers_bait_rock_and_ball_and_spends_only_balls_t
     local offered = offeredOptions(opening, status.request.requestId)
     Assert.isTrue(offered["safari:throw_bait"] == true, "bait is offered as an enabled safari action")
     Assert.isTrue(offered["safari:throw_rock"] == true, "rock is offered as an enabled safari action")
-    Assert.isTrue(offered["item:SAFARI_BALL:1"] == true, "the safari ball is offered as an enabled item action")
+    Assert.isTrue(offered["item:SAFARI_BALL:2"] == true, "the safari ball is offered at the opposing foe, never the own lead")
+    Assert.isNil(offered["item:SAFARI_BALL:1"], "the own lead is never a safari ball target")
     Assert.isTrue(offered["safari:watch"] ~= true, "watch is the foe-side selection, never a player offer")
     for id, enabled in pairs(offered) do
       Assert.isFalse(

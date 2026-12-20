@@ -189,10 +189,11 @@ local function encounterService()
   )
   local WildMonFactory =
     Fixture.requirePresent("libs.hgss.src.encounters.WildMonFactory", "source wild identity and held-item generation")
+  local monCatalog = CatalogFixture.makeCatalog()
   return Service.new({
     catalog = Catalog.new(Fixture.vectorCatalog()),
     wildFactory = WildMonFactory.new({
-      catalog = CatalogFixture.makeCatalog(),
+      catalog = monCatalog,
       items = ItemFixture.makeCatalog(),
       charmap = CatalogFixture.CHARMAP,
       games = CatalogFixture.GAMES,
@@ -200,6 +201,7 @@ local function encounterService()
       game = "soulsilver",
       language = "english",
     }),
+    levelOf = Fixture.levelProvider(monCatalog),
   })
 end
 
@@ -349,7 +351,9 @@ function T.encounter_service_draws_the_safari_slot_and_repel_suppresses()
   host:noteStep()
   local lead = Fixture.mon("TOTODILE", 10, 11)
   local context = Fixture.context({ method = "safari", lead = lead })
-  context.modifiers = Fixture.modifiers({ safari = { slots = slotsOf(zone, 0, "land", "morning") } })
+  context.modifiers = Fixture.modifiers({
+    safari = { slots = slotsOf(zone, 0, "land", "morning"), tileMethod = "grass" },
+  })
   local stream = queueStream({ 0, 0, 2, 11, 22, 31, 44, 55 })
   local result = host:attempt(context, stream)
   Assert.equal(result.kind, "prepared", "a safari attempt with zone slots prepares")
@@ -374,7 +378,7 @@ function T.encounter_service_draws_the_safari_slot_and_repel_suppresses()
   local strongLead = Fixture.mon("TOTODILE", 20, 4242)
   local repelContext = Fixture.context({ method = "safari", lead = strongLead })
   repelContext.modifiers = Fixture.modifiers({
-    safari = { slots = slotsOf(zone, 0, "land", "morning") },
+    safari = { slots = slotsOf(zone, 0, "land", "morning"), tileMethod = "grass" },
     repel = true,
     repelSteps = 9,
   })
@@ -400,6 +404,67 @@ function T.encounter_service_draws_the_safari_slot_and_repel_suppresses()
     "the refusal names the missing safari slots: " .. tostring(type(err) == "table" and err.message or err)
   )
   Assert.deepEqual(quiet.labels, {}, "a slotless safari attempt draws nothing")
+end
+
+-- Native MON_DATA_LEVEL derives the current level from stored experience,
+-- so a lead met at level 10 and leveled to 30 still suppresses/repels a
+-- Safari slot below level 30; met.level is historical and never advances.
+function T.safari_suppression_reads_the_lead_current_level_not_met_level()
+  local zone = newZone(unlockedBucket())
+  local host = encounterService()
+  host:noteStep()
+  host:noteStep()
+  host:noteStep()
+  local lead = Fixture.mon("TOTODILE", 30, 11)
+  lead.met.level = 10
+  local context = Fixture.context({ method = "safari", lead = lead })
+  context.modifiers = Fixture.modifiers({
+    safari = { slots = slotsOf(zone, 0, "land", "morning"), tileMethod = "grass" },
+    repel = true,
+    repelSteps = 9,
+  })
+  -- Roll 7 selects the eighth slot at fixed level 12: above the stale met
+  -- level 10 but below the current level 30.
+  local stream = queueStream({ 0, 0, 7 })
+  local result = host:attempt(context, stream)
+  Assert.equal(result.kind, "none", "the leveled lead suppresses the slot")
+  Assert.equal(result.reason, "repel", "the suppression names repel")
+  Assert.deepEqual(stream.labels, { "movement", "opportunity", "slot" }, "suppression stops before generation")
+end
+
+-- Safari modifiers require their terrain stage and reject contradictory
+-- movement/method pairs instead of silently staging land behavior.
+function T.safari_modifiers_require_a_known_tile_method()
+  local zone = newZone(unlockedBucket())
+  local slots = slotsOf(zone, 0, "land", "morning")
+  local cases = {
+    { movement = "step", modifiers = { safari = { slots = slots } }, what = "missing tile method" },
+    {
+      movement = "step",
+      modifiers = { safari = { slots = slots, tileMethod = "lava" } },
+      what = "unknown tile method",
+    },
+    {
+      movement = "fish",
+      modifiers = { safari = { slots = slots, tileMethod = "grass" } },
+      what = "fishing with land method",
+    },
+    {
+      movement = "step",
+      modifiers = { safari = { slots = slots, tileMethod = "fish" } },
+      what = "stepping with fish method",
+    },
+  }
+  for _, case in ipairs(cases) do
+    local host = encounterService()
+    local context = Fixture.context({ method = "safari", movement = case.movement })
+    context.modifiers = Fixture.modifiers(case.modifiers)
+    local ok, err = pcall(function()
+      return host:attempt(context, queueStream({ 0, 0, 0 }))
+    end)
+    Assert.isFalse(ok, "the invalid safari modifier refuses: " .. case.what)
+    Assert.isTrue(type(err) == "table" and err.code == "ENCOUNTER_INVALID_INPUT", case.what .. " names invalid input")
+  end
 end
 
 return { tests = T }

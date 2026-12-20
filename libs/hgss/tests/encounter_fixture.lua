@@ -285,6 +285,31 @@ function EncounterFixture.pastGrace(host)
   host:noteStep()
 end
 
+-- Native MON_DATA_LEVEL reads the current level derived from stored
+-- experience, never the historical met level. The encounter service
+-- consumes this provider so Safari suppression and repel compare the
+-- lead's live level after leveling.
+---@param catalog table mon catalog exposing species and growthCurve
+---@param mon table<string, unknown> mon record carrying species and experience
+---@return integer current level
+function EncounterFixture.levelOf(catalog, mon)
+  assert(type(catalog) == "table" and type(catalog.species) == "function", "lead level derivation reads the mon catalog")
+  assert(type(mon) == "table" and type(mon.species) == "string", "lead level derivation reads a party mon")
+  local Experience = require("libs.mons.src.gen4.Experience")
+  local species = catalog:species(mon.species)
+  assert(type(species) == "table" and type(species.growthCurve) == "string", "the lead species names its growth curve")
+  local curve = catalog:growthCurve(species.growthCurve)
+  return Experience.level(curve, assert(type(mon.experience) == "number" and mon.experience, "the lead carries experience"))
+end
+
+---@param catalog table mon catalog exposing species and growthCurve
+---@return fun(mon: table<string, unknown>): integer provider for encounter attempts
+function EncounterFixture.levelProvider(catalog)
+  return function(mon)
+    return EncounterFixture.levelOf(catalog, mon)
+  end
+end
+
 ---@return { species: table<string, boolean>, maps: table<integer, boolean> } selected-reference sets
 function EncounterFixture.refs()
   return {

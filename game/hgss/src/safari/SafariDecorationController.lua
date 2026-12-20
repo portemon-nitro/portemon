@@ -24,6 +24,7 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field private _animTicks integer remaining settle ticks after an input
 ---@field private _effect (fun(sequence: string))? semantic sound boundary
 ---@field private _backPressTicks integer ticks the back button shows its pressed sequence
+---@field private _backPressStartTick integer? controller tick when the pressed sequence began
 ---@field private _pagePressTicks integer ticks a page arrow shows its pressed sequence
 ---@field private _pagePressDir integer? pressed page direction (+1 next, -1 previous)
 ---@field private _inputMode string current modality: buttons or touch
@@ -79,6 +80,7 @@ function SafariDecorationController.new(opts)
     _animTicks = 0,
     _effect = opts.effect,
     _backPressTicks = 0,
+    _backPressStartTick = nil,
     _pagePressTicks = 0,
     _pagePressDir = nil,
     _inputMode = opts.inputMode or "buttons",
@@ -132,7 +134,10 @@ end
 function SafariDecorationController:_finish(objectId)
   if objectId == ABSENT then
     self:_play(SELECT_SOUND)
-    self._backPressTicks = 2
+    -- The native leave state keeps the pressed back sequence while
+    -- the six-step fade-out runs.
+    self._backPressTicks = 6
+    self._backPressStartTick = self._tickCount
   end
   self._done = true
   self._result = { objectId = objectId, cursorPos = self:_savedCursorPos(), inputMode = self._inputMode }
@@ -214,11 +219,13 @@ function SafariDecorationController:_stepPrompt(events)
     return
   end
   local objectId = assert(self._selectedObjectId, "confirmations name their object")
-  self._selectedObjectId = nil
   self._prompt:dispose()
   if result == "yes" then
+    -- Keep the selected identity through the exit fade so the
+    -- confirmation screen remains whole until the screen closes.
     self:_finish(objectId)
   else
+    self._selectedObjectId = nil
     self._stage = "selectObject"
   end
 end
@@ -294,6 +301,7 @@ function SafariDecorationController:_touch(hit)
     self._cell = hit
     self:_choose()
   elseif hit == BACK_ROW then
+    self._backRow = true
     self:_finish(ABSENT)
   elseif hit == 7 then
     self:_turnPage(-1)
@@ -349,6 +357,7 @@ function SafariDecorationController:_handle(event)
     end
   elseif event.type == "activateBack" then
     if self._stage == "selectObject" then
+      self._backRow = true
       self:_finish(ABSENT)
     end
   elseif event.type == "pageTurn" then
@@ -470,6 +479,9 @@ function SafariDecorationController:view()
     error = self._stage == "message" and self._error or nil,
     animating = self._animTicks > 0,
     backPressed = self._backPressTicks > 0 or nil,
+    backPressElapsed = self._backPressTicks > 0
+        and math.max(0, self._tickCount - (self._backPressStartTick or self._tickCount))
+      or nil,
     pagePressDir = self._pagePressTicks > 0 and self._pagePressDir or nil,
     inputMode = self._inputMode,
     tickCount = self._tickCount,

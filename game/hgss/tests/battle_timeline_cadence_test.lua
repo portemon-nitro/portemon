@@ -394,6 +394,52 @@ function T.broke_free_holds_the_source_thirty_frame_beat()
   Assert.isTrue(timeline:settled(), "the break-out drains without an extra wait")
 end
 
+-- subscript_0275_ThrowSafariBall after WaitCatchMonTask: a missed throw
+-- that spent the last Safari Ball plays PINPON and prints the game-over
+-- line before the player-fled close.
+function T.safari_out_of_balls_break_free_plays_pinpon_and_game_over()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  timeline:reset(openingView())
+  local broke = event("broke_free", {
+    payload = { shakes = 1, safariOutOfBalls = true },
+    after = { hp = { [1] = 52, [3] = 57 } },
+  })
+  Assert.isTrue(
+    timeline:present(packet(1, { broke }, openingView()), { [1] = "Aargh! Almost had it!" }),
+    "the final break-free is accepted with its selected wording"
+  )
+  local sawPinpon, sawGameOver, pinponIndex, gameOverIndex = false, false, nil, nil
+  for tick = 1, 400 do
+    advance(timeline)
+    if timeline:message() ~= "" and pinponIndex == nil then
+      for index, cue in ipairs(sounds.played) do
+        if type(cue) == "table" and cue.symbol == "SEQ_SE_DP_PINPON" then
+          sawPinpon = true
+          pinponIndex = index
+          break
+        end
+      end
+    end
+    if timeline:message():find("out of", 1, true) ~= nil then
+      sawGameOver = true
+      gameOverIndex = tick
+      break
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.isTrue(sawPinpon, "the last-ball miss plays the native PINPON cue")
+  Assert.isTrue(sawGameOver, "the last-ball miss prints the out-of-balls game-over line")
+  Assert.isTrue(pinponIndex ~= nil and gameOverIndex ~= nil, "the sound and line both surface")
+end
+
 -- battle_command.c STATE_GET_POKEMON_GOTCHA: the capture BGM starts as
 -- the Gotcha line begins printing (msg_0197_00867 ends in \r, so the
 -- printer's own hundred-update auto-scroll extends it), and

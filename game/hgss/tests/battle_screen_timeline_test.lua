@@ -4796,9 +4796,18 @@ function T.safari_counter_moves_at_the_throw_boundary_not_at_admission()
     tostring(lastDropMessage):find("Safari Ball", 1, true) == nil,
     "the last ball drops before the refusal line prints"
   )
+  local sawNoRoom = false
   for _ = 1, 300 do
     advance(lastTimeline, TICK)
+    local message = lastTimeline:message()
+    if message:find("no room left in the PC", 1, true) ~= nil then
+      sawNoRoom = true
+    end
+    if lastTimeline:messageActive() then
+      lastTimeline:ack()
+    end
   end
+  Assert.isTrue(sawNoRoom, "the full-storage throw prints the native no-room line")
   Assert.equal(lastTimeline:safariBalls(), 0, "zero stays presented after the spend settles")
 end
 
@@ -4961,8 +4970,7 @@ function T.safari_bait_throws_its_projectile_and_pictures_both_reactions_before_
       end
     end
     Assert.equal(throwVoices, 1, "the bait throw voices its release sound once")
-    Assert.notNil(landingVoices, "the bait landing voices its impact sound")
-    Assert.equal(landingVoices.pan, 117, "the bait impact voices at the source pan")
+    Assert.isNil(landingVoices, "bait never voices the mud impact sound")
     Assert.equal(particleStarts, 0, "the bait projectile bursts no capture particles")
     local presentation = timeline:openingPresentation()
     local ball = presentation and presentation.ballThrow or nil
@@ -5058,10 +5066,11 @@ function T.safari_mud_throws_its_projectile_and_pictures_angry_before_the_reacti
       end
       if type(cue) == "table" and cue.symbol == "SEQ_SE_DP_W202B" then
         landingVoices = landingVoices + 1
+        Assert.equal(cue.pan, 117, "the mud impact voices at the source pan")
       end
     end
     Assert.equal(throwVoices, 1, "the mud throw voices its release sound once")
-    Assert.equal(landingVoices, 0, "mud never voices the bait impact")
+    Assert.equal(landingVoices, 1, "mud voices its impact sound on landing")
     Assert.equal(particleStarts, 0, "the mud projectile bursts no capture particles")
     Assert.equal(timeline:safariBalls(), 30, "throwing mud spends no ball")
   end
@@ -5201,16 +5210,26 @@ function T.safari_projectile_clips_play_their_source_modes_and_draw_in_creation_
     end
     return out
   end
-  local landedForward = cells("landed", { 0, 0, 0, 0, 0, 0, 0, 0, 0 })
-  for _ = 1, 8 do
-    landedForward[#landedForward + 1] = "safari-projectile:bait:landed:0"
+  local landedForward = cells("landed", { 0 })
+  for _ = 1, 16 do
+    landedForward[#landedForward + 1] = "safari-projectile:bait:landed:1"
   end
-  runThrow(1, 1, cells("flight", { 2, 2, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 2, 2 }), landedForward)
+  runThrow(
+    1,
+    1,
+    cells("flight", { 2, 2, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1 }),
+    landedForward
+  )
   local landedReverse = cells("landed", { 2, 2, 2, 2, 2, 2, 1 })
   for _ = 1, 10 do
     landedReverse[#landedReverse + 1] = "safari-projectile:bait:landed:0"
   end
-  runThrow(2, 2, cells("flight", { 2, 1, 1, 2, 1, 1, 2, 1, 1, 2, 1, 1, 2, 1 }), landedReverse)
+  runThrow(
+    2,
+    2,
+    cells("flight", { 2, 1, 1, 2, 1, 1, 2, 1, 1, 2, 1, 1, 2, 1, 1, 2, 1, 1 }),
+    landedReverse
+  )
   Assert.deepEqual(bounds, { 2, 20, 2, 20 }, "each throw draws creation then spin from the launch stream")
 end
 

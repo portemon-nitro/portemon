@@ -322,6 +322,7 @@ function T.tests.touch_choices_move_choose_and_turn_pages()
   view = send(controller, { type = "touch", hit = 6 })
   local result = controller:takeResult()
   Assert.isTrue(result ~= nil and result.objectId == 255, "touching back leaves with the absent identity")
+  Assert.equal(result.cursorPos, 5, "touching back remembers the page-local cell-five clamp")
 end
 
 -- Direct semantic activations name their subject by identity: the
@@ -372,6 +373,7 @@ function T.tests.direct_activation_names_its_object_and_page_entries()
   Assert.equal(view.exiting, true, "direct back activation leaves")
   local result = controller:takeResult()
   Assert.equal(result.inputMode, "touch", "the result returns the final modality")
+  Assert.equal(result.cursorPos, 11, "the touch back control remembers page-one cell five")
 end
 
 function T.tests.back_leaves_from_anywhere_with_the_absent_identity()

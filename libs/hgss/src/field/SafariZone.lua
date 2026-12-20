@@ -691,6 +691,29 @@ function SafariZone:finish()
   return result
 end
 
+-- Clears the transient live-visit state when the native safari system
+-- flag drops outside the exit script (an ordinary warp clears only the
+-- flag, leaving deferred aging and the selected set untouched). The
+-- saved bucket keeps deferred days until the next admitted exit, while
+-- the live counters and visit identity end so gameplay gates observe
+-- the cleared system flag.
+---@return table<string, unknown> detached cleared-visit facts
+function SafariZone:abortVisit()
+  local visitSteps = self._steps
+  self._steps = 0
+  self._balls = 0
+  self._active = false
+  self._visitId = nil
+  self._consumed = {}
+  return {
+    kind = "aborted",
+    steps = visitSteps,
+    safariBalls = 0,
+    ballsRemaining = 0,
+    deferredDays = self._saved.deferredDays,
+  }
+end
+
 -- Swaps two personal-set positions (native SwapAreasInSet): whole area
 -- records move with their objects, ages stay keyed by type, and nothing
 -- changes while a visit runs.
@@ -872,16 +895,12 @@ function SafariZone:placementDecision(context, objectId, set)
     return 2
   end
   -- The native placement bit, independent of encounter affinity:
-  -- surf placement matches a surfing player on water, land placement
-  -- matches a player on foot.
+  -- surf placement matches a surfing player, land placement matches a
+  -- player on foot. The per-object test reads only this class and the
+  -- resolved spot verdict; terrain and elevation belong to the field
+  -- interaction gate before the arrangement opens.
   local requiresSurf = config.placementRequiresSurf == true
-  if requiresSurf and not (surfing and facts.terrain == "water") then
-    return 3
-  end
-  if not requiresSurf and surfing then
-    return 3
-  end
-  if facts.elevationMatches == false then
+  if requiresSurf ~= surfing then
     return 3
   end
   -- The field geometry owner's spot verdict (the native FindSpot

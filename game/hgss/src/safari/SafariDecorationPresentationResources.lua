@@ -20,6 +20,8 @@ local SafariDecorationCache = require("libs.assets.src.SafariDecorationCache")
 local SafariDecorationInterface = require("game.hgss.src.safari.SafariDecorationInterface")
 local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
 local SafariObjectModels = require("libs.hgss.src.presentation.SafariObjectModels")
+local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
+local WindowTextLayout = require("libs.hgss.src.ui.WindowTextLayout")
 
 -- The preview's neutral lighting environment: the retail model
 -- view stores the time-of-day fact but draws under the GX default
@@ -95,8 +97,11 @@ Preview.__index = Preview
 ---@field _manifest table<string, unknown> borrowed semantic manifest
 ---@field _prepared table<string, table<string, unknown>> path-keyed prepared visuals
 ---@field _text0 table<string, unknown> borrowed Font0 renderer
+---@field _text1 table<string, unknown> borrowed Font1 renderer
 ---@field _text4 table<string, unknown> borrowed Font4 renderer
 ---@field _prompt table<string, unknown>? borrowed prompt renderer
+---@field _window table<string, unknown> borrowed window frame renderer
+---@field _frameIndex integer selected player window frame index
 ---@field _frameAvailable table<string, unknown>? prepared list-frame available visual
 ---@field _frameUnavailable table<string, unknown>? prepared list-frame unavailable visual
 ---@field _preview SafariDecorationPreview?
@@ -124,9 +129,9 @@ function Renderer:_drawImage(graphics, path, x, y)
   drawAt(graphics, self._prepared[path], x, y)
 end
 
--- Samples one manifest clip frame at a fixed-tick count: loops
--- over the clip total, walks per-frame durations. Pure paint-side
--- arithmetic over the committed view tick; no clock advances here.
+-- Samples one manifest clip frame at a fixed-tick count from the
+-- compiled playback policy: a looping suffix starts at loopFrom after
+-- the first pass, while a one-shot clamps on its terminal frame.
 ---@param clip table<string, unknown>
 ---@param tick integer
 ---@return table<string, unknown>? frame record
@@ -135,6 +140,9 @@ local function clipFrameAt(clip, tick)
   if type(frames) ~= "table" or #frames == 0 then
     return nil
   end
+  if #frames == 1 then
+    return frames[1]
+  end
   local total = clip.totalTicks
   if type(total) ~= "number" or total <= 0 then
     total = 0
@@ -142,12 +150,32 @@ local function clipFrameAt(clip, tick)
       total = total + (frame.ticks or 1)
     end
   end
-  local elapsed = total > 0 and (tick % total) or 0
+  local elapsed = math.max(0, tick)
+  local first = 1
+  if clip.playback == "loop" then
+    local loopFrom = clip.loopFrom
+    if type(loopFrom) ~= "number" or loopFrom < 1 or loopFrom > #frames then
+      loopFrom = 1
+    end
+    if elapsed >= total then
+      local suffixTicks = 0
+      for index = loopFrom, #frames do
+        suffixTicks = suffixTicks + (frames[index].ticks or 1)
+      end
+      if suffixTicks <= 0 then
+        suffixTicks = total
+      end
+      elapsed = (elapsed - total) % suffixTicks
+      first = loopFrom
+    end
+  elseif elapsed >= total then
+    return frames[#frames]
+  end
   local walked = 0
-  for _, frame in ipairs(frames) do
-    walked = walked + (frame.ticks or 1)
+  for index = first, #frames do
+    walked = walked + (frames[index].ticks or 1)
     if elapsed < walked then
-      return frame
+      return frames[index]
     end
   end
   return frames[#frames]
@@ -172,63 +200,175 @@ function Renderer:_drawSprite(graphics, sequenceId, tick, x, y)
   drawAt(graphics, self._prepared[frame.image], x, y)
 end
 
----@param self SafariDecorationRenderer
----@param tokens table<string, unknown>?
----@param x number
----@param y number
-function Renderer:_drawTokens(tokens, x, y)
-  if tokens == nil then
-    return
+-- One field-font palette slot as byte-valued RGB for the palette
+-- shader. Source MAKE_TEXT_COLOR(fg, shadow, bg) slots index the
+-- selected font palette (Font0 for window text/pages, Font1 for the
+-- refusal window, Font4 for object names/back label).
+---@param renderer table<string, unknown>
+---@param slot integer
+---@return { r: number, g: number, b: number }
+local function fontSlot(renderer, slot)
+  local fontDef = renderer.fontDef
+  local palette = fontDef and fontDef.palette
+  local color = type(palette) == "table" and palette[slot + 1] or nil
+  assert(type(color) == "table", "decoration text requires font palette slot " .. tostring(slot))
+  local r = assert(tonumber(color.r or color[1]), "font palette slot carries red")
+  local g = assert(tonumber(color.g or color[2]), "font palette slot carries green")
+  local b = assert(tonumber(color.b or color[3]), "font palette slot carries blue")
+  if r > 1 or g > 1 or b > 1 then
+    return { r = r, g = g, b = b }
   end
-  self._text0:drawLine(tokens, x, y)
+  return { r = r * 255, g = g * 255, b = b * 255 }
 end
 
----@param self SafariDecorationRenderer
----@param messageId integer
----@param x number
----@param y number
-function Renderer:_drawMessage(messageId, x, y)
-  self:_drawTokens(self._manifest.messages[messageId], x, y)
+---@param renderer table<string, unknown>
+---@param foregroundSlot integer
+---@param shadowSlot integer
+---@param backgroundSlot integer
+---@return { foreground: { r: number, g: number, b: number }, shadow: { r: number, g: number, b: number }, background: { r: number, g: number, b: number } }
+local function textPalette(renderer, foregroundSlot, shadowSlot, backgroundSlot)
+  return {
+    foreground = fontSlot(renderer, foregroundSlot),
+    shadow = fontSlot(renderer, shadowSlot),
+    background = fontSlot(renderer, backgroundSlot),
+  }
 end
 
--- Draws one message with its buffer substitutions expanded: each
--- substitution token splices its replacement tokens (or plain
--- string) at the running x, exactly the native BufferString /
--- BufferInteger expansion the retail print routines perform.
----@param self SafariDecorationRenderer
+-- Native AddTextPrinter renders from a window-local pixel origin, clips
+-- every glyph to the window content rectangle, and advances one font
+-- line height for each explicit line break. WindowTextLayout resolves
+-- those source controls over the generated font definition.
+---@param renderer table<string, unknown>
+---@param text string
+---@return table<string, unknown>[]
+local function stringTokens(renderer, text)
+  local fontDef = assert(renderer.fontDef, "decoration text requires its committed font definition")
+  local charmap = assert(fontDef.charmap, "decoration text requires its font charmap")
+  local tokens = {}
+  for _, char in Utf8Glyphs.each(text) do
+    local code = charmap[char] or 0
+    tokens[#tokens + 1] = { kind = "glyph", code = code, text = char }
+  end
+  return tokens
+end
+
+---@param renderer table<string, unknown>
 ---@param tokens table<string, unknown>[]
----@param replacements table<number, table<string, unknown>[]|string> one-based by buffer index
----@param x number
----@param y number
-function Renderer:_drawExpanded(tokens, replacements, x, y)
-  local cursor = x
-  local run = {}
-  local function flush()
-    if #run == 0 then
-      return
-    end
-    self._text0:drawLine(run, cursor, y)
-    cursor = cursor + self._text0:lineWidth(run)
-    run = {}
-  end
+---@param replacements table<number, table<string, unknown>[]|string>
+---@return table<string, unknown>[]
+local function expandedTokens(renderer, tokens, replacements)
+  local out = {}
   for _, token in ipairs(tokens) do
     if token.kind == "substitution" then
-      flush()
       local args = token.args
       local key = (type(args) == "table" and args[1] or 0) + 1
       local replacement = assert(replacements[key], "expanded messages resolve every buffer")
       if type(replacement) == "table" then
-        self._text0:drawLine(replacement, cursor, y)
-        cursor = cursor + self._text0:lineWidth(replacement)
+        for _, spliced in ipairs(replacement) do
+          out[#out + 1] = spliced
+        end
       else
-        self._text0:drawText(replacement, cursor, y)
-        cursor = cursor + self._text0:textWidth(replacement)
+        for _, spliced in ipairs(stringTokens(renderer, replacement)) do
+          out[#out + 1] = spliced
+        end
       end
     else
-      run[#run + 1] = token
+      out[#out + 1] = token
     end
   end
-  flush()
+  return out
+end
+
+---@param tokens table<string, unknown>[]
+---@return boolean
+local function hasLineBreak(tokens)
+  for _, token in ipairs(tokens) do
+    if token.kind == "line_break" then
+      return true
+    end
+  end
+  return false
+end
+
+-- Draws one token stream inside its native window content rectangle.
+-- The optional local origin is the source print coordinate inside the
+-- window; line breaks, cursor pins, and alignment come from the one
+-- window text layout owner, and every glyph is clipped to the window.
+---@param graphics love.graphics
+---@param renderer table<string, unknown>
+---@param tokens table<string, unknown>[]
+---@param box { x: number, y: number, width: number, height: number }
+---@param palette table<string, unknown>
+---@param originX number?
+---@param originY number?
+local function drawTokensInBox(graphics, renderer, tokens, box, palette, originX, originY)
+  local localX = originX or 0
+  local localY = originY or 0
+  if hasLineBreak(tokens) then
+    local fontDef = assert(renderer.fontDef, "decoration text requires its committed font definition")
+    local lines = WindowTextLayout.layout(tokens, fontDef, {
+      width = box.width --[[@as integer]],
+      x = localX,
+      y = localY,
+    })
+    LogicalSurface.clip(graphics, box, function()
+      for _, line in ipairs(lines) do
+        if #line.tokens > 0 then
+          renderer:drawLineWithPalette(line.tokens, box.x + line.x, box.y + line.y, palette)
+        end
+      end
+    end)
+    return
+  end
+  LogicalSurface.clip(graphics, box, function()
+    renderer:drawLineWithPalette(tokens, box.x + localX, box.y + localY, palette)
+  end)
+end
+
+---@param self SafariDecorationRenderer
+---@param graphics love.graphics
+---@param tokens table<string, unknown>?
+---@param box { x: number, y: number, width: number, height: number }
+---@param palette table<string, unknown>
+---@param renderer table<string, unknown>?
+---@param originX number?
+---@param originY number?
+function Renderer:_drawTokens(graphics, tokens, box, palette, renderer, originX, originY)
+  if tokens == nil then
+    return
+  end
+  renderer = renderer or self._text0
+  drawTokensInBox(graphics, renderer, tokens, box, palette, originX, originY)
+end
+
+---@param self SafariDecorationRenderer
+---@param graphics love.graphics
+---@param messageId integer
+---@param box { x: number, y: number, width: number, height: number }
+---@param palette table<string, unknown>
+---@param renderer table<string, unknown>?
+---@param originX number?
+---@param originY number?
+function Renderer:_drawMessage(graphics, messageId, box, palette, renderer, originX, originY)
+  self:_drawTokens(graphics, self._manifest.messages[messageId], box, palette, renderer, originX, originY)
+end
+
+-- Draws one message with its buffer substitutions expanded: each
+-- substitution token splices its replacement tokens (or plain string
+-- glyphs) into the token stream, exactly the native BufferString /
+-- BufferInteger expansion the retail print routines perform.
+---@param self SafariDecorationRenderer
+---@param graphics love.graphics
+---@param tokens table<string, unknown>[]
+---@param replacements table<number, table<string, unknown>[]|string> one-based by buffer index
+---@param box { x: number, y: number, width: number, height: number }
+---@param palette table<string, unknown>
+---@param renderer table<string, unknown>?
+---@param originX number?
+---@param originY number?
+function Renderer:_drawExpanded(graphics, tokens, replacements, box, palette, renderer, originX, originY)
+  renderer = renderer or self._text0
+  self:_drawTokens(graphics, expandedTokens(renderer, tokens, replacements), box, palette, renderer, originX, originY)
 end
 
 -- The six current-page object names over their native list-frame
@@ -245,6 +385,7 @@ function Renderer:_drawObjectList(graphics, view)
   if type(entries) ~= "table" then
     return
   end
+  local namePalette = textPalette(self._text4, 1, 2, 0)
   for hit = 0, 5 do
     local entry = entries[hit + 1]
     if entry ~= nil and type(entry.objectId) == "number" then
@@ -257,8 +398,13 @@ function Renderer:_drawObjectList(graphics, view)
       local tokens = self._manifest.messages[14 + entry.objectId]
       if tokens ~= nil then
         local width = self._text4:lineWidth(tokens)
-        local x = cellX + 8 + math.max(0, math.floor((112 - width) / 2))
-        self._text4:drawLine(tokens, x, cellY + 8)
+        local localX = math.max(0, math.floor((112 - width) / 2))
+        self:_drawTokens(graphics, tokens, {
+          x = cellX + 8,
+          y = cellY + 8,
+          width = 112,
+          height = 16,
+        }, namePalette, self._text4, localX, 0)
       end
     end
   end
@@ -266,55 +412,80 @@ end
 
 -- The stage-owned sub-pane texts, printed from the bank-430 tokens
 -- exactly where the retail routines print them: the capacity line,
--- description, page template, and back label belong to the list;
--- the selected-name window belongs to confirmation (and clears the
--- page readout there); the refusal line stands over the list in the
--- message stage. No text is drawn over another stage's window.
+-- page template, and back label belong to the list; the selected-name
+-- window belongs to confirmation (and clears the page readout there);
+-- the refusal line stands in its opaque framed window over the list in
+-- the message stage. Each print stays clipped to its source window.
 ---@param self SafariDecorationRenderer
+---@param graphics love.graphics
 ---@param view table<string, unknown> controller view
-function Renderer:_drawSubTexts(view)
+function Renderer:_drawSubTexts(graphics, view)
   local stage = view.stage
   local selectedId = view.selectedObjectId
+  local windowPalette = textPalette(self._text0, 3, 4, 0)
+  local namePalette = textPalette(self._text4, 1, 2, 0)
+  local capacityBox = { x = 16, y = 8, width = 224, height = 16 }
+  local backBox = { x = 200, y = 168, width = 48, height = 24 }
+  local pageBox = { x = 104, y = 168, width = 48, height = 16 }
+  local nameBox = { x = 72, y = 64, width = 112, height = 16 }
+  local errorBox = { x = 16, y = 168, width = 216, height = 16 }
   -- The back label centers in its window (W2 at tiles (25,21),
   -- 6 wide) four pixels below the window top, like the native
-  -- back-button state print.
+  -- back-button state print. Font4 ink follows the source button
+  -- colors: states 0/1 use MAKE_TEXT_COLOR(7,15,0); state 2
+  -- (confirmation) uses MAKE_TEXT_COLOR(1,2,0).
   local function drawBackLabel()
     local tokens = self._manifest.messages[8]
     if tokens ~= nil then
-      local width = self._text0:lineWidth(tokens)
-      self._text0:drawLine(tokens, 200 + math.max(0, math.floor((48 - width) / 2)), 172)
+      local width = self._text4:lineWidth(tokens)
+      local localX = math.max(0, math.floor((48 - width) / 2))
+      local palette = stage == "confirmPlace" and namePalette or textPalette(self._text4, 7, 15, 0)
+      self:_drawTokens(graphics, tokens, backBox, palette, self._text4, localX, 4)
     end
   end
-  -- The list windows (capacity, description, back label, page
-  -- readout) persist under the refusal message exactly like the
-  -- native window ownership: showing an error touches only its
-  -- own window.
+  -- The list windows (capacity, back label, page readout) persist
+  -- under the refusal message exactly like the native window
+  -- ownership: showing an error touches only its own window.
   if stage == "selectObject" or stage == "message" then
     -- Remaining-capacity line: message 2 with the slots-left buffer,
     -- or the full-area message 3 when nothing fits.
     local slotsLeft = view.slotsLeft or 0
     if slotsLeft == 0 then
-      self:_drawMessage(3, 16, 8)
+      self:_drawMessage(graphics, 3, capacityBox, windowPalette)
     else
-      self:_drawExpanded(self._manifest.messages[2], { string.format("%2d", slotsLeft) }, 16, 8)
-    end
-    if type(selectedId) == "number" then
-      local description = self._manifest.messages[38 + selectedId]
-      if description ~= nil then
-        self._text4:drawLine(description, 16, 144)
-      end
+      self:_drawExpanded(
+        graphics,
+        self._manifest.messages[2],
+        { string.format("%2d", slotsLeft) },
+        capacityBox,
+        windowPalette
+      )
     end
     drawBackLabel()
     -- The native page template (message 12) with the page and page
     -- count buffers, never a hand-formatted readout.
     local pageTemplate = self._manifest.messages[12]
     if pageTemplate ~= nil then
-      self:_drawExpanded(pageTemplate, { tostring(view.page + 1), tostring(view.numPages) }, 104, 168)
+      self:_drawExpanded(
+        graphics,
+        pageTemplate,
+        { tostring(view.page + 1), tostring(view.numPages) },
+        pageBox,
+        windowPalette
+      )
     end
     if stage == "message" and view.error ~= nil then
       local messageId = ERROR_MESSAGES[view.error]
       if messageId ~= nil then
-        self:_drawMessage(messageId, 16, 168)
+        -- ShowErrorMessage fills the error window with palette slot
+        -- 15, frames it with the player's selected user frame, and
+        -- prints the refusal in Font1 with MAKE_TEXT_COLOR(1, 2, 15).
+        assert(self._window, "the decoration renderer borrows the shared window renderer"):drawWindow(
+          errorBox,
+          self._frameIndex,
+          self._text1:windowBackgroundColor()
+        )
+        self:_drawMessage(graphics, messageId, errorBox, textPalette(self._text1, 1, 2, 15), self._text1)
       end
     end
   elseif stage == "confirmPlace" and type(selectedId) == "number" then
@@ -323,11 +494,18 @@ function Renderer:_drawSubTexts(view)
     -- into the line exactly like the native print routine, plus the
     -- selected-name window the retail prints on entering
     -- confirmation.
-    self:_drawExpanded(self._manifest.messages[0], { self._manifest.messages[14 + selectedId] }, 16, 8)
+    self:_drawExpanded(
+      graphics,
+      self._manifest.messages[0],
+      { self._manifest.messages[14 + selectedId] },
+      capacityBox,
+      windowPalette
+    )
     local nameTokens = self._manifest.messages[14 + selectedId]
     if nameTokens ~= nil then
       local width = self._text4:lineWidth(nameTokens)
-      self._text4:drawLine(nameTokens, 72 + math.max(0, math.floor((112 - width) / 2)), 64)
+      local localX = math.max(0, math.floor((112 - width) / 2))
+      self:_drawTokens(graphics, nameTokens, nameBox, namePalette, self._text4, localX, 0)
     end
   end
 end
@@ -346,11 +524,31 @@ function Renderer:drawPair(graphics, view, plan)
       local backdrop = assert(screens.backdrop, "the manifest carries the model backdrop")
       local model = assert(screens.model, "the manifest carries the model screen")
       LogicalSurface.draw(graphics, pane.placement, function()
-        self:_drawImage(graphics, backdrop.image, 0, 0)
+        -- Retail BG priorities draw member 2 (MAIN_3, priority 3)
+        -- behind member 3 (MAIN_2, priority 1). The manifest roles
+        -- name those source selections (model=2, backdrop=3).
         self:_drawImage(graphics, model.image, 0, 0)
+        self:_drawImage(graphics, backdrop.image, 0, 0)
         local preview = self._preview
         if preview ~= nil and type(controllerView.previewCamera) == "table" then
           preview:draw(graphics, controllerView.previewCamera)
+        end
+        -- The description prints on MAIN_1 (priority 0), in front of
+        -- the 3D layer, in its 28x6-tile window at pixel (16, 144)
+        -- using Font0 and MAKE_TEXT_COLOR(1, 2, 0). It remains while
+        -- the list confirmation overlays the sub screen.
+        local selectedId = controllerView.selectedObjectId
+        if type(selectedId) == "number" then
+          local description = self._manifest.messages[38 + selectedId]
+          if description ~= nil then
+            self:_drawTokens(
+              graphics,
+              description,
+              { x = 16, y = 144, width = 224, height = 48 },
+              textPalette(self._text0, 1, 2, 0),
+              self._text0
+            )
+          end
         end
       end)
     elseif pane.id == "sub" then
@@ -383,8 +581,9 @@ function Renderer:drawPair(graphics, view, plan)
           self:_drawSprite(graphics, nextSeq, tick, 72, 176)
         end
         local backSeq = stage == "confirmPlace" and 4 or (controllerView.backPressed == true and 3 or 2)
-        self:_drawSprite(graphics, backSeq, tick, 224, 180)
-        self:_drawSubTexts(controllerView)
+        local backTick = controllerView.backPressed == true and controllerView.backPressElapsed or tick
+        self:_drawSprite(graphics, backSeq, backTick, 224, 180)
+        self:_drawSubTexts(graphics, controllerView)
         if stage == "confirmPlace" and self._prompt ~= nil and controllerView.prompt ~= nil then
           -- The shared compact prompt, drawn from the shared prompt
           -- controller's own status at the retail placement.
@@ -395,6 +594,21 @@ function Renderer:drawPair(graphics, view, plan)
           MenuSurface.draw(surface, MenuPainter.new(graphics, {}))
         end
       end)
+    end
+  end
+  -- Native BeginNormalPaletteFade dims every plane on both displays
+  -- during the entry and exit ramps.
+  local brightness = view.brightness
+  if type(brightness) == "number" and brightness > 0 then
+    local alpha = math.min(1, brightness / 16)
+    for _, pane in ipairs(plan.panes or {}) do
+      if type(pane.placement) == "table" then
+        LogicalSurface.draw(graphics, pane.placement, function()
+          graphics.setColor(0, 0, 0, alpha)
+          graphics.rectangle("fill", 0, 0, 256, 192)
+          graphics.setColor(1, 1, 1, 1)
+        end)
+      end
     end
   end
 end
@@ -662,7 +876,10 @@ local function newRenderer(opts)
     _manifest = assert(opts.manifest, "the renderer borrows its manifest"),
     _prepared = assert(opts.prepared, "the renderer borrows its prepared visuals"),
     _text0 = assert(opts.text0, "the renderer borrows its Font0 renderer"),
+    _text1 = assert(opts.text1, "the renderer borrows its Font1 renderer"),
     _text4 = assert(opts.text4, "the renderer borrows its Font4 renderer"),
+    _window = assert(opts.window, "the renderer borrows the window renderer"),
+    _frameIndex = assert(opts.frameIndex, "the renderer borrows the selected window frame"),
     _prompt = opts.prompt,
     _frameAvailable = opts.frameAvailable,
     _frameUnavailable = opts.frameUnavailable,
@@ -683,6 +900,7 @@ end
 ---@field _text1 table<string, unknown> borrowed Font1 renderer
 ---@field _text4 table<string, unknown> borrowed Font4 renderer
 ---@field _window table<string, unknown> borrowed window renderer
+---@field _frameIndex integer selected player window frame
 ---@field _lease table<string, unknown>? the one active per-open lease
 ---@field _released boolean
 local SafariDecorationPresentationResources = {}
@@ -702,6 +920,10 @@ function SafariDecorationPresentationResources.new(opts)
   assert(type(opts.text1) == "table", "decoration preparation borrows the Font1 renderer")
   assert(type(opts.text4) == "table", "decoration preparation borrows the Font4 renderer")
   assert(type(opts.window) == "table", "decoration preparation borrows the window renderer")
+  assert(
+    type(opts.frameIndex) == "number" and opts.frameIndex % 1 == 0 and opts.frameIndex >= 0,
+    "decoration preparation borrows the selected window frame index"
+  )
   return setmetatable({
     _cacheFs = opts.cacheFs,
     _graphics = opts.graphics or (love and love.graphics) or nil,
@@ -714,6 +936,7 @@ function SafariDecorationPresentationResources.new(opts)
     _text1 = opts.text1,
     _text4 = opts.text4,
     _window = opts.window,
+    _frameIndex = opts.frameIndex,
     _lease = nil,
     _released = false,
   }, SafariDecorationPresentationResources)
@@ -1018,7 +1241,10 @@ local function prepareLease(owner, lease)
     manifest = manifest,
     prepared = prepared,
     text0 = owner._text0,
+    text1 = owner._text1,
     text4 = owner._text4,
+    window = owner._window,
+    frameIndex = owner._frameIndex,
     prompt = prompt,
     frameAvailable = frameAvailable,
     frameUnavailable = frameUnavailable,

@@ -52,14 +52,17 @@ local AREA_COUNT = 12
 local COLUMNS = 3
 local MENU_ROWS = 3
 
--- Source frame counts: each animation opens with a START frame,
--- runs its 8-frame motion, and lands on a settle frame (the swap
--- repeats the motion returning), so the tick totals are 9/9/17
--- with progress held at the ends (see the view projection).
-local PAGE_SCROLL_TICKS = 9
-local PAGE_CHANGE_TICKS = 9
-local SWAP_TICKS = 17
+-- Source frame counts: the input frame holds the settled state, each
+-- animation then runs its START frame, 8 motion frames, and a final
+-- settle tick before the stage/selection changes (the swap repeats the
+-- motion returning), so the tick totals are 10/10/18 with progress
+-- held at the ends (see the view projection). The swap exchanges its
+-- records at elapsed 9, the outbound max before the returning half.
+local PAGE_SCROLL_TICKS = 10
+local PAGE_CHANGE_TICKS = 10
+local SWAP_TICKS = 18
 local ANIM_RUN_FRAMES = 8
+local SWAP_EXCHANGE_TICKS = 9
 
 local SELECT_SOUND = "SEQ_SE_DP_SELECT"
 local MOVE_SOUND = "SEQ_SE_DP_BUTTON3"
@@ -218,6 +221,22 @@ end
 function SafariAreaCustomizerController:view()
   local animElapsed = self._animTotal - self._animTicks
   local promptStatus = self._prompt:status()
+  -- Motion progress holds through the trigger/START ticks and runs
+  -- over the eight source motion ticks. The swap then holds max
+  -- offset through its exchange frame and returns over the second
+  -- eight-tick half; phase 1 starts at progress 0 on the exchange.
+  local function runProgress(seconds)
+    return math.max(0, math.min((seconds - 1) / ANIM_RUN_FRAMES, 1))
+  end
+  local animPhase = self._animKind == "swap" and (animElapsed >= SWAP_EXCHANGE_TICKS and 1 or 0) or 0
+  local animProgress = 0
+  if self._animating then
+    if self._animKind == "swap" and animPhase == 1 then
+      animProgress = math.max(0, math.min((animElapsed - SWAP_EXCHANGE_TICKS) / ANIM_RUN_FRAMES, 1))
+    else
+      animProgress = runProgress(animElapsed)
+    end
+  end
   return {
     stage = self._stage,
     selectedSlot = self._selectedSlot,
@@ -237,16 +256,8 @@ function SafariAreaCustomizerController:view()
     animKind = self._animKind,
     animElapsed = animElapsed,
     animTotal = self._animTotal,
-    -- Motion progress runs over the 8 RUN frames: the START frame
-    -- holds 0 and the settle frame holds the landed 1 (swap phases
-    -- split at the exchange frame).
-    animProgress = self._animKind == "swap"
-        and (animElapsed <= ANIM_RUN_FRAMES and animElapsed / ANIM_RUN_FRAMES or math.min(
-          (animElapsed - ANIM_RUN_FRAMES) / ANIM_RUN_FRAMES,
-          1
-        ))
-      or (self._animating and math.min(animElapsed, ANIM_RUN_FRAMES) / ANIM_RUN_FRAMES or 0),
-    animPhase = self._animKind == "swap" and (animElapsed >= ANIM_RUN_FRAMES and 1 or 0) or 0,
+    animProgress = animProgress,
+    animPhase = animPhase,
     animDir = self._animDir,
     animTarget = self._animTarget,
     animFromPage = self._animating and self._animKind == "pageChange" and self._animFromPage or nil,
@@ -418,6 +429,9 @@ function SafariAreaCustomizerController:_stepSelectSlot(event)
       self:_exit()
       return
     end
+    -- TouchscreenListMenu_Create plays its own SELECT cue after the
+    -- handler's SELECT, so opening the slot menu emits two.
+    self:_play(SELECT_SOUND)
     self._menuIndex = 0
     self._stage = "slotMenu"
   elseif event.type == "cancel" then
@@ -591,7 +605,11 @@ function SafariAreaCustomizerController:updateFixed(events)
   self._tickCount = self._tickCount + 1
   if self._animating then
     self._animTicks = self._animTicks - 1
-    if self._animKind == "swap" and not self._swapExchanged and (self._animTotal - self._animTicks) >= 8 then
+    if
+      self._animKind == "swap"
+      and not self._swapExchanged
+      and (self._animTotal - self._animTicks) >= SWAP_EXCHANGE_TICKS
+    then
       self:_exchangeSwapRecords()
     end
     if self._animTicks <= 0 then

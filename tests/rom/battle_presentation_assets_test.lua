@@ -1499,11 +1499,11 @@ function T.safari_thrown_bait_and_mud_stage_their_source_sprites_from_the_dump(r
   local expectedClips = {
     bait = {
       flight = { playMode = "forward_loop", loopStartFrameIdx = 0, durations = { 2, 2, 2, 2 } },
-      landed = { playMode = "forward", loopStartFrameIdx = 0, durations = { 6, 6, 6, 50 } },
+      landed = { playMode = "forward", loopStartFrameIdx = 0, durations = { 60 } },
     },
     mud = {
       flight = { playMode = "forward_loop", loopStartFrameIdx = 0, durations = { 2, 2, 2, 2 } },
-      landed = { playMode = "forward", loopStartFrameIdx = 0, durations = { 60 } },
+      landed = { playMode = "forward", loopStartFrameIdx = 0, durations = { 6, 6, 6, 50 } },
     },
   }
   for _, key in ipairs({ "bait", "mud" }) do

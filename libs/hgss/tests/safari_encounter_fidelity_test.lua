@@ -49,10 +49,11 @@ local function encounterService()
   )
   local WildMonFactory =
     Fixture.requirePresent("libs.hgss.src.encounters.WildMonFactory", "source wild identity and held-item generation")
+  local monCatalog = CatalogFixture.makeCatalog()
   return Service.new({
     catalog = Catalog.new(Fixture.vectorCatalog()),
     wildFactory = WildMonFactory.new({
-      catalog = CatalogFixture.makeCatalog(),
+      catalog = monCatalog,
       items = ItemFixture.makeCatalog(),
       charmap = CatalogFixture.CHARMAP,
       games = CatalogFixture.GAMES,
@@ -60,6 +61,7 @@ local function encounterService()
       game = "soulsilver",
       language = "english",
     }),
+    levelOf = Fixture.levelProvider(monCatalog),
   })
 end
 

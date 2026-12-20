@@ -136,6 +136,32 @@ function T.compiled_object_models_close_over_every_gendered_variant(romFs, versi
   for _, modelKey in ipairs({ "saf_eo07m", "saf_eo07f", "saf_eo08m", "saf_eo08f", "saf_wo02" }) do
     Assert.notNil(models[modelKey], "model " .. modelKey .. " publishes")
   end
+  -- Field playback policy is compiled from each model-info record:
+  -- ordinary animated props carry the ambient-loop role, while the
+  -- outdoor lamp's four companions carry their source band slots in
+  -- order and resolve through the shared time-of-day plan.
+  local TimeOfDayProps = requireFeature(
+    "libs.hgss.src.presentation.TimeOfDayProps",
+    versionId .. " has no time-of-day prop policy to resolve the compiled bands"
+  )
+  for _, modelKey in ipairs({ "saf_wo02", "saf_wo03", "saf_eo08m", "saf_eo08f" }) do
+    local model = assert(models[modelKey], "animated model " .. modelKey .. " publishes")
+    Assert.equal(#model.animations, 1, "model " .. modelKey .. " carries its one animation companion")
+    Assert.isTrue(
+      model.animations[1].ambientLoop == true,
+      "model " .. modelKey .. " compiles its ordinary ambient-loop policy"
+    )
+  end
+  local lamp = assert(models.saf_eo09, "the outdoor lamp model publishes")
+  Assert.isTrue(lamp.previewStatic == true, "the type-8 lamp stays bind-pose in the preview")
+  local bands = {}
+  for _, clip in ipairs(lamp.animations) do
+    bands[#bands + 1] = clip.timeBand
+  end
+  Assert.deepEqual(bands, { "morn", "day", "eve", "nite" }, "the lamp's clips carry their source band slots")
+  local bandPlan = assert(TimeOfDayProps.plan(lamp), "the lamp resolves one time-of-day band plan")
+  Assert.equal(bandPlan.morn.id, lamp.animations[1].id, "the morning band names the first source slot")
+  Assert.equal(bandPlan.nite.id, lamp.animations[4].id, "the night band names the fourth source slot")
   local paths = Cache.referencedPaths(manifest)
   Assert.isTrue(#paths >= 26, "every model references its compiled closure")
 end

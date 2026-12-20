@@ -7470,6 +7470,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           kind = "escaped",
           rounds = state.round,
           fleeCombatant = actor.combatant,
+          escapeCause = "safari_no_room",
         })
         return
       end
@@ -7487,6 +7488,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     }, state, state.rng --[[@as table<string, unknown>]])
     local ledger = state.captures --[[@as table<integer, table<string, unknown>>]]
     ledger[#ledger + 1] = copyValue(outcome.result)
+    local safariOutOfBalls = outcome.result.success ~= true and state.mode == "safari" and state.safariBalls == 0
     for _, emitted in ipairs(outcome.events) do
       local record = emitted --[[@as table<string, unknown>]]
       local detail = {} ---@type table<string, unknown>
@@ -7494,6 +7496,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         if name ~= "kind" then
           detail[name] = copyValue(value)
         end
+      end
+      if record.kind == "broke_free" and safariOutOfBalls then
+        detail.safariOutOfBalls = true
       end
       local event = context:emit(record.kind --[[@as string]], cause, detail)
       event.actionId = ordinal
@@ -7514,6 +7519,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
             kind = "escaped",
             rounds = state.round,
             fleeCombatant = actor.combatant,
+            escapeCause = state.mode == "safari" and "safari_balls_out" or nil,
           })
         end
       end
@@ -11051,6 +11057,17 @@ local function checkChoiceBinding(state, choice, admitted, battleKind, staged, m
           return BattleErrors.input("the battle item choice is refused", { reason = "no_aim_hidden_foe" })
         end
       end
+      local chosenTarget = type(payload.target) == "table" and payload.target.combatant or nil
+      local opponent = false
+      for _, foe in ipairs(foes) do
+        if foe == chosenTarget then
+          opponent = true
+          break
+        end
+      end
+      if not opponent then
+        return BattleErrors.input("the battle item choice is refused", { reason = "invalid_target" })
+      end
       local owner = BattleState.participant(state, combatant.participant --[[@as integer]])
       local roster = owner.roster --[[@as table<integer, unknown>]]
       -- Retail PARTY_SIZE is 6: a full party with no empty PC box refuses
@@ -11689,7 +11706,21 @@ local function actionActorOptions(state, actor, admitted, battleKind, moveFacts,
   -- an action and cost the player a turn.
   for _, key in ipairs(availableItemKeys(state, participant)) do
     local selectsMove = ItemUse.selectsMove(key, itemFacts)
-    for _, holder in ipairs(activeCombatants(state)) do
+    local holders = activeCombatants(state)
+    if CaptureContext.isBall(key) then
+      -- Balls throw at an opposing active combatant; the player's own
+      -- lead is never a ball target (battle_controller_player.c
+      -- selections aim the foe, and Safari always aims the wild foe).
+      local userSide = actorSide(state, actor.combatant)
+      local foes = {} ---@type integer[]
+      for _, holder in ipairs(holders) do
+        if actorSide(state, holder) ~= userSide then
+          foes[#foes + 1] = holder
+        end
+      end
+      holders = foes
+    end
+    for _, holder in ipairs(holders) do
       -- One-move PP servings offer one option per held move, like the
       -- native Restore PP page; every other item offers one per holder.
       local moveSlots = { false } ---@type (integer|false)[]

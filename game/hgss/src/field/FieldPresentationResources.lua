@@ -3860,6 +3860,7 @@ function FieldPresentationResources:safariDecoration()
     text1 = assert(self.battleTextRenderers.narration, "decoration preparation borrows the Font1 renderer"),
     text4 = assert(self.battleTextRenderers.menu, "decoration preparation borrows the Font4 renderer"),
     window = assert(self.windowRenderer, "decoration preparation borrows the window renderer"),
+    frameIndex = assert(self.applicationFrameIndex, "decoration preparation borrows the selected window frame"),
   })
   self.safariDecorationResources = created
   return created

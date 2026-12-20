@@ -33,7 +33,15 @@ end
 -- wasteland 9, mountain 10), transcribed from the retail default table.
 local DEFAULT_SETS = {
   [0] = { 0, 7, 1, 5, 3, 6 },
+  [1] = { 1, 8, 5, 6, 3, 7 },
+  [2] = { 5, 9, 6, 7, 3, 8 },
   [3] = { 6, 10, 7, 8, 3, 9 },
+  [4] = { 7, 2, 8, 9, 3, 10 },
+  [5] = { 8, 0, 9, 10, 3, 2 },
+  [6] = { 9, 1, 10, 2, 3, 0 },
+  [7] = { 10, 5, 2, 0, 3, 1 },
+  [8] = { 2, 6, 0, 1, 3, 5 },
+  [9] = { 0, 2, 5, 7, 3, 9 },
 }
 
 local function objectData()
@@ -209,6 +217,14 @@ function T.initial_layout_is_the_source_default_for_the_trainer_seed()
 
   local seeded = layoutOf(newZone(initialBucket(13)))
   Assert.deepEqual(seeded.types, DEFAULT_SETS[3], "trainer seed thirteen selects the fourth source default layout")
+  for trainerId = 0, 19 do
+    local seededLayout = layoutOf(newZone(initialBucket(trainerId)))
+    Assert.deepEqual(
+      seededLayout.types,
+      DEFAULT_SETS[trainerId % 10],
+      "trainer seed " .. trainerId .. " selects its exact source default layout"
+    )
+  end
 
   layout.types[1] = 99
   layout.ages[0] = 99
@@ -315,6 +331,11 @@ function T.placement_rules_cover_footprints_water_unlock_and_the_area_cap()
     return zone:place(placementContext({ x = 20, z = 20, elevationMatches = false }), 0)
   end, "placing at a different elevation is refused")
   Assert.equal(#layoutOf(zone).objects[1], 1, "refused placements store no object")
+  Assert.equal(
+    zone:placementDecision(placementContext({ x = 20, z = 20, elevationMatches = false }), 0),
+    0,
+    "the per-object decision reads only placement class and spot validity"
+  )
 
   callOk(function()
     return zone:place(placementContext({ areaIndex = 5, x = 10, z = 11 }), 3)

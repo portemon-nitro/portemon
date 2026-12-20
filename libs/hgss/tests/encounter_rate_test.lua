@@ -34,6 +34,7 @@ local function facts(overrides)
   local staged = {
     baseRate = 30,
     isFishing = false,
+    isEgg = false,
   }
   for key, value in pairs(overrides or {}) do
     staged[key] = value
@@ -84,6 +85,13 @@ function T.lead_abilities_double_or_halve_the_table_rate()
   -- The ability clamp lands at one hundred, matching the native stage.
   Assert.equal(TableRate.tableRate(facts({ baseRate = 80, leadAbility = "arena_trap" })), 100)
   Assert.equal(TableRate.tableRate(facts({ baseRate = 60, leadAbility = "sticky_hold", isFishing = true })), 100)
+  -- A non-rate ability still reaches the native non-egg clamp.
+  Assert.equal(TableRate.tableRate(facts({ baseRate = 120, leadAbility = "synchronize" })), 100)
+  Assert.equal(
+    TableRate.tableRate(facts({ baseRate = 120, leadAbility = "synchronize", isEgg = true })),
+    120,
+    "an egg lead skips the ability-stage clamp"
+  )
 end
 
 function T.flutes_shift_the_staged_rate_after_abilities()

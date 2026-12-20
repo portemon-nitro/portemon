@@ -30,6 +30,8 @@ local SafariDecorationInterface = require("game.hgss.src.safari.SafariDecoration
 ---@field _pendingCommitment table<string, unknown>? prepared resource commitment awaiting plan validation
 ---@field _assets table<string, unknown>? last committed whole ready bundle
 ---@field _phase string preparing, editor, done, or failed
+---@field _entryTick integer entry fade updates since commit
+---@field _exitTick integer? exit fade updates since the exit latched
 ---@field _preparationError string? nonempty cause behind the failed phase
 ---@field _published table<string, unknown>? latched terminal result, read once
 ---@field _consumed boolean true once the terminal result is taken
@@ -48,6 +50,31 @@ SafariDecorationScreenState.__index = SafariDecorationScreenState
 local UI_INPUT_PROFILE = {
   buttons = { l = true, r = true, start = true, select = true },
 }
+
+-- Signed 1/128 fixed-point fade recurrence, matching the sibling
+-- script-owned screens: truncate the step toward zero, force the
+-- exact target on the final step.
+---@param from integer
+---@param to integer
+---@param steps integer
+---@param elapsed integer updates since the initial level
+---@return integer brightness
+local function fadeBrightness(from, to, steps, elapsed)
+  if elapsed <= 0 then
+    return from
+  end
+  if elapsed >= steps then
+    return to
+  end
+  local delta = to - from
+  local step = delta * 128 / steps
+  if step >= 0 then
+    step = math.floor(step)
+  else
+    step = math.ceil(step)
+  end
+  return math.floor((from * 128 + step * elapsed) / 128)
+end
 
 ---@class SafariDecorationScreenState.Options
 ---@field controller table<string, unknown> borrowed arrangement policy owner
@@ -85,6 +112,8 @@ function SafariDecorationScreenState.new(opts)
     _pendingCommitment = nil,
     _assets = nil,
     _phase = "preparing",
+    _entryTick = 0,
+    _exitTick = nil,
     _preparationError = nil,
     _published = nil,
     _consumed = false,
@@ -252,6 +281,7 @@ function SafariDecorationScreenState:_stepPreparing()
       self._previewKey = requested
     end
     self._phase = "editor"
+    self._entryTick = 0
   end
 end
 
@@ -265,43 +295,45 @@ function SafariDecorationScreenState:_stepEditor(events)
   -- step at the end of this tick. Input arriving during the settle
   -- animation is held one batch and delivered whole when the
   -- controller steps again, like the native next-frame handlers;
-  -- held-direction repeats are fresh-edge filtered instead.
+  -- held-direction repeats are fresh-edge filtered instead. The
+  -- native six-step entry fade never evaluates input, and neither
+  -- does the exit fade after the terminal latch.
   self._pending = {}
   local pending = self._pending
-  -- One semantic action per tick under the published plan: once a
-  -- touch activation or a physical edge has acted, later edges in
-  -- this batch (admitted under the same, now-superseded plan) are
-  -- dropped instead of crossing the stage/page change the first
-  -- action causes. Pointer lifecycle edges still forward so capture
-  -- state stays coherent; they simply execute nothing new.
+  local view = self._view
+  local fadingIn = self._entryTick < 6
+  local exiting = view.exiting == true
+  local accepting = not fadingIn and not exiting
   local acted = false
   for _, event in ipairs(mapped) do
     if event.type == "pointer_cancel" then
       self._interaction:pointerCancel(event.pointerId)
     elseif event.type == "touch" then
-      if type(self._controller.noteInputMode) == "function" then
-        self._controller:noteInputMode("touch")
-      end
-      local pointerType = event.phase == "down" and "down"
-        or event.phase == "move" and "move"
-        or event.phase == "up" and "up"
-        or "cancel"
-      if not (acted and pointerType == "down") then
-        local before = #pending
-        self._interaction:pointer({
-          type = pointerType,
-          pointerId = event.pointerId,
-          x = event.x,
-          y = event.y,
-        })
-        if #pending > before then
-          acted = true
+      if accepting then
+        if type(self._controller.noteInputMode) == "function" then
+          self._controller:noteInputMode("touch")
+        end
+        local pointerType = event.phase == "down" and "down"
+          or event.phase == "move" and "move"
+          or event.phase == "up" and "up"
+          or "cancel"
+        if not (acted and pointerType == "down") then
+          local before = #pending
+          self._interaction:pointer({
+            type = pointerType,
+            pointerId = event.pointerId,
+            x = event.x,
+            y = event.y,
+          })
+          if #pending > before then
+            acted = true
+          end
         end
       end
     elseif event.type == "confirm" or event.type == "cancel" or event.type == "navigate" or event.type == "button" then
       if event.type == "navigate" and event["repeat"] == true then
         -- held repeats never reach the controller (newKeys semantics)
-      elseif not acted and not self._interaction:inputGated() then
+      elseif accepting and not acted and not self._interaction:inputGated() then
         if type(self._controller.noteInputMode) == "function" then
           self._controller:noteInputMode("buttons")
         end
@@ -311,7 +343,7 @@ function SafariDecorationScreenState:_stepEditor(events)
     end
   end
   local controller = self._controller
-  if controller:view().animating then
+  if view.animating then
     if #pending > 0 and self._queuedEvents == nil then
       self._queuedEvents = pending
     end
@@ -330,6 +362,9 @@ function SafariDecorationScreenState:_stepEditor(events)
     controller:updateFixed(deliver)
   end
   self._pending = {}
+  if self._entryTick < 7 then
+    self._entryTick = self._entryTick + 1
+  end
   self._view = controller:view()
   -- The selected model prepares cooperatively and advances on the
   -- fixed tick, never in paint: poll the selection once, then step
@@ -348,8 +383,13 @@ function SafariDecorationScreenState:_stepEditor(events)
     end
   end
   if self._view.exiting == true and self._published == nil then
-    self._phase = "done"
-    self._published = controller:takeResult()
+    -- The native fade-out dwells six steps with the sprites drawn
+    -- before the terminal result publishes.
+    self._exitTick = (self._exitTick or 0) + 1
+    if self._exitTick >= 6 then
+      self._phase = "done"
+      self._published = controller:takeResult()
+    end
   end
 end
 
@@ -457,12 +497,20 @@ function SafariDecorationScreenState:_sessionStatus()
     self._resolved = true
   end
   local preparing = self._phase == "preparing"
+  local brightness = nil
+  if self._phase == "editor" and self._view.exiting == true then
+    brightness = fadeBrightness(0, 16, 6, self._exitTick or 0)
+  elseif self._phase == "editor" and self._entryTick < 7 then
+    brightness = fadeBrightness(16, 0, 6, self._entryTick)
+  elseif self._phase == "done" then
+    brightness = 16
+  end
   local status = {
     presentation = self._session:plan(),
     view = enriched,
     preparing = preparing,
     uiInput = preparing and SafariDecorationInterface.INACTIVE_INPUT_KEY or SafariDecorationInterface.INPUT_KEY,
-    brightness = self._phase == "done" and 16 or nil,
+    brightness = brightness,
   }
   if self._assets ~= nil then
     status.assets = self._assets

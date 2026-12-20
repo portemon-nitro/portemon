@@ -147,6 +147,27 @@ local function submitForActor(battle, build)
 end
 
 ---@param battle table live application battle
+---@param actorId integer the submitting combatant identity
+---@return integer opposing active combatant identity
+local function opposingCombatant(battle, actorId)
+  local snapshot = assert(battle._session, "the special battle owns its live session"):capture()
+  local actor = assert(snapshot.combatants[actorId], "the submitting actor is a live combatant")
+  local actorSideId = assert(snapshot.participants[actor.participant], "the submitting actor has a participant").side
+  local found = nil
+  for id, combatant in pairs(snapshot.combatants) do
+    if combatant.active ~= nil then
+      local participant = assert(snapshot.participants[combatant.participant], "active combatants have participants")
+      if participant.side ~= actorSideId then
+        Assert.isNil(found, "single wild battles carry one opposing combatant")
+        found = id
+      end
+    end
+  end
+  Assert.notNil(found, "the battle has an opposing combatant")
+  return found --[[@as integer]]
+end
+
+---@param battle table live application battle
 ---@param item string ball key to throw
 ---@return boolean, string? submission outcome
 local function throwBall(battle, item)
@@ -154,7 +175,7 @@ local function throwBall(battle, item)
   Assert.isTrue(opening.phase == "running" and opening.request ~= nil, "a throw decision is open")
   local request = opening.request
   local actor = assert(request.actors[1], "the throw decision addresses its lead")
-  local foeId = actor.combatant == 1 and 2 or 1
+  local foeId = opposingCombatant(battle, actor.combatant)
   return battle:submit(SessionFixture.replyFor(request, {
     {
       actor = actor,
@@ -255,7 +276,7 @@ end
 -- the receipt publishes the exhausted counter with no capture.
 function T.last_ball_miss_terminates_without_another_decision()
   local party, bag = makeOwners()
-  local battle = startSafariBattle(party, bag, 1, "safari-last-ball", 0x5AF411)
+  local battle, portRecord = startSafariBattle(party, bag, 1, "safari-last-ball", 0x5AF411)
   local accepted, err = throwBall(battle, "SAFARI_BALL")
   Assert.isTrue(accepted, "the final safari throw is accepted: " .. tostring(err))
   local settled = nil
@@ -285,6 +306,20 @@ function T.last_ball_miss_terminates_without_another_decision()
   Assert.equal(#receipt.placements, 0, "the forced miss stores nothing")
   Assert.equal(receipt.result, "flee", "the exhausted miss ends as the native player-fled outcome")
   Assert.equal(party:partyCount(), 1, "the missed catch joins no party")
+  local terminalPacket = nil
+  local brokeFreeEvent = nil
+  for _, packet in ipairs(portRecord.packets) do
+    if type(packet.result) == "table" then
+      terminalPacket = packet
+    end
+    for _, event in ipairs(packet.events or {}) do
+      if event.kind == "broke_free" then
+        brokeFreeEvent = event
+      end
+    end
+  end
+  Assert.equal(terminalPacket.result.escapeCause, "safari_balls_out", "the terminal receipt names the out-of-balls close")
+  Assert.isTrue(brokeFreeEvent.payload.safariOutOfBalls == true, "the final break-free event carries the out-of-balls narration flag")
 end
 
 -- Safari's native vocabulary is the whole decision policy: strikes
@@ -312,7 +347,7 @@ function T.safari_bait_and_rock_run_and_strikes_refuse()
   Assert.isFalse(potionOffered, "no bag serving is offered enabled in a safari battle")
 
   local attackAccepted = submitForActor(battle, function(actor)
-    local foeId = actor.combatant == 1 and 2 or 1
+    local foeId = opposingCombatant(battle, actor.combatant)
     return { kind = "attack", payload = { moveSlot = 0, target = { kind = "combatant", combatant = foeId } } }
   end)
   Assert.isFalse(attackAccepted, "a strike refuses in a safari battle")
@@ -413,7 +448,7 @@ function T.safari_foe_flees_behind_the_players_bait()
   Assert.equal(battle._session:capture().formatState.safariRunAttempts, 5, "the bait executed before the flee")
   local receipt = assert(settled.outcomeReceipt, "the foe-fled battle publishes its receipt")
   Assert.equal(receipt.result, "flee", "the battle ends by flight")
-  Assert.equal(settled.nativeOutcome, 6, "the foe is the side that fled")
+  Assert.equal(settled.nativeOutcome, 5, "the foe flight carries the native player-fled outcome word")
   Assert.equal(receipt.ballsRemaining, 3, "bait spends no ball")
   Assert.equal(receipt.captureAttempts, 0, "no throw executed")
   Assert.equal(#receipt.placements, 0, "nothing was stored")
@@ -585,7 +620,7 @@ function T.special_capture_confirmations_never_impersonate_other_kinds()
   end)
   Assert.isFalse(impersonation, "a contest confirmation never impersonates a strike")
   local strikeAccepted, strikeErr = submitForActor(contest, function(actor)
-    local foeId = actor.combatant == 1 and 2 or 1
+    local foeId = opposingCombatant(battle, actor.combatant)
     return { kind = "attack", payload = { moveSlot = 0, target = { kind = "combatant", combatant = foeId } } }
   end)
   Assert.isTrue(strikeAccepted, "the correctly typed contest strike binds: " .. tostring(strikeErr))
@@ -620,7 +655,7 @@ function T.full_storage_safari_throw_spends_a_ball_and_ends_the_battle()
   filled.publish()
   Assert.isFalse(party:boxHasSpace(), "the fixture storage is completely full")
 
-  local battle = startSafariBattle(party, bag, 3, "safari-full-storage")
+  local battle, portRecord = startSafariBattle(party, bag, 3, "safari-full-storage")
   local accepted, err = throwBall(battle, "SAFARI_BALL")
   Assert.isTrue(accepted, "the full-storage safari throw binds: " .. tostring(err))
   local settled = driveToSettled(battle, 400)
@@ -629,6 +664,20 @@ function T.full_storage_safari_throw_spends_a_ball_and_ends_the_battle()
   Assert.equal(receipt.ballsRemaining, 2, "the no-room throw spends exactly one safari ball")
   Assert.equal(#receipt.placements, 0, "the no-room throw stores nothing")
   Assert.equal(bag:quantity("POKE_BALL"), 5, "the no-room throw spends no ordinary stock")
+  local terminalPacket = nil
+  local noRoomEvent = nil
+  for _, packet in ipairs(portRecord.packets) do
+    if type(packet.result) == "table" then
+      terminalPacket = packet
+    end
+    for _, event in ipairs(packet.events or {}) do
+      if event.kind == "throw" and event.payload.noRoom == true then
+        noRoomEvent = event
+      end
+    end
+  end
+  Assert.notNil(noRoomEvent, "the full-storage throw publishes its no-room event")
+  Assert.equal(terminalPacket.result.escapeCause, "safari_no_room", "the terminal receipt names the no-room close")
 end
 
 -- A contest session begun over the live party, holding one resolved

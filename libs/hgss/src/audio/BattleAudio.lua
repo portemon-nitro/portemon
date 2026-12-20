@@ -73,6 +73,9 @@ BattleAudio.SINK_SOUNDS = {
   formChangeStart = "SEQ_SE_DP_W100",
   formChangeEnd = "SEQ_SE_DP_W107",
   caught = "SEQ_ME_POKEGET",
+  -- subscript_0275_ThrowSafariBall plays PINPON when the last Safari
+  -- Ball misses (before the out-of-balls game over message).
+  safariOutOfBalls = "SEQ_SE_DP_PINPON",
   levelUp = "SEQ_ME_LVUP",
   experience = "SEQ_SE_DP_EXP",
   experienceMax = "SEQ_SE_DP_EXPMAX",

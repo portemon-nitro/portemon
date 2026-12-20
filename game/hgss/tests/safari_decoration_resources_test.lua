@@ -154,7 +154,7 @@ end
 
 ---@param screen table
 ---@return table status
-local function waitReady(screen)
+local function waitPrepared(screen)
   for _ = 1, 240 do
     local status = screen:status()
     if status.preparing == false then
@@ -166,6 +166,20 @@ local function waitReady(screen)
 end
 
 ---@param screen table
+---@return table status
+local function waitReady(screen)
+  local status = waitPrepared(screen)
+  for _ = 1, 16 do
+    if status.brightness == nil then
+      return status
+    end
+    screen:updateFixed({})
+    status = screen:status()
+  end
+  error("the decoration entry fade never settles", 0)
+end
+
+---@param screen table
 ---@param event table
 ---@return table view
 local function send(screen, event)
@@ -173,7 +187,15 @@ local function send(screen, event)
   for _ = 1, 240 do
     local view = screen:status().view
     if view ~= nil and view.animating == false then
-      return view
+      if view.exiting ~= true then
+        return view
+      end
+      -- A terminal edge dwells through the six-step exit fade
+      -- before the screen publishes its result.
+      for _ = 1, 6 do
+        screen:updateFixed({})
+      end
+      return screen:status().view
     end
     screen:updateFixed({})
   end
@@ -323,6 +345,52 @@ function T.tests.commitment_adopts_after_validation_and_failure_fails_closed()
   Assert.isTrue(failed, "a retirement failure at commit surfaces as a preparation error")
   Assert.equal(commits, 101, "the commitment ran once and the lease released exactly once")
   screen:dispose()
+end
+
+
+-- The native entry fade withholds every input edge for six steps and
+-- paints a black ramp, and the exit fade dwells six steps before the
+-- terminal result publishes.
+function T.tests.entry_and_exit_fades_gate_input_and_result_publication()
+  local lease, releases = countingLease(readyLease())
+  local screen = composition().open(runtimeWithLease(lease), openFacts())
+  local prepared = waitPrepared(screen)
+  Assert.equal(prepared.brightness, 16, "the entry fade begins fully black")
+  screen:updateFixed({ { type = "pointer_down", x = 64, y = 248, pointerId = "fade" } })
+  local status = screen:status()
+  Assert.equal(status.view.stage, "selectObject", "a touch during the entry fade activates nothing")
+  Assert.equal(status.view.inputMode, "buttons", "a touch during the entry fade switches no modality")
+  Assert.isTrue(
+    status.brightness > 0 and status.brightness < 16,
+    "the entry fade advances one brightness step per fixed tick"
+  )
+  screen:updateFixed({ { type = "cancel" } })
+  Assert.isFalse(screen:status().view.exiting == true, "a button during the entry fade exits nothing")
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
+  Assert.equal(screen:status().brightness, 0, "the entry fade lands at zero on its sixth step")
+  screen:updateFixed({})
+  Assert.isNil(screen:status().brightness, "the entry fade is done after six steps")
+  screen:updateFixed({ { type = "cancel" } })
+  Assert.isTrue(screen:status().view.exiting == true, "the first settled edge exits the list")
+  Assert.isNil(screen:takeResult(), "the terminal result waits for the exit fade")
+  local exitBrightness = screen:status().brightness
+  Assert.isTrue(
+    type(exitBrightness) == "number" and exitBrightness > 0 and exitBrightness < 16,
+    "the exit fade ramps toward black"
+  )
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
+  Assert.isNil(screen:takeResult(), "the result still waits mid exit fade")
+  for _ = 1, 3 do
+    screen:updateFixed({})
+  end
+  local result = screen:takeResult()
+  Assert.isTrue(result ~= nil and result.objectId == 255, "the result publishes after the six-step exit fade")
+  screen:dispose()
+  Assert.equal(releases(), 1, "the fade screen releases its lease exactly once")
 end
 
 return T

@@ -816,27 +816,30 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   -- removal reconcile by membership on the next tick (and
   -- immediately, under cover, when the coverage refreshes).
   local safariInstances = {}
-  local safariInstanceKeys = {}
-  local safariStaticItems = {}
+  local safariOrder = {}
   local safariLaneDraws = {}
   local safariResourceCache = {}
   local safariLaneSignature = nil
 
   local function refreshSafariLane()
     local count = 0
-    for _, item in ipairs(safariStaticItems) do
-      count = count + 1
-      safariLaneDraws[count] = item
-    end
-    for index, instance in ipairs(safariInstances) do
-      instance:evaluatePose()
-      local modelKey = safariInstanceKeys[index]
-      for _, item in ipairs(instance:drawItems(instance.renderMeshesById)) do
-        if item.modelKey ~= modelKey then
-          item.modelKey = modelKey
+    for _, slot in ipairs(safariOrder) do
+      if slot.kind == "static" then
+        for _, item in ipairs(slot.items) do
+          count = count + 1
+          safariLaneDraws[count] = item
         end
-        count = count + 1
-        safariLaneDraws[count] = item
+      else
+        local instance = slot.instance
+        local modelKey = slot.modelKey
+        instance:evaluatePose()
+        for _, item in ipairs(instance:drawItems(instance.renderMeshesById)) do
+          if item.modelKey ~= modelKey then
+            item.modelKey = modelKey
+          end
+          count = count + 1
+          safariLaneDraws[count] = item
+        end
       end
     end
     for index = #safariLaneDraws, count + 1, -1 do
@@ -1049,17 +1052,19 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   -- appends them to the candidate lists. Raises without touching
   -- the published lane, so a failed replacement keeps the prior
   -- generation whole.
-  local function buildSafariPlacement(placement, nextInstances, nextKeys, nextStatic)
+  local function buildSafariPlacement(placement, nextOrder, nextInstances, nextKeys)
     local modelKey = assert(placement.modelKey, "safari prop placements name their model")
     local transform = assert(placement.transform, "safari prop placements carry their transform")
     local entry = enrolledDescriptor(modelKey)
     local descriptor = entry.descriptor
     if descriptor.kind == "static" then
+      local items = {}
       for _, batch in ipairs(descriptor.batches) do
         local item = drawItem(batch, entry.materials, transform, false)
         item.modelKey = modelKey
-        nextStatic[#nextStatic + 1] = item
+        items[#items + 1] = item
       end
+      nextOrder[#nextOrder + 1] = { kind = "static", items = items }
     elseif descriptor.kind == "nitro-dynamic" then
       local resource = assert(safariResourceFor(modelKey, entry), "safari prop model resource is missing")
       local function resolveImage(key, materialId)
@@ -1080,11 +1085,14 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
         end
       else
         for _, clip in ipairs(resource.definition.animations) do
-          instance:play(clip.id, { loopMode = "loop" })
+          if clip.ambientLoop then
+            instance:play(clip.id, { loopMode = "loop" })
+          end
         end
       end
       nextInstances[#nextInstances + 1] = instance
       nextKeys[#nextKeys + 1] = modelKey
+      nextOrder[#nextOrder + 1] = { kind = "instance", instance = instance, modelKey = modelKey }
     else
       Errors.raise(
         FieldErrors.MAP_SCENE_UNKNOWN_MODEL_KIND,
@@ -1335,29 +1343,36 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
       return { adopt = adoptNothing, retire = adoptNothing }
     end
     local enrollmentSnap = snapshotSafariEnrollment()
-    local nextInstances, nextKeys, nextStatic = {}, {}, {}
+    local nextInstances, nextKeys, nextOrder = {}, {}, {}
     local ok, failure = pcall(function()
       for _, placement in ipairs(placements) do
-        buildSafariPlacement(placement, nextInstances, nextKeys, nextStatic)
+        buildSafariPlacement(placement, nextOrder, nextInstances, nextKeys)
       end
     end)
     if not ok then
       restoreSafariEnrollment(enrollmentSnap)
       error(failure, 0)
     end
+    -- Draw order follows the placement/source objects array across
+    -- static and animated props alike: each slot emits its own draws
+    -- at its source position, never a static-then-animated partition.
     local nextDraws = {}
-    for _, item in ipairs(nextStatic) do
-      nextDraws[#nextDraws + 1] = item
-    end
     ok, failure = pcall(function()
-      for index, instance in ipairs(nextInstances) do
-        instance:evaluatePose()
-        local modelKey = nextKeys[index]
-        for _, item in ipairs(instance:drawItems(instance.renderMeshesById)) do
-          if item.modelKey ~= modelKey then
-            item.modelKey = modelKey
+      for _, slot in ipairs(nextOrder) do
+        if slot.kind == "static" then
+          for _, item in ipairs(slot.items) do
+            nextDraws[#nextDraws + 1] = item
           end
-          nextDraws[#nextDraws + 1] = item
+        else
+          local instance = slot.instance
+          local modelKey = slot.modelKey
+          instance:evaluatePose()
+          for _, item in ipairs(instance:drawItems(instance.renderMeshesById)) do
+            if item.modelKey ~= modelKey then
+              item.modelKey = modelKey
+            end
+            nextDraws[#nextDraws + 1] = item
+          end
         end
       end
     end)
@@ -1373,17 +1388,15 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
       adopted = true
       for index = #safariInstances, 1, -1 do
         safariInstances[index] = nil
-        safariInstanceKeys[index] = nil
       end
       for index, instance in ipairs(nextInstances) do
         safariInstances[index] = instance
-        safariInstanceKeys[index] = nextKeys[index]
       end
-      for index = #safariStaticItems, 1, -1 do
-        safariStaticItems[index] = nil
+      for index = #safariOrder, 1, -1 do
+        safariOrder[index] = nil
       end
-      for index, item in ipairs(nextStatic) do
-        safariStaticItems[index] = item
+      for index, slot in ipairs(nextOrder) do
+        safariOrder[index] = slot
       end
       for index = #safariLaneDraws, 1, -1 do
         safariLaneDraws[index] = nil

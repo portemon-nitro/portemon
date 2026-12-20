@@ -1092,7 +1092,7 @@ local MESSAGE_SCALARS = {
   throw = { "ball" },
   shake = { "index" },
   caught = { "shakes" },
-  broke_free = { "shakes" },
+  broke_free = { "shakes", "safariOutOfBalls" },
 }
 
 -- Payload fields holding a combatant identity whose visible name rides

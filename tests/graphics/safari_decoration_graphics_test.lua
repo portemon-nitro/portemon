@@ -306,6 +306,7 @@ local function openScreen(scope, versionId, topologyName, behavior)
       modelImages:dispose()
     end,
   })
+  local frameIndex = behavior.frameIndex or 1
   local owner = Owner.new({
     cacheFs = cache,
     imagePool = pool,
@@ -317,6 +318,7 @@ local function openScreen(scope, versionId, topologyName, behavior)
     text1 = text1,
     text4 = text4,
     window = window,
+    frameIndex = frameIndex,
   })
   local releases = 0
   local realLease = owner:acquire()
@@ -361,7 +363,7 @@ local function openScreen(scope, versionId, topologyName, behavior)
   }
   local screen = Composition.open(runtime, {
     objects = catalogEntries(),
-    slotsLeft = 25,
+    slotsLeft = behavior.slotsLeft or 25,
     surfing = false,
     spots = {
       [0] = { valid = true },
@@ -414,8 +416,14 @@ end
 ---@return table view
 local function settle(rig)
   for _ = 1, 240 do
-    local view = viewOf(rig)
-    if view.animating == false and not (view.prompt ~= nil and view.prompt.pending == true) then
+    local status = rig.screen:status()
+    local view = assert(status.view, "the decoration screen publishes its view")
+    local fadingIn = status.brightness ~= nil and view.exiting ~= true
+    if
+      view.animating == false
+      and not (view.prompt ~= nil and view.prompt.pending == true)
+      and not fadingIn
+    then
       return view
     end
     rig.screen:updateFixed({})
@@ -563,6 +571,115 @@ local function countAllocationsDuring(fn)
   return counts
 end
 
+---@param fontDef table
+---@param slot integer
+---@return number r, number g, number b
+local function fontSlotBytes(fontDef, slot)
+  local color = assert(fontDef.palette[slot + 1], "field font palette slot " .. slot .. " resolves")
+  local r = assert(tonumber(color.r or color[1]))
+  local g = assert(tonumber(color.g or color[2]))
+  local b = assert(tonumber(color.b or color[3]))
+  if r <= 1 and g <= 1 and b <= 1 then
+    return r * 255, g * 255, b * 255
+  end
+  return r, g, b
+end
+
+---@param palette table
+---@param fontDef table
+---@param foregroundSlot integer
+---@param shadowSlot integer
+---@param backgroundSlot integer
+---@param label string
+local function assertTextPalette(palette, fontDef, foregroundSlot, shadowSlot, backgroundSlot, label)
+  local function check(role, slot)
+    local expectedR, expectedG, expectedB = fontSlotBytes(fontDef, slot)
+    local actual = assert(palette[role], label .. " carries its " .. role .. " color")
+    local actualR = assert(tonumber(actual.r or actual[1]))
+    local actualG = assert(tonumber(actual.g or actual[2]))
+    local actualB = assert(tonumber(actual.b or actual[3]))
+    Assert.isTrue(
+      math.abs(actualR - expectedR) <= 1
+        and math.abs(actualG - expectedG) <= 1
+        and math.abs(actualB - expectedB) <= 1,
+      label .. " " .. role .. " follows MAKE_TEXT_COLOR slot " .. slot
+    )
+  end
+  check("foreground", foregroundSlot)
+  check("shadow", shadowSlot)
+  check("background", backgroundSlot)
+end
+
+-- Records paint primitives and their active scissor while the real
+-- render call runs; restores every wrapped method before returning.
+---@param rig table
+---@param fn fun(recorded: table)
+-- @return table[] call order records
+local function recordDraw(rig, fn)
+  local assets = assert(rig.screen:status().assets, "the ready decoration carries its committed assets")
+  local calls = {}
+  local restores = {}
+  local function push(record)
+    record.scissor = { love.graphics.getScissor() }
+    calls[#calls + 1] = record
+  end
+  local function wrap(owner, methodName, makeRecord)
+    local original = assert(owner[methodName], "recording wraps existing " .. methodName)
+    restores[#restores + 1] = function()
+      owner[methodName] = original
+    end
+    owner[methodName] = function(self, ...)
+      local record = makeRecord(...)
+      push(record)
+      return original(self, ...)
+    end
+  end
+  local function textRecord(tokens, x, y, palette)
+    return { type = "text", tokens = tokens, x = x, y = y, palette = palette }
+  end
+  wrap(assets.text0, "drawLineWithPalette", textRecord)
+  wrap(assets.text1, "drawLineWithPalette", textRecord)
+  wrap(assets.text4, "drawLineWithPalette", textRecord)
+  wrap(assets.window, "drawWindow", function(box, frameIndex, background)
+    return { type = "window", box = box, frameIndex = frameIndex, background = background }
+  end)
+  local PreparedMenuVisual = require("libs.hgss.src.ui.PreparedMenuVisual")
+  local originalDrawPrepared = PreparedMenuVisual.drawPrepared
+  restores[#restores + 1] = function()
+    PreparedMenuVisual.drawPrepared = originalDrawPrepared
+  end
+  PreparedMenuVisual.drawPrepared = function(graphics, prepared, anchor)
+    push({
+      type = "image",
+      image = assert(prepared.visual, "prepared image visuals carry their source path").image,
+      x = anchor.x,
+      y = anchor.y,
+    })
+    return originalDrawPrepared(graphics, prepared, anchor)
+  end
+  local ok, err = pcall(fn, calls)
+  for index = #restores, 1, -1 do
+    restores[index]()
+  end
+  if not ok then
+    error(err, 0)
+  end
+  return calls
+end
+
+---@param calls table[]
+---@param kind string
+---@param predicate fun(record: table): boolean
+---@return table? record, integer? index
+local function findCall(calls, kind, predicate)
+  for index, record in ipairs(calls) do
+    if record.type == kind and predicate(record) then
+      return record, index
+    end
+  end
+  return nil, nil
+end
+
 -- The list state draws real content in both panes and names the
 -- opening object's authored preview model and camera; the confirm
 -- state draws distinctly; drawing allocates nothing; disposal
@@ -668,6 +785,247 @@ function T.failed_preparation_publishes_nothing_and_releases_once(scope, context
     rig.screen:dispose()
     Assert.equal(rig.releases(), 1, versionId .. " the failed screen releases its lease exactly once")
     Assert.equal(rig.poolLive(), 0, versionId .. " the failed candidate holds no pool borrow")
+    rig.closeBundles()
+  end
+end
+
+-- Native display contracts of the arrangement screen: member 2
+-- (MAIN_3, priority 3) draws behind member 3 (MAIN_2, priority 1);
+-- the description prints on MAIN_1 in Font0 at pixel (16, 144) in
+-- its 28x6-tile window with explicit source line breaks clipped to
+-- that window; list, confirmation, and refusal prints use their
+-- MAKE_TEXT_COLOR triples and fonts; and the refusal fills/frames
+-- the opaque Font1 error window over the list before printing it.
+function T.list_confirm_and_refusal_follow_native_layers_and_text_contracts(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual")
+    waitReady(rig)
+    settle(rig)
+    local assets = rig.screen:status().assets
+    local manifest = assert(assets.manifest, versionId .. " exposes the decoration manifest")
+    local listCalls = recordDraw(rig, function()
+      draw(scope, rig)
+    end)
+    local modelImage = assert(findCall(listCalls, "image", function(record)
+      return record.image == manifest.screens.model.image
+    end), versionId .. " the model screen draws")
+    local backdropImage = assert(findCall(listCalls, "image", function(record)
+      return record.image == manifest.screens.backdrop.image
+    end), versionId .. " the backdrop screen draws")
+    local modelIndex, backdropIndex
+    for index, record in ipairs(listCalls) do
+      if record == modelImage then
+        modelIndex = index
+      elseif record == backdropImage then
+        backdropIndex = index
+      end
+    end
+    Assert.isTrue(
+      modelIndex < backdropIndex,
+      versionId .. " source member 2 (model) draws behind member 3 (backdrop)"
+    )
+    Assert.deepEqual(modelImage.scissor, { 0, 0, 256, 192 }, versionId .. " the model screen fills the main pane")
+    Assert.deepEqual(backdropImage.scissor, { 0, 0, 256, 192 }, versionId .. " the backdrop fills the main pane")
+    Assert.deepEqual(
+      { modelImage.x, modelImage.y, backdropImage.x, backdropImage.y },
+      { 0, 0, 0, 0 },
+      versionId .. " both main screens draw at the native origin"
+    )
+
+    local descriptions = {}
+    for _, record in ipairs(listCalls) do
+      if record.type == "text" and record.x == 16 and record.scissor[1] == 16 and record.scissor[2] == 144 then
+        descriptions[#descriptions + 1] = record
+      end
+    end
+    Assert.equal(#descriptions, 3, versionId .. " the description lays out its three authored lines")
+    Assert.deepEqual(
+      { descriptions[1].y, descriptions[2].y, descriptions[3].y },
+      { 144, 160, 176 },
+      versionId .. " source line breaks advance the Font0 line height"
+    )
+    for _, record in ipairs(descriptions) do
+      Assert.deepEqual(record.scissor, { 16, 144, 224, 48 }, versionId .. " description clips to MAIN_1 window 5")
+      assertTextPalette(record.palette, assets.text0.fontDef, 1, 2, 0, versionId .. " description")
+    end
+
+    local nameCall = assert(findCall(listCalls, "text", function(record)
+      return record.y == 48 and record.scissor[1] == 8 and record.scissor[2] == 240 and record.scissor[3] == 112
+    end), versionId .. " the first object name centers in its cell window")
+    Assert.deepEqual(nameCall.scissor, { 8, 240, 112, 16 }, versionId .. " object names clip to their 14x2-tile window")
+    assertTextPalette(nameCall.palette, assets.text4.fontDef, 1, 2, 0, versionId .. " object name")
+
+    local capacityCall = assert(findCall(listCalls, "text", function(record)
+      return record.x == 16 and record.y == 8 and record.scissor[2] == 200
+    end), versionId .. " the capacity line prints in window 0")
+    Assert.deepEqual(capacityCall.scissor, { 16, 200, 224, 16 }, versionId .. " capacity clips to its 28x2-tile window")
+    assertTextPalette(capacityCall.palette, assets.text0.fontDef, 3, 4, 0, versionId .. " capacity line")
+
+    local pageCall = assert(findCall(listCalls, "text", function(record)
+      return record.x >= 104 and record.y == 168 and record.scissor[1] == 104 and record.scissor[2] == 360
+    end), versionId .. " the page readout prints in window 3")
+    Assert.deepEqual(pageCall.scissor, { 104, 360, 48, 16 }, versionId .. " page readout clips to its 6x2-tile window")
+    assertTextPalette(pageCall.palette, assets.text0.fontDef, 3, 4, 0, versionId .. " page readout")
+
+    local listBack = assert(findCall(listCalls, "text", function(record)
+      return record.x >= 200 and record.y == 172 and record.scissor[2] == 360 and record.scissor[3] == 48
+    end), versionId .. " the list back label prints in window 2")
+    Assert.deepEqual(listBack.scissor, { 200, 360, 48, 24 }, versionId .. " back label clips to its 6x3-tile window")
+    assertTextPalette(listBack.palette, assets.text4.fontDef, 7, 15, 0, versionId .. " list back label")
+
+    -- The pressed back sequence compiles as a one-shot: it starts on
+    -- its first frame and clamps its terminal frame after the total.
+    local backSequence = assert(manifest.sprites[4], versionId .. " the back pressed sequence publishes")
+    local spriteCalls = recordDraw(rig, function()
+      assets.renderer:_drawSprite(love.graphics, 3, 0, 0, 0)
+      assets.renderer:_drawSprite(love.graphics, 3, backSequence.totalTicks, 0, 0)
+    end)
+    local spriteImages = {}
+    for _, record in ipairs(spriteCalls) do
+      if record.type == "image" then
+        spriteImages[#spriteImages + 1] = record.image
+      end
+    end
+    Assert.deepEqual(
+      spriteImages,
+      { backSequence.frames[1].image, backSequence.frames[#backSequence.frames].image },
+      versionId .. " the back pressed clip honors once playback"
+    )
+
+    send(rig, { type = "confirm" })
+    Assert.equal(viewOf(rig).stage, "confirmPlace", versionId .. " choosing opens the confirmation")
+    local confirmCalls = recordDraw(rig, function()
+      draw(scope, rig)
+    end)
+    local confirmBack = assert(findCall(confirmCalls, "text", function(record)
+      return record.x >= 200 and record.y == 172 and record.scissor[2] == 360 and record.scissor[3] == 48
+    end), versionId .. " the confirmation back label prints in window 2")
+    assertTextPalette(confirmBack.palette, assets.text4.fontDef, 1, 2, 0, versionId .. " confirmation back label")
+    local confirmMessage = assert(findCall(confirmCalls, "text", function(record)
+      return record.x == 16 and record.y == 8 and record.scissor[2] == 200
+    end), versionId .. " the confirmation sentence prints in window 0")
+    assertTextPalette(confirmMessage.palette, assets.text0.fontDef, 3, 4, 0, versionId .. " confirmation sentence")
+    local selectedName = assert(findCall(confirmCalls, "text", function(record)
+      return record.x >= 72 and record.y == 64 and record.scissor[1] == 72 and record.scissor[2] == 256
+    end), versionId .. " the selected object name prints in window 4")
+    Assert.deepEqual(selectedName.scissor, { 72, 256, 112, 16 }, versionId .. " selected name clips to its window")
+    assertTextPalette(selectedName.palette, assets.text4.fontDef, 1, 2, 0, versionId .. " selected object name")
+    local confirmDescription = 0
+    for _, record in ipairs(confirmCalls) do
+      if record.type == "text" and record.scissor[1] == 16 and record.scissor[2] == 144 then
+        confirmDescription = confirmDescription + 1
+      end
+    end
+    Assert.equal(confirmDescription, 3, versionId .. " the selected description remains on MAIN_1 during confirmation")
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the list rig releases once")
+    rig.closeBundles()
+
+    local refused = openScreen(scope, versionId, "dual", { slotsLeft = 0, frameIndex = 1 })
+    waitReady(refused)
+    settle(refused)
+    send(refused, { type = "confirm" })
+    Assert.equal(viewOf(refused).stage, "message", versionId .. " a full area opens the refusal message")
+    Assert.equal(viewOf(refused).error, "areaFull", versionId .. " the refusal names the full area")
+    local refusedAssets = refused.screen:status().assets
+    local beforeErrorCalls = recordDraw(refused, function()
+      draw(scope, refused)
+    end)
+    local backBefore, pageBefore = nil, nil
+    for index, record in ipairs(beforeErrorCalls) do
+      if record.type == "text" and record.y == 172 and record.scissor[2] == 360 then
+        backBefore = index
+      elseif record.type == "text" and record.y == 168 and record.scissor[1] == 104 then
+        pageBefore = index
+      end
+    end
+    local errorWindow = assert(findCall(beforeErrorCalls, "window", function(record)
+      return record.box.x == 16 and record.box.y == 168 and record.box.width == 216 and record.box.height == 16
+    end), versionId .. " the refusal draws its 27x2-tile error window")
+    Assert.equal(errorWindow.frameIndex, 1, versionId .. " the error frame uses the player's selected window frame")
+    Assert.deepEqual(
+      errorWindow.background,
+      refusedAssets.text1:windowBackgroundColor(),
+      versionId .. " the error window fills with palette slot 15"
+    )
+    local errorText = assert(findCall(beforeErrorCalls, "text", function(record)
+      return record.x == 16 and record.y == 168 and record.scissor[1] == 16 and record.scissor[2] == 360
+    end), versionId .. " the refusal prints in window 1")
+    Assert.deepEqual(errorText.scissor, { 16, 360, 216, 16 }, versionId .. " the refusal text clips to window 1")
+    assertTextPalette(errorText.palette, refusedAssets.text1.fontDef, 1, 2, 15, versionId .. " refusal text")
+    local windowIndex, textIndex
+    for index, record in ipairs(beforeErrorCalls) do
+      if record == errorWindow then
+        windowIndex = index
+      elseif record == errorText then
+        textIndex = index
+      end
+    end
+    Assert.isTrue(
+      backBefore ~= nil and pageBefore ~= nil and backBefore < windowIndex and pageBefore < windowIndex,
+      versionId .. " the error window paints after the underlying back and page windows"
+    )
+    Assert.isTrue(windowIndex < textIndex, versionId .. " the refusal text prints after its filled framed window")
+    refused.screen:dispose()
+    Assert.equal(refused.releases(), 1, versionId .. " the refused rig releases once")
+    refused.closeBundles()
+  end
+end
+
+-- The entry fade starts fully black over both screens, ramps through
+-- the brightness overlay, and the exit fade dwells six fixed ticks
+-- before the terminal result publishes.
+function T.entry_and_exit_fades_paint_over_the_pair(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual")
+    local prepared = false
+    for _ = 1, 240 do
+      local status = rig.screen:status()
+      if status.preparing == false then
+        prepared = true
+        break
+      end
+      rig.screen:updateFixed({})
+    end
+    Assert.isTrue(prepared, versionId .. " the decoration prepares")
+    Assert.equal(rig.screen:status().brightness, 16, versionId .. " the entry fade begins at full black")
+    local blackFrame = draw(scope, rig)
+    Assert.equal(visiblePixels(blackFrame), 0, versionId .. " the first entry frame covers both panes in black")
+    rig.screen:updateFixed({})
+    local brightness = rig.screen:status().brightness
+    Assert.isTrue(
+      type(brightness) == "number" and brightness > 0 and brightness < 16,
+      versionId .. " the entry brightness steps down"
+    )
+    local dimFrame = draw(scope, rig)
+    Assert.isTrue(visiblePixels(dimFrame) >= 64, versionId .. " the dimmed scene still paints through the fade")
+    for _ = 1, 8 do
+      if rig.screen:status().brightness == nil then
+        break
+      end
+      rig.screen:updateFixed({})
+    end
+    Assert.isNil(rig.screen:status().brightness, versionId .. " the entry fade finishes after six steps")
+    rig.screen:updateFixed({ { type = "cancel" } })
+    Assert.isTrue(viewOf(rig).exiting == true, versionId .. " cancel latches the exit fade")
+    Assert.isNil(rig.screen:takeResult(), versionId .. " the result waits for the exit fade")
+    local exitBrightness = rig.screen:status().brightness
+    Assert.isTrue(
+      type(exitBrightness) == "number" and exitBrightness > 0 and exitBrightness < 16,
+      versionId .. " the exit fade ramps up from clear"
+    )
+    local exitFrame = draw(scope, rig)
+    Assert.isTrue(visiblePixels(exitFrame) >= 64, versionId .. " the scene remains drawn during the exit fade")
+    for _ = 1, 4 do
+      rig.screen:updateFixed({})
+    end
+    Assert.isNil(rig.screen:takeResult(), versionId .. " the result still waits mid exit fade")
+    for _ = 1, 3 do
+      rig.screen:updateFixed({})
+    end
+    Assert.notNil(rig.screen:takeResult(), versionId .. " the result publishes after six exit steps")
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the fade rig releases once")
     rig.closeBundles()
   end
 end

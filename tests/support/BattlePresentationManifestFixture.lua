@@ -2070,10 +2070,17 @@ local function fullManifest()
         ["battle/narration/ellipsis"] = messageRecord({ "... ... ... ..." }),
         ["battle/narration/player-blacked-out"] = messageRecord({ false, " blacked out!" }),
         ["battle/narration/got-away"] = messageRecord({ "Got away safely!" }),
+        ["battle/narration/wild-fled"] = messageRecord({ "The wild ", false, " fled!" }),
+        ["battle/narration/safari-out-of-balls"] = messageRecord({
+          "Announcer: You’re out of\nSafari Balls! Game over!",
+        }),
+        ["battle/narration/safari-no-room"] = messageRecord({ "There is no room left in the PC!" }),
         ["battle/child/party-title"] = messageRecord({ "Choose a Pokémon." }),
         ["battle/child/target-title"] = messageRecord({ "Use on which Pokémon?" }),
         ["battle/child/move-prompt"] = messageRecord({ "Restore which move?" }),
         ["battle/child/command-prompt"] = commandPromptRecord(),
+        ["battle/child/safari-command-prompt"] = messageRecord({ "What will ", false, " throw?" }),
+        ["battle/child/pal-park-command-prompt"] = messageRecord({ "What will ", false, " do?" }),
         ["battle/child/learn-prompt"] = messageRecord({ "Which move should be forgotten?" }),
         ["battle/prompt/shift-offer"] = messageRecord({
           "The foe's ",

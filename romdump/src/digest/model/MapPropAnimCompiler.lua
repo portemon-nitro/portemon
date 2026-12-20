@@ -139,7 +139,9 @@ end
 -- banded record (each clip takes the band of its slot) and the ambient-loop
 -- role for every clip of an ordinary-policy record. Compiled policy, so the
 -- runtime never counts clips or guesses from names.
-local function annotatePolicy(clips, record)
+---@param clips table<string, unknown>[]
+---@param record table<string, unknown>
+function MapPropAnimCompiler.annotatePolicy(clips, record)
   if record.banded then
     for slot, clip in ipairs(clips) do
       clip.timeBand = BAND_BY_SLOT[slot]
@@ -281,7 +283,7 @@ function MapPropAnimCompiler.compile(listBytes, resNarc, opts)
     local clip = modelClip(resourceId, resNarc:readMember(resourceId))
     clips[#clips + 1] = clip
   end
-  annotatePolicy(clips, record)
+  MapPropAnimCompiler.annotatePolicy(clips, record)
   local hasDoor = false
   for _, clip in ipairs(clips) do
     for _, semanticName in ipairs(clip.semanticNames or {}) do

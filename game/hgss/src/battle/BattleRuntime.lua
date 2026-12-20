@@ -997,6 +997,14 @@ function BattleRuntime:_publishFrame(frame, exposed)
     local word = self:_mapOutcome()
     self._terminalRewards = self:_commitRewards(word)
     context.result = { word = word }
+    if self._outcome ~= nil then
+      if type(self._outcome.fledSide) == "string" then
+        context.result.fledSide = self._outcome.fledSide
+      end
+      if type(self._outcome.escapeCause) == "string" then
+        context.result.escapeCause = self._outcome.escapeCause
+      end
+    end
     if word == "loss" then
       context.result.moneyLost = type(self._terminalRewards.amount) == "number" and self._terminalRewards.amount or 0
     elseif word == "win" and self._request.kind == "trainer" then
@@ -2825,11 +2833,11 @@ function BattleRuntime:_mapNativeOutcome(result)
   if result == "flee" then
     local outcome = self._outcome or {}
     local fledSide = outcome.fledSide
-    if fledSide == "player" then
+    -- Both player and foe flight scripts update the native outcome flag
+    -- with BATTLE_RESULT_PLAYER_FLED (5): subscript_0003_RunAway and
+    -- subscript_0230_RunAwayWildMon share the same terminal word.
+    if fledSide == "player" or fledSide == "foe" then
       return words.playerFled
-    end
-    if fledSide == "foe" then
-      return words.foeFled
     end
     error("a fleeing battle outcome must name the side that left", 0)
   end

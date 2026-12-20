@@ -33,7 +33,7 @@ function T.every_settled_word_projects_its_native_code()
     { word = "draw", outcome = { kind = "no_actors" }, native = 3 },
     { word = "capture", outcome = { kind = "captured" }, native = 4 },
     { word = "flee", outcome = { kind = "escaped", fledSide = "player" }, native = 5 },
-    { word = "flee", outcome = { kind = "escaped", fledSide = "foe" }, native = 6 },
+    { word = "flee", outcome = { kind = "escaped", fledSide = "foe" }, native = 5 },
   }
   for _, case in ipairs(cases) do
     local runtime = runtimeWithOutcome(case.outcome)

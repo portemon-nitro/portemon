@@ -1742,15 +1742,16 @@ BattlePresentationSources.BALL_PICTURES = {
 
 -- The two thrown safari projectiles are not inventory balls: retail
 -- BallThrow reads gBallSpriteResources rows 25 and 26 (ball ids 1025
--- bait and 1026 mud through BallAnim_GetBallTableIndex) from the same
--- scene archive. Each row orders its members character, palette, cell,
--- then animation (BallThrow_LoadResources), so bait stages members
--- 336/108/335/334 and mud 339/109/338/337. Their animation members carry
--- the flight sequence (sequence 0, animated while the projectile arcs)
--- and the landed sequence (sequence 1, selected by RunThrowArc step 3).
+-- mud/rock and 1026 bait through BallAnim_GetBallTableIndex) from the
+-- same scene archive. Each row orders its members character, palette,
+-- cell, then animation (BallThrow_LoadResources), so mud stages members
+-- 336/108/335/334 and bait 339/109/338/337. Their animation members
+-- carry the flight sequence (sequence 0, animated while the projectile
+-- arcs) and the landed sequence (sequence 1, selected by RunThrowArc
+-- step 3).
 BattlePresentationSources.SAFARI_PROJECTILES = {
-  bait = { animationMember = 334, cellMember = 335, characterMember = 336, paletteMember = 108 },
-  mud = { animationMember = 337, cellMember = 338, characterMember = 339, paletteMember = 109 },
+  bait = { animationMember = 337, cellMember = 338, characterMember = 339, paletteMember = 109 },
+  mud = { animationMember = 334, cellMember = 335, characterMember = 336, paletteMember = 108 },
 }
 
 -- BallSealEffect and BallBurstEffect (src/battle/battle_anim_ball.c) play
@@ -2406,6 +2407,11 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/player-withdrew/good"] = { bank = "scriptController", messageId = 988 },
   ["battle/narration/trainer-used-item"] = { bank = "scriptController", messageId = 858 },
   ["battle/narration/throw-ball"] = { bank = "scriptController", messageId = 857 },
+  -- Safari throw scripts: the out-of-balls game over and full-storage
+  -- refusal lines, the wild-fled line, and the safari throw question.
+  ["battle/narration/safari-out-of-balls"] = { bank = "scriptController", messageId = 850 },
+  ["battle/narration/safari-no-room"] = { bank = "scriptController", messageId = 874 },
+  ["battle/narration/wild-fled"] = { bank = "scriptController", messageId = 784 },
   -- Safari subscript lines (0227 bait, 0228 mud, 0229 watch): the throw
   -- lines and their residue-chosen reactions.
   ["battle/narration/safari-watching"] = { bank = "scriptController", messageId = 849 },
@@ -2421,6 +2427,8 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/child/target-title"] = { bank = "partyResult", messageId = 7 },
   ["battle/child/move-prompt"] = { bank = "partyResult", messageId = 94 },
   ["battle/child/command-prompt"] = { bank = "scriptController", messageId = 921 },
+  ["battle/child/safari-command-prompt"] = { bank = "scriptController", messageId = 922 },
+  ["battle/child/pal-park-command-prompt"] = { bank = "scriptController", messageId = 1222 },
   ["battle/child/learn-prompt"] = { bank = "scriptController", messageId = 1183 },
   -- Source ReplaceFainted prompt behind the optional Shift exchange
   -- (battledata script subscript_0231, bank 197 message 835): the foe

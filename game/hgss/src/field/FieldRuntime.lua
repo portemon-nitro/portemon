@@ -3456,6 +3456,7 @@ function FieldRuntime:update(dt)
     end
     local inputSnapshot = self.input:snapshot()
     self.session:updateFixed(inputSnapshot)
+    self:_reconcileSafariVisitFlag()
     if self:_stepTitleReturn() then
       return
     end
@@ -3966,15 +3967,17 @@ function FieldRuntime:beginSafariVisit(setId)
   if setId ~= 0 then
     error("safari guest admission is unavailable without linked transport", 0)
   end
-  if zone:isActive() then
-    -- A duplicate entry re-arms the live visit like the native entry
-    -- command: the flag already stands and the layout is already
-    -- bound, so only the zone counters reset.
-    return zone:begin(setId)
-  end
-  assert(self._pendingSafariExitScript == nil, "a deferred safari exit close still owns the previous visit")
   local eventState = assert(self.eventState, "safari admission requires the event-state owner")
   local flagId = FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI
+  if zone:isActive() then
+    -- A duplicate entry re-arms the live visit like the native entry
+    -- command: the layout is already bound, so only the zone counters
+    -- reset and the system flag is raised if it was missing.
+    local facts = zone:begin(setId)
+    eventState:setFlag(flagId)
+    return facts
+  end
+  assert(self._pendingSafariExitScript == nil, "a deferred safari exit close still owns the previous visit")
   assert(not eventState:isFlagSet(flagId), "the safari system flag already stands without a live visit")
   local loader = assert(self.mapLoader, "safari admission requires the field map loader")
   local gender = self.playerData.profile.gender == 1 and "female" or "male"
@@ -3998,6 +4001,28 @@ function FieldRuntime:beginSafariVisit(setId)
     self.preparedCoverage = nil
   end
   return facts
+end
+
+-- Reconciles the live visit owner with the native safari system flag
+-- after each fixed tick. A warp or script clearing only the flag
+-- (FieldSystem_ClearSafariSysFlag) ends the transient visit without
+-- applying deferred aging or moving the saved set, so no later step,
+-- encounter, save gate, or restart observes a visit the system flag
+-- no longer admits.
+function FieldRuntime:_reconcileSafariVisitFlag()
+  local zone = self.safariZone
+  if zone == nil or not zone:isActive() then
+    return
+  end
+  local events = self.eventState
+  local flagId = FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI
+  if type(events) ~= "table" or type(events.isFlagSet) ~= "function" or flagId == nil then
+    return
+  end
+  if not events:isFlagSet(flagId) then
+    zone:abortVisit()
+    self._safariBallsOutQueued = false
+  end
 end
 
 -- Ends the live safari visit through its owner and routes the
@@ -6646,11 +6671,16 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   end
   -- The source raises Bill's and Oak's calls from the same
   -- copy-results settlement (encounter.c); the catching tutorial
-  -- discards its results and raises neither. Contest receipts raise
-  -- them only on a capture, at the candidate-choice continuation
-  -- below -- never on a run, a knockout, or a spent final ball.
+  -- discards its results and raises neither. Contest and safari
+  -- receipts raise them only on a capture, at their session
+  -- continuations below -- never on a run, a knockout, or a spent
+  -- final ball.
   local launchRequest = type(launch) == "table" and launch.request or nil
-  if receipt.mode ~= "contest" and not (type(launchRequest) == "table" and launchRequest.kind == "tutorial") then
+  if
+    receipt.mode ~= "contest"
+    and receipt.mode ~= "safari"
+    and not (type(launchRequest) == "table" and launchRequest.kind == "tutorial")
+  then
     self:_raisePostBattlePhoneTriggers()
   end
   -- A committed roaming battle publishes its lifecycle word in this same
@@ -6684,6 +6714,11 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   elseif receipt.mode == "safari" and not (launch ~= nil and launch.specialReceiptDispatched == true) then
     local safari = assert(self.safariZone, "a safari battle receipt requires its safari zone owner")
     local decision = safari:acceptBattleReceipt(receipt)
+    if decision.caught == true then
+      -- encounter.c Task_SafariEncounter raises Bill's PC-full and
+      -- Oak's dex-progress opportunities only on a capture.
+      self:_raisePostBattlePhoneTriggers()
+    end
     if launch ~= nil then
       launch.specialReceiptDispatched = true
       launch.specialDecision = decision
@@ -7012,6 +7047,20 @@ function FieldRuntime:publishRoamerTransition(form, sourceMapId, destinationMapI
   local scripts = self.scripts
   local rng = scripts ~= nil and scripts.worldState ~= nil and scripts.worldState.rng or nil
   assert(type(rng) == "table", "roamer transitions draw from the world random stream")
+  -- FieldSystem_ResetStateOnMapConnection skips the roamer history and
+  -- location update while the safari system flag stands.
+  if form == "connection" then
+    local events = self.eventState
+    local flagId = FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI
+    if
+      type(events) == "table"
+      and type(events.isFlagSet) == "function"
+      and flagId ~= nil
+      and events:isFlagSet(flagId) == true
+    then
+      return
+    end
+  end
   roamers:notePlayerLocation(form, destinationMapId, sourceMapId)
   if form == "connection" then
     roamers:updateOnConnectionEntry(rng)
@@ -7078,10 +7127,11 @@ end
 ---@param launch table<string, unknown>? the accepted field launch, when present
 ---@param receipt table<string, unknown> the committed outcome receipt
 function FieldRuntime:_relocateRoamersAfterBattle(launch, receipt)
-  -- src/encounter.c::Task_BugContestEncounter carries no
-  -- Roamers_UpdateAfterBattle step: a contest settlement never takes the
-  -- ordinary wild relocation gate, not even its RNG draw.
-  if receipt.mode == "contest" then
+  -- src/encounter.c::Task_BugContestEncounter and Task_SafariEncounter
+  -- carry no Roamers_UpdateAfterBattle step: a contest or safari
+  -- settlement never takes the ordinary wild relocation gate, not even
+  -- its RNG draw.
+  if receipt.mode == "contest" or receipt.mode == "safari" then
     return
   end
   local roamers = self.roamerState
@@ -7206,12 +7256,28 @@ function FieldRuntime:composeEncounters(compiled)
   local function slotTypes(species, form)
     return monCatalog:form(species, form).types
   end
+  -- Native MON_DATA_LEVEL derives the current level from stored
+  -- experience; met.level is historical met data and never advances on
+  -- level-up.
+  local Experience = require("libs.mons.src.gen4.Experience")
+  local function currentLevel(mon)
+    assert(type(mon) == "table" and type(mon.species) == "string", "the party lead names its species")
+    local species = monCatalog:species(mon.species)
+    assert(
+      type(species) == "table" and type(species.growthCurve) == "string",
+      "the lead species names its growth curve"
+    )
+    local curve = monCatalog:growthCurve(species.growthCurve)
+    assert(type(mon.experience) == "number", "the lead carries experience")
+    return Experience.level(curve, mon.experience --[[@as integer]])
+  end
   self._encounters = HgssEncounterService.new({
     catalog = catalog,
     wildFactory = factory,
     roamers = assert(self.roamerState, "encounter composition requires its roamer state"),
     game = self.versionId,
     speciesTypes = slotTypes,
+    levelOf = currentLevel,
   })
   self._encounterCatalog = catalog
 end

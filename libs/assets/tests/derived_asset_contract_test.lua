@@ -432,6 +432,56 @@ function T.battle_readiness_rejects_malformed_nested_records()
   )
 end
 
+-- Safari schema rejects unknown area/object/method/time keys and base
+-- slot unlock conditions instead of silently ignoring generated drift.
+function T.safari_schema_rejects_extra_entries_and_base_conditions()
+  Assert.isTrue(
+    BattleDataSchema.assertEncounterCatalog(validBattlePayloads().encounters),
+    "the valid synthetic encounter catalog passes"
+  )
+  local function mutated(mutator)
+    local payloads = validBattlePayloads()
+    mutator(payloads.encounters.safari)
+    return pcall(BattleDataSchema.assertEncounterCatalog, payloads.encounters)
+  end
+  local cases = {
+    {
+      "extra area",
+      function(safari)
+        safari.areas[12] = { base = safari.areas[0].base, bonus = safari.areas[0].bonus }
+      end,
+    },
+    {
+      "extra object",
+      function(safari)
+        safari.objects[24] = safari.objects[0]
+      end,
+    },
+    {
+      "base slot unlock conditions",
+      function(safari)
+        safari.areas[0].base.land.morning[1].requires = { { objectType = 1, level = 1 } }
+      end,
+    },
+    {
+      "unknown method key",
+      function(safari)
+        safari.areas[0].base.rock_smash = safari.areas[0].base.land
+      end,
+    },
+    {
+      "unknown time key",
+      function(safari)
+        safari.areas[0].bonus.land.evening = {}
+      end,
+    },
+  }
+  for _, case in ipairs(cases) do
+    local ok = mutated(case[2])
+    Assert.isFalse(ok, "safari schema rejects " .. case[1])
+  end
+end
+
 function T.opening_scene_contract_carries_the_current_schema_identity()
   Assert.equal(
     DerivedAssetContract.startupOpeningScene.schema,

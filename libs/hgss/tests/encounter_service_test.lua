@@ -23,10 +23,11 @@ local function service(extra)
   local Catalog = Fixture.requirePresent(CATALOG_MODULE, "validated encounter-table lookup owns ordered slots")
   local Service = Fixture.requirePresent(SERVICE_MODULE, "encounter opportunity and retained preparation")
   local WildMonFactory = Fixture.requirePresent(WILD_MODULE, "source wild identity and held-item generation")
+  local monCatalog = CatalogFixture.makeCatalog()
   local args = {
     catalog = Catalog.new(Fixture.vectorCatalog()),
     wildFactory = WildMonFactory.new({
-      catalog = CatalogFixture.makeCatalog(),
+      catalog = monCatalog,
       items = ItemFixture.makeCatalog(),
       charmap = CatalogFixture.CHARMAP,
       games = CatalogFixture.GAMES,
@@ -34,6 +35,7 @@ local function service(extra)
       game = "soulsilver",
       language = "english",
     }),
+    levelOf = Fixture.levelProvider(monCatalog),
   }
   for key, value in pairs(extra or {}) do
     args[key] = value
@@ -2222,10 +2224,11 @@ local function unownService()
   compiled.tables[11].land.day = unownLand()
   compiled.tables[11].land.morning = unownLand()
   compiled.tables[11].land.night = unownLand()
+  local monCatalog = PokedexDexFixture.makeCatalog()
   return Service.new({
     catalog = Catalog.new(compiled),
     wildFactory = WildMonFactory.new({
-      catalog = PokedexDexFixture.makeCatalog(),
+      catalog = monCatalog,
       items = ItemFixture.makeCatalog(),
       charmap = CatalogFixture.CHARMAP,
       games = CatalogFixture.GAMES,
@@ -2233,6 +2236,7 @@ local function unownService()
       game = "soulsilver",
       language = "english",
     }),
+    levelOf = Fixture.levelProvider(monCatalog),
   })
 end
 

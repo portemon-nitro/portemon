@@ -4696,8 +4696,8 @@ function T.safari_throw_paints_the_trainer_windup_and_projectile_in_both_layouts
     -- compact proof stops at the staged landed actor here while the
     -- native layout proves the landed pixels above.
     local compactLanded = compactBeats.landedBall
-    Assert.equal(compactLanded.x, 192, versionId .. " stages the compact landed bait at the foe target x")
-    Assert.equal(compactLanded.y, 64, versionId .. " stages the compact landed bait at the foe target y")
+    Assert.equal(compactLanded.x, 172, versionId .. " stages the compact landed bait at the source kind-13 target x")
+    Assert.equal(compactLanded.y, 86, versionId .. " stages the compact landed bait at the source kind-13 target y")
     local compactTrainerRect = compactRect({ x = 32, y = 80, width = 96, height = 80 })
     local compactWildScreen = captureScreen(scope, cacheFs, versionId, compactMeasurement())
     driveToCommand(compactWildScreen, versionId)

@@ -193,7 +193,7 @@ end
 -- The result may exceed one hundred on the egg-plus-flute corner the
 -- native clamp skips; the roll site caps it back. The facts record stays
 -- untouched; no RNG, no retained state.
----@param facts { baseRate: integer, isFishing: boolean, leadAbility?: string, weather?: string, flute?: string, heldItem?: string, friendship?: integer, followActive?: boolean }
+---@param facts { baseRate: integer, isFishing: boolean, isEgg: boolean, leadAbility?: string, weather?: string, flute?: string, heldItem?: string, friendship?: integer, followActive?: boolean }
 ---@return integer the staged table rate
 function HgssEncounterRate.tableRate(facts)
   if type(facts) ~= "table" then
@@ -214,6 +214,13 @@ function HgssEncounterRate.tableRate(facts)
     })
   end
   assert(type(isFishing) == "boolean", "table staging reads its fishing fact")
+  local isEgg = facts.isEgg
+  if type(isEgg) ~= "boolean" then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter table staging requires an egg-lead fact", {
+      isEgg = isEgg,
+    })
+  end
+  assert(type(isEgg) == "boolean", "table staging reads its egg-lead fact")
   local leadAbility = facts.leadAbility
   if leadAbility ~= nil and HgssEncounterRate.LEAD_ABILITIES[leadAbility] ~= true then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter table staging names an unknown lead ability", {
@@ -264,20 +271,24 @@ function HgssEncounterRate.tableRate(facts)
     -- byte and wraps; only synthetic rates above two hundred can bite.
     staged = (staged + friendshipBoost(friendship)) % 256
   end
-  if leadAbility ~= nil and RATE_ABILITIES[leadAbility] == true then
-    if isFishing then
-      if leadAbility == "sticky_hold" or leadAbility == "suction_cups" then
+  if not isEgg then
+    if leadAbility ~= nil and RATE_ABILITIES[leadAbility] == true then
+      if isFishing then
+        if leadAbility == "sticky_hold" or leadAbility == "suction_cups" then
+          staged = staged * 2
+        end
+      elseif leadAbility == "arena_trap" or leadAbility == "no_guard" or leadAbility == "illuminate" then
         staged = staged * 2
-      end
-    elseif leadAbility == "arena_trap" or leadAbility == "no_guard" or leadAbility == "illuminate" then
-      staged = staged * 2
-    elseif leadAbility == "snow_cloak" then
-      if weather == "snow" then
+      elseif leadAbility == "snow_cloak" then
+        if weather == "snow" then
+          staged = math.floor(staged / 2)
+        end
+      elseif leadAbility == "white_smoke" or leadAbility == "quick_feet" or leadAbility == "stench" then
         staged = math.floor(staged / 2)
       end
-    elseif leadAbility == "white_smoke" or leadAbility == "quick_feet" or leadAbility == "stench" then
-      staged = math.floor(staged / 2)
     end
+    -- Native clamps the ability stage for every non-egg lead, including
+    -- leads whose ability shifts no rate.
     if staged > HgssEncounterRate.MAX_RATE then
       staged = HgssEncounterRate.MAX_RATE
     end

@@ -2263,11 +2263,23 @@ function BattleScreenState:_commandPrompt(names)
   if type(battler) ~= "table" or type(battler.name) ~= "string" or battler.name == "" then
     return nil
   end
+  -- Safari and Pal Park command prompts name the player trainer with
+  -- their own question wording (msg 922 / 1222), while ordinary battles
+  -- name the addressed mon (msg 921).
+  local promptKey = "battle/child/command-prompt"
+  local promptName = battler.name --[[@as string]]
+  if self._kind == "safari" then
+    promptKey = "battle/child/safari-command-prompt"
+    promptName = assert(self._lastPlayerName, "safari command prompts name the trainer")
+  elseif self._kind == "pal-park" then
+    promptKey = "battle/child/pal-park-command-prompt"
+    promptName = assert(self._lastPlayerName, "pal park command prompts name the trainer")
+  end
   -- The prompt depends only on the addressed name: it formats once per name.
-  if self._commandPromptName ~= battler.name then
-    self._commandPromptName = battler.name
-    self._commandPromptText = stagedBattleText(self._manifest, "battle/child/command-prompt", {
-      battler.name --[[@as string]],
+  if self._commandPromptName ~= promptName then
+    self._commandPromptName = promptName
+    self._commandPromptText = stagedBattleText(self._manifest, promptKey, {
+      promptName,
     })
   end
   return self._commandPromptText
@@ -5770,13 +5782,15 @@ function BattleScreenState:_portPresent(packet)
       for _, event in ipairs(packet.events or {}) do
         local payload = type(event) == "table" and event.payload or nil
         if type(event) == "table" and event.kind == "flee" and type(payload) == "table" and payload.escaped == true then
+          local args = event.messageArgs --[[@as table<string, unknown>?]]
+          if type(args) == "table" and type(args.combatantName) == "string" then
+            self._pendingResult.escapeName = args.combatantName
+          end
           local source = payload.escapeSource
           if source ~= nil then
             self._pendingResult.escapeSource = copyValue(source)
-            local args = event.messageArgs --[[@as table<string, unknown>?]]
-            self._pendingResult.escapeName = type(args) == "table" and args.combatantName or nil
+            break
           end
-          break
         end
       end
     end
@@ -8754,8 +8768,27 @@ end
 function BattleScreenState:_outcomeTexts()
   local result = assert(self._pendingResult, "terminal text reads its retained result")
   if result.word == "flee" then
+    -- Safari out-of-balls and full-storage throws print their own lines
+    -- in the throw script and close as player-fled without the generic
+    -- "Got away safely!" outcome line.
+    if result.escapeCause == "safari_balls_out" or result.escapeCause == "safari_no_room" then
+      return {}
+    end
     local escapeSource = result.escapeSource --[[@as table<string, unknown>?]]
     if escapeSource == nil then
+      if result.fledSide == "foe" then
+        local name = result.escapeName
+        if type(name) ~= "string" or name == "" then
+          name = self._lastFoeName
+        end
+        assert(type(name) == "string" and name ~= "", "foe flight narration names the wild mon")
+        return {
+          {
+            text = stagedBattleText(self._manifest, "battle/narration/wild-fled", { name }),
+            holdTicks = 30,
+          },
+        }
+      end
       return { { text = stagedBattleText(self._manifest, "battle/narration/got-away", {}), holdTicks = 30 } }
     end
     local runnerName = assert(result.escapeName, "item and ability flight narration names its runner")

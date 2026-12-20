@@ -103,6 +103,7 @@ local function swingClip(id, name)
     frameCount = 8,
     tracks = { { target = 0, targetIndex = 0 } },
     semanticNames = {},
+    ambientLoop = true,
     source = { type = "nitro", format = "NSBCA", archive = "build_anim", memberId = 1 },
     compiled = {
       anmFlags = 0,
@@ -451,6 +452,47 @@ function T.removal_clears_the_lane_and_placement_restores_it()
   Assert.equal(#runtime.safariPropDraws, 1, "placement restores the removed prop lane")
   Assert.equal(runtime.safariPropDraws[1].modelKey, "saf_test_static")
   Assert.isTrue(runtime.membershipRevision > membership, "lane replacement advances the scene membership revision")
+  runtime:release()
+end
+
+
+-- Mixed static and animated placements keep their stored objects-array
+-- draw order at build and on every later tick, never partitioning every
+-- static prop ahead of every animated one.
+function T.mixed_static_and_animated_props_keep_placement_order()
+  local runtime = loadCellRuntime(function(_, opts)
+    opts.safariProps = {
+      { modelKey = "saf_test_dyn", transform = placement(5, 2, -2) },
+      { modelKey = "saf_test_static", transform = placement(-3, 1, 4) },
+    }
+  end)
+  Assert.equal(#runtime.safariPropDraws, 2, "the mixed lane publishes both props")
+  Assert.deepEqual(
+    { runtime.safariPropDraws[1].modelKey, runtime.safariPropDraws[2].modelKey },
+    { "saf_test_dyn", "saf_test_static" },
+    "initial draws follow the placement order across model kinds"
+  )
+  runtime:updateAnimated()
+  Assert.deepEqual(
+    { runtime.safariPropDraws[1].modelKey, runtime.safariPropDraws[2].modelKey },
+    { "saf_test_dyn", "saf_test_static" },
+    "the animation refresh keeps the stored placement order"
+  )
+  runtime:replaceSafariProps({
+    { modelKey = "saf_test_static", transform = placement(-3, 1, 4) },
+    { modelKey = "saf_test_dyn", transform = placement(5, 2, -2) },
+  })
+  Assert.deepEqual(
+    { runtime.safariPropDraws[1].modelKey, runtime.safariPropDraws[2].modelKey },
+    { "saf_test_static", "saf_test_dyn" },
+    "a replacement lane follows its new placement order"
+  )
+  runtime:updateAnimated()
+  Assert.deepEqual(
+    { runtime.safariPropDraws[1].modelKey, runtime.safariPropDraws[2].modelKey },
+    { "saf_test_static", "saf_test_dyn" },
+    "the refresh keeps the replacement order too"
+  )
   runtime:release()
 end
 

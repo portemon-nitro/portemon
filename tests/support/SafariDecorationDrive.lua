@@ -152,7 +152,7 @@ end
 function Drive.waitReady(game, host, budget)
   for _ = 1, budget or 240 do
     local status = host:status()
-    if status ~= nil and status.preparing == false then
+    if status ~= nil and status.preparing == false and status.brightness == nil then
       return status
     end
     game:step()
@@ -185,7 +185,11 @@ end
 ---@return table view
 function Drive.waitSettled(game, host)
   return Drive.waitView(game, host, "a settled arrangement frame", function(view)
-    return view.animating == false and not (view.prompt ~= nil and view.prompt.pending == true)
+    local status = host:status()
+    local fadingIn = status ~= nil and status.brightness ~= nil and view.exiting ~= true
+    return view.animating == false
+      and not (view.prompt ~= nil and view.prompt.pending == true)
+      and not fadingIn
   end)
 end
 

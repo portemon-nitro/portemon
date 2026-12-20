@@ -5,7 +5,7 @@
 -- them. The preview and the field projection consume the same
 -- descriptors by semantic key; no runtime source identity survives.
 
-local BinaryReader = require("libs.codec.src.BinaryReader")
+local BuildModelAnimList = require("romdump.src.digest.model.BuildModelAnimList")
 local DynamicModelCompiler = require("romdump.src.digest.model.DynamicModelCompiler")
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
@@ -108,19 +108,16 @@ local function compile(romFs, versionId)
     local model = assert(decoded.models[1])
 
     local infoBytes = readMember(infosNarc, memberId, infoArchiveName)
-    local infoReader = BinaryReader.new(infoBytes, "safari model info")
-    -- Retail preview gate header: animated flag and info type. The
-    -- arrangement preview loads clips only for animated non-type-8
-    -- models; the field lane keeps the clips regardless.
-    local previewStatic = infoReader:u8(1) == 8 or infoReader:u8(0) == 0
+    -- The model info record shares the exterior map-prop animation-list
+    -- layout: byte 0 is the source animated/registration flag, byte 1 the
+    -- animation policy, and u32 slots at 8+ hold the companion archive
+    -- ids (terminated by 0xFFFFFFFF). The preview uses the raw gate
+    -- (animated and type != 8), while field playback policy -- including
+    -- the lamp's four banded slots -- comes from the decoded record.
+    local record = BuildModelAnimList.decode(infoBytes)
+    local previewStatic = record.policy == 8 or record.registration == 0
     local clips = {}
-    for slot = 0, 3 do
-      local animId = infoReader:u32le(8 + slot * 4)
-      -- The native preview stops at the first terminator slot; any
-      -- ids recorded after it are not companions.
-      if animId == 0xFFFFFFFF then
-        break
-      end
+    for _, animId in ipairs(record.ids) do
       local animBytes = readMember(animsNarc, animId, animArchiveName)
       local decodedAnim, animErr = NitroAnimation.decode(animBytes, { alias = animArchiveName, memberId = animId })
       if decodedAnim == nil or #decodedAnim.animations ~= 1 then
@@ -147,6 +144,7 @@ local function compile(romFs, versionId)
       clip.source = nil
       clips[#clips + 1] = clip
     end
+    MapPropAnimCompiler.annotatePolicy(clips, record)
 
     local context = {
       role = "safari_object",

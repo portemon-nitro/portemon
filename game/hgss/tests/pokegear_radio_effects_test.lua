@@ -85,10 +85,11 @@ local function vectorService()
     "libs.hgss.src.encounters.WildMonFactory",
     "source wild identity and held-item generation"
   )
+  local monCatalog = CatalogFixture.makeCatalog()
   return Service.new({
     catalog = Catalog.new(EncounterFixture.vectorCatalog()),
     wildFactory = WildMonFactory.new({
-      catalog = CatalogFixture.makeCatalog(),
+      catalog = monCatalog,
       items = ItemFixture.makeCatalog(),
       charmap = CatalogFixture.CHARMAP,
       games = CatalogFixture.GAMES,
@@ -96,6 +97,7 @@ local function vectorService()
       game = "soulsilver",
       language = "english",
     }),
+    levelOf = EncounterFixture.levelProvider(monCatalog),
   })
 end
 

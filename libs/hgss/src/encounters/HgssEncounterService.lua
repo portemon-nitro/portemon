@@ -35,6 +35,7 @@ local Stats = require("libs.mons.src.gen4.Stats")
 ---@field private _roamers HgssRoamerState?
 ---@field private _game string?
 ---@field private _typeOf fun(species: string, form: integer): string[]?
+---@field private _levelOf fun(mon: table<string, unknown>): integer
 ---@field private _nextAttemptId integer
 ---@field private _revision integer
 ---@field private _steps integer
@@ -138,7 +139,14 @@ local function copyValue(value)
   return out
 end
 
----@param args { catalog: HgssEncounterCatalog, wildFactory: WildMonFactory, roamers?: HgssRoamerState, game?: string, speciesTypes?: fun(species: string, form: integer): string[]? }
+---@class HgssEncounterService.Args
+---@field catalog HgssEncounterCatalog
+---@field wildFactory WildMonFactory
+---@field levelOf fun(mon: table<string, unknown>): integer
+---@field roamers HgssRoamerState?
+---@field game string?
+---@field speciesTypes (fun(species: string, form: integer): string[]?)?
+---@param args HgssEncounterService.Args
 ---@return HgssEncounterService
 function HgssEncounterService.new(args)
   assert(type(args) == "table", "encounter service requires an argument record")
@@ -165,12 +173,14 @@ function HgssEncounterService.new(args)
   if args.speciesTypes ~= nil then
     assert(type(args.speciesTypes) == "function", "encounter service slot types arrive as a provider")
   end
+  assert(type(args.levelOf) == "function", "encounter service lead levels arrive as a current-level provider")
   return setmetatable({
     _catalog = args.catalog,
     _factory = args.wildFactory,
     _roamers = args.roamers,
     _game = args.game,
     _typeOf = args.speciesTypes,
+    _levelOf = args.levelOf,
     _nextAttemptId = 1,
     _revision = 0,
     _steps = 0,
@@ -327,10 +337,23 @@ local function checkModifiers(modifiers)
   then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter contest state must carry its slots", {})
   end
-  -- The active safari visit supplies its ten source slots through this
-  -- explicit fact; without it a safari attempt has no provider table.
-  if modifiers.safari ~= nil and (type(modifiers.safari) ~= "table" or type(modifiers.safari.slots) ~= "table") then
-    Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter safari state must carry its slots", {})
+  -- The active safari visit supplies its ten source slots and the
+  -- terrain method that routed the attempt; without them a safari
+  -- attempt has no provider table or stage.
+  if modifiers.safari ~= nil then
+    local safari = modifiers.safari
+    if type(safari) ~= "table" or type(safari.slots) ~= "table" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter safari state must carry its slots", {})
+    end
+    assert(type(safari) == "table", "safari modifiers read their state record")
+    local tileMethod = safari.tileMethod
+    if tileMethod ~= "grass" and tileMethod ~= "surf" and tileMethod ~= "fish" then
+      Errors.raise(
+        "ENCOUNTER_INVALID_INPUT",
+        "encounter safari tile method " .. tostring(tileMethod) .. " is unknown",
+        { tileMethod = tileMethod }
+      )
+    end
   end
   local leadAbility = modifiers.leadAbility
   if leadAbility ~= nil and LEAD_ABILITIES[leadAbility] ~= true then
@@ -440,32 +463,33 @@ local function applyAlphForm(mon, species, modifiers, stream)
 end
 
 ---@param lead unknown
----@return integer lead level
-local function leadLevelOrRaise(lead)
+---@return integer current lead level
+function HgssEncounterService:_leadLevel(lead)
   if type(lead) ~= "table" then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "lead abilities and repel require the party lead", {})
   end
   assert(type(lead) == "table", "lead checks read the party lead")
-  local met = lead.met
-  if type(met) ~= "table" or type(met.level) ~= "number" or met.level % 1 ~= 0 then
-    Errors.raise("ENCOUNTER_INVALID_INPUT", "the party lead carries no level", {})
+  local level = self._levelOf(lead)
+  if type(level) ~= "number" or level % 1 ~= 0 or level < 0 or level > 255 then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "the party lead current level must be a whole level", {})
   end
-  assert(type(met) == "table" and type(met.level) == "number", "lead checks read the lead level")
-  return met.level
+  assert(type(level) == "number", "lead checks read the lead current level")
+  return level
 end
 
+---@param self HgssEncounterService
 ---@param context table<string, unknown>
-local function checkLeadRequirements(context)
+local function checkLeadRequirements(self, context)
   local modifiers = context.modifiers
   assert(type(modifiers) == "table", "lead checks read the modifier record")
   -- Establishing repel without a lead is rejected, but an already-counting
   -- repel outlives a missing lead: without a lead level nothing can be
   -- blocked, so the attempt simply proceeds.
   if modifiers.repel == true and modifiers.repelSteps == nil then
-    leadLevelOrRaise(context.lead)
+    self:_leadLevel(context.lead)
   end
   if modifiers.leadAbility ~= nil then
-    leadLevelOrRaise(context.lead)
+    self:_leadLevel(context.lead)
     if modifiers.leadAbility == "synchronize" then
       local leadNature = modifiers.leadNature
       if type(leadNature) ~= "number" or leadNature % 1 ~= 0 or leadNature < 0 or leadNature > Stats.MAX_NATURE then
@@ -716,7 +740,7 @@ function HgssEncounterService:_attemptRoamer(context, stream, attemptId)
       end
       assert(type(roamerLevel) == "number", "roamer repel reads the stored level")
       local repelLead = context.firstAlive or context.lead
-      if repelLead ~= nil and roamerLevel < leadLevelOrRaise(repelLead) then
+      if repelLead ~= nil and roamerLevel < self:_leadLevel(repelLead) then
         return self:_miss(context, attemptId, "repel")
       end
     end
@@ -795,6 +819,7 @@ function HgssEncounterService:_stageTileOpportunity(context, stream, tileMethod)
       heldItem = stagesFluteAndHeld and heldItem or nil,
       friendship = friendship,
       followActive = modifiers.followActive == true,
+      isEgg = type(lead) == "table" and lead.isEgg == true,
     }),
     HgssEncounterRate.MAX_RATE
   )
@@ -929,7 +954,7 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
           end
           assert(type(roamerLevel) == "number", "roamer repel reads the stored level")
           local repelLead = context.firstAlive or context.lead
-          if repelLead ~= nil and roamerLevel < leadLevelOrRaise(repelLead) then
+          if repelLead ~= nil and roamerLevel < self:_leadLevel(repelLead) then
             return self:_miss(context, attemptId, "repel")
           end
         end
@@ -991,7 +1016,7 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   -- falling back to the lead when no split is supplied.
   if modifiers.sweetScent ~= true then
     if (leadAbility == "intimidate" or leadAbility == "keen_eye") and context.lead ~= nil then
-      local leadLevel = leadLevelOrRaise(context.lead)
+      local leadLevel = self:_leadLevel(context.lead)
       if leadLevel > 5 and level <= leadLevel - 5 then
         if draw(stream, "suppress", cause) % 2 == 0 then
           return self:_miss(context, attemptId, "suppressed")
@@ -1003,7 +1028,7 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
       local repelSteps = modifiers.repelSteps
       if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
         local repelLead = context.firstAlive or context.lead
-        if repelLead ~= nil and level < leadLevelOrRaise(repelLead) then
+        if repelLead ~= nil and level < self:_leadLevel(repelLead) then
           return self:_miss(context, attemptId, "repel")
         end
       end
@@ -1158,7 +1183,7 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
     local repelSteps = modifiers.repelSteps
     if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
       local repelLead = context.firstAlive or context.lead
-      if repelLead ~= nil and level < leadLevelOrRaise(repelLead) then
+      if repelLead ~= nil and level < self:_leadLevel(repelLead) then
         return self:_miss(context, attemptId, "repel")
       end
     end
@@ -1316,7 +1341,7 @@ function HgssEncounterService:_attemptSafari(context, stream, attemptId)
   assert(type(level) == "number", "safari slots resolve their fixed level")
   if modifiers.sweetScent ~= true then
     if (leadAbility == "intimidate" or leadAbility == "keen_eye") and context.lead ~= nil then
-      local leadLevel = leadLevelOrRaise(context.lead)
+      local leadLevel = self:_leadLevel(context.lead)
       if leadLevel > 5 and level <= leadLevel - 5 then
         if draw(stream, "suppress", cause) % 2 == 0 then
           return self:_miss(context, attemptId, "suppressed")
@@ -1329,7 +1354,7 @@ function HgssEncounterService:_attemptSafari(context, stream, attemptId)
       local repelSteps = modifiers.repelSteps
       if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
         local repelLead = context.firstAlive or context.lead
-        if repelLead ~= nil and level < leadLevelOrRaise(repelLead) then
+        if repelLead ~= nil and level < self:_leadLevel(repelLead) then
           return self:_miss(context, attemptId, "repel")
         end
       end
@@ -1395,7 +1420,7 @@ function HgssEncounterService:_attemptHeadbutt(context, stream, attemptId)
     return self:_miss(context, attemptId, "alph_unown_suppressed")
   end
   if (leadAbility == "intimidate" or leadAbility == "keen_eye") and context.lead ~= nil then
-    local leadLevel = leadLevelOrRaise(context.lead)
+    local leadLevel = self:_leadLevel(context.lead)
     if leadLevel > 5 and level <= leadLevel - 5 then
       if draw(stream, "suppress", cause) % 2 == 0 then
         return self:_miss(context, attemptId, "suppressed")
@@ -1423,6 +1448,19 @@ function HgssEncounterService:attempt(context, stream)
   local checked = checkContext(context)
   checkModifiers(checked.modifiers)
   local method = checked.method
+  local safari = checked.modifiers.safari
+  if type(safari) == "table" then
+    if checked.movement == "fish" and safari.tileMethod ~= "fish" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "fishing safari attempts require the fish tile method", {
+        tileMethod = safari.tileMethod,
+      })
+    end
+    if checked.movement ~= "fish" and safari.tileMethod == "fish" then
+      Errors.raise("ENCOUNTER_INVALID_INPUT", "a non-fishing safari attempt cannot name the fish tile method", {
+        tileMethod = safari.tileMethod,
+      })
+    end
+  end
   assert(type(method) == "string", "attempts dispatch on the encounter method")
   local movement = checked.movement
   assert(type(movement) == "string", "attempts dispatch on the movement")
@@ -1430,7 +1468,7 @@ function HgssEncounterService:attempt(context, stream)
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter attempts require a labeled draw stream", {})
   end
   if method == "static" then
-    checkLeadRequirements(checked)
+    checkLeadRequirements(self, checked)
     if self._protected then
       Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
     end
@@ -1449,7 +1487,7 @@ function HgssEncounterService:attempt(context, stream)
         movement = movement,
       })
     end
-    checkLeadRequirements(checked)
+    checkLeadRequirements(self, checked)
     if self._protected then
       Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
     end
@@ -1465,7 +1503,7 @@ function HgssEncounterService:attempt(context, stream)
     end
   end
   if method == "headbutt" and checked.modifiers.headbutt ~= nil then
-    checkLeadRequirements(checked)
+    checkLeadRequirements(self, checked)
     if self._protected then
       Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
     end
@@ -1475,7 +1513,7 @@ function HgssEncounterService:attempt(context, stream)
     return self:_attemptHeadbutt(checked, stream, attemptId)
   end
   if method == "bug_contest" then
-    checkLeadRequirements(checked)
+    checkLeadRequirements(self, checked)
     if self._protected then
       Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
     end
@@ -1491,7 +1529,7 @@ function HgssEncounterService:attempt(context, stream)
     return self:_attemptBugContest(checked, stream, contestAttemptId)
   end
   if method == "safari" then
-    checkLeadRequirements(checked)
+    checkLeadRequirements(self, checked)
     if self._protected then
       Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
     end
@@ -1514,7 +1552,7 @@ function HgssEncounterService:attempt(context, stream)
     end
     Errors.raise("ENCOUNTER_INVALID_INPUT", "unknown encounter method " .. tostring(method), { method = method })
   end
-  checkLeadRequirements(checked)
+  checkLeadRequirements(self, checked)
   if self._protected then
     Errors.raise("ENCOUNTER_PENDING", "an encounter is already prepared", { attemptId = self._pendingAttemptId })
   end

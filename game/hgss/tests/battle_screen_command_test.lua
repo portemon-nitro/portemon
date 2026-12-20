@@ -2237,6 +2237,11 @@ function T.safari_commands_seal_through_the_real_kind_and_kernel_roles()
   driveToMode(rig, "command")
   Assert.equal(rig.screen._kind, "safari", "the safari capture context presents the safari kind")
   Assert.equal(rig.screen:view().selection, "safari-ball", "safari opens on its ball command")
+  Assert.equal(
+    rig.screen:view().message,
+    "What will MINT throw?",
+    "the safari command prompt uses the native trainer throw wording"
+  )
   rig.screen:_activateCommand("safari-bait")
   Assert.equal(#rig.submits, 1, "the bait command seals one reply")
   local bait = assert(rig.submits[1].choices[1], "the bait reply carries its fragment")
@@ -2254,6 +2259,7 @@ function T.safari_commands_seal_through_the_real_kind_and_kernel_roles()
   local ball = assert(rig.submits[3].choices[1], "the ball reply carries its fragment")
   Assert.equal(ball.kind, "item", "the ball seals as an item fragment")
   Assert.equal(ball.payload.item, "SAFARI_BALL", "the ball seals the stocked safari ball")
+  Assert.deepEqual(ball.payload.target, { kind = "combatant", combatant = 3 }, "the ball aims at the opposing foe")
   rig.screen:dispose()
   rig.battle:dispose()
 end
