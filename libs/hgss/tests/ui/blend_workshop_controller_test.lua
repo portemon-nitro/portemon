@@ -95,15 +95,8 @@ local function openController(state)
   return controller, interaction
 end
 
-local function drain(controller)
-  for _ = 1, 8 do
-    controller:step({})
-  end
-end
-
 local function run(controller, interaction, action)
   interaction:executeCommand(action, "semantic")
-  drain(controller)
   return controller:status()
 end
 
@@ -135,7 +128,7 @@ function T.controller_projects_stock_mixer_identity_and_revision_refusals()
   Assert.equal(opened.stock[1].key, "RED_APRICORN", "the first stock row is Red")
   Assert.equal(opened.stock[1].quantity, 2, "the projection reads live stock")
   Assert.equal(opened.mixer.servings, 3, "the projection reads finished servings")
-  Assert.equal(opened.mixer.mixState, 0, "a notice-free view reports the idle completion state")
+  Assert.equal(opened.mixer.mixState, 1, "a notice-free view keeps the truthful persisted completion state")
   local revision = opened.mixer.revision
 
   local queued = run(controller, interaction, {

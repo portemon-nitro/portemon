@@ -423,6 +423,8 @@ function T.projection_reports_progress_notice_and_detached_snapshots_across_relo
   Assert.equal(empty.ageRemainder, 0, "an empty mixer carries no aging remainder")
   Assert.equal(empty.notice, nil, "an empty mixer has no completion notice")
   Assert.equal(empty.mixThreshold, 100, "the projection names the hundred-step blend threshold")
+  Assert.equal(empty.queueCapacity, 5, "the projection exposes the source queue capacity")
+  Assert.equal(empty.queueRemaining, 5, "an empty queue exposes its full remaining capacity")
   local emptyRevision = empty.revision
   Assert.equal(type(emptyRevision), "number", "the projection reports its mutation revision")
 
@@ -435,6 +437,7 @@ function T.projection_reports_progress_notice_and_detached_snapshots_across_relo
   Assert.equal(pending.notice, nil, "an unfinished mix has no completion notice")
   Assert.equal(pending.servings, 0, "an unfinished mix produces no servings")
   Assert.deepEqual(pending.queue, { "RED_APRICORN" })
+  Assert.equal(pending.queueRemaining, 4, "a queued Apricorn reduces the remaining capacity fact")
   Assert.isTrue(pending.revision > emptyRevision, "queueing and stepping advance the projection revision")
 
   local savedBeforeCopy = service:capture()

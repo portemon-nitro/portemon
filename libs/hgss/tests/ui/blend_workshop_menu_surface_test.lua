@@ -63,6 +63,8 @@ local function view(stage, options)
   local queue = options.queue or { "RED_APRICORN" }
   local mixer = {
     queue = queue,
+    queueCapacity = 5,
+    queueRemaining = 5 - #queue,
     flavors = flavors(),
     mildness = 40,
     servings = options.servings == nil and 3 or options.servings,

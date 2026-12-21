@@ -1,6 +1,7 @@
 -- Strict persisted state for HGSS shop transactions. It stores only the
 -- balances, ownership and statistics needed to reproduce mart behavior.
 
+local Aprijuice = require("libs.hgss.src.items.Aprijuice")
 local Errors = require("libs.errors.src.Errors")
 local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
 
@@ -65,8 +66,8 @@ local function validateJuice(value, catalog)
     end
   end
   local queue = value.queue
-  if type(queue) ~= "table" or #queue > 5 then
-    invalid("aprijuice queue must hold at most five Apricorns")
+  if type(queue) ~= "table" or #queue > Aprijuice.QUEUE_CAPACITY then
+    invalid("aprijuice queue must hold at most " .. tostring(Aprijuice.QUEUE_CAPACITY) .. " Apricorns")
   end
   local queueCopy = {}
   for index, key in ipairs(queue) do

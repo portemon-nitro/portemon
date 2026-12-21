@@ -4,6 +4,7 @@
 -- over the shared field text renderer. No domain state or input lives here.
 
 local Aprijuice = require("libs.hgss.src.items.Aprijuice")
+local FocusGraph = require("libs.ui.src.FocusGraph")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local MenuPainter = require("libs.hgss.src.ui.MenuPainter")
 local MenuSurface = require("libs.ui.src.MenuSurface")
@@ -35,6 +36,7 @@ local FILL = {
   accent = { r = 0.16, g = 0.55, b = 0.45, a = 1 },
   accentBright = { r = 0.24, g = 0.72, b = 0.58, a = 1 },
   disabled = { r = 0.11, g = 0.20, b = 0.23, a = 1 },
+  focus = { r = 0.95, g = 0.78, b = 0.22, a = 1 },
   warning = { r = 0.55, g = 0.30, b = 0.18, a = 1 },
 }
 
@@ -315,6 +317,33 @@ local function commandSpecs(handlers)
   }
 end
 
+local PREFERRED_FOCUS = {
+  dashboard = { "inspect" },
+  readyNotice = { "acknowledge", "close" },
+  inspect = { "back" },
+  supply = {},
+  recipient = {},
+  confirm = { "back" },
+  result = { "continue" },
+}
+
+---@param stage string
+---@param focusSet table<string, boolean>
+---@param focusIds string[]
+---@param currentId unknown
+---@return string?
+local function chooseFocus(stage, focusSet, focusIds, currentId)
+  if type(currentId) == "string" and focusSet[currentId] == true then
+    return currentId
+  end
+  for _, id in ipairs(PREFERRED_FOCUS[stage] or {}) do
+    if focusSet[id] == true then
+      return id
+    end
+  end
+  return focusIds[1]
+end
+
 ---@param view table<string, unknown>
 ---@param commands table<string, MenuSurface.CommandSpec>
 ---@return MenuSurface.Plan
@@ -331,12 +360,13 @@ local function resolvePlan(view, commands)
 
   local nodes = {}
   local focusIds = {}
+  local focusRects = {}
   local function push(node)
     nodes[#nodes + 1] = node
   end
   local function addControl(props)
     local enabled = props.enabled ~= false
-    local node = MenuSurface.control({
+    local record = {
       id = props.id,
       identity = props.identity,
       layer = LAYER_CONTROLS,
@@ -346,12 +376,13 @@ local function resolvePlan(view, commands)
       gesture = "sameTargetRelease",
       action = props.action,
       children = props.children,
-    })
-    nodes[#nodes + 1] = node
+    }
+    nodes[#nodes + 1] = { control = record, rect = props.rect }
     if enabled then
       focusIds[#focusIds + 1] = props.id
+      focusRects[props.id] = props.rect
     end
-    return node
+    return record
   end
   local function addButton(id, identity, action, r, label, color, enabled)
     local active = enabled ~= false
@@ -393,7 +424,9 @@ local function resolvePlan(view, commands)
     local queue = assert(mixer.queue, "dashboard mixer carries its pending queue")
     local flavors = assert(mixer.flavors, "dashboard mixer carries flavors")
     local queueFull = view.queueFull == true
-    local queueText = queueFull and ("Queue full " .. #queue .. "/5") or ("Pending " .. #queue .. "/5")
+    local capacity = assert(mixer.queueCapacity, "dashboard mixer carries its queue capacity")
+    local queueText = queueFull and ("Queue full " .. #queue .. "/" .. tostring(capacity))
+      or ("Pending " .. #queue .. "/" .. tostring(capacity))
     local flavorsText = flavorLines(flavors)
 
     push(fill(LAYER_PANELS, 4, 22, 112, 150, FILL.panel))
@@ -604,7 +637,7 @@ local function resolvePlan(view, commands)
         },
         children = {
           controlFill(rowRect.x, rowRect.y, rowRect.width, rowRect.height, eligible and FILL.panelAlt or FILL.disabled),
-          controlText(14, rowY, 150, 15, name, eligible and "label" or "muted", "left"),
+          controlText(14, rowY, 150, 15, (recipient.slot + 1) .. ". " .. name, eligible and "label" or "muted", "left"),
           controlText(190, rowY, 54, 15, eligible and "Ready" or "Egg", eligible and "action" or "muted", "right"),
         },
       })
@@ -629,7 +662,7 @@ local function resolvePlan(view, commands)
         42,
         236,
         14,
-        "To " .. tostring(confirmation.recipientName) .. " (slot " .. confirmation.slot .. ")",
+        "To " .. tostring(confirmation.recipientName) .. " (slot " .. (confirmation.slot + 1) .. ")",
         "label",
         "left"
       )
@@ -686,7 +719,7 @@ local function resolvePlan(view, commands)
         46,
         236,
         14,
-        "Served " .. tostring(result.recipientName) .. " (slot " .. result.slot .. ")",
+        "Served " .. tostring(result.recipientName) .. " (slot " .. (result.slot + 1) .. ")",
         "label",
         "left"
       )
@@ -720,24 +753,96 @@ local function resolvePlan(view, commands)
     error("workshop surface has no stage " .. tostring(stage), 0)
   end
 
-  local focus = {}
-  for index, id in ipairs(focusIds) do
-    local previous = focusIds[index - 1]
-    local following = focusIds[index + 1]
-    focus[id] = {
-      up = previous ~= nil and { previous } or {},
-      down = following ~= nil and { following } or {},
-      left = previous ~= nil and { previous } or {},
-      right = following ~= nil and { following } or {},
-    }
+  local focusSet = {}
+  for _, id in ipairs(focusIds) do
+    focusSet[id] = true
+  end
+  local focusedId = chooseFocus(stage, focusSet, focusIds, view.focusId)
+  local children = {}
+  for _, entry in ipairs(nodes) do
+    if type(entry) == "table" and entry.control ~= nil then
+      local props = entry.control
+      local childNodes = props.children or {}
+      if props.id == focusedId then
+        local focusedChildren = {}
+        for _, child in ipairs(childNodes) do
+          focusedChildren[#focusedChildren + 1] = child
+        end
+        local borderRect = assert(entry.rect, "focused control carries its rectangle")
+        local thickness = 2
+        focusedChildren[#focusedChildren + 1] =
+          controlFill(borderRect.x, borderRect.y, borderRect.width, thickness, FILL.focus)
+        focusedChildren[#focusedChildren + 1] = controlFill(
+          borderRect.x,
+          borderRect.y + borderRect.height - thickness,
+          borderRect.width,
+          thickness,
+          FILL.focus
+        )
+        focusedChildren[#focusedChildren + 1] =
+          controlFill(borderRect.x, borderRect.y, thickness, borderRect.height, FILL.focus)
+        focusedChildren[#focusedChildren + 1] = controlFill(
+          borderRect.x + borderRect.width - thickness,
+          borderRect.y,
+          thickness,
+          borderRect.height,
+          FILL.focus
+        )
+        childNodes = focusedChildren
+      end
+      children[#children + 1] = MenuSurface.control({
+        id = props.id,
+        identity = props.identity,
+        layer = props.layer,
+        hitRect = props.hitRect,
+        touchable = props.touchable,
+        focusable = props.focusable,
+        gesture = props.gesture,
+        action = props.action,
+        children = childNodes,
+      })
+    else
+      children[#children + 1] = entry
+    end
   end
 
-  return MenuSurface.build(LAYERS, MenuSurface.group({ children = nodes }), {
+  local candidates = {}
+  for index, id in ipairs(focusIds) do
+    candidates[index] = { id = id, rect = assert(focusRects[id]), order = index }
+  end
+  local focus = {}
+  for _, id in ipairs(focusIds) do
+    local links = {}
+    for _, direction in ipairs({ "up", "down", "left", "right" }) do
+      local nextId = FocusGraph.spatialCandidate(assert(focusRects[id]), candidates, direction)
+      links[direction] = nextId ~= nil and { nextId } or {}
+    end
+    focus[id] = links
+  end
+
+  return MenuSurface.build(LAYERS, MenuSurface.group({ children = children }), {
     focus = focus,
     commands = subset,
     textRoles = TEXT_ROLES,
     strictHitRects = true,
   })
+end
+
+---@param view table<string, unknown>
+---@param plan MenuSurface.Plan
+---@return string?
+function BlendWorkshopMenuSurface.effectiveFocusId(view, plan)
+  assert(type(view) == "table", "workshop focus resolution needs its semantic view")
+  assert(MenuSurface.isPlan(plan), "workshop focus resolution needs its admitted plan")
+  local focusIds = {}
+  local focusSet = {}
+  for _, target in ipairs(MenuSurface.targets(plan)) do
+    if target.focusable == true then
+      focusIds[#focusIds + 1] = target.id
+      focusSet[target.id] = true
+    end
+  end
+  return chooseFocus(assert(view.stage, "workshop view carries its stage"), focusSet, focusIds, view.focusId)
 end
 
 ---@param resources table<string, unknown>

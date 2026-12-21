@@ -383,11 +383,12 @@ function T.tests.scripted_wild_player_flight_reports_the_player_fled_word()
   })
 end
 
-function T.tests.scripted_wild_foe_flight_reports_the_foe_fled_word()
+function T.tests.scripted_wild_foe_flight_reports_the_player_fled_word()
   -- Roar forces the opposing side out, so the source answers a foe flight
-  -- rather than a player one.
+  -- rather than a player one; the wild-mon flee subscript still writes the
+  -- source's player-fled outcome word.
   runLakeLeg("foe flight", { species = "TYPHLOSION", level = 100, move = "ROAR" }, withDeclines(strike), nil, {
-    native = 6,
+    native = 5,
     caught = false,
     scale = true,
   })

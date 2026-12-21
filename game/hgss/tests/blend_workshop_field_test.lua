@@ -20,7 +20,11 @@ local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local LocalClock = require("game.src.LocalClock")
 local MartSave = require("libs.hgss.src.save.MartSave")
 local MenuSurface = require("libs.ui.src.MenuSurface")
-local PokeathlonPerformance = require("libs.mons.src.gen4.PokeathlonPerformance")
+local BlendWorkshopInterface = require("game.hgss.src.apricorn.BlendWorkshopInterface")
+local BlendWorkshopMenuSurface = require("libs.hgss.src.ui.BlendWorkshopMenuSurface")
+local FieldMenuCompositionCoordinator = require("game.hgss.src.field.FieldMenuCompositionCoordinator")
+local SummaryCache = require("libs.assets.src.SummaryCache")
+local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
 local PokegearJourneyFixture = require("tests.support.PokegearJourneyFixture")
 
 local T = {
@@ -28,9 +32,21 @@ local T = {
     capabilities = { "rom_dump", "derived_assets" },
     derivedAssets = {
       "field-runtime",
-      "map:60",
+      "map-data:31",
+      "map-data:33",
+      "map-data:34",
+      "map-data:47",
+      "map-data:48",
       "map-data:60",
+      "map-data:61",
+      "map-data:67",
+      "map:33",
+      "map:34",
+      "map:60",
+      "map:61",
+      "map:67",
       "apricorn-box:global",
+      "summary:global",
     },
     tags = { "field", "bag", "apricorn", "blend_workshop" },
   },
@@ -64,25 +80,16 @@ local function viewOf(status)
   return type(status.view) == "table" and status.view or status
 end
 
-local function actionSubject(action, names)
-  for _, name in ipairs(names) do
-    if action[name] ~= nil then
-      return action[name]
-    end
-  end
-  return nil
-end
-
-local function actionIs(kind, subject)
+local function actionIs(kind, fields)
   return function(action)
     if action.kind ~= kind then
       return false
     end
-    if subject == nil then
+    if fields == nil then
       return true
     end
-    for field, expected in pairs(subject) do
-      if actionSubject(action, field) ~= expected then
+    for field, expected in pairs(fields) do
+      if action[field] ~= expected then
         return false
       end
     end
@@ -106,48 +113,6 @@ local function kindsOf(status)
     kinds[target.action.kind] = true
   end
   return kinds
-end
-
-local function classify(status)
-  local kinds = kindsOf(status)
-  local view = viewOf(status)
-  if kinds.acknowledge then
-    return "readyNotice"
-  end
-  if kinds.continue then
-    return "result"
-  end
-  if kinds.commit then
-    return "confirm"
-  end
-  if kinds.selectRecipient then
-    return "recipient"
-  end
-  if kinds.selectPreset then
-    return "supply"
-  end
-  if kinds.add or kinds.openSupply or kinds.ownServe or kinds.inspect or kinds.close then
-    return "dashboard"
-  end
-  if kinds.back then
-    if view.confirmation ~= nil then
-      return "confirm"
-    end
-    if view.result ~= nil then
-      return "result"
-    end
-    if view.inspect ~= nil then
-      return "inspect"
-    end
-    if view.recipients ~= nil then
-      return "recipient"
-    end
-    if view.offers ~= nil then
-      return "supply"
-    end
-    return "inspect"
-  end
-  return "unknown"
 end
 
 local function findTarget(status, predicate)
@@ -206,14 +171,6 @@ local function waitForStatus(game, predicate, label, maxTicks)
   for _ = 1, maxTicks or 240 do
     status = boxStatusOf(game)
     if status ~= nil and predicate(status) then
-      for _ = 1, 12 do
-        game:step()
-        local current = boxStatusOf(game)
-        if current == nil then
-          return status
-        end
-        status = current
-      end
       return status
     end
     game:step()
@@ -248,7 +205,7 @@ end
 
 local function assertStage(status, expectedStage)
   assertWorkshopPlan(status)
-  Assert.equal(classify(status), expectedStage, "the workshop reaches its " .. expectedStage .. " stage")
+  Assert.equal(viewOf(status).stage, expectedStage, "the workshop reaches its " .. expectedStage .. " stage")
   return assertWorkshopPlan(status)
 end
 
@@ -436,7 +393,7 @@ function T.tests.bag_and_registered_routes_share_the_workshop_close_resume_and_r
     local status = boxStatus
     local redRow
     for _, row in ipairs(viewOf(status).stock) do
-      if actionSubject(row, { "key", "apricornKey" }) == "RED_APRICORN" then
+      if row.key == "RED_APRICORN" then
         redRow = row
       end
     end
@@ -446,7 +403,7 @@ function T.tests.bag_and_registered_routes_share_the_workshop_close_resume_and_r
 
     local bagUseRevision = bag:revision()
     clickTarget(game, function(action)
-      return action.kind == "add" and actionSubject(action, { "ingredientKey", "apricornKey", "key" }) == "RED_APRICORN"
+      return action.kind == "add" and action.ingredientKey == "RED_APRICORN"
     end, "Red add")
     local afterAdd = waitForStatus(game, function(candidate)
       return mart:apricornQuantity("RED_APRICORN") == 2 and #mart:aprijuiceState().queue == 1
@@ -478,7 +435,7 @@ function T.tests.bag_and_registered_routes_share_the_workshop_close_resume_and_r
     local enabled = assert(viewOf(registered).stock, "the registered workshop exposes live stock")
     local redAfterReload
     for _, row in ipairs(enabled) do
-      if actionSubject(row, { "key", "apricornKey" }) == "RED_APRICORN" then
+      if row.key == "RED_APRICORN" then
         redAfterReload = row
       end
     end
@@ -569,7 +526,7 @@ function T.tests.field_steps_and_days_drive_the_mixer_and_carry_the_ready_notice
     Assert.equal(viewOf(afterReload).mixer.notice, "fresh", "the reloaded workshop still shows the notice")
     clickTarget(game, actionIs("acknowledge"), "acknowledge")
     local acknowledged = waitForStatus(game, function(candidate)
-      return classify(candidate) == "dashboard"
+      return viewOf(candidate).stage == "dashboard"
     end, "the deliberate acknowledgment returns to the dashboard")
     assertStage(acknowledged, "dashboard")
     Assert.equal(mart:aprijuiceState().mixState, 1, "the explicit acknowledgment clears the notice")
@@ -602,6 +559,18 @@ function T.tests.field_steps_and_days_drive_the_mixer_and_carry_the_ready_notice
   end
 end
 
+local function productionPerformanceModifiers(game)
+  local runtime = assert(game.runtime, "the booted game owns its field runtime")
+  local manifest = SummaryCache.loadManifest(assert(runtime.cacheFs, "the runtime owns its generated cache"))
+  local provide = FieldMenuCompositionCoordinator.summaryContextProvider(runtime, manifest)
+  local facts = SummaryModel.build(assert(runtime.monService, "the runtime owns its mon service"), 0, provide(), manifest)
+  local modifiers = {}
+  for _, row in ipairs(assert(facts.performance, "the production Summary projection carries performance rows")) do
+    modifiers[row.stat] = row.modifier
+  end
+  return modifiers
+end
+
 function T.tests.registered_workshop_serves_and_purchases_against_live_party_and_performance()
   local game = bootFixture({
     mons = true,
@@ -616,6 +585,7 @@ function T.tests.registered_workshop_serves_and_purchases_against_live_party_and
     }),
   })
   local ok, err = xpcall(function()
+    game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_UNK_982 })
     local mart = assert(game.runtime.martService, "the field runtime owns the Apricorn ledger")
     local mons = assert(game.runtime.monService, "the field runtime owns the party service")
     local profile = assert(game.runtime.playerData and game.runtime.playerData.profile, "the runtime owns the profile")
@@ -624,13 +594,13 @@ function T.tests.registered_workshop_serves_and_purchases_against_live_party_and
 
     local inspected = clickTarget(game, actionIs("inspect"), "inspect")
     local inspectStatus = waitForStatus(game, function(candidate)
-      return classify(candidate) == "inspect"
+      return viewOf(candidate).stage == "inspect"
     end, "inspection opens on the registered route")
     _ = inspected
     Assert.notNil(viewOf(inspectStatus).inspect, "the field workshop exposes the inspection view")
     clickTarget(game, actionIs("back"), "inspect back")
     waitForStatus(game, function(candidate)
-      return classify(candidate) == "dashboard"
+      return viewOf(candidate).stage == "dashboard"
     end, "inspection returns to the dashboard")
 
     -- Own serving: one serving consumed, no wallet debit, custody and mood staged.
@@ -640,62 +610,58 @@ function T.tests.registered_workshop_serves_and_purchases_against_live_party_and
     local moodBefore = mons:partyMon(0).mood
     clickTarget(game, actionIs("ownServe"), "own serve")
     waitForStatus(game, function(candidate)
-      return classify(candidate) == "recipient"
+      return viewOf(candidate).stage == "recipient"
     end, "the own serving opens the recipient picker")
     clickTarget(game, function(action)
-      return action.kind == "selectRecipient" and actionSubject(action, { "slot", "slot0" }) == 0
+      return action.kind == "selectRecipient" and action.slot == 0
     end, "recipient slot 0")
     waitForStatus(game, function(candidate)
-      return classify(candidate) == "confirm"
+      return viewOf(candidate).stage == "confirm"
     end, "the recipient choice opens the review")
     clickTarget(game, actionIs("commit"), "confirm serve")
     local serveResult = waitForStatus(game, function(candidate)
-      return classify(candidate) == "result"
+      return viewOf(candidate).stage == "result"
     end, "the own serving reaches its committed result")
     assertStage(serveResult, "result")
     Assert.deepEqual(mons:partyAprijuice(0), ownModifiers, "the consumed own serving writes the party custody row")
     Assert.equal(mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 20), "the recipient mood rises once")
     Assert.equal(mart:aprijuiceState().servings, 2, "one of the three own servings is consumed")
     Assert.equal(profile.money, moneyBefore, "the own serving costs nothing")
-    local bounds = {}
-    for _, stat in ipairs(PokeathlonPerformance.STAT_ORDER) do
-      bounds[stat] = { base = 50, min = 0, max = 99 }
-    end
-    local calculation = PokeathlonPerformance.calculate(mons:partyMon(0), 13, mons:partyAprijuice(0), bounds)
-    for _, stat in ipairs(PokeathlonPerformance.STAT_ORDER) do
+    local ownPerformance = productionPerformanceModifiers(game)
+    for _, stat in ipairs({ "power", "stamina", "skill", "jump", "speed" }) do
       Assert.equal(
-        calculation[stat].modifier,
+        ownPerformance[stat],
         ownModifiers[stat],
-        "the live performance projection reads the committed own modifier for " .. stat
+        "the production summary performance projection reads the committed own modifier for " .. stat
       )
     end
     clickTarget(game, actionIs("continue"), "serve continue")
     waitForStatus(game, function(candidate)
-      return classify(candidate) == "dashboard"
+      return viewOf(candidate).stage == "dashboard"
     end, "the own serving result returns to the dashboard")
 
     -- Paid preset: exact charge, recipient effect, own mixer unchanged.
     clickTarget(game, actionIs("openSupply"), "supply")
     waitForStatus(game, function(candidate)
-      return classify(candidate) == "supply"
+      return viewOf(candidate).stage == "supply"
     end, "the supply stage opens")
     clickTarget(game, function(action)
-      return action.kind == "selectPreset" and actionSubject(action, { "offerIndex", "presetIndex", "offer" }) == 0
+      return action.kind == "selectPreset" and action.offerIndex == 0
     end, "preset 0")
     waitForStatus(game, function(candidate)
-      return classify(candidate) == "recipient"
+      return viewOf(candidate).stage == "recipient"
     end, "the preset opens the recipient picker")
     clickTarget(game, function(action)
-      return action.kind == "selectRecipient" and actionSubject(action, { "slot", "slot0" }) == 0
+      return action.kind == "selectRecipient" and action.slot == 0
     end, "recipient slot 0")
     waitForStatus(game, function(candidate)
-      return classify(candidate) == "confirm"
+      return viewOf(candidate).stage == "confirm"
     end, "the preset review opens")
     local presetModifiers = Aprijuice.modifiers(assert(mart:aprijuiceOffer(0)))
     local moodBeforePreset = mons:partyMon(0).mood
     clickTarget(game, actionIs("commit"), "confirm preset")
     local presetResult = waitForStatus(game, function(candidate)
-      return classify(candidate) == "result"
+      return viewOf(candidate).stage == "result"
     end, "the paid purchase reaches its committed result")
     assertStage(presetResult, "result")
     local resultView = assert(viewOf(presetResult).result, "the purchase result publishes its committed facts")
@@ -704,24 +670,99 @@ function T.tests.registered_workshop_serves_and_purchases_against_live_party_and
     Assert.deepEqual(mons:partyAprijuice(0), presetModifiers, "the preset writes the party custody row")
     Assert.equal(mons:partyMon(0).mood, Friendship.applyMood(moodBeforePreset, 20), "the preset mood rises once")
     Assert.equal(mart:aprijuiceState().servings, 2, "the paid purchase leaves the own servings intact")
-    local presetCalculation = PokeathlonPerformance.calculate(mons:partyMon(0), 13, mons:partyAprijuice(0), bounds)
-    for _, stat in ipairs(PokeathlonPerformance.STAT_ORDER) do
+    local presetPerformance = productionPerformanceModifiers(game)
+    for _, stat in ipairs({ "power", "stamina", "skill", "jump", "speed" }) do
       Assert.equal(
-        presetCalculation[stat].modifier,
+        presetPerformance[stat],
         presetModifiers[stat],
-        "the live performance projection reads the committed preset modifier for " .. stat
+        "the production summary performance projection reads the committed preset modifier for " .. stat
       )
     end
     clickTarget(game, actionIs("continue"), "preset continue")
     waitForStatus(game, function(candidate)
-      return classify(candidate) == "supply"
+      return viewOf(candidate).stage == "supply"
     end, "the purchase result returns to the supplier")
     clickTarget(game, actionIs("back"), "supply back")
     waitForStatus(game, function(candidate)
-      return classify(candidate) == "dashboard"
+      return viewOf(candidate).stage == "dashboard"
     end, "backing out of the supplier returns to the dashboard")
+    clickTarget(game, actionIs("add", { ingredientKey = "RED_APRICORN" }), "queue the remaining Red Apricorn")
+    waitForStatus(game, function(candidate)
+      return #viewOf(candidate).mixer.queue == 1 and viewOf(candidate).mixer.queue[1] == "RED_APRICORN"
+    end, "the workshop queues the remaining Red Apricorn")
+    mart:noteAprijuiceSteps(40)
+    local moodAfterPreset = mons:partyMon(0).mood
     closeRegisteredBox(game)
     Assert.equal(game:renderAttempts(), 0, "the registered field journey stops before GPU rendering")
+
+    PokegearJourneyFixture.saveAndReload(game)
+    local reloadedMart = assert(game.runtime.martService, "the reloaded runtime owns the Apricorn ledger")
+    local reloadedMons = assert(game.runtime.monService, "the reloaded runtime owns the party service")
+    local reloadedProfile = assert(
+      game.runtime.playerData and game.runtime.playerData.profile,
+      "the reloaded runtime owns the player profile"
+    )
+    Assert.equal(reloadedProfile.money, moneyBefore - 250, "the saved wallet keeps the exact paid charge")
+    Assert.deepEqual(reloadedMons:partyAprijuice(0), presetModifiers, "the saved party keeps the committed custody row")
+    Assert.equal(reloadedMons:partyMon(0).mood, moodAfterPreset, "the saved recipient keeps the raised mood")
+    local reloadedMixer = reloadedMart:aprijuiceState()
+    Assert.equal(reloadedMixer.servings, 2, "the saved mixer keeps the consumed own serving count")
+    Assert.deepEqual(reloadedMixer.queue, { "RED_APRICORN" }, "the saved mixer keeps the pending queue")
+    Assert.equal(reloadedMixer.mixProgress, 40, "the saved mixer keeps its admitted blend progression")
+    Assert.equal(reloadedMart:apricornQuantity("RED_APRICORN"), 0, "the queued stock debit persisted")
+    Assert.equal(game:renderAttempts(), 0, "the reloaded field journey stops before GPU rendering")
+  end, debug.traceback)
+  game:close()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.tests.registered_workshop_consumes_blend_workshop_override_from_root_composition()
+  local stubCommands = BlendWorkshopMenuSurface.commandSpecs({
+    add = function() end,
+    inspect = function() end,
+    ownServe = function() end,
+    openSupply = function() end,
+    close = function() end,
+    acknowledge = function() end,
+    back = function() end,
+    selectPreset = function() end,
+    selectRecipient = function() end,
+    commit = function() end,
+    continue = function() end,
+  })
+  local defaultSet = BlendWorkshopInterface.defaults(stubCommands)
+  local function custom(context, view)
+    local plan = defaultSet[assert(context.configuration)](context, view)
+    local content = plan.content
+    if type(content) == "table" and content.menuSurface ~= nil then
+      content = { menuSurface = content.menuSurface, source = "root-override" }
+    end
+    return {
+      panes = plan.panes,
+      frames = plan.frames,
+      content = content,
+      inputKey = plan.inputKey,
+      render = plan.render,
+      mapInput = plan.mapInput,
+    }
+  end
+  local game = bootFixture({
+    fieldOptions = {
+      recordingScriptHosts = true,
+      presentationOverrides = { blend_workshop = { nativeLike = custom } },
+    },
+  })
+  local ok, err = xpcall(function()
+    local status = openRegisteredBox(game)
+    assertStage(status, "dashboard")
+    Assert.equal(
+      assert(status.presentation, "the overridden workshop publishes its plan").content.source,
+      "root-override",
+      "the root composition passes the blend_workshop override to the workshop"
+    )
+    closeRegisteredBox(game)
   end, debug.traceback)
   game:close()
   if not ok then

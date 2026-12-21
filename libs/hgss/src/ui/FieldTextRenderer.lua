@@ -531,6 +531,22 @@ function FieldTextRenderer:prepareLineQuads(tokens)
   end
 end
 
+-- Materializes the mask-atlas quads for the complete supported glyph
+-- repertoire once, so palette text draws of any admitted or dynamic line
+-- allocate no geometry. The mask atlas has no color bands, so this is the
+-- same bounded glyph set drawTextWithPalette resolves through the charmap
+-- plus the fallback glyph.
+function FieldTextRenderer:prepareGlyphRepertoire()
+  local def = self.fontDef
+  assert(type(def.charmap) == "table", "field font carries its character map")
+  self:_maskQuad(0)
+  for _, code in pairs(def.charmap) do
+    if type(code) == "number" then
+      self:_maskQuad(code)
+    end
+  end
+end
+
 -- Draws one prepared token line through the caller-supplied color variants:
 -- each glyph selects variants[colorIndex + 1] for its foreground/shadow pair
 -- while the background stays constant for the line. Geometry (mask-atlas

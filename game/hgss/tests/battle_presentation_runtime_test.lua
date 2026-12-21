@@ -988,6 +988,7 @@ function T.capture_and_escape_settle_as_continuing_outcomes()
       bag = bag,
       player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
     })
+    local foeCombatant = assert(scenario.positions[2], "the wild scenario fields its foe position").occupant
     local portRecord = { ready = true, enters = 0, frames = {}, leaves = 0, disposed = 0 }
     local battle = startBattle(launch, scenario, party, bag, headlessPort(portRecord), 0x12345678)
     local opening = driveToDecision(battle, 400)
@@ -997,7 +998,7 @@ function T.capture_and_escape_settle_as_continuing_outcomes()
       {
         actor = actor,
         kind = "item",
-        payload = { item = "MASTER_BALL", target = { kind = "combatant", combatant = 2 } },
+        payload = { item = "MASTER_BALL", target = { kind = "combatant", combatant = foeCombatant } },
       },
     }))
     Assert.isTrue(thrown, "the guaranteed throw is accepted: " .. tostring(throwErr))

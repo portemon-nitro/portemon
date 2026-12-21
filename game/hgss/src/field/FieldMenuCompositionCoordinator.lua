@@ -842,6 +842,7 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     return BlendWorkshopComposition.open(runtime, {
       measureDisplay = measureDisplay,
       effect = playBagSequence,
+      overrides = runtime.presentationOverrides ~= nil and runtime.presentationOverrides.blend_workshop or nil,
     })
   end
   -- The shared word editor opens through the same C02 factory the

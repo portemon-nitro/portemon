@@ -49,7 +49,9 @@ input-mapping callback. A case may return a wholly different interface
 (a compact selector, a lower-only composition) without replacing game
 state. Product roots may override individual cases per application; an
 override replaces the whole pair and never leaks across cases,
-applications, or game instances.
+applications, or game instances. The solo blend workshop's application
+key is `blend_workshop`; the legacy `apricorn_box` key remains the Kurt
+selector's interface.
 
 ## Configuration defaults and numeric policy
 

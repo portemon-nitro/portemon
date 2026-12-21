@@ -6,8 +6,6 @@
 local Aprijuice = require("libs.hgss.src.items.Aprijuice")
 local BlendWorkshopMenuSurface = require("libs.hgss.src.ui.BlendWorkshopMenuSurface")
 
-local FEEDBACK_TICKS = 8
-local QUEUE_CAPACITY = 5
 local CUE_SELECT = "SEQ_SE_DP_SELECT"
 local CUE_CANCEL = "SEQ_SE_GS_GEARCANCEL"
 
@@ -72,7 +70,6 @@ end
 ---@field private _effect (fun(sequence: string))? borrowed audio boundary
 ---@field private _menuInteraction MenuInteraction per-open interaction owner
 ---@field private _menuCommands table<string, MenuSurface.CommandSpec>? the one executable binding
----@field private _clock integer caller clock for the exclusive feedback sequence
 ---@field private _localVersion integer local semantic state revision
 ---@field private _stage string? current workshop stage
 ---@field private _sourceOfferIndex integer? source domain offer identity
@@ -120,7 +117,6 @@ function BlendWorkshopController.new(opts)
     _effect = opts.effect,
     _menuInteraction = menuInteraction,
     _menuCommands = nil,
-    _clock = 0,
     _localVersion = 0,
     _stage = nil,
     _sourceOfferIndex = nil,
@@ -161,18 +157,17 @@ function BlendWorkshopController:_play(sequence)
   end
 end
 
----@param kind string
-function BlendWorkshopController:_armFeedback(kind)
-  assert(not self._menuInteraction:feedbackActive(), "workshop command feedback has one pending sequence")
-  assert(not self._disposed, "a disposed workshop arms no feedback")
-  -- An exclusive action retires any held semantic capture so its later
-  -- release can never activate through the busy phase.
-  self._menuInteraction:invalidate()
-  self._menuInteraction:beginFeedback(self._clock, FEEDBACK_TICKS, {
-    gateInput = true,
-    payload = { kind = kind },
-  })
-  self:_play(kind == "close" and CUE_CANCEL or CUE_SELECT)
+-- Entering a stage initializes its own sensible focus instead of carrying
+-- a stale target id across stage shapes; the published plan resolves the
+-- stage's preferred enabled control and records that focus.
+---@param stage string
+function BlendWorkshopController:_enterStage(stage)
+  if self._stage ~= stage then
+    self._stage = stage
+    if not self._disposed then
+      self._menuInteraction:setFocus(nil)
+    end
+  end
 end
 
 ---@param message string
@@ -202,10 +197,10 @@ function BlendWorkshopController:_invalidateConfirmation(message, targetStage)
   self._confirmation = nil
   self._message = message
   if targetStage ~= nil then
-    self._stage = targetStage
     if targetStage == "dashboard" or targetStage == "supply" then
       self._sourceOfferIndex = nil
     end
+    self:_enterStage(targetStage)
   end
   self._localVersion = self._localVersion + 1
 end
@@ -228,20 +223,20 @@ function BlendWorkshopController:_view()
   local stage = self._stage
   if stage == nil then
     stage = mixer.notice ~= nil and "readyNotice" or "dashboard"
-    self._stage = stage
+    self:_enterStage(stage)
   end
   if stage == "dashboard" and mixer.notice ~= nil then
     stage = "readyNotice"
-    self._stage = stage
+    self:_enterStage(stage)
   elseif stage == "readyNotice" and mixer.notice == nil then
     stage = "dashboard"
-    self._stage = stage
+    self:_enterStage(stage)
   elseif stage == "confirm" and self._confirmation == nil then
     stage = "recipient"
-    self._stage = stage
+    self:_enterStage(stage)
   elseif stage == "result" and self._result == nil then
     stage = "dashboard"
-    self._stage = stage
+    self:_enterStage(stage)
   end
   if stage == "confirm" then
     local confirmation = self._confirmation
@@ -255,7 +250,7 @@ function BlendWorkshopController:_view()
   end
   if stage == "recipient" then
     if self._sourceOfferIndex == nil then
-      self._stage = "dashboard"
+      self:_enterStage("dashboard")
       self._sourceOfferIndex = nil
       stage = "dashboard"
     elseif
@@ -263,14 +258,17 @@ function BlendWorkshopController:_view()
     then
       self._sourceOfferIndex = nil
       self._confirmation = nil
-      self._stage = "dashboard"
+      self:_enterStage("dashboard")
       stage = "dashboard"
       self._localVersion = self._localVersion + 1
     end
   end
   assert(stage ~= nil, "workshop view resolved its stage")
 
-  local queueFull = #mixer.queue >= QUEUE_CAPACITY
+  local queueRemaining = assert(mixer.queueRemaining, "mixer state carries its queue remaining count")
+  assert(type(queueRemaining) == "number", "mixer queue remaining count is numeric")
+  local queueFull = queueRemaining <= 0
+  local focusId = self._menuInteraction:focusId()
   local viewKey = table.concat({
     tostring(self._localVersion),
     tostring(stage),
@@ -284,17 +282,13 @@ function BlendWorkshopController:_view()
     tostring(partyCount),
     tostring(wallet),
     tostring(self._message),
+    tostring(focusId),
   }, "|")
   if self._cachedView ~= nil and self._viewKey == viewKey then
     return self._cachedView
   end
 
   local viewMixer = copyValue(mixer)
-  -- The semantic view reports the idle completion discriminator unless a
-  -- pending completion notice owns the ready-notice stage.
-  if viewMixer.notice == nil then
-    viewMixer.mixState = 0
-  end
   local stock = {}
   for index, key in ipairs(APRICORN_KEYS) do
     local quantity = self._service:apricornQuantity(key)
@@ -314,6 +308,7 @@ function BlendWorkshopController:_view()
     partyRevision = partyRevision,
     sourceOfferIndex = self._sourceOfferIndex,
     queueFull = queueFull,
+    focusId = focusId,
     message = self._message,
   }
 
@@ -421,7 +416,7 @@ function BlendWorkshopController:_handleInspect(record)
     self:_setMessage("Blend changed. Retry.")
     return
   end
-  self._stage = "inspect"
+  self:_enterStage("inspect")
   self._confirmation = nil
   self._result = nil
   self._message = nil
@@ -444,7 +439,7 @@ function BlendWorkshopController:_handleOwnServe(record)
   self._confirmation = nil
   self._result = nil
   self._message = nil
-  self._stage = "recipient"
+  self:_enterStage("recipient")
   self._localVersion = self._localVersion + 1
 end
 
@@ -460,7 +455,7 @@ function BlendWorkshopController:_handleOpenSupply(record)
   self._confirmation = nil
   self._result = nil
   self._message = nil
-  self._stage = "supply"
+  self:_enterStage("supply")
   self._localVersion = self._localVersion + 1
 end
 
@@ -482,7 +477,7 @@ function BlendWorkshopController:_handleSelectPreset(record)
   self._confirmation = nil
   self._result = nil
   self._message = nil
-  self._stage = "recipient"
+  self:_enterStage("recipient")
   self._localVersion = self._localVersion + 1
 end
 
@@ -550,7 +545,7 @@ function BlendWorkshopController:_handleSelectRecipient(record)
     confirmationId = confirmationIdentity(offerIndex, slot, partyRevision, mixer.revision, price),
   }
   self._message = nil
-  self._stage = "confirm"
+  self:_enterStage("confirm")
   self._localVersion = self._localVersion + 1
 end
 
@@ -603,7 +598,7 @@ function BlendWorkshopController:_handleCommit(record)
   }
   self._confirmation = nil
   self._message = nil
-  self._stage = "result"
+  self:_enterStage("result")
   self._localVersion = self._localVersion + 1
 end
 
@@ -619,7 +614,7 @@ function BlendWorkshopController:_handleAcknowledge(record)
     self:_setMessage("Notice changed. Retry.")
     return
   end
-  self._stage = "dashboard"
+  self:_enterStage("dashboard")
   self._message = nil
   self._localVersion = self._localVersion + 1
 end
@@ -632,22 +627,23 @@ function BlendWorkshopController:_handleBack(record)
   end
   local stage = self._stage
   if stage == "inspect" then
-    self._stage = "dashboard"
+    self:_enterStage("dashboard")
   elseif stage == "supply" then
     self._sourceOfferIndex = nil
-    self._stage = "dashboard"
+    self:_enterStage("dashboard")
   elseif stage == "recipient" then
-    self._stage = self._sourceOfferIndex == Aprijuice.OWN_INDEX and "dashboard" or "supply"
+    local target = self._sourceOfferIndex == Aprijuice.OWN_INDEX and "dashboard" or "supply"
     self._sourceOfferIndex = nil
+    self:_enterStage(target)
   elseif stage == "confirm" then
     self._confirmation = nil
-    self._stage = "recipient"
+    self:_enterStage("recipient")
   elseif stage == "result" then
     local result = self._result
     local target = result ~= nil and result.offerIndex == Aprijuice.OWN_INDEX and "dashboard" or "supply"
     self._result = nil
     self._sourceOfferIndex = nil
-    self._stage = target
+    self:_enterStage(target)
   else
     error("workshop back does not belong to stage " .. tostring(stage), 0)
   end
@@ -669,7 +665,7 @@ function BlendWorkshopController:_handleContinue(record)
   self._confirmation = nil
   self._sourceOfferIndex = nil
   self._message = nil
-  self._stage = target
+  self:_enterStage(target)
   self._localVersion = self._localVersion + 1
 end
 
@@ -698,7 +694,7 @@ function BlendWorkshopController:_commandHandlers()
       assert(not self._disposed, "a disposed workshop executes no command")
       method(self, action)
       if not self._disposed then
-        self:_armFeedback(kind)
+        self:_play(kind == "close" and CUE_CANCEL or CUE_SELECT)
       end
       return nil
     end
@@ -769,11 +765,6 @@ function BlendWorkshopController:step(events)
   if self._closed then
     return
   end
-  if self._menuInteraction:feedbackActive() then
-    self._clock = self._clock + 1
-    self._menuInteraction:advanceFeedback(self._clock)
-    return
-  end
   for _, event in ipairs(events) do
     assert(type(event) == "table" and type(event.type) == "string", "workshop input events need a type")
     if event.type == "pointer_cancel" then
@@ -787,7 +778,7 @@ function BlendWorkshopController:step(events)
     elseif event.type == "cancel" then
       self:_cancel()
     end
-    if self._menuInteraction:feedbackActive() or self._closed then
+    if self._closed then
       break
     end
   end
@@ -798,7 +789,6 @@ function BlendWorkshopController:cancelPointerCapture()
     return
   end
   self._menuInteraction:invalidate()
-  self._menuInteraction:cancelFeedback()
 end
 
 function BlendWorkshopController:dispose()
@@ -807,7 +797,6 @@ function BlendWorkshopController:dispose()
   end
   self._disposed = true
   self._menuInteraction:invalidate()
-  self._menuInteraction:cancelFeedback()
   self._confirmation = nil
   self._result = nil
   self._message = nil

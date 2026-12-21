@@ -219,6 +219,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
 ---@field _apricornBoxRenderer ApricornBoxRenderer? owned source graphics and row renderer
+---@field _blendWorkshopTextReady boolean? the bounded field glyph repertoire was prepared for workshop palette text
 ---@field _battleText table<string, unknown>? memoized battle-style text services
 ---@field _battleWindows table<string, unknown>? memoized battle-style window services
 ---@field heroRenderer BagHeroRenderer the one bag hero model renderer borrowed by the bag renderer
@@ -1539,6 +1540,18 @@ function FieldPresentationResources:prepareBagApplication(status)
     return true
   end
   local inputKey = presentation.inputKey
+  if inputKey == "blend-workshop" or inputKey == "blend-workshop-inactive" then
+    if self._blendWorkshopTextReady ~= true then
+      local text = assert(self.textRenderer, "workshop presentation borrows the field text renderer")
+      assert(
+        type(text.prepareGlyphRepertoire) == "function",
+        "workshop presentation needs the field text repertoire preparation"
+      )
+      text:prepareGlyphRepertoire()
+      self._blendWorkshopTextReady = true
+    end
+    return true
+  end
   if inputKey ~= "bag" and inputKey ~= "bag-inactive" then
     return true
   end

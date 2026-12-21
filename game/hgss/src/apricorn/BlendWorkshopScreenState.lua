@@ -52,6 +52,7 @@ BlendWorkshopScreenState.__index = BlendWorkshopScreenState
 ---@field profile table<string, unknown>
 ---@field measureDisplay fun(): DisplayMeasurement
 ---@field effect (fun(sequence: string))?
+---@field overrides table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>?
 
 ---@param opts BlendWorkshopScreenState.Options
 ---@return BlendWorkshopScreenState
@@ -62,6 +63,7 @@ function BlendWorkshopScreenState.new(opts)
   assert(type(opts.profile) == "table", "blend workshop screen requires its live profile")
   assert(type(opts.measureDisplay) == "function", "blend workshop screen requires display measurement")
   assert(opts.effect == nil or type(opts.effect) == "function", "blend workshop screen effect must be a function")
+  assert(opts.overrides == nil or type(opts.overrides) == "table", "blend workshop overrides must be a record")
   local menuInteraction = MenuInteraction.new()
   local controller
   local constructed, buildErr = pcall(function()
@@ -90,7 +92,8 @@ function BlendWorkshopScreenState.new(opts)
   assert(controller ~= nil, "blend workshop controller constructs")
   local presentation
   local presentationReady, presentationErr = pcall(function()
-    presentation = ApplicationPresentation.new(BlendWorkshopInterface.defaults(controller:menuCommands()))
+    presentation =
+      ApplicationPresentation.new(BlendWorkshopInterface.defaults(controller:menuCommands()), opts.overrides)
   end)
   if not presentationReady then
     local failures = {}
@@ -171,18 +174,24 @@ function BlendWorkshopScreenState:_publish(measured, statusData)
   local candidate, adopt = self._presentation:prepare(measured, statusData)
   local token = candidate.content ~= nil and candidate.content.menuSurface or nil
   local adoptMenu
-  if token ~= nil then
-    assert(MenuSurface.isPlan(token), "a live workshop candidate needs its genuine menu surface")
+  if statusData.open == true then
+    assert(token ~= nil and MenuSurface.isPlan(token), "a live workshop candidate carries its genuine menu surface")
     local stage = assert(statusData.view.stage, "a live workshop view names its stage")
     adoptMenu = self._menuInteraction:preparePublish(token, {
       allowedKinds = BlendWorkshopMenuSurface.stageKinds(stage),
     })
   else
-    assert(statusData.open == false or #candidate.panes == 0, "an open workshop candidate carries its menu surface")
+    assert(token == nil, "a closed workshop candidate carries no menu surface")
     adoptMenu = self._menuInteraction:preparePublish(nil)
   end
   adopt()
   adoptMenu()
+  if statusData.open == true then
+    local effective = BlendWorkshopMenuSurface.effectiveFocusId(statusData.view, assert(token))
+    if effective ~= nil and self._menuInteraction:focusId() ~= effective then
+      self._menuInteraction:setFocus(effective)
+    end
+  end
   self._publishedView = statusData.view
   self._publishedOpen = statusData.open
   self._publishedMeasurementSignature = measured.signature
@@ -216,6 +225,15 @@ function BlendWorkshopScreenState:updateFixed(uiEvents)
     return
   end
   local mapped = self._presentation:mapInput(uiEvents, before)
+  if #self._presentation:plan().panes == 0 then
+    local visibleSafe = {}
+    for _, event in ipairs(mapped) do
+      if event.type == "cancel" or event.type == "pointer_cancel" then
+        visibleSafe[#visibleSafe + 1] = event
+      end
+    end
+    mapped = visibleSafe
+  end
   self._controller:step(mapped)
   local after = self:_statusData()
   self:_publishIfChanged(measured, after)

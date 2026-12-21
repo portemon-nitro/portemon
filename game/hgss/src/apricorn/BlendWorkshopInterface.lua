@@ -12,6 +12,9 @@ BlendWorkshopInterface.PANE_NATIVE = { id = "main", width = 256, height = 192 }
 BlendWorkshopInterface.INPUT_KEY = "blend-workshop"
 BlendWorkshopInterface.INACTIVE_INPUT_KEY = "blend-workshop-inactive"
 
+local ZERO_CROP = { left = 0, right = 0, top = 0, bottom = 0 }
+local PANE_BOUNDS = { x = 0, y = 0, width = 256, height = 192 }
+
 local function mapInput(event, status)
   if type(status) == "table" and status.open == false then
     return nil
@@ -56,25 +59,37 @@ end
 ---@return table<string, fun(context: ApplicationLayout.Context, status: table<string, unknown>): ApplicationPlan>
 function BlendWorkshopInterface.defaults(commands)
   assert(type(commands) == "table", "workshop interface needs its one command binding")
+  local function resolveGeometry(context, configuration)
+    if configuration == "wide" or configuration == "tall" then
+      return ApplicationLayout.framed(context, BlendWorkshopInterface.PANE_NATIVE, {
+        maxOverdraw = ZERO_CROP,
+        protectedRect = PANE_BOUNDS,
+      })
+    end
+    return ApplicationLayout.coverOrFrame(context, BlendWorkshopInterface.PANE_NATIVE, {
+      maxOverdraw = ZERO_CROP,
+      protectedRect = PANE_BOUNDS,
+    })
+  end
   local function resolve(context, status)
     assert(type(status) == "table", "workshop application plan requires its status")
     if status.open == false then
       return inactivePlan(BlendWorkshopInterface.INACTIVE_INPUT_KEY)
     end
-    local geometry = ApplicationLayout.fullscreen(context, BlendWorkshopInterface.PANE_NATIVE, {})
+    local view = assert(status.view, "workshop application plan requires its semantic view")
+    local geometry = resolveGeometry(context, assert(context.configuration, "workshop layout needs its configuration"))
+      or { placements = {}, frames = {} }
     local placement = geometry.placements ~= nil and geometry.placements[BlendWorkshopInterface.PANE_NATIVE.id] or nil
     if placement == nil then
       geometry = ApplicationLayout.emergencyBody(context, BlendWorkshopInterface.PANE_NATIVE)
       placement = geometry.placements ~= nil and geometry.placements[BlendWorkshopInterface.PANE_NATIVE.id] or nil
     end
-    if placement == nil then
-      return inactivePlan(BlendWorkshopInterface.INACTIVE_INPUT_KEY)
+    local panes = {}
+    if placement ~= nil then
+      panes[1] = { id = BlendWorkshopInterface.PANE_NATIVE.id, placement = placement, interactive = true }
     end
-    local view = assert(status.view, "workshop application plan requires its semantic view")
     return {
-      panes = {
-        { id = BlendWorkshopInterface.PANE_NATIVE.id, placement = placement, interactive = true },
-      },
+      panes = panes,
       frames = geometry.frames or {},
       content = { menuSurface = BlendWorkshopMenuSurface.resolve(view, commands) },
       inputKey = BlendWorkshopInterface.INPUT_KEY,

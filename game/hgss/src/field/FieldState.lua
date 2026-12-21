@@ -702,7 +702,11 @@ function FieldState:update(dt)
   local kurtBoxHost = self.runtime.kurtBoxHost
   if kurtBoxHost ~= nil and kurtBoxHost:isActive() then
     local handle = assert(kurtBoxHost:activeHandle(), "active Kurt Box host publishes its handle")
-    assert(self.presentationResources, "Kurt Box presentation resources are unavailable")
+    local resources = assert(self.presentationResources, "Kurt Box presentation resources are unavailable")
+    local _, failure = resources:prepareBagApplication(assert(kurtBoxHost:status(), "active Kurt Box publishes status"))
+    if failure ~= nil then
+      error("Kurt Box presentation preparation failed: " .. tostring(failure), 0)
+    end
     kurtBoxHost:setPresentationReady(handle, true)
   end
   local monNaming = self.runtime.monNaming

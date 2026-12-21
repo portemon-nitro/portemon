@@ -12,6 +12,7 @@ local FieldPresentationResources = require("game.hgss.src.field.FieldPresentatio
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
+local Friendship = require("libs.mons.src.gen4.Friendship")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
@@ -191,10 +192,11 @@ local function compositionFixture(options)
   local monCount = options.monCount or 0
   for index = 1, monCount do
     local species = index == 1 and "CHIKORITA" or "EEVEE"
-    Assert.isTrue(
-      mons:addMon(factory:createNormal(CatalogFixture.normalRequest({ species = species, level = 5 }))),
-      "the fixture mon joins the party"
-    )
+    local mon = factory:createNormal(CatalogFixture.normalRequest({ species = species, level = 5 }))
+    if options.nickname ~= nil then
+      mon.nickname = options.nickname
+    end
+    Assert.isTrue(mons:addMon(mon), "the fixture mon joins the party")
   end
   local state = {
     service = service,
@@ -248,67 +250,16 @@ local function kindsOf(status)
   return kinds
 end
 
-local function classify(status)
-  local kinds = kindsOf(status)
-  local view = viewOf(status)
-  if kinds.acknowledge then
-    return "readyNotice"
-  end
-  if kinds.continue then
-    return "result"
-  end
-  if kinds.commit then
-    return "confirm"
-  end
-  if kinds.selectRecipient then
-    return "recipient"
-  end
-  if kinds.selectPreset then
-    return "supply"
-  end
-  if kinds.add or kinds.openSupply or kinds.ownServe or kinds.inspect or kinds.close then
-    return "dashboard"
-  end
-  if kinds.back then
-    if view.confirmation ~= nil then
-      return "confirm"
-    end
-    if view.result ~= nil then
-      return "result"
-    end
-    if view.inspect ~= nil then
-      return "inspect"
-    end
-    if view.recipients ~= nil then
-      return "recipient"
-    end
-    if view.offers ~= nil then
-      return "supply"
-    end
-    return "inspect"
-  end
-  return "unknown"
-end
-
-local function actionSubject(action, names)
-  for _, name in ipairs(names) do
-    if action[name] ~= nil then
-      return action[name]
-    end
-  end
-  return nil
-end
-
-local function actionIs(kind, subject)
+local function actionIs(kind, fields)
   return function(action)
     if action.kind ~= kind then
       return false
     end
-    if subject == nil then
+    if fields == nil then
       return true
     end
-    for field, expected in pairs(subject) do
-      if actionSubject(action, field) ~= expected then
+    for field, expected in pairs(fields) do
+      if action[field] ~= expected then
         return false
       end
     end
@@ -354,19 +305,13 @@ end
 local function waitForStage(child, expectedStage, label)
   local last = child:status()
   for _ = 1, 180 do
-    if classify(last) == expectedStage then
-      if last.open ~= false then
-        for _ = 1, 12 do
-          child:updateFixed({})
-        end
-        last = child:status()
-      end
+    if viewOf(last).stage == expectedStage then
       return last
     end
     child:updateFixed({})
     last = child:status()
   end
-  error(label .. " (stage=" .. classify(last) .. ")", 0)
+  error(label .. " (stage=" .. tostring(viewOf(last).stage) .. ")", 0)
 end
 
 local function activateTarget(child, predicate, label, expectedStage)
@@ -430,24 +375,13 @@ local function paintOperationCounts(token)
   return counts
 end
 
-local function drawAndCheckStage(scope, owner, child, stage, width, height, images)
-  local status = child:status()
-  Assert.equal(classify(status), stage, "the workshop publishes its " .. stage .. " stage")
-  local token, plan = planToken(status)
-  Assert.notNil(token, "the " .. stage .. " plan carries a genuine menu surface")
-  Assert.isTrue(MenuSurface.isPlan(token), "the " .. stage .. " plan token is genuine")
-  Assert.equal(plan.inputKey, "blend-workshop", "the " .. stage .. " plan publishes the workshop input key")
-  assertTargetGeometry(plan, token, stage)
-  local operations = paintOperationCounts(token)
-  Assert.isTrue(
-    operations.fill + operations.text + operations.image + operations.custom > 0,
-    stage .. " paints content"
-  )
-  local image = renderStatus(scope, owner, status, width, height)
-  local lit = visiblePixels(image)
-  Assert.isTrue(lit >= 256, stage .. " draws visible readable content (" .. tostring(lit) .. " lit pixels)")
+local function prepareWorkshop(owner, status, label)
+  local ready, failure = owner:prepareBagApplication(status)
+  Assert.isTrue(ready == true, label .. " presentation readiness succeeds")
+  Assert.isNil(failure, label .. " presentation readiness reports no failure")
+end
 
-  -- The second settled draw performs no image/quad allocation and repeats identically.
+local function renderWithoutAllocation(scope, owner, status, width, height, label)
   local createdImages, createdQuads = 0, 0
   local lg = love.graphics
   local originalNewImage, originalNewQuad = lg.newImage, lg.newQuad
@@ -459,13 +393,36 @@ local function drawAndCheckStage(scope, owner, child, stage, width, height, imag
     createdQuads = createdQuads + 1
     return originalNewQuad(...)
   end
-  local ok, second = pcall(function()
+  local ok, result = pcall(function()
     return renderStatus(scope, owner, status, width, height)
   end)
   lg.newImage, lg.newQuad = originalNewImage, originalNewQuad
-  Assert.isTrue(ok, stage .. " repeated draw succeeds: " .. tostring(second))
-  Assert.equal(createdImages, 0, stage .. " repeated draw acquires no image")
-  Assert.equal(createdQuads, 0, stage .. " repeated draw builds no quad")
+  if not ok then
+    error(result, 0)
+  end
+  Assert.equal(createdImages, 0, label .. " draws without acquiring an image")
+  Assert.equal(createdQuads, 0, label .. " draws without allocating a quad")
+  return result
+end
+
+local function drawAndCheckStage(scope, owner, child, stage, width, height, images)
+  local status = child:status()
+  Assert.equal(viewOf(status).stage, stage, "the workshop publishes its " .. stage .. " stage")
+  local token, plan = planToken(status)
+  Assert.notNil(token, "the " .. stage .. " plan carries a genuine menu surface")
+  Assert.isTrue(MenuSurface.isPlan(token), "the " .. stage .. " plan token is genuine")
+  Assert.equal(plan.inputKey, "blend-workshop", "the " .. stage .. " plan publishes the workshop input key")
+  assertTargetGeometry(plan, token, stage)
+  local operations = paintOperationCounts(token)
+  Assert.isTrue(
+    operations.fill + operations.text + operations.image + operations.custom > 0,
+    stage .. " paints content"
+  )
+  prepareWorkshop(owner, status, stage)
+  local image = renderWithoutAllocation(scope, owner, status, width, height, stage .. " cold")
+  local lit = visiblePixels(image)
+  Assert.isTrue(lit >= 256, stage .. " draws visible readable content (" .. tostring(lit) .. " lit pixels)")
+  local second = renderWithoutAllocation(scope, owner, status, width, height, stage .. " repeated")
   Assert.equal(pixelDifference(image, second), 0, stage .. " repeated draw repeats the same pixels")
   images[stage] = image
   return lit
@@ -556,6 +513,7 @@ function T.workshop_stages_draw_through_production_dispatch_with_stable_layout_g
   local state = compositionFixture({
     money = 1000,
     monCount = 1,
+    nickname = "QWERTY",
     apricorns = { RED_APRICORN = 2 },
     juice = {
       flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 10 },
@@ -594,7 +552,7 @@ function T.workshop_stages_draw_through_production_dispatch_with_stable_layout_g
   activateTarget(child, actionIs("ownServe"), "the own serving control", "recipient")
   drawAndCheckStage(scope, owner, child, "recipient", 512, 384, images)
   activateTarget(child, function(action)
-    return action.kind == "selectRecipient" and actionSubject(action, { "slot", "slot0" }) == 0
+    return action.kind == "selectRecipient" and action.slot == 0
   end, "recipient slot 0", "confirm")
   drawAndCheckStage(scope, owner, child, "confirm", 512, 384, images)
   activateTarget(child, actionIs("commit"), "the commit control", "result")
@@ -607,7 +565,7 @@ function T.workshop_stages_draw_through_production_dispatch_with_stable_layout_g
   state.setDisplay(wide)
   child:updateFixed({})
   local wideStatus = child:status()
-  Assert.equal(classify(wideStatus), "dashboard", "the wide display keeps the dashboard")
+  Assert.equal(viewOf(wideStatus).stage, "dashboard", "the wide display keeps the dashboard")
   local wideToken, widePlan = planToken(wideStatus)
   assertTargetGeometry(widePlan, wideToken, "wide dashboard")
   local wideImage = renderStatus(scope, owner, wideStatus, 1000, 600)
@@ -615,9 +573,12 @@ function T.workshop_stages_draw_through_production_dispatch_with_stable_layout_g
   local nativePlacement = interactivePane(nativePlan).placement
   local widePlacement = interactivePane(widePlan).placement
   Assert.isTrue(
-    widePlacement.frame.width ~= nativePlacement.frame.width
+    widePlacement.frame.x ~= nativePlacement.frame.x
+      or widePlacement.frame.y ~= nativePlacement.frame.y
+      or widePlacement.frame.width ~= nativePlacement.frame.width
       or widePlacement.frame.height ~= nativePlacement.frame.height
-      or widePlacement.scale ~= nativePlacement.scale,
+      or widePlacement.scale ~= nativePlacement.scale
+      or #assert(widePlan.frames, "the wide plan carries its outer frame records") == 0,
     "the wide display publishes different measured geometry"
   )
 
@@ -650,21 +611,84 @@ function T.workshop_stages_draw_through_production_dispatch_with_stable_layout_g
   Assert.isTrue(distinct >= 4, "the workshop stages draw distinct layouts and contents")
   Assert.isTrue(dashboardLit >= 256, "the dashboard keeps visible content throughout")
 
-  -- A fully occupied display publishes the inactive plan without a blank crash.
+  -- A fully occupied display keeps the live zero-pane plan and paints nothing.
   state.setDisplay(measurement(1000, 600, "workshop-graphics:occupied", true))
   local ok, err = pcall(function()
     child:updateFixed({})
   end)
-  Assert.isTrue(ok, "the occupied display publishes an inactive plan without failing: " .. tostring(err))
+  Assert.isTrue(ok, "the occupied display publishes a live zero-pane plan without failing: " .. tostring(err))
   local inactiveStatus = child:status()
-  local inactivePlan = assert(inactiveStatus.presentation, "the inactive status carries its plan")
-  Assert.equal(inactivePlan.inputKey, "blend-workshop-inactive", "the occupied display publishes the inactive key")
+  local inactivePlan = assert(inactiveStatus.presentation, "the zero-pane status carries its plan")
+  Assert.equal(inactivePlan.inputKey, "blend-workshop", "the occupied display keeps the live workshop input key")
+  Assert.equal(#inactivePlan.panes, 0, "the occupied display publishes no pane")
+  Assert.isTrue(MenuSurface.isPlan(assert(inactivePlan.content.menuSurface)), "the zero-pane plan keeps its admitted surface")
   local inactiveImage = capture(scope, 1000, 600, function()
     FieldPresentationResources.drawApricornBox(owner, inactiveStatus)
   end)
-  Assert.equal(visiblePixels(inactiveImage), 0, "the inactive workshop plan paints no invented pixels")
+  Assert.equal(visiblePixels(inactiveImage), 0, "the zero-pane workshop plan paints no invented pixels")
   Assert.equal(owner._legacyCalls, 0, "no workshop stage constructs the legacy Box renderer")
 
+  child:dispose()
+end
+
+function T.keyboard_focus_marker_moves_visibly_and_confirm_executes_the_selected_control(scope)
+  local owner = ownerFor(scope, true)
+  local state = compositionFixture({
+    money = 1000,
+    monCount = 2,
+    apricorns = { RED_APRICORN = 1 },
+    juice = {
+      flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 10 },
+      mildness = 30,
+      servings = 3,
+      mixState = 1,
+    },
+  })
+  local child = openWorkshop(state)
+  local opened = child:status()
+  Assert.equal(viewOf(opened).focusId, "inspect", "the dashboard opens with a visible initial focus")
+  prepareWorkshop(owner, opened, "keyboard dashboard")
+  local dashboardFocus = renderWithoutAllocation(scope, owner, opened, 512, 384, "dashboard focus")
+  child:updateFixed({ { type = "navigate", direction = "right" } })
+  local moved = child:status()
+  Assert.equal(viewOf(moved).focusId, "ownServe", "the marker moves across the visible bottom action row")
+  prepareWorkshop(owner, moved, "keyboard moved dashboard")
+  local dashboardMoved = renderWithoutAllocation(scope, owner, moved, 512, 384, "dashboard moved focus")
+  Assert.isTrue(pixelDifference(dashboardFocus, dashboardMoved) > 100, "the focus marker visibly moves")
+  child:updateFixed({ { type = "confirm" } })
+  local recipient = waitForStage(child, "recipient", "the focused serve control opens the recipient picker")
+  Assert.equal(viewOf(recipient).focusId, "recipient:0", "the picker opens on its first selectable recipient")
+  prepareWorkshop(owner, recipient, "keyboard recipient")
+  local recipientFocus = renderWithoutAllocation(scope, owner, recipient, 512, 384, "recipient focus")
+  child:updateFixed({ { type = "navigate", direction = "down" } })
+  local recipientMoved = child:status()
+  Assert.equal(viewOf(recipientMoved).focusId, "recipient:1", "down moves the marker to the second visible recipient")
+  prepareWorkshop(owner, recipientMoved, "keyboard recipient moved")
+  local recipientSecond = renderWithoutAllocation(scope, owner, recipientMoved, 512, 384, "recipient moved focus")
+  Assert.isTrue(pixelDifference(recipientFocus, recipientSecond) > 100, "the recipient focus marker visibly moves")
+  child:updateFixed({ { type = "confirm" } })
+  local confirm = waitForStage(child, "confirm", "the focused second recipient opens the review")
+  Assert.equal(viewOf(confirm).focusId, "back", "the review opens on its non-destructive back control")
+  prepareWorkshop(owner, confirm, "keyboard confirm")
+  local confirmFocus = renderWithoutAllocation(scope, owner, confirm, 512, 384, "confirm focus")
+  child:updateFixed({ { type = "navigate", direction = "right" } })
+  local confirmMoved = child:status()
+  Assert.equal(viewOf(confirmMoved).focusId, "commit", "right moves the marker to the visible commit control")
+  prepareWorkshop(owner, confirmMoved, "keyboard confirm moved")
+  local confirmCommit = renderWithoutAllocation(scope, owner, confirmMoved, 512, 384, "commit focus")
+  Assert.isTrue(pixelDifference(confirmFocus, confirmCommit) > 100, "the confirmation focus marker visibly moves")
+  local expected = require("libs.hgss.src.items.Aprijuice").modifiers(assert(state.service:aprijuiceOffer(8)))
+  local firstMood = state.mons:partyMon(0).mood
+  local secondMood = state.mons:partyMon(1).mood
+  child:updateFixed({ { type = "confirm" } })
+  local result = waitForStage(child, "result", "the visibly focused commit executes the selected action")
+  prepareWorkshop(owner, result, "keyboard result")
+  local resultImage = renderWithoutAllocation(scope, owner, result, 512, 384, "result")
+  Assert.isTrue(visiblePixels(resultImage) >= 256, "the committed result draws its visible content")
+  Assert.deepEqual(state.mons:partyAprijuice(1), expected, "the visibly selected second recipient receives the serving")
+  Assert.equal(state.mons:partyAprijuice(0).power, 0, "the unfocused first recipient keeps its zero custody")
+  Assert.equal(state.mons:partyMon(0).mood, firstMood, "the unfocused first recipient is untouched")
+  Assert.equal(state.mons:partyMon(1).mood, Friendship.applyMood(secondMood, 20), "the visibly selected recipient mood rises once")
   child:dispose()
 end
 

@@ -403,11 +403,13 @@ end
 -- The detached mixer snapshot: queue, flavors, mildness, servings,
 -- persisted timers and completion discriminator, current mutation
 -- revision, pending completion notice, and the blend step threshold.
----@return { queue: string[], flavors: table<string, integer>, mildness: integer, servings: integer, mixProgress: integer, mixState: integer, ageRemainder: integer, revision: integer, notice: string?, mixThreshold: integer }
+---@return { queue: string[], queueCapacity: integer, queueRemaining: integer, flavors: table<string, integer>, mildness: integer, servings: integer, mixProgress: integer, mixState: integer, ageRemainder: integer, revision: integer, notice: string?, mixThreshold: integer }
 function MartService:aprijuiceState()
   local juice = self._bucket.aprijuice
   return {
     queue = copy(juice.queue),
+    queueCapacity = Aprijuice.QUEUE_CAPACITY,
+    queueRemaining = Aprijuice.QUEUE_CAPACITY - #juice.queue,
     flavors = copy(juice.flavors),
     mildness = juice.mildness,
     servings = juice.servings,
@@ -462,7 +464,7 @@ function MartService:queueApricornForJuice(key, expectedRevision)
   end
   local juice = self._bucket.aprijuice
   local current = self._bucket.apricorns[key] or 0
-  if current < 1 or #juice.queue >= 5 then
+  if current < 1 or #juice.queue >= Aprijuice.QUEUE_CAPACITY then
     return false
   end
   local candidate = copy(self._bucket)

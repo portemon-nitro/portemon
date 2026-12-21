@@ -49,6 +49,7 @@ local PRESETS = {
 Aprijuice.MIXED = 5
 Aprijuice.NONE = 6
 Aprijuice.OWN_INDEX = 8
+Aprijuice.QUEUE_CAPACITY = 5
 
 ---@param value unknown
 ---@param minimum integer

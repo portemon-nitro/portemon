@@ -273,7 +273,7 @@ end
 function T.tests.native_foe_flight_outcome_is_a_source_success()
   runLeg("foe flight", function(game)
     giveLead(game, 60, "ROAR")
-  end, strike, { native = 6, word = "flee", source = 0, armed = false })
+  end, strike, { native = 5, word = "flee", source = 0, armed = false })
 end
 
 return T
