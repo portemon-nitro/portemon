@@ -773,6 +773,32 @@ function T.prop_resolves_an_animated_placement_by_index()
   Assert.equal(#instances[1].animationState:attachments("joint"), 0)
 end
 
+-- A prop keeps at most one playing clip per model kind: a completed one-shot
+-- stays attached at its terminal sample, so replaying the same role or
+-- switching to another role of the same kind replaces that attachment
+-- instead of colliding with it.
+function T.prop_replays_replace_the_previous_clip_of_the_same_kind()
+  local props, instances = doorScene()
+  local prop = assert(props:prop(1))
+  prop:play("door.open", { loopMode = "once" })
+  for _ = 1, 8 do
+    instances[1]:updateFixed()
+  end
+  Assert.isTrue(prop:isFinished("door.open"), "the first one-shot reaches its terminal")
+
+  local replay = assert(prop:play("door.open", { loopMode = "once" }), "a finished role can be replayed")
+  Assert.isFalse(prop:isFinished("door.open"), "the replay starts again from its first frame")
+  Assert.equal(replay.player.frameFx, 0, "the replay restarts the clip position")
+  Assert.equal(#instances[1].animationState:attachments("joint"), 1, "the replay replaces the old attachment")
+
+  for _ = 1, 8 do
+    instances[1]:updateFixed()
+  end
+  local close = assert(prop:play("door.close", { loopMode = "once" }), "another role of the same kind replaces it")
+  Assert.equal(close.clip.name, "DoorClose")
+  Assert.equal(#instances[1].animationState:attachments("joint"), 1, "one joint clip stays attached at a time")
+end
+
 function T.prop_is_finished_is_nil_before_any_play()
   local props = doorScene()
   local prop = assert(props:prop(1))

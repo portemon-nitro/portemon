@@ -1664,7 +1664,7 @@ local function pageMoveFacts(self, entry)
     power = tonumber(entry.power),
     accuracy = tonumber(entry.accuracy),
     category = type(entry.category) == "string" and entry.category or nil,
-    pp = tonumber(entry.pp) or 0,
+    pp = tonumber(entry.pp),
     maxPp = tonumber(entry.maxPp),
   } --[[@as table<string, unknown>]]
   local catalog = self._monCatalog
@@ -1699,6 +1699,15 @@ local function pageMoveFacts(self, entry)
         end
       end
     end
+  end
+  -- An entry without current PP names a move the mon has not learned
+  -- yet: its current PP is its maximum. Held entries always carry PP,
+  -- including a legitimate zero.
+  if facts.pp == nil and facts.maxPp ~= nil then
+    facts.pp = facts.maxPp
+  end
+  if facts.pp == nil then
+    facts.pp = 0
   end
   if facts.maxPp == nil then
     facts.maxPp = facts.pp

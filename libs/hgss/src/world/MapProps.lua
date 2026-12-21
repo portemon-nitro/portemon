@@ -408,7 +408,7 @@ end
 ---@field placementIndex integer|nil -- nil only for a static tied door with no semantic owner
 ---@field modelKey string|nil -- nil only for a static tied door with no semantic owner
 ---@field doorSoundType integer|nil
----@field instance table<string, unknown>|nil
+---@field instance ModelInstance|nil
 ---@field entry table<string, unknown> -- the retained index record ({ animation = handle|nil, roles = ... })
 local MapDoor = {}
 MapDoor.__index = MapDoor
@@ -472,7 +472,7 @@ end
 -- timer when no instance backs this door), so isFinished reads it directly
 -- and replays always restart.
 function MapDoor:_play(role)
-  if self.instance and not self.instance.soundOnly then
+  if self.instance then
     local definition = self.instance.definition
     if not definition:animation(role) then
       raiseUnknown(definition, role)
@@ -648,7 +648,7 @@ end
 ---@class SceneProp
 ---@field placementIndex integer
 ---@field modelKey string
----@field instance table<string, unknown>|nil
+---@field instance ModelInstance|nil
 ---@field pause nil -- deliberately absent: no production caller
 ---@field resume nil
 ---@field setDirection nil
@@ -672,16 +672,27 @@ local function attachmentByClip(instance, clip)
 end
 
 -- Play an animation by role or clip name; `opts` passes through to the
--- instance (loopMode). Returns the live attachment handle. Raises
--- MAP_PROP_ANIM_UNKNOWN for a name the model does not define.
+-- instance (loopMode). A new play replaces any attachment of the same model
+-- kind: a completed one-shot stays attached at its terminal sample, so a
+-- replay must detach it instead of colliding with it. Returns the live
+-- attachment handle. Raises MAP_PROP_ANIM_UNKNOWN for a name the model does
+-- not define.
 function SceneProp:play(animation, opts)
   if not self.instance then
     return nil
   end
-  if not self.instance.definition:animation(animation) then
+  local clip = self.instance.definition:animation(animation)
+  if not clip then
     raiseUnknown(self.instance.definition, animation)
   end
-  return self.instance:play(animation, opts)
+  for _, category in ipairs(ANIMATION_CATEGORIES) do
+    for _, attachment in ipairs(self.instance.animationState:attachments(category)) do
+      if attachment.clip.kind == clip.kind then
+        self.instance:stop(attachment)
+      end
+    end
+  end
+  return self.instance:play(clip.id, opts)
 end
 
 -- Stop an animation by role or clip name.

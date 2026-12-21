@@ -316,16 +316,18 @@ function PhoneWorldContext:trainerPartySpecies(trainerId)
 end
 
 -- Lists one land time band's encounter species keys behind generic
--- phone chatter: the compiled encounter member for the map with a
--- neutral rod and radio, mirroring the raw table the source reads.
+-- phone chatter: the compiled encounter member with a neutral rod and
+-- radio, mirroring the raw table the source reads. The caller passes
+-- the map header's wild encounter member identity, the encounter
+-- catalog's own key space; a map header id names a different table.
 -- Fishermen read the good-rod slots; every other class reads the land
 -- slots for the time band. Absent encounter data fails with attribution.
----@param mapId integer native map identity
+---@param memberId integer native wild encounter member identity
 ---@param timeOfDay string morning, day, or night
 ---@param trainerClass integer native trainer class
 ---@return string[] species keys in slot order
-function PhoneWorldContext:encounterSpecies(mapId, timeOfDay, trainerClass)
-  assert(type(mapId) == "number" and mapId % 1 == 0, "encounter slots read their native map")
+function PhoneWorldContext:encounterSpecies(memberId, timeOfDay, trainerClass)
+  assert(type(memberId) == "number" and memberId % 1 == 0, "encounter slots read their native wild encounter member")
   assert(timeOfDay == "morning" or timeOfDay == "day" or timeOfDay == "night", "encounter slots read a known time band")
   assert(type(trainerClass) == "number" and trainerClass % 1 == 0, "encounter slots read the caller class")
   local runtime = self._owners.runtime
@@ -334,7 +336,7 @@ function PhoneWorldContext:encounterSpecies(mapId, timeOfDay, trainerClass)
     missingOwner("encounters", "no compiled encounter catalog backs phone chatter")
   end
   assert(type(catalog) == "table", "encounter slots read the compiled encounter catalog")
-  local member = catalog:tableFor(mapId, {
+  local member = catalog:tableFor(memberId, {
     timeOfDay = timeOfDay,
     radio = "none",
     rod = trainerClass == PhoneWorldContext.FISHERMAN_CLASS and "good_rod" or nil,

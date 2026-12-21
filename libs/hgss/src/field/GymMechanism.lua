@@ -259,9 +259,10 @@ function GymMechanism:applyEnvironment(runtimeMap)
 end
 
 -- GymmickInit_*: the settled union decides what the loaded map starts with.
--- Ecruteak installs the gym's own fog; Cianwood puts the winch records on
--- their last frame. Violet and Azalea own only their runtime geometry and
--- their props, which bindMap already published.
+-- Ecruteak installs the gym's own fog; Azalea attaches each switch prop's
+-- source animation slot; Cianwood puts the winch records on their last frame;
+-- Vermilion removes the open gates' animations. Violet owns only its runtime
+-- geometry, which bindMap already published.
 ---@private
 function GymMechanism:_restoreMapState()
   local runtimeMap = self._runtimeMap
@@ -270,6 +271,9 @@ function GymMechanism:_restoreMapState()
   end
   self:applyEnvironment(runtimeMap)
   local kind = self._state:kind()
+  if kind == GymMechanismState.AZALEA then
+    AzaleaGym.restoreSwitchProps(runtimeMap, self._state:switchMask())
+  end
   if kind == GymMechanismState.CIANWOOD and self._state:cianwoodWinchRaised() then
     CianwoodGym.restoreSettled(runtimeMap)
   end
@@ -1064,7 +1068,9 @@ function GymMechanism:begin(action, operands)
   end
   if action == "switch" then
     requireKind(self, GymMechanismState.AZALEA)
-    self._state:toggleSwitch(assert(operands.switchNumber, "a switch flip needs its source switch number"))
+    local switchNumber = assert(operands.switchNumber, "a switch flip needs its source switch number")
+    self._state:toggleSwitch(switchNumber)
+    AzaleaGym.flipSwitchProps(self._runtimeMap, switchNumber, self._state:switchMask())
     self._audio:play(GymMechanism.SWITCH_SEQUENCE)
     self._switch = { sound = GymMechanism.SWITCH_SEQUENCE }
     return

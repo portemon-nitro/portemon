@@ -1,10 +1,12 @@
--- The Azalea Gym Spinarak transports (src/field/gymmick/azalea.c). Four
--- Spinarak props stand on the source's twelve route nodes; a ride script names
--- the endpoint the spider currently stands on, resolves the spider standing
--- there, and carries the avatar and the visible follower along the source
--- route for the current switch mask. Routes are the source tables, never a
--- shortest path, and a segment vector is normalized and multiplied by two
--- source units per tick (2/16 of a tile) exactly like the source SysTask.
+-- The Azalea Gym Spinarak transports and switch props
+-- (src/field/gymmick/azalea.c). Four Spinarak props stand on the source's
+-- twelve route nodes; a ride script names the endpoint the spider currently
+-- stands on, resolves the spider standing there, and carries the avatar and
+-- the visible follower along the source route for the current switch mask.
+-- Routes are the source tables, never a shortest path, and a segment vector
+-- is normalized and multiplied by two source units per tick (2/16 of a tile)
+-- exactly like the source SysTask. The two switches drive the source wire and
+-- lever prop pairs' animation slots from the saved switch bits.
 --
 -- The node a roller is parked on is committed only when the route's last node
 -- is reached, so a cancelled ride leaves the source endpoints untouched. The
@@ -247,6 +249,118 @@ function AzaleaGym.routeFor(selector, switchMask)
     return nil
   end
   return byMask[switchMask + 1]
+end
+
+-- The source switch props (src/field/gymmick/azalea.c::FlipAzaleaGymSwitch):
+-- switch 0 drives wire model 116 and lever model 117, switch 1 drives wire
+-- model 115 and lever model 122. Every placement of one model shares the
+-- model's source render object, so every placement follows its animation.
+local SWITCH_MODEL_MEMBERS = {
+  { 116, 117 },
+  { 115, 122 },
+}
+
+-- The source prop model identity carried by a generated placement key:
+-- "<indoor|outdoor>:<source member id>:<descriptor sha1 prefix>".
+---@param modelKey unknown
+---@return integer|nil
+local function sourceMemberId(modelKey)
+  local memberId = type(modelKey) == "string" and modelKey:match("^%a+:(%d+):")
+  return memberId and tonumber(memberId) or nil
+end
+
+-- Every scripted-prop handle a map places for one source model member. A
+-- headless map still carries the placement and resolves a handle whose
+-- operations present nothing.
+---@param runtimeMap table<string, unknown>|nil
+---@param memberId integer
+---@return table<string, unknown>[]
+local function propsForMember(runtimeMap, memberId)
+  if runtimeMap == nil then
+    return {}
+  end
+  local mapProps = runtimeMap.coverage or runtimeMap.mapProps
+  if mapProps == nil or mapProps.placements == nil then
+    return {}
+  end
+  local props = {}
+  for _, placement in ipairs(mapProps.placements) do
+    if sourceMemberId(placement.modelKey) == memberId then
+      props[#props + 1] = mapProps:prop(placement.placementIndex)
+    end
+  end
+  return props
+end
+
+-- The one live instance a prop presents, or nil when the composition loaded
+-- no presentation for it.
+---@param prop table<string, unknown>|nil
+---@return table<string, unknown>|nil instance
+local function liveInstance(prop)
+  if prop == nil then
+    return nil
+  end
+  return prop.instance
+end
+
+-- Select one source anim-list slot on a switch prop, replacing the previously
+-- attached source slot. The source removes the old slot before adding the new
+-- one; a headless placement presents nothing.
+---@param prop table<string, unknown>|nil
+---@param animationIndex integer zero-based source anim-list slot
+local function setSwitchPropAnimation(prop, animationIndex)
+  local instance = liveInstance(prop)
+  if instance == nil then
+    return
+  end
+  local animations = assert(instance.definition.animations, "a switch prop model defines its animation slots")
+  local clip = assert(animations[animationIndex + 1], "switch prop model is missing its source animation slot")
+  local live = assert(prop)
+  live:stopAll()
+  live:play(clip.id, { loopMode = "loop" })
+end
+
+-- The active bit of one source switch in a saved mask: switch 0 owns bit 0
+-- and switch 1 owns bit 1.
+---@param switchMask integer
+---@param switchNumber integer zero-based source switch selector
+---@return integer
+local function switchStateFor(switchMask, switchNumber)
+  return math.floor(switchMask / (2 ^ switchNumber)) % 2
+end
+
+---@param runtimeMap table<string, unknown>|nil
+---@param switchNumber integer zero-based source switch selector
+---@param switchMask integer
+local function applySwitchProps(runtimeMap, switchNumber, switchMask)
+  local members = assert(SWITCH_MODEL_MEMBERS[switchNumber + 1], "a switch selector names one source pair")
+  local state = switchStateFor(switchMask, switchNumber)
+  for _, memberId in ipairs(members) do
+    for _, prop in ipairs(propsForMember(runtimeMap, memberId)) do
+      setSwitchPropAnimation(prop, state)
+    end
+  end
+end
+
+-- Reapply every switch prop's source animation slot from one saved switch
+-- mask on map load and map init.
+---@param runtimeMap table<string, unknown>|nil
+---@param switchMask integer
+function AzaleaGym.restoreSwitchProps(runtimeMap, switchMask)
+  assert(type(switchMask) == "number" and switchMask % 1 == 0 and switchMask >= 0, "a switch mask is an integer")
+  for switchNumber = 0, #SWITCH_MODEL_MEMBERS - 1 do
+    applySwitchProps(runtimeMap, switchNumber, switchMask)
+  end
+end
+
+-- Reapply the two props one flipped switch owns from the new saved mask,
+-- leaving the other pair untouched.
+---@param runtimeMap table<string, unknown>|nil
+---@param switchNumber integer zero-based source switch selector
+---@param switchMask integer
+function AzaleaGym.flipSwitchProps(runtimeMap, switchNumber, switchMask)
+  assert(type(switchMask) == "number" and switchMask % 1 == 0 and switchMask >= 0, "a switch mask is an integer")
+  applySwitchProps(runtimeMap, switchNumber, switchMask)
 end
 
 -- The source route node tile one endpoint names.

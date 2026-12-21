@@ -34,6 +34,8 @@ local MAGNET_1F = "MAP_SAFFRON_MAGNET_TRAIN_STATION_1F"
 local MAGNET_2F = "MAP_SAFFRON_MAGNET_TRAIN_STATION_2F_EMPTY"
 local SPROUT_1F = "MAP_SPROUT_TOWER_1F"
 local SPROUT_2F = "MAP_SPROUT_TOWER_2F"
+local CENTER_1F = "MAP_CHERRYGROVE_POKECENTER_1F"
+local CENTER_B1F = "MAP_CHERRYGROVE_POKECENTER_B1F"
 
 -- One compiled scene: the runtime map and the MapProps facade, the shape
 -- MapSceneLoader produces (the player house carries no building placements,
@@ -174,7 +176,7 @@ local function runChoreography(_, sourceScene, destinationScene, trigger, facing
     ticks = ticks + 1
     transition:updateFixed()
     if transition.locked or transition.completed then
-      for _, instance in ipairs(currentInstances) do
+      for _, instance in pairs(currentInstances) do
         instance:updateFixed()
       end
     end
@@ -513,6 +515,61 @@ function T.goldenrod_escalators_choreograph_both_directions(romFs, _)
     )
     Assert.deepEqual(stops, sounds, "the escalator sound stops once the source side finishes")
     Assert.isTrue(plays >= 2, "both the exit and the enter sides play the prop")
+    Assert.isTrue(timeline.fade_out < timeline.swap_map, "the fade ran before the swap")
+    Assert.notNil(transition:consumeCompleted(), "the escalator records one completion token")
+  end
+end
+
+-- Pokemon Center 1F <-> B1F: the real ESCALATOR_FLIP_FACE pair carries the
+-- generated stair_pc_u01u/d one-shot clips, so the full profile-2 lifecycle
+-- runs against the real prop resolver, real ModelInstances, and real
+-- AnimationPlayers with no stand-in. The source and destination waits both
+-- observe the one-shot terminal; a looping prop playback would leave the
+-- transition locked at full black forever.
+function T.cherrygrove_pokecenter_escalators_choreograph_with_real_props(romFs, _)
+  local c1 = compileScene(romFs, CENTER_1F)
+  local b1 = compileScene(romFs, CENTER_B1F)
+  local scenes = { [c1.map.mapId] = c1, [b1.map.mapId] = b1 }
+  local function escalatorAt(runtimeMap, fieldX, fieldZ)
+    local scene = assert(scenes[runtimeMap.mapId], "escalator runtime map has a compiled scene")
+    return assert(scene.props:propAt(runtimeMap, fieldX, fieldZ), "the escalator tile resolves its placed prop")
+  end
+
+  for _, leg in ipairs({
+    { from = c1, to = b1, x = 14, z = 17, facing = "east", landX = 13, landZ = 10 },
+    { from = b1, to = c1, x = 14, z = 10, facing = "east", landX = 13, landZ = 17 },
+  }) do
+    local trigger = assert(TransitionTrigger.stepPath(leg.from.map, leg.x, leg.z, leg.facing))
+    Assert.equal(trigger.kind, "directional", "the escalator tile triggers on the directional step path")
+    Assert.equal(trigger.transition.profile, FieldTransitionProfile.ESCALATOR, "the escalator pair carries profile 2")
+    Assert.equal(trigger.destinationFacing, "west", "the flip-face escalator reverses the arrival facing")
+    local transition, player, timeline, sounds, camera, stops = runChoreography(
+      romFs,
+      leg.from,
+      leg.to,
+      trigger,
+      leg.facing,
+      {
+        x = leg.x,
+        z = leg.z,
+      },
+      {
+        cameraAdjust = true,
+        escalatorAt = escalatorAt,
+      }
+    )
+    Assert.equal(player.fieldX, leg.landX, "the destination side-door step lands one tile past the arrival warp")
+    Assert.equal(player.fieldZ, leg.landZ)
+    Assert.equal(player.facing, "west", "the arrival keeps the flipped escalator facing")
+    Assert.equal(player.motion, "idle")
+    Assert.isFalse(transition.locked, "input unlocks once the destination escalator prop finishes")
+    Assert.deepEqual(camera, { "escalator" }, "the escalator owns its camera exactly once")
+    Assert.deepEqual(
+      sounds,
+      { FieldTransitionProfile.ROUTINE_FAMILIES[FieldTransitionProfile.ESCALATOR].exitSound },
+      "the escalator exit owns exactly the one escalator sound"
+    )
+    Assert.deepEqual(stops, sounds, "the escalator sound stops once the source side finishes")
     Assert.isTrue(timeline.fade_out < timeline.swap_map, "the fade ran before the swap")
     Assert.notNil(transition:consumeCompleted(), "the escalator records one completion token")
   end

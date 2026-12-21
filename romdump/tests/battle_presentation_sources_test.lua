@@ -1323,8 +1323,13 @@ function T.overlay_117_stages_bg_resources_only_on_selectors_40_through_44()
     Assert.deepEqual(routes[selector].background, {
       palette = 0xd7,
       character = 0xd8,
-      maps = { 0xd9, 0xda },
+      maps = { 0xd9, 0xda, 0xdd },
     }, "overlay 117's shared BG helper uses its callsite members for selector " .. selector)
+    Assert.deepEqual(
+      routes[selector].nameWindow,
+      { palette = 0x10 },
+      "executive routes stage the shared name-window palette for selector " .. selector
+    )
   end
   local function has(memberId, kind, selector)
     for _, resource in ipairs(Sources.TRANSITION_TYPED_RESOURCES) do
@@ -1343,6 +1348,8 @@ function T.overlay_117_stages_bg_resources_only_on_selectors_40_through_44()
     Assert.isTrue(has(0xd8, "texture", selector))
     Assert.isTrue(has(0xd9, "map", selector))
     Assert.isTrue(has(0xda, "map", selector))
+    Assert.isTrue(has(0xdd, "map", selector))
+    Assert.isTrue(has(0x10, "palette", selector))
   end
   Assert.isFalse(has(0xd7, "palette", 39), "selector 39 does not dispatch through the BG helper")
 end

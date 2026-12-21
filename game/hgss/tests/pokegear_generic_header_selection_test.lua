@@ -1,7 +1,9 @@
 -- Generic header-table selection for trainer calls: the compiled
 -- outgoing/incoming tables resolve through the source gates in order,
--- terminators report the empty script, and script types 1 and 2 draw the
--- chatter species pair from trainer parties and encounter slots.
+-- terminators report the empty script, and script type 1 (the source
+-- Generic handler) draws the chatter species pair from trainer parties
+-- and encounter slots, with SPECIES_RATTATA behind a caller map that
+-- carries no encounter table; script type 2 buffers no species.
 -- Deterministic draws replay the companion streams with no hidden
 -- randomness.
 
@@ -33,8 +35,9 @@ local function headerTable(rows)
 end
 
 ---@param headers table? compiled generic header tables or nil
+---@param memberId integer? caller wild encounter member identity
 ---@return table catalog
-local function fixtureCatalog(headers)
+local function fixtureCatalog(headers, memberId)
   return {
     contacts = {
       {
@@ -45,6 +48,7 @@ local function fixtureCatalog(headers)
         trainerClass = 2,
         trainerId = 8,
         mapId = 34,
+        wildEncounterMemberId = memberId or 99,
         gift = 45,
         phoneScriptIfLocal = 29,
         greetingMsgSet = 0,
@@ -121,10 +125,10 @@ end
 -- Opens one generic-header call over the real engine: the compiled
 -- catalog, the state owner, and the two source dial stages settle before
 -- the header resolves, so every scenario starts at its branch.
----@param opts { seed: integer, headers: table?, gateFacts: table?, species: table?, direction: string?, definitions: table?, world: table?, messages: table?, prepare: fun(state: table)? }
+---@param opts { seed: integer, headers: table?, gateFacts: table?, species: table?, direction: string?, definitions: table?, world: table?, messages: table?, prepare: fun(state: table)?, memberId: integer? }
 ---@return table call, table handle, table state, table world
 local function openCall(opts)
-  local catalog = fixtureCatalog(opts.headers)
+  local catalog = fixtureCatalog(opts.headers, opts.memberId)
   if opts.definitions ~= nil then
     catalog.callDefinitions = opts.definitions
   end
@@ -269,7 +273,7 @@ function T.tests.chatter_scripts_draw_the_species_pair()
     messages = messages,
   })
   Assert.equal(species.trainer, 8, "the party draw reads the caller trainer number")
-  Assert.equal(species.map, 34, "the encounter draw reads the caller map")
+  Assert.equal(species.map, 99, "the encounter draw reads the caller wild encounter member")
   Assert.equal(species.band, "day", "time band one reads the day slots")
   Assert.equal(species.class, 2, "the encounter draw reads the caller class")
   local buffer = messages.speciesStaging
@@ -285,7 +289,10 @@ end
 -- Generic chatter reads the compiled world owners for both the caller
 -- party and the encounter slots: the live phone world resolves the
 -- trainer template and map table instead of drawing from stub data.
-function T.tests.generic_chatter_reads_species_from_the_composed_world_owners()
+-- Returns the staged species pair and the call view for one member.
+---@param memberId integer caller wild encounter member identity
+---@return table pair, table view
+local function composedChatterPair(memberId)
   local PhoneWorldContext = require("game.hgss.src.pokegear.PhoneWorldContext")
   local HgssTrainerCatalog = require("libs.hgss.src.battle.HgssTrainerCatalog")
   local HgssEncounterCatalog = require("libs.hgss.src.encounters.HgssEncounterCatalog")
@@ -310,8 +317,7 @@ function T.tests.generic_chatter_reads_species_from_the_composed_world_owners()
   local catalog = fixtureCatalog({
     outgoing = headerTable({ { 1, 100, 1, 35 } }),
     incoming = headerTable({}),
-  })
-  catalog.contacts[1].mapId = 11
+  }, memberId)
   local state = PokegearState.new({ seed = 7 }, { catalog = catalog })
   state:registerContact(CONTACT)
   local messages = fixtureMessages()
@@ -350,9 +356,69 @@ function T.tests.generic_chatter_reads_species_from_the_composed_world_owners()
   local buffer = messages.speciesStaging
   Assert.notNil(buffer, "the species pair stages through the message facade")
   local pair = assert(buffer[CONTACT], "the buffer carries the caller pair")
+  return pair, call:view(handle)
+end
+
+function T.tests.generic_chatter_reads_species_from_the_composed_world_owners()
+  local pair = composedChatterPair(11)
   Assert.isTrue(pair.a == "RATTATA" or pair.a == "PIDGEY", "species A comes from the compiled trainer party")
   local encounterSpecies = { CHIKORITA = true, TOTODILE = true, EEVEE = true, SHEDINJA = true }
   Assert.isTrue(encounterSpecies[pair.b] == true, "species B comes from the compiled encounter slots")
+end
+
+-- A caller map with no encounter table (member 255, the source
+-- ENCDATA_NA identity) still buffers the encounter species behind a
+-- type-1 script: the source encounter draw returns SPECIES_RATTATA
+-- without reading any table, so the composed catalog lookup that
+-- would fail for member 255 is never consulted.
+function T.tests.generic_chatter_without_encounter_table_buffers_rattata()
+  local pair, view = composedChatterPair(255)
+  Assert.isNil(view.result, "the no-table chatter call plays instead of failing")
+  Assert.isTrue(pair.a == "RATTATA" or pair.a == "PIDGEY", "species A comes from the compiled trainer party")
+  Assert.equal(pair.b, "RATTATA", "species B is the source no-table encounter draw")
+end
+
+-- The same no-table draw through stub world owners: incoming type-1
+-- chatter for a member-255 caller (Huey and Alfred, whose lighthouse
+-- map header carries no encounter table) never asks the world for
+-- encounter slots and publishes RATTATA behind slot 11.
+function T.tests.no_table_caller_type1_chatter_never_reads_encounter_slots()
+  local species = { party = { "rattata", "pidgey" } }
+  local world = fixtureWorld({ timeOfDay = 1 }, species)
+  world.encounterSpecies = function()
+    error("no encounter table for member 255", 0)
+  end
+  local messages = fixtureMessages()
+  local call, handle = openCall({
+    seed = 7,
+    headers = { outgoing = headerTable({}), incoming = headerTable({ { 1, 100, 1, 35 } }) },
+    direction = "incoming",
+    memberId = 255,
+    species = species,
+    world = world,
+    messages = messages,
+  })
+  local view = call:view(handle)
+  Assert.isNil(view.result, "the no-table incoming chatter plays instead of failing")
+  local pair = assert(messages.speciesStaging and messages.speciesStaging[CONTACT], "the pair stages")
+  Assert.equal(pair.b, "RATTATA", "species B is the source no-table encounter draw")
+end
+
+-- Script type 2 is the source Generic2 handler, which buffers no
+-- species at all: neither the party draw nor the encounter draw runs.
+function T.tests.type2_chatter_buffers_no_species()
+  local species = { party = { "rattata", "pidgey" }, slots = { "caterpie", "weedle" } }
+  local messages = fixtureMessages()
+  openCall({
+    seed = 7,
+    headers = { outgoing = headerTable({ { 1, 100, 2, 35 } }), incoming = headerTable({}) },
+    gateFacts = { timeOfDay = 1 },
+    species = species,
+    messages = messages,
+  })
+  Assert.isNil(species.trainer, "type 2 never draws the caller party species")
+  Assert.isNil(species.map, "type 2 never draws the encounter species")
+  Assert.isNil(messages.speciesStaging and messages.speciesStaging[CONTACT], "type 2 stages no species pair")
 end
 
 return T

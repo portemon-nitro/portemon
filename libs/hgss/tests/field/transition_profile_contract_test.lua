@@ -2,10 +2,16 @@
 -- door audio and the asymmetric HGSS door movement from ROM loading.
 
 local Assert = require("tests.support.Assert")
+local AnimationClip = require("libs.assets.src.model.AnimationClip")
+local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 local FieldPlayer = require("libs.hgss.src.actors.FieldPlayer")
 local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
 local FieldTransitionProfile = require("libs.hgss.src.transition.FieldTransitionProfile")
+local MapProps = require("libs.hgss.src.world.MapProps")
+local Matrix4 = require("libs.math.src.Matrix4")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
+local ModelInstance = require("libs.hgss.src.presentation.ModelInstance")
+local NitroModelFixture = require("tests.support.NitroModelFixture")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
 
 local T = { tests = {} }
@@ -262,6 +268,101 @@ function T.tests.escalator_source_lifecycle_orders_effects_and_pause_ownership()
   )
   Assert.isTrue(eventIndex(events, "resume") < eventIndex(events, "resolve"))
   Assert.isTrue(eventIndex(events, "stop:SEQ_SE_DP_ESUKA") < eventIndex(events, "resolve"))
+end
+
+local function realEscalatorProp(runtimeMap, fieldX, fieldZ)
+  local clip = NitroModelFixture.doorOpenClip()
+  clip.id = "fixture:escalator"
+  clip.name = "Escalator"
+  clip.semanticNames = { AnimationClip.ROLES.ESCALATOR }
+  local instance = ModelInstance.new(NitroModelFixture.doorDefinition({ clip }))
+  local wx, wz = FieldGrid.tileCenterToWorld(fieldX, fieldZ)
+  local props = MapProps.new({
+    placements = {
+      {
+        placementIndex = 1,
+        modelKey = "fixture:escalator",
+        transform = Matrix4.translate(wx, 0, wz),
+      },
+    },
+    instances = { [1] = instance },
+    doorTiles = {},
+  })
+  return assert(props:propAt(runtimeMap, fieldX, fieldZ)), instance
+end
+
+-- The escalator clip is a source one-shot: the transition must request a
+-- single pass so the real prop player reaches completion on the generated
+-- frame count, both on the source wait and after the map swap. A looping
+-- playback never completes and leaves the locked transition at full black.
+function T.tests.escalator_transition_completes_with_real_one_shot_props()
+  local sourceMap = { mapId = 61, coordinateOrigin = { x = 0, z = 0 } }
+  local destinationMap = { mapId = 60, coordinateOrigin = { x = 0, z = 0 } }
+  local sourceProp, sourceInstance = realEscalatorProp(sourceMap, 4, 4)
+  local destinationProp, destinationInstance = realEscalatorProp(destinationMap, 4, 4)
+  local stepCount = 0
+  local player = {
+    motion = "idle",
+    animationPaused = false,
+    pauseTransitionAnimation = function(self)
+      self.animationPaused = true
+    end,
+    resumeTransitionAnimation = function(self)
+      self.animationPaused = false
+    end,
+    beginTransitionStep = function(self)
+      self.motion = "walking"
+      stepCount = 0
+      return true
+    end,
+    updateFixed = function(self)
+      stepCount = stepCount + 1
+      if stepCount >= 2 then
+        self.motion = "idle"
+      end
+      return true
+    end,
+  }
+  local transition = FieldTransition.new({
+    loader = {
+      requestWarp = function()
+        return true
+      end,
+    },
+    player = player,
+    escalatorAt = function(runtimeMap)
+      return runtimeMap == sourceMap and sourceProp or destinationProp
+    end,
+    resolveDestination = function()
+      return {
+        destinationMap = destinationMap,
+        fieldX = 4,
+        fieldZ = 4,
+        surfaceId = 0,
+        worldY = 0,
+      }
+    end,
+    prepare = function(result)
+      return result
+    end,
+    commit = function() end,
+  })
+  transition:start(sourceMap, {
+    warp = { index = 0, destinationMapId = 60, destinationWarpId = 0, x = 4, z = 4 },
+    transition = { mode = "fixed", profile = FieldTransitionProfile.ESCALATOR },
+  }, "east")
+  for _ = 1, 512 do
+    if transition.phase == FieldTransition.PHASES.idle then
+      break
+    end
+    transition:updateFixed()
+    sourceInstance:updateFixed()
+    destinationInstance:updateFixed()
+    transition:updateSourceFrame()
+  end
+  Assert.equal(transition.phase, FieldTransition.PHASES.idle, "the escalator transition must unlock and complete")
+  Assert.isFalse(transition.locked, "completion releases the input lock")
+  Assert.isFalse(player.animationPaused, "completion releases the player animation pause")
 end
 
 function T.tests.escalator_step_failure_releases_owned_animation_pause()

@@ -4016,7 +4016,8 @@ for selector = 40, 44 do
     role = "trainer-transition",
     messageRoute = "transition/trainer-name",
     record = { palette = member, character = member + 1, cell = member + 2, animation = member + 3 },
-    background = { palette = 0xd7, character = 0xd8, maps = { 0xd9, 0xda } },
+    background = { palette = 0xd7, character = 0xd8, maps = { 0xd9, 0xda, 0xdd } },
+    nameWindow = { palette = 0x10 },
     message = { archive = "NARC_msgdata_msg", member = 189, stringId = 0, name = "trainer" },
   })
 end
@@ -4152,6 +4153,8 @@ end
 addTransitionResource(0xd8, "texture", { 40, 41, 42, 43, 44 })
 addTransitionResource(0xd9, "map", { 40, 41, 42, 43, 44 })
 addTransitionResource(0xda, "map", { 40, 41, 42, 43, 44 })
+addTransitionResource(0xdd, "map", { 40, 41, 42, 43, 44 })
+addTransitionResource(0x10, "palette", { 40, 41, 42, 43, 44 })
 
 -- The first overlay-120 callback group uses distinct sprite and BG paths.
 for _, selector in ipairs({ 0, 1, 2, 3, 4, 5 }) do

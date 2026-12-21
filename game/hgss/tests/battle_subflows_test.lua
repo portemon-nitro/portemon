@@ -2538,6 +2538,37 @@ function T.learning_learn_page_shows_pp_like_retail()
   flows:dispose()
 end
 
+-- The forget page previews the incoming move (selectedMove 4) through
+-- PrintForgetMovePage: an unlearned move has no current PP on the mon,
+-- so its detail PP reads the catalog base PP for both counts, while a
+-- held move keeps showing its current PP.
+function T.learning_forget_page_shows_incoming_base_pp_and_held_current_pp()
+  local flows = coordinator(nil, { monCatalog = learnMoveCatalog() })
+  local intent = learnIntent(1)
+  intent.request.currentMoves[1].pp = 17
+  Assert.isTrue(flows:open(intent), "learning opens")
+  Assert.isTrue(flows:activateControl("learn:4"), "the incoming row takes its tap")
+  flows:tick()
+  settleWrapperPress(flows)
+  local view = flows:status().childView --[[@as table<string, unknown>]]
+  Assert.equal(view.partyPage, "forget_move", "the incoming row previews on the forget page")
+  local byRole = learnWindowsByRole(view)
+  Assert.equal(byRole["pp-value"].text, "15/15", "the incoming preview shows its base PP")
+  Assert.equal(byRole["pp-value"].currentCount, 15, "the incoming preview counts its base PP as current")
+  Assert.isTrue(flows:activateControl("back"), "Back takes its tap")
+  flows:tick()
+  settleWrapperPress(flows)
+  Assert.equal(flows:status().childView.partyPage, "learn_move", "Back returns to the learn page")
+  Assert.isTrue(flows:activateControl("learn:0"), "the held row takes its tap")
+  flows:tick()
+  settleWrapperPress(flows)
+  view = flows:status().childView --[[@as table<string, unknown>]]
+  Assert.equal(view.partyPage, "forget_move", "the held row previews on the forget page")
+  byRole = learnWindowsByRole(view)
+  Assert.equal(byRole["pp-value"].text, "17/35", "the held preview shows its current PP over its maximum")
+  flows:dispose()
+end
+
 -- Staged page sprite anchors under test: every coordinate differs from
 -- the hardcoded retail fallback so the manifest path proves itself.
 local STAGED_SPRITE_SECTION = {

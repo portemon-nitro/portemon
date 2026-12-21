@@ -90,6 +90,33 @@ local function withGame(fn, options)
   end
 end
 
+-- Count every screen-fade request the production fade controller receives
+-- during a Kurt interaction: the selector opens over the visible field
+-- with no fade-out before it and no fade-in after it, so the count stays
+-- zero from the talk through the end of the conversation.
+local function fadeRecorderFor(game)
+  local fade = assert(game.runtime.screenFade, "the production field runtime owns the script screen fade")
+  local recorder = game.kurtFadeRecorder
+  if recorder == nil or recorder.fade ~= fade then
+    recorder = { fade = fade, count = 0 }
+    local startFade = fade.startFade
+    fade.startFade = function(self, spec)
+      recorder.count = recorder.count + 1
+      return startFade(self, spec)
+    end
+    game.kurtFadeRecorder = recorder
+  end
+  return recorder
+end
+
+local function assertNoFadeRequested(game)
+  Assert.equal(
+    fadeRecorderFor(game).count,
+    0,
+    "Kurt's interaction requests no screen fade: the selector presents over the visible field"
+  )
+end
+
 local function tapDirection(game, direction)
   game.runtime:press(direction)
   game:step()
@@ -151,6 +178,7 @@ local function finishKurtPickup(game)
     then
       local errors = game:recordsForScript(KURT_SCRIPT, "script.error")
       Assert.equal(#errors, 0, "Kurt's generated pickup continuation completes without a script fault")
+      assertNoFadeRequested(game)
       return
     end
     if game:snapshot().dialogue.modal then
@@ -192,6 +220,7 @@ local function talkToKurt(game)
     end
   end
   Assert.notNil(standing, "the production map has a reachable tile beside Kurt")
+  fadeRecorderFor(game)
   game:pressAction()
   Assert.equal(game:interaction().actorId, actorId, "the field interaction targets Kurt")
   Assert.equal(game:interaction().scriptId, KURT_SCRIPT, "Kurt runs his generated source script")
@@ -215,6 +244,15 @@ local function advanceToKurtSelector(game)
     if host ~= nil and host:status() ~= nil then
       local errors = game:recordsForScript(KURT_SCRIPT, "script.error")
       Assert.equal(#errors, 0, "Kurt's generated script reaches the selector without a script fault")
+      Assert.isFalse(
+        game.runtime.screenFade:isOpaque(),
+        "the active Kurt selector presents over the visible field, not the retained black cover"
+      )
+      Assert.isNil(
+        game.runtime.screenFade:presentationOverlay(),
+        "no script fade overlay paints over the active Kurt selector"
+      )
+      assertNoFadeRequested(game)
       host:setPresentationReady(assert(host:activeHandle()), true)
       return host
     end
@@ -364,6 +402,7 @@ finishKurtConversation = function(game)
       )
     end
     if game.runtime.scripts.scheduler:foregroundScriptId() == nil and not game:snapshot().dialogue.modal then
+      assertNoFadeRequested(game)
       return
     end
     if game:snapshot().dialogue.modal then

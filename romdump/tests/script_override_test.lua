@@ -90,6 +90,34 @@ function T.tests.production_registry_keeps_vanilla_generated_resources_outside_i
   end
 end
 
+-- Both Kurt entries that reach the Apricorn Box selector (the ordinary
+-- conversation and the first-meeting entry it falls through to) open it
+-- over the visible field: the override layer replaces each generated
+-- base, keeps the selector step, and requests no screen fade.
+function T.tests.kurt_box_overrides_keep_the_selector_without_any_screen_fade()
+  local registry = Registry.new()
+  ScriptLoader.installOverrides(registry, productionFs())
+  local function collectOps(value, ops)
+    if type(value) ~= "table" then
+      return
+    end
+    if type(value.op) == "string" then
+      ops[value.op] = true
+    end
+    for _, child in pairs(value) do
+      collectOps(child, ops)
+    end
+  end
+  for _, id in ipairs({ "vanilla.hgss.scr_seq.0874.script_001", "vanilla.hgss.scr_seq.0874.script_005" }) do
+    local resource = assert(registry:base(id), "the override layer installs " .. id)
+    local ops = {}
+    collectOps(resource.steps, ops)
+    Assert.isTrue(ops.apricorn_box_select == true, id .. " keeps the Apricorn Box selector step")
+    Assert.isTrue(ops.fade_screen == nil, id .. " requests no screen fade")
+    Assert.isTrue(ops.wait_fade == nil, id .. " waits on no screen fade")
+  end
+end
+
 function T.tests.map_intents_match_the_compiler_canonical_id()
   local expected = "vanilla.hgss.scr_seq.0842.script_001"
   Assert.equal(ScriptCompiler.publicId(842, 1), expected)

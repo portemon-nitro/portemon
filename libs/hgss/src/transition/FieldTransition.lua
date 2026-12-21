@@ -461,7 +461,7 @@ local function beginProfileMotion(self, phase)
       "escalator player resume required"
     )
     assert(self.player and type(self.player.beginTransitionStep) == "function", "escalator step required")
-    self.escalator:play(ESCALATOR_ROLE)
+    self.escalator:play(ESCALATOR_ROLE, { loopMode = "once" })
     self.player:pauseTransitionAnimation()
     self.ownsPlayerAnimationPause = true
     local direction = phase == "exit" and self.facing or self.destinationFacing

@@ -8,6 +8,9 @@ local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local GymMechanism = require("libs.hgss.src.field.GymMechanism")
 local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
+local MapProps = require("libs.hgss.src.world.MapProps")
+local ModelDefinition = require("libs.hgss.src.presentation.ModelDefinition")
+local ModelInstance = require("libs.hgss.src.presentation.ModelInstance")
 
 local T = {}
 
@@ -423,6 +426,156 @@ function T.the_switch_flip_commits_its_bit_and_waits_for_its_own_sound()
     host.mechanism:begin("switch", { switchNumber = 2 })
   end)
   Assert.equal(err.code, FieldErrors.FIELD_GYM_MECHANISM_INVALID)
+end
+
+-- The Azalea gym switch props: four source models whose two animation
+-- slots are the switch state. Model 117 is placed three times and shares
+-- its animation selection across every placement.
+local AZALEA_SWITCH_PLACEMENTS = { 115, 116, 117, 117, 117, 122 }
+
+local function azaleaClip(id, category)
+  local tracks = category == "joint" and { { target = 0, targetIndex = 0 } } or { { target = "surface" } }
+  return {
+    id = id,
+    name = id,
+    category = category,
+    kind = category == "joint" and "trs" or "pattern",
+    frameCount = 2,
+    tracks = tracks,
+    semanticNames = {},
+    compiled = {},
+  }
+end
+
+local function azaleaInstance(memberId)
+  local category = (memberId == 115 or memberId == 116) and "joint" or "material"
+  return ModelInstance.new(ModelDefinition.new({
+    key = string.format("indoor:%d:fixture", memberId),
+    nodes = { { index = 0 } },
+    meshes = { { id = 0, nodeIndex = 0, materialIndex = 0 } },
+    materials = { {
+      id = 0,
+      name = "surface",
+      alphaMode = "opaque",
+      baseColor = { r = 255, g = 255, b = 255, a = 255 },
+      polygonAlpha = 255,
+    } },
+    animations = {
+      azaleaClip(string.format("%d-0", memberId), category),
+      azaleaClip(string.format("%d-1", memberId), category),
+    },
+  }))
+end
+
+local function newAzaleaProps(withInstances)
+  local placements, instances = {}, {}
+  for index, memberId in ipairs(AZALEA_SWITCH_PLACEMENTS) do
+    placements[index] = {
+      placementIndex = index,
+      modelKey = string.format("indoor:%d:fixture", memberId),
+    }
+    if withInstances ~= false then
+      instances[index] = azaleaInstance(memberId)
+    end
+  end
+  return MapProps.new({ placements = placements, instances = instances, doorTiles = {} })
+end
+
+local function attachmentIds(prop)
+  local instance = prop and prop.instance
+  if instance == nil then
+    return {}
+  end
+  local out = {}
+  for _, category in ipairs({ "joint", "material" }) do
+    for _, handle in ipairs(instance.animationState:attachments(category)) do
+      out[#out + 1] = handle.clip.id
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+local function memberAttachmentIds(props, memberId)
+  local out = {}
+  for _, placement in ipairs(props.placements) do
+    if tonumber(placement.modelKey:match("^indoor:(%d+):")) == memberId then
+      for _, id in ipairs(attachmentIds(props:prop(placement.placementIndex))) do
+        out[#out + 1] = id
+      end
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+local function assertAzaleaPropStates(props, lowBit, highBit, label)
+  Assert.deepEqual(memberAttachmentIds(props, 115), { "115-" .. highBit }, label .. ": wire 115 animates its high-bit state")
+  Assert.deepEqual(memberAttachmentIds(props, 122), { "122-" .. highBit }, label .. ": lever 122 animates its high-bit state")
+  Assert.deepEqual(memberAttachmentIds(props, 116), { "116-" .. lowBit }, label .. ": wire 116 animates its low-bit state")
+  Assert.deepEqual(memberAttachmentIds(props, 117), {
+    "117-" .. lowBit,
+    "117-" .. lowBit,
+    "117-" .. lowBit,
+  }, label .. ": every lever 117 placement animates its low-bit state")
+end
+
+-- The source map init attaches exactly one of each switch prop's two
+-- animation slots from the saved mask, so a rope never draws both states.
+function T.azalea_map_load_restores_switch_props_from_the_saved_mask()
+  for mask = 0, 3 do
+    local props = newAzaleaProps(true)
+    local host = newHost({ union = union("azalea", { endpoints = { 0, 1, 2, 7 }, switchMask = mask }) })
+    host.mechanism:bindMap({ mapId = 180, mapProps = props })
+    assertAzaleaPropStates(props, mask % 2, math.floor(mask / 2), "mask " .. mask)
+  end
+
+  local props = newAzaleaProps(true)
+  local host = newHost({ union = union("azalea", { endpoints = { 0, 1, 2, 7 }, switchMask = 3 }) })
+  host.mechanism:bindMap({ mapId = 180, mapProps = props })
+  assertAzaleaPropStates(props, 1, 1, "mask 3 before init")
+  host.mechanism:initialize("azalea")
+  Assert.equal(host.state:switchMask(), 0, "gym init installs the source zero mask")
+  assertAzaleaPropStates(props, 0, 0, "after gym init")
+end
+
+-- The source switch flip removes the prior source animation record and
+-- attaches the new one on that switch's own wire and lever models only.
+function T.azalea_switch_flip_animates_only_its_own_wire_and_lever_props()
+  local props = newAzaleaProps(true)
+  local host = newHost({ union = union("azalea", { endpoints = { 0, 1, 2, 7 }, switchMask = 0 }) })
+  host.mechanism:bindMap({ mapId = 180, mapProps = props })
+  assertAzaleaPropStates(props, 0, 0, "loaded mask 0")
+
+  host.switchSettled = true
+  host.mechanism:begin("switch", { switchNumber = 0 })
+  Assert.equal(host.state:switchMask(), 1, "switch 0 flips the low bit")
+  assertAzaleaPropStates(props, 1, 0, "after switch 0")
+  Assert.equal(host.mechanism:step(), "complete")
+
+  host.mechanism:begin("switch", { switchNumber = 1 })
+  Assert.equal(host.state:switchMask(), 3, "switch 1 flips the high bit")
+  assertAzaleaPropStates(props, 1, 1, "after switch 1")
+  Assert.equal(host.mechanism:step(), "complete")
+
+  host.mechanism:begin("switch", { switchNumber = 0 })
+  Assert.equal(host.state:switchMask(), 2, "switch 0 flips the low bit back")
+  assertAzaleaPropStates(props, 0, 1, "after the second switch 0")
+  Assert.equal(host.mechanism:step(), "complete")
+end
+
+-- A non-rendering map owns placements without live instances; the switch
+-- mechanism still commits its saved bits and sound without visuals.
+function T.azalea_switch_flip_is_inert_without_presentation()
+  local props = newAzaleaProps(false)
+  local host = newHost({ union = union("azalea", { endpoints = { 0, 1, 2, 7 }, switchMask = 0 }) })
+  host.mechanism:bindMap({ mapId = 180, mapProps = props })
+  host.switchSettled = true
+  host.mechanism:begin("switch", { switchNumber = 1 })
+  Assert.equal(host.state:switchMask(), 2, "the saved bit still toggles")
+  Assert.deepEqual(memberAttachmentIds(props, 115), {}, "a headless wire presents no animation")
+  Assert.deepEqual(memberAttachmentIds(props, 122), {}, "a headless lever presents no animation")
+  Assert.equal(host.mechanism:step(), "complete")
 end
 
 -- A selector whose source table carries no route completes at once: the script

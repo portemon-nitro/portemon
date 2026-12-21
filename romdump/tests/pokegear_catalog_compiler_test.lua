@@ -180,6 +180,37 @@ function T.phonebook_records_decode_to_native_struct_names()
   Assert.deepEqual(contact.sortWeights, { 1, 55, 30, 0 }, "all four sort bytes compile as sort weights")
 end
 
+-- Compiled contacts carry their map header's wild encounter member
+-- beside the header id: phone chatter reads encounter slots by that
+-- member, never by the header identity itself.
+function T.compiled_contacts_carry_their_maps_wild_encounter_member()
+  local PokegearCatalogCompiler = require("romdump.src.digest.ui.PokegearCatalogCompiler")
+  local decoded, err = PokegearCatalogCompiler.decodePhonebook(phonebookBytes({
+    structRecord({
+      id = 10,
+      type = 0,
+      trainerClass = 2,
+      trainerId = 8,
+      mapId = 34,
+      gift = 45,
+      phoneScriptIfLocal = 29,
+      greetingMsgSet = 0,
+      rematchWeekday = 1,
+      rematchTimeOfDay = 1,
+      randomCallGroup = 1,
+    }),
+  }))
+  Assert.notNil(decoded, "a trainer phonebook must decode: " .. tostring(err and err.message or err))
+  assert(decoded ~= nil, "trainer phonebook decoded above")
+  local contact = decoded.contacts[1]
+  Assert.equal(contact.mapId, 34, "the phonebook halfword names the map header")
+  Assert.equal(
+    contact.wildEncounterMemberId,
+    3,
+    "the contact carries its header wild encounter member (Route 30)"
+  )
+end
+
 -- Trainer contacts carry their own generic header tables: every row
 -- stays a four-number gate tuple, and mutating the compiled rows never
 -- touches the shared producer tables.

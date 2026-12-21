@@ -529,6 +529,13 @@ local function checkCatalog(value)
           {}
         )
       end
+      if not isInteger(contact.wildEncounterMemberId) or contact.wildEncounterMemberId < 0 then
+        return fail(
+          PokegearAssetSchema.ERROR.SHAPE_INVALID,
+          label .. ".wildEncounterMemberId must name its map's wild encounter member",
+          {}
+        )
+      end
       local class = contact.class
       if type(class) ~= "table" then
         return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".class must carry a native class rule", {})

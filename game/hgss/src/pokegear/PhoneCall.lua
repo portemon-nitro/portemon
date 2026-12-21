@@ -726,18 +726,30 @@ function PhoneCall:_genericGatePasses(session, row, defKind)
   error({ code = failure.code, message = failure.message, context = failure.context, domain = "phone" })
 end
 
--- Draws the generic chatter species pair behind script types 1 and 2:
--- the caller's own party mon and the map encounter slot, exactly like
--- the Generic handler buffers species 10 and 11. The keys publish
--- through the world species buffer the text resolver reads.
+-- The source "no wild encounter table" member identity (ENCDATA_NA):
+-- a map header carrying it has no encounter table to read.
+local NO_ENCOUNTER_MEMBER = 255
+-- The species key behind slot 11 for such a caller: the source
+-- encounter draw returns SPECIES_RATTATA without reading a table.
+local NO_TABLE_ENCOUNTER_KEY = "RATTATA"
+
+-- Draws the generic chatter species pair behind script type 1: the
+-- caller's own party mon and the map encounter slot, exactly like
+-- the Generic handler buffers species 10 and 11. Script type 2
+-- buffers no species. The keys publish through the world species
+-- buffer the text resolver reads.
 ---@param session table<string, unknown>
 function PhoneCall:_drawGenericSpecies(session)
   local record = session.record --[[@as table<string, unknown>]]
   local world = session.world --[[@as table<string, unknown>]]
   local trainerId = record.trainerId
   assert(type(trainerId) == "number", "generic chatter reads the caller trainer number")
-  local mapId = record.mapId
-  assert(type(mapId) == "number", "generic chatter reads the caller map")
+  -- Encounter tables key by the caller map header's wild encounter
+  -- member, never by the header id the phonebook record carries: the
+  -- two number spaces differ, and the header id reads an unrelated
+  -- map's slots (or an empty table's NONE species) behind slot 11.
+  local memberId = record.wildEncounterMemberId
+  assert(type(memberId) == "number", "generic chatter reads the caller wild encounter member")
   local trainerClass = record.trainerClass
   assert(type(trainerClass) == "number", "generic chatter reads the caller class")
   local facts = session.facts --[[@as table<string, unknown>]]
@@ -747,19 +759,32 @@ function PhoneCall:_drawGenericSpecies(session)
   assert(type(partyFor) == "function", "generic chatter reads trainer parties through the world")
   local party = partyFor(world, trainerId)
   assert(type(party) == "table" and #party > 0, "trainer parties carry species for phone chatter")
-  local slotsFor = world.encounterSpecies
-  assert(type(slotsFor) == "function", "generic chatter reads encounter slots through the world")
-  local band = timeOfDay == 0 and "morning" or (timeOfDay == 1 and "day" or "night")
-  local slots = slotsFor(world, mapId, band, trainerClass)
-  assert(type(slots) == "table" and #slots > 0, "encounter tables carry slots for phone chatter")
   local random = self._random
-  local pickA, pickB
+  local pickA
   if type(random) == "table" and type(random.lc) == "function" then
     pickA = random:lc("generic-species") % #party
-    pickB = random:lc("generic-species") % #slots
   else
     pickA = math.random(0, #party - 1)
-    pickB = math.random(0, #slots - 1)
+  end
+  local encounterKey
+  if memberId == NO_ENCOUNTER_MEMBER then
+    -- The caller map header carries no wild encounter table, so the
+    -- source draw buffers Rattata and never reads one; asking the
+    -- encounter catalog for member 255 would fail the call instead.
+    encounterKey = NO_TABLE_ENCOUNTER_KEY
+  else
+    local slotsFor = world.encounterSpecies
+    assert(type(slotsFor) == "function", "generic chatter reads encounter slots through the world")
+    local band = timeOfDay == 0 and "morning" or (timeOfDay == 1 and "day" or "night")
+    local slots = slotsFor(world, memberId, band, trainerClass)
+    assert(type(slots) == "table" and #slots > 0, "encounter tables carry slots for phone chatter")
+    local pickB
+    if type(random) == "table" and type(random.lc) == "function" then
+      pickB = random:lc("generic-species") % #slots
+    else
+      pickB = math.random(0, #slots - 1)
+    end
+    encounterKey = slots[pickB + 1]
   end
   local buffer = self._messages.speciesStaging
   if type(buffer) ~= "table" then
@@ -771,7 +796,7 @@ function PhoneCall:_drawGenericSpecies(session)
     session.contact --[[@as string]]
   ] = {
     a = party[pickA + 1],
-    b = slots[pickB + 1],
+    b = encounterKey,
   }
 end
 
@@ -779,7 +804,7 @@ end
 -- gate wins with its script; a nil/none terminator stops the scan and
 -- reports the empty script; falling off the end reports the last
 -- examined row, exactly like PhoneScriptGeneric_GetScriptIdInternal.
--- Script types 1 and 2 draw the chatter species pair first.
+-- Script type 1 draws the chatter species pair first.
 ---@param session table<string, unknown>
 ---@param rows table<integer, table<integer, integer>> eight header rows
 function PhoneCall:_resolveGenericHeaders(session, rows)
@@ -800,7 +825,7 @@ function PhoneCall:_resolveGenericHeaders(session, rows)
     then
       session.scriptId = lastID
       session.scriptType = lastType
-      if lastType == 1 or lastType == 2 then
+      if lastType == 1 then
         self:_drawGenericSpecies(session)
       end
       return
@@ -808,7 +833,7 @@ function PhoneCall:_resolveGenericHeaders(session, rows)
   end
   session.scriptId = lastID
   session.scriptType = lastType
-  if lastType == 1 or lastType == 2 then
+  if lastType == 1 then
     self:_drawGenericSpecies(session)
   end
 end

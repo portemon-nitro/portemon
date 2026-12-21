@@ -327,9 +327,17 @@ function PokegearCatalogCompiler.decodePhonebook(bytes)
     end
     seen[key] = true
     -- The caller landmark resolves the contact map's header section
-    -- (MapHeader_GetMapSec) here, so runtime never reads map headers.
+    -- (MapHeader_GetMapSec) and wild encounter member here, so runtime
+    -- never reads map headers. The encounter member is the header's own
+    -- encounter-table identity, never the header id: the two number
+    -- spaces differ, and keying encounter tables by header id reads an
+    -- unrelated map's slots (or an empty table's NONE species).
     local header = MapReference.byId[mapId]
-    if type(header) ~= "table" or type(header.mapSectionNativeId) ~= "number" then
+    if
+      type(header) ~= "table"
+      or type(header.mapSectionNativeId) ~= "number"
+      or type(header.wildEncounterMemberId) ~= "number"
+    then
       return nil,
         Errors.new(
           PokegearCatalogCompiler.ERROR.PHONEBOOK_INVALID,
@@ -347,6 +355,7 @@ function PokegearCatalogCompiler.decodePhonebook(bytes)
       trainerId = trainerId,
       mapId = mapId,
       mapSectionNativeId = header.mapSectionNativeId,
+      wildEncounterMemberId = header.wildEncounterMemberId,
       gift = gift,
       phoneScriptIfLocal = phoneScriptIfLocal,
       greetingMsgSet = greetingMsgSet,
