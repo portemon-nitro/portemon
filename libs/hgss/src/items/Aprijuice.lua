@@ -110,6 +110,21 @@ end
 
 Aprijuice.PRESET_COUNT = #PRESETS
 
+-- The source flavor total behind stand pricing and record validity:
+-- the flavor sum capped at one hundred.
+---@param flavors table<string, integer>
+---@return integer
+function Aprijuice.flavorTotal(flavors)
+  local total = 0
+  for _, value in ipairs(nativeFlavors(flavors)) do
+    total = total + value
+  end
+  if total > 100 then
+    return 100
+  end
+  return total
+end
+
 -- Source flavor strength levels by amount for ranking entry types 0, 1, 2.
 ---@param entryType integer ranking entry position (0, 1, or 2)
 ---@param value integer flavor amount
@@ -218,6 +233,7 @@ function Aprijuice.rank(record)
       end
       entries[1] = plainStat(Aprijuice.MIXED, top, strength)
       entries[2] = plainStat(Aprijuice.NONE, pairsList[2].value, 0)
+      entries[3] = plainStat(Aprijuice.NONE, pairsList[3].value, 0)
     else
       entries[1] = pack(pairsList[1], 0)
       entries[2] = pack(pairsList[2], 1)
@@ -301,11 +317,32 @@ function Aprijuice.mix(state)
     if reduce then
       mildness = mildness >= 10 and mildness - 10 or 0
     end
+    -- The source total is a u8 accumulator, so sums past 255 wrap
+    -- before the hundred-total comparison.
+    total = total % 256
     if action ~= 5 and total > 100 then
       values[maxIndex] = values[maxIndex] - (total - 100)
     end
   end
   return { flavors = semanticFlavors(values), mildness = mildness, servings = 3 }
+end
+
+-- Rounds a value to single precision the way the source float penalty
+-- expression evaluates: each operation rounds to a 24-bit mantissa.
+---@param value number
+---@return number
+local function singlePrecision(value)
+  if value == 0 then
+    return 0
+  end
+  local mantissa, exponent = math.frexp(value)
+  local scaled = mantissa * 16777216 -- 2^24
+  local rounded = math.floor(scaled)
+  local fraction = scaled - rounded
+  if fraction > 0.5 or (fraction == 0.5 and rounded % 2 == 1) then
+    rounded = rounded + 1
+  end
+  return math.ldexp(rounded, exponent - 24)
 end
 
 -- The signed party modifiers one feeding of a juice record grants: the
@@ -337,13 +374,17 @@ function Aprijuice.modifiers(record)
   end
   mods[statB] = math.floor(amountB * 3 / 2)
   local total = amountA + amountB
+  -- Source penalty truncates a single-precision product to u8; exact
+  -- rational arithmetic differs by one in the mildness bracket where
+  -- the float factor sits just below its decimal value.
   local penalty
   if mildness == 255 then
-    penalty = math.floor(total / 10)
+    penalty = math.floor(singlePrecision(singlePrecision(0.1) * total))
   elseif mildness >= 200 then
-    penalty = math.floor(total / 5)
+    penalty = math.floor(singlePrecision(singlePrecision(0.2) * total))
   else
-    penalty = math.floor(total * (10 - math.floor(mildness / 25)) / 10)
+    local factor = singlePrecision(1 - singlePrecision(singlePrecision(0.1) * math.floor(mildness / 25)))
+    penalty = math.floor(singlePrecision(total * factor))
   end
   local weakest = order[5]
   mods[weakest] = mods[weakest] - penalty

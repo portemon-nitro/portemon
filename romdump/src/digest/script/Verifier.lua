@@ -110,6 +110,7 @@ local BLOCKING_OPS = {
   bank_transaction = true,
   apricorn_tree_anim = true,
   apricorn_box_select = true,
+  juice_stand_launch = true,
   caught_all_unown_letters = true,
   set_party_deoxys_form = true,
   celebi_time_travel = true,

@@ -2388,4 +2388,22 @@ function T.sampled_frames_hold_prefix_and_loop_origins_with_visual_offsets()
   Assert.equal(leafHits, 1, "single-frame playbacks draw once at any tick")
 end
 
+function T.performance_pane_draws_one_sheen_sparkle_per_projected_count()
+  local family = manifest()
+  local function sparkleCount(contest)
+    local record = facts({ performance = performanceRows(), contest = contest })
+    local graphics = drawWithChrome(family, record, "performance", "main", { spriteTick = 0 })
+    local count = 0
+    for _, rectangle in ipairs(graphics.rectangles) do
+      if rectangle.w ~= SummaryRenderer.PANE_WIDTH then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  Assert.equal(sparkleCount({ sheen = 0, sheenSparkles = 0 }), 0, "no sheen draws no sparkles")
+  Assert.equal(sparkleCount({ sheen = 255, sheenSparkles = 12 }), 12, "full sheen draws twelve sparkles")
+  Assert.equal(sparkleCount({ sheen = 128, sheenSparkles = 6 }), 6, "mid sheen draws its truncated sparkle count")
+end
+
 return { tests = T }

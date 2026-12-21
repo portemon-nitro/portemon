@@ -61,7 +61,7 @@ end
 -- snapshot values without touching saves, the catalog, or the RNG.
 
 local SNAPSHOT_KEYS =
-  "contextKey,iconKey,identity,indicators,info,isEgg,memo,moves,performance,pictureKey,portraitSelector,revision,ribbons,roster,skills,slot,slotCount"
+  "contest,contextKey,iconKey,identity,indicators,info,isEgg,memo,moves,performance,pictureKey,portraitSelector,revision,ribbons,roster,skills,slot,slotCount"
 local MOVE_ROW_KEYS = "accuracyText,category,description,key,kind,moveSlot,name,powerText,pp,ppMax,ppUps,type"
 local DISPLAY_ORDER = { "speed", "power", "skill", "stamina", "jump" }
 local SOURCE_INDEX = { power = 0, skill = 1, speed = 2, jump = 3, stamina = 4 }
@@ -1184,6 +1184,52 @@ function T.shared_performance_calculation_matches_the_source_vector()
   local nextDay = Performance.calculate(mon, 1, modifiers, form)
   Assert.equal(nextDay.speed.stars, 5, "speed follows the explicit day through its source digit position")
   Assert.equal(nextDay.stamina.stars, 2, "stamina follows the explicit day through its source digit position")
+end
+
+function T.contest_sheen_projects_with_its_sparkle_count_from_the_mon()
+  local catalog = CatalogFixture.makeCatalog()
+  local service = openService(catalog, 0x5EE1E001)
+  gift(service, "CHIKORITA", 5)
+  gift(service, "TOTODILE", 5)
+  local function contestFor(slot, sheen)
+    setMon(service, slot, function(mon)
+      mon.contest.sheen = sheen
+    end)
+    return buildFacts(service, slot).contest
+  end
+  Assert.deepEqual(contestFor(0, 0), { sheen = 0, sheenSparkles = 0 }, "no sheen shows no sparkles")
+  Assert.deepEqual(contestFor(0, 255), { sheen = 255, sheenSparkles = 12 }, "full sheen shows twelve sparkles")
+  Assert.deepEqual(contestFor(0, 128), { sheen = 128, sheenSparkles = 6 }, "mid sheen truncates through the source shift")
+  Assert.deepEqual(contestFor(0, 21), { sheen = 21, sheenSparkles = 0 }, "a low sheen truncates below one sparkle")
+  Assert.deepEqual(contestFor(0, 22), { sheen = 22, sheenSparkles = 1 }, "the next sheen step reaches one sparkle")
+  local boxed = contestFor(1, 255)
+  Assert.deepEqual(boxed, { sheen = 255, sheenSparkles = 12 }, "the second subject reads its own sheen")
+  Assert.deepEqual(contestFor(0, 0), { sheen = 0, sheenSparkles = 0 }, "the first subject keeps its own sheen apart")
+  local first = service:partyMon(0)
+  local second = service:partyMon(1)
+  local detached = {
+    partyCount = function()
+      return 2
+    end,
+    partyRevision = function()
+      return 41
+    end,
+    partyMon = function(_, index)
+      return index == 0 and first or second
+    end,
+    catalog = function()
+      return catalog
+    end,
+    derive = function(_, mon)
+      return service:derive(mon)
+    end,
+  }
+  local detachedFacts = SummaryModel.build(detached, 1, SummaryPresentationFixture.context(1), SummaryPresentationFixture.manifest())
+  Assert.deepEqual(
+    detachedFacts.contest,
+    { sheen = 255, sheenSparkles = 12 },
+    "a detached subject reads its own sheen rather than a party row"
+  )
 end
 
 return { tests = T }

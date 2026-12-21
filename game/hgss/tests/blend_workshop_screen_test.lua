@@ -147,6 +147,7 @@ local function fixture(options)
     presentationDisplay = state.display,
   }
   local opts = {
+    standOfferIndex = options.standOfferIndex,
     measureDisplay = function()
       return state.display
     end,
@@ -369,10 +370,6 @@ local function walletOf(status)
   return assert(viewOf(status).wallet, "the workshop view carries the live wallet balance")
 end
 
-local function confirmationOf(status)
-  return assert(viewOf(status).confirmation, "the workshop confirmation view carries its review")
-end
-
 local function quoteAt(view, offerIndex)
   for _, offer in ipairs(assert(view.offers, "the supplier view carries preset quotes")) do
     if offer.index == offerIndex then
@@ -397,35 +394,20 @@ local function recipientRow(status, slot0)
   return nil
 end
 
-local function reachConfirm(child, source, offerIndex, slot0)
+local function reachRecipient(child)
   for _ = 1, 24 do
     local status = child:status()
     local stage = viewOf(status).stage
-    if stage == "confirm" then
-      local confirmation = confirmationOf(status)
-      Assert.equal(confirmation.offerIndex, offerIndex, "the review keeps its selected domain offer identity")
-      Assert.equal(confirmation.slot, slot0, "the review keeps its selected recipient slot")
+    if stage == "recipient" then
       return status
     end
     if stage == "dashboard" then
-      if source == "own" then
-        activateTarget(child, actionIs("ownServe"), "the own serving control", "recipient")
-      else
-        activateTarget(child, actionIs("openSupply"), "the supply control", "supply")
-      end
-    elseif stage == "supply" then
-      activateTarget(child, function(action)
-        return action.kind == "selectPreset" and action.offerIndex == offerIndex
-      end, "the preset " .. tostring(offerIndex) .. " offer", "recipient")
-    elseif stage == "recipient" then
-      activateTarget(child, function(action)
-        return action.kind == "selectRecipient" and action.slot == slot0
-      end, "recipient slot " .. tostring(slot0), "confirm")
+      activateTarget(child, actionIs("ownServe"), "the own serving control", "recipient")
     else
-      error("cannot reach confirmation from workshop stage " .. tostring(stage), 0)
+      error("cannot reach the recipient picker from workshop stage " .. tostring(stage), 0)
     end
   end
-  error("the workshop confirmation flow did not settle", 0)
+  error("the workshop recipient flow did not settle", 0)
 end
 
 local function focusPathTo(token, startFocusId, predicate)
@@ -513,6 +495,7 @@ function T.dashboard_adds_once_for_pointer_and_focus_and_refuses_full_or_empty_s
     return action.kind == "add" and action.ingredientKey == "YLW_APRICORN"
   end, "the Yellow add control")
   _ = ylwToken
+  _ = ylwBefore
 
   activateTarget(child, function(action)
     return action.kind == "add" and action.ingredientKey == "RED_APRICORN"
@@ -555,24 +538,18 @@ function T.dashboard_adds_once_for_pointer_and_focus_and_refuses_full_or_empty_s
   Assert.equal(#mixerOf(full).queue, 5, "five queued ingredients fill the mixer queue")
   Assert.equal(stockQuantity(full, "RED_APRICORN"), 0, "five adds spend five Red Apricorns")
   Assert.equal(stockQuantity(full, "YLW_APRICORN"), 1, "a stocked ingredient remains visible while the queue is full")
-  Assert.isNil(
-    findTarget(full, function(action)
-      return action.kind == "add"
-    end),
-    "the full queue disables every ingredient add control"
-  )
-  local fullPlan = planOf(full)
-  local ylwRow = stockRow(full, "YLW_APRICORN")
-  _ = ylwRow
-  local oldYlwTarget = assert(ylwBefore, "the earlier Yellow control was captured")
-  local oldX, oldY = hostPoint(fullPlan, oldYlwTarget)
+  local ylwFull = requireTarget(full, function(action)
+    return action.kind == "add" and action.ingredientKey == "YLW_APRICORN"
+  end, "the Yellow add control on a full queue")
+  Assert.isTrue(ylwFull.touchable == true, "a stocked ingredient stays activatable while the queue is full")
   local beforeFullClick = state.service:capture()
-  clickPoint(child, oldX, oldY)
-  Assert.deepEqual(
-    state.service:capture(),
-    beforeFullClick,
-    "a tap where the full-queue add control stood changes nothing"
-  )
+  local refusedFull = activateTarget(child, function(action)
+    return action.kind == "add" and action.ingredientKey == "YLW_APRICORN"
+  end, "the Yellow add control on a full queue")
+  Assert.equal(viewOf(refusedFull).message, "Blend queue is full.", "a full-queue add explains the refusal")
+  Assert.deepEqual(state.service:capture(), beforeFullClick, "a full-queue refusal changes no service state")
+  Assert.equal(#mixerOf(refusedFull).queue, 5, "a full-queue refusal leaves the queue unchanged")
+  Assert.equal(stockQuantity(refusedFull, "YLW_APRICORN"), 1, "a full-queue refusal debits no stock")
   child:dispose()
 end
 
@@ -609,22 +586,6 @@ function T.pending_progress_and_servings_stay_distinct_and_inspection_is_read_on
   Assert.equal(mixerOf(opened).mixProgress, 0, "the empty pending queue has no progress")
   Assert.deepEqual(mixerOf(opened).flavors, { power = 20, stamina = 0, skill = 0, jump = 0, speed = 10 })
 
-  activateTarget(child, function(action)
-    return action.kind == "add" and action.ingredientKey == "RED_APRICORN"
-  end, "the Red add control")
-  local pending = waitFor(child, function(status)
-    return #mixerOf(status).queue == 1 and stockQuantity(status, "RED_APRICORN") == 0
-  end, "the add queues the pending ingredient")
-  Assert.equal(mixerOf(pending).servings, 3, "pending ingredients coexist with existing servings")
-  Assert.equal(mixerOf(pending).mixProgress, 0, "a newly queued mix starts at zero progress")
-
-  state.service:noteAprijuiceSteps(40)
-  child:updateFixed({})
-  local progressed = assertStageAdmission(child:status(), "dashboard")
-  Assert.equal(mixerOf(progressed).mixProgress, 40, "the view refreshes admitted step progress")
-  Assert.equal(mixerOf(progressed).servings, 3, "pending progress keeps the existing servings")
-  Assert.equal(mixerOf(progressed).mixState, 1, "an unfinished mix keeps the truthful persisted completion state")
-
   local beforeInspect = state.service:capture()
   local partyBefore = state.mons:capture()
   local inspected = activateTarget(child, actionIs("inspect"), "the inspect control", "inspect")
@@ -641,8 +602,24 @@ function T.pending_progress_and_servings_stay_distinct_and_inspection_is_read_on
   Assert.deepEqual(state.mons:capture(), partyBefore, "inspection never mutates the party owner")
 
   local returned = activateTarget(child, actionIs("back"), "the inspect back control", "dashboard")
-  Assert.equal(mixerOf(returned).mixProgress, 40, "returning keeps the read-only state intact")
   Assert.deepEqual(state.service:capture(), beforeInspect, "back from inspection changes nothing")
+
+  activateTarget(child, function(action)
+    return action.kind == "add" and action.ingredientKey == "RED_APRICORN"
+  end, "the Red add control")
+  local pending = waitFor(child, function(status)
+    return #mixerOf(status).queue == 1 and stockQuantity(status, "RED_APRICORN") == 0
+  end, "the add queues the pending ingredient")
+  Assert.equal(mixerOf(pending).servings, 3, "pending ingredients coexist with existing servings")
+  Assert.equal(mixerOf(pending).mixProgress, 0, "a newly queued mix starts at zero progress")
+  Assert.isNil(findTarget(pending, actionIs("inspect")), "a pending queue withdraws the inspect control")
+
+  state.service:noteAprijuiceSteps(40)
+  child:updateFixed({})
+  local progressed = assertStageAdmission(child:status(), "dashboard")
+  Assert.equal(mixerOf(progressed).mixProgress, 40, "the view refreshes admitted step progress")
+  Assert.equal(mixerOf(progressed).servings, 3, "pending progress keeps the existing servings")
+  Assert.equal(mixerOf(progressed).mixState, 1, "an unfinished mix keeps the truthful persisted completion state")
   child:dispose()
 end
 
@@ -724,7 +701,7 @@ local function ownModifiers(state)
   return Aprijuice.modifiers(offer)
 end
 
-function T.own_serving_recipient_review_commit_cancel_and_result_flow()
+function T.own_serving_recipient_feed_cancel_and_result_flow()
   local child, state = openAt({
     money = 1000,
     monCount = 2,
@@ -760,32 +737,19 @@ function T.own_serving_recipient_review_commit_cancel_and_result_flow()
 
   requireTarget(backToDashboard, actionIs("ownServe"), "the own serving control")
   activateTarget(child, actionIs("ownServe"), "the own serving control", "recipient")
-  local confirmStatus = activateTarget(child, function(action)
+  local commitTarget, _, commitPlan = requireTarget(child:status(), function(action)
     return action.kind == "selectRecipient" and action.slot == 0
-  end, "recipient slot 0", "confirm")
-  local review = confirmationOf(confirmStatus)
-  Assert.equal(review.offerIndex, Aprijuice.OWN_INDEX, "the review uses the domain own offer identity")
-  Assert.equal(review.slot, 0, "the review names the selected party slot")
-  Assert.equal(state.mons:partyAprijuice(0).power, 0, "reviewing consumes nothing")
-  Assert.equal(state.profile.money, 1000, "reviewing an own serving costs nothing")
-
-  local recipientAgain = activateTarget(child, actionIs("back"), "the confirm back control", "recipient")
-  _ = recipientAgain
-  activateTarget(child, function(action)
-    return action.kind == "selectRecipient" and action.slot == 0
-  end, "recipient slot 0", "confirm")
-
-  local commitTarget, _, commitPlan = requireTarget(child:status(), actionIs("commit"), "the commit control")
+  end, "the recipient slot 0 control")
   local commitX, commitY = hostPoint(commitPlan, commitTarget)
   local moodBefore = state.mons:partyMon(0).mood
   pointerDown(child, "touch:commit", commitX, commitY)
   pointerUp(child, "touch:commit", commitX, commitY)
-  -- Replayed releases of the same press must not commit twice.
+  -- Replayed releases of the same press must not feed twice.
   pointerUp(child, "touch:commit", commitX, commitY)
   local resultStatus = waitForStage(child, "result", "the own serving presents its committed result")
   local expectedModifiers = ownModifiers(state)
   Assert.deepEqual(state.mons:partyAprijuice(0), expectedModifiers, "the committed own serving writes its modifiers")
-  Assert.equal(state.mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 20), "the recipient mood rises once")
+  Assert.equal(state.mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 30), "the recipient mood rises once")
   Assert.equal(state.mons:partyAprijuice(1).power, 0, "the other party member keeps its zero row")
   Assert.equal(state.service:aprijuiceState().servings, 2, "one own serving is consumed once")
   Assert.equal(state.profile.money, 1000, "serving the player's own juice costs nothing")
@@ -796,9 +760,11 @@ function T.own_serving_recipient_review_commit_cancel_and_result_flow()
   Assert.deepEqual(result.aprijuice, expectedModifiers, "the result reports the committed modifiers")
   Assert.isTrue(result.charged == nil or result.charged == 0, "the own result reports no charge")
 
-  local continued = activateTarget(child, actionIs("continue"), "the result continue control", "dashboard")
-  Assert.equal(mixerOf(continued).servings, 2, "continuing returns to the refreshed dashboard")
-  Assert.isNil(viewOf(continued).result, "the dashboard carries no stale result")
+  local continued = activateTarget(child, actionIs("continue"), "the result continue control", "recipient")
+  Assert.equal(mixerOf(continued).servings, 2, "continuing returns to the picker with the remaining servings")
+  Assert.isNil(viewOf(continued).result, "the picker carries no stale result")
+  local backToDashboard = activateTarget(child, actionIs("back"), "the recipient back control", "dashboard")
+  Assert.equal(mixerOf(backToDashboard).servings, 2, "backing out of the picker keeps the remaining servings")
   child:dispose()
 end
 
@@ -836,143 +802,60 @@ function T.own_serving_and_recipient_controls_disable_when_unavailable()
   child:dispose()
 end
 
-function T.supplier_requires_exact_funds_and_commits_the_quoted_preset_without_touching_own_mix()
-  local child, state = openAt({
-    money = 249,
-    monCount = 2,
-    apricorns = { YLW_APRICORN = 1 },
-    juice = {
-      flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 0 },
-      mildness = 30,
-      servings = 3,
-      mixState = 1,
-    },
-  })
-  assertStageAdmission(child:status(), "dashboard")
-  local supply = activateTarget(child, actionIs("openSupply"), "the supply control", "supply")
-  local view = viewOf(supply)
-  Assert.equal(walletOf(supply), 249, "the supplier shows the live wallet")
-  local revision = mixerOf(supply).revision
-  for index = 0, Aprijuice.PRESET_COUNT - 1 do
-    local quote = assert(quoteAt(view, index), "the supplier lists preset " .. index)
-    Assert.equal(quote.price, 250, "solo preset " .. index .. " carries its flat price")
-    Assert.equal(quote.revision, revision, "the quote captures the current mixer revision")
-    Assert.deepEqual(quote.offer, state.service:aprijuiceOffer(index), "the quote carries the domain offer record")
-  end
-  Assert.isNil(quoteAt(view, Aprijuice.OWN_INDEX), "the supplier never offers the own blend")
-
-  local dashboard = activateTarget(child, actionIs("back"), "the supply back control", "dashboard")
-  Assert.equal(walletOf(dashboard), 249, "browsing and leaving the supplier never charges")
-  activateTarget(child, actionIs("openSupply"), "the supply control", "supply")
-
-  local beforeOwn = state.service:aprijuiceState()
-  local beforeParty = state.mons:capture()
-  local confirmStatus = reachConfirm(child, "preset", 2, 0)
-  local confirmation = confirmationOf(confirmStatus)
-  Assert.equal(confirmation.offerIndex, 2, "the review names the quoted preset")
-  Assert.equal(confirmation.slot, 0, "the review names the selected recipient")
-  local reason = confirmation.reason
-    or confirmation.blockedReason
-    or confirmation.message
-    or viewOf(confirmStatus).reason
-    or viewOf(confirmStatus).refusal
-  Assert.isTrue(
-    type(reason) == "string" and reason ~= "",
-    "an unaffordable review explains why confirmation is unavailable"
-  )
-  Assert.isNil(findTarget(confirmStatus, actionIs("commit")), "insufficient funds disable the confirmation control")
-  Assert.equal(state.profile.money, 249, "reviewing an unaffordable preset charges nothing")
-  Assert.deepEqual(state.service:aprijuiceState(), beforeOwn, "reviewing leaves the own mixer intact")
-  Assert.deepEqual(state.mons:capture(), beforeParty, "reviewing leaves the party intact")
-
-  local recipientStage = activateTarget(child, actionIs("back"), "the confirm back control", "recipient")
-  Assert.isNil(findTarget(recipientStage, actionIs("commit")), "leaving the review cannot charge")
-  local supplyAgain = activateTarget(child, actionIs("back"), "the recipient back control", "supply")
-  Assert.equal(walletOf(supplyAgain), 249, "backing out of the unaffordable review charges nothing")
-
-  state.profile.money = 250
-  child:updateFixed({})
-  local freshSupply = assertStageAdmission(child:status(), "supply")
-  Assert.equal(walletOf(freshSupply), 250, "the refreshed supplier shows the exact balance")
-  local readyConfirm = reachConfirm(child, "preset", 2, 0)
-  requireTarget(readyConfirm, actionIs("commit"), "the affordable commit control")
-  local moodBefore = state.mons:partyMon(0).mood
-  local ownBefore = state.service:aprijuiceState()
-  local resultStatus = activateTarget(child, actionIs("commit"), "the commit control", "result")
-  local expectedModifiers = Aprijuice.modifiers(state.service:aprijuiceOffer(2))
-  Assert.equal(state.profile.money, 0, "a successful purchase charges exactly the quoted price")
-  Assert.deepEqual(state.mons:partyAprijuice(0), expectedModifiers, "the paid serving writes its modifiers")
-  Assert.equal(state.mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 20), "the recipient mood rises once")
-  local ownAfter = state.service:aprijuiceState()
-  Assert.deepEqual(ownAfter.flavors, ownBefore.flavors, "a paid preset never changes the own flavors")
-  Assert.deepEqual(ownAfter.queue, ownBefore.queue, "a paid preset never touches the own queue")
-  Assert.equal(ownAfter.servings, ownBefore.servings, "a paid preset never consumes an own serving")
-  Assert.equal(ownAfter.mildness, ownBefore.mildness, "a paid preset never ages the own juice")
-  local result = assert(viewOf(resultStatus).result, "the result stage exposes the committed purchase")
-  Assert.equal(result.offerIndex, 2, "the result names the purchased preset")
-  Assert.equal(result.slot, 0)
-  Assert.equal(result.charged, 250, "the result reports the exact committed charge")
-  Assert.equal(result.servings, 3, "the result reports the unchanged own servings")
-  Assert.deepEqual(result.aprijuice, expectedModifiers, "the result reports the committed modifiers")
-
-  local backAtSupply = activateTarget(child, actionIs("continue"), "the result continue control", "supply")
-  Assert.equal(walletOf(backAtSupply), 0, "continuing returns to the refreshed supplier")
-  Assert.isTrue(
-    mixerOf(backAtSupply).revision > ownBefore.revision,
-    "the purchase publication advances the service revision"
-  )
-  Assert.isNil(findTarget(backAtSupply, actionIs("commit")), "the supplier leaves the review state after continuing")
-  child:dispose()
-end
-
-function T.stale_quote_and_reordered_recipient_refresh_without_spending_or_consuming()
-  -- Stale quote: the domain revision moves while a confirmation is held.
+function T.stale_stand_choice_and_reordered_recipient_refresh_without_spending_or_consuming()
+  local juice = {
+    flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 0 },
+    mildness = 30,
+    servings = 3,
+    mixState = 1,
+  }
+  -- Stale choice: the mixer revision moves while a press is held.
   local quoteChild, quoteState = openAt({
     money = 1000,
     monCount = 1,
+    standOfferIndex = 1,
     apricorns = { YLW_APRICORN = 1 },
-    juice = {
-      flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 0 },
-      mildness = 30,
-      servings = 3,
-      mixState = 1,
-    },
+    juice = juice,
   })
-  local confirm = reachConfirm(quoteChild, "preset", 1, 0)
-  local commitTarget, _, plan = requireTarget(confirm, actionIs("commit"), "the commit control")
-  local hostX, hostY = hostPoint(plan, commitTarget)
+  assertStageAdmission(quoteChild:status(), "recipient")
+  local recipientTarget, _, plan = requireTarget(quoteChild:status(), function(action)
+    return action.kind == "selectRecipient" and action.slot == 0
+  end, "recipient slot 0")
+  local hostX, hostY = hostPoint(plan, recipientTarget)
   pointerDown(quoteChild, "touch:quote", hostX, hostY)
   Assert.isTrue(
     quoteState.service:queueApricornForJuice("YLW_APRICORN"),
-    "an external mixer change advances the quote revision while the press is held"
+    "an external mixer change advances the mixer revision while the press is held"
   )
   pointerUp(quoteChild, "touch:quote", hostX, hostY)
-  Assert.equal(quoteState.profile.money, 1000, "a stale quote never charges the wallet")
-  Assert.equal(quoteState.mons:partyAprijuice(0).power, 0, "a stale quote never writes a party row")
+  Assert.equal(quoteState.profile.money, 1000, "a stale choice never charges the wallet")
+  Assert.equal(quoteState.mons:partyAprijuice(0).power, 0, "a stale choice never writes a party row")
   local staleMix = quoteState.service:aprijuiceState()
-  Assert.equal(staleMix.servings, 3, "a stale quote never consumes an own serving")
+  Assert.equal(staleMix.servings, 3, "a stale choice never consumes an own serving")
   Assert.equal(staleMix.queue[1], "YLW_APRICORN", "the external pending ingredient remains queued")
-  Assert.isNil(viewOf(quoteChild:status()).result, "a stale quote publishes no committed result")
-  reachConfirm(quoteChild, "preset", 1, 0)
-  local resultChild = activateTarget(quoteChild, actionIs("commit"), "the commit control", "result")
-  Assert.equal(quoteState.profile.money, 750, "the deliberate fresh confirmation charges once")
-  Assert.equal(viewOf(resultChild).result.charged, 250, "the committed result reports the charge")
-  Assert.equal(quoteState.service:aprijuiceState().servings, 3, "the paid purchase still leaves own servings intact")
+  Assert.isNil(viewOf(quoteChild:status()).result, "a stale choice publishes no committed result")
+  local resultChild = activateTarget(quoteChild, function(action)
+    return action.kind == "selectRecipient" and action.slot == 0
+  end, "recipient slot 0", "result")
+  Assert.equal(quoteState.profile.money, 1000, "the stand screen itself never charges the wallet")
+  Assert.isTrue(
+    viewOf(resultChild).result.charged == nil or viewOf(resultChild).result.charged == 0,
+    "the stand result reports no screen-side charge"
+  )
+  Assert.equal(quoteState.service:aprijuiceState().servings, 3, "the stand feeding leaves own servings intact")
   quoteChild:dispose()
 
-  -- Stale/reordered recipient: the party swaps while a confirmation is held.
+  -- Reordered recipient: the party swaps while a press is held.
   local recipientChild, recipientState = openAt({
     money = 1000,
     monCount = 2,
-    juice = {
-      flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 0 },
-      mildness = 0,
-      servings = 3,
-      mixState = 1,
-    },
+    standOfferIndex = 0,
+    juice = juice,
   })
-  local reorderedConfirm = reachConfirm(recipientChild, "preset", 0, 0)
-  local reorderedTarget, _, reorderedPlan = requireTarget(reorderedConfirm, actionIs("commit"), "the commit control")
+  assertStageAdmission(recipientChild:status(), "recipient")
+  local reorderedTarget, _, reorderedPlan = requireTarget(recipientChild:status(), function(action)
+    return action.kind == "selectRecipient" and action.slot == 0
+  end, "recipient slot 0")
   local reorderX, reorderY = hostPoint(reorderedPlan, reorderedTarget)
   pointerDown(recipientChild, "touch:recipient", reorderX, reorderY)
   local partyRevisionBeforeSwap = recipientState.mons:partyRevision()
@@ -982,18 +865,19 @@ function T.stale_quote_and_reordered_recipient_refresh_without_spending_or_consu
     "reordering the party advances the party revision"
   )
   pointerUp(recipientChild, "touch:recipient", reorderX, reorderY)
-  Assert.equal(recipientState.profile.money, 1000, "a stale recipient confirmation never charges")
+  Assert.equal(recipientState.profile.money, 1000, "a stale recipient choice never charges")
   Assert.equal(recipientState.mons:partyAprijuice(0).power, 0, "the new slot occupant receives nothing on refusal")
   Assert.equal(recipientState.mons:partyAprijuice(1).power, 0, "the previous occupant receives nothing on refusal")
-  reachConfirm(recipientChild, "preset", 0, 0)
   local moodBefore = recipientState.mons:partyMon(0).mood
-  local resultStatus = activateTarget(recipientChild, actionIs("commit"), "the commit control", "result")
+  local resultStatus = activateTarget(recipientChild, function(action)
+    return action.kind == "selectRecipient" and action.slot == 0
+  end, "recipient slot 0", "result")
   local expectedModifiers = Aprijuice.modifiers(recipientState.service:aprijuiceOffer(0))
-  Assert.equal(recipientState.profile.money, 750, "the refreshed confirmation charges exactly once")
+  Assert.equal(recipientState.profile.money, 1000, "the refreshed stand choice charges nothing on screen")
   Assert.deepEqual(recipientState.mons:partyAprijuice(0), expectedModifiers, "the current slot-0 occupant is served")
   Assert.equal(recipientState.mons:partyAprijuice(1).power, 0, "the swapped-out occupant is untouched")
-  Assert.equal(recipientState.mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 20))
-  Assert.equal(viewOf(resultStatus).result.charged, 250)
+  Assert.equal(recipientState.mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 30))
+  _ = resultStatus
   recipientChild:dispose()
 end
 
@@ -1243,47 +1127,18 @@ function T.focus_is_visible_navigates_spatially_and_persists_or_relocates_determ
   end
   child:updateFixed({})
   local relocated = assertStageAdmission(child:status(), "dashboard")
-  Assert.equal(viewOf(relocated).focusId, "inspect", "a disabled focus relocates to the stable safe default")
+  Assert.equal(viewOf(relocated).focusId, "add:BLU_APRICORN", "a disabled focus relocates to the next available control in order")
   Assert.isNil(
     findTarget(relocated, actionIs("add", { ingredientKey = "RED_APRICORN" })),
     "the disabled add control disappears"
   )
 
   -- Rapid intentional stage changes accept the next input immediately without dead time.
-  activateTarget(child, actionIs("openSupply"), "the supply control", "supply")
-  local supply = assertStageAdmission(child:status(), "supply")
-  Assert.equal(viewOf(supply).focusId, "preset:0", "the supplier opens on its first enabled preset")
-  child:updateFixed({ { type = "navigate", direction = "down" } })
-  local movedPreset = assertStageAdmission(child:status(), "supply")
-  Assert.equal(viewOf(movedPreset).focusId, "preset:1", "down moves between visible preset rows")
-  child:updateFixed({ { type = "navigate", direction = "up" } })
-  Assert.equal(viewOf(child:status()).focusId, "preset:0", "up returns along the visible preset rows")
-  child:updateFixed({ { type = "cancel" } })
-  Assert.equal(
-    viewOf(child:status()).stage,
-    "dashboard",
-    "immediate cancel after navigation returns without a blackout"
-  )
-
-  -- Confirmation defaults to its non-destructive Back control and repeated confirms commit once.
-  local confirmStatus = reachConfirm(child, "preset", 0, 0)
-  Assert.equal(viewOf(confirmStatus).focusId, "back", "review opens on its non-destructive back control")
-  local walletBefore = state.profile.money
-  local custodyBefore = state.mons:partyAprijuice(0)
-  local moodBefore = state.mons:partyMon(0).mood
-  child:updateFixed({ { type = "confirm" } })
-  Assert.equal(viewOf(child:status()).stage, "recipient", "confirming the safe default backs out of review")
-  Assert.equal(state.profile.money, walletBefore, "the safe review default spends nothing")
-  Assert.deepEqual(state.mons:partyAprijuice(0), custodyBefore, "the safe review default writes no custody")
-  Assert.equal(state.mons:partyMon(0).mood, moodBefore, "the safe review default changes no mood")
-  local reviewAgain = activateTarget(child, actionIs("selectRecipient", { slot = 0 }), "the recipient again", "confirm")
-  Assert.equal(viewOf(reviewAgain).focusId, "back", "re-entering review restores the safe default")
-  child:updateFixed({ { type = "navigate", direction = "right" } })
-  Assert.equal(viewOf(child:status()).focusId, "commit", "right moves from back to the visible commit control")
-  child:updateFixed({ { type = "confirm" }, { type = "confirm" } })
-  local result = waitForStage(child, "result", "repeated confirmation publishes one committed result")
-  Assert.equal(state.profile.money, walletBefore - 250, "repeated activation charges exactly once")
-  Assert.equal(viewOf(result).stage, "result")
+  Assert.isNil(findTarget(relocated, actionIs("inspect")), "the pending queue withdraws inspection")
+  Assert.isNil(findTarget(relocated, actionIs("ownServe")), "the pending queue withdraws own serving")
+  local closeTarget, _, closePlan = requireTarget(relocated, actionIs("close"), "the close control")
+  clickTargetCoordinates(child, closeTarget, closePlan, "touch:close")
+  Assert.equal(child:status().open, false, "the close control closes immediately without a blackout")
   child:dispose()
 end
 
@@ -1312,11 +1167,8 @@ function T.identical_party_members_are_distinguished_by_one_based_slot_and_only_
   local firstMood = state.mons:partyMon(0).mood
   local secondMood = state.mons:partyMon(1).mood
 
-  local confirm =
-    activateTarget(child, actionIs("selectRecipient", { slot = 1 }), "the second identical recipient", "confirm")
-  local reviewTexts = textValues(assert(planToken(confirm), "the review publishes its plan"))
-  Assert.isTrue(hasText("To SAME (slot 2)", reviewTexts), "the review carries the chosen member's one-based slot")
-  local resultStatus = activateTarget(child, actionIs("commit"), "the commit control", "result")
+  local resultStatus =
+    activateTarget(child, actionIs("selectRecipient", { slot = 1 }), "the second identical recipient", "result")
   local resultTexts = textValues(assert(planToken(resultStatus), "the result publishes its plan"))
   Assert.isTrue(hasText("Served SAME (slot 2)", resultTexts), "the result carries the chosen member's one-based slot")
   local expected = Aprijuice.modifiers(assert(state.service:aprijuiceOffer(Aprijuice.OWN_INDEX)))
@@ -1327,7 +1179,7 @@ function T.identical_party_members_are_distinguished_by_one_based_slot_and_only_
     "the second identical member receives the committed modifiers"
   )
   Assert.equal(state.mons:partyMon(0).mood, firstMood, "the unchosen identical member keeps its mood")
-  Assert.equal(state.mons:partyMon(1).mood, Friendship.applyMood(secondMood, 20), "the chosen member's mood rises once")
+  Assert.equal(state.mons:partyMon(1).mood, Friendship.applyMood(secondMood, 30), "the chosen member's mood rises once")
   child:dispose()
 end
 
@@ -1432,13 +1284,10 @@ function T.presentation_override_keeps_stage_admission_and_rejected_candidate_re
     add = function() end,
     inspect = function() end,
     ownServe = function() end,
-    openSupply = function() end,
     close = function() end,
     acknowledge = function() end,
     back = function() end,
-    selectPreset = function() end,
     selectRecipient = function() end,
-    commit = function() end,
     continue = function() end,
   })
   local defaultSet = BlendWorkshopInterface.defaults(stubCommands)
@@ -1490,20 +1339,20 @@ function T.stage_boundary_batches_retire_the_suffix_and_accept_next_tick_input()
   local child, state =
     openAt({ apricorns = { RED_APRICORN = 4, YLW_APRICORN = 2 }, monCount = 1, juice = { servings = 3, mixState = 1 } })
   assertStageAdmission(child:status(), "dashboard")
-  activateTarget(child, actionIs("openSupply"), "the supply control", "supply")
-  Assert.equal(viewOf(child:status()).stage, "supply", "the supplier is open before the batch")
+  activateTarget(child, actionIs("inspect"), "the inspect control", "inspect")
+  Assert.equal(viewOf(child:status()).stage, "inspect", "inspection is open before the batch")
 
-  -- Two cancels in one batch retire the second after the first leaves supply.
+  -- Two cancels in one batch retire the second after the first leaves inspection.
   child:updateFixed({ { type = "cancel" }, { type = "cancel" } })
   local returned = assertStageAdmission(child:status(), "dashboard")
-  Assert.equal(viewOf(returned).stage, "dashboard", "the first cancel leaves the supplier")
+  Assert.equal(viewOf(returned).stage, "dashboard", "the first cancel leaves inspection")
   Assert.equal(returned.open, true, "the discarded cancel cannot close the dashboard")
   child:updateFixed({ { type = "cancel" } })
   Assert.equal(child:status().open, false, "a deliberate cancel in the next tick closes immediately")
   Assert.deepEqual(child:takeResult(), { kind = "closed" }, "the close publishes one ordinary result")
 
   -- Confirm on the safe focus followed by cancel retires the cancel in the same batch.
-  local confirmChild = openAt({ apricorns = { RED_APRICORN = 2 } })
+  local confirmChild = openAt({ apricorns = { RED_APRICORN = 2 }, juice = { servings = 3, mixState = 1 } })
   assertStageAdmission(confirmChild:status(), "dashboard")
   Assert.equal(viewOf(confirmChild:status()).focusId, "inspect", "the dashboard starts on inspect")
   confirmChild:updateFixed({ { type = "confirm" }, { type = "cancel" } })
@@ -1514,7 +1363,7 @@ function T.stage_boundary_batches_retire_the_suffix_and_accept_next_tick_input()
   confirmChild:dispose()
 
   -- A held pointer press followed by a keyboard stage change retires the later release.
-  local mixedChild, mixedState = openAt({ apricorns = { RED_APRICORN = 3 } })
+  local mixedChild, mixedState = openAt({ apricorns = { RED_APRICORN = 3 }, juice = { servings = 3, mixState = 1 } })
   local mixedOpened = assertStageAdmission(mixedChild:status(), "dashboard")
   local redTarget, _, mixedPlan =
     requireTarget(mixedOpened, actionIs("add", { ingredientKey = "RED_APRICORN" }), "the Red add control")
@@ -1538,7 +1387,7 @@ function T.stage_boundary_batches_retire_the_suffix_and_accept_next_tick_input()
   assertStageAdmission(mixedChild:status(), "dashboard")
   mixedChild:dispose()
 
-  -- A queued activation after commit is retired; the next tick's deliberate confirm advances.
+  -- A queued activation after feeding is retired; the next tick's deliberate confirm advances.
   local commitChild = openAt({
     money = 1000,
     monCount = 1,
@@ -1549,22 +1398,20 @@ function T.stage_boundary_batches_retire_the_suffix_and_accept_next_tick_input()
       mixState = 1,
     },
   })
-  reachConfirm(commitChild, "preset", 0, 0)
-  commitChild:updateFixed({ { type = "navigate", direction = "right" } })
-  Assert.equal(viewOf(commitChild:status()).focusId, "commit", "the review focuses commit before the batch")
+  reachRecipient(commitChild)
   commitChild:updateFixed({ { type = "confirm" }, { type = "navigate", direction = "right" }, { type = "confirm" } })
   local resultStatus = assertStageAdmission(commitChild:status(), "result")
   Assert.equal(viewOf(resultStatus).stage, "result", "the queued suffix cannot leave the committed result")
   Assert.equal(commitChild:status().open, true, "the committed result keeps the workshop open")
   commitChild:updateFixed({ { type = "confirm" } })
-  assertStageAdmission(commitChild:status(), "supply")
+  assertStageAdmission(commitChild:status(), "recipient")
   commitChild:dispose()
   child:dispose()
 end
 
 function T.focus_projection_is_coherent_during_rejection_and_stable_status_reads()
   -- Direct status after a focused target disappears publishes one coherent pair.
-  local child, state = openAt({ apricorns = { RED_APRICORN = 1 } })
+  local child, state = openAt({ apricorns = { RED_APRICORN = 1 }, juice = { servings = 3, mixState = 1 } })
   assertStageAdmission(child:status(), "dashboard")
   local addEvents =
     focusPathTo(assert(planToken(child:status())), "inspect", actionIs("add", { ingredientKey = "RED_APRICORN" }))
@@ -1574,7 +1421,7 @@ function T.focus_projection_is_coherent_during_rejection_and_stable_status_reads
   Assert.equal(viewOf(child:status()).focusId, "add:RED_APRICORN", "the Red add control holds focus")
   Assert.isTrue(state.service:queueApricornForJuice("RED_APRICORN"), "an external consume exhausts Red stock")
   local coherent = assertStageAdmission(child:status(), "dashboard")
-  Assert.equal(viewOf(coherent).focusId, "inspect", "the status reports the accepted fallback focus coherently")
+  Assert.equal(viewOf(coherent).focusId, "close", "the status reports the accepted fallback focus coherently")
   local token = assert(planToken(coherent))
   Assert.isNil(
     findTarget(coherent, actionIs("add", { ingredientKey = "RED_APRICORN" })),
@@ -1599,13 +1446,10 @@ function T.focus_projection_is_coherent_during_rejection_and_stable_status_reads
     add = function() end,
     inspect = function() end,
     ownServe = function() end,
-    openSupply = function() end,
     close = function() end,
     acknowledge = function() end,
     back = function() end,
-    selectPreset = function() end,
     selectRecipient = function() end,
-    commit = function() end,
     continue = function() end,
   })
   local defaultSet = BlendWorkshopInterface.defaults(stubCommands)
@@ -1699,7 +1543,7 @@ function T.focus_projection_is_coherent_during_rejection_and_stable_status_reads
   local returnOutsideStage = false
   local stageDefault = BlendWorkshopInterface.defaults(stubCommands)
   local supplyToken = BlendWorkshopMenuSurface.resolve({
-    stage = "supply",
+    stage = "recipient",
     stock = {
       { key = "RED_APRICORN", label = "Red", quantity = 1, canAdd = true },
       { key = "YLW_APRICORN", label = "Ylw", quantity = 0, canAdd = false },
@@ -1725,45 +1569,11 @@ function T.focus_projection_is_coherent_during_rejection_and_stable_status_reads
     },
     wallet = 1000,
     partyRevision = 1,
-    sourceOfferIndex = nil,
+    sourceOfferIndex = 8,
     queueFull = false,
     focusId = nil,
-    offers = {
-      {
-        index = 0,
-        price = 250,
-        revision = 1,
-        label = "Preset 1",
-        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
-      },
-      {
-        index = 1,
-        price = 250,
-        revision = 1,
-        label = "Preset 2",
-        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
-      },
-      {
-        index = 2,
-        price = 250,
-        revision = 1,
-        label = "Preset 3",
-        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
-      },
-      {
-        index = 3,
-        price = 250,
-        revision = 1,
-        label = "Preset 4",
-        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
-      },
-      {
-        index = 4,
-        price = 250,
-        revision = 1,
-        label = "Preset 5",
-        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
-      },
+    recipients = {
+      { slot = 0, name = "CHIKORITA", isEgg = false, eligible = true },
     },
   }, stubCommands)
   local function outsideStage(context, view)
@@ -1856,12 +1666,12 @@ function T.focus_projection_is_coherent_during_rejection_and_stable_status_reads
 end
 
 function T.cancel_navigates_back_before_closing_and_close_publishes_one_result()
-  local child, state = openAt({ apricorns = { RED_APRICORN = 2 } })
+  local child, state = openAt({ apricorns = { RED_APRICORN = 2 }, juice = { servings = 3, mixState = 1 } })
   assertStageAdmission(child:status(), "dashboard")
-  activateTarget(child, actionIs("openSupply"), "the supply control", "supply")
+  activateTarget(child, actionIs("inspect"), "the inspect control", "inspect")
 
   child:updateFixed({ { type = "cancel" } })
-  local returned = waitForStage(child, "dashboard", "cancel returns from the supplier to the dashboard")
+  local returned = waitForStage(child, "dashboard", "cancel returns from inspection to the dashboard")
   _ = returned
   Assert.isNil(child:takeResult(), "cancel inside a subview does not close the base application")
 

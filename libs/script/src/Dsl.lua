@@ -373,6 +373,14 @@ function M.apricornBoxSelect(spec)
   return op("apricorn_box_select", spec)
 end
 
+function M.juiceStandOffer(spec)
+  return op("juice_stand_offer", spec)
+end
+
+function M.juiceStandLaunch(spec)
+  return op("juice_stand_launch", spec)
+end
+
 function M.pcOpen(spec)
   assert(type(spec) == "table", "PC application spec must be a table")
   return op("pc_open", spec)

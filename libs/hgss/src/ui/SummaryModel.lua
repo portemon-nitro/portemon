@@ -165,6 +165,26 @@ local function pokerusKey(pokerus)
   return "cured"
 end
 
+-- Sheen sparkles follow the source count: none at zero sheen, twelve at
+-- full sheen, otherwise the twelve-twelfths of sheen truncated by the
+-- source right shift over a full byte.
+---@param mon table<string, unknown>
+---@return { sheen: integer, sheenSparkles: integer }
+local function projectContest(mon)
+  local contest = assert(mon.contest, "stored mons carry their contest values")
+  assert(type(contest) == "table", "contest values are records")
+  local sheen = assert(contest.sheen, "contest values carry sheen")
+  assert(type(sheen) == "number" and sheen % 1 == 0 and sheen >= 0 and sheen <= 255, "sheen is a byte")
+  ---@cast sheen integer
+  local sparkles = 0
+  if sheen == 255 then
+    sparkles = 12
+  elseif sheen > 0 then
+    sparkles = math.floor((12 * sheen) / 256)
+  end
+  return { sheen = sheen, sheenSparkles = sparkles }
+end
+
 ---@param markings unknown
 ---@return boolean[]
 local function projectMarkings(markings)
@@ -745,6 +765,7 @@ local function buildRich(reader, slot0, context, manifest, catalog, derive)
       moves = {},
       ribbons = projectRibbons(mon, context, manifest),
       performance = nil,
+      contest = projectContest(mon),
       indicators = nil,
     }
     local mask = assert(mon.shinyLeaves, "stored mons carry their leaf mask")
@@ -903,6 +924,7 @@ local function buildRich(reader, slot0, context, manifest, catalog, derive)
       ) or nil,
       ribbons = projectRibbons(mon, context, manifest),
       performance = projectPerformance(mon, selectedModifier(context, slot0, manifest), context, manifest),
+      contest = projectContest(mon),
       indicators = nil,
     }
     local mask = assert(mon.shinyLeaves, "stored mons carry their leaf mask")

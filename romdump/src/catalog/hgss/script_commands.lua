@@ -5778,6 +5778,9 @@ return {
     },
     [740] = {
       name = "ScrCmd_LaunchApricornBoxForJuice",
+      disposition = "supported",
+      feature = "apricorn",
+      classification = "native_wait",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -5785,6 +5788,9 @@ return {
     },
     [741] = {
       name = "ScrCmd_GetApricornJuiceOffer",
+      disposition = "supported",
+      feature = "apricorn",
+      classification = "continue_same_tick",
       widths = {
         [1] = 2,
         [2] = 2,

@@ -57,28 +57,7 @@ local function setBit(mask, index)
 end
 
 local JUICE_MIX_THRESHOLD = 100
-local JUICE_PRESET_PRICE = 250
-local JUICE_MOOD_ADJUSTMENT = 20
-
-local function sameValue(left, right)
-  if left == right then
-    return true
-  end
-  if type(left) ~= "table" or type(right) ~= "table" then
-    return false
-  end
-  for key, value in pairs(left) do
-    if not sameValue(value, right[key]) then
-      return false
-    end
-  end
-  for key in pairs(right) do
-    if left[key] == nil then
-      return false
-    end
-  end
-  return true
-end
+local JUICE_MOOD_ADJUSTMENT = 30
 
 local function ageJuiceSteps(juice, count)
   local total = juice.ageRemainder + count
@@ -558,6 +537,39 @@ function MartService:aprijuiceOffer(index)
   return nil
 end
 
+-- The juice-stand offer for one stand slot on one weekday. Solo play
+-- holds no stored link records, so the source record at slot arg + 5 is
+-- always empty and the weekly preset fallback (weekday + 2*arg) % 5 is
+-- the offer; the price is the source clamp of fanCount/10 plus twice
+-- the capped flavor total. The stand script charges this price itself.
+---@param arg integer stand slot (0, 1, or 2 in the source scripts)
+---@param weekday integer Sunday-based weekday (0..6)
+---@return { index: integer, price: integer, richness: integer, mildness: integer, fanCount: integer, flavors: table<string, integer> }
+function MartService:juiceStandOffer(arg, weekday)
+  assert(type(arg) == "number" and arg % 1 == 0 and arg >= 0, "juice stand slot must be a nonnegative integer")
+  assert(
+    type(weekday) == "number" and weekday % 1 == 0 and weekday >= 0 and weekday <= 6,
+    "juice stand weekday must stay inside the week"
+  )
+  local index = (weekday + 2 * arg) % Aprijuice.PRESET_COUNT
+  local preset = assert(Aprijuice.preset(index), "the weekly stand preset exists")
+  local richness = Aprijuice.flavorTotal(preset.flavors)
+  local price = math.floor(preset.fanCount / 10) + 2 * richness
+  if price < 100 then
+    price = 100
+  elseif price > 5000 then
+    price = 5000
+  end
+  return {
+    index = index,
+    price = price,
+    richness = richness,
+    mildness = preset.mildness,
+    fanCount = preset.fanCount,
+    flavors = preset.flavors,
+  }
+end
+
 -- Stages one consumed juice serving against the live party: validates
 -- the live offer, slot, revision, and egg state, computes the detached
 -- modifiers, adjusts the recipient mood within the supported signed
@@ -608,8 +620,9 @@ end
 -- serving adjustment. The player's own juice consumes exactly one serving
 -- in the same synchronous publication (the last serving clears flavors,
 -- mildness, and timers while any pending queue survives). Trusted preset
--- feeding never touches the own mixer or the wallet; paid supplier
--- purchases use their own guarded transaction. Every refusal writes nothing.
+-- feeding (the juice stand) never touches the own mixer or the wallet;
+-- the stand script charges its price after the screen closes. Every
+-- refusal writes nothing.
 ---@param index integer preset or own juice index
 ---@param slot0 integer zero-based party slot
 ---@param expectedPartyRevision integer
@@ -643,65 +656,6 @@ function MartService:feedAprijuice(index, slot0, expectedPartyRevision, monServi
   staged.preparation.publish()
   publishApricornCandidate(self, candidate)
   return { aprijuice = copy(staged.modifiers), servings = candidate.aprijuice.servings }
-end
-
--- Quotes one solo paid preset serving without mutating or reserving
--- anything: only an existing preset is offerable, and the flat price and
--- current mixer revision travel with a detached offer record.
----@param index integer
----@return { index: integer, price: integer, revision: integer, offer: { fanCount: integer, mildness: integer, flavors: table<string, integer> } }?
-function MartService:quoteAprijuicePurchase(index)
-  local offer = Aprijuice.preset(index)
-  if offer == nil then
-    return nil
-  end
-  return {
-    index = index,
-    price = JUICE_PRESET_PRICE,
-    revision = self._revision,
-    offer = offer,
-  }
-end
-
--- Purchases one quoted solo preset serving: validates the quote against
--- the live revision, authoritative preset and price, then stages the
--- recipient together with the wallet debit. A successful purchase charges
--- once, publishes the party and advances the service revision while
--- leaving the own mixer and stock untouched; every refusal writes nothing.
----@param index integer
----@param slot0 integer zero-based party slot
----@param expectedPartyRevision integer
----@param quote { index: integer, price: integer, revision: integer, offer: table<string, unknown> }
----@param monService table<string, unknown> the live mon service
----@return { aprijuice: table<string, integer>, servings: integer, charged: integer }|false
-function MartService:purchaseAprijuice(index, slot0, expectedPartyRevision, quote, monService)
-  if type(quote) ~= "table" or quote.index ~= index or quote.price ~= JUICE_PRESET_PRICE then
-    return false
-  end
-  if quote.revision ~= self._revision then
-    return false
-  end
-  local offer = Aprijuice.preset(index)
-  if offer == nil or not sameValue(quote.offer, offer) then
-    return false
-  end
-  local balance = self._profile.money
-  assert(integer(balance, 0, PlayerData.MAX_MONEY), "player money must be a valid balance")
-  if balance < JUICE_PRESET_PRICE then
-    return false
-  end
-  local staged = prepareJuiceConsumption(self, index, slot0, expectedPartyRevision, monService)
-  if staged == nil then
-    return false
-  end
-  if quote.revision ~= self._revision or not staged.preparation.isCurrent() then
-    return false
-  end
-  local candidate = copy(self._bucket)
-  staged.preparation.publish()
-  self._profile.money = balance - JUICE_PRESET_PRICE
-  publishApricornCandidate(self, candidate)
-  return { aprijuice = copy(staged.modifiers), servings = candidate.aprijuice.servings, charged = JUICE_PRESET_PRICE }
 end
 
 function MartService:processApricornDate(date)

@@ -545,19 +545,14 @@ function T.workshop_stages_draw_through_production_dispatch_with_stable_layout_g
   drawAndCheckStage(scope, owner, child, "inspect", 512, 384, images)
   activateTarget(child, actionIs("back"), "the inspect back control", "dashboard")
 
-  activateTarget(child, actionIs("openSupply"), "the supply control", "supply")
-  drawAndCheckStage(scope, owner, child, "supply", 512, 384, images)
-  activateTarget(child, actionIs("back"), "the supply back control", "dashboard")
-
   activateTarget(child, actionIs("ownServe"), "the own serving control", "recipient")
   drawAndCheckStage(scope, owner, child, "recipient", 512, 384, images)
   activateTarget(child, function(action)
     return action.kind == "selectRecipient" and action.slot == 0
-  end, "recipient slot 0", "confirm")
-  drawAndCheckStage(scope, owner, child, "confirm", 512, 384, images)
-  activateTarget(child, actionIs("commit"), "the commit control", "result")
+  end, "recipient slot 0", "result")
   drawAndCheckStage(scope, owner, child, "result", 512, 384, images)
-  activateTarget(child, actionIs("continue"), "the result continue control", "dashboard")
+  activateTarget(child, actionIs("continue"), "the result continue control", "recipient")
+  activateTarget(child, actionIs("back"), "the recipient back control", "dashboard")
   _ = inspected
 
   -- A wide display reflows the same logical controls through a larger pane.
@@ -600,7 +595,7 @@ function T.workshop_stages_draw_through_production_dispatch_with_stable_layout_g
 
   -- Stage contents are visually distinct (not one static dashboard for every mode).
   local distinct = 0
-  local names = { "dashboard", "inspect", "supply", "recipient", "confirm", "result" }
+  local names = { "dashboard", "inspect", "recipient", "result" }
   for index = 1, #names do
     local first = images[names[index]]
     local second = images[names[index == #names and 1 or index + 1]]
@@ -666,29 +661,18 @@ function T.keyboard_focus_marker_moves_visibly_and_confirm_executes_the_selected
   prepareWorkshop(owner, recipientMoved, "keyboard recipient moved")
   local recipientSecond = renderWithoutAllocation(scope, owner, recipientMoved, 512, 384, "recipient moved focus")
   Assert.isTrue(pixelDifference(recipientFocus, recipientSecond) > 100, "the recipient focus marker visibly moves")
-  child:updateFixed({ { type = "confirm" } })
-  local confirm = waitForStage(child, "confirm", "the focused second recipient opens the review")
-  Assert.equal(viewOf(confirm).focusId, "back", "the review opens on its non-destructive back control")
-  prepareWorkshop(owner, confirm, "keyboard confirm")
-  local confirmFocus = renderWithoutAllocation(scope, owner, confirm, 512, 384, "confirm focus")
-  child:updateFixed({ { type = "navigate", direction = "right" } })
-  local confirmMoved = child:status()
-  Assert.equal(viewOf(confirmMoved).focusId, "commit", "right moves the marker to the visible commit control")
-  prepareWorkshop(owner, confirmMoved, "keyboard confirm moved")
-  local confirmCommit = renderWithoutAllocation(scope, owner, confirmMoved, 512, 384, "commit focus")
-  Assert.isTrue(pixelDifference(confirmFocus, confirmCommit) > 100, "the confirmation focus marker visibly moves")
   local expected = require("libs.hgss.src.items.Aprijuice").modifiers(assert(state.service:aprijuiceOffer(8)))
   local firstMood = state.mons:partyMon(0).mood
   local secondMood = state.mons:partyMon(1).mood
   child:updateFixed({ { type = "confirm" } })
-  local result = waitForStage(child, "result", "the visibly focused commit executes the selected action")
+  local result = waitForStage(child, "result", "confirming the focused recipient feeds immediately")
   prepareWorkshop(owner, result, "keyboard result")
   local resultImage = renderWithoutAllocation(scope, owner, result, 512, 384, "result")
   Assert.isTrue(visiblePixels(resultImage) >= 256, "the committed result draws its visible content")
   Assert.deepEqual(state.mons:partyAprijuice(1), expected, "the visibly selected second recipient receives the serving")
   Assert.equal(state.mons:partyAprijuice(0).power, 0, "the unfocused first recipient keeps its zero custody")
   Assert.equal(state.mons:partyMon(0).mood, firstMood, "the unfocused first recipient is untouched")
-  Assert.equal(state.mons:partyMon(1).mood, Friendship.applyMood(secondMood, 20), "the visibly selected recipient mood rises once")
+  Assert.equal(state.mons:partyMon(1).mood, Friendship.applyMood(secondMood, 30), "the visibly selected recipient mood rises once")
   child:dispose()
 end
 

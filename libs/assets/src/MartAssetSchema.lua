@@ -178,9 +178,32 @@ function MartAssetSchema.assertCatalog(catalog)
       fail(CATALOG_ERROR, "cards must cover ownership indices 0..26", context)
     end
   end
-  checkSubjectMap(catalog.apricorns, CATALOG_ERROR, "apricorns", function(key, what)
-    stringValue(key, CATALOG_ERROR, what)
+  local apricornKeys = {}
+  checkSubjectMap(catalog.apricorns, CATALOG_ERROR, "apricorns", function(value, what)
+    stringValue(value, CATALOG_ERROR, what)
+    apricornKeys[#apricornKeys + 1] = what:sub(#"apricorns." + 1)
   end)
+  local expectedApricorns = {
+    RED_APRICORN = true,
+    YLW_APRICORN = true,
+    BLU_APRICORN = true,
+    GRN_APRICORN = true,
+    PNK_APRICORN = true,
+    WHT_APRICORN = true,
+    BLK_APRICORN = true,
+  }
+  if #apricornKeys ~= 7 then
+    fail(CATALOG_ERROR, "apricorns must cover exactly the seven Apricorn keys", context)
+  end
+  for _, key in ipairs(apricornKeys) do
+    if not expectedApricorns[key] then
+      fail(CATALOG_ERROR, "apricorns must cover exactly the seven Apricorn keys", context)
+    end
+    expectedApricorns[key] = nil
+  end
+  for _ in pairs(expectedApricorns) do
+    fail(CATALOG_ERROR, "apricorns must cover exactly the seven Apricorn keys", context)
+  end
   checkSubjectMap(catalog.seals, CATALOG_ERROR, "seals", function(seal, what)
     keys(seal, { displayItemKey = true, description = true }, CATALOG_ERROR, what)
     stringValue(seal.displayItemKey, CATALOG_ERROR, what .. ".displayItemKey")

@@ -45,6 +45,7 @@ local TASK_MODULES = {
   "libs.hgss.src.script.tasks.FollowerInteractionTask",
   "libs.hgss.src.script.tasks.PcApplicationTask",
   "libs.hgss.src.script.tasks.KurtApricornBoxTask",
+  "libs.hgss.src.script.tasks.JuiceStandTask",
   "libs.hgss.src.script.tasks.FollowerRecallTask",
   "libs.hgss.src.script.tasks.OverworldLifecycleTask",
   "libs.hgss.src.script.tasks.PropAnimationWaitTask",

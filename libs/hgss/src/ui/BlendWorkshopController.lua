@@ -1,5 +1,5 @@
 -- Fixed-tick semantic controller for the solo blend workshop: owns the
--- local stage, selections, captured review and committed result over the
+-- local stage, selections and committed result over the
 -- live Mart and mon services. Commands are bound once through the injected
 -- MenuInteraction; gameplay writes go only through the service operations.
 
@@ -40,18 +40,6 @@ local function copyValue(value)
   return copy
 end
 
-local function confirmationIdentity(offerIndex, slot, partyRevision, mixerRevision, price)
-  return tostring(offerIndex)
-    .. ":"
-    .. tostring(slot)
-    .. ":"
-    .. tostring(partyRevision)
-    .. ":"
-    .. tostring(mixerRevision)
-    .. ":"
-    .. tostring(price)
-end
-
 local function recipientName(mon, slot)
   local name = mon.nickname
   if type(name) ~= "string" or name == "" then
@@ -73,7 +61,8 @@ end
 ---@field private _localVersion integer local semantic state revision
 ---@field private _stage string? current workshop stage
 ---@field private _sourceOfferIndex integer? source domain offer identity
----@field private _confirmation table<string, unknown>? captured review transaction identity
+---@field private _standOfferIndex integer? juice-stand offer when opened by the stand script
+---@field private _standUsed boolean whether a stand serving was drunk
 ---@field private _result table<string, unknown>? committed serving result
 ---@field private _message string? latest refusal or status message
 ---@field private _closed boolean
@@ -93,11 +82,9 @@ function BlendWorkshopController.new(opts)
     "aprijuiceState",
     "apricornQuantity",
     "aprijuiceOffer",
-    "quoteAprijuicePurchase",
     "queueApricornForJuice",
     "acknowledgeAprijuiceCompletion",
     "feedAprijuice",
-    "purchaseAprijuice",
   }) do
     assert(type(service[method]) == "function", "blend workshop controller needs MartService." .. method)
   end
@@ -108,6 +95,15 @@ function BlendWorkshopController.new(opts)
   local profile = assert(opts.profile, "blend workshop controller requires the live profile")
   assert(type(profile) == "table", "blend workshop controller profile must be a record")
   assert(opts.effect == nil or type(opts.effect) == "function", "blend workshop effect must be a function")
+  if opts.standOfferIndex ~= nil then
+    assert(
+      type(opts.standOfferIndex) == "number"
+        and opts.standOfferIndex % 1 == 0
+        and opts.standOfferIndex >= 0
+        and service:aprijuiceOffer(opts.standOfferIndex) ~= nil,
+      "blend workshop stand offer must name an offerable juice"
+    )
+  end
   local menuInteraction = assert(opts.menuInteraction, "blend workshop controller requires its interaction owner")
   assert(type(menuInteraction.bindCommands) == "function", "blend workshop interaction must bind commands")
   local self = setmetatable({
@@ -118,9 +114,10 @@ function BlendWorkshopController.new(opts)
     _menuInteraction = menuInteraction,
     _menuCommands = nil,
     _localVersion = 0,
-    _stage = nil,
-    _sourceOfferIndex = nil,
-    _confirmation = nil,
+    _stage = opts.standOfferIndex ~= nil and "recipient" or nil,
+    _sourceOfferIndex = opts.standOfferIndex,
+    _standOfferIndex = opts.standOfferIndex,
+    _standUsed = false,
     _result = nil,
     _message = nil,
     _closed = false,
@@ -170,28 +167,12 @@ function BlendWorkshopController:_setMessage(message)
   self._localVersion = self._localVersion + 1
 end
 
----@param offerIndex integer
----@return string
-function BlendWorkshopController:_returnStageForSource(offerIndex)
-  if offerIndex == Aprijuice.OWN_INDEX then
-    if self._service:aprijuiceOffer(Aprijuice.OWN_INDEX) == nil then
-      return "dashboard"
-    end
-    return "recipient"
-  end
-  if self._service:quoteAprijuicePurchase(offerIndex) == nil then
-    return "supply"
-  end
-  return "recipient"
-end
-
 ---@param message string
 ---@param targetStage string?
-function BlendWorkshopController:_invalidateConfirmation(message, targetStage)
-  self._confirmation = nil
+function BlendWorkshopController:_refuseServing(message, targetStage)
   self._message = message
   if targetStage ~= nil then
-    if targetStage == "dashboard" or targetStage == "supply" then
+    if targetStage == "dashboard" then
       self._sourceOfferIndex = nil
     end
     self:_enterStage(targetStage)
@@ -200,8 +181,7 @@ function BlendWorkshopController:_invalidateConfirmation(message, targetStage)
 end
 
 -- Builds the detached semantic view for one owner/revision snapshot,
--- normalizing completion readiness and invalidating any review whose
--- captured revisions moved underneath it.
+-- normalizing completion readiness.
 ---@return table<string, unknown>
 function BlendWorkshopController:_view()
   assert(not self._disposed, "a disposed workshop has no view")
@@ -225,22 +205,10 @@ function BlendWorkshopController:_view()
   elseif stage == "readyNotice" and mixer.notice == nil then
     stage = "dashboard"
     self:_enterStage(stage)
-  elseif stage == "confirm" and self._confirmation == nil then
-    stage = "recipient"
-    self:_enterStage(stage)
   elseif stage == "result" and self._result == nil then
-    stage = "dashboard"
+    stage = (self._standOfferIndex ~= nil or self._sourceOfferIndex == Aprijuice.OWN_INDEX) and "recipient"
+      or "dashboard"
     self:_enterStage(stage)
-  end
-  if stage == "confirm" then
-    local confirmation = self._confirmation
-    if
-      confirmation ~= nil
-      and (confirmation.mixerRevision ~= mixer.revision or confirmation.partyRevision ~= partyRevision)
-    then
-      self:_invalidateConfirmation("Details changed. Retry.", self:_returnStageForSource(confirmation.offerIndex))
-      stage = self._stage
-    end
   end
   if stage == "recipient" then
     if self._sourceOfferIndex == nil then
@@ -251,7 +219,6 @@ function BlendWorkshopController:_view()
       self._sourceOfferIndex == Aprijuice.OWN_INDEX and self._service:aprijuiceOffer(Aprijuice.OWN_INDEX) == nil
     then
       self._sourceOfferIndex = nil
-      self._confirmation = nil
       self:_enterStage("dashboard")
       stage = "dashboard"
       self._localVersion = self._localVersion + 1
@@ -289,7 +256,7 @@ function BlendWorkshopController:_view()
       key = key,
       label = assert(APRICORN_LABELS[key], "workshop stock label for " .. key),
       quantity = quantity,
-      canAdd = quantity > 0 and not queueFull,
+      canAdd = quantity > 0,
     }
   end
   local view = {
@@ -301,32 +268,26 @@ function BlendWorkshopController:_view()
     sourceOfferIndex = self._sourceOfferIndex,
     queueFull = queueFull,
     message = self._message,
+    standOfferIndex = self._standOfferIndex,
   }
 
   if stage == "inspect" then
-    local record = { flavors = copyValue(mixer.flavors), mildness = mixer.mildness }
+    local standRecord = self._standOfferIndex ~= nil
+        and assert(self._service:aprijuiceOffer(self._standOfferIndex), "stand offer exists for tasting")
+      or nil
+    local inspectedFlavors = standRecord ~= nil and copyValue(standRecord.flavors) or copyValue(mixer.flavors)
+    local inspectedMildness = standRecord ~= nil and standRecord.mildness or mixer.mildness
+    local record = { flavors = copyValue(inspectedFlavors), mildness = inspectedMildness }
     view.inspect = {
-      flavors = copyValue(mixer.flavors),
-      mildness = mixer.mildness,
+      flavors = inspectedFlavors,
+      mildness = inspectedMildness,
       rank = Aprijuice.rank(record),
       queue = copyValue(mixer.queue),
       mixProgress = mixer.mixProgress,
       servings = mixer.servings,
       notice = mixer.notice,
+      standOfferIndex = self._standOfferIndex,
     }
-  elseif stage == "supply" then
-    local offers = {}
-    for index = 0, Aprijuice.PRESET_COUNT - 1 do
-      local quote = assert(self._service:quoteAprijuicePurchase(index), "solo preset " .. index .. " is quoted")
-      offers[#offers + 1] = {
-        index = index,
-        price = quote.price,
-        revision = quote.revision,
-        offer = copyValue(quote.offer),
-        label = "Preset " .. (index + 1),
-      }
-    end
-    view.offers = offers
   elseif stage == "recipient" then
     local recipients = {}
     for slot = 0, partyCount - 1 do
@@ -340,28 +301,6 @@ function BlendWorkshopController:_view()
       }
     end
     view.recipients = recipients
-  elseif stage == "confirm" then
-    local confirmation = assert(self._confirmation, "confirm view carries its captured review")
-    local reason = nil
-    if confirmation.offerIndex ~= Aprijuice.OWN_INDEX and wallet < confirmation.price then
-      reason = "Not enough money."
-    elseif
-      confirmation.offerIndex == Aprijuice.OWN_INDEX and self._service:aprijuiceOffer(Aprijuice.OWN_INDEX) == nil
-    then
-      reason = "No own blend remains."
-    end
-    view.confirmation = {
-      offerIndex = confirmation.offerIndex,
-      slot = confirmation.slot,
-      partyRevision = confirmation.partyRevision,
-      mixerRevision = confirmation.mixerRevision,
-      price = confirmation.price,
-      servings = confirmation.servings,
-      recipientName = confirmation.recipientName,
-      confirmationId = confirmation.confirmationId,
-      offer = copyValue(confirmation.offer),
-      reason = reason,
-    }
   elseif stage == "result" then
     view.result = copyValue(assert(self._result, "result view carries its committed result"))
   end
@@ -391,6 +330,10 @@ function BlendWorkshopController:_handleAdd(record)
     self:_setMessage("Stock changed. Retry.")
     return
   end
+  if mixer.queueRemaining <= 0 then
+    self:_setMessage("Blend queue is full.")
+    return
+  end
   if not self._service:queueApricornForJuice(record.ingredientKey, record.revision) then
     self:_setMessage("Cannot add that item.")
     return
@@ -401,14 +344,26 @@ end
 
 ---@param record table<string, unknown>
 function BlendWorkshopController:_handleInspect(record)
-  assert(self._stage == "dashboard", "workshop inspection belongs to the dashboard")
+  assert(
+    self._stage == "dashboard" or (self._standOfferIndex ~= nil and self._stage == "recipient"),
+    "workshop inspection belongs to the dashboard or the stand picker"
+  )
   local mixer = self._service:aprijuiceState()
   if record.revision ~= mixer.revision then
     self:_setMessage("Blend changed. Retry.")
     return
   end
+  if self._standOfferIndex == nil then
+    if #mixer.queue > 0 then
+      self:_setMessage("Blend is still improving.")
+      return
+    end
+    if mixer.servings <= 0 then
+      self:_setMessage("No finished blend to inspect.")
+      return
+    end
+  end
   self:_enterStage("inspect")
-  self._confirmation = nil
   self._result = nil
   self._message = nil
   self._localVersion = self._localVersion + 1
@@ -418,54 +373,19 @@ end
 function BlendWorkshopController:_handleOwnServe(record)
   assert(self._stage == "dashboard", "workshop serving belongs to the dashboard")
   local mixer = self._service:aprijuiceState()
-  if
-    record.revision ~= mixer.revision
-    or mixer.servings <= 0
-    or self._service:aprijuiceOffer(Aprijuice.OWN_INDEX) == nil
-  then
+  if record.revision ~= mixer.revision then
+    self:_setMessage("No own serving ready.")
+    return
+  end
+  if #mixer.queue > 0 then
+    self:_setMessage("Blend is still improving.")
+    return
+  end
+  if mixer.servings <= 0 or self._service:aprijuiceOffer(Aprijuice.OWN_INDEX) == nil then
     self:_setMessage("No own serving ready.")
     return
   end
   self._sourceOfferIndex = Aprijuice.OWN_INDEX
-  self._confirmation = nil
-  self._result = nil
-  self._message = nil
-  self:_enterStage("recipient")
-  self._localVersion = self._localVersion + 1
-end
-
----@param record table<string, unknown>
-function BlendWorkshopController:_handleOpenSupply(record)
-  assert(self._stage == "dashboard", "workshop supply belongs to the dashboard")
-  local mixer = self._service:aprijuiceState()
-  if record.revision ~= mixer.revision then
-    self:_setMessage("Stock changed. Retry.")
-    return
-  end
-  self._sourceOfferIndex = nil
-  self._confirmation = nil
-  self._result = nil
-  self._message = nil
-  self:_enterStage("supply")
-  self._localVersion = self._localVersion + 1
-end
-
----@param record table<string, unknown>
-function BlendWorkshopController:_handleSelectPreset(record)
-  assert(self._stage == "supply", "workshop preset selection belongs to the supply stage")
-  local mixer = self._service:aprijuiceState()
-  local quote = self._service:quoteAprijuicePurchase(record.offerIndex)
-  if
-    quote == nil
-    or record.revision ~= mixer.revision
-    or quote.revision ~= record.revision
-    or quote.price ~= record.price
-  then
-    self:_setMessage("Offer changed. Retry.")
-    return
-  end
-  self._sourceOfferIndex = record.offerIndex
-  self._confirmation = nil
   self._result = nil
   self._message = nil
   self:_enterStage("recipient")
@@ -496,98 +416,31 @@ function BlendWorkshopController:_handleSelectRecipient(record)
     return
   end
   local offerIndex = assert(self._sourceOfferIndex, "recipient stage keeps its source offer")
-  local offer
-  local quote = nil
   if offerIndex == Aprijuice.OWN_INDEX then
-    offer = self._service:aprijuiceOffer(Aprijuice.OWN_INDEX)
-    if offer == nil then
-      self:_invalidateConfirmation("No own serving remains.", "dashboard")
+    if self._service:aprijuiceOffer(Aprijuice.OWN_INDEX) == nil then
+      self:_refuseServing("No own serving remains.", "dashboard")
       return
     end
   else
-    quote = self._service:quoteAprijuicePurchase(offerIndex)
-    if quote == nil then
-      self:_invalidateConfirmation("Preset no longer offered.", "supply")
-      return
-    end
-    offer = quote.offer
+    assert(self._standOfferIndex ~= nil, "recipient stage keeps its source offer")
   end
-  local price = quote ~= nil and quote.price or 0
-  local name = recipientName(mon, slot)
-  local storedQuote = nil
-  if quote ~= nil then
-    storedQuote = {
-      index = quote.index,
-      price = quote.price,
-      revision = quote.revision,
-      offer = copyValue(quote.offer),
-    }
-  end
-  self._confirmation = {
-    offerIndex = offerIndex,
-    slot = slot,
-    partyRevision = partyRevision,
-    mixerRevision = mixer.revision,
-    price = price,
-    servings = mixer.servings,
-    quote = storedQuote,
-    offer = copyValue(offer),
-    recipientName = name,
-    confirmationId = confirmationIdentity(offerIndex, slot, partyRevision, mixer.revision, price),
-  }
-  self._message = nil
-  self:_enterStage("confirm")
-  self._localVersion = self._localVersion + 1
-end
-
----@param record table<string, unknown>
-function BlendWorkshopController:_handleCommit(record)
-  assert(self._stage == "confirm", "workshop commit belongs to the confirmation stage")
-  local confirmation = self._confirmation
-  if
-    confirmation == nil
-    or record.offerIndex ~= confirmation.offerIndex
-    or record.slot ~= confirmation.slot
-    or record.partyRevision ~= confirmation.partyRevision
-    or record.mixerRevision ~= confirmation.mixerRevision
-    or record.price ~= confirmation.price
-    or record.confirmationId ~= confirmation.confirmationId
-  then
-    self:_invalidateConfirmation("Review changed. Retry.", "recipient")
-    return
-  end
-  local committed
-  if confirmation.offerIndex == Aprijuice.OWN_INDEX then
-    committed = self._service:feedAprijuice(
-      confirmation.offerIndex,
-      confirmation.slot,
-      confirmation.partyRevision,
-      self._monService,
-      confirmation.mixerRevision
-    )
-  else
-    committed = self._service:purchaseAprijuice(
-      confirmation.offerIndex,
-      confirmation.slot,
-      confirmation.partyRevision,
-      confirmation.quote,
-      self._monService
-    )
-  end
+  local committed = self._service:feedAprijuice(offerIndex, slot, partyRevision, self._monService, mixer.revision)
   if not committed then
-    self:_invalidateConfirmation("Serving failed. Retry.", self:_returnStageForSource(confirmation.offerIndex))
+    self:_setMessage("Serving failed. Retry.")
     return
+  end
+  if self._standOfferIndex ~= nil then
+    self._standUsed = true
   end
   self._result = {
-    offerIndex = confirmation.offerIndex,
-    slot = confirmation.slot,
+    offerIndex = offerIndex,
+    slot = slot,
     servings = committed.servings,
     aprijuice = copyValue(committed.aprijuice),
     charged = committed.charged,
-    price = confirmation.price,
-    recipientName = confirmation.recipientName,
+    price = 0,
+    recipientName = recipientName(mon, slot),
   }
-  self._confirmation = nil
   self._message = nil
   self:_enterStage("result")
   self._localVersion = self._localVersion + 1
@@ -618,27 +471,29 @@ function BlendWorkshopController:_handleBack(record)
   end
   local stage = self._stage
   if stage == "inspect" then
-    self:_enterStage("dashboard")
-  elseif stage == "supply" then
-    self._sourceOfferIndex = nil
-    self:_enterStage("dashboard")
+    self:_enterStage(self._standOfferIndex ~= nil and "recipient" or "dashboard")
   elseif stage == "recipient" then
-    local target = self._sourceOfferIndex == Aprijuice.OWN_INDEX and "dashboard" or "supply"
+    if self._standOfferIndex ~= nil then
+      self._closed = true
+      self._hostResult = { kind = "closed", juiceUsed = self._standUsed }
+      self._result = nil
+      self._message = nil
+      self._localVersion = self._localVersion + 1
+      return
+    end
     self._sourceOfferIndex = nil
-    self:_enterStage(target)
-  elseif stage == "confirm" then
-    self._confirmation = nil
-    self:_enterStage("recipient")
+    self:_enterStage("dashboard")
   elseif stage == "result" then
-    local result = self._result
-    local target = result ~= nil and result.offerIndex == Aprijuice.OWN_INDEX and "dashboard" or "supply"
+    local target = (self._standOfferIndex ~= nil or self._sourceOfferIndex == Aprijuice.OWN_INDEX) and "recipient"
+      or "dashboard"
     self._result = nil
-    self._sourceOfferIndex = nil
+    if target == "dashboard" then
+      self._sourceOfferIndex = nil
+    end
     self:_enterStage(target)
   else
     error("workshop back does not belong to stage " .. tostring(stage), 0)
   end
-  self._confirmation = nil
   self._message = nil
   self._localVersion = self._localVersion + 1
 end
@@ -650,11 +505,12 @@ function BlendWorkshopController:_handleContinue(record)
     self:_setMessage("Screen changed. Retry.")
     return
   end
-  local result = self._result
-  local target = result ~= nil and result.offerIndex == Aprijuice.OWN_INDEX and "dashboard" or "supply"
+  local target = (self._standOfferIndex ~= nil or self._sourceOfferIndex == Aprijuice.OWN_INDEX) and "recipient"
+    or "dashboard"
   self._result = nil
-  self._confirmation = nil
-  self._sourceOfferIndex = nil
+  if target == "dashboard" then
+    self._sourceOfferIndex = nil
+  end
   self._message = nil
   self:_enterStage(target)
   self._localVersion = self._localVersion + 1
@@ -667,8 +523,8 @@ function BlendWorkshopController:_handleClose(record)
     return
   end
   self._closed = true
-  self._hostResult = { kind = "closed" }
-  self._confirmation = nil
+  self._hostResult = self._standOfferIndex ~= nil and { kind = "closed", juiceUsed = self._standUsed }
+    or { kind = "closed" }
   self._result = nil
   self._message = nil
   self._localVersion = self._localVersion + 1
@@ -695,13 +551,10 @@ function BlendWorkshopController:_commandHandlers()
     add = bind("add", "_handleAdd"),
     inspect = bind("inspect", "_handleInspect"),
     ownServe = bind("ownServe", "_handleOwnServe"),
-    openSupply = bind("openSupply", "_handleOpenSupply"),
     close = bind("close", "_handleClose"),
     acknowledge = bind("acknowledge", "_handleAcknowledge"),
     back = bind("back", "_handleBack"),
-    selectPreset = bind("selectPreset", "_handleSelectPreset"),
     selectRecipient = bind("selectRecipient", "_handleSelectRecipient"),
-    commit = bind("commit", "_handleCommit"),
     continue = bind("continue", "_handleContinue"),
   }
 end
@@ -745,7 +598,16 @@ function BlendWorkshopController:_navigate(event)
 end
 
 function BlendWorkshopController:_cancel()
-  local kind = (self._stage == "dashboard" or self._stage == "readyNotice") and "close" or "back"
+  if self._stage == "readyNotice" then
+    local mixer = self._service:aprijuiceState()
+    self._menuInteraction:executeCommand({
+      kind = "acknowledge",
+      notice = mixer.notice,
+      revision = mixer.revision,
+    }, "keyboard")
+    return
+  end
+  local kind = self._stage == "dashboard" and "close" or "back"
   self._menuInteraction:executeCommand({ kind = kind, stage = self._stage }, "keyboard")
 end
 
@@ -798,7 +660,6 @@ function BlendWorkshopController:dispose()
   end
   self._disposed = true
   self._menuInteraction:invalidate()
-  self._confirmation = nil
   self._result = nil
   self._message = nil
   self._hostResult = nil

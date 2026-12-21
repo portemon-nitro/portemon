@@ -35,6 +35,21 @@ function T.feeding_penalty_follows_every_mildness_bracket()
   Assert.deepEqual(Aprijuice.modifiers(juiceRecord(record, 25)), flavors(40, -27, 15, 0, 0))
 end
 
+function T.feeding_penalty_matches_source_float_truncation_in_bracket_six()
+  -- Source penalty is (u8)((float)total * (1.0f - 0.1f * k)); at k = 6
+  -- the single-precision factor sits just below 0.4, so a total that is
+  -- a multiple of five truncates one below the exact rational value.
+  local record = flavors(20, 0, 10, 0, 0)
+  Assert.deepEqual(Aprijuice.modifiers(juiceRecord(record, 150)), flavors(40, -11, 15, 0, 0))
+  Assert.deepEqual(Aprijuice.modifiers(juiceRecord(record, 174)), flavors(40, -11, 15, 0, 0))
+end
+
+function T.flavor_total_sums_flavors_and_caps_at_one_hundred()
+  Assert.equal(Aprijuice.flavorTotal(flavors(20, 0, 10, 0, 0)), 30)
+  Assert.equal(Aprijuice.flavorTotal(flavors(63, 63, 63, 63, 63)), 100)
+  Assert.equal(Aprijuice.flavorTotal(flavors(0, 0, 0, 0, 0)), 0)
+end
+
 function T.feeding_an_empty_record_grants_no_modifiers()
   Assert.deepEqual(Aprijuice.modifiers(juiceRecord(flavors(0, 0, 0, 0, 0), 0)), flavors(0, 0, 0, 0, 0))
   local ranking = Aprijuice.rank(juiceRecord(flavors(0, 0, 0, 0, 0), 0))
@@ -50,6 +65,11 @@ function T.rank_ties_pack_the_mixed_entry_and_feed_from_rank_order()
   Assert.equal(ranking.entries[1].stat, Aprijuice.MIXED)
   Assert.equal(ranking.entries[1].amount, 10)
   Assert.equal(ranking.entries[1].strength, 2)
+  Assert.equal(ranking.entries[2].stat, Aprijuice.NONE)
+  Assert.equal(ranking.entries[2].amount, 10)
+  Assert.equal(ranking.entries[3].stat, Aprijuice.NONE)
+  Assert.equal(ranking.entries[3].amount, 10)
+  Assert.equal(ranking.entries[3].strength, 0)
   -- Mixed top reads rank order: power (1.5 * 10 + 10), skill second
   -- (1.5 * 10), and the full total-of-two penalty lands on stamina.
   Assert.deepEqual(Aprijuice.modifiers(record), flavors(25, -20, 15, 0, 0))
@@ -88,6 +108,18 @@ function T.white_apricorns_are_exempt_from_the_total_limit_shave()
     flavors(28, 28, 28, 28, 28),
     "white lowers every flavor without the hundred-total shave"
   )
+end
+
+function T.mixing_total_wraps_like_the_source_byte_accumulator()
+  -- The source total is a u8: five flavors at the 63 clamp sum to 315,
+  -- which wraps below the hundred-total shave threshold, so no flavor
+  -- is shaved.
+  local blended = Aprijuice.mix({
+    queue = { "BLK_APRICORN" },
+    flavors = flavors(63, 63, 63, 63, 63),
+    mildness = 0,
+  })
+  Assert.deepEqual(blended.flavors, flavors(63, 63, 63, 63, 63))
 end
 
 function T.mixing_returns_detached_values_and_preserves_the_input()

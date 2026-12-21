@@ -55,6 +55,25 @@ local function harness()
         end,
       },
       kurtBoxHost = {},
+      timeOfDay = {
+        weekday = function()
+          return 2
+        end,
+      },
+      apricornJuice = {
+        offer = function(_, arg, weekday)
+          calls[#calls + 1] = { "offer", arg, weekday }
+          return { index = 4, price = 150, richness = 48, mildness = 104, fanCount = 150, flavors = {} }
+        end,
+        juiceName = function(_, index)
+          calls[#calls + 1] = { "juiceName", index }
+          return "Preset Four"
+        end,
+        flavorName = function(_, index)
+          calls[#calls + 1] = { "flavorName", index }
+          return "Power"
+        end,
+      },
     },
     semantics = RuntimeValues,
     scheduler = {
@@ -150,6 +169,55 @@ function T.kurt_operations_validate_and_compile_with_exact_result_shapes()
     steps = { { op = "apricorn_kurt_clear", result = result } },
   }))
   Assert.isNil(malformed, "unconditional clear accepts no guard or result parameter")
+end
+
+function T.juice_stand_offer_writes_index_price_richness_and_buffers()
+  local run, values, calls = harness()
+  values[0x8000] = 1
+  Assert.equal(
+    Runtime.executeNode({
+      op = "juice_stand_offer",
+      source = var(0x8000),
+      juiceIndex = var(0x8001),
+      price = var(0x8002),
+      richness = var(0x8003),
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(values[0x8001], 4)
+  Assert.equal(values[0x8002], 150)
+  Assert.equal(values[0x8003], 48)
+  Assert.deepEqual(calls[1], { "offer", 1, 2 })
+  Assert.deepEqual(run.instance.textArgs[0], { text = "literal_text", value = "Preset Four" })
+  Assert.deepEqual(run.instance.textArgs[1], { text = "literal_text", value = "Power" })
+  Assert.deepEqual(run.instance.textArgs[2], { text = "integer", value = var(0x8002) })
+  Assert.deepEqual(run.instance.textArgs[3], { text = "integer", value = var(0x8003) })
+  Assert.deepEqual(run.instance.textArgs[4], { text = "literal_text", value = "104" })
+end
+
+function T.juice_stand_launch_blocks_on_the_stand_task_with_a_used_result_ref()
+  local run, values, calls = harness()
+  values[0x8000] = 4
+  Assert.equal(
+    Runtime.executeNode({ op = "juice_stand_launch", juiceIndex = var(0x8000), used = var(0x8003) }, run),
+    Runtime.OUTCOME_BLOCK
+  )
+  Assert.deepEqual(calls[1], { "createTask", "juice_stand", nil })
+  Assert.deepEqual(run.blockResultRef, var(0x8003))
+end
+
+function T.juice_stand_operations_validate_and_compile_with_exact_shapes()
+  local result = Dsl.var("VAR_RESULT")
+  local script = Dsl.script({
+    api = 1,
+    id = "test.juice_stand",
+    steps = {
+      Dsl.juiceStandOffer({ source = result, juiceIndex = result, price = result, richness = result }),
+      Dsl.juiceStandLaunch({ juiceIndex = result, used = result }),
+    },
+  })
+  local graph, err = Compiler.compile(script)
+  Assert.notNil(graph, "both juice stand nodes compile: " .. tostring(err))
 end
 
 return { tests = T }

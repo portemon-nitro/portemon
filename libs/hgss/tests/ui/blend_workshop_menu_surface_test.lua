@@ -20,12 +20,10 @@ local APRICORN_KEYS = {
 }
 
 local STAGE_KINDS = {
-  dashboard = { add = true, inspect = true, ownServe = true, openSupply = true, close = true },
+  dashboard = { add = true, inspect = true, ownServe = true, close = true },
   readyNotice = { acknowledge = true, close = true },
   inspect = { back = true },
-  supply = { selectPreset = true, back = true },
   recipient = { selectRecipient = true, back = true },
-  confirm = { commit = true, back = true },
   result = { continue = true, back = true },
 }
 
@@ -39,13 +37,10 @@ local function handlers()
     "add",
     "inspect",
     "ownServe",
-    "openSupply",
     "close",
     "acknowledge",
     "back",
-    "selectPreset",
     "selectRecipient",
-    "commit",
     "continue",
   }) do
     result[kind] = function() end
@@ -82,7 +77,7 @@ local function view(stage, options)
       key = key,
       label = key,
       quantity = quantity,
-      canAdd = quantity > 0 and #queue < 5 and options.queueFull ~= true,
+      canAdd = quantity > 0,
     }
   end
   local result = {
@@ -114,34 +109,10 @@ local function view(stage, options)
       servings = mixer.servings,
       notice = mixer.notice,
     }
-  elseif stage == "supply" then
-    result.offers = {}
-    for index = 0, 4 do
-      result.offers[#result.offers + 1] = {
-        index = index,
-        price = 250,
-        revision = revision,
-        offer = { fanCount = 0, mildness = 120, flavors = flavors() },
-        label = "Preset " .. (index + 1),
-      }
-    end
   elseif stage == "recipient" then
     result.recipients = {
       { slot = 0, name = "CHIKORITA", isEgg = false, eligible = true },
       { slot = 1, name = "PICHU", isEgg = true, eligible = false },
-    }
-  elseif stage == "confirm" then
-    result.confirmation = {
-      offerIndex = 8,
-      slot = 0,
-      partyRevision = 4,
-      mixerRevision = revision,
-      price = options.price == nil and 0 or options.price,
-      servings = mixer.servings,
-      recipientName = "CHIKORITA",
-      confirmationId = "8:0:4:" .. revision .. ":" .. tostring(options.price or 0),
-      offer = { fanCount = 0, mildness = 40, flavors = flavors() },
-      reason = options.reason,
     }
   elseif stage == "result" then
     result.result = {
@@ -200,9 +171,7 @@ function T.stage_plans_admit_only_declared_kinds_and_keep_logical_geometry()
     { stage = "dashboard", view = view("dashboard") },
     { stage = "readyNotice", view = view("readyNotice", { notice = "fresh" }) },
     { stage = "inspect", view = view("inspect") },
-    { stage = "supply", view = view("supply") },
     { stage = "recipient", view = view("recipient") },
-    { stage = "confirm", view = view("confirm") },
     { stage = "result", view = view("result") },
   }
   for _, case in ipairs(stages) do
@@ -247,16 +216,21 @@ function T.disabled_controls_and_changing_identities_follow_the_semantic_view()
   Assert.isNil(disabledAdd.hitRect, "a disabled ingredient accepts no press")
   local disabledServe = assert(MenuSurface.targetById(empty, "ownServe"), "an empty mix keeps its stable serve control")
   Assert.isFalse(disabledServe.touchable == true or disabledServe.focusable == true, "no servings disables serving")
+  Assert.isNil(targetsByKind(empty).inspect, "no finished blend exposes no activatable inspect control")
+  local disabledInspect = assert(MenuSurface.targetById(empty, "inspect"), "an empty mix keeps its stable inspect control")
+  Assert.isFalse(disabledInspect.touchable == true or disabledInspect.focusable == true, "no servings disables inspection")
 
-  local blocked = BlendWorkshopMenuSurface.resolve(view("confirm", { reason = "Not enough money." }), commands())
-  Assert.isNil(targetsByKind(blocked).commit, "an unaffordable review exposes no activatable commit control")
-  Assert.notNil(targetsByKind(blocked).back, "an unaffordable review still backs out")
-  local disabledCommit =
-    assert(MenuSurface.targetById(blocked, "commit"), "an unaffordable review keeps its stable commit control")
-  Assert.isFalse(
-    disabledCommit.touchable == true or disabledCommit.focusable == true,
-    "unaffordable commit stays disabled"
+  local improving = BlendWorkshopMenuSurface.resolve(view("dashboard", { servings = 3 }), commands())
+  Assert.isNil(targetsByKind(improving).inspect, "a pending queue exposes no activatable inspect control")
+  local finished = BlendWorkshopMenuSurface.resolve(view("dashboard", { queue = {}, servings = 3 }), commands())
+  Assert.notNil(targetsByKind(finished).inspect, "a finished blend exposes the inspect control")
+
+  local full = BlendWorkshopMenuSurface.resolve(
+    view("dashboard", { queue = { "RED_APRICORN", "RED_APRICORN", "RED_APRICORN", "RED_APRICORN", "RED_APRICORN" }, queueFull = true }),
+    commands()
   )
+  Assert.notNil(targetsByKind(full).add, "a full queue keeps stocked add controls activatable")
+  Assert.isTrue(targetsByKind(full).add[1].touchable == true, "a full-queue add control accepts presses")
 
   local recipient = BlendWorkshopMenuSurface.resolve(view("recipient", { sourceOfferIndex = 8 }), commands())
   local rows = targetsByKind(recipient).selectRecipient
@@ -282,7 +256,7 @@ function T.stage_scope_and_payload_validators_reject_hidden_or_malformed_actions
   adopt()
   Assert.isFalse(
     pcall(function()
-      interaction:executeCommand({ kind = "commit", offerIndex = 0, slot = 0 }, "keyboard")
+      interaction:executeCommand({ kind = "continue", stage = "dashboard" }, "keyboard")
     end),
     "a hidden stage command is refused before any handler"
   )

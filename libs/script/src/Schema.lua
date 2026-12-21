@@ -417,6 +417,20 @@ Schema.OPERATIONS = {
   apricorn_kurt_clear = { fields = {} },
   apricorn_total = { fields = { result = { type = "writable_value", required = true } } },
   apricorn_box_select = { fields = {} },
+  juice_stand_offer = {
+    fields = {
+      source = { type = "scalar_or_value", required = true },
+      juiceIndex = { type = "writable_value", required = true },
+      price = { type = "writable_value", required = true },
+      richness = { type = "writable_value", required = true },
+    },
+  },
+  juice_stand_launch = {
+    fields = {
+      juiceIndex = { type = "scalar_or_value", required = true },
+      used = { type = "writable_value", required = true },
+    },
+  },
   pc_open = {
     fields = {
       app = { type = "enum:pc_application", required = true },

@@ -256,6 +256,9 @@ local function bootFixture(options)
   game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_GOT_BAG })
   game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_GOT_SAVE_BUTTON })
   game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_GOT_OPTIONS_BUTTON })
+  if options.lockBlender ~= true then
+    game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_UNK_997 })
+  end
   if options.mons == true then
     Assert.isTrue(
       runtime.monService:giveMon({ species = "CHIKORITA", level = 5, heldItem = "NONE", form = 0, location = 7 }),
@@ -350,9 +353,14 @@ local function openRegisteredBox(game)
 end
 
 local function closeRegisteredBox(game)
-  game.runtime:pressCancel()
-  game:step()
-  game.runtime:releaseCancel()
+  local status = boxStatusOf(game)
+  if status ~= nil and viewOf(status).stage == "readyNotice" then
+    clickTarget(game, actionIs("close"), "close")
+  else
+    game.runtime:pressCancel()
+    game:step()
+    game.runtime:releaseCancel()
+  end
   game:advanceUntil("closing the registered workshop returns to the field", function()
     return game.runtime.kurtBoxHost:status() == nil and not game:snapshot().fieldLocked
   end, 240)
@@ -571,7 +579,15 @@ local function productionPerformanceModifiers(game)
   return modifiers
 end
 
-function T.tests.registered_workshop_serves_and_purchases_against_live_party_and_performance()
+function T.tests.locked_blender_opens_the_view_only_box_from_the_bag()
+  local game = bootFixture({ lockBlender = true })
+  local opened = openBagBox(game)
+  Assert.equal(viewOf(opened).mode, "browse", "before the stand tutorial the Box downgrades to view-only browse")
+  Assert.isNil(viewOf(opened).stage, "the locked Box never enters the blend workshop stages")
+  game:close()
+end
+
+function T.tests.registered_workshop_serves_against_live_party_and_performance()
   local game = bootFixture({
     mons = true,
     mart = martBucket({
@@ -615,16 +631,12 @@ function T.tests.registered_workshop_serves_and_purchases_against_live_party_and
     clickTarget(game, function(action)
       return action.kind == "selectRecipient" and action.slot == 0
     end, "recipient slot 0")
-    waitForStatus(game, function(candidate)
-      return viewOf(candidate).stage == "confirm"
-    end, "the recipient choice opens the review")
-    clickTarget(game, actionIs("commit"), "confirm serve")
     local serveResult = waitForStatus(game, function(candidate)
       return viewOf(candidate).stage == "result"
     end, "the own serving reaches its committed result")
     assertStage(serveResult, "result")
     Assert.deepEqual(mons:partyAprijuice(0), ownModifiers, "the consumed own serving writes the party custody row")
-    Assert.equal(mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 20), "the recipient mood rises once")
+    Assert.equal(mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 30), "the recipient mood rises once")
     Assert.equal(mart:aprijuiceState().servings, 2, "one of the three own servings is consumed")
     Assert.equal(profile.money, moneyBefore, "the own serving costs nothing")
     local ownPerformance = productionPerformanceModifiers(game)
@@ -637,61 +649,19 @@ function T.tests.registered_workshop_serves_and_purchases_against_live_party_and
     end
     clickTarget(game, actionIs("continue"), "serve continue")
     waitForStatus(game, function(candidate)
-      return viewOf(candidate).stage == "dashboard"
-    end, "the own serving result returns to the dashboard")
-
-    -- Paid preset: exact charge, recipient effect, own mixer unchanged.
-    clickTarget(game, actionIs("openSupply"), "supply")
-    waitForStatus(game, function(candidate)
-      return viewOf(candidate).stage == "supply"
-    end, "the supply stage opens")
-    clickTarget(game, function(action)
-      return action.kind == "selectPreset" and action.offerIndex == 0
-    end, "preset 0")
-    waitForStatus(game, function(candidate)
       return viewOf(candidate).stage == "recipient"
-    end, "the preset opens the recipient picker")
-    clickTarget(game, function(action)
-      return action.kind == "selectRecipient" and action.slot == 0
-    end, "recipient slot 0")
-    waitForStatus(game, function(candidate)
-      return viewOf(candidate).stage == "confirm"
-    end, "the preset review opens")
-    local presetModifiers = Aprijuice.modifiers(assert(mart:aprijuiceOffer(0)))
-    local moodBeforePreset = mons:partyMon(0).mood
-    clickTarget(game, actionIs("commit"), "confirm preset")
-    local presetResult = waitForStatus(game, function(candidate)
-      return viewOf(candidate).stage == "result"
-    end, "the paid purchase reaches its committed result")
-    assertStage(presetResult, "result")
-    local resultView = assert(viewOf(presetResult).result, "the purchase result publishes its committed facts")
-    Assert.equal(resultView.charged, 250, "the purchase result reports the exact charge")
-    Assert.equal(profile.money, moneyBefore - 250, "the wallet is debited exactly once")
-    Assert.deepEqual(mons:partyAprijuice(0), presetModifiers, "the preset writes the party custody row")
-    Assert.equal(mons:partyMon(0).mood, Friendship.applyMood(moodBeforePreset, 20), "the preset mood rises once")
-    Assert.equal(mart:aprijuiceState().servings, 2, "the paid purchase leaves the own servings intact")
-    local presetPerformance = productionPerformanceModifiers(game)
-    for _, stat in ipairs({ "power", "stamina", "skill", "jump", "speed" }) do
-      Assert.equal(
-        presetPerformance[stat],
-        presetModifiers[stat],
-        "the production summary performance projection reads the committed preset modifier for " .. stat
-      )
-    end
-    clickTarget(game, actionIs("continue"), "preset continue")
-    waitForStatus(game, function(candidate)
-      return viewOf(candidate).stage == "supply"
-    end, "the purchase result returns to the supplier")
-    clickTarget(game, actionIs("back"), "supply back")
+    end, "the own serving result returns to the recipient picker")
+    clickTarget(game, actionIs("back"), "recipient back")
     waitForStatus(game, function(candidate)
       return viewOf(candidate).stage == "dashboard"
-    end, "backing out of the supplier returns to the dashboard")
+    end, "backing out of the picker returns to the dashboard")
+
     clickTarget(game, actionIs("add", { ingredientKey = "RED_APRICORN" }), "queue the remaining Red Apricorn")
     waitForStatus(game, function(candidate)
       return #viewOf(candidate).mixer.queue == 1 and viewOf(candidate).mixer.queue[1] == "RED_APRICORN"
     end, "the workshop queues the remaining Red Apricorn")
     mart:noteAprijuiceSteps(40)
-    local moodAfterPreset = mons:partyMon(0).mood
+    local moodAfterServe = mons:partyMon(0).mood
     closeRegisteredBox(game)
     Assert.equal(game:renderAttempts(), 0, "the registered field journey stops before GPU rendering")
 
@@ -702,9 +672,9 @@ function T.tests.registered_workshop_serves_and_purchases_against_live_party_and
       game.runtime.playerData and game.runtime.playerData.profile,
       "the reloaded runtime owns the player profile"
     )
-    Assert.equal(reloadedProfile.money, moneyBefore - 250, "the saved wallet keeps the exact paid charge")
-    Assert.deepEqual(reloadedMons:partyAprijuice(0), presetModifiers, "the saved party keeps the committed custody row")
-    Assert.equal(reloadedMons:partyMon(0).mood, moodAfterPreset, "the saved recipient keeps the raised mood")
+    Assert.equal(reloadedProfile.money, moneyBefore, "the saved wallet keeps the uncharged balance")
+    Assert.deepEqual(reloadedMons:partyAprijuice(0), ownModifiers, "the saved party keeps the committed custody row")
+    Assert.equal(reloadedMons:partyMon(0).mood, moodAfterServe, "the saved recipient keeps the raised mood")
     local reloadedMixer = reloadedMart:aprijuiceState()
     Assert.equal(reloadedMixer.servings, 2, "the saved mixer keeps the consumed own serving count")
     Assert.deepEqual(reloadedMixer.queue, { "RED_APRICORN" }, "the saved mixer keeps the pending queue")
@@ -723,13 +693,10 @@ function T.tests.registered_workshop_consumes_blend_workshop_override_from_root_
     add = function() end,
     inspect = function() end,
     ownServe = function() end,
-    openSupply = function() end,
     close = function() end,
     acknowledge = function() end,
     back = function() end,
-    selectPreset = function() end,
     selectRecipient = function() end,
-    commit = function() end,
     continue = function() end,
   })
   local defaultSet = BlendWorkshopInterface.defaults(stubCommands)

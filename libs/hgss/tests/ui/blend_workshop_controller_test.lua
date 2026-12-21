@@ -82,7 +82,8 @@ local function fixture(options)
   return { service = service, mons = mons, profile = profile }
 end
 
-local function openController(state)
+local function openController(state, opts)
+  opts = opts or {}
   local MenuInteraction = require("libs.ui.src.MenuInteraction")
   local BlendWorkshopController = require("libs.hgss.src.ui.BlendWorkshopController")
   local interaction = MenuInteraction.new()
@@ -91,6 +92,7 @@ local function openController(state)
     monService = state.mons,
     profile = state.profile,
     menuInteraction = interaction,
+    standOfferIndex = opts.standOfferIndex,
   })
   return controller, interaction
 end
@@ -102,19 +104,6 @@ end
 
 local function recipientRow(view, slot)
   return assert(view.recipients[slot + 1], "recipient row exists for slot " .. slot)
-end
-
-local function commitAction(view)
-  local confirmation = assert(view.confirmation, "review stage carries its confirmation")
-  return {
-    kind = "commit",
-    offerIndex = confirmation.offerIndex,
-    slot = confirmation.slot,
-    partyRevision = confirmation.partyRevision,
-    mixerRevision = confirmation.mixerRevision,
-    price = confirmation.price,
-    confirmationId = confirmation.confirmationId,
-  }
 end
 
 function T.controller_projects_stock_mixer_identity_and_revision_refusals()
@@ -149,8 +138,30 @@ function T.controller_projects_stock_mixer_identity_and_revision_refusals()
   Assert.equal(#stale.mixer.queue, 1, "a stale add leaves the queue untouched")
   Assert.equal(type(stale.message), "string", "a refusal carries a readable message")
 
-  local inspected = run(controller, interaction, { kind = "inspect", revision = stale.mixer.revision })
-  Assert.equal(inspected.stage, "inspect", "inspect enters the read-only inspection stage")
+  local refusedInspect = run(controller, interaction, { kind = "inspect", revision = stale.mixer.revision })
+  Assert.equal(refusedInspect.stage, "dashboard", "inspection is refused while a blend is still improving")
+  Assert.equal(refusedInspect.message, "Blend is still improving.", "the improving refusal is readable")
+  Assert.equal(#refusedInspect.mixer.queue, 1, "a refused inspection leaves the queue untouched")
+  controller:dispose()
+end
+
+function T.controller_quality_inspection_gates_on_finished_servings()
+  local empty = fixture({ juice = { servings = 0 } })
+  local emptyController, emptyInteraction = openController(empty)
+  local emptyDashboard = emptyController:status()
+  local refused = run(emptyController, emptyInteraction, {
+    kind = "inspect",
+    revision = emptyDashboard.mixer.revision,
+  })
+  Assert.equal(refused.stage, "dashboard", "inspection is refused without a finished blend")
+  Assert.equal(refused.message, "No finished blend to inspect.", "the empty refusal is readable")
+  emptyController:dispose()
+
+  local state = fixture({ juice = { servings = 3, mixState = 1 } })
+  local controller, interaction = openController(state)
+  local dashboard = controller:status()
+  local inspected = run(controller, interaction, { kind = "inspect", revision = dashboard.mixer.revision })
+  Assert.equal(inspected.stage, "inspect", "a finished blend can be inspected")
   Assert.deepEqual(
     inspected.inspect.rank.entries,
     Arithmetic.rank({
@@ -164,7 +175,27 @@ function T.controller_projects_stock_mixer_identity_and_revision_refusals()
   controller:dispose()
 end
 
-function T.controller_serves_and_purchases_atomically_and_refreshes_a_stale_review()
+function T.controller_refuses_adds_to_a_full_queue_without_debiting_stock()
+  local state = fixture({
+    apricorns = { RED_APRICORN = 2 },
+    juice = { queue = { "RED_APRICORN", "RED_APRICORN", "RED_APRICORN", "RED_APRICORN", "RED_APRICORN" } },
+  })
+  local controller, interaction = openController(state)
+  local dashboard = controller:status()
+  Assert.equal(dashboard.stock[1].canAdd, true, "stocked ingredients stay activatable when the queue is full")
+  local refused = run(controller, interaction, {
+    kind = "add",
+    ingredientKey = "RED_APRICORN",
+    revision = dashboard.mixer.revision,
+  })
+  Assert.equal(refused.message, "Blend queue is full.", "a full queue refuses with a readable message")
+  Assert.equal(refused.stock[1].quantity, 2, "a full-queue refusal debits no stock")
+  Assert.equal(#refused.mixer.queue, 5, "a full-queue refusal leaves the queue unchanged")
+  Assert.equal(refused.stage, "dashboard", "a full-queue refusal stays on the dashboard")
+  controller:dispose()
+end
+
+function T.controller_serves_own_juice_atomically()
   local state = fixture({ money = 300, monCount = 2, juice = { servings = 3, mixState = 1 } })
   local controller, interaction = openController(state)
   local dashboard = controller:status()
@@ -176,73 +207,65 @@ function T.controller_serves_and_purchases_atomically_and_refreshes_a_stale_revi
   })
   Assert.equal(recipient.stage, "recipient", "own serving opens the recipient stage")
   Assert.equal(recipientRow(recipient, 0).eligible, true, "the first party member is eligible")
-  local confirm = run(controller, interaction, {
+  local moodBefore = state.mons:partyMon(0).mood
+  local served = run(controller, interaction, {
     kind = "selectRecipient",
     slot = 0,
     partyRevision = recipient.partyRevision,
     revision = recipient.mixer.revision,
     offerIndex = Arithmetic.OWN_INDEX,
   })
-  Assert.equal(confirm.stage, "confirm", "choosing a recipient opens the review")
-  Assert.equal(confirm.confirmation.offerIndex, Arithmetic.OWN_INDEX, "the review keeps the own offer identity")
-  local moodBefore = state.mons:partyMon(0).mood
-  local served = run(controller, interaction, commitAction(confirm))
-  Assert.equal(served.stage, "result", "confirming the own serving publishes its result")
+  Assert.equal(served.stage, "result", "choosing a recipient feeds immediately and publishes its result")
   Assert.deepEqual(served.result.aprijuice, Arithmetic.modifiers(state.service:aprijuiceOffer(Arithmetic.OWN_INDEX)))
   Assert.equal(served.result.servings, 2, "the own result reports the remaining servings")
   Assert.equal(served.result.charged, nil, "the own serving charges nothing")
-  Assert.equal(state.mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 20))
+  Assert.equal(state.mons:partyMon(0).mood, Friendship.applyMood(moodBefore, 30))
   Assert.equal(state.profile.money, 300, "the own serving never debits the wallet")
 
-  local backDashboard = run(controller, interaction, { kind = "continue", stage = "result" })
-  Assert.equal(backDashboard.stage, "dashboard", "continuing an own result returns to the dashboard")
-  local supply = run(controller, interaction, { kind = "openSupply", revision = backDashboard.mixer.revision })
-  Assert.equal(supply.stage, "supply", "the supplier opens as its own tab")
-  Assert.equal(#supply.offers, Arithmetic.PRESET_COUNT, "the supplier lists every solo preset")
-  local offer = supply.offers[1]
-  Assert.equal(offer.price, 250, "the first preset carries its flat price")
-  local presetRecipient = run(controller, interaction, {
-    kind = "selectPreset",
-    offerIndex = 0,
-    revision = offer.revision,
-    price = offer.price,
-  })
-  Assert.equal(presetRecipient.stage, "recipient", "selecting a preset opens the recipient stage")
-  local presetConfirm = run(controller, interaction, {
+  local repeatRecipient = run(controller, interaction, { kind = "continue", stage = "result" })
+  Assert.equal(repeatRecipient.stage, "recipient", "continuing an own result returns to the recipient picker")
+  Assert.equal(repeatRecipient.sourceOfferIndex, Arithmetic.OWN_INDEX, "the picker keeps the own offer for a repeat serving")
+  local secondServe = run(controller, interaction, {
     kind = "selectRecipient",
-    slot = 0,
-    partyRevision = presetRecipient.partyRevision,
-    revision = presetRecipient.mixer.revision,
-    offerIndex = 0,
+    slot = 1,
+    partyRevision = repeatRecipient.partyRevision,
+    revision = repeatRecipient.mixer.revision,
+    offerIndex = Arithmetic.OWN_INDEX,
   })
-  Assert.equal(presetConfirm.stage, "confirm", "choosing a preset recipient opens its review")
-  local staleCommit = commitAction(presetConfirm)
-  local partyBeforeStale = state.mons:partyAprijuice(0)
-  Assert.isTrue(state.service:tryGiveApricorn("YLW_APRICORN", 1), "an external stock change advances the revision")
-  local refused = run(controller, interaction, staleCommit)
-  Assert.equal(refused.stage, "recipient", "a stale review refreshes back to the recipient picker")
-  Assert.equal(state.profile.money, 300, "a stale review never charges the wallet")
-  Assert.deepEqual(state.mons:partyAprijuice(0), partyBeforeStale, "a stale review never rewrites the party row")
-  local freshRecipient = run(controller, interaction, {
-    kind = "selectRecipient",
-    slot = 0,
-    partyRevision = refused.partyRevision,
-    revision = refused.mixer.revision,
-    offerIndex = 0,
+  Assert.equal(secondServe.stage, "result", "a repeat serving feeds from the returned picker")
+  local backToPicker = run(controller, interaction, { kind = "back", stage = "result" })
+  Assert.equal(backToPicker.stage, "recipient", "backing out of an own result returns to the picker")
+  local backDashboard = run(controller, interaction, { kind = "back", stage = "recipient" })
+  Assert.equal(backDashboard.stage, "dashboard", "backing out of the picker returns to the dashboard")
+  controller:dispose()
+end
+
+function T.controller_refuses_own_serving_while_a_blend_is_improving()
+  local state = fixture({
+    juice = { servings = 3, mixState = 1, queue = { "RED_APRICORN" } },
   })
-  Assert.equal(freshRecipient.stage, "confirm", "a fresh recipient choice returns to review")
-  local bought = run(controller, interaction, commitAction(freshRecipient))
-  Assert.equal(bought.stage, "result", "a current preset review commits its result")
-  Assert.equal(bought.result.charged, 250, "the result reports the exact committed charge")
-  Assert.equal(bought.result.servings, 2, "the preset purchase leaves own servings intact")
-  Assert.equal(state.profile.money, 50, "the wallet is debited exactly once")
-  Assert.deepEqual(bought.result.aprijuice, Arithmetic.modifiers(state.service:aprijuiceOffer(0)))
-  Assert.equal(state.service:aprijuiceState().servings, 2, "the own serving count is unchanged by the purchase")
-  local returnedSupply = run(controller, interaction, { kind = "continue", stage = "result" })
-  Assert.equal(returnedSupply.stage, "supply", "continuing a preset result returns to the supplier")
-  Assert.equal(returnedSupply.wallet, 50, "the supplier shows the refreshed wallet")
-  local dashboardAgain = run(controller, interaction, { kind = "back", stage = "supply" })
-  Assert.equal(dashboardAgain.stage, "dashboard", "backing out of the supplier returns to the dashboard")
+  local controller, interaction = openController(state)
+  local dashboard = controller:status()
+  local refused = run(controller, interaction, {
+    kind = "ownServe",
+    revision = dashboard.mixer.revision,
+  })
+  Assert.equal(refused.stage, "dashboard", "a pending blend keeps the workshop on the dashboard")
+  Assert.equal(type(refused.message), "string", "the improving refusal carries a readable message")
+  Assert.equal(state.service:aprijuiceState().servings, 3, "no serving is consumed while improving")
+  controller:dispose()
+end
+
+function T.controller_cancel_dismisses_the_ready_notice_to_the_dashboard()
+  local state = fixture({
+    juice = { servings = 3, mixState = 2 },
+  })
+  local controller = openController(state)
+  Assert.equal(controller:status().stage, "readyNotice", "the pending completion opens on the ready notice")
+  controller:step({ { type = "cancel" } })
+  Assert.equal(controller:status().stage, "dashboard", "cancel dismisses the notice to the dashboard")
+  Assert.isNil(controller:takeResult(), "cancel on the notice does not close the workshop")
+  Assert.isNil(state.service:aprijuiceState().notice, "dismissing consumes the notice")
   controller:dispose()
 end
 
@@ -271,6 +294,50 @@ function T.controller_acknowledges_only_a_current_pending_notice()
   Assert.equal(cleared.mixer.notice, nil, "the acknowledged view publishes no notice")
   Assert.equal(cleared.mixer.servings, 3, "acknowledging keeps the finished servings")
   Assert.equal(state.service:aprijuiceState().mixState, 1, "acknowledging persists the consumed state")
+  controller:dispose()
+end
+
+function T.stand_controller_feeds_its_preset_free_and_repeats_until_quit()
+  local state = fixture({ money = 1000, monCount = 2, juice = { servings = 3, mixState = 1 } })
+  local controller, interaction = openController(state, { standOfferIndex = 2 })
+  local opened = controller:status()
+  Assert.equal(opened.stage, "recipient", "the stand opens straight on the recipient picker")
+  Assert.equal(opened.sourceOfferIndex, 2, "the stand keeps its offer identity")
+  local served = run(controller, interaction, {
+    kind = "selectRecipient",
+    slot = 0,
+    partyRevision = opened.partyRevision,
+    revision = opened.mixer.revision,
+    offerIndex = 2,
+  })
+  Assert.equal(served.stage, "result", "choosing a recipient feeds the stand juice immediately")
+  Assert.deepEqual(served.result.aprijuice, Arithmetic.modifiers(assert(state.service:aprijuiceOffer(2))))
+  Assert.isTrue(served.result.charged == nil or served.result.charged == 0, "the stand serving itself charges nothing")
+  Assert.equal(state.profile.money, 1000, "the script-side charge has not happened inside the screen")
+  Assert.equal(state.service:aprijuiceState().servings, 3, "preset servings never consume the own juice")
+  local again = run(controller, interaction, { kind = "continue", stage = "result" })
+  Assert.equal(again.stage, "recipient", "continuing after a drink returns to the picker for another mon")
+  local second = run(controller, interaction, {
+    kind = "selectRecipient",
+    slot = 1,
+    partyRevision = again.partyRevision,
+    revision = again.mixer.revision,
+    offerIndex = 2,
+  })
+  Assert.equal(second.stage, "result", "a second mon can drink in the same stand session")
+  run(controller, interaction, { kind = "continue", stage = "result" })
+  run(controller, interaction, { kind = "back", stage = "recipient" })
+  Assert.deepEqual(controller:takeResult(), { kind = "closed", juiceUsed = true })
+  controller:dispose()
+end
+
+function T.stand_controller_cancel_without_drinking_reports_unused()
+  local state = fixture({ money = 1000, monCount = 1, juice = { servings = 3, mixState = 1 } })
+  local controller = openController(state, { standOfferIndex = 0 })
+  Assert.equal(controller:status().stage, "recipient")
+  controller:step({ { type = "cancel" } })
+  Assert.deepEqual(controller:takeResult(), { kind = "closed", juiceUsed = false })
+  Assert.equal(state.profile.money, 1000)
   controller:dispose()
 end
 

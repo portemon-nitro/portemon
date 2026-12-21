@@ -567,6 +567,7 @@ end
 ---@field trainerCardStars table<string, unknown> source-derived Trainer Card star query
 ---@field apricorn table<string, unknown> source tree and Apricorn inventory adapter
 ---@field apricornKurt table<string, unknown>? Kurt order and native Ball adapter
+---@field apricornJuice table<string, unknown>? juice-stand offer and name adapter
 ---@field kurtBoxHost table<string, unknown>? script-owned Kurt Box child host
 ---@field overworld table<string, unknown>|nil the shared field lifecycle owner
 ---@field easyChatCatalog table<string, unknown>? the shared word catalog behind editor requests and buffered text
@@ -1135,6 +1136,7 @@ function FieldScripts.new(opts)
       trainerCardStars = opts.trainerCardStars,
       apricorn = opts.apricorn,
       apricornKurt = opts.apricornKurt,
+      apricornJuice = opts.apricornJuice,
       kurtBoxHost = opts.kurtBoxHost,
       starterBalls = opts.starterBalls,
       pcApplications = opts.pcApplications,

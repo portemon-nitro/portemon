@@ -1487,6 +1487,36 @@ local function drawLeafCrown(scope, facts, tick)
   end
 end
 
+-- The sheen sparkles above the main-pane picture: one pip per
+-- projected sparkle. The generated family carries no sparkle sprite,
+-- so the count itself is the display; absent contest facts draw none.
+---@param scope SummaryRenderer.DrawScope
+---@param facts table<string, unknown>
+local function drawSheenSparkles(scope, facts)
+  local contest = facts.contest
+  if contest == nil then
+    return
+  end
+  assert(type(contest) == "table", "contest facts arrive as a record")
+  local sparkles = assert(contest.sheenSparkles, "contest facts carry their sparkle count")
+  assert(
+    type(sparkles) == "number" and sparkles % 1 == 0 and sparkles >= 0 and sparkles <= 12,
+    "sparkle counts stay within the source dozen"
+  )
+  ---@cast sparkles integer
+  if sparkles == 0 then
+    return
+  end
+  local graphics = scope.graphics
+  local red, green, blue, alpha = currentColor(graphics)
+  graphics.setColor(1, 1, 0.85, 1)
+  local anchor = SummaryRenderer.PICTURE_ANCHOR
+  for index = 1, sparkles do
+    graphics.rectangle("fill", anchor.x - 30 + (index - 1) * 5, anchor.y - 48, 3, 3)
+  end
+  graphics.setColor(red, green, blue, alpha)
+end
+
 -- The PERFORMANCE main pane: one generated name per contest row in
 -- presentation order, then five star positions per row plus the
 -- signed modifier marker. Positions past the row maximum draw
@@ -1503,6 +1533,7 @@ local function drawPerformance(scope, facts, tick)
     return
   end
   assert(type(rows) == "table", "performance rows arrive as records")
+  drawSheenSparkles(scope, facts)
   local manifest = scope.manifest
   for _, stat in ipairs({ "speed", "power", "skill", "stamina", "jump" }) do
     drawWindowLine(

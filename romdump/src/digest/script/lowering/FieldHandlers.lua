@@ -2322,6 +2322,8 @@ FieldHandlers[522] = FieldServiceHandlers.getCurrentHour
 -- the shared party-screen nodes with the care context. ScrCmd_
 -- CountAliveMonsAndPC (358) is the same conscious party count including every
 -- stored PC box mon, which the same deposit screen reads.
+FieldHandlers[740] = require("romdump.src.digest.script.lowering.JuiceStandHandlers").juiceStandLaunch
+FieldHandlers[741] = require("romdump.src.digest.script.lowering.JuiceStandHandlers").juiceStandOffer
 FieldHandlers[358] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").countAliveMonsAndPc
 FieldHandlers[312] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").monNicknames
 FieldHandlers[313] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").state

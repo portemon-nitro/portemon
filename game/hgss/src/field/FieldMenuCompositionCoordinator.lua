@@ -820,8 +820,16 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     return BerryPotsComposition.open(runtime, { origin = "bag" })
   end
   local apricornBoxManifest
-  local function makeApricornBox(mode)
-    if mode == "kurt_select" then
+  local function makeApricornBox(mode, juiceIndex)
+    -- Retail downgrades the bag blender to the view-only Box until the
+    -- juice-stand tutorial sets FLAG_UNK_997; Kurt and stand launches
+    -- are script-driven and never downgraded.
+    local blenderUnlocked = mode ~= "browse"
+      or (
+        runtime.eventState ~= nil
+        and runtime.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_UNK_997) == true
+      )
+    if mode == "kurt_select" or (mode == "browse" and not blenderUnlocked) then
       if apricornBoxManifest == nil then
         apricornBoxManifest = ApricornBoxAssetCache.loadManifest(cacheFs)
       end
@@ -837,11 +845,12 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
         overrides = runtime.presentationOverrides ~= nil and runtime.presentationOverrides.apricorn_box or nil,
       })
     end
-    assert(mode == "browse", "Apricorn Box mode must be browse or kurt_select")
+    assert(mode == "browse" or mode == "juice_stand", "Apricorn Box mode must be browse, juice_stand, or kurt_select")
     local BlendWorkshopComposition = require("game.hgss.src.apricorn.BlendWorkshopComposition")
     return BlendWorkshopComposition.open(runtime, {
       measureDisplay = measureDisplay,
       effect = playBagSequence,
+      standOfferIndex = mode == "juice_stand" and juiceIndex or nil,
       overrides = runtime.presentationOverrides ~= nil and runtime.presentationOverrides.blend_workshop or nil,
     })
   end

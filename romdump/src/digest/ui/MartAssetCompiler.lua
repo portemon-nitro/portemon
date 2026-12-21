@@ -234,8 +234,8 @@ local function catalogFromSources(descriptionBanks)
   end
   for _, itemKey in ipairs({
     "RED_APRICORN",
-    "BLU_APRICORN",
     "YLW_APRICORN",
+    "BLU_APRICORN",
     "GRN_APRICORN",
     "PNK_APRICORN",
     "WHT_APRICORN",

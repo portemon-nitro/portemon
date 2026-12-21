@@ -342,6 +342,7 @@ function T.tests.route_30_apricorn_box_is_obtained_and_used_without_a_party_targ
     Assert.equal(game.runtime.monService:partyCount(), 0, "the acquisition path has no party members")
     Assert.isTrue(mart:tryGiveApricorn("RED_APRICORN", 3), "the journey seeds live stock for the browse actions")
     game:setWorldState({ flag = FLAG_GOT_BAG })
+    game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_UNK_997 })
 
     local scriptId = talkToApricornMan(game)
     finishApricornManScript(game, scriptId)
@@ -383,11 +384,7 @@ function T.tests.route_30_apricorn_box_is_obtained_and_used_without_a_party_targ
     Assert.equal(mart:apricornTotal(), apricornBefore, "viewing the Box does not change Apricorn stock")
     Assert.deepEqual(mart:capture(), martBefore, "the read-only Box does not publish mart state")
 
-    Assert.equal(boxView.view.focusId, "inspect", "the workshop opens with a visible non-destructive focus")
-    pressConfirm(game)
-    boxView = apricornBoxView(game)
-    Assert.equal(boxView.view.stage, "inspect", "confirming the initial visible focus opens inspection")
-    Assert.equal(boxView.view.stock[1].quantity, 3, "confirming the safe inspect focus leaves stock untouched")
+    Assert.equal(boxView.view.focusId, "add:RED_APRICORN", "the workshop opens on the first stocked ingredient")
     Assert.equal(mart:apricornTotal(), apricornBefore, "browsing stock leaves stock untouched")
     Assert.deepEqual(mart:capture(), martBefore, "browsing stock does not publish mart state")
     Assert.equal(
@@ -395,13 +392,6 @@ function T.tests.route_30_apricorn_box_is_obtained_and_used_without_a_party_targ
       "apricorn_box",
       "browsing does not publish a close or success result"
     )
-
-    game.runtime:pressCancel()
-    game:step()
-    game.runtime:releaseCancel()
-    game:advanceUntil("cancel returns from inspection to the dashboard", function()
-      return apricornBoxView(game).view.stage == "dashboard"
-    end, 120)
 
     game.runtime:pressCancel()
     game:step()
@@ -529,6 +519,7 @@ function T.tests.registered_apricorn_box_shortcuts_target_each_slot_on_keyboard_
     local state = callbacks(game)
     local bag = assert(game.runtime.bagService, "the production field runtime owns the Bag")
     game:setWorldState({ flag = FLAG_GOT_BAG })
+    game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_UNK_997 })
     local scriptId = talkToApricornMan(game)
     finishApricornManScript(game, scriptId)
 

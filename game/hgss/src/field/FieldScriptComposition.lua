@@ -693,6 +693,45 @@ local function apricornKurtService(runtime)
   }
 end
 
+local function apricornJuiceService(runtime)
+  local Aprijuice = require("libs.hgss.src.items.Aprijuice")
+  local function martService()
+    return assert(runtime.martService, "juice stand state requires the MartService owner")
+  end
+  local function messageText(messageId)
+    local provider = assert(runtime.messageProvider, "juice stand names require the field message provider")
+    local bank, bankErr = provider:acquireBank(21)
+    assert(bank ~= nil, "juice message bank is ready: " .. tostring(bankErr))
+    local template, getErr = provider:get(21, messageId)
+    provider:releaseBank(21)
+    assert(template ~= nil, "juice message exists: " .. tostring(getErr))
+    return template.text
+  end
+  local function offer(_, arg, weekday)
+    return martService():juiceStandOffer(arg, weekday)
+  end
+  local function juiceName(_, index)
+    -- Source preset names are bank 21 messages 14..18 by preset index;
+    -- solo play never reaches the stored-record name branch.
+    return messageText(14 + index)
+  end
+  local function flavorName(_, index)
+    local record = assert(martService():aprijuiceOffer(index), "stand juice record exists")
+    local ranking = Aprijuice.rank(record)
+    local nameIndex = 0
+    if ranking.count > 0 then
+      local top = ranking.order[1]
+      for position, stat in ipairs(Aprijuice.FLAVOR_ORDER) do
+        if stat == top then
+          nameIndex = position
+        end
+      end
+    end
+    return messageText(19 + nameIndex)
+  end
+  return { offer = offer, juiceName = juiceName, flavorName = flavorName }
+end
+
 ---@param runtime FieldRuntime
 ---@param options FieldScriptCompositionOptions
 ---@return FieldScriptCompositionResult
@@ -981,6 +1020,7 @@ function FieldScriptComposition.compose(runtime, options)
     trainerCardStars = trainerCardStarsService(runtime),
     apricorn = apricornService(runtime),
     apricornKurt = apricornKurtService(runtime),
+    apricornJuice = apricornJuiceService(runtime),
     kurtBoxHost = assert(runtime.kurtBoxHost, "Kurt Box host is composed before field scripts"),
     pokegearApplications = gearHost,
     phoneCalls = gearCalls,

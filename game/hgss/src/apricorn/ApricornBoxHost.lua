@@ -82,6 +82,39 @@ function ApricornBoxHost:open()
   return handle
 end
 
+---@param juiceIndex integer the stand offer index from the source script
+---@return table<string, unknown> the stand session handle
+function ApricornBoxHost:openJuiceStand(juiceIndex)
+  assert(not self._disposed, "disposed Box host cannot open a juice stand session")
+  assert(self._active == nil, "the Box host already owns an open session")
+  assert(
+    type(juiceIndex) == "number" and juiceIndex % 1 == 0 and juiceIndex >= 0,
+    "juice stand launch carries its offer index"
+  )
+  local ok, child = pcall(self._makeApricornBox, "juice_stand", juiceIndex)
+  if not ok then
+    error(child, 0)
+  end
+  local valid, err = pcall(validateChild, child)
+  if not valid then
+    if type(child) == "table" and type(child.dispose) == "function" then
+      disposeChild(child)
+    end
+    error(err, 0)
+  end
+  self._nextId = self._nextId + 1
+  local handle = { id = self._nextId }
+  self._active = {
+    handle = handle,
+    child = child,
+    mode = "juice_stand",
+    result = nil,
+    resultTaken = false,
+    presentationReady = false,
+  }
+  return handle
+end
+
 ---@param slot integer
 ---@return boolean true when the registered Apricorn Box opened
 function ApricornBoxHost:openRegisteredBrowse(slot)
@@ -165,6 +198,10 @@ function ApricornBoxHost:step(handle, events)
     return
   end
   assert(result.kind == "closed", "Kurt selector returns after closing")
+  if active.mode == "juice_stand" then
+    active.result = { kind = "closed", juiceUsed = result.juiceUsed == true }
+    return
+  end
   if result.selected ~= nil then
     local selected = result.selected
     assert(

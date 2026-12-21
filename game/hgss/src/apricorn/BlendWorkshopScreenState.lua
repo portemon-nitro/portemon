@@ -84,6 +84,7 @@ BlendWorkshopScreenState.__index = BlendWorkshopScreenState
 ---@field profile table<string, unknown>
 ---@field measureDisplay fun(): DisplayMeasurement
 ---@field effect (fun(sequence: string))?
+---@field standOfferIndex integer?
 ---@field overrides table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>?
 
 ---@param opts BlendWorkshopScreenState.Options
@@ -95,6 +96,11 @@ function BlendWorkshopScreenState.new(opts)
   assert(type(opts.profile) == "table", "blend workshop screen requires its live profile")
   assert(type(opts.measureDisplay) == "function", "blend workshop screen requires display measurement")
   assert(opts.effect == nil or type(opts.effect) == "function", "blend workshop screen effect must be a function")
+  assert(
+    opts.standOfferIndex == nil
+      or (type(opts.standOfferIndex) == "number" and opts.standOfferIndex % 1 == 0 and opts.standOfferIndex >= 0),
+    "blend workshop stand offer must be a nonnegative integer"
+  )
   assert(opts.overrides == nil or type(opts.overrides) == "table", "blend workshop overrides must be a record")
   local menuInteraction = MenuInteraction.new()
   local controller
@@ -105,6 +111,7 @@ function BlendWorkshopScreenState.new(opts)
       profile = opts.profile,
       effect = opts.effect,
       menuInteraction = menuInteraction,
+      standOfferIndex = opts.standOfferIndex,
     })
   end)
   if not constructed then

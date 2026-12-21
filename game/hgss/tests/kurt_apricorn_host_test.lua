@@ -137,4 +137,33 @@ function T.registered_browse_reuses_the_box_child_and_releases_it_once()
   end, "invalid registered slots are programming errors")
 end
 
+function T.juice_stand_mode_passes_the_used_flag_through_once()
+  local madeModes = {}
+  local host = ApricornBoxHost.new({
+    makeApricornBox = function(mode, juiceIndex)
+      madeModes[#madeModes + 1] = { mode, juiceIndex }
+      return child({ kind = "closed", juiceUsed = true })
+    end,
+    service = {
+      submitKurt = function()
+        return true
+      end,
+    },
+    bag = {
+      registeredItems = function()
+        return {}
+      end,
+    },
+  })
+  local handle = host:openJuiceStand(3)
+  Assert.deepEqual(madeModes, { { "juice_stand", 3 } })
+  Assert.equal(host:status().hostMode, "juice_stand")
+  host:setPresentationReady(handle, true)
+  host:step(handle, { { type = "confirm" } })
+  Assert.deepEqual(host:result(handle), { kind = "closed", juiceUsed = true })
+  Assert.isNil(host:result(handle), "the stand result publishes once")
+  host:close(handle)
+  Assert.isFalse(host:isActive())
+end
+
 return { tests = T }

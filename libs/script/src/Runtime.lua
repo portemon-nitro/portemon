@@ -2874,6 +2874,32 @@ function HANDLERS.apricorn_box_select(_, run)
   requireService(run, "kurtBoxHost")
   return blockOnTask(run, "kurt_apricorn_box", {})
 end
+---@class RuntimeApricornJuice
+---@field offer fun(self: RuntimeApricornJuice, arg: integer, weekday: integer): table<string, unknown>
+---@field juiceName fun(self: RuntimeApricornJuice, index: integer): string
+---@field flavorName fun(self: RuntimeApricornJuice, index: integer): string
+function HANDLERS.juice_stand_offer(node, run)
+  local semantics = semanticsFor(run)
+  local service = requireService(run, "apricornJuice") --[[@as RuntimeApricornJuice]]
+  local arg = semantics.evaluateValue(node.source, run)
+  local weekday = requireService(run, "timeOfDay"):weekday()
+  local offer = service:offer(arg, weekday)
+  semantics.writeRef(node.juiceIndex, offer.index, run)
+  semantics.writeRef(node.price, offer.price, run)
+  semantics.writeRef(node.richness, offer.richness, run)
+  run.instance.textArgs[0] = { text = "literal_text", value = service:juiceName(offer.index) }
+  run.instance.textArgs[1] = { text = "literal_text", value = service:flavorName(offer.index) }
+  run.instance.textArgs[2] = { text = "integer", value = node.price }
+  run.instance.textArgs[3] = { text = "integer", value = node.richness }
+  run.instance.textArgs[4] = { text = "literal_text", value = tostring(offer.mildness) }
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.juice_stand_launch(node, run)
+  requireForeground(run, "juice_stand_launch")
+  requireService(run, "kurtBoxHost")
+  local juiceIndex = semanticsFor(run).evaluateValue(node.juiceIndex, run)
+  return blockOnTask(run, "juice_stand", { juiceIndex = juiceIndex }, node.used)
+end
 function HANDLERS.pc_open(node, run)
   requireForeground(run, "pc_open")
   requireService(run, "pcApplications")

@@ -246,6 +246,38 @@ function T.offers_expose_presets_and_only_an_existing_own_juice()
   Assert.deepEqual(own.flavors, { power = 4, stamina = 0, skill = 0, jump = 0, speed = 0 })
 end
 
+function T.juice_stand_offer_falls_back_to_the_weekly_preset_with_source_pricing()
+  local state = resources({})
+  local service = state.service
+  -- No stored records exist in solo play, so the source offer at stand
+  -- slot arg on weekday week is preset (week + 2*arg) % 5, priced at
+  -- clamp(fanCount/10 + 2*flavorTotal, 100, 5000).
+  local first = service:juiceStandOffer(0, 0)
+  Assert.equal(first.index, 0)
+  Assert.equal(first.price, 100, "preset 0 prices below the hundred floor")
+  Assert.equal(first.richness, 32)
+  Assert.equal(first.mildness, 116)
+  local second = service:juiceStandOffer(2, 0)
+  Assert.equal(second.index, 4)
+  Assert.equal(second.price, 100)
+  local third = service:juiceStandOffer(0, 2)
+  Assert.equal(third.index, 2)
+  Assert.equal(third.price, 150, "preset 2 carries the source fan-richness price")
+  Assert.equal(third.richness, 48)
+  Assert.equal(third.fanCount, 540)
+  local fourth = service:juiceStandOffer(1, 6)
+  Assert.equal(fourth.index, 3, "the weekly fallback wraps over the preset count")
+  Assert.equal(fourth.price, 100, "preset 3 prices below the hundred floor")
+  first.flavors.power = 63
+  Assert.equal(service:juiceStandOffer(0, 0).flavors.power, 22, "stand offers are detached")
+  Assert.throws(function()
+    service:juiceStandOffer(-1, 0)
+  end, "a negative stand slot is an internal error")
+  Assert.throws(function()
+    service:juiceStandOffer(0, 7)
+  end, "the weekday stays inside the week")
+end
+
 function T.feeding_overwrites_the_row_and_consumes_exactly_one_serving_at_a_time()
   local state = resources({ apricorns = { RED_APRICORN = 5 } })
   juiceMethods(state.service)
@@ -794,7 +826,7 @@ function T.own_and_preset_feeding_updates_the_recipient_row_and_mood_together()
   Assert.deepEqual(first.aprijuice, ownRow, "the own feed returns the committed modifiers")
   Assert.equal(first.servings, 2, "the own feed consumes exactly one serving")
   Assert.deepEqual(rowOf(mons, 0), ownRow, "the own feed replaces the recipient row")
-  Assert.equal(mons:partyMon(0).mood, 20, "the own feed raises mood by the bounded project adjustment")
+  Assert.equal(mons:partyMon(0).mood, 30, "the own feed raises mood by the source serving adjustment")
   Assert.equal(service:capture().aprijuice.servings, 2)
   Assert.deepEqual(service:capture().aprijuice.queue, { "RED_APRICORN" }, "a pending queue survives feeding")
   Assert.equal(state.profile.money, walletBefore, "own feeding never charges the wallet")
@@ -807,13 +839,13 @@ function T.own_and_preset_feeding_updates_the_recipient_row_and_mood_together()
   local second = service:feedAprijuice(OWN_INDEX, 0, mons:partyRevision(), mons)
   Assert.isTrue(second ~= nil and second ~= false, "a second own serving is accepted")
   Assert.equal(second.servings, 1)
-  Assert.equal(mons:partyMon(0).mood, 40, "each own serving raises mood by twenty within the bound")
+  Assert.equal(mons:partyMon(0).mood, 60, "each own serving raises mood by thirty within the bound")
   Assert.deepEqual(rowOf(mons, 0), ownRow, "a repeated own feeding replaces rather than accumulates the row")
 
   local third = service:feedAprijuice(OWN_INDEX, 0, mons:partyRevision(), mons)
   Assert.isTrue(third ~= nil and third ~= false, "the final own serving is accepted")
   Assert.equal(third.servings, 0)
-  Assert.equal(mons:partyMon(0).mood, 60)
+  Assert.equal(mons:partyMon(0).mood, 90)
   Assert.deepEqual(rowOf(mons, 0), ownRow, "the final serving still applies its modifiers once")
   local cleared = service:capture().aprijuice
   Assert.equal(cleared.servings, 0)
@@ -875,45 +907,8 @@ function T.ineligible_stale_and_busy_feedings_leave_every_owner_unchanged()
   Assert.isTrue(accepted ~= nil and accepted ~= false, "the current mixer revision is accepted")
 end
 
-function T.paid_preset_quote_is_read_only_detached_and_excludes_non_presets()
+function T.stand_preset_feeding_is_free_repeatable_and_leaves_the_mixer_untouched()
   local state = resources({ apricorns = { RED_APRICORN = 6 }, money = 500 })
-  local service = state.service
-
-  for _ = 1, 5 do
-    Assert.isTrue(service:queueApricornForJuice("RED_APRICORN"))
-  end
-  service:noteAprijuiceSteps(100)
-  Assert.isTrue(service:queueApricornForJuice("RED_APRICORN"))
-
-  for _, index in ipairs({ -1, 5, 6, 7, 8, 99 }) do
-    Assert.isNil(service:quoteAprijuicePurchase(index), "no paid quote exists for index " .. index)
-  end
-
-  local revisionBefore = service:aprijuiceState().revision
-  Assert.equal(type(revisionBefore), "number", "the mixer projection reports its mutation revision")
-  local martBefore = service:capture()
-  local quote = service:quoteAprijuicePurchase(0)
-  Assert.notNil(quote, "the first preset is a paid offer")
-  Assert.equal(quote.index, 0)
-  Assert.equal(quote.price, 250, "the paid offer carries the independent flat price")
-  Assert.equal(quote.revision, revisionBefore, "the quote records the live mixer revision")
-  Assert.deepEqual(quote.offer, service:aprijuiceOffer(0), "the quote carries the stable detached preset offer")
-  Assert.deepEqual(service:capture(), martBefore, "quoting mutates no saved state")
-  Assert.equal(state.profile.money, 500, "quoting never charges the wallet")
-  Assert.equal(service:aprijuiceState().revision, revisionBefore, "quoting never advances the revision")
-
-  quote.offer.flavors.power = 63
-  quote.price = 1
-  quote.revision = -1
-  local fresh = assert(service:quoteAprijuicePurchase(0))
-  Assert.deepEqual(fresh.offer, service:aprijuiceOffer(0), "mutating a quote never changes the next quote offer")
-  Assert.equal(fresh.price, 250, "mutating a quote never changes the next quote price")
-  Assert.equal(fresh.revision, revisionBefore, "mutating a quote never changes the next quote revision")
-  Assert.deepEqual(service:capture(), martBefore, "mutating a quote never reserves or changes state")
-end
-
-function T.paid_purchase_charges_the_quote_once_and_updates_only_the_selected_recipient()
-  local state = resources({ apricorns = { RED_APRICORN = 6 }, money = 250 })
   local service = state.service
   local mons = monService()
   for _ = 1, 5 do
@@ -921,131 +916,29 @@ function T.paid_purchase_charges_the_quote_once_and_updates_only_the_selected_re
   end
   service:noteAprijuiceSteps(100)
   Assert.isTrue(service:queueApricornForJuice("RED_APRICORN"))
-
+  local mixerBefore = service:aprijuiceState()
   local expectedRow = { power = 43, stamina = -19, skill = 15, jump = 0, speed = 0 }
-  local before = ownerSnapshot(service, mons, state.profile)
-  local revisionBefore = service:aprijuiceState().revision
-  local quote = assert(service:quoteAprijuicePurchase(0))
-  Assert.deepEqual(ownerSnapshot(service, mons, state.profile), before, "quoting alone changes no owner")
 
-  local result = service:purchaseAprijuice(0, 0, mons:partyRevision(), quote, mons)
-  Assert.isTrue(result ~= nil and result ~= false, "a valid paid purchase is accepted")
-  Assert.equal(result.charged, 250, "the committed result reports the charged price")
-  Assert.deepEqual(result.aprijuice, expectedRow, "the committed result returns the authoritative modifiers")
-  Assert.equal(result.servings, 3, "the paid purchase leaves the own servings unchanged")
-  Assert.equal(state.profile.money, 0, "the exact funds are charged once")
-  Assert.deepEqual(rowOf(mons, 0), expectedRow, "the selected recipient receives the authoritative modifiers once")
-  Assert.equal(mons:partyMon(0).mood, 20, "the selected recipient receives the bounded mood adjustment")
-  Assert.deepEqual(rowOf(mons, 1), zeroRow(), "the unselected party member keeps its zero row")
-  Assert.equal(mons:partyMon(1).mood, 0, "the unselected party member keeps its mood")
-  local afterMart = service:capture()
-  Assert.deepEqual(afterMart.aprijuice, before.mart.aprijuice, "the paid preset leaves the own mixer unchanged")
-  Assert.deepEqual(afterMart.apricorns, before.mart.apricorns, "the paid preset leaves own stock unchanged")
-  local afterState = service:aprijuiceState()
-  Assert.equal(afterState.revision, revisionBefore + 1, "the paid transaction advances the service revision once")
+  local first = service:feedAprijuice(0, 0, mons:partyRevision(), mons)
+  Assert.isTrue(first ~= nil and first ~= false, "the stand preset feeding is accepted")
+  Assert.deepEqual(rowOf(mons, 0), expectedRow, "the recipient receives the preset modifiers")
+  Assert.equal(mons:partyMon(0).mood, 30, "the recipient mood rises by the source adjustment")
+  Assert.equal(state.profile.money, 500, "the stand screen never charges the wallet itself")
+  local mixerAfter = service:aprijuiceState()
+  Assert.deepEqual(mixerAfter.flavors, mixerBefore.flavors, "stand feeding never changes the own flavors")
+  Assert.deepEqual(mixerAfter.queue, mixerBefore.queue, "stand feeding never touches the pending queue")
+  Assert.equal(mixerAfter.servings, mixerBefore.servings, "stand feeding never consumes an own serving")
+  Assert.equal(mixerAfter.mildness, mixerBefore.mildness, "stand feeding never ages the own juice")
 
-  result.aprijuice.power = 127
-  Assert.deepEqual(rowOf(mons, 0), expectedRow, "mutating the returned result never reaches the party row")
-  local settled = ownerSnapshot(service, mons, state.profile)
-  local oldPartyRevision = mons:partyRevision()
-  local replayWithOldRevision = service:purchaseAprijuice(0, 0, oldPartyRevision - 1, quote, mons)
-  Assert.isTrue(replayWithOldRevision == nil or replayWithOldRevision == false, "replaying the quote is refused")
-  Assert.deepEqual(ownerSnapshot(service, mons, state.profile), settled, "a replayed quote mutates no owner")
-  local replayWithCurrentRevision = service:purchaseAprijuice(0, 0, oldPartyRevision, quote, mons)
-  Assert.isTrue(
-    replayWithCurrentRevision == nil or replayWithCurrentRevision == false,
-    "a spent quote cannot be reused"
-  )
-  Assert.deepEqual(ownerSnapshot(service, mons, state.profile), settled, "a spent quote never charges or feeds twice")
-  Assert.equal(
-    service:aprijuiceState().revision,
-    afterState.revision,
-    "refused replays never advance the service revision"
-  )
-end
+  local second = service:feedAprijuice(0, 1, mons:partyRevision(), mons)
+  Assert.isTrue(second ~= nil and second ~= false, "a second mon can drink the stand preset in one session")
+  Assert.deepEqual(rowOf(mons, 1), expectedRow)
 
-function T.paid_purchase_refuses_short_funds_stale_or_tampered_quotes_eggs_and_busy_shops()
-  local function quotedState(money)
-    local state = resources({ apricorns = { RED_APRICORN = 6, YLW_APRICORN = 1 }, money = money })
-    local service = state.service
-    for _ = 1, 5 do
-      Assert.isTrue(service:queueApricornForJuice("RED_APRICORN"))
-    end
-    service:noteAprijuiceSteps(100)
-    Assert.isTrue(service:queueApricornForJuice("RED_APRICORN"))
-    return state, monService()
-  end
-
-  local function assertRefused(state, mons, what, index, slot0, partyRevision, quote)
-    local service = state.service
-    local before = ownerSnapshot(service, mons, state.profile)
-    local revisionBefore = service:aprijuiceState().revision
-    Assert.equal(type(revisionBefore), "number", "the mixer projection reports its mutation revision")
-    local refused = service:purchaseAprijuice(index, slot0, partyRevision, quote, mons)
-    Assert.isTrue(refused == nil or refused == false, what .. " is refused")
-    Assert.deepEqual(ownerSnapshot(service, mons, state.profile), before, what .. " mutates wallet, party, and mixer")
-    Assert.equal(service:aprijuiceState().revision, revisionBefore, what .. " leaves the service revision unchanged")
-  end
-
-  local short, shortMons = quotedState(249)
-  local shortService = short.service
-  local shortQuote = assert(shortService:quoteAprijuicePurchase(0))
-  assertRefused(short, shortMons, "a balance one unit short", 0, 0, shortMons:partyRevision(), shortQuote)
-  Assert.equal(short.profile.money, 249)
-
-  local state, mons, factory = quotedState(500)
-  local service = state.service
-  local revision = mons:partyRevision()
-  local quote = assert(service:quoteAprijuicePurchase(0))
-
-  assertRefused(state, mons, "a stale party revision", 0, 0, revision + 1, quote)
-  assertRefused(state, mons, "a negative slot", 0, -1, revision, quote)
-  assertRefused(state, mons, "an unoccupied slot", 0, mons:partyCount(), revision, quote)
-  assertRefused(state, mons, "an out-of-range slot", 0, 99, revision, quote)
-  assertRefused(state, mons, "the own-drink index with a preset quote", 8, 0, revision, quote)
-
-  local egg = factory:createScriptEgg({
-    species = "PICHU",
-    profile = CatalogFixture.profile(),
-    location = 2014,
-    date = { year = 2009, month = 9, day = 13 },
-  })
-  Assert.isTrue(mons:addMon(egg), "the egg joins the party fixture")
-  local eggSlot = mons:partyCount() - 1
-  local eggRevision = mons:partyRevision()
-  local eggQuote = assert(service:quoteAprijuicePurchase(0))
-  assertRefused(state, mons, "an egg recipient", 0, eggSlot, eggRevision, eggQuote)
-
-  local staleQuote = assert(service:quoteAprijuicePurchase(0))
-  Assert.isTrue(service:tryGiveApricorn("YLW_APRICORN", 1), "an intervening stock write advances the service")
-  assertRefused(state, mons, "a quote stale after an intervening stock write", 0, 0, eggRevision, staleQuote)
-
-  local function refusedQuote(what, mutate)
-    local candidate = assert(service:quoteAprijuicePurchase(0))
-    mutate(candidate)
-    assertRefused(state, mons, what, 0, 0, eggRevision, candidate)
-  end
-  refusedQuote("a tampered price", function(candidate)
-    candidate.price = 1
-  end)
-  refusedQuote("a tampered offer", function(candidate)
-    candidate.offer.mildness = 0
-  end)
-  refusedQuote("a tampered offer index", function(candidate)
-    candidate.index = 8
-  end)
-  refusedQuote("a tampered revision", function(candidate)
-    candidate.revision = candidate.revision + 1
-  end)
-
-  local busyQuote = assert(service:quoteAprijuicePurchase(0))
   local session = openTestShop(service)
   local busyBefore = ownerSnapshot(service, mons, state.profile)
-  local busyRevision = service:aprijuiceState().revision
-  local busyResult = service:purchaseAprijuice(0, 0, eggRevision, busyQuote, mons)
-  Assert.isTrue(busyResult == nil or busyResult == false, "a live shop session refuses the paid purchase")
+  local busy = service:feedAprijuice(0, 0, mons:partyRevision(), mons)
+  Assert.isTrue(busy == nil or busy == false, "a live shop session refuses stand feeding")
   Assert.deepEqual(ownerSnapshot(service, mons, state.profile), busyBefore, "a busy refusal mutates no owner")
-  Assert.equal(service:aprijuiceState().revision, busyRevision, "a busy refusal leaves the revision unchanged")
   session:close()
 end
 

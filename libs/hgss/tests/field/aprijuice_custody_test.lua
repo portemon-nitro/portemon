@@ -317,7 +317,7 @@ function T.feeding_moves_the_party_row_and_mood_with_the_recipient_through_stora
   local fed = mart:feedAprijuice(8, 0, mons:partyRevision(), mons)
   Assert.isTrue(fed ~= nil and fed ~= false, "feeding the lead party member is accepted")
   Assert.deepEqual(serviceRow(mons, 0), expectedRow, "the accepted feeding publishes the computed modifiers")
-  Assert.equal(mons:partyMon(0).mood, 20, "the accepted feeding raises the recipient mood")
+  Assert.equal(mons:partyMon(0).mood, 30, "the accepted feeding raises the recipient mood")
   Assert.deepEqual(serviceRow(mons, 1), zeroRow(), "the other occupant keeps its zero row")
   Assert.equal(mons:partyMon(1).mood, 0, "the other occupant keeps its mood")
   Assert.equal(profile.money, 1000, "own feeding leaves the profile wallet untouched")
@@ -334,7 +334,7 @@ function T.feeding_moves_the_party_row_and_mood_with_the_recipient_through_stora
   Assert.deepEqual(serviceRow(mons, 0), zeroRow(), "the swap moves the untouched occupant row to the lead slot")
   Assert.equal(mons:partyMon(0).mood, 0, "the swap moves the untouched occupant mood to the lead slot")
   Assert.deepEqual(serviceRow(mons, 1), expectedRow, "the swap carries the fed row with its occupant")
-  Assert.equal(mons:partyMon(1).mood, 20, "the swap carries the fed mood with its occupant")
+  Assert.equal(mons:partyMon(1).mood, 30, "the swap carries the fed mood with its occupant")
 
   commit({
     kind = "deposit",
@@ -343,7 +343,7 @@ function T.feeding_moves_the_party_row_and_mood_with_the_recipient_through_stora
   })
   Assert.equal(mons:partyCount(), 1)
   Assert.deepEqual(serviceRow(mons, 0), expectedRow, "deposit compacts the fed occupant row")
-  Assert.equal(mons:partyMon(0).mood, 20, "deposit keeps the fed occupant mood")
+  Assert.equal(mons:partyMon(0).mood, 30, "deposit keeps the fed occupant mood")
 
   commit({
     kind = "withdraw",
@@ -351,7 +351,7 @@ function T.feeding_moves_the_party_row_and_mood_with_the_recipient_through_stora
     destination = { kind = "party", slot = 1 },
   })
   Assert.deepEqual(serviceRow(mons, 0), expectedRow, "withdrawal preserves the resident fed row")
-  Assert.equal(mons:partyMon(0).mood, 20, "withdrawal preserves the resident fed mood")
+  Assert.equal(mons:partyMon(0).mood, 30, "withdrawal preserves the resident fed mood")
   Assert.deepEqual(serviceRow(mons, 1), zeroRow(), "a withdrawn mon enters the party at zero")
 
   local bounds = {}

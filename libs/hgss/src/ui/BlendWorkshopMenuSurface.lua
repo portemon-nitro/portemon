@@ -18,12 +18,10 @@ local LAYERS = { LAYER_BACKGROUND, LAYER_PANELS, LAYER_CONTENT, LAYER_CONTROLS }
 local TEXT_ROLES = { title = true, label = true, value = true, action = true, muted = true }
 
 local STAGE_KIND_LIST = {
-  dashboard = { "add", "inspect", "ownServe", "openSupply", "close" },
+  dashboard = { "add", "inspect", "ownServe", "close" },
   readyNotice = { "acknowledge", "close" },
   inspect = { "back" },
-  supply = { "selectPreset", "back" },
-  recipient = { "selectRecipient", "back" },
-  confirm = { "commit", "back" },
+  recipient = { "selectRecipient", "back", "inspect" },
   result = { "continue", "back" },
 }
 
@@ -151,11 +149,6 @@ local function flavorLines(flavors)
   }
 end
 
-local function flavorSummaryCompact(flavors)
-  local lines = flavorLines(flavors)
-  return lines[1] .. " " .. lines[2]
-end
-
 local function queueLines(queue)
   local codes = {}
   for index, key in ipairs(queue) do
@@ -252,40 +245,12 @@ local function validateAcknowledge(action, id)
   assertIntegerField(action.revision, "mixer revision", id, 0, 4294967295)
 end
 
-local function validateSelectPreset(action, id)
-  assertExactKeys(action, { kind = true, offerIndex = true, revision = true, price = true }, id)
-  assertIntegerField(action.offerIndex, "preset index", id, 0, Aprijuice.PRESET_COUNT - 1)
-  assertIntegerField(action.revision, "mixer revision", id, 0, 4294967295)
-  assertIntegerField(action.price, "preset price", id, 0, 999999)
-end
-
 local function validateSelectRecipient(action, id)
   assertExactKeys(action, { kind = true, slot = true, partyRevision = true, revision = true, offerIndex = true }, id)
   assertIntegerField(action.slot, "party slot", id, 0, 5)
   assertIntegerField(action.partyRevision, "party revision", id, 0, 4294967295)
   assertIntegerField(action.revision, "mixer revision", id, 0, 4294967295)
   assertIntegerField(action.offerIndex, "offer index", id, 0, Aprijuice.OWN_INDEX)
-end
-
-local function validateCommit(action, id)
-  assertExactKeys(action, {
-    kind = true,
-    offerIndex = true,
-    slot = true,
-    partyRevision = true,
-    mixerRevision = true,
-    price = true,
-    confirmationId = true,
-  }, id)
-  assertIntegerField(action.offerIndex, "offer index", id, 0, Aprijuice.OWN_INDEX)
-  assertIntegerField(action.slot, "party slot", id, 0, 5)
-  assertIntegerField(action.partyRevision, "party revision", id, 0, 4294967295)
-  assertIntegerField(action.mixerRevision, "mixer revision", id, 0, 4294967295)
-  assertIntegerField(action.price, "review price", id, 0, 999999)
-  assert(
-    type(action.confirmationId) == "string" and action.confirmationId ~= "",
-    "workshop action on " .. id .. " needs its confirmation identity"
-  )
 end
 
 ---@param handlers table<string, fun(action: table<string, unknown>, origin: string, event: table<string, unknown>?): unknown?>
@@ -306,13 +271,10 @@ local function commandSpecs(handlers)
     add = spec("add", validateAdd),
     inspect = spec("inspect", validateNavigation),
     ownServe = spec("ownServe", validateNavigation),
-    openSupply = spec("openSupply", validateNavigation),
     close = spec("close", validateStageNavigation),
     acknowledge = spec("acknowledge", validateAcknowledge),
     back = spec("back", validateStageNavigation),
-    selectPreset = spec("selectPreset", validateSelectPreset),
     selectRecipient = spec("selectRecipient", validateSelectRecipient),
-    commit = spec("commit", validateCommit),
     continue = spec("continue", validateStageNavigation),
   }
 end
@@ -321,9 +283,7 @@ local PREFERRED_FOCUS = {
   dashboard = { "inspect" },
   readyNotice = { "acknowledge", "close" },
   inspect = { "back" },
-  supply = {},
   recipient = {},
-  confirm = { "back" },
   result = { "continue" },
 }
 
@@ -477,19 +437,15 @@ local function resolvePlan(view, commands)
     addButton("inspect", stage .. ":inspect:" .. revisionScope(view), {
       kind = "inspect",
       revision = mixer.revision,
-    }, rect(4, bottomY, 64, bottomHeight), "Inspect", FILL.accent)
+    }, rect(4, bottomY, 64, bottomHeight), "Inspect", FILL.accent, mixer.servings > 0 and #queue == 0)
     addButton("ownServe", stage .. ":ownServe:" .. revisionScope(view), {
       kind = "ownServe",
       revision = mixer.revision,
-    }, rect(70, bottomY, 58, bottomHeight), "Serve", FILL.accent, mixer.servings > 0)
-    addButton("openSupply", stage .. ":openSupply:" .. revisionScope(view), {
-      kind = "openSupply",
-      revision = mixer.revision,
-    }, rect(130, bottomY, 58, bottomHeight), "Supply", FILL.accent)
+    }, rect(70, bottomY, 58, bottomHeight), "Serve", FILL.accent, mixer.servings > 0 and #queue == 0)
     addButton("close", stage .. ":close:" .. revisionScope(view), {
       kind = "close",
       stage = stage,
-    }, rect(190, bottomY, 58, bottomHeight), "Close", FILL.accent)
+    }, rect(130, bottomY, 58, bottomHeight), "Close", FILL.accent)
   elseif stage == "readyNotice" then
     addHeader("Blend Ready", "", view.message)
     push(fill(LAYER_PANELS, 28, 44, 200, 98, FILL.panelAlt))
@@ -556,57 +512,23 @@ local function resolvePlan(view, commands)
       push(text(LAYER_CONTENT, 160, 72 + (index - 1) * 24, 80, 14, "Rank " .. entry.strength, "value", "left"))
     end
     push(text(LAYER_CONTENT, 10, 138, 120, 14, "Mildness " .. inspect.mildness, "value", "left"))
-    push(text(LAYER_CONTENT, 140, 138, 104, 14, "Servings " .. inspect.servings, "value", "left"))
-    push(
-      text(
-        LAYER_CONTENT,
-        10,
-        152,
-        236,
-        14,
-        "Pending " .. #inspect.queue .. "  Step " .. inspect.mixProgress .. "/" .. tostring(mixer.mixThreshold),
-        "muted",
-        "left"
+    if inspect.standOfferIndex ~= nil then
+      push(text(LAYER_CONTENT, 140, 138, 104, 14, "Stand juice", "value", "left"))
+    else
+      push(text(LAYER_CONTENT, 140, 138, 104, 14, "Servings " .. inspect.servings, "value", "left"))
+      push(
+        text(
+          LAYER_CONTENT,
+          10,
+          152,
+          236,
+          14,
+          "Pending " .. #inspect.queue .. "  Step " .. inspect.mixProgress .. "/" .. tostring(mixer.mixThreshold),
+          "muted",
+          "left"
+        )
       )
-    )
-    addBackButton(stage)
-  elseif stage == "supply" then
-    addHeader("Supply", "Wallet " .. tostring(view.wallet))
-    local offers = assert(view.offers, "supply view carries preset quotes")
-    local rowY = 24
-    for _, quote in ipairs(offers) do
-      local rowRect = rect(6, rowY, 244, 26)
-      local offer = assert(quote.offer, "preset quote carries its domain offer")
-      local flavors = assert(offer.flavors, "preset offer carries flavors")
-      addControl({
-        id = "preset:" .. quote.index,
-        identity = stage .. ":preset:" .. quote.index .. ":" .. quote.revision .. ":" .. quote.price,
-        rect = rowRect,
-        action = {
-          kind = "selectPreset",
-          offerIndex = quote.index,
-          revision = quote.revision,
-          price = quote.price,
-        },
-        children = {
-          controlFill(rowRect.x, rowRect.y, rowRect.width, rowRect.height, FILL.panelAlt),
-          controlText(
-            10,
-            rowY,
-            170,
-            14,
-            "Preset " .. (quote.index + 1) .. "  Mild " .. offer.mildness,
-            "label",
-            "left"
-          ),
-          controlText(10, rowY + 12, 230, 14, flavorSummaryCompact(flavors), "muted", "left"),
-          controlText(188, rowY, 56, 14, tostring(quote.price), "value", "right"),
-        },
-      })
-      rowY = rowY + 27
     end
-    local hint = type(view.message) == "string" and view.message ~= "" and view.message or "Choose a preset drink."
-    push(text(LAYER_CONTENT, 10, 159, 236, 14, hint, "muted", "left"))
     addBackButton(stage)
   elseif stage == "recipient" then
     local sourceIndex = assert(view.sourceOfferIndex, "recipient view names its source offer")
@@ -646,65 +568,13 @@ local function resolvePlan(view, commands)
     end
     local hint = type(view.message) == "string" and view.message ~= "" and view.message or "Choose a recipient."
     push(text(LAYER_CONTENT, 10, 155, 236, 14, hint, "muted", "left"))
-    addBackButton(stage)
-  elseif stage == "confirm" then
-    addHeader("Review", "Wallet " .. tostring(view.wallet))
-    local confirmation = assert(view.confirmation, "confirm view carries its captured review")
-    local offer = assert(confirmation.offer, "review carries the selected offer record")
-    local flavors = assert(offer.flavors, "review offer carries flavors")
-    local sourceText = confirmation.offerIndex == Aprijuice.OWN_INDEX and "Own blend"
-      or ("Preset " .. (confirmation.offerIndex + 1))
-    push(fill(LAYER_PANELS, 4, 22, 248, 130, FILL.panel))
-    push(text(LAYER_CONTENT, 10, 26, 236, 14, sourceText, "label", "left"))
-    push(
-      text(
-        LAYER_CONTENT,
-        10,
-        42,
-        236,
-        14,
-        "To " .. tostring(confirmation.recipientName) .. " (slot " .. (confirmation.slot + 1) .. ")",
-        "label",
-        "left"
-      )
-    )
-    push(
-      text(
-        LAYER_CONTENT,
-        10,
-        58,
-        236,
-        14,
-        "Mild " .. offer.mildness .. "  Own servings " .. confirmation.servings,
-        "value",
-        "left"
-      )
-    )
-    push(text(LAYER_CONTENT, 10, 74, 236, 14, flavorSummaryCompact(flavors), "muted", "left"))
-    local costText = confirmation.offerIndex == Aprijuice.OWN_INDEX and "Own serving - no charge"
-      or ("Cost " .. confirmation.price .. "  Wallet " .. tostring(view.wallet))
-    push(text(LAYER_CONTENT, 10, 92, 236, 14, costText, "value", "left"))
-    if type(confirmation.reason) == "string" and confirmation.reason ~= "" then
-      push(text(LAYER_CONTENT, 10, 110, 236, 14, confirmation.reason, "label", "left"))
+    if view.standOfferIndex ~= nil then
+      addButton("taste", stage .. ":inspect:" .. revisionScope(view), {
+        kind = "inspect",
+        revision = mixer.revision,
+      }, rect(168, 174, 72, 16), "Taste", FILL.accent)
     end
-    local hint = type(view.message) == "string" and view.message ~= "" and view.message or "Confirm or go back."
-    push(text(LAYER_CONTENT, 10, 132, 236, 14, hint, "muted", "left"))
-    local backRect = rect(24, 174, 72, 16)
-    addButton("back", stage .. ":back:" .. tostring(confirmation.confirmationId), {
-      kind = "back",
-      stage = stage,
-    }, backRect, "Back", FILL.accent)
-    local commitRect = rect(160, 174, 72, 16)
-    local blocked = type(confirmation.reason) == "string" and confirmation.reason ~= ""
-    addButton("commit", stage .. ":commit:" .. tostring(confirmation.confirmationId), {
-      kind = "commit",
-      offerIndex = confirmation.offerIndex,
-      slot = confirmation.slot,
-      partyRevision = confirmation.partyRevision,
-      mixerRevision = confirmation.mixerRevision,
-      price = confirmation.price,
-      confirmationId = confirmation.confirmationId,
-    }, commitRect, "Confirm", FILL.accentBright, not blocked)
+    addBackButton(stage)
   elseif stage == "result" then
     addHeader("Result", "", view.message)
     local result = assert(view.result, "result view carries its committed result")

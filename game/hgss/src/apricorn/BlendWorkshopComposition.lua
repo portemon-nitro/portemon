@@ -9,7 +9,7 @@ local BlendWorkshopScreenState = require("game.hgss.src.apricorn.BlendWorkshopSc
 local BlendWorkshopComposition = {}
 
 ---@param runtime table<string, unknown> the owning field runtime
----@param opts { measureDisplay: (fun(): DisplayMeasurement), effect?: fun(sequence: string), overrides?: table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan> }
+---@param opts { measureDisplay: (fun(): DisplayMeasurement), effect?: fun(sequence: string), standOfferIndex?: integer, overrides?: table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan> }
 ---@return table<string, unknown> the complete usable workshop child
 function BlendWorkshopComposition.open(runtime, opts)
   assert(type(runtime) == "table", "the blend workshop factory needs its owning runtime")
@@ -24,6 +24,11 @@ function BlendWorkshopComposition.open(runtime, opts)
   assert(type(profile) == "table", "the blend workshop factory borrows the live profile")
   assert(type(opts.measureDisplay) == "function", "the blend workshop factory requires live display measurement")
   assert(opts.effect == nil or type(opts.effect) == "function", "the blend workshop factory effect is a function")
+  assert(
+    opts.standOfferIndex == nil
+      or (type(opts.standOfferIndex) == "number" and opts.standOfferIndex % 1 == 0 and opts.standOfferIndex >= 0),
+    "the blend workshop factory stand offer must be a nonnegative integer"
+  )
   assert(opts.overrides == nil or type(opts.overrides) == "table", "the blend workshop factory overrides are a record")
   return BlendWorkshopScreenState.new({
     service = service,
@@ -31,6 +36,7 @@ function BlendWorkshopComposition.open(runtime, opts)
     profile = profile,
     measureDisplay = opts.measureDisplay,
     effect = opts.effect,
+    standOfferIndex = opts.standOfferIndex,
     overrides = opts.overrides,
   })
 end

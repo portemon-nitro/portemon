@@ -97,7 +97,15 @@ local function catalog()
     sealStocks = stocks(7),
     decorationStocks = stocks(2),
     cards = cards,
-    apricorns = { RED_APRICORN = "red" },
+    apricorns = {
+      RED_APRICORN = "red_apricorn",
+      YLW_APRICORN = "ylw_apricorn",
+      BLU_APRICORN = "blu_apricorn",
+      GRN_APRICORN = "grn_apricorn",
+      PNK_APRICORN = "pnk_apricorn",
+      WHT_APRICORN = "wht_apricorn",
+      BLK_APRICORN = "blk_apricorn",
+    },
     seals = {},
     decorations = {},
   }
@@ -209,6 +217,24 @@ local function readyCache()
   })
   cache:write(MartCache.markerPath(), expectedMarker)
   return cache, expectedMarker, presentation
+end
+
+function T.catalog_requires_exactly_the_seven_apricorn_keys()
+  local valid = catalog()
+  Assert.isTrue(MartAssetSchema.isValidCatalog(valid), "a complete apricorn catalog validates")
+
+  local missing = clone(valid)
+  missing.apricorns.BLK_APRICORN = nil
+  Assert.isFalse(MartAssetSchema.isValidCatalog(missing), "a missing apricorn key is refused")
+
+  local typo = clone(valid)
+  typo.apricorns.BLK_APRICON = typo.apricorns.BLK_APRICORN
+  typo.apricorns.BLK_APRICORN = nil
+  Assert.isFalse(MartAssetSchema.isValidCatalog(typo), "a typo apricorn key is refused")
+
+  local extra = clone(valid)
+  extra.apricorns.XXX_APRICORN = "xxx_apricorn"
+  Assert.isFalse(MartAssetSchema.isValidCatalog(extra), "an unknown apricorn key is refused")
 end
 
 function T.manifest_requires_zero_based_browse_counts_and_rejects_unknown_counts()

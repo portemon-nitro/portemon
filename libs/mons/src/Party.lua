@@ -232,6 +232,10 @@ function Party:swap(left0, right0)
   end
 end
 
+-- Replaces the occupant record in place for a same-occupant update
+-- (heal, evolve, rename): the slot custody row is preserved. Installing
+-- a different occupant must go through roster replacement, which starts
+-- its row at zero.
 ---@param slot0 integer
 ---@param mon table<string, unknown>
 function Party:set(slot0, mon)
