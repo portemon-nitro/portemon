@@ -2424,6 +2424,36 @@ local function explicitTarget(event)
   return nil
 end
 
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under narration
+---@return integer? combatant identity named by the payload or explicit playback facts
+function BattleTimeline:_eventCombatant(event)
+  local payload = event.payload --[[@as table<string, unknown>?]]
+  if type(payload) == "table" and type(payload.combatant) == "number" then
+    return payload.combatant --[[@as integer]]
+  end
+  local target = explicitTarget(event)
+  if target ~= nil then
+    return target
+  end
+  local actor = explicitActor(event)
+  if actor ~= nil then
+    return actor
+  end
+  if type(payload) == "table" and type(payload.target) == "number" then
+    return payload.target --[[@as integer]]
+  end
+  return nil
+end
+
+---@param self BattleTimeline
+---@param combatant integer battler under addressing lookup
+---@return "own"|"wild"|"foe" presentation side variant for the battler
+function BattleTimeline:_sideOf(combatant)
+  local address = self._addressing[combatant]
+  return address == "wild" and "wild" or address == "foe" and "foe" or "own"
+end
+
 ---@param event table<string, unknown> sanitized kernel event carrying its explicit playback facts
 ---@return string executed move identity: explicit facts first, cause identity next
 local function explicitMove(event)
@@ -4265,7 +4295,7 @@ end
 ---@param event table<string, unknown>
 local function translateTick(self, event)
   local payload = event.payload --[[@as table<string, unknown>]]
-  local target = payload.combatant
+  local target = self:_eventCombatant(event)
   if type(target) ~= "number" then
     error("unrepresentable residual tick " .. tostring(payload.key) .. ": it names no combatant to narrate", 0)
   end
@@ -4282,17 +4312,34 @@ local function translateTick(self, event)
     -- follows the confused gate's own line and animation.
     key = "battle/narration/confusion-hurt"
     substitutions = {}
+  elseif payload.key == "BAD_DREAMS" then
+    -- subscript_0263_BadDreams msg 1121-1127 names the sleeping victim
+    -- and the opposing Bad Dreams holder with both side variants.
+    local holder = payload.source
+    assert(type(holder) == "number", "Bad Dreams residual names its ability holder")
+    local victimSide = self:_sideOf(target)
+    local holderSide = self:_sideOf(holder --[[@as integer]])
+    key = "battle/ability/bad-dreams/" .. holderSide .. "/" .. victimSide
+    substitutions = {
+      combatName(self, target),
+      combatName(self, holder --[[@as integer]]),
+      abilityName(self, "BAD_DREAMS"),
+    }
+  elseif payload.key == "BLACK_SLUDGE" or payload.key == "STICKY_BARB" then
+    -- subscript_0215_HeldItemLoseHPMessage msg 1132-1134 names the
+    -- holder and its harmful held item.
+    key = "battle/narration/residual/held-item/" .. self:_sideOf(target)
+    substitutions = {
+      combatName(self, target),
+      itemName(self, payload.key --[[@as string]]),
+    }
   elseif weatherMoves[payload.key] ~= nil then
     -- subscript_0104_WeatherContinue msg 285: buffer 0 names the weather
     -- move, buffer 1 the buffeted battler.
-    local address = self._addressing[target]
-    local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
-    key = "battle/narration/residual/weather/" .. side
+    key = "battle/narration/residual/weather/" .. self:_sideOf(target)
     substitutions = { moveName(self, target, weatherMoves[payload.key]), combatName(self, target) }
   else
-    local address = self._addressing[target]
-    local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
-    key = "battle/narration/residual/" .. tostring(payload.key) .. "/" .. side
+    key = "battle/narration/residual/" .. tostring(payload.key) .. "/" .. self:_sideOf(target)
     if payload.key == "bind" then
       -- subscript_0059_Bind names the binding move (msg_0197_00262).
       local presentation = event.presentation --[[@as table<string, unknown>?]]
@@ -4304,6 +4351,53 @@ local function translateTick(self, event)
   end
   enqueueMessage(self, messageText(self, key, substitutions), false, 30, true)
   enqueueCheckpointHealth(self, target, event)
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown>
+---@param messageKey string semantic held-item message key
+---@param includeMove boolean? whether the source tag also names a move
+function BattleTimeline:_heldItemActivation(event, messageKey, includeMove)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local target = self:_eventCombatant(event)
+  assert(type(target) == "number", "held-item narration names its holder")
+  local itemKey = payload.key
+  assert(type(itemKey) == "string" and itemKey ~= "", "held-item narration names its item")
+  local name = combatName(self, target --[[@as integer]])
+  local itemText = itemName(self, itemKey --[[@as string]])
+  local substitutions = { name, itemText }
+  if includeMove == true then
+    local move = payload.move
+    assert(type(move) == "string" and move ~= "", "held-item narration names its restored move")
+    substitutions = {
+      name,
+      moveName(self, target --[[@as integer]], move --[[@as string]]),
+      itemText,
+    }
+  end
+  enqueueMessage(
+    self,
+    messageText(self, messageKey .. "/" .. self:_sideOf(target --[[@as integer]]), substitutions),
+    false,
+    30,
+    true
+  )
+end
+
+function BattleTimeline:_heldItemPumped(event)
+  self:_heldItemActivation(event, "battle/narration/held-item/pumped", false)
+end
+
+function BattleTimeline:_heldItemRestored(event)
+  self:_heldItemActivation(event, "battle/narration/held-item/status-restored", false)
+end
+
+function BattleTimeline:_heldItemAccuracy(event)
+  self:_heldItemActivation(event, "battle/narration/held-item/accuracy-boosted", false)
+end
+
+function BattleTimeline:_heldItemPp(event)
+  self:_heldItemActivation(event, "battle/narration/held-item/pp-restored", true)
 end
 
 -- subscript_0063_Recoil_1_4: the attacker's bar moves, then its line holds.
@@ -4433,12 +4527,18 @@ local CHARGE_SETUP_MOVES = {
   SHADOW_FORCE = true,
 }
 local function translateCharged(self, event)
-  local targetValue = (event.payload --[[@as table<string, unknown>]]).target
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local cause = event.cause --[[@as table<string, unknown>?]]
+  if type(cause) == "table" and cause.kind == "residual" and type(payload.key) == "string" then
+    -- subscript_0217_PowerHerb: the held item consumes itself instead of
+    -- the move's charging turn and prints its item line.
+    self:_heldItemActivation(event, "battle/narration/held-item/charged", false)
+    return
+  end
+  local targetValue = payload.target
   assert(type(targetValue) == "number", "charged event names its battler")
   local target = targetValue --[[@as integer]]
-  local address = self._addressing[target]
-  local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
-  local cause = event.cause --[[@as table<string, unknown>?]]
+  local side = self:_sideOf(target)
   local moveKey = type(cause) == "table" and cause.key or nil
   local key = "battle/narration/charged/" .. side
   if type(moveKey) == "string" and CHARGE_SETUP_MOVES[moveKey] == true then
@@ -5278,9 +5378,19 @@ end
 local function translateAbility(self, event)
   local payload = event.payload --[[@as table<string, unknown>]]
   local key = payload.key --[[@as string]]
-  local holder = (
-    payload.combatant or (event.cause --[[@as table<string, unknown>]]).combatant
-  ) --[[@as integer]]
+  local holder = payload.combatant
+  if type(holder) ~= "number" then
+    holder = explicitActor(event)
+  end
+  if type(holder) ~= "number" then
+    local cause = event.cause --[[@as table<string, unknown>?]]
+    holder = type(cause) == "table" and cause.combatant or nil
+  end
+  if type(holder) ~= "number" then
+    holder = payload.target
+  end
+  assert(type(holder) == "number", "ability narration names its holder: " .. tostring(key))
+  holder = holder --[[@as integer]]
   local name = combatName(self, holder)
   local abilityKeys = {
     DRIZZLE = "drizzle",
@@ -5296,7 +5406,8 @@ local function translateAbility(self, event)
   if key == "INTIMIDATE_BLOCKED_MIST" then
     enqueueMessage(self, messageText(self, "battle/ability/blocked-by-mist", { name }), false, 30, true)
   elseif key == "INTIMIDATE_BLOCKED_ABILITY" then
-    local source = payload.source --[[@as integer]]
+    local source = payload.source
+    assert(type(source) == "number", "Intimidate prevention names its source battler")
     enqueueMessage(
       self,
       messageText(self, "battle/ability/blocked-by-ability", {
@@ -5779,6 +5890,10 @@ end
 local OTHER_TRANSLATORS = {
   blocked = Interrupts.blocked,
   ["health-cost"] = Interrupts.healthCost,
+  critical = BattleTimeline._heldItemPumped,
+  pp = BattleTimeline._heldItemPp,
+  restored = BattleTimeline._heldItemRestored,
+  accuracy = BattleTimeline._heldItemAccuracy,
   -- Silent markers: a pivot's departure readiness plays its move root
   -- before the replacement (subscript_0114_BatonPass), Yawn's sleep
   -- narrates through its status event (BATTLE_SUBSCRIPT_FALL_ASLEEP), and
@@ -5844,6 +5959,8 @@ local OTHER_TRANSLATORS = {
   absorb = translateSilent,
   damaged = translateSilent,
   ["pp-restored"] = translateSilent,
+  inflicted = translateSilent,
+  confusion = translateSilent,
   join = translateJoin,
   throw = translateThrow,
   shake = translateShake,

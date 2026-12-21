@@ -22,6 +22,35 @@ local function copyPublic(value)
   return copy
 end
 
+local function projectedView(baseView, focusId)
+  local view = {}
+  for key, value in pairs(baseView) do
+    view[key] = value
+  end
+  view.focusId = focusId
+  return view
+end
+
+local function assertHostRole(candidate, open)
+  local expected = open and BlendWorkshopInterface.INPUT_KEY or BlendWorkshopInterface.INACTIVE_INPUT_KEY
+  assert(
+    candidate.inputKey == expected,
+    "blend workshop candidate presents " .. tostring(candidate.inputKey) .. " instead of application role " .. expected
+  )
+  if open then
+    assert(#candidate.panes <= 1, "the blend workshop presents at most one interactive pane")
+    for _, pane in ipairs(candidate.panes) do
+      assert(
+        pane.id == BlendWorkshopInterface.PANE_NATIVE.id,
+        "blend workshop pane id must be " .. BlendWorkshopInterface.PANE_NATIVE.id
+      )
+      assert(pane.interactive == true, "the blend workshop pane is interactive")
+    end
+  else
+    assert(#candidate.panes == 0, "a closed blend workshop presents no pane")
+  end
+end
+
 local function raiseWithCleanup(primary, failures)
   if #failures == 0 then
     error(primary, 0)
@@ -42,6 +71,9 @@ end
 ---@field private _publishedOpen boolean?
 ---@field private _publishedMeasurementSignature string?
 ---@field private _lastMeasured DisplayMeasurement?
+---@field private _projectionBase table<string, unknown>?
+---@field private _projectionFocus string?
+---@field private _projectionView table<string, unknown>?
 ---@field private _disposed boolean
 local BlendWorkshopScreenState = {}
 BlendWorkshopScreenState.__index = BlendWorkshopScreenState
@@ -117,6 +149,9 @@ function BlendWorkshopScreenState.new(opts)
     _publishedOpen = nil,
     _publishedMeasurementSignature = nil,
     _lastMeasured = nil,
+    _projectionBase = nil,
+    _projectionFocus = nil,
+    _projectionView = nil,
     _disposed = false,
   }, BlendWorkshopScreenState)
   local resolved, resolveErr = pcall(function()
@@ -148,37 +183,82 @@ function BlendWorkshopScreenState:_measured()
   return assert(self._measureDisplay(), "blend workshop display measurement is available")
 end
 
----@return { open: boolean, view: table<string, unknown> }
+-- The semantic controller view stays focus-free; focus is projected from
+-- the interaction that owns it and reused while base and focus agree.
+---@param baseView table<string, unknown>
+---@param focusId string?
+---@return table<string, unknown>
+function BlendWorkshopScreenState:_projectedView(baseView, focusId)
+  if self._projectionView ~= nil and self._projectionBase == baseView and self._projectionFocus == focusId then
+    return self._projectionView
+  end
+  local view = projectedView(baseView, focusId)
+  self._projectionBase = baseView
+  self._projectionFocus = focusId
+  self._projectionView = view
+  return view
+end
+
+---@return { open: boolean, view: table<string, unknown>, base: table<string, unknown> }
 function BlendWorkshopScreenState:_statusData()
+  local open = self._controller:isOpen()
+  local baseView = self._controller:status()
+  local view = self:_projectedView(baseView, self._menuInteraction:focusId())
   return {
-    open = self._controller:isOpen(),
-    view = self._controller:status(),
+    open = open,
+    view = view,
+    base = baseView,
   }
 end
 
--- True only while an accepted menu surface is published into the
--- interaction: an inactive layout has no plan and admits no command.
+-- True while the interaction owns an accepted live menu scope, including
+-- zero-pane geometry; an inactive or closed scope admits no command.
 ---@return boolean
 function BlendWorkshopScreenState:_presentationActive()
   local plan = self._presentation:plan()
   return plan.content ~= nil and plan.content.menuSurface ~= nil and self._menuInteraction:plan() ~= nil
 end
 
--- Prepares and validates the complete host candidate and menu token before
--- either published side changes; then adopts the host, adopts the menu
--- and records the matching accepted markers with no fallible work between.
+-- Prepares and validates the complete host candidate, its application role
+-- and menu token before either published side changes; then adopts the
+-- host, adopts the prepared menu focus and records the matching accepted
+-- markers with no fallible work between. A stage transition selects its
+-- default focus as a candidate policy without mutating the outgoing scope.
 ---@param measured DisplayMeasurement
----@param statusData { open: boolean, view: table<string, unknown> }
+---@param statusData { open: boolean, view: table<string, unknown>, base: table<string, unknown> }
 ---@return ApplicationPlan
 function BlendWorkshopScreenState:_publish(measured, statusData)
-  local candidate, adopt = self._presentation:prepare(measured, statusData)
+  local previousPublished = self._publishedView
+  local stageChanged = statusData.open == true
+    and (previousPublished == nil or previousPublished.stage ~= statusData.view.stage)
+  local selectionStatus = statusData
+  if stageChanged and statusData.view.focusId ~= nil then
+    selectionStatus = {
+      open = true,
+      view = projectedView(statusData.view, nil),
+      base = statusData.base,
+    }
+  end
+  local candidate, adopt = self._presentation:prepare(measured, selectionStatus)
+  assertHostRole(candidate, statusData.open)
   local token = candidate.content ~= nil and candidate.content.menuSurface or nil
   local adoptMenu
+  ---@type string?
+  local effectiveFocus = nil
   if statusData.open == true then
     assert(token ~= nil and MenuSurface.isPlan(token), "a live workshop candidate carries its genuine menu surface")
     local stage = assert(statusData.view.stage, "a live workshop view names its stage")
+    local content = candidate.content
+    ---@type string?
+    local declaredFocus = type(content) == "table" and content.focusId --[[@as string?]] or nil
+    if declaredFocus ~= nil then
+      effectiveFocus = declaredFocus
+    else
+      effectiveFocus = BlendWorkshopMenuSurface.effectiveFocusId(selectionStatus.view, assert(token))
+    end
     adoptMenu = self._menuInteraction:preparePublish(token, {
       allowedKinds = BlendWorkshopMenuSurface.stageKinds(stage),
+      focusId = effectiveFocus,
     })
   else
     assert(token == nil, "a closed workshop candidate carries no menu surface")
@@ -186,21 +266,19 @@ function BlendWorkshopScreenState:_publish(measured, statusData)
   end
   adopt()
   adoptMenu()
-  if statusData.open == true then
-    local effective = BlendWorkshopMenuSurface.effectiveFocusId(statusData.view, assert(token))
-    if effective ~= nil and self._menuInteraction:focusId() ~= effective then
-      self._menuInteraction:setFocus(effective)
-    end
-  end
-  self._publishedView = statusData.view
+  local acceptedView = self:_projectedView(statusData.base, statusData.open == true and effectiveFocus or nil)
+  self._publishedView = acceptedView
   self._publishedOpen = statusData.open
   self._publishedMeasurementSignature = measured.signature
   self._lastMeasured = measured
+  if statusData.open == true and previousPublished ~= nil and previousPublished.stage ~= acceptedView.stage then
+    self:cancelPointerCapture()
+  end
   return candidate
 end
 
 ---@param measured DisplayMeasurement
----@param statusData { open: boolean, view: table<string, unknown> }
+---@param statusData { open: boolean, view: table<string, unknown>, base: table<string, unknown> }
 function BlendWorkshopScreenState:_publishIfChanged(measured, statusData)
   if
     self._publishedView ~= statusData.view
@@ -247,15 +325,14 @@ end
 ---@return table<string, unknown>
 function BlendWorkshopScreenState:status()
   assert(not self._disposed, "a disposed blend workshop has no status")
-  local open = self._controller:isOpen()
-  local rawView = self._controller:status()
-  if self._publishedView ~= rawView or self._publishedOpen ~= open then
+  local statusData = self:_statusData()
+  if self._publishedView ~= statusData.view or self._publishedOpen ~= statusData.open then
     local measured = assert(self._lastMeasured, "workshop status republishes against the last measured display")
-    self:_publish(measured, { open = open, view = rawView })
+    self:_publish(measured, statusData)
   end
   return {
-    open = open,
-    view = copyPublic(rawView),
+    open = statusData.open,
+    view = copyPublic(assert(self._publishedView, "workshop status carries its accepted view")),
     presentation = self._presentation:plan(),
   }
 end
@@ -287,6 +364,9 @@ function BlendWorkshopScreenState:dispose()
   self._publishedOpen = nil
   self._publishedMeasurementSignature = nil
   self._lastMeasured = nil
+  self._projectionBase = nil
+  self._projectionFocus = nil
+  self._projectionView = nil
   local firstFailure = nil
   local function track(fn)
     local ok, err = pcall(fn)

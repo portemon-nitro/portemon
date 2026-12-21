@@ -157,17 +157,11 @@ function BlendWorkshopController:_play(sequence)
   end
 end
 
--- Entering a stage initializes its own sensible focus instead of carrying
--- a stale target id across stage shapes; the published plan resolves the
--- stage's preferred enabled control and records that focus.
+-- Entering a stage records the new semantic stage; focus selection stays
+-- with the accepted publication and the interaction that owns it.
 ---@param stage string
 function BlendWorkshopController:_enterStage(stage)
-  if self._stage ~= stage then
-    self._stage = stage
-    if not self._disposed then
-      self._menuInteraction:setFocus(nil)
-    end
-  end
+  self._stage = stage
 end
 
 ---@param message string
@@ -268,7 +262,6 @@ function BlendWorkshopController:_view()
   local queueRemaining = assert(mixer.queueRemaining, "mixer state carries its queue remaining count")
   assert(type(queueRemaining) == "number", "mixer queue remaining count is numeric")
   local queueFull = queueRemaining <= 0
-  local focusId = self._menuInteraction:focusId()
   local viewKey = table.concat({
     tostring(self._localVersion),
     tostring(stage),
@@ -282,7 +275,6 @@ function BlendWorkshopController:_view()
     tostring(partyCount),
     tostring(wallet),
     tostring(self._message),
-    tostring(focusId),
   }, "|")
   if self._cachedView ~= nil and self._viewKey == viewKey then
     return self._cachedView
@@ -308,7 +300,6 @@ function BlendWorkshopController:_view()
     partyRevision = partyRevision,
     sourceOfferIndex = self._sourceOfferIndex,
     queueFull = queueFull,
-    focusId = focusId,
     message = self._message,
   }
 
@@ -758,14 +749,20 @@ function BlendWorkshopController:_cancel()
   self._menuInteraction:executeCommand({ kind = kind, stage = self._stage }, "keyboard")
 end
 
+-- Processes ordered input until close or until a command changes stage.
+-- The successor stage owns the next input batch; remaining events in the
+-- batch that admitted the transition are retired rather than dispatched
+-- under the old stage's plan or scope.
 ---@param events table[]
+---@return boolean boundary true when the batch ended at a stage or close boundary
 function BlendWorkshopController:step(events)
   assert(not self._disposed, "a disposed workshop steps nothing")
   assert(type(events) == "table", "workshop input must be an ordered event array")
   if self._closed then
-    return
+    return true
   end
   for _, event in ipairs(events) do
+    local stageBefore = self._stage
     assert(type(event) == "table" and type(event.type) == "string", "workshop input events need a type")
     if event.type == "pointer_cancel" then
       self:cancelPointerCapture()
@@ -779,9 +776,13 @@ function BlendWorkshopController:step(events)
       self:_cancel()
     end
     if self._closed then
-      break
+      return true
+    end
+    if self._stage ~= stageBefore then
+      return true
     end
   end
+  return false
 end
 
 function BlendWorkshopController:cancelPointerCapture()

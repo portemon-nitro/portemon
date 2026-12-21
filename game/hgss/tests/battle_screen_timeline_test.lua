@@ -255,6 +255,150 @@ function T.unknown_ability_events_stay_silent_and_malformed_trace_fails()
   Assert.isTrue(tostring(failure):find("selected opponent", 1, true) ~= nil, "failure names the missing producer fact")
 end
 
+function T.residual_ability_events_without_combatant_stay_silent()
+  for _, key in ipairs({ "SHED_SKIN", "HYDRATION", "SPEED_BOOST" }) do
+    local selected = {}
+    local timeline = BattleTimeline.new({
+      textSpeed = "fastest",
+      abilityName = function(ability)
+        return ability
+      end,
+      messageText = function(_, messageKey, substitutions)
+        selected[#selected + 1] = { key = messageKey, substitutions = substitutions }
+        return messageKey
+      end,
+    })
+    timeline:reset(openingView())
+    local residual = event("ability", { key = key, target = 3, cured = key == "SPEED_BOOST" and nil or "sleep" }, {
+      [1] = 52,
+      [3] = 57,
+    })
+    residual.cause = { kind = "residual", key = key }
+    residual.actors = { { combatant = 3 } }
+    residual.targets = { { combatant = 3 } }
+    Assert.isTrue(
+      timeline:present(packet(1, { residual }, openingView())),
+      key .. " residual ability event is accepted"
+    )
+    for _ = 1, 80 do
+      advance(timeline, TICK)
+    end
+    Assert.equal(#selected, 0, key .. " residual ability has no generic activation banner")
+    Assert.isFalse(timeline:messageActive(), key .. " residual ability stays silent")
+  end
+end
+
+function T.residual_bad_dreams_tick_names_holder_and_victim()
+  local selected = {}
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    abilityName = function(ability)
+      return ability
+    end,
+    messageText = function(_, key, substitutions)
+      selected[#selected + 1] = { key = key, substitutions = substitutions }
+      return key
+    end,
+  })
+  timeline:reset(openingView())
+  local tick = event("tick", { key = "BAD_DREAMS", target = 3, source = 1, amount = 5 }, { [1] = 52, [3] = 52 })
+  tick.cause = { kind = "residual", key = "BAD_DREAMS" }
+  tick.actors = { { combatant = 3 } }
+  tick.targets = { { combatant = 3 } }
+  Assert.isTrue(timeline:present(packet(1, { tick }, openingView())), "Bad Dreams tick is accepted")
+  for _ = 1, 200 do
+    advance(timeline, TICK)
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(#selected, 1, "Bad Dreams prints its source line")
+  Assert.equal(selected[1].key, "battle/ability/bad-dreams/own/wild", "Bad Dreams selects the holder/victim sides")
+  Assert.deepEqual(
+    selected[1].substitutions,
+    { "FOE", "LEAD", "BAD_DREAMS" },
+    "Bad Dreams names the sleeping victim, holder, and ability"
+  )
+end
+
+function T.residual_held_item_ticks_and_activations_name_their_item()
+  for _, case in ipairs({
+    {
+      kind = "tick",
+      payload = { key = "BLACK_SLUDGE", target = 3, amount = 5 },
+      expectedKey = "battle/narration/residual/held-item/wild",
+      expectedSubstitutions = { "FOE", "BLACK_SLUDGE" },
+    },
+    {
+      kind = "restored",
+      payload = { key = "WHITE_HERB", target = 1 },
+      expectedKey = "battle/narration/held-item/status-restored/own",
+      expectedSubstitutions = { "LEAD", "WHITE_HERB" },
+    },
+    {
+      kind = "charged",
+      payload = { key = "POWER_HERB", target = 1 },
+      expectedKey = "battle/narration/held-item/charged/own",
+      expectedSubstitutions = { "LEAD", "POWER_HERB" },
+    },
+    {
+      kind = "accuracy",
+      payload = { key = "MICLE_BERRY", target = 1 },
+      expectedKey = "battle/narration/held-item/accuracy-boosted/own",
+      expectedSubstitutions = { "LEAD", "MICLE_BERRY" },
+    },
+    {
+      kind = "critical",
+      payload = { key = "LANSAT_BERRY", target = 1 },
+      expectedKey = "battle/narration/held-item/pumped/own",
+      expectedSubstitutions = { "LEAD", "LANSAT_BERRY" },
+    },
+    {
+      kind = "pp",
+      payload = { key = "LEPPA_BERRY", target = 1, move = "TACKLE" },
+      expectedKey = "battle/narration/held-item/pp-restored/own",
+      expectedSubstitutions = { "LEAD", "Tackle", "LEPPA_BERRY" },
+    },
+  }) do
+    local selected = {}
+    local timeline = BattleTimeline.new({
+      textSpeed = "fastest",
+      itemName = function(item)
+        return item
+      end,
+      moveName = function(move)
+        return move == "TACKLE" and "Tackle" or move
+      end,
+      messageText = function(_, key, substitutions)
+        selected[#selected + 1] = { key = key, substitutions = substitutions }
+        return key
+      end,
+    })
+    timeline:reset(openingView())
+    local residual = event(case.kind, case.payload, { [1] = 52, [3] = 57 })
+    residual.cause = { kind = "residual", key = case.payload.key }
+    residual.actors = { { combatant = case.payload.target } }
+    residual.targets = { { combatant = case.payload.target } }
+    Assert.isTrue(
+      timeline:present(packet(1, { residual }, openingView())),
+      case.kind .. " residual item event is accepted"
+    )
+    for _ = 1, 200 do
+      advance(timeline, TICK)
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.equal(#selected, 1, case.kind .. " prints one source line")
+    Assert.equal(selected[1].key, case.expectedKey, case.kind .. " selects its source record")
+    Assert.deepEqual(
+      selected[1].substitutions,
+      case.expectedSubstitutions,
+      case.kind .. " names its source arguments"
+    )
+  end
+end
+
 function T.intimidate_prevention_messages_distinguish_mist_and_protective_abilities()
   for _, case in ipairs({
     {

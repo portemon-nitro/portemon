@@ -2801,6 +2801,8 @@ local RESIDUAL_VARIANT_RECORDS = {
   curse = { own = 424, wild = 425, foe = 426 },
   -- subscript_0104_WeatherContinue msg 285 (hail and sandstorm alike).
   weather = { own = 285, wild = 286, foe = 287 },
+  -- subscript_0215_HeldItemLoseHPMessage msg 1132-1134.
+  ["held-item"] = { own = 1132, wild = 1133, foe = 1134 },
 }
 -- Actions refused before they start (subscript_0015_Flinched msg 181,
 -- the recharge turn msg 360, subscript_0071_Disabled msg 609 and
@@ -2874,6 +2876,42 @@ end
 for condition, variants in pairs(RESIDUAL_VARIANT_RECORDS) do
   for side, messageId in pairs(variants) do
     BattlePresentationSources.MESSAGE_RECORDS["battle/narration/residual/" .. condition .. "/" .. side] = {
+      bank = "scriptController",
+      messageId = messageId,
+    }
+  end
+end
+-- subscript_0263_BadDreams msg 1121-1127: the sleeping victim and the
+-- opposing Bad Dreams holder vary by their own side classes.
+local BAD_DREAMS_RECORDS = {
+  ["own/own"] = 1121,
+  ["own/wild"] = 1122,
+  ["own/foe"] = 1123,
+  ["wild/own"] = 1124,
+  ["wild/wild"] = 1125,
+  ["foe/own"] = 1126,
+  ["foe/foe"] = 1127,
+}
+for route, messageId in pairs(BAD_DREAMS_RECORDS) do
+  BattlePresentationSources.MESSAGE_RECORDS["battle/ability/bad-dreams/" .. route] = {
+    bank = "scriptController",
+    messageId = messageId,
+  }
+end
+-- Held-item residual activation lines name the holder and its item,
+-- varying by the holder's side class (HeldItemRaiseCritrate,
+-- HeldItemRestorePP, HeldItemRestoreStatdown, PowerHerb, and
+-- HeldItemAccuracyUp subscripts).
+local HELD_ITEM_ACTIVATION_RECORDS = {
+  pumped = { own = 597, wild = 598, foe = 599 },
+  ["pp-restored"] = { own = 902, wild = 903, foe = 904 },
+  ["status-restored"] = { own = 905, wild = 906, foe = 907 },
+  charged = { own = 1251, wild = 1252, foe = 1253 },
+  ["accuracy-boosted"] = { own = 1157, wild = 1158, foe = 1159 },
+}
+for route, variants in pairs(HELD_ITEM_ACTIVATION_RECORDS) do
+  for side, messageId in pairs(variants) do
+    BattlePresentationSources.MESSAGE_RECORDS["battle/narration/held-item/" .. route .. "/" .. side] = {
       bank = "scriptController",
       messageId = messageId,
     }

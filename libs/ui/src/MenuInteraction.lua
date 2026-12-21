@@ -457,13 +457,16 @@ end
 -- command the stage does not admit, and direct execution is checked
 -- against the last accepted scope.
 ---@param plan MenuSurface.Plan?
----@param opts { allowedKinds: string[]? }?
+---@param opts { allowedKinds: string[]?, focusId: string? }?
 ---@return fun(): MenuSurface.Plan?
 function MenuInteraction:preparePublish(plan, opts)
   assert(opts == nil or type(opts) == "table", "menu publication options must be a record")
   if opts ~= nil then
     for key in pairs(opts) do
-      assert(key == "allowedKinds", "menu publication options name unknown field " .. tostring(key))
+      assert(key == "allowedKinds" or key == "focusId", "menu publication options name unknown field " .. tostring(key))
+    end
+    if opts.focusId ~= nil then
+      assert(type(opts.focusId) == "string" and opts.focusId ~= "", "menu publication focus names a nonempty target id")
     end
   end
   local allowedSet = normalizeAllowedKinds(opts ~= nil and opts.allowedKinds or nil)
@@ -473,6 +476,8 @@ function MenuInteraction:preparePublish(plan, opts)
       assert(bound[kind] ~= nil, "menu stage scope names unbound command kind " .. tostring(kind))
     end
   end
+  ---@type string?
+  local resolvedFocus = nil
   if plan ~= nil then
     self:_requirePlan(plan)
     if plan == self._plan and allowedSetsEqual(allowedSet, self._activeAllowedKinds) then
@@ -482,11 +487,17 @@ function MenuInteraction:preparePublish(plan, opts)
     else
       self:_checkCommandContract(plan --[[@as MenuSurface.Plan]], allowedSet)
     end
+    if opts ~= nil and opts.focusId ~= nil then
+      local graph = MenuSurface.focusGraph(plan --[[@as MenuSurface.Plan]])
+      assert(graph[opts.focusId] ~= nil, "menu publication focus names a graph node")
+      resolvedFocus = opts.focusId
+    else
+      resolvedFocus = self:_resolvedFocus(plan --[[@as MenuSurface.Plan]])
+    end
   else
     allowedSet = nil
   end
   local epoch = self._publicationEpoch
-  local resolvedFocus = self:_resolvedFocus(plan --[[@as MenuSurface.Plan?]])
   local adopted = false
   local function adopt()
     assert(not adopted, "a prepared menu publication is single-use")
@@ -502,10 +513,8 @@ function MenuInteraction:preparePublish(plan, opts)
       return nil
     end
     self._activeAllowedKinds = allowedSet
-    if plan ~= self._plan then
-      self._plan = plan
-      self._focusId = resolvedFocus
-    end
+    self._plan = plan
+    self._focusId = resolvedFocus
     return plan
   end
   return adopt
@@ -517,7 +526,7 @@ end
 -- (plan, capture, feedback, focus, stage scope), so absence is a real
 -- publication state rather than a retained stale scope.
 ---@param plan MenuSurface.Plan?
----@param opts { allowedKinds: string[]? }?
+---@param opts { allowedKinds: string[]?, focusId: string? }?
 ---@return MenuSurface.Plan?
 function MenuInteraction:publish(plan, opts)
   return self:preparePublish(plan, opts)()

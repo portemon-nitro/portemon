@@ -88,10 +88,11 @@ function BlendWorkshopInterface.defaults(commands)
     if placement ~= nil then
       panes[1] = { id = BlendWorkshopInterface.PANE_NATIVE.id, placement = placement, interactive = true }
     end
+    local menuSurface, focusId = BlendWorkshopMenuSurface.resolve(view, commands)
     return {
       panes = panes,
       frames = geometry.frames or {},
-      content = { menuSurface = BlendWorkshopMenuSurface.resolve(view, commands) },
+      content = { menuSurface = menuSurface, focusId = focusId },
       inputKey = BlendWorkshopInterface.INPUT_KEY,
       render = render,
       mapInput = mapInput,

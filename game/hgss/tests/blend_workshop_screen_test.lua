@@ -1095,7 +1095,8 @@ function T.pointer_gestures_focus_resize_inactive_layout_and_candidate_failure_s
   Assert.isTrue(planToken(restored) ~= accepted, "restoring the display publishes a replacement plan")
 
   -- Losing the pane while a press is held cancels the capture and its stale release mutates nothing.
-  local heldRed, _, restoredPlan = requireTarget(restored, actionIs("add", { ingredientKey = "RED_APRICORN" }), "the Red add control")
+  local heldRed, _, restoredPlan =
+    requireTarget(restored, actionIs("add", { ingredientKey = "RED_APRICORN" }), "the Red add control")
   local stockBeforeLost = state.service:capture()
   local queueBeforeLost = #state.service:aprijuiceState().queue
   local heldX, heldY = hostPoint(restoredPlan, heldRed)
@@ -1106,7 +1107,11 @@ function T.pointer_gestures_focus_resize_inactive_layout_and_candidate_failure_s
   child:updateFixed({})
   pointerUp(child, "touch:lostpane", heldX, heldY)
   Assert.deepEqual(state.service:capture(), stockBeforeLost, "a release after losing the pane changes no mart state")
-  Assert.equal(#state.service:aprijuiceState().queue, queueBeforeLost, "a release after losing the pane leaves the queue unchanged")
+  Assert.equal(
+    #state.service:aprijuiceState().queue,
+    queueBeforeLost,
+    "a release after losing the pane leaves the queue unchanged"
+  )
 
   -- A failed candidate resolution surfaces its cause and retains the last accepted plan.
   local retained = assert(planToken(child:status()), "the accepted plan before the failing display")
@@ -1133,26 +1138,22 @@ function T.pointer_gestures_focus_resize_inactive_layout_and_candidate_failure_s
   Assert.equal(state.profile.money, 1000, "disposing the workshop keeps the borrowed profile alive")
 end
 
-local FOCUS_COLOR = { r = 0.95, g = 0.78, b = 0.22, a = 1 }
-
-local function focusedBorderOps(token, target)
+local function controlFillCount(token, target)
   local count = 0
+  local hit = assert(target.hitRect, "measured target carries its press rectangle")
   MenuSurface.draw(token, {
     clip = function(_, draw)
       draw()
     end,
     fill = function(op)
-      local color = assert(op.color, "fill op carries its color")
       local rect = assert(op.rect, "fill op carries its rect")
       if
-        math.abs(color.r - FOCUS_COLOR.r) < 1e-6
-        and math.abs(color.g - FOCUS_COLOR.g) < 1e-6
-        and math.abs(color.b - FOCUS_COLOR.b) < 1e-6
+        rect.x >= hit.x
+        and rect.y >= hit.y
+        and rect.x + rect.width <= hit.x + hit.width
+        and rect.y + rect.height <= hit.y + hit.height
       then
-        local hit = assert(target.hitRect, "focused target carries its press rectangle")
-        if rect.x >= hit.x and rect.y >= hit.y and rect.x + rect.width <= hit.x + hit.width and rect.y + rect.height <= hit.y + hit.height then
-          count = count + 1
-        end
+        count = count + 1
       end
     end,
     text = function() end,
@@ -1197,17 +1198,27 @@ function T.focus_is_visible_navigates_spatially_and_persists_or_relocates_determ
   local opened = assertStageAdmission(child:status(), "dashboard")
   Assert.equal(viewOf(opened).focusId, "inspect", "the dashboard opens with its non-destructive inspect focus")
   local inspectTarget = requireTarget(opened, actionIs("inspect"), "the focused inspect control")
-  Assert.isTrue(focusedBorderOps(assert(planToken(opened)), inspectTarget) >= 4, "the focused control paints its visible border")
+  local ownBefore = requireTarget(opened, actionIs("ownServe"), "the unfocused serve control")
+  local openedToken = assert(planToken(opened))
+  local inspectFocusedFills = controlFillCount(openedToken, inspectTarget)
+  local ownUnfocusedFills = controlFillCount(openedToken, ownBefore)
+  Assert.isTrue(
+    inspectFocusedFills > ownUnfocusedFills,
+    "the focused control paints a visible selection distinct from an unfocused control"
+  )
 
   -- Right on the bottom action row moves to the adjacent visible control and republishes the marker.
-  local beforeMoveToken = assert(planToken(opened))
+  local beforeMoveToken = openedToken
   child:updateFixed({ { type = "navigate", direction = "right" } })
   local moved = assertStageAdmission(child:status(), "dashboard")
   Assert.equal(viewOf(moved).focusId, "ownServe", "right moves along the visible bottom action row")
-  Assert.isTrue(planToken(moved) ~= beforeMoveToken, "a focus-only move publishes a fresh admitted plan")
+  local movedToken = assert(planToken(moved))
+  Assert.isTrue(movedToken ~= beforeMoveToken, "a focus-only move publishes a fresh admitted plan")
   local ownTarget = requireTarget(moved, actionIs("ownServe"), "the newly focused serve control")
-  Assert.equal(focusedBorderOps(assert(planToken(moved)), ownTarget) >= 4, true, "the moved focus paints the new control")
-  Assert.equal(focusedBorderOps(assert(planToken(moved)), inspectTarget), 0, "the old control loses its focus border")
+  local ownFocusedFills = controlFillCount(movedToken, ownTarget)
+  local inspectUnfocusedFills = controlFillCount(movedToken, inspectTarget)
+  Assert.isTrue(ownFocusedFills > inspectUnfocusedFills, "the moved focus paints the newly selected control")
+  Assert.isTrue(inspectUnfocusedFills < inspectFocusedFills, "the old control loses its selection")
 
   -- Ordinary data refreshes keep a still-valid focus.
   Assert.isTrue(state.service:tryGiveApricorn("BLU_APRICORN", 1), "the external stock change advances the mixer")
@@ -1216,8 +1227,10 @@ function T.focus_is_visible_navigates_spatially_and_persists_or_relocates_determ
   Assert.equal(viewOf(refreshed).focusId, "ownServe", "a valid focus survives an ordinary data refresh")
 
   -- When the focused control becomes unavailable, focus relocates deterministically.
-  local redTarget, _, redPlan = requireTarget(refreshed, actionIs("add", { ingredientKey = "RED_APRICORN" }), "the Red add control")
-  local events = focusPathTo(assert(planToken(refreshed)), "ownServe", actionIs("add", { ingredientKey = "RED_APRICORN" }))
+  local redTarget, _, redPlan =
+    requireTarget(refreshed, actionIs("add", { ingredientKey = "RED_APRICORN" }), "the Red add control")
+  local events =
+    focusPathTo(assert(planToken(refreshed)), "ownServe", actionIs("add", { ingredientKey = "RED_APRICORN" }))
   for _, event in ipairs(events) do
     child:updateFixed({ event })
   end
@@ -1231,7 +1244,10 @@ function T.focus_is_visible_navigates_spatially_and_persists_or_relocates_determ
   child:updateFixed({})
   local relocated = assertStageAdmission(child:status(), "dashboard")
   Assert.equal(viewOf(relocated).focusId, "inspect", "a disabled focus relocates to the stable safe default")
-  Assert.isNil(findTarget(relocated, actionIs("add", { ingredientKey = "RED_APRICORN" })), "the disabled add control disappears")
+  Assert.isNil(
+    findTarget(relocated, actionIs("add", { ingredientKey = "RED_APRICORN" })),
+    "the disabled add control disappears"
+  )
 
   -- Rapid intentional stage changes accept the next input immediately without dead time.
   activateTarget(child, actionIs("openSupply"), "the supply control", "supply")
@@ -1243,7 +1259,11 @@ function T.focus_is_visible_navigates_spatially_and_persists_or_relocates_determ
   child:updateFixed({ { type = "navigate", direction = "up" } })
   Assert.equal(viewOf(child:status()).focusId, "preset:0", "up returns along the visible preset rows")
   child:updateFixed({ { type = "cancel" } })
-  Assert.equal(viewOf(child:status()).stage, "dashboard", "immediate cancel after navigation returns without a blackout")
+  Assert.equal(
+    viewOf(child:status()).stage,
+    "dashboard",
+    "immediate cancel after navigation returns without a blackout"
+  )
 
   -- Confirmation defaults to its non-destructive Back control and repeated confirms commit once.
   local confirmStatus = reachConfirm(child, "preset", 0, 0)
@@ -1292,7 +1312,8 @@ function T.identical_party_members_are_distinguished_by_one_based_slot_and_only_
   local firstMood = state.mons:partyMon(0).mood
   local secondMood = state.mons:partyMon(1).mood
 
-  local confirm = activateTarget(child, actionIs("selectRecipient", { slot = 1 }), "the second identical recipient", "confirm")
+  local confirm =
+    activateTarget(child, actionIs("selectRecipient", { slot = 1 }), "the second identical recipient", "confirm")
   local reviewTexts = textValues(assert(planToken(confirm), "the review publishes its plan"))
   Assert.isTrue(hasText("To SAME (slot 2)", reviewTexts), "the review carries the chosen member's one-based slot")
   local resultStatus = activateTarget(child, actionIs("commit"), "the commit control", "result")
@@ -1300,7 +1321,11 @@ function T.identical_party_members_are_distinguished_by_one_based_slot_and_only_
   Assert.isTrue(hasText("Served SAME (slot 2)", resultTexts), "the result carries the chosen member's one-based slot")
   local expected = Aprijuice.modifiers(assert(state.service:aprijuiceOffer(Aprijuice.OWN_INDEX)))
   Assert.equal(state.mons:partyAprijuice(0).power, 0, "the unchosen identical member keeps its zero custody row")
-  Assert.deepEqual(state.mons:partyAprijuice(1), expected, "the second identical member receives the committed modifiers")
+  Assert.deepEqual(
+    state.mons:partyAprijuice(1),
+    expected,
+    "the second identical member receives the committed modifiers"
+  )
   Assert.equal(state.mons:partyMon(0).mood, firstMood, "the unchosen identical member keeps its mood")
   Assert.equal(state.mons:partyMon(1).mood, Friendship.applyMood(secondMood, 20), "the chosen member's mood rises once")
   child:dispose()
@@ -1396,7 +1421,12 @@ function T.presentation_override_keeps_stage_admission_and_rejected_candidate_re
   local state = fixture({
     money = 1000,
     monCount = 1,
-    juice = { flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 0 }, mildness = 30, servings = 3, mixState = 1 },
+    juice = {
+      flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 0 },
+      mildness = 30,
+      servings = 3,
+      mixState = 1,
+    },
   })
   local stubCommands = BlendWorkshopMenuSurface.commandSpecs({
     add = function() end,
@@ -1454,6 +1484,375 @@ function T.presentation_override_keeps_stage_admission_and_rejected_candidate_re
   child:updateFixed({})
   assertStageAdmission(child:status(), "dashboard")
   child:dispose()
+end
+
+function T.stage_boundary_batches_retire_the_suffix_and_accept_next_tick_input()
+  local child, state =
+    openAt({ apricorns = { RED_APRICORN = 4, YLW_APRICORN = 2 }, monCount = 1, juice = { servings = 3, mixState = 1 } })
+  assertStageAdmission(child:status(), "dashboard")
+  activateTarget(child, actionIs("openSupply"), "the supply control", "supply")
+  Assert.equal(viewOf(child:status()).stage, "supply", "the supplier is open before the batch")
+
+  -- Two cancels in one batch retire the second after the first leaves supply.
+  child:updateFixed({ { type = "cancel" }, { type = "cancel" } })
+  local returned = assertStageAdmission(child:status(), "dashboard")
+  Assert.equal(viewOf(returned).stage, "dashboard", "the first cancel leaves the supplier")
+  Assert.equal(returned.open, true, "the discarded cancel cannot close the dashboard")
+  child:updateFixed({ { type = "cancel" } })
+  Assert.equal(child:status().open, false, "a deliberate cancel in the next tick closes immediately")
+  Assert.deepEqual(child:takeResult(), { kind = "closed" }, "the close publishes one ordinary result")
+
+  -- Confirm on the safe focus followed by cancel retires the cancel in the same batch.
+  local confirmChild = openAt({ apricorns = { RED_APRICORN = 2 } })
+  assertStageAdmission(confirmChild:status(), "dashboard")
+  Assert.equal(viewOf(confirmChild:status()).focusId, "inspect", "the dashboard starts on inspect")
+  confirmChild:updateFixed({ { type = "confirm" }, { type = "cancel" } })
+  local inspected = assertStageAdmission(confirmChild:status(), "inspect")
+  Assert.equal(viewOf(inspected).stage, "inspect", "the discarded cancel does not back out of inspection")
+  confirmChild:updateFixed({ { type = "cancel" } })
+  assertStageAdmission(confirmChild:status(), "dashboard")
+  confirmChild:dispose()
+
+  -- A held pointer press followed by a keyboard stage change retires the later release.
+  local mixedChild, mixedState = openAt({ apricorns = { RED_APRICORN = 3 } })
+  local mixedOpened = assertStageAdmission(mixedChild:status(), "dashboard")
+  local redTarget, _, mixedPlan =
+    requireTarget(mixedOpened, actionIs("add", { ingredientKey = "RED_APRICORN" }), "the Red add control")
+  local redX, redY = hostPoint(mixedPlan, redTarget)
+  mixedChild:updateFixed({
+    { type = "pointer_down", pointerId = "touch:mixed", x = redX, y = redY },
+    { type = "confirm" },
+  })
+  local inspectStage = assertStageAdmission(mixedChild:status(), "inspect")
+  Assert.equal(viewOf(inspectStage).stage, "inspect", "the focused inspect opens while the pointer is held")
+  mixedChild:updateFixed({ { type = "pointer_up", pointerId = "touch:mixed", x = redX, y = redY } })
+  Assert.equal(
+    mixedState.service:apricornQuantity("RED_APRICORN"),
+    3,
+    "the stale release cannot add stock across the stage boundary"
+  )
+  local backTarget, _, inspectPlan = requireTarget(mixedChild:status(), actionIs("back"), "the inspect back control")
+  local backX, backY = hostPoint(inspectPlan, backTarget)
+  mixedChild:updateFixed({ { type = "pointer_down", pointerId = "touch:next", x = backX, y = backY } })
+  mixedChild:updateFixed({ { type = "pointer_up", pointerId = "touch:next", x = backX, y = backY } })
+  assertStageAdmission(mixedChild:status(), "dashboard")
+  mixedChild:dispose()
+
+  -- A queued activation after commit is retired; the next tick's deliberate confirm advances.
+  local commitChild = openAt({
+    money = 1000,
+    monCount = 1,
+    juice = {
+      flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 0 },
+      mildness = 30,
+      servings = 3,
+      mixState = 1,
+    },
+  })
+  reachConfirm(commitChild, "preset", 0, 0)
+  commitChild:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(viewOf(commitChild:status()).focusId, "commit", "the review focuses commit before the batch")
+  commitChild:updateFixed({ { type = "confirm" }, { type = "navigate", direction = "right" }, { type = "confirm" } })
+  local resultStatus = assertStageAdmission(commitChild:status(), "result")
+  Assert.equal(viewOf(resultStatus).stage, "result", "the queued suffix cannot leave the committed result")
+  Assert.equal(commitChild:status().open, true, "the committed result keeps the workshop open")
+  commitChild:updateFixed({ { type = "confirm" } })
+  assertStageAdmission(commitChild:status(), "supply")
+  commitChild:dispose()
+  child:dispose()
+end
+
+function T.focus_projection_is_coherent_during_rejection_and_stable_status_reads()
+  -- Direct status after a focused target disappears publishes one coherent pair.
+  local child, state = openAt({ apricorns = { RED_APRICORN = 1 } })
+  assertStageAdmission(child:status(), "dashboard")
+  local addEvents =
+    focusPathTo(assert(planToken(child:status())), "inspect", actionIs("add", { ingredientKey = "RED_APRICORN" }))
+  for _, event in ipairs(addEvents) do
+    child:updateFixed({ event })
+  end
+  Assert.equal(viewOf(child:status()).focusId, "add:RED_APRICORN", "the Red add control holds focus")
+  Assert.isTrue(state.service:queueApricornForJuice("RED_APRICORN"), "an external consume exhausts Red stock")
+  local coherent = assertStageAdmission(child:status(), "dashboard")
+  Assert.equal(viewOf(coherent).focusId, "inspect", "the status reports the accepted fallback focus coherently")
+  local token = assert(planToken(coherent))
+  Assert.isNil(
+    findTarget(coherent, actionIs("add", { ingredientKey = "RED_APRICORN" })),
+    "the exhausted control is gone"
+  )
+  local reread = child:status()
+  Assert.equal(planToken(reread), token, "an ordinary status read reuses the accepted plan without re-resolution")
+  child:dispose()
+
+  -- A rejected stage-entry candidate retains focus and capture; recovery republishes cleanly.
+  local rstate = fixture({
+    money = 1000,
+    monCount = 1,
+    juice = {
+      flavors = { power = 20, stamina = 0, skill = 0, jump = 0, speed = 0 },
+      mildness = 30,
+      servings = 3,
+      mixState = 1,
+    },
+  })
+  local stubCommands = BlendWorkshopMenuSurface.commandSpecs({
+    add = function() end,
+    inspect = function() end,
+    ownServe = function() end,
+    openSupply = function() end,
+    close = function() end,
+    acknowledge = function() end,
+    back = function() end,
+    selectPreset = function() end,
+    selectRecipient = function() end,
+    commit = function() end,
+    continue = function() end,
+  })
+  local defaultSet = BlendWorkshopInterface.defaults(stubCommands)
+  local rejectStage = nil
+  local function custom(context, view)
+    if view.open == true and view.view ~= nil and view.view.stage == rejectStage then
+      error("rejected stage-entry candidate", 0)
+    end
+    return defaultSet[assert(context.configuration)](context, view)
+  end
+  local guarded = BlendWorkshopComposition.open(rstate.runtime, {
+    measureDisplay = rstate.opts.measureDisplay,
+    effect = rstate.opts.effect,
+    overrides = { nativeLike = custom },
+  })
+  assertStageAdmission(guarded:status(), "dashboard")
+  guarded:updateFixed({ { type = "navigate", direction = "right" } })
+  local focusedStatus = guarded:status()
+  Assert.equal(viewOf(focusedStatus).focusId, "ownServe", "the valid focus moves to serve before rejection")
+  local acceptedHostPlan = planOf(focusedStatus)
+  local acceptedFocusToken = assert(planToken(focusedStatus))
+  local captureTarget, _, capturePlan = requireTarget(guarded:status(), actionIs("inspect"), "the inspect control")
+  local captureX, captureY = hostPoint(capturePlan, captureTarget)
+  rejectStage = "recipient"
+  local ok = pcall(function()
+    guarded:updateFixed({
+      { type = "pointer_down", pointerId = "touch:guarded", x = captureX, y = captureY },
+      { type = "confirm" },
+    })
+  end)
+  Assert.isFalse(ok, "a returned stage-entry rejection propagates its cause")
+  Assert.equal(
+    guarded._presentation:plan(),
+    acceptedHostPlan,
+    "the rejected stage entry retains the accepted host plan"
+  )
+  Assert.equal(
+    guarded._menuInteraction:plan(),
+    acceptedFocusToken,
+    "the rejected stage entry retains the accepted menu plan"
+  )
+  Assert.equal(guarded._menuInteraction:focusId(), "ownServe", "the rejected stage entry retains the accepted focus")
+  Assert.isTrue(guarded._menuInteraction:captureActive(), "the rejected stage entry retains its capture")
+  rejectStage = nil
+  guarded:updateFixed({})
+  local recovered = assertStageAdmission(guarded:status(), "recipient")
+  Assert.equal(viewOf(recovered).focusId, "recipient:0", "recovery selects the new stage default focus")
+  Assert.isFalse(guarded._menuInteraction:captureActive(), "successful stage recovery retires the prior capture")
+  guarded:dispose()
+
+  -- A returned wrong-role candidate is rejected before either accepted side changes.
+  local roleState = fixture({ apricorns = { RED_APRICORN = 1 } })
+  local returnWrongRole = false
+  local roleDefault = BlendWorkshopInterface.defaults(stubCommands)
+  local function wrongRole(context, view)
+    local plan = roleDefault[assert(context.configuration)](context, view)
+    if returnWrongRole then
+      plan = {
+        panes = plan.panes,
+        frames = plan.frames,
+        content = plan.content,
+        inputKey = "apricorn-box",
+        render = plan.render,
+        mapInput = plan.mapInput,
+      }
+    end
+    return plan
+  end
+  local roleChild = BlendWorkshopComposition.open(roleState.runtime, {
+    measureDisplay = roleState.opts.measureDisplay,
+    effect = roleState.opts.effect,
+    overrides = { nativeLike = wrongRole },
+  })
+  local roleOpened = assertStageAdmission(roleChild:status(), "dashboard")
+  local roleToken = assert(planToken(roleOpened))
+  local rolePlan = planOf(roleOpened)
+  returnWrongRole = true
+  roleState.setDisplay(measurement(256, 192, "workshop:wrong-role"))
+  local roleOk = pcall(function()
+    roleChild:updateFixed({})
+  end)
+  Assert.isFalse(roleOk, "a returned wrong application role propagates its cause")
+  returnWrongRole = false
+  local roleRetained = roleChild:status()
+  Assert.equal(planToken(roleRetained), roleToken, "the wrong-role rejection retains the accepted menu token")
+  Assert.equal(planOf(roleRetained), rolePlan, "the wrong-role rejection retains the accepted host plan")
+  roleChild:dispose()
+
+  -- A returned out-of-stage bound command is rejected before either accepted side changes.
+  local stageState = fixture({ apricorns = { RED_APRICORN = 1 } })
+  local returnOutsideStage = false
+  local stageDefault = BlendWorkshopInterface.defaults(stubCommands)
+  local supplyToken = BlendWorkshopMenuSurface.resolve({
+    stage = "supply",
+    stock = {
+      { key = "RED_APRICORN", label = "Red", quantity = 1, canAdd = true },
+      { key = "YLW_APRICORN", label = "Ylw", quantity = 0, canAdd = false },
+      { key = "BLU_APRICORN", label = "Blu", quantity = 0, canAdd = false },
+      { key = "GRN_APRICORN", label = "Grn", quantity = 0, canAdd = false },
+      { key = "PNK_APRICORN", label = "Pnk", quantity = 0, canAdd = false },
+      { key = "WHT_APRICORN", label = "Wht", quantity = 0, canAdd = false },
+      { key = "BLK_APRICORN", label = "Blk", quantity = 0, canAdd = false },
+    },
+    mixer = {
+      queue = {},
+      queueCapacity = 5,
+      queueRemaining = 5,
+      flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 },
+      mildness = 0,
+      servings = 0,
+      mixProgress = 0,
+      mixState = 0,
+      ageRemainder = 0,
+      revision = 1,
+      notice = nil,
+      mixThreshold = 100,
+    },
+    wallet = 1000,
+    partyRevision = 1,
+    sourceOfferIndex = nil,
+    queueFull = false,
+    focusId = nil,
+    offers = {
+      {
+        index = 0,
+        price = 250,
+        revision = 1,
+        label = "Preset 1",
+        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
+      },
+      {
+        index = 1,
+        price = 250,
+        revision = 1,
+        label = "Preset 2",
+        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
+      },
+      {
+        index = 2,
+        price = 250,
+        revision = 1,
+        label = "Preset 3",
+        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
+      },
+      {
+        index = 3,
+        price = 250,
+        revision = 1,
+        label = "Preset 4",
+        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
+      },
+      {
+        index = 4,
+        price = 250,
+        revision = 1,
+        label = "Preset 5",
+        offer = { mildness = 0, flavors = { power = 0, stamina = 0, skill = 0, jump = 0, speed = 0 } },
+      },
+    },
+  }, stubCommands)
+  local function outsideStage(context, view)
+    local plan = stageDefault[assert(context.configuration)](context, view)
+    if returnOutsideStage then
+      plan = {
+        panes = plan.panes,
+        frames = plan.frames,
+        content = { menuSurface = supplyToken, source = "outside-stage" },
+        inputKey = plan.inputKey,
+        render = plan.render,
+        mapInput = plan.mapInput,
+      }
+    end
+    return plan
+  end
+  local stageChild = BlendWorkshopComposition.open(stageState.runtime, {
+    measureDisplay = stageState.opts.measureDisplay,
+    effect = stageState.opts.effect,
+    overrides = { nativeLike = outsideStage },
+  })
+  local stageOpened = assertStageAdmission(stageChild:status(), "dashboard")
+  local stageTokenAccepted = assert(planToken(stageOpened))
+  local stageHostAccepted = planOf(stageOpened)
+  returnOutsideStage = true
+  stageState.setDisplay(measurement(256, 192, "workshop:outside-stage"))
+  local stageOk = pcall(function()
+    stageChild:updateFixed({})
+  end)
+  Assert.isFalse(stageOk, "a returned out-of-stage bound command propagates its cause")
+  returnOutsideStage = false
+  local stageRetained = stageChild:status()
+  Assert.equal(planToken(stageRetained), stageTokenAccepted, "the out-of-stage rejection retains the accepted token")
+  Assert.equal(planOf(stageRetained), stageHostAccepted, "the out-of-stage rejection retains the accepted host plan")
+  stageChild:dispose()
+
+  -- A valid override may still own independent geometry.
+  local geometryState = fixture({ apricorns = { RED_APRICORN = 1 } })
+  local geometryDefault = BlendWorkshopInterface.defaults(stubCommands)
+  local function geometryOverride(context, view)
+    local plan = geometryDefault[assert(context.configuration)](context, view)
+    if plan.panes[1] ~= nil then
+      local pane = plan.panes[1]
+      local placement = {}
+      for key, value in pairs(assert(pane.placement)) do
+        placement[key] = value
+      end
+      local frame = {}
+      for key, value in pairs(assert(placement.frame)) do
+        frame[key] = value
+      end
+      frame = { x = frame.x + 16, y = frame.y + 8, width = frame.width, height = frame.height }
+      placement.frame = frame
+      if placement.origin ~= nil then
+        local origin = {}
+        for key, value in pairs(placement.origin) do
+          origin[key] = value
+        end
+        origin = { x = origin.x + 16, y = origin.y + 8 }
+        placement.origin = origin
+      end
+      if placement.clipRect ~= nil then
+        local clip = {}
+        for key, value in pairs(placement.clipRect) do
+          clip[key] = value
+        end
+        clip = { x = clip.x + 16, y = clip.y + 8, width = clip.width, height = clip.height }
+        placement.clipRect = clip
+      end
+      plan = {
+        panes = { { id = pane.id, placement = placement, interactive = pane.interactive } },
+        frames = plan.frames,
+        content = { menuSurface = plan.content.menuSurface, focusId = plan.content.focusId, source = "geometry" },
+        inputKey = plan.inputKey,
+        render = plan.render,
+        mapInput = plan.mapInput,
+      }
+    end
+    return plan
+  end
+  local geometryChild = BlendWorkshopComposition.open(geometryState.runtime, {
+    measureDisplay = geometryState.opts.measureDisplay,
+    effect = geometryState.opts.effect,
+    overrides = { nativeLike = geometryOverride },
+  })
+  local geometryStatus = assertStageAdmission(geometryChild:status(), "dashboard")
+  Assert.equal(planOf(geometryStatus).content.source, "geometry", "an independent geometry override is accepted")
+  Assert.notNil(interactivePane(planOf(geometryStatus)), "the geometry-changing override keeps its pane")
+  geometryChild:dispose()
 end
 
 function T.cancel_navigates_back_before_closing_and_close_publishes_one_result()

@@ -3385,8 +3385,14 @@ local function answerAbilityPhase(state, context, health, ceilings, answeredPois
           end
           health[foeId] = hp - damage
           badDreamsApplied[foeId] = true
-          events[#events + 1] =
-            { origin = "innate", kind = "tick", key = "BAD_DREAMS", target = foeId, amount = damage }
+          events[#events + 1] = {
+            origin = "innate",
+            kind = "tick",
+            key = "BAD_DREAMS",
+            source = combatantId,
+            target = foeId,
+            amount = damage,
+          }
         end
       end
     end
@@ -3636,6 +3642,7 @@ local function answerConsumablePhase(state, context, health, ceilings, combatant
               kind = "pp",
               key = answer.key,
               target = combatantId,
+              move = record.move,
               restored = applied,
             }
             break

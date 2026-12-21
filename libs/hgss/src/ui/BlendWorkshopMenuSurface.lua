@@ -347,6 +347,7 @@ end
 ---@param view table<string, unknown>
 ---@param commands table<string, MenuSurface.CommandSpec>
 ---@return MenuSurface.Plan
+---@return string? focusedId the selected focus against this candidate graph
 local function resolvePlan(view, commands)
   assert(type(view) == "table", "workshop surface needs its detached view")
   assert(type(commands) == "table", "workshop surface needs the screen command binding")
@@ -820,12 +821,13 @@ local function resolvePlan(view, commands)
     focus[id] = links
   end
 
-  return MenuSurface.build(LAYERS, MenuSurface.group({ children = children }), {
+  local plan = MenuSurface.build(LAYERS, MenuSurface.group({ children = children }), {
     focus = focus,
     commands = subset,
     textRoles = TEXT_ROLES,
     strictHitRects = true,
   })
+  return plan, focusedId
 end
 
 ---@param view table<string, unknown>

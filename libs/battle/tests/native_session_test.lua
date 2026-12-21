@@ -10250,14 +10250,24 @@ function T.bad_dreams_damages_each_sleeping_foe_once_with_multiple_holders()
   end
   local turn = session:advance(96)
   local ticks = {} ---@type table<integer, integer>
+  local sources = {} ---@type table<integer, integer>
   for _, event in ipairs(turn.events or {}) do
     local payload = event.payload
     if event.kind == "tick" and type(payload) == "table" and payload.key == "BAD_DREAMS" then
       ticks[payload.target] = (ticks[payload.target] or 0) + 1
+      sources[payload.target] = payload.source
     end
   end
   Assert.equal(ticks[2], 1, "one Bad Dreams holder applies one tick to the first sleeper")
   Assert.equal(ticks[4], 1, "one Bad Dreams holder applies one tick to the second sleeper")
+  Assert.isTrue(
+    sources[2] == 1 or sources[2] == 3,
+    "the first sleeper's tick names one of the Bad Dreams holders"
+  )
+  Assert.isTrue(
+    sources[4] == 1 or sources[4] == 3,
+    "the second sleeper's tick names one of the Bad Dreams holders"
+  )
   session:dispose()
 end
 
