@@ -3138,14 +3138,16 @@ function BattleCompactInterface.render(resources, view, plan)
   graphics.pop()
 end
 
+-- The highlighted selection is not input geometry: a press moves it,
+-- and turning the key there would retire the held press before its
+-- release could activate the tapped cell.
 ---@param mode string controller mode under resolution
 ---@param requestId integer? open request identity under resolution
----@param selection string? highlighted semantic identity under resolution
 ---@param signature string? measurement signature under resolution
 ---@param view table<string, unknown>? internal semantic snapshot under resolution
 ---@return string stable input-geometry identity for the semantic state
-local function inputKey(mode, requestId, selection, signature, view)
-  local parts = { INPUT_KEY, mode, tostring(selection), tostring(requestId or 0), tostring(signature or "-") }
+local function inputKey(mode, requestId, signature, view)
+  local parts = { INPUT_KEY, mode, tostring(requestId or 0), tostring(signature or "-") }
   if type(view) == "table" and type(view.childView) == "table" then
     local child = view.childView --[[@as table<string, unknown>]]
     parts[#parts + 1] = tostring(child.kind or "-") .. ":" .. tostring(child.focusId or "-")
@@ -3182,7 +3184,6 @@ local function compactPlan(placement, frames, view, signature)
   local content = BattleCompactInterface.contentFor(view)
   local mode = type(view.mode) == "string" and view.mode or "command"
   local requestId = view.requestId --[[@as integer?]]
-  local selection = type(view.selection) == "string" and view.selection or nil
   local childKind, childFocus, confirmationKind = childInputFacts(view)
   local plan = planMemo.plan
   if
@@ -3193,7 +3194,6 @@ local function compactPlan(placement, frames, view, signature)
     and planMemo.signature == signature
     and planMemo.mode == mode
     and planMemo.requestId == requestId
-    and planMemo.selection == selection
     and planMemo.childKind == childKind
     and planMemo.childFocus == childFocus
     and planMemo.confirmationKind == confirmationKind
@@ -3204,12 +3204,12 @@ local function compactPlan(placement, frames, view, signature)
     panes = { { id = BattleCompactInterface.NATIVE.id, placement = placement, interactive = true } },
     frames = frames,
     content = content,
-    inputKey = inputKey(mode, requestId, selection, signature, view),
+    inputKey = inputKey(mode, requestId, signature, view),
     render = BattleCompactInterface.render,
     mapInput = BattleCompactInterface.mapInput,
   }
   planMemo.plan, planMemo.placement, planMemo.frames, planMemo.signature = plan, placement, frames, signature
-  planMemo.mode, planMemo.requestId, planMemo.selection = mode, requestId, selection
+  planMemo.mode, planMemo.requestId = mode, requestId
   planMemo.childKind, planMemo.childFocus, planMemo.confirmationKind = childKind, childFocus, confirmationKind
   return plan
 end

@@ -184,6 +184,8 @@ function EggHatchState.new(opts)
   assert(type(opts) == "table", "the hatch scene requires its options")
   assert(PokemonCareInterface.isHatchVariant(opts.variant), "the hatch scene requires its source variant")
   assert(type(opts.audio) == "table", "the hatch scene requires the source audio host")
+  assert(type(opts.audio.isCryFinished) == "function", "the hatch scene waits on the isCryFinished query")
+  assert(type(opts.audio.isFanfarePlaying) == "function", "the hatch scene waits on the isFanfarePlaying query")
   assert(type(opts.species) == "number", "the hatch scene requires the hatched species identity")
   assert(type(opts.form) == "number", "the hatch scene requires the hatched form")
   local hatched = assert(opts.hatched, "the hatch scene requires its hatch line")
@@ -292,9 +294,6 @@ end
 ---@return boolean whether the source cry finished
 local function cryFinished(audio)
   local query = audio --[[@as { isCryFinished: fun(self: table): boolean }]]
-  if type(query.isCryFinished) ~= "function" then
-    return true
-  end
   return query:isCryFinished() == true
 end
 
@@ -302,9 +301,6 @@ end
 ---@return boolean
 local function fanfareFinished(audio)
   local query = audio --[[@as { isFanfarePlaying: fun(self: table): boolean }]]
-  if type(query.isFanfarePlaying) ~= "function" then
-    return true
-  end
   return query:isFanfarePlaying() ~= true
 end
 

@@ -585,4 +585,29 @@ function T.battle_speed_routes_tempo_to_effects_and_fanfares_only()
   end
 end
 
+function T.held_cue_on_a_sink_missing_its_completion_query_fails_instead_of_stalling()
+  local state = { fanfarePlaying = true }
+  local screen = newScreen(1, state)
+  local ok, failure = xpcall(function()
+    startFanfare(screen, state)
+    screen._battleAudio._sink.isFanfarePlaying = nil
+    Assert.isFalse(
+      screen:_soundCueComplete({ kind = "fanfare", waitForVoice = true }),
+      "an unanswerable completion query never releases the held cue"
+    )
+    local status = screen:status()
+    Assert.equal("failed", status.mode, "an unanswerable completion query fails the screen instead of parking")
+    Assert.isTrue(
+      tostring(status.error):find("isFanfarePlaying", 1, true) ~= nil,
+      "the failure names the missing sink query: " .. tostring(status.error)
+    )
+  end, debug.traceback)
+  pcall(function()
+    screen:dispose()
+  end)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 return { tests = T }

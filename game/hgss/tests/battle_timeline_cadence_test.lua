@@ -169,6 +169,138 @@ function T.default_narration_carries_no_hold()
   Assert.isTrue(timeline:settled(), "a hold-free page settles with its reveal")
 end
 
+-- A trainer speech pages only where its source printer controls page:
+-- \r (0x25BC) clears the window and \f (0x25BD) scrolls one line,
+-- keeping the bottom line on screen, each after the printer's auto-scroll
+-- wait. A speech longer than any glyph budget never splits mid-line and
+-- the window never holds more than its two lines.
+function T.trainer_speech_pages_on_its_source_window_controls()
+  local timeline = BattleTimeline.new({ sound = function(_) end, textSpeed = "fastest" })
+  timeline:reset(openingView())
+  timeline:announce(
+    "...Humph!\rI’m not fighting with another weakling\never again. It’s just too much playing\faround.",
+    false
+  )
+  local shown = {}
+  local turns = {}
+  local previous = nil
+  for tick = 1, 400 do
+    advance(timeline)
+    local message = timeline:message()
+    if message ~= previous then
+      shown[#shown + 1] = message
+      local _, breaks = message:gsub("\n", "")
+      Assert.isTrue(breaks <= 1, "the window never holds more than two lines: " .. message)
+      previous = message
+    end
+    turns[#turns + 1] = { tick = tick, message = message }
+    if timeline:settled() then
+      break
+    end
+  end
+  local sourcePages = {
+    ["...Humph!"] = true,
+    ["I’m not fighting with another weakling\never again. It’s just too much playing"] = true,
+    ["ever again. It’s just too much playing\naround."] = true,
+  }
+  local pages = {}
+  for _, message in ipairs(shown) do
+    if sourcePages[message] then
+      pages[#pages + 1] = message
+    end
+    Assert.isTrue(
+      message:find("Humph", 1, true) == nil or message:find("\n", 1, true) == nil,
+      "the cleared first page never shares the window: " .. message
+    )
+  end
+  Assert.equal(#pages, 3, "the speech shows its three source pages")
+  local firstScrolled = nil
+  for _, message in ipairs(shown) do
+    if message:sub(1, 5) == "ever " then
+      firstScrolled = message
+      break
+    end
+  end
+  assert(firstScrolled ~= nil, "the scrolled page shows")
+  local carried = "ever again. It’s just too much playing\n"
+  Assert.equal(
+    firstScrolled:sub(1, #carried),
+    carried,
+    "the scroll keeps the bottom line on screen instead of retyping it"
+  )
+  Assert.isTrue(#firstScrolled < #(carried .. "around."), "the scrolled page prints only its new line")
+  local fullFirst, firstTurn = nil, nil
+  for _, sample in ipairs(turns) do
+    if fullFirst == nil and sample.message == "...Humph!" then
+      fullFirst = sample.tick
+    elseif fullFirst ~= nil and firstTurn == nil and sample.message ~= "...Humph!" then
+      firstTurn = sample.tick
+    end
+  end
+  assert(fullFirst ~= nil and firstTurn ~= nil, "the first page prints and turns")
+  Assert.isTrue(
+    firstTurn - fullFirst >= require("game.hgss.src.battle.BattleTimeline").AUTO_SCROLL_TICKS,
+    "a page holds the printer's auto-scroll wait before turning"
+  )
+end
+
+-- render_text.c: \f (0x25BD) waits, then scrolls the window up by the
+-- font's 16-pixel line four pixels per printer update (two updates per
+-- source tick) and spends one more update leaving the scroll state
+-- before printing again; \r (0x25BC) clears without scrolling. A/B on
+-- the wait starts the same scroll instead of skipping it.
+function T.scroll_control_slides_the_window_four_pixels_per_printer_update()
+  local auto = require("game.hgss.src.battle.BattleTimeline").AUTO_SCROLL_TICKS
+  local function sampled(acknowledgeAt)
+    local timeline = BattleTimeline.new({ sound = function(_) end, textSpeed = "fastest" })
+    timeline:reset(openingView())
+    timeline:announce("Z\rAB\nCD\fEF", false)
+    local samples = {}
+    for tick = 1, 400 do
+      if acknowledgeAt ~= nil and #samples > 0 and samples[#samples].message == "AB\nCD" then
+        acknowledgeAt = acknowledgeAt - 1
+        if acknowledgeAt == 0 then
+          timeline:ack()
+        end
+      end
+      advance(timeline)
+      samples[#samples + 1] = { tick = tick, message = timeline:message(), scroll = timeline:messageScroll() }
+      if timeline:settled() then
+        break
+      end
+    end
+    return samples
+  end
+  local function scrollRun(samples)
+    local full, run, resumed = nil, {}, nil
+    for index, sample in ipairs(samples) do
+      if full == nil and sample.message == "AB\nCD" then
+        full = index
+      end
+      if sample.scroll ~= 0 then
+        Assert.equal(sample.message, "AB\nCD", "the scrolling window keeps the old page under its offset")
+        run[#run + 1] = { index = index, scroll = sample.scroll }
+      elseif #run > 0 and resumed == nil then
+        resumed = sample
+      end
+      if full == nil then
+        Assert.equal(sample.scroll, 0, "the clear control never scrolls")
+      end
+    end
+    return full, run, resumed
+  end
+  local full, run, resumed = scrollRun(sampled(nil))
+  assert(full ~= nil and resumed ~= nil, "the scroll page prints and resumes")
+  Assert.deepEqual({ run[1].scroll, run[2].scroll }, { 8, 16 }, "two printer updates per tick move four pixels each")
+  Assert.equal(#run, 2, "the 16-pixel line scrolls over two ticks")
+  Assert.isTrue(run[1].index - full >= auto, "the scroll starts after the auto-scroll wait")
+  Assert.equal(resumed.message:sub(1, 3), "CD\n", "the scrolled line stays on the top row")
+  Assert.equal(resumed.scroll, 0, "the next page draws unscrolled")
+  local _, acked = scrollRun(sampled(5))
+  Assert.equal(#acked, 2, "an acknowledged wait still scrolls")
+  Assert.isTrue(acked[1].index < run[1].index, "acknowledgement ends the wait early")
+end
+
 -- Evolution printer controls run between glyphs even at fastest speed.
 -- Callback-start controls fire once, PAUSE consumes printer updates, and
 -- WAIT callbacks keep the source line active until their voice completes.
@@ -440,13 +572,20 @@ function T.safari_out_of_balls_break_free_plays_pinpon_and_game_over()
   Assert.isTrue(pinponIndex ~= nil and gameOverIndex ~= nil, "the sound and line both surface")
 end
 
--- battle_command.c STATE_GET_POKEMON_GOTCHA: the capture BGM starts as
--- the Gotcha line begins printing (msg_0197_00867 ends in \r, so the
--- printer's own hundred-update auto-scroll extends it), and
--- STATE_GET_POKEMON_CHECK_MON_DATA counts 30 more frames once printing
--- ends. The fanfare never gates the message.
-function T.gotcha_overlaps_its_fanfare_and_holds_the_source_tail()
-  local timeline = BattleTimeline.new({ sound = function(_) end, textSpeed = "fastest" })
+-- battle_command.c STATE_GET_POKEMON_GOTCHA: msg_0197_00867
+-- "{WAIT 3}Gotcha!...{WAIT 2}\r" starts SEQ_ME_POKEGET before its first
+-- glyph, holds the printer after its last until the fanfare ends, then
+-- runs the hundred-update auto-scroll. STATE_GET_POKEMON_BALL_FADE waits
+-- for the printer, and STATE_GET_POKEMON_CHECK_MON_DATA counts 30 more
+-- frames once the fade ends.
+function T.gotcha_waits_on_its_fanfare_and_holds_the_source_tail()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
   timeline:reset(openingView())
   local caught = event("caught", {
     actors = { { combatant = 1 } },
@@ -455,29 +594,43 @@ function T.gotcha_overlaps_its_fanfare_and_holds_the_source_tail()
     after = { hp = { [1] = 52, [3] = 20 } },
   })
   Assert.isTrue(timeline:present(packet(1, { caught }, openingView())), "the capture is accepted")
-  local neverFinishes = function(_)
-    return false
+  local fanfareDone = false
+  local probe = function(cue)
+    if cue.kind == "fanfare" then
+      return fanfareDone
+    end
+    return true
   end
-  for _ = 1, 3 do
-    advance(timeline, neverFinishes)
-  end
-  Assert.isTrue(timeline:message() ~= "", "the Gotcha line starts printing while its fanfare is still voicing")
-  for _ = 1, 200 do
-    advance(timeline, neverFinishes)
+  local fanfareAt = nil
+  for _ = 1, 3000 do
+    local heard = #sounds.played
+    advance(timeline, probe)
+    for index = heard + 1, #sounds.played do
+      local cue = sounds.played[index]
+      if type(cue) == "table" and cue.symbol == "SEQ_ME_POKEGET" then
+        fanfareAt = timeline:message()
+      end
+    end
     if timeline:message() == "Gotcha! FOE was caught!" then
       break
     end
   end
+  Assert.isTrue(fanfareAt ~= nil and fanfareAt:sub(1, 1) == "G", "the fanfare starts as the line starts printing")
   Assert.equal(timeline:message(), "Gotcha! FOE was caught!", "the Gotcha line reveals")
+  for _ = 1, 300 do
+    advance(timeline, probe)
+  end
+  Assert.isTrue(timeline:messageActive(), "the printer holds the line while the fanfare plays")
+  fanfareDone = true
   for _ = 1, 70 do
-    advance(timeline, neverFinishes)
+    advance(timeline, probe)
   end
   -- CHECK_MON_DATA counts its 30-frame tail only after the full fade
   -- finishes: the Gotcha text stays on screen through palette
   -- restoration, fade and the post-fade hold, even though the message
   -- cue itself retired after its auto-scroll.
   Assert.equal(timeline:message(), "Gotcha! FOE was caught!", "the Gotcha line holds through fade and tail")
-  drain(timeline, 200, neverFinishes)
+  drain(timeline, 200, probe)
   Assert.isTrue(timeline:settled(), "the capture drains once the tail completes")
 end
 
@@ -518,9 +671,17 @@ end
 -- cant-learn-more precede the forget question, which-move precedes the
 -- party menu, well-then precedes the give-up question, and
 -- poof/forgot/and precede the learned line. Every printer-suffixed
--- line holds its hundred-update auto-scroll like the learned line.
+-- line holds its hundred-update auto-scroll like the learned line. The
+-- poof line (msg_0197_01189) paces its count with PAUSE 20s and voices
+-- SEQ_SE_DP_KON through printer callback 4 right before "Poof!".
 function T.forget_a_move_beats_narrate_the_retail_sequence()
-  local timeline = BattleTimeline.new({ sound = function(_) end, textSpeed = "fastest" })
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
   timeline:reset(openingView())
   local beats = {
     {
@@ -548,20 +709,38 @@ function T.forget_a_move_beats_narrate_the_retail_sequence()
       ),
       "the beat is accepted: " .. tag
     )
-    local wording = nil
-    for _ = 1, 200 do
-      advance(timeline)
-      if timeline:message() ~= "" then
-        wording = timeline:message()
-        local frozen = wording
-        advance(timeline)
-        if timeline:message() == frozen then
-          wording = frozen
-          break
+    local longestHold, held, previous = 0, 0, nil
+    local konAt = nil
+    for _ = 1, 400 do
+      local heard = #sounds.played
+      advance(timeline, function(_)
+        return true
+      end)
+      for index = heard + 1, #sounds.played do
+        local cue = sounds.played[index]
+        if type(cue) == "table" and cue.symbol == "SEQ_SE_DP_KON" then
+          konAt = timeline:message()
         end
       end
+      local message = timeline:message()
+      held = message == previous and held + 1 or 0
+      longestHold = math.max(longestHold, held)
+      previous = message
+      if message == beat.text then
+        break
+      end
     end
-    Assert.equal(wording, beat.text, "the beat reveals its staged line: " .. tag)
+    Assert.equal(timeline:message(), beat.text, "the beat reveals its staged line: " .. tag)
+    if beat.kind == "poof" then
+      Assert.isTrue(longestHold >= 9, "PAUSE 20 holds the printer for twenty updates")
+      local counted = "1, 2, and... ... "
+      Assert.isTrue(
+        konAt ~= nil and konAt:sub(1, #counted) == counted and #konAt < #beat.text,
+        "callback 4 voices the poof after the count, as its last word starts: " .. tostring(konAt)
+      )
+    else
+      Assert.isNil(konAt, "only the poof line voices its sound: " .. tag)
+    end
     for _ = 1, 40 do
       advance(timeline)
     end
@@ -597,9 +776,11 @@ function T.bag_use_line_holds_the_menu_task_beat()
 end
 
 -- battle_command.c STATE_GET_EXP_WAIT_LEVEL_UP_MESSAGE_PRINT: the
--- level line (msg_0197_00003 ends in \r) holds for the printer,
--- including its hundred-update auto-scroll, before the summary.
-function T.level_up_line_auto_scrolls_before_its_summary()
+-- level line (msg_0197_00003 "...!{WAIT 5}{WAIT 2}\r") starts
+-- SEQ_ME_LVUP through BattleSystem_TextPrinterCallback 5 right after its
+-- final glyph, holds the printer while the fanfare plays (callback 2),
+-- and only then runs the hundred-update auto-scroll before the summary.
+function T.level_up_line_plays_its_fanfare_inside_the_printer()
   local sounds = sink()
   local timeline = BattleTimeline.new({
     sound = function(cue)
@@ -619,21 +800,77 @@ function T.level_up_line_auto_scrolls_before_its_summary()
     after = { hp = { [1] = 52, [3] = 57 } },
   })
   Assert.isTrue(timeline:present(packet(1, { reward }, openingView())), "the reward is accepted")
-  local alwaysFinishes = function(_)
+  local fanfareDone = false
+  local probe = function(cue)
+    if cue.kind == "fanfare" then
+      return fanfareDone
+    end
     return true
   end
+  local function fanfares()
+    local found = {}
+    for _, cue in ipairs(sounds.played) do
+      if type(cue) == "table" and cue.kind == "fanfare" then
+        found[#found + 1] = cue
+      end
+    end
+    return found
+  end
   for _ = 1, 600 do
-    advance(timeline, alwaysFinishes)
+    advance(timeline, probe)
     if timeline:message() == "LEAD grew to Lv. 21!" then
       break
     end
+    Assert.equal(#fanfares(), 0, "the fanfare waits for the level line's final glyph")
   end
   Assert.equal(timeline:message(), "LEAD grew to Lv. 21!", "the level line reveals")
-  for _ = 1, 40 do
-    advance(timeline, alwaysFinishes)
+  advance(timeline, probe)
+  local started = fanfares()
+  Assert.equal(#started, 1, "the printer callback starts the fanfare once")
+  Assert.equal(started[1].symbol, "SEQ_ME_LVUP", "callback 5 voices the level-up fanfare")
+  Assert.isTrue(started[1].waitForVoice, "callback 2 waits on the fanfare voice")
+  for _ = 1, 300 do
+    advance(timeline, probe)
   end
-  Assert.isNil(timeline:levelUpStats(), "the summary waits out the level line auto-scroll")
+  Assert.isTrue(timeline:messageActive(), "the level line holds while the fanfare plays")
+  Assert.isNil(timeline:levelUpStats(), "the summary waits for the fanfare")
+  fanfareDone = true
+  for _ = 1, 40 do
+    advance(timeline, probe)
+  end
+  Assert.isNil(timeline:levelUpStats(), "the auto-scroll wait follows the fanfare")
   Assert.isTrue(timeline:messageActive(), "the level line is still showing")
+  for _ = 1, 20 do
+    advance(timeline, probe)
+  end
+  Assert.isTrue(timeline:levelUpStats() ~= nil, "the summary opens after the auto-scroll")
+  Assert.equal(#fanfares(), 1, "no separate fanfare cue follows the line")
+end
+
+-- msg_0197_00004 "...learned\n{move}!{WAIT 5}{WAIT 2}\r": learning a
+-- move voices the same in-printer fanfare.
+function T.learned_move_line_plays_its_fanfare_inside_the_printer()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  timeline:reset(openingView())
+  local learned = event("learn", { payload = { combatant = 1, move = "TACKLE" } })
+  Assert.isTrue(timeline:present(packet(1, { learned }, openingView())), "the learn event is accepted")
+  drain(timeline, 400, function(_)
+    return true
+  end)
+  Assert.isTrue(timeline:settled(), "the learned line drains")
+  local symbols = {}
+  for _, cue in ipairs(sounds.played) do
+    if type(cue) == "table" and cue.kind == "fanfare" then
+      symbols[#symbols + 1] = cue.symbol
+    end
+  end
+  Assert.deepEqual(symbols, { "SEQ_ME_LVUP" }, "the learned line voices its fanfare")
 end
 
 -- subscript_0000_StartEncounter ends after the player-side slide and its

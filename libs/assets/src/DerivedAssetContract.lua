@@ -7,6 +7,12 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- battlePresentation schema 26/cache v18: the target menu stages its frame
+-- screen with every button frame cleared, plus per-button frame art, blank
+-- button art, and the link tiles between hit buttons. Stale v25 manifests
+-- with the whole frame screen must fail readiness and rebuild; only the
+-- identities change.
+--
 -- Revision 27 / pokemonCare cache v7 / hatch schema v3: the hatch manifest
 -- carries the source picture motion programs and per-species front motion
 -- headers; the summary memo publishes native map-section ids and corrected
@@ -733,8 +739,8 @@ DerivedAssetContract.trainerCatalog = {
 -- bank and source-index maps: projectiles draw their staged color
 -- cells directly and never enroll in the encounter palette.
 DerivedAssetContract.battlePresentation = {
-  cacheFormat = "battle-presentation-cache-v17",
-  schema = "g4-battle-presentation-v25",
+  cacheFormat = "battle-presentation-cache-v18",
+  schema = "g4-battle-presentation-v26",
   trainerPictureSchema = "g4-battle-trainer-picture-v1",
   ballSchema = "g4-battle-ball-v6",
   evolutionSchema = "g4-battle-evolution-v3",

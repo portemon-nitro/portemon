@@ -8,28 +8,9 @@
 -- src/battle/battle_controller_player.c and src/battle/battle_command.c.
 
 local BattleErrors = require("libs.battle.src.errors")
-local BattleRng = require("libs.battle.src.gen4.BattleRng")
 
 ---@class MoveSelection
 local MoveSelection = {}
-
--- Profile level caps by badge count for traded mons: no badge obeys to
--- 10, two badges to 30, four to 50, six to 70, and a full set to 100.
--- Odd counts hold the lower tier; counts above eight hold the full-set
--- cap. Used only when the profile carries an explicit badge count or an
--- open badge set (every owned key counts); otherwise the profile cap
--- applies directly.
-local BADGE_CAPS = {
-  [0] = 10,
-  [1] = 10,
-  [2] = 30,
-  [3] = 30,
-  [4] = 50,
-  [5] = 50,
-  [6] = 70,
-  [7] = 70,
-  [8] = 100,
-}
 
 -- Status-category vocabulary blocked by taunt. Damaging moves stay
 -- usable; everything here names a non-damaging move identity.
@@ -256,96 +237,114 @@ function MoveSelection.resolveExecution(inputs)
   return plan
 end
 
----@param profile unknown saved player profile facts under the checkpoint
----@return integer obedient level cap for outsiders under the checkpoint
-local function obedienceCap(profile)
-  if type(profile) ~= "table" then
-    error(BattleErrors.input("obedience reads its profile facts", {}))
+---@param badges unknown open badge set of the player profile
+---@return integer? obedient level cap, nil when the badge count obeys at every level
+local function obedienceCap(badges)
+  if type(badges) ~= "table" then
+    error(BattleErrors.input("obedience reads an open badge set", {}))
   end
-  local facts = profile --[[@as table<string, unknown>]]
-  if type(facts.badges) == "table" then
-    local count = 0
-    for key, owned in pairs(facts.badges) do
-      if type(key) ~= "string" or key == "" or owned ~= true then
-        error(BattleErrors.input("obedience reads an open badge set", {}))
-      end
-      count = count + 1
+  local count = 0
+  for key, owned in pairs(badges) do
+    if type(key) ~= "string" or key == "" or owned ~= true then
+      error(BattleErrors.input("obedience reads an open badge set", {}))
     end
-    return BADGE_CAPS[math.min(count, 8)]
+    count = count + 1
   end
-  if type(facts.badges) == "number" then
-    local badges = facts.badges --[[@as integer]]
-    if badges % 1 ~= 0 or badges < 0 then
-      error(BattleErrors.input("obedience reads an explicit badge count", {}))
-    end
-    return BADGE_CAPS[math.min(badges, 8)]
+  -- PlayerProfile_CountBadges counts every owned badge; the Fog (Johto
+  -- index 3) and Mineral (index 5) tiers test their own flags.
+  if count >= 8 then
+    return nil
   end
-  if type(facts.maxObedientLevel) == "number" then
-    return facts.maxObedientLevel --[[@as integer]]
+  local cap = 10
+  if count >= 1 then
+    cap = 20
   end
-  error(BattleErrors.input("obedience reads its profile level cap", {}))
+  if count >= 2 then
+    cap = 30
+  end
+  if badges.fog == true then
+    cap = 50
+  end
+  if badges.mineral == true then
+    cap = 70
+  end
+  return cap
 end
 
---- Runs the before-action obedience checkpoint from owner and profile
---- facts. Owned and under-cap mons obey without rolling; outsiders above
---- the cap roll fixed random alternatives that never execute the ordered
---- move and never surface a decision request.
----@param inputs table<string, unknown> obedience inputs carrying actor, requested move, origin, level, profile, and stream
----@return table<string, unknown> obedience outcome carrying obeys, the executing move, and its draw trace
+--- Ports TryDisobedience (battle_controller_player.c) for a mon whose
+--- before-action gates already passed. A traded mon above its badge cap
+--- rolls (Random & 0xFF) * (level + cap) >> 8 against the cap; on a
+--- defiance a sleeping Snore or Sleep Talk user ignores orders while
+--- asleep, a second low roll uses a random selectable slot (Random & 3
+--- redrawn past the ordered and unselectable slots, or nothing when none
+--- remains), and otherwise Random & 0xFF against the level gap naps,
+--- hits itself, or does nothing. Doing nothing also draws the
+--- DisobeyNothing line variant (Random 3, 0). The executing slot's
+--- target draw and every applied effect stay with the caller.
+---@param inputs table<string, unknown> requested move and slot, move keys by slot, unselectable zero-based slots, level, traded, badges, asleep, napAllowed, and stream
+---@return table<string, unknown> outcome naming obeys, asleep, orders, nap, hit-self, or nothing with its variant or drawn slot
 function MoveSelection.obey(inputs)
   assert(type(inputs) == "table", "obedience reads its checkpoint inputs")
   if type(inputs.requestedMove) ~= "string" or inputs.requestedMove == "" then
     error(BattleErrors.input("obedience names its requested move", {}))
   end
-  if type(inputs.origin) ~= "table" then
-    error(BattleErrors.input("obedience reads its mon origin facts", {}))
+  if type(inputs.traded) ~= "boolean" then
+    error(BattleErrors.input("obedience reads its traded origin fact", {}))
   end
   if type(inputs.level) ~= "number" then
     error(BattleErrors.input("obedience reads its mon level", {}))
   end
-  if type(inputs.stream) ~= "table" then
+  if type(inputs.moves) ~= "table" or type(inputs.unselectable) ~= "table" then
+    error(BattleErrors.input("obedience reads the selectable move slots", {}))
+  end
+  local stream = inputs.stream --[[@as table<string, unknown>]]
+  if type(stream) ~= "table" or type(stream.nextU16) ~= "function" then
     error(BattleErrors.input("obedience draws from the battle stream", {}))
   end
-  local candidate = inputs.stream --[[@as table<string, unknown>]]
-  if type(candidate.nextU16) ~= "function" then
-    error(BattleErrors.input("obedience draws from the battle stream", {}))
-  end
-  assert(BattleRng.ALGORITHM == "gen4-lcrng", "obedience draws from the native battle stream")
-  local origin = inputs.origin --[[@as table<string, unknown>]]
-  if type(origin.traded) ~= "boolean" then
-    error(BattleErrors.input("obedience reads its traded origin fact", {}))
-  end
-  local stream = inputs.stream --[[@as BattleRng]]
-  local requested = inputs.requestedMove --[[@as string]]
+  local cap = obedienceCap(inputs.badges)
   local level = inputs.level --[[@as integer]]
-  local draws = {}
-  if origin.traded ~= true then
-    return { obeys = true, executingMove = requested, draws = draws }
+  if inputs.traded ~= true or cap == nil or level <= cap then
+    return { outcome = "obeys" }
   end
-  local cap = obedienceCap(inputs.profile)
-  if level <= cap then
-    return { obeys = true, executingMove = requested, draws = draws }
+  local cause = { key = "OBEDIENCE" }
+  local function scaledRoll()
+    return math.floor((stream:nextU16("obedience", cause) % 256) * (level + cap) / 256)
   end
-  local over = level - cap
-  local threshold = 128 + over * 4
-  if threshold > 224 then
-    threshold = 224
+  local function nothing()
+    return { outcome = "nothing", variant = stream:nextU16("obedience_variant", cause) % 4 }
   end
-  local roll = stream:nextU16("obedience", { key = "OBEDIENCE" })
-  draws[#draws + 1] = { label = "obedience", value = roll }
-  if (roll % 256) < threshold then
-    return { obeys = true, executingMove = requested, draws = draws }
+  if scaledRoll() < cap then
+    return { outcome = "obeys" }
   end
-  local alternative = stream:nextU16("obedience-alternative", { key = "OBEDIENCE" })
-  draws[#draws + 1] = { label = "obedience-alternative", value = alternative }
-  local flavors = { "loafed", "napping", "wandering" }
-  return {
-    obeys = false,
-    executingMove = requested,
-    result = "no-action",
-    alternative = flavors[(alternative % #flavors) + 1],
-    draws = draws,
-  }
+  local requested = inputs.requestedMove
+  if inputs.asleep == true and (requested == "SNORE" or requested == "SLEEP_TALK") then
+    return { outcome = "asleep" }
+  end
+  if scaledRoll() < cap then
+    local moves = inputs.moves --[[@as table<integer, string>]]
+    local unselectable = inputs.unselectable --[[@as table<integer, boolean>]]
+    local function blocked(slot)
+      local move = moves[slot + 1]
+      return slot == inputs.moveSlot or unselectable[slot] == true or type(move) ~= "string" or move == "NONE"
+    end
+    if blocked(0) and blocked(1) and blocked(2) and blocked(3) then
+      return nothing()
+    end
+    local slot
+    repeat
+      slot = stream:nextU16("obedience_move", cause) % 4
+    until not blocked(slot)
+    return { outcome = "orders", moveSlot = slot, executingMove = moves[slot + 1] }
+  end
+  local gap = level - cap
+  local roll = stream:nextU16("obedience_gap", cause) % 256
+  if roll < gap and inputs.napAllowed == true then
+    return { outcome = "nap" }
+  end
+  if roll - gap < gap then
+    return { outcome = "hit-self" }
+  end
+  return nothing()
 end
 
 return MoveSelection

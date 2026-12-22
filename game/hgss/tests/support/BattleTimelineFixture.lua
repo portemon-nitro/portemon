@@ -1,5 +1,6 @@
 -- Timeline unit tests resolve narration through synthetic staged message records.
 local BattlePresentationManifestFixture = require("tests.support.BattlePresentationManifestFixture")
+local BattleStagedText = require("game.hgss.src.battle.BattleStagedText")
 local BattleTimeline = require("game.hgss.src.battle.BattleTimeline")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 
@@ -8,20 +9,25 @@ local BACKPIC_THROW_DURATIONS = { 8, 16, 6, 2, 4, 2, 2, 52, 2 }
 
 ---@param key string semantic staged message key
 ---@param substitutions string[] ordered source values
+---@param printerControls BattleStagedText.PrinterControls? collector for source printer controls
 ---@return string rendered fixture source text
-local function resolve(_, key, substitutions)
-  local entries = BattlePresentationManifestFixture.manifest().messages.entries
-  local record = assert(entries[key], "timeline fixture stages message key: " .. key)
+local function resolve(_, key, substitutions, printerControls)
+  local manifest = BattlePresentationManifestFixture.manifest()
+  local record = assert(manifest.messages.entries[key], "timeline fixture stages message key: " .. key)
+  if printerControls ~= nil then
+    BattleStagedText.decode(manifest, key, substitutions, printerControls)
+  end
   local values = {}
   local substitutionIndex = 1
   for _, token in ipairs(record.tokens) do
+    -- Printer controls paint nothing; the collector above carries them.
     if token.kind == "substitution" then
       values[#values + 1] = {
         kind = "glyph",
         text = assert(substitutions[substitutionIndex], "timeline fixture receives source substitutions"),
       }
       substitutionIndex = substitutionIndex + 1
-    else
+    elseif token.kind ~= "pause" and token.kind ~= "printer_callback" then
       values[#values + 1] = token
     end
   end

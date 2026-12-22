@@ -34,8 +34,8 @@ local function recordingScene()
   function scene.setAnimationSpriteDrawFlag(_self, slot, draw)
     calls[#calls + 1] = { method = "setAnimationSpriteDrawFlag", slot = slot, draw = draw }
   end
-  function scene.setAnimationSpritePriority(_self, slot, priority)
-    calls[#calls + 1] = { method = "setAnimationSpritePriority", slot = slot, priority = priority }
+  function scene.setAnimationSpriteDrawPriority(_self, slot, drawPriority)
+    calls[#calls + 1] = { method = "setAnimationSpriteDrawPriority", slot = slot, drawPriority = drawPriority }
   end
   function scene.startAnimationSpriteDraw(_self, loopIndex, slot)
     calls[#calls + 1] = { method = "startAnimationSpriteDraw", loopIndex = loopIndex, slot = slot }
@@ -571,7 +571,8 @@ function T.doubles_sprite_draw_applies_the_native_role_priority_table()
     runSpriteDraw(scene, doublesPacket(case.attacker, case.defender), case.mode, 1, 4)
     local slot = assert(scene:animationSprite(4), case.mode .. " records its slot")
     Assert.equal(slot.draw, case.draw, case.mode .. " draw flag for attacker " .. case.attacker)
-    Assert.equal(slot.priority, case.priority, case.mode .. " priority for attacker " .. case.attacker)
+    Assert.equal(slot.drawPriority, case.priority, case.mode .. " draw priority for attacker " .. case.attacker)
+    Assert.isNil(slot.priority, case.mode .. " keeps the template OAM priority")
     local loop = assert(scene:animationSpriteDraw(1), case.mode .. " starts its draw loop")
     Assert.equal(loop.slot, 4, case.mode .. " draws the named sprite slot")
   end
@@ -585,7 +586,7 @@ function T.vanished_role_pictures_hide_the_copy_but_keep_their_priority()
   runSpriteDraw(scene, doublesPacket(3, 2), "first-battler-class-priority-gate", 0, 4)
   local slot = assert(scene:animationSprite(4), "the vanished copy keeps its slot")
   Assert.isTrue(slot.draw == false, "a vanished role picture keeps the copy hidden")
-  Assert.equal(slot.priority, 1, "the role priority still applies to a vanished picture")
+  Assert.equal(slot.drawPriority, 1, "the role draw priority still applies to a vanished picture")
 end
 
 function T.sprite_draw_stop_deactivates_only_the_loop()

@@ -1526,7 +1526,7 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   )
   Assert.equal(
     BattlePresentationCache.marker("rom-sha", "dep"),
-    "battle-presentation-cache-v17:rom-sha:dep",
+    "battle-presentation-cache-v18:rom-sha:dep",
     "the global marker carries the current battle presentation cache identity"
   )
 

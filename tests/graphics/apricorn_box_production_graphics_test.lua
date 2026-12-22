@@ -198,10 +198,6 @@ local function render(scope, cacheFs, manifest, renderer, window, versionId, top
   end
   screen:updateFixed({ { type = "confirm" } })
   if mode == "kurt_select" then
-    for _ = 1, 4 do
-      screen:updateFixed({})
-    end
-    screen:updateFixed({ { type = "confirm" } })
     local quantityView = screen:status()
     Assert.equal(quantityView.phase, "quantity", "capture shows the Kurt quantity overlay")
     local quantityImage = capture(quantityView)
@@ -231,16 +227,16 @@ local function render(scope, cacheFs, manifest, renderer, window, versionId, top
   if mode == "kurt_select" then
     screen:updateFixed({ { type = "navigate", direction = "down" } })
     view = screen:status()
-    Assert.equal(view.confirmationPrompt.selected, "no", "navigation changes the focused prompt choice")
-    local noImage = capture(view)
+    Assert.equal(view.confirmationPrompt.selected, "yes", "navigation changes the focused prompt choice")
+    local yesImage = capture(view)
     assertPromptButtons(
-      noImage,
+      yesImage,
       cacheFs,
       uiManifest,
       assert(lowerPlacement(view)).placement,
       assert(view.confirmationPrompt)
     )
-    writeCapture(noImage, versionId .. "-" .. mode .. "-" .. topologyName .. "-no.png")
+    writeCapture(yesImage, versionId .. "-" .. mode .. "-" .. topologyName .. "-yes.png")
   end
 end
 

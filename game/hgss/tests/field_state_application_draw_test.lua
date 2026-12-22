@@ -283,7 +283,9 @@ local function drawableState(options)
       callNoticeRenderer = function(_)
         return {
           draw = function(_, notice, tick, referenceFrame)
-            sink[#sink + 1] = { "call-notice", notice, tick, referenceFrame }
+            local ring = { notice = notice }
+            sink[#sink + 1] = { "call-notice", notice, tick, referenceFrame, ring }
+            return ring
           end,
         }
       end,
@@ -705,6 +707,7 @@ function T.a_ringing_caller_draws_the_compiled_notice_on_the_field_tick()
   Assert.equal(call[2], notice, "the notice draw receives the live caller view")
   Assert.equal(call[3], 0, "the first published ring reads tick zero")
   Assert.equal(call[4], state.runtime.viewport.referenceFrame, "the notice draws in the field reference frame")
+  Assert.equal(state._presentedCallRing, call[5], "the frame retains the touch region its ring drew")
 
   -- Later frames read elapsed field ticks instead of advancing their own
   -- clock.
@@ -724,6 +727,8 @@ function T.a_ringing_caller_draws_the_compiled_notice_on_the_field_tick()
   -- nothing, which the first frame above already proved.
   notice = nil
   state:_trackIncomingCallNotice()
+  drawSpying(state, sink)
+  Assert.isNil(state._presentedCallRing, "a quiet frame retains no ring touch region")
   state.runtime.session.tick = state.runtime.session.tick + 40
   notice = { contactKey = "custom.mom", name = "MOM", ringingAnimation = 5 }
   state:_trackIncomingCallNotice()

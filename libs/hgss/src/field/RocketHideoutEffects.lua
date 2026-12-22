@@ -123,6 +123,7 @@ function RocketHideoutEffects.new(options)
   assert(type(options.runtimeMapOf) == "function", "the Rocket effects read the live runtime map through an accessor")
   local audio = assert(options.audio, "the Rocket effects need the source audio host")
   assert(audio.play and audio.stop, "the Rocket effects need the source audio host")
+  assert(type(audio.isEffectWaitComplete) == "function", "the Rocket effects' sounds need the effect wait query")
   local world = assert(options.world, "the Rocket effects need the source flag and variable store")
   assert(type(world.isFlagSet) == "function" and type(world.setVar) == "function", "the world store answers flags")
   assert(
@@ -317,10 +318,7 @@ function RocketHideoutEffects:step()
   if trap ~= nil then
     local model = trap.model
     local clipsDone = model == nil or model:isComplete() == true
-    local soundDone = true
-    if type(self._audio.isEffectWaitComplete) == "function" then
-      soundDone = self._audio:isEffectWaitComplete(trap.sound) == true
-    end
+    local soundDone = self._audio:isEffectWaitComplete(trap.sound) == true
     if not clipsDone or not soundDone then
       return "active"
     end
@@ -345,11 +343,7 @@ function RocketHideoutEffects:step()
     end
     return "active"
   end
-  local sirenDone = true
-  if type(self._audio.isEffectWaitComplete) == "function" then
-    sirenDone = self._audio:isEffectWaitComplete(RocketHideoutEffects.ALARM_SOUND) == true
-  end
-  if not sirenDone then
+  if self._audio:isEffectWaitComplete(RocketHideoutEffects.ALARM_SOUND) ~= true then
     return "active"
   end
   self:_releaseAlarm()

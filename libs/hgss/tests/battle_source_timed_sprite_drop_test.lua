@@ -203,4 +203,55 @@ function T.behind_placement_in_singles_hides_the_copy_without_a_task_run()
   Assert.isTrue(copyView(doubles).draw, "doubles draw the copy")
 end
 
+-- The callback writes the base sprite-list draw priority, then the doubles
+-- placement pattern over the attacker or defender battler type; 0xFF
+-- (disabled) keeps the copy's draw priority.
+function T.draw_priority_orders_the_copy_against_its_placement_battler()
+  local function drawPriorityFor(overrides, attackerSideType, defenderSideType)
+    local scene = stagedScene()
+    local context = occurrenceContext((scriptedRandom({})), attackerSideType)
+    context.topology.defender.sideType = defenderSideType
+    local task = spawn(scene, parameters(overrides), context)
+    task:cancel("probe")
+    return scene:animationSprite(0).drawPriority
+  end
+  local plain = { stepwiseDrop = false, baseDrawPriority = 50 }
+  local function with(fields)
+    local record = {}
+    for field, value in pairs(plain) do
+      record[field] = value
+    end
+    for field, value in pairs(fields) do
+      record[field] = value
+    end
+    return record
+  end
+  Assert.equal(drawPriorityFor(with({}), 2, 3), 10, "the standard defender pattern puts enemy slot 1 at 10")
+  Assert.equal(drawPriorityFor(with({}), 2, 5), 20, "the standard defender pattern puts enemy slot 2 at 20")
+  Assert.equal(
+    drawPriorityFor(with({ drawPriorityPattern = "reversed" }), 2, 3),
+    20,
+    "the reversed defender pattern swaps enemy slot 1 behind"
+  )
+  Assert.equal(
+    drawPriorityFor(with({ drawPriorityBattler = "attacker" }), 2, 3),
+    20,
+    "the standard attacker pattern puts player slot 1 at 20"
+  )
+  Assert.equal(
+    drawPriorityFor(with({ drawPriorityBattler = "attacker", drawPriorityPattern = "reversed" }), 4, 3),
+    20,
+    "the reversed attacker pattern puts player slot 2 at 20"
+  )
+  Assert.equal(drawPriorityFor(with({}), 0, 1), 50, "solo battler types keep the base draw priority")
+  Assert.isNil(
+    drawPriorityFor(
+      with({ baseDrawPriorityEnabled = false, drawPriorityBattler = "none", drawPriorityPattern = "unchanged" }),
+      2,
+      3
+    ),
+    "a disabled draw priority leaves the copy untouched"
+  )
+end
+
 return { tests = T }

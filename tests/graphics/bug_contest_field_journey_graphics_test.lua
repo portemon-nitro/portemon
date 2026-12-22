@@ -124,7 +124,14 @@ local function cueAudio()
   function audio:playFanfare(_)
     return true
   end
+  -- The capture line's printer WAIT holds on the fanfare voice.
+  function audio:isFanfarePlaying()
+    return false
+  end
   function audio:isCryFinished()
+    return true
+  end
+  function audio:isEffectWaitComplete(_)
     return true
   end
   function audio:playCry(_, _, _, _, _, _)
@@ -143,8 +150,7 @@ local function bindEnvelope(runtime, versionId, cacheFs)
   -- test doubles.
   local sharedPool = nil
   local function contestChildFactory(request)
-    local BugContestSwapPresentationResources =
-      require("game.hgss.src.bugcontest.BugContestSwapPresentationResources")
+    local BugContestSwapPresentationResources = require("game.hgss.src.bugcontest.BugContestSwapPresentationResources")
     local BugContestSwapScreenState = require("game.hgss.src.bugcontest.BugContestSwapScreenState")
     local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
     local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
@@ -336,10 +342,7 @@ local function runVersion(versionId)
       break
     end
   end
-  Assert.isTrue(
-    drawnPixels > 500,
-    versionId .. " the comparison child draws its source art inside the envelope"
-  )
+  Assert.isTrue(drawnPixels > 500, versionId .. " the comparison child draws its source art inside the envelope")
 
   -- Complete the comparison through the envelope's own input lane:
   -- confirm hurries the caught message, acknowledges keep-new, and

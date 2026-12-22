@@ -282,7 +282,10 @@ function Progression.start(input)
         cursor = boundary
         cursorLevel = crossedLevel
       end
-      if cursor < mon.experience and cursorLevel < 100 then
+      -- STATE_GET_EXP_CHECK_LEARN_MOVE always returns to the gauge after
+      -- a level-up, so an award landing exactly on a boundary still
+      -- closes with an empty redraw segment.
+      if cursor < mon.experience then
         expSegments[#expSegments + 1] = {
           level = cursorLevel,
           startExp = cursor,
@@ -290,6 +293,9 @@ function Progression.start(input)
           fromPixels = experienceBarPixels(curve, cursorLevel, cursor),
           toPixels = experienceBarPixels(curve, cursorLevel, mon.experience),
         }
+      elseif #crossed > 0 then
+        expSegments[#expSegments + 1] =
+          { level = cursorLevel, startExp = cursor, targetExp = cursor, fromPixels = 0, toPixels = 0 }
       end
       if #crossed > 0 then
         evolutionEligible[#evolutionEligible + 1] = entry.combatant
@@ -302,6 +308,7 @@ function Progression.start(input)
       opportunities = opportunities,
       cursor = 1,
       touched = false,
+      segmentCursor = 1,
       boosted = entry.boosted,
       expAward = applied,
       experienceBefore = experienceBefore,
@@ -368,6 +375,10 @@ function Progression.validateFrame(frame)
       what .. " names the learning cursor within its chances"
     )
     assert(type(recipient.touched) == "boolean", what .. " records whether its facts were reported")
+    assert(
+      isPositiveInt(recipient.segmentCursor) and recipient.segmentCursor <= #recipient.expSegments + 1,
+      what .. " names the gauge cursor within its segments"
+    )
     assert(type(recipient.boosted) == "boolean", what .. " records its traded-experience message")
     assert(isNonNegativeInt(recipient.expAward), what .. " records its landed experience")
     assert(isNonNegativeInt(recipient.experienceBefore), what .. " records its starting experience")
@@ -427,6 +438,7 @@ local function copyRecipient(recipient)
     opportunities = recipient.opportunities,
     cursor = recipient.cursor,
     touched = recipient.touched,
+    segmentCursor = recipient.segmentCursor,
     boosted = recipient.boosted,
     expAward = recipient.expAward,
     experienceBefore = recipient.experienceBefore,
@@ -527,28 +539,46 @@ function Progression.step(flow, frame, reply)
     return mon
   end
 
-  local function reportFacts(recipient)
-    if recipient.touched then
-      return
-    end
-    recipient.touched = true
+  -- One experience event per gauge segment (Task_GetExp
+  -- STATE_GET_EXP_GAUGE through STATE_GET_EXP_LEVEL_UP_CLEAR): the
+  -- segment ending on a level boundary carries that level's stat pages,
+  -- and the first one opens with the gained line.
+  local function reportSegment(recipient)
+    local segmentIndex = recipient.segmentCursor
+    local levelUp = recipient.levelUps[segmentIndex]
     events[#events + 1] = {
       kind = "exp",
       combatant = recipient.combatant,
       gained = recipient.expAward,
       boosted = recipient.boosted,
+      continued = recipient.touched,
       experienceBefore = recipient.experienceBefore,
       experienceAfter = recipient.experienceAfter,
-      crossedLevels = copyValue(recipient.crossedLevels),
-      expSegments = copyValue(recipient.expSegments),
-      levelUps = copyValue(recipient.levelUps),
+      expSegments = { copyValue(recipient.expSegments[segmentIndex]) },
+      levelUps = { copyValue(levelUp) },
     }
-    events[#events + 1] = {
-      kind = "stats",
-      combatant = recipient.combatant,
-      maxHpBefore = recipient.maxHpBefore,
-      maxHpAfter = recipient.maxHpAfter,
-    }
+    if recipient.segmentCursor <= #recipient.expSegments then
+      recipient.segmentCursor = recipient.segmentCursor + 1
+    end
+    if not recipient.touched then
+      recipient.touched = true
+      events[#events + 1] = {
+        kind = "stats",
+        combatant = recipient.combatant,
+        maxHpBefore = recipient.maxHpBefore,
+        maxHpAfter = recipient.maxHpAfter,
+      }
+    end
+  end
+
+  -- STATE_GET_EXP_CHECK_LEARN_MOVE learns only the levels the gauge has
+  -- already crossed.
+  local function learnable(recipient)
+    if recipient.cursor > #recipient.opportunities then
+      return false
+    end
+    local reached = recipient.crossedLevels[math.min(recipient.segmentCursor - 1, #recipient.crossedLevels)]
+    return reached ~= nil and recipient.opportunities[recipient.cursor].level <= reached
   end
 
   if pending ~= nil then
@@ -607,9 +637,14 @@ function Progression.step(flow, frame, reply)
       do
         recipient.cursor = recipient.cursor + 1
       end
-      reportFacts(recipient)
-      if recipient.cursor > #recipient.opportunities then
-        index = index + 1
+      if not recipient.touched then
+        reportSegment(recipient)
+      elseif not learnable(recipient) then
+        if recipient.segmentCursor <= #recipient.expSegments then
+          reportSegment(recipient)
+        else
+          index = index + 1
+        end
       elseif #mon.moves < 4 then
         local opportunity = recipient.opportunities[recipient.cursor]
         local filled = LevelProgression.learn(mon, opportunity.move, catalog)

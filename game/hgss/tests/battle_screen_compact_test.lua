@@ -379,7 +379,7 @@ function T.single_pane_command_dock_frames_prompt_and_options()
   local again = resolve(compactMeasurement(), snapshot("command"))
   Assert.equal(again.inputKey, key, "equivalent re-resolution keeps its input identity")
   local moved = resolve(compactMeasurement(), snapshot("command", { selection = "bag" }))
-  Assert.isTrue(moved.inputKey ~= key, "a semantic selection change turns the input key")
+  Assert.equal(moved.inputKey, key, "a selection change keeps the held press alive")
 end
 
 -- Pointer cells follow the drawn two-by-two grid in row-major Fight, Bag,
@@ -1846,6 +1846,35 @@ function T.uncontrolled_compact_move_releases_do_not_select()
   Assert.equal(#moveRig.audio.plays, moveSounds, "invalid compact move edges play no sound")
   moveRig.screen:dispose()
   moveRig.battle:dispose()
+end
+
+-- One complete tap activates the tapped compact cell even when it was
+-- not focused: the press moves the selection, and that selection change
+-- must not retire the held pointer before its release activates.
+function T.one_tap_activates_unfocused_compact_cells()
+  local rig = openRig({ launchId = "launch-compact-one-tap", measurement = compactMeasurement() })
+  driveToMode(rig, "command")
+  Assert.equal(rig.screen:view().selection, "fight", "the command grid rests on Fight")
+  tap(rig, 216, 154)
+  rig.pump(4)
+  Assert.equal(rig.screen:status().mode, "child", "one tap on the unfocused Bag cell opens the bag")
+  press(rig, { type = "cancel" })
+  press(rig, { type = "cancel" })
+  driveToMode(rig, "command")
+  tap(rig, 152, 154)
+  driveToMode(rig, "moves")
+  Assert.equal(rig.screen:view().selection, "move:0", "the move grid rests on the first slot")
+  press(rig, { type = "navigate", direction = "down" })
+  press(rig, { type = "navigate", direction = "down" })
+  Assert.isTrue(rig.screen:view().selection ~= "move:0", "the keypad moves focus off the first slot")
+  tap(rig, 52, 142)
+  rig.pump(4)
+  Assert.equal(#rig.submits, 1, "one tap on the unfocused first slot seals it")
+  local choice = rig.submits[1].choices[1]
+  Assert.equal(choice.kind, "attack", "the sealed reply attacks")
+  Assert.equal(choice.payload.moveSlot, 0, "the sealed reply carries the tapped slot")
+  rig.screen:dispose()
+  rig.battle:dispose()
 end
 
 -- The compact command grid is two-by-two (Fight/Bag over Pokemon/Run):

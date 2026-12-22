@@ -198,6 +198,14 @@ end
 ---@field types table<string, table<string, string>> image paths by move type, then by normal/pressed state
 ---@field sourceIndices { empty: BattlePresentationCache.MenuPatchSourceIndices, types: table<string, { normal: BattlePresentationCache.MenuPatchSourceIndices, pressed: BattlePresentationCache.MenuPatchSourceIndices }> } source maps paired with each cropped image
 
+---@class FieldBattlePresentation.TargetButtonPatch
+---@field image string cache-relative staged image path
+---@field x integer screen pixel origin horizontal
+---@field y integer screen pixel origin vertical
+---@field width integer cropped raster width in pixels
+---@field height integer cropped raster height in pixels
+---@field sourceIndices BattlePresentationCache.MenuPatchSourceIndices raw SUB_BG source-index map
+
 ---@class FieldBattlePresentation.MenuScreen
 ---@field image string base screen image path
 ---@field sourceIndices BattlePresentationCache.SourceIndices raw source palette slots for encounter fade pixels
@@ -205,6 +213,7 @@ end
 ---@field touchBackgrounds table<string, string>? touch-feedback image paths by scene background
 ---@field feedback table<string, table<string, FieldBattlePresentation.StagedImage>>? patches by control id, then state
 ---@field moveButtons FieldBattlePresentation.MoveButton[]? fight-menu buttons by slot
+---@field targetButtons table<string, table<string, FieldBattlePresentation.TargetButtonPatch>>? target-button patches by group, then button or link id
 
 ---@class FieldBattlePresentation.MenuSection
 ---@field image string
@@ -1873,6 +1882,18 @@ local function stagedArtPath(manifest, key)
     local states = typeKey ~= nil and button.types[typeKey] or nil
     return states ~= nil and states[state] or nil
   end
+  -- Target-menu patches: a button's blank art, a hit button's frame, and
+  -- the link tiles between hit buttons.
+  local targetKind, targetId = key:match("^menu:target:(%a+):(.+)$")
+  if targetKind == "empty" or targetKind == "frames" or targetKind == "links" then
+    for _, screen in ipairs(manifest.menus.target.screens) do
+      local patches = screen.targetButtons ~= nil and screen.targetButtons[targetKind] or nil
+      if patches ~= nil and patches[targetId] ~= nil then
+        return patches[targetId].image
+      end
+    end
+    return nil
+  end
   local layout, screenIndex, suffix = key:match("^menu:([%a%-]+):screen:(%d+)(.*)$")
   if layout ~= nil then
     local section = menuSection(manifest, layout)
@@ -2241,6 +2262,13 @@ local function indexManifestSourceMaps(index, manifest)
                   if type(patch) == "table" then
                     indexSourceDescriptor(index, patch.sourceIndices)
                   end
+                end
+              end
+            end
+            if type(screen.targetButtons) == "table" then
+              for _, patches in pairs(screen.targetButtons) do
+                for _, patch in pairs(patches) do
+                  indexSourceDescriptor(index, patch.sourceIndices)
                 end
               end
             end

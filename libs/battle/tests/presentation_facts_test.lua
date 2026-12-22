@@ -65,7 +65,7 @@ function T.no_kind_carries_route_authority()
     "substitute-broke",
     "healed",
     "tick",
-    "fainted",
+    "faint",
     "transformed",
     "status",
     "stage",
@@ -73,6 +73,8 @@ function T.no_kind_carries_route_authority()
     "switch",
     "item",
     "exp",
+    "destiny-bond",
+    "grudge",
     "mystery-kind",
   }
   local state = twoUpState()

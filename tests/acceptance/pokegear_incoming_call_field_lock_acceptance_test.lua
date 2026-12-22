@@ -4,14 +4,18 @@
 -- staged hangup, and the terminal result releases the field with the
 -- source launch boundary closed. Every answer path shares one boot: an
 -- ambient trigger answered on the action edge, a forced trigger whose
--- source scene script rings the line and launches the call, and a ring
--- answered by opening the Pokegear from the Start Menu.
+-- source scene script rings the line and launches the call, a ring
+-- answered by opening the Pokegear from the Start Menu, and a ring answered
+-- by tapping the presented ringing Pokegear icon.
 -- Production boot, real catalog/state/calendar/streams/host, ROM-derived
 -- messages. Stops before GPU rendering.
 
 local Assert = require("tests.support.Assert")
 local Fixture = require("tests.support.PokegearJourneyFixture")
 local LocalClock = require("game.src.LocalClock")
+local FieldState = require("game.hgss.src.field.FieldState")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+local PixelScale = require("libs.ui.src.PixelScale")
 
 local DERIVED_ASSETS = {}
 for _, key in ipairs(Fixture.JOURNEY_ASSETS) do
@@ -326,6 +330,47 @@ function T.tests.incoming_calls_lock_the_field_until_their_source_hangup()
       Assert.notNil(after.child.view.list, "the phone card returns to its contact list")
       Fixture.closeGearThroughMenu(game)
       assertFieldReleased(game, "the Start Menu answered call")
+    end
+
+    -- Tapping the ringing Pokegear icon answers through the field's one
+    -- answer path: the production pointer lane over the live runtime turns
+    -- a press inside the presented source touch region into the action
+    -- edge, and the session accepts the ring on its companion host.
+    do
+      local trigger = elmTrigger(catalog)
+      calls:setTrigger(trigger.key, true)
+      Assert.isTrue(
+        advanceMinutes(function()
+          return calls:notification() ~= false
+        end, 30),
+        "the trigger rings again for the tap answer"
+      )
+      local startMenu = assert(game.runtime.uiManifest, "the field runtime owns the field-UI manifest").startMenu
+      local gearRect = startMenu.interactive.positions[startMenu.actionIcons["vanilla.pokegear"]].hitRect
+      local placement = assert(
+        PixelScale.placeFixed(game.runtime.viewport.referenceFrame, 256, 192),
+        "the field reference frame places the notice"
+      )
+      local state = setmetatable({
+        runtime = game.runtime,
+        _actorDesiredReady = true,
+        _presentedRuntimeMap = game.runtime.runtimeMap,
+        _stalePointerTails = {},
+        _shortcutTabPresses = {},
+        _menuPresses = {},
+        _suppressedHudPointers = {},
+        _presentedCallRing = { placement = placement, rect = gearRect },
+      }, FieldState)
+      local tapX, tapY =
+        LayoutGeometry.logicalToHost(placement, gearRect.x + gearRect.width / 2, gearRect.y + gearRect.height / 2)
+      state:touchpressed(21, tapX, tapY)
+      game:step()
+      state:touchreleased(21, tapX, tapY)
+      Assert.isTrue(host:isActive(), "tapping the ringing icon answers on the companion host")
+      Assert.isFalse(calls:notification(), "the tap answer ends the ring")
+      Assert.isTrue(playCallToHangup(game, host), "the tapped call publishes its conversation text")
+      Assert.isFalse(host:isActive(), "the tapped call reaches its hangup")
+      assertFieldReleased(game, "the tap answered call")
     end
   end, { localClock = clockAt(sample) })
 end

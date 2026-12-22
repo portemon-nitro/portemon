@@ -405,20 +405,29 @@ local function assertTargetMenuJourney(game)
   local ok, err = xpcall(function()
     toTargetMenu("lead")
     local view = screen:view()
-    Assert.equal(#view.targets, 2, "only the two positioned foe participants appear in the target controls")
+    -- A single-target move hits every button but the user's own
+    -- (sMoveRangeHitMons): both foes and the partner ally stand on it.
+    Assert.equal(#view.targets, 3, "the target controls cover both positioned foes and the partner ally")
     Assert.equal(view.targets[1].name, "LEFT", "the first source slot keeps its actual active nickname")
     Assert.equal(view.targets[2].name, "RIGHT", "the second source slot keeps its actual active nickname")
+    Assert.isTrue(view.targets[1].enabled and view.targets[2].enabled, "both standing foes take the target choice")
+    Assert.equal(view.targets[3].id, "target:2", "the partner ally stands on the lower-right native target slot")
+    Assert.equal(view.targets[3].side, 1, "the lower-right target slot belongs to the player's side")
+    Assert.isTrue(view.targets[3].enabled, "the standing partner ally takes the single-target choice")
     Assert.isTrue(type(view.targets[1].iconKey) == "string", "the target button exposes its staged mon icon identity")
     Assert.notNil(battle:status().request, "the open source decision remains pending while the menu is shown")
 
-    Assert.equal(view.selection, "target:0", "the first active foe occupies the lower-left native target slot")
+    -- Target button i names battler type i + 2: the foes take the upper
+    -- row, and the cursor opens on the upper-left (second) foe.
+    Assert.equal(view.selection, "target:3", "the cursor opens on the upper-left foe slot")
+    Assert.equal(view.targets[1].id, "target:1", "the first active foe occupies the upper-right native target slot")
     screen:input({ { type = "navigate", direction = "right" } })
     screen:updateFixed(TICK)
-    Assert.equal(screen:view().selection, "target:2", "right selects the lower-right grid neighbor")
+    Assert.equal(screen:view().selection, "target:1", "right selects the upper-right grid neighbor")
     screen:input({ { type = "navigate", direction = "left" } })
     screen:updateFixed(TICK)
 
-    local target = view.targets[1]
+    local target = view.targets[2]
     screen:input({ { type = "confirm" } })
     for _ = 1, 8 do
       screen:updateFixed(TICK)
@@ -433,6 +442,18 @@ local function assertTargetMenuJourney(game)
     Assert.equal(#replies, 0, "the battle waits for the partner's choice before submitting the complete reply")
 
     toTargetMenu("partner")
+    local partnerView = screen:view()
+    local lead = nil
+    for _, control in ipairs(partnerView.targets) do
+      if control.id == "target:0" then
+        lead = control
+      end
+    end
+    lead = assert(lead, "the partner's menu shows the lead on the lower-left native target slot")
+    Assert.isTrue(lead.enabled, "the partner may aim its single-target move at the lead")
+    screen:input({ { type = "navigate", direction = "down" } })
+    screen:updateFixed(TICK)
+    Assert.equal(screen:view().selection, "target:0", "down selects the lower-left ally slot")
     screen:input({ { type = "confirm" } })
     Assert.equal(#replies, 1, "the partner's choice submits one complete two-actor reply")
     Assert.equal(#replies[1].choices, 2, "the reply preserves both actors' selected fragments")
@@ -440,6 +461,11 @@ local function assertTargetMenuJourney(game)
       replies[1].choices[1].payload.target.position,
       target.position,
       "the first choice keeps the exact target position admitted from the kernel"
+    )
+    Assert.equal(
+      replies[1].choices[2].payload.target.position,
+      lead.position,
+      "the partner's choice aims at the lead's position"
     )
   end, debug.traceback)
   screen:dispose()

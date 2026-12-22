@@ -24,6 +24,9 @@ local function recordingAudio()
   function audio:playFanfare(fanfare)
     record.fanfares[#record.fanfares + 1] = fanfare
   end
+  function audio:isFanfarePlaying()
+    return false
+  end
   return audio, record
 end
 
@@ -86,6 +89,17 @@ local function advance(state, ticks)
   for _ = 1, ticks do
     state:updateFixed({})
   end
+end
+
+-- The receipt waits on the source fanfare, so a host that cannot answer
+-- the fanfare query is refused instead of skipping the wait.
+function T.a_host_without_the_fanfare_query_is_refused()
+  local audio = recordingAudio()
+  audio.isFanfarePlaying = nil
+  local err = Assert.throws(function()
+    NpcTradeState.new({ request = request(), audio = audio, animations = ANIMATIONS })
+  end, "a host without the fanfare query must not construct the trade")
+  Assert.isTrue(tostring(err):find("isFanfarePlaying", 1, true) ~= nil, "the refusal names the missing query")
 end
 
 function T.the_seven_source_scenes_play_in_order()
@@ -418,6 +432,9 @@ function T.the_send_and_receive_pictures_animate_with_their_delayed_cry()
   local cryTicks = {}
   function audio:playCry(species, _, form)
     cryTicks[#cryTicks + 1] = { tick = tick, species = species, form = form }
+  end
+  function audio:isFanfarePlaying()
+    return false
   end
   local state = NpcTradeState.new({ request = request(), audio = audio, animations = ANIMATIONS })
   local poses = { outgoing = {}, incoming = {} }

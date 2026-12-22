@@ -464,6 +464,20 @@ local function countSessionEvents(events, kind)
   return seen
 end
 
+--- Experience awards in a stream: each award opens with one gained line,
+--- while its later gauge segments continue the same award.
+---@param events table[] emitted session events under inspection
+---@return integer awards opened in the stream
+local function countAwards(events)
+  local seen = 0
+  for _, event in ipairs(events) do
+    if type(event) == "table" and event.kind == "exp" and event.continued ~= true then
+      seen = seen + 1
+    end
+  end
+  return seen
+end
+
 ---@param effects table[] native effect projection under inspection
 ---@param key string effect identity under inspection
 ---@return table<string, unknown>? stored effect matching the key
@@ -3345,8 +3359,8 @@ function T.knockout_rewards_pause_on_move_learning_before_the_outcome()
   Assert.notNil(findSessionEvent(closing, "and_dots"), "the replacement narrates and")
   local finished = session:capture()
   Assert.equal(finished.combatants[1].mon.moves[4].move, "SYNTHESIS", "the replacement lands in the named slot")
-  Assert.equal(countSessionEvents(collected, "exp"), 1, "the opening run awards experience once")
-  Assert.equal(countSessionEvents(closing, "exp"), 0, "the reply awards no experience again")
+  Assert.equal(countAwards(collected), 1, "the opening run awards experience once")
+  Assert.equal(countAwards(closing), 0, "the reply awards no experience again")
   Assert.equal(
     finished.combatants[1].mon.experience,
     972 + award.gained --[[@as integer]],
@@ -3414,9 +3428,9 @@ function T.learning_suspensions_restore_without_a_second_award()
   Assert.equal(secondEnded.status, "ended", "the restored run ends after learning")
   Assert.deepEqual(secondClosing, firstClosing, "restored sessions replay the same completion")
   Assert.deepEqual(revived:capture(), session:capture(), "restored sessions reach the same following state")
-  Assert.equal(countSessionEvents(collected, "exp"), 1, "the suspended run awards experience once")
-  Assert.equal(countSessionEvents(firstClosing, "exp"), 0, "completing the run awards nothing again")
-  Assert.equal(countSessionEvents(secondClosing, "exp"), 0, "completing the restore awards nothing again")
+  Assert.equal(countAwards(collected), 1, "the suspended run awards experience once")
+  Assert.equal(countAwards(firstClosing), 0, "completing the run awards nothing again")
+  Assert.equal(countAwards(secondClosing), 0, "completing the restore awards nothing again")
   local final = session:capture()
   local twin = revived:capture()
   Assert.equal(
@@ -3482,7 +3496,7 @@ function T.rewards_with_a_free_slot_learn_silently_without_a_prompt()
   Assert.isNil(findLearnPrompt(ended), "a free slot never prompts")
   local award = findSessionEvent(collected, "exp")
   Assert.notNil(award, "the knockout awards experience through the reward owner")
-  Assert.equal(countSessionEvents(collected, "exp"), 1, "the award lands exactly once")
+  Assert.equal(countAwards(collected), 1, "the award lands exactly once")
   local learned = findSessionEvent(collected, "learn")
   Assert.notNil(learned, "the free slot reports its learned move")
   Assert.equal(learned.move, "SYNTHESIS", "the free slot learns the level-twelve move")
@@ -3635,10 +3649,10 @@ function T.sequential_knockouts_award_in_order_without_double_counting()
   end
   Assert.equal(first, 2, "the wounded lead falls first")
   Assert.equal(second, 3, "the reserve falls second")
-  Assert.equal(countSessionEvents(collected, "exp"), 2, "each knockout awards exactly once")
+  Assert.equal(countAwards(collected), 2, "each knockout awards exactly once")
   local gains = 0
   for _, event in ipairs(collected) do
-    if type(event) == "table" and event.kind == "exp" then
+    if type(event) == "table" and event.kind == "exp" and event.continued ~= true then
       gains = gains + event.gained --[[@as integer]]
     end
   end
@@ -5445,7 +5459,7 @@ function T.replacement_obligations_survive_learning_suspension_in_order()
           payload.to --[[@as integer]]
         ] + 1
       end
-    elseif event.kind == "exp" then
+    elseif event.kind == "exp" and event.continued ~= true then
       awards = awards + 1
       if event.combatant == 1 then
         gained = gained + (
@@ -7994,6 +8008,67 @@ function T.mirror_move_copies_a_spread_strike_onto_both_foes()
   Assert.isTrue(settled.combatants[2].hp < beforeFirst, "the copied spread wounds the aimed foe")
   Assert.isTrue(settled.combatants[4].hp < beforeSecond, "the copied spread wounds the second foe")
   Assert.equal(settled.combatants[1].mon.moves[1].pp, 9, "the copied spread spends one power point")
+  session:dispose()
+end
+
+-- A spread strike walks its recipients in the sampled speed order
+-- (NextMoveTarget over turnOrder) and faints each knocked-out recipient
+-- before the next one is struck (FaintAfterMove -> TryFaintMon).
+function T.spread_strike_faints_each_recipient_in_speed_order_before_the_next_hit()
+  local contracts = SessionFixture.sessionContracts()
+  local spreader = leveledCombatant(1, 11, "CHIKORITA", 40)
+  local mate = leveledCombatant(3, 31, "TOTODILE", 15)
+  mate.mon.moves = { { move = "SPLASH", pp = 30, ppUps = 0 } }
+  local slowFoe = leveledCombatant(2, 23, "EEVEE", 12)
+  slowFoe.mon.moves = { { move = "SPLASH", pp = 30, ppUps = 0 } }
+  slowFoe.mon.condition.currentHp = 1
+  local fastFoe = leveledCombatant(4, 41, "PICHU", 12)
+  fastFoe.mon.moves = { { move = "SPLASH", pp = 30, ppUps = 0 } }
+  fastFoe.mon.condition.currentHp = 1
+  local scenario = withMoveFacts(doubleActionScenario({ spreader, mate }, { slowFoe, fastFoe }), {
+    TACKLE = {
+      power = 120,
+      accuracy = 0,
+      category = "physical",
+      moveType = "normal",
+      effectChance = 0,
+      priority = 0,
+      range = 4,
+      nativeId = 912,
+      effect = 0,
+    },
+    SPLASH = handFacts(0, 100, "other", "normal", 0),
+  })
+  scenario.speciesFacts.CHIKORITA[0].baseStats.speed = 250
+  scenario.speciesFacts.EEVEE[0].baseStats.speed = 1
+  scenario.speciesFacts.PICHU[0].baseStats.speed = 200
+  local session = contracts.Battle.newSession(scenario, actionContent())
+  local opening = SessionFixture.driveUntilSettled(session)
+  local alpha = requestFor(opening, "alpha")
+  local beta = requestFor(opening, "beta")
+  Assert.isTrue(session:submit(SessionFixture.replyFor(alpha, {
+    SessionFixture.attackChoice(actorFor(alpha, 1), 0, { kind = "none" }),
+    SessionFixture.attackChoice(actorFor(alpha, 3), 0, SessionFixture.positionTarget(2)),
+  })))
+  Assert.isTrue(session:submit(SessionFixture.replyFor(beta, {
+    SessionFixture.attackChoice(actorFor(beta, 2), 0, SessionFixture.positionTarget(1)),
+    SessionFixture.attackChoice(actorFor(beta, 4), 0, SessionFixture.positionTarget(1)),
+  })))
+  local _, events = advanceCollecting(session, 64)
+  local sequence = {}
+  for _, event in ipairs(events) do
+    local payload = event.payload or {}
+    if event.kind == "struck" then
+      sequence[#sequence + 1] = "hit:" .. payload.target
+    elseif event.kind == "faint" then
+      sequence[#sequence + 1] = "faint:" .. tostring(payload.combatant)
+    end
+  end
+  Assert.deepEqual(
+    sequence,
+    { "hit:4", "faint:4", "hit:2", "faint:2" },
+    "the faster recipient is struck and fainted before the slower one is struck"
+  )
   session:dispose()
 end
 
@@ -10710,6 +10785,31 @@ function T.opposing_damp_spends_pp_before_preventing_explosion()
   session:dispose()
 end
 
+-- Explosion's user faints through the ordinary post-move faint sweep once
+-- (FaintMon), never through a second self-knockout announcement.
+function T.explosion_user_faints_exactly_once()
+  local striker = singleMoveCombatant(1, 11, "CHIKORITA", "EXPLOSION")
+  local defender = singleMoveCombatant(2, 23, "EEVEE", "TACKLE")
+  local species = typedSpeciesFacts({
+    { species = "CHIKORITA", types = { "grass" } },
+    { species = "EEVEE", types = { "normal" } },
+  })
+  local session = projectionDuel(striker, defender, {
+    EXPLOSION = strikeFacts(0, "normal", 200),
+    TACKLE = strikeFacts(0, "normal", 1),
+    STRUGGLE = struggleFacts(),
+  }, species, NATIVE_SEED)
+  local faints = {}
+  for _, event in ipairs(playOpeningTurn(session)) do
+    local payload = event.payload or {}
+    if (event.kind == "faint" or event.kind == "fainted") and (payload.combatant or payload.target) == 1 then
+      faints[#faints + 1] = event.kind
+    end
+  end
+  Assert.deepEqual(faints, { "faint" }, "the exploding user faints once through the sweep")
+  session:dispose()
+end
+
 -- Truant alternates: the first turn acts, while the next turn is denied
 -- before the move spends PP or emits a move event.
 function T.truant_skips_the_alternating_action()
@@ -12059,7 +12159,7 @@ function T.open_learning_prompts_resume_identically_across_snapshots()
   Assert.equal(firstEnded.status, "ended", "the answered battle ends")
   Assert.deepEqual(secondClosing, firstClosing, "restored sessions replay the same completion")
   Assert.deepEqual(revived:capture(), session:capture(), "restored sessions reach the same terminal state")
-  Assert.equal(countSessionEvents(firstClosing, "exp"), 0, "the reply awards no experience again")
+  Assert.equal(countAwards(firstClosing), 0, "the reply awards no experience again")
   Assert.isTrue(#collected > 0, "the opening run collected its events")
   session:dispose()
   revived:dispose()

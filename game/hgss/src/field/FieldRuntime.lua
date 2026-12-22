@@ -1964,7 +1964,10 @@ function FieldRuntime:_composeFieldServices(boot)
     playerOf = currentMechanismPlayer,
     actors = self.actors,
     followingMon = self.followingMon,
-    audio = self.audio or (self.scriptHosts and self.scriptHosts.audio),
+    audio = assert(
+      self.audio or (self.scriptHosts and self.scriptHosts.audio),
+      "the gym mechanism needs the source audio host"
+    ),
     cameraOf = currentMechanismCamera,
     foregroundScript = currentForegroundScriptId,
     trainerEngagement = { engagedActor = engagedTrainerActor },
@@ -6176,6 +6179,8 @@ function FieldRuntime:_buildBattleScenarioFragment(request)
       live.player = {
         trainerId = profile.trainerId,
         trainerName = profile.name,
+        trainerGender = profile.gender,
+        badges = profile.badges,
         language = self.monLanguage,
         trainerClassKey = playerClassKey,
         metBill = self.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_SYS_MET_BILL),

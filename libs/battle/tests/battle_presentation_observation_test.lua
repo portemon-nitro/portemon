@@ -607,13 +607,16 @@ function T.decision_options_project_admitted_foe_positions_per_actor()
       end
     end
     moveOption = assert(moveOption, "the entry projects its usable move")
-    local variants = assert(moveOption.targets, "the doubled move projects its foe positions")
-    Assert.equal(#variants, 2, "both live foes stay admitted")
+    local variants = assert(moveOption.targets, "the doubled move projects its target positions")
+    Assert.equal(#variants, 3, "both live foes and the partner stay admitted")
     Assert.equal(variants[1].id, "target:0", "variant identities follow foe order")
     Assert.equal(variants[2].id, "target:1", "variant identities follow foe order")
+    Assert.equal(variants[3].id, "target:2", "the partner variant follows the foes")
+    Assert.equal(variants[3].combatant, wanted.actors[3 - index].combatant, "the last variant names the partner")
     Assert.isTrue(variants[1].position ~= variants[2].position, "variants name distinct positions")
     Assert.isTrue(variants[1].enabled == true, "the first foe stays selectable")
     Assert.isTrue(variants[2].enabled == true, "the second foe stays selectable")
+    Assert.isTrue(variants[3].enabled == true, "the partner stays selectable")
     for _, variant in ipairs(variants) do
       local fragment = assert(variant.choice, "variants carry complete fragments")
       local fragmentActor = fragment.actor --[[@as table<string, unknown>]]

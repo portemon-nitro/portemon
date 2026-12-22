@@ -2895,6 +2895,31 @@ function T.managed_sprite_frame_loop_owns_the_manager_draw_window()
   cancelled:dispose()
 end
 
+-- BattleAnimFunc_AnimateSprites writes gBattleAnimSpriteDrawPriorities onto
+-- the four battler sprites, so the nearer doubles battlers (slots 1 and 2)
+-- draw over the farther ones (slots 0 and 3) whatever their creation order.
+function T.managed_sprite_frame_loop_orders_the_battler_sprites()
+  local scene = BattleScene.new()
+  scene:setAnimationSpriteManager("battler-sprite-manager", true)
+  for slot = 0, 3 do
+    scene:setBattlerSpriteSlot("probe:1", slot, { combatant = slot + 1, activation = 1 }, false)
+  end
+  local task = assert(
+    BattleEffectTasks.create(
+      "managed-sprite-draw-loop",
+      { parameters = { frameTicks = 3 } },
+      {},
+      { scene = scene, audio = {}, resources = {} }
+    )
+  )
+  local drawPriorities = {}
+  for _, view in ipairs(scene:effectViews()) do
+    drawPriorities[view.picture.spriteSlot] = view.drawPriority
+  end
+  Assert.deepEqual(drawPriorities, { [0] = 20, [1] = 10, [2] = 10, [3] = 20 }, "the loop writes the source table")
+  task:dispose()
+end
+
 function T.battler_sprite_slot_publication_is_transactional()
   -- F03: a failed copy snapshot must leave no orphan effect in `_effects`
   -- and no slot entry, so direct construction consumers cannot leak a

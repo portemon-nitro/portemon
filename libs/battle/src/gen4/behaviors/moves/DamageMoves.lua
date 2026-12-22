@@ -4076,6 +4076,12 @@ local function runStriker(ctx, frame, params)
       local preparedDamage = stagedHit(ctx, frame, defender, power, 1, #targets, preview)
       applyCrashDamage(ctx, frame, defender, preparedDamage)
     end
+    -- Spread strikes settle knockouts before the next recipient
+    -- (FaintAfterMove ahead of NextMoveTarget).
+    local checkpoint = locals.settleHitCheckpoint
+    if #targets > 1 and type(checkpoint) == "function" then
+      checkpoint(defender, "recipient_faints", frame.executingMove --[[@as string]])
+    end
   end
   -- Multi-hit and spread recovery answer the accumulated move total;
   -- ordinary single-hit recovery already settled before defender reactions.
@@ -4084,9 +4090,6 @@ local function runStriker(ctx, frame, params)
   end
   if owned.recoil ~= nil and dealtTotal > 0 and not settledHitEffects then
     applyRecoil(ctx, frame, dealtTotal, owned.recoil --[[@as string]])
-  end
-  if owned.selfKo == true then
-    ctx:emit("fainted", causeFor(frame), { target = userOf(frame) })
   end
   recordDamageItemSettlement(frame, dealtTotal, damageCategory, bodySuccess)
   if not connected then
@@ -5763,9 +5766,11 @@ local function stealBinding(mode)
 end
 
 -- Pivoting strikes deal their damage first and leave on a landed hit
--- with both battlers standing: misses, failures, and any knockout
--- keep the user in place (retail pivot subscript blackout and
--- attacker-alive gates).
+-- (subscript_0175_PivotMove): CheckBlackOut keeps the user in place
+-- once the defender's whole party is out of HP (BtlCmd_CheckWhiteout),
+-- TryReplaceFaintedMon once the user has no living reserve, and the
+-- attacker-alive check once the user fell. Knocking out a defender
+-- whose party still stands still pivots.
 ---@param ctx BattleContext mechanics context under execution
 ---@param frame table<string, unknown> move frame under execution
 ---@return table<string, unknown> terminal execution step for the pivot strike
@@ -5774,11 +5779,24 @@ local function stepPivot(ctx, frame)
   local outcome = runStriker(ctx, record, {})
   DamageMoves.completeAction(ctx, record)
   local defender = targetOf((record.targets --[[@as table<integer, unknown>]])[1])
-  if
-    outcome.result == "hit"
-    and ctx:damage(userOf(record), 0, causeFor(record)).before > 0
-    and ctx:damage(defender, 0, causeFor(record)).after > 0
-  then
+  local user = userOf(record)
+  local defenderPartyStands = false
+  for _, member in ipairs(ctx:rosterOf(defender)) do
+    local hp = ctx:entryOf(member).hp --[[@as integer]]
+    if hp > 0 then
+      defenderPartyStands = true
+    end
+  end
+  local userHasReserve = false
+  for _, member in ipairs(ctx:rosterOf(user)) do
+    local entry = ctx:entryOf(member)
+    local hp = entry.hp --[[@as integer]]
+    if entry.position == nil and hp > 0 then
+      userHasReserve = true
+    end
+  end
+  local userHp = ctx:entryOf(user).hp --[[@as integer]]
+  if outcome.result == "hit" and userHp > 0 and defenderPartyStands and userHasReserve then
     ctx:emit("switch-intent", causeFor(record), {
       target = defender,
       mode = "strike-and-leave",

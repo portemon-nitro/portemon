@@ -87,30 +87,6 @@ local function fixtureWorld(signaled, extra)
   return world
 end
 
----@param seed integer
----@param direction string
----@param signaled boolean?
----@return table call, table handle, table audio log
-local function openCall(seed, direction, signaled)
-  local catalog = fixtureCatalog()
-  local state = PokegearState.new({ seed = seed }, { catalog = catalog })
-  state:registerContact(CONTACT)
-  local audio = { dials = 0 }
-  audio.playDialing = function()
-    audio.dials = audio.dials + 1
-  end
-  local call = PhoneCall.new({
-    state = state,
-    catalog = catalog,
-    messages = fixtureMessages(),
-    world = fixtureWorld(signaled),
-    audio = audio,
-    random = PokegearRandom.new(seed),
-  })
-  local handle = call:begin({ id = "stage-1", contact = CONTACT, direction = direction, kind = "ordinary" })
-  return call, handle, audio
-end
-
 -- Outgoing calls dial the source InitialRing: one PHONE0 tone with the
 -- bank271 opening notice (entry 30), then one more tone with its own
 -- notice (entry 31), each waiting for the previous tone to finish before
@@ -188,6 +164,25 @@ function T.tests.incoming_calls_skip_the_connecting_dial()
   end
 end
 
+-- The connecting stage waits on the dial tone, so an audio boundary that
+-- cannot answer the effect-wait query is refused instead of treating the
+-- tone as finished.
+function T.tests.an_audio_boundary_without_the_effect_wait_query_is_refused()
+  local catalog = fixtureCatalog()
+  local state = PokegearState.new({ seed = 7 }, { catalog = catalog })
+  local err = Assert.throws(function()
+    PhoneCall.new({
+      state = state,
+      catalog = catalog,
+      messages = fixtureMessages(),
+      world = fixtureWorld(true),
+      audio = { play = function() end },
+      random = PokegearRandom.new(7),
+    })
+  end, "an audio boundary without the effect-wait query must not construct the call engine")
+  Assert.isTrue(tostring(err):find("isEffectWaitComplete", 1, true) ~= nil, "the refusal names the missing query")
+end
+
 -- One refused call the way the source prints it (PhoneCall_Main states
 -- 255-258, the mainState = 0xFF route PhoneCall_InitContext takes when
 -- the map refuses the call): the three toneless dial notices (bank271
@@ -206,6 +201,9 @@ local function assertRefusedCallPlaysTheSourceRoute(direction, kind, id)
   local audio = {
     play = function(_, sequence)
       played[#played + 1] = sequence
+    end,
+    isEffectWaitComplete = function()
+      return true
     end,
   }
   local call = PhoneCall.new({
@@ -324,7 +322,12 @@ local function drive(key, facts, native, seed, direction, worldExtra)
     catalog = selectorCatalog,
     messages = messages,
     world = world,
-    audio = { playDialing = function() end },
+    audio = {
+      playDialing = function() end,
+      isEffectWaitComplete = function()
+        return true
+      end,
+    },
     random = PokegearRandom.new(seed or 7),
   })
   local handle =

@@ -4,14 +4,13 @@
 ---@field private _mode "browse"|"kurt_select"
 ---@field private _service table<string, unknown>
 ---@field private _keys string[] canonical semantic Apricorn keys
----@field private _selected integer
+---@field private _cursorArea integer retail cursor area: 0 left column, 1 right column, 2 CLOSE
+---@field private _cursorRow integer zero-based row inside the focused column
+---@field private _lastRowLeft integer left-column row remembered across column switches
+---@field private _lastRowRight integer right-column row remembered across column switches
+---@field private _selected integer last row the cursor rested on
 ---@field private _quantity integer
----@field private _phase string
----@field private _delay integer
----@field private _cursorOffsetY integer
----@field private _cursorReturnTicks integer
----@field private _returnPhase string?
----@field private _action integer
+---@field private _phase "browse"|"rows"|"quantity"|"confirm"
 ---@field private _press { action: integer, ticks: integer, elapsed: integer }? active quantity confirm/cancel beat
 ---@field private _arrowFlashes table<integer, integer> quantity arrow bounce elapsed ticks by arrow slot
 ---@field private _effect fun(sequence: string|integer)
@@ -23,12 +22,14 @@ local ApricornBoxController = {}
 ApricornBoxController.__index = ApricornBoxController
 local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 
-local SOURCE_SOUND = { browseSelect = 1515, select = 1500, cancel = 1514, touchCancel = 1666 }
-local ROW_SELECTION_DELAY = 4
+-- The view and Kurt modes answer every row, cursor, quantity, and CLOSE action
+-- with SEQ_SE_DP_SELECT.
+local SELECT_SOUND = 1500
 -- Retail holds the pressed quantity button for a four-tick beat before
 -- leaving the panel: the timer counts down across four updates and the
 -- transition runs on the fifth.
 local QUANTITY_PRESS_TICKS = 4
+local CLOSE_AREA = 2
 
 local function integer(value, minimum, maximum)
   return type(value) == "number" and value % 1 == 0 and value >= minimum and value <= maximum
@@ -53,19 +54,20 @@ function ApricornBoxController.new(opts)
   end
   assert(type(opts.effect) == "function", "the Box controller needs the composed UI sound port")
   local promptShape = assert(opts.promptShape, "the Box controller requires the generated compact prompt shape")
-  local promptPlacement = assert(opts.promptPlacement, "the Box controller requires source action placement")
+  local promptPlacement = assert(opts.promptPlacement, "the Box controller requires source prompt placement")
   assert(promptPlacement.shape == "compact", "the Box controller uses the compact source prompt")
   local prompt = YesNoPromptController.new(promptShape, opts.effect)
   return setmetatable({
     _mode = opts.mode,
     _service = service,
     _keys = ownedKeys,
+    _cursorArea = 0,
+    _cursorRow = 0,
+    _lastRowLeft = 0,
+    _lastRowRight = 0,
     _selected = 1,
     _quantity = 1,
     _phase = opts.mode == "browse" and "browse" or "rows",
-    _delay = 0,
-    _cursorOffsetY = 0,
-    _action = opts.mode == "browse" and 3 or 1,
     _effect = opts.effect,
     _prompt = prompt,
     _promptPlacement = promptPlacement,
@@ -80,131 +82,148 @@ function ApricornBoxController:_play(sequence)
   self._effect(sequence)
 end
 
-function ApricornBoxController:_selectRow(index, touch)
-  if self._phase ~= "browse" and self._phase ~= "rows" then
+-- Rows alternate columns: odd one-based rows sit in the left column and even
+-- rows in the right one, so a column row maps back to its Apricorn row.
+function ApricornBoxController:_syncSelection()
+  if self._cursorArea ~= CLOSE_AREA then
+    self._selected = self._cursorRow * 2 + self._cursorArea + 1
+  end
+end
+
+function ApricornBoxController:_close()
+  self:_play(SELECT_SOUND)
+  self._result = { kind = "closed" }
+  self._closed = true
+end
+
+-- Activates the focused cursor target like the retail A button or a touch.
+function ApricornBoxController:_activate()
+  if self._cursorArea == CLOSE_AREA then
+    self:_close()
     return
   end
-  self._selected = index
-  self._action = self._mode == "browse" and 3 or 1
-  local row = self:status().rows[index]
-  if row.quantity == 0 then
+  self:_play(SELECT_SOUND)
+  if self._mode == "browse" or self:status().rows[self._selected].quantity == 0 then
     return
   end
-  if self._mode == "browse" then
-    -- Retail view only moves the hand cursor; there is no USE/TASTE/CANCEL
-    -- menu in this mode.
-    self:_play(touch and SOURCE_SOUND.browseSelect or SOURCE_SOUND.select)
-    return
-  end
-  self:_play(SOURCE_SOUND.select)
   self._quantity = 1
-  self._phase = "selection_delay"
-  self._delay = ROW_SELECTION_DELAY
-  self._cursorOffsetY = 0
+  self._phase = "quantity"
 end
 
-local function adjustQuantity(self, delta)
-  local maximum = self:status().rows[self._selected].quantity
-  if maximum == 0 then
-    return
-  end
-  local quantity = math.max(1, math.min(maximum, self._quantity + delta))
-  if quantity ~= self._quantity then
-    self._quantity = quantity
-    self:_play(SOURCE_SOUND.select)
-  end
-end
-
-local function startRowReturn(self, destination)
-  self._phase = "row_return_delay"
-  self._returnPhase = destination
-  self._cursorReturnTicks = 4
-  self._cursorOffsetY = 6
-end
-
-local function activateAction(self)
-  if self._mode == "browse" and self._action ~= 3 then
-    return
-  end
-  if self._mode == "browse" then
-    startRowReturn(self, "browse")
-  elseif self._action == 1 then
-    self._phase = "quantity"
+-- Retail column switch: the target row depends on the row remembered from
+-- the last visit to the destination column.
+function ApricornBoxController:_switchColumn(toRight)
+  local row = self._cursorRow
+  if toRight then
+    self._lastRowLeft = row
+    self._cursorArea = 1
+    if row == 1 or row == 2 then
+      if row ~= self._lastRowRight and row - 1 ~= self._lastRowRight then
+        self._cursorRow = 1
+      else
+        self._cursorRow = self._lastRowRight
+      end
+    elseif row == 3 then
+      self._cursorRow = 2
+    else
+      self._cursorRow = 0
+    end
   else
-    startRowReturn(self, "rows")
+    self._lastRowRight = row
+    self._cursorArea = 0
+    local left = self._lastRowLeft
+    if row == 0 then
+      self._cursorRow = math.min(left, 1)
+    elseif row == 1 then
+      self._cursorRow = left == 0 and 1 or left == 3 and 2 or left
+    else
+      self._cursorRow = math.max(left, 2)
+    end
   end
 end
 
-function ApricornBoxController:_openPrompt()
-  self._phase = "confirm"
-  self._prompt:open(self._promptPlacement)
+---@param direction string
+---@return boolean moved
+function ApricornBoxController:_moveCursor(direction)
+  local area, row = self._cursorArea, self._cursorRow
+  if area == 0 then
+    if direction == "right" then
+      self:_switchColumn(true)
+    elseif direction == "up" and row ~= 0 then
+      self._lastRowRight = 0
+      self._cursorRow = row - 1
+    elseif direction == "down" and row < 3 then
+      self._lastRowRight = 0
+      self._cursorRow = row + 1
+    else
+      return false
+    end
+  elseif area == 1 then
+    if direction == "left" then
+      self:_switchColumn(false)
+    elseif direction == "right" then
+      self._lastRowRight = row
+      self._cursorRow = 0
+      self._cursorArea = CLOSE_AREA
+    elseif direction == "up" and row ~= 0 then
+      self._lastRowLeft = 0
+      self._cursorRow = row - 1
+    elseif direction == "down" and row < 2 then
+      self._lastRowLeft = 0
+      self._cursorRow = row + 1
+    else
+      return false
+    end
+  elseif direction == "left" then
+    self._cursorRow = self._lastRowRight
+    self._cursorArea = 1
+  else
+    return false
+  end
+  return true
+end
+
+-- Retail quantity stepping wraps at either end and clamps a ten-step that
+-- overshoots; every step plays the select cue even when the value holds.
+local function stepQuantity(self, delta)
+  local maximum = self:status().rows[self._selected].quantity
+  local value = self._quantity
+  if delta > 0 then
+    value = value == maximum and 1 or math.min(maximum, value + delta)
+  else
+    value = value == 1 and maximum or math.max(1, value + delta)
+  end
+  self._quantity = value
+  self:_play(SELECT_SOUND)
 end
 
 -- Retail quantity keys: UP/DOWN step one, RIGHT/LEFT step ten.
 local QUANTITY_STEP = { left = -10, right = 10, up = 1, down = -1 }
 local QUANTITY_CONTROL_STEP = { [3] = 1, [4] = -1, [5] = 10, [6] = -10 }
 
-local function cycle(index, count, direction)
-  if direction == "up" then
-    return index == 1 and count or index - 1
-  end
-  return index == count and 1 or index + 1
-end
-
-local function playAndActivate(self)
-  self:_play(SOURCE_SOUND.select)
-  activateAction(self)
-end
-
 local function ignoreEvent() end
 
 local function onTouchRow(self, event)
-  self:_selectRow(event.index, true)
+  if self._phase ~= "browse" and self._phase ~= "rows" then
+    return
+  end
+  local index = event.index
+  assert(integer(index, 1, #self._keys), "touched Box rows are canonical row indices")
+  self._lastRowLeft = 0
+  self._lastRowRight = 0
+  self._cursorArea = (index - 1) % 2
+  self._cursorRow = math.floor((index - 1) / 2)
+  self:_syncSelection()
+  self:_activate()
 end
 
 local function onNavigate(self, event)
   local direction = event.direction
-  if self._phase == "actions" then
-    local previous = self._action
-    self._action = self._mode == "browse" and 3 or cycle(previous, 2, direction)
-    if previous ~= self._action then
-      self:_play(SOURCE_SOUND.select)
-    end
-  elseif self._phase == "quantity" then
-    adjustQuantity(self, QUANTITY_STEP[direction])
-  else
-    -- Apricorn columns: odd rows sit left, even rows sit right. Left and
-    -- right switch columns on the same visual row; up and down stay inside
-    -- the column and clamp at the edges instead of wrapping.
-    local previous = self._selected
-    local selected = previous
-    if direction == "right" then
-      if selected % 2 == 1 then
-        selected = selected == 7 and 6 or selected + 1
-      end
-    elseif direction == "left" then
-      if selected % 2 == 0 then
-        selected = selected - 1
-      end
-    elseif direction == "up" then
-      if selected > 2 then
-        selected = selected - 2
-      end
-    elseif direction == "down" then
-      if selected % 2 == 1 then
-        if selected < 7 then
-          selected = selected + 2
-        end
-      else
-        if selected < 6 then
-          selected = selected + 2
-        end
-      end
-    end
-    if selected ~= previous then
-      self._selected = selected
-      self:_play(SOURCE_SOUND.select)
-    end
+  if self._phase == "quantity" then
+    stepQuantity(self, QUANTITY_STEP[direction])
+  elseif (self._phase == "browse" or self._phase == "rows") and self:_moveCursor(direction) then
+    self:_syncSelection()
+    self:_play(SELECT_SOUND)
   end
 end
 
@@ -216,7 +235,7 @@ local function pressQuantityButton(self, action)
   end
   assert(action == 1 or action == 2, "quantity chrome presses its confirm buttons")
   self._press = { action = action, ticks = QUANTITY_PRESS_TICKS, elapsed = 0 }
-  self:_play(SOURCE_SOUND.select)
+  self:_play(SELECT_SOUND)
 end
 
 local function onQuantityControl(self, event)
@@ -225,45 +244,33 @@ local function onQuantityControl(self, event)
   end
   if event.index == 1 or event.index == 2 then
     pressQuantityButton(self, event.index)
-  else
-    local slot = event.index - 2
-    assert(slot >= 1 and slot <= 4, "quantity arrows sit behind controls 3-6")
-    self._arrowFlashes[slot] = 0
-    adjustQuantity(self, QUANTITY_CONTROL_STEP[event.index])
+    return
   end
-end
-
--- Source USE and TASTE labels remain visible until their effects exist.
-local function onActionControl(self, event)
-  if self._phase == "actions" and (self._mode ~= "browse" or event.index == 3) then
-    self._action = event.index
-    playAndActivate(self)
+  local slot = event.index - 2
+  assert(slot >= 1 and slot <= 4, "quantity arrows sit behind controls 3-6")
+  -- Retail ignores the tens arrows by touch while the stock stays under ten.
+  if slot >= 3 and self:status().rows[self._selected].quantity < 10 then
+    return
   end
+  self._arrowFlashes[slot] = 0
+  stepQuantity(self, QUANTITY_CONTROL_STEP[event.index])
 end
 
 local function onConfirm(self)
   if self._phase == "browse" or self._phase == "rows" then
-    self:_selectRow(self._selected, false)
+    self:_activate()
   elseif self._phase == "quantity" then
     pressQuantityButton(self, 1)
-  elseif self._phase == "actions" then
-    playAndActivate(self)
   end
 end
 
-local function onCancel(self, event)
-  -- The B key mirrors the on-screen CANCEL button while quantity edits;
-  -- anywhere else it keeps its existing close or row-return behavior.
+local function onCancel(self)
+  -- The B key mirrors the on-screen CANCEL button while quantity edits and
+  -- the CLOSE button everywhere else.
   if self._phase == "quantity" then
     pressQuantityButton(self, 2)
-    return
-  end
-  self:_play(event.source == "touch" and SOURCE_SOUND.touchCancel or SOURCE_SOUND.cancel)
-  if self._phase == "actions" then
-    startRowReturn(self, self._mode == "browse" and "browse" or "rows")
-  else
-    self._result = { kind = "closed" }
-    self._closed = true
+  elseif self._phase == "browse" or self._phase == "rows" then
+    self:_close()
   end
 end
 
@@ -274,7 +281,6 @@ local EVENT_HANDLERS = {
   touch_row = onTouchRow,
   navigate = onNavigate,
   quantity_control = onQuantityControl,
-  action_control = onActionControl,
   confirm = onConfirm,
   cancel = onCancel,
   dismiss = onCancel,
@@ -296,29 +302,9 @@ function ApricornBoxController:updateFixed(uiInput)
       }
       self._closed = true
     elseif answer == "no" then
-      self._phase = "quantity"
+      self._phase = "rows"
     end
     return
-  end
-  if self._phase == "row_return_delay" then
-    self._cursorOffsetY = self._cursorOffsetY - 2
-    self._cursorReturnTicks = self._cursorReturnTicks - 1
-    if self._cursorReturnTicks == 0 then
-      self._phase = assert(self._returnPhase, "cursor return has a destination phase")
-      self._returnPhase = nil
-    end
-    return
-  end
-  if self._phase == "selection_delay" then
-    self._delay = self._delay - 1
-    self._cursorOffsetY = math.min(6, self._cursorOffsetY + 2)
-    if self._delay == 0 then
-      -- Kurt goes straight to the quantity panel; there is no intermediate
-      -- action menu in this mode.
-      self._phase = "quantity"
-      self._cursorOffsetY = 6
-      self:_play(SOURCE_SOUND.select)
-    end
   end
   for slot, elapsed in pairs(self._arrowFlashes) do
     self._arrowFlashes[slot] = elapsed + 1
@@ -329,10 +315,12 @@ function ApricornBoxController:updateFixed(uiInput)
     if self._press.ticks == 0 then
       local action = self._press.action
       self._press = nil
+      self._arrowFlashes = {}
       if action == 1 then
-        self:_openPrompt()
+        self._phase = "confirm"
+        self._prompt:open(self._promptPlacement)
       else
-        self._phase = self._mode == "browse" and "browse" or "rows"
+        self._phase = "rows"
       end
       return
     end
@@ -359,34 +347,23 @@ function ApricornBoxController:status()
     assert(integer(quantity, 0, 99), "Apricorn stock is bounded by the service contract")
     rows[index] = { apricornKey = key, quantity = quantity }
   end
-  -- Sequence 0 is the close-button sprite, never the hand cursor: idle rows
-  -- and browse both draw the hand sequence.
-  local cursorSequenceId = self._phase == "selection_delay" and 4
-    or self._phase == "row_return_delay" and 4
-    or (self._phase == "actions" or self._phase == "quantity" or self._phase == "confirm") and 5
-    or 3
+  local flashes = {}
+  for slot, elapsed in pairs(self._arrowFlashes) do
+    flashes[slot] = elapsed
+  end
   return {
     open = not self._closed,
     mode = self._mode,
     phase = self._phase,
     rows = rows,
     selectedIndex = self._selected,
-    selectedAction = self._action,
-    actionsEnabled = self._mode == "browse" and { false, false, true } or { true, true },
+    closeFocused = self._cursorArea == CLOSE_AREA,
     quantity = self._quantity,
     maximum = rows[self._selected].quantity,
     confirmationPrompt = self._phase == "confirm" and self._prompt:status() or nil,
-    cursorSequenceId = cursorSequenceId,
-    cursorOffsetY = self._cursorOffsetY,
     pressedAction = self._press and self._press.action or nil,
     pressedElapsed = self._press and self._press.elapsed or nil,
-    arrowFlashes = (function()
-      local flashes = {}
-      for slot, elapsed in pairs(self._arrowFlashes) do
-        flashes[slot] = elapsed
-      end
-      return flashes
-    end)(),
+    arrowFlashes = flashes,
   }
 end
 

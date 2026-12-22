@@ -123,6 +123,7 @@ function PhoneCall.new(deps)
   assert(type(deps.world) == "table", "phone calls borrow their world")
   if deps.audio ~= nil then
     assert(type(deps.audio) == "table", "phone calls use the audio boundary as a record")
+    assert(type(deps.audio.isEffectWaitComplete) == "function", "the dial wait needs the isEffectWaitComplete query")
   end
   if deps.random ~= nil then
     assert(type(deps.random) == "table", "phone calls draw through the companion streams")
@@ -498,10 +499,7 @@ end
 
 ---@return boolean waiting true while the effect player has not completed
 function PhoneCall:_audioWait()
-  local audio = self._audio
-  if type(audio) ~= "table" or audio.isEffectWaitComplete == nil then
-    return false
-  end
+  local audio = assert(self._audio, "an outgoing call dials through the audio boundary")
   local done = audio.isEffectWaitComplete --[[@as fun(self: table<string, unknown>, sequence: string): boolean]]
   return done(audio, PhoneCall.DIAL_SEQUENCE) ~= true
 end

@@ -642,7 +642,8 @@ end
 ---@param objects table<integer, table<string, unknown>> source cell objects
 ---@param componentBase integer appended native component strip tile base, zero for bar tiles
 ---@param patches table<integer, { tile: integer, sourceTile: integer, fill?: integer }> source character-buffer patches
-local function drawBarTiles(graphics, assets, artKey, anchor, objects, componentBase, patches)
+---@param flash integer? live full-bar flash coefficient, nil while the box rests
+local function drawBarTiles(graphics, assets, artKey, anchor, objects, componentBase, patches, flash)
   local art = assets:drawable(artKey)
   if art == nil then
     return
@@ -668,9 +669,10 @@ local function drawBarTiles(graphics, assets, artKey, anchor, objects, component
           local tileCount = columns * rows
           if tileOffset >= 0 and tileOffset < tileCount then
             found = true
-            drawArtwork(
+            Paint.drawHudTile(
               graphics,
               art,
+              flash,
               quad,
               anchor.x + obj.x + (tileOffset % columns) * 8,
               anchor.y + obj.y + math.floor(tileOffset / columns) * 8
@@ -828,6 +830,18 @@ function Compose.depthBefore(left, right)
     return left.row.depth < right.row.depth
   end
   return left.insertion < right.insertion
+end
+
+-- CreateBattlerSprite's template draw priority.
+Compose.COPY_DRAW_PRIORITY = 100
+
+-- Battler sprite list order: ascending draw priority, creation order
+-- breaking ties.
+function Compose.copyDrawsBefore(left, right)
+  if left.drawPriority ~= right.drawPriority then
+    return left.drawPriority < right.drawPriority
+  end
+  return left.creationOrder < right.creationOrder
 end
 
 function Compose.addDepthRecord(records, pool, battler, row)
@@ -1314,6 +1328,8 @@ local function collectPictureSubmissions(assets, view, players, enemies, singles
         if type(effect.priority) == "number" then
           copy.priority = effect.priority
         end
+        copy.drawPriority = numberOr(effect.drawPriority, Compose.COPY_DRAW_PRIORITY)
+        copy.creationOrder = #copies + 1
         -- A slot palette blend rewrites the copy's own OBJ palette.
         if type(effect.paletteFade) == "table" then
           copy.paletteFade = effect.paletteFade
@@ -1976,6 +1992,90 @@ local function drawPaletteFaded(graphics, target, coefficient, palette, paletteO
   end
 end
 
+-- Draws one staged drawable under the source OBJ palette blend toward a
+-- target color. Pool leases draw their staged pixels (indexed cells
+-- through their exact palette) under the blend; plain uploaded images
+-- draw directly.
+---@param graphics table<string, unknown> injected host graphics
+---@param image table<string, unknown>|userdata staged drawable under drawing
+---@param target number[] blend target as normalized RGB
+---@param coefficient integer source blend coefficient 0..16
+---@param ... unknown placement arguments, quad first when present, forwarded to the draw call
+function Paint.drawFaded(graphics, image, target, coefficient, ...)
+  local drawable = image
+  local palette = nil
+  local coverageSource = false
+  local sampler = samplerOf(image)
+  if sampler ~= nil then
+    -- Headless descriptors stay drawable-shaped for recording; they carry
+    -- no staged pixels to unwrap. A live borrow keeps the shared exact
+    -- nearest rule the sampler would have applied.
+    local pixels = stagedPixelsOf(image)
+    if pixels ~= nil and type(pixels.setFilter) == "function" then
+      pixels:setFilter("nearest", "nearest")
+    end
+    drawable = pixels or image
+    if sampler.kind == "r8" then
+      palette = assert(sampler.palette, "indexed cells carry their exact palette") --[[@as table<string, unknown>]]
+      if type(palette.setFilter) == "function" then
+        palette:setFilter("nearest", "nearest")
+      end
+      coverageSource = sampler.coverage == true
+    end
+  end
+  drawPaletteFaded(graphics, target, coefficient, palette, 0, coverageSource, drawable, ...)
+end
+
+-- Task_ExpBarFullFlash blends the whole health-box palette toward
+-- RGB(5,29,28) by the timeline's live coefficient.
+Paint.HUD_FLASH_TARGET = { 5 / 31, 29 / 31, 28 / 31 }
+
+-- Draws one health-box tile, through the full-bar flash blend while the
+-- box carries a live coefficient.
+---@param graphics table<string, unknown> injected host graphics
+---@param art table<string, unknown>|userdata staged health-box strip
+---@param flash integer? live flash coefficient, nil while the box rests
+---@param quad unknown strip viewport under drawing
+---@param ... unknown placement arguments forwarded to the draw call
+function Paint.drawHudTile(graphics, art, flash, quad, ...)
+  if flash == nil then
+    drawArtwork(graphics, art, quad, ...)
+  else
+    Paint.drawFaded(graphics, art, Paint.HUD_FLASH_TARGET, flash, quad, ...)
+  end
+end
+
+-- BlendColor over one printer triple: the health-box printers share the
+-- box palette bank, so the full-bar flash blends their ink too.
+---@param palette table<string, table<string, number>> printer RGB triple, channels 0..255
+---@param flash integer? live flash coefficient, nil while the box rests
+---@return table<string, table<string, number>> blended printer triple
+function Paint.flashedPalette(palette, flash)
+  if flash == nil then
+    return palette
+  end
+  local function channel(value, target)
+    local source5 = math.floor(value / 255 * 31 + 0.5)
+    local blended = source5 + math.floor((target * 31 - source5) * flash / 16)
+    blended = math.max(0, math.min(31, blended))
+    return blended * 8 + math.floor(blended / 4)
+  end
+  local target = Paint.HUD_FLASH_TARGET
+  local out = {}
+  for role, color in pairs(palette) do
+    if color.a == 0 then
+      out[role] = color
+    else
+      out[role] = {
+        r = channel(color.r, target[1]),
+        g = channel(color.g, target[2]),
+        b = channel(color.b, target[3]),
+      }
+    end
+  end
+  return out
+end
+
 -- Draws one copy under the source palette blend toward an RGB555 target
 -- with the native integer coefficients.
 ---@param graphics table<string, unknown> injected host graphics
@@ -2062,15 +2162,11 @@ local function copyFragment(picture, scratch)
   if samplerOf(picture.sampler) ~= nil then
     art = picture.sampler
   end
-  -- Native draw priority: the per-role opcode writes 1 (front) or 255
-  -- (behind), and the creation template leaves 1 in place. The OBJ
-  -- layer consumes the same 0..3 OAM priority range.
+  -- OAM priority: the creation template's bgPriority 1 until a callback's
+  -- ManagedSprite_SetPriority rewrites it. The separate sprite-list draw
+  -- priority only orders copies among themselves (copyDrawsBefore).
   local priority = numberOr(picture.priority, 1)
-  if priority < 0 then
-    priority = 0
-  elseif priority > 3 then
-    priority = 3
-  end
+  assert(priority % 1 == 0 and priority >= 0 and priority <= 3, "battler sprite copies carry OAM priority 0..3")
   local oamMode = "normal"
   if picture.oamMode == "translucent" or picture.oamMode == "semitransparent" or picture.oamMode == "object-window" then
     oamMode = picture.oamMode
@@ -2470,11 +2566,13 @@ local function presentMainFrame(resources, view, layout, planes, objects)
   for _, fragment in ipairs(objects) do
     frameObjects[#frameObjects + 1] = fragment
   end
+  -- Native submission order: the battler sprite list draws ascending
+  -- draw priority (creation order breaking ties), after the caller's own
+  -- OBJ fragments at the same OAM priority.
+  table.sort(copies, Compose.copyDrawsBefore)
   for index, copy in ipairs(copies) do
     local fragment = copyFragment(copy, scratch)
     if fragment ~= nil then
-      -- Native submission order: copies draw in creation order, after the
-      -- caller's own OBJ fragments at the same priority.
       fragment.submissionOrder = index
       frameObjects[#frameObjects + 1] = fragment
     else
@@ -2678,7 +2776,8 @@ end
 ---@param baseX number anchor horizontal origin under drawing
 ---@param baseY number anchor vertical origin under drawing
 ---@param obj table<string, unknown> compiled object carrying tile, width, height, x, y
-local function drawSpriteObject(graphics, image, stripWidth, baseX, baseY, obj)
+---@param flash integer? live health-box flash coefficient, nil for a resting draw
+local function drawSpriteObject(graphics, image, stripWidth, baseX, baseY, obj, flash)
   local tile = obj.tile --[[@as integer]]
   local width = obj.width --[[@as integer]]
   local height = obj.height --[[@as integer]]
@@ -2697,7 +2796,9 @@ local function drawSpriteObject(graphics, image, stripWidth, baseX, baseY, obj)
     -- descriptor handles draw directly, which records them in headless
     -- composition.
     local lease = samplerOf(image)
-    if lease ~= nil then
+    if flash ~= nil then
+      Paint.drawHudTile(graphics, image, flash, quad, x, y, 0, scaleX, scaleY)
+    elseif lease ~= nil then
       lease:drawQuad(graphics, quad, x, y, 0, scaleX, scaleY)
     else
       graphics.draw(image, quad, x, y, 0, scaleX, scaleY)
@@ -2843,7 +2944,8 @@ end
 ---@param artKey string staged strip identity under drawing
 ---@param anchor table<string, number> composite anchor under drawing
 ---@param objects table<integer, table<string, unknown>> staged source cell objects
-local function drawHudComposite(graphics, assets, artKey, anchor, objects)
+---@param flash integer? live full-bar flash coefficient, nil while the box rests
+local function drawHudComposite(graphics, assets, artKey, anchor, objects, flash)
   local art = assets:drawable(artKey)
   if art == nil then
     return
@@ -2862,7 +2964,8 @@ local function drawHudComposite(graphics, assets, artKey, anchor, objects)
       stripWidth --[[@as integer]],
       anchor.x,
       anchor.y,
-      obj
+      obj,
+      flash
     )
   end
 end
@@ -2956,12 +3059,14 @@ function Paint.projectPrinter(compactTransform, x, y)
   return compactTransform.x + x * scale, compactTransform.y + y * scale, scale
 end
 
--- Draws one 8x8 health-box strip tile at its source position.
-function Paint.drawStripTile(graphics, art, stripWidth, stripHeight, compactTransform, index, x, y)
+-- Draws one 8x8 health-box strip tile at its source position, through
+-- the full-bar flash blend while the box carries a live coefficient.
+function Paint.drawStripTile(graphics, art, stripWidth, stripHeight, compactTransform, index, x, y, flash)
   local drawX, drawY, scale = Paint.projectPrinter(compactTransform, x, y)
-  drawArtwork(
+  Paint.drawHudTile(
     graphics,
     art,
+    flash,
     quadFor(graphics, index * 8, 0, 8, 8, stripWidth, stripHeight),
     drawX,
     drawY,
@@ -3093,7 +3198,8 @@ local function drawHudPrinters(
   local digitBase = assert(section.digitBase, "health-box strips publish their printer digits") --[[@as integer]]
 
   local window = sideSpans(patchSpans, "nickname", sideType)
-  local palette = sourcePalette(view, "hud", 0, 14, 2, 15)
+  local flash = battler.hudFlash --[[@as integer?]]
+  local palette = Paint.flashedPalette(sourcePalette(view, "hud", 0, 14, 2, 15), flash)
   local name = battler.name
   assert(name ~= nil, "health boxes print their battler's name")
   if type(name) ~= "string" then
@@ -3119,7 +3225,8 @@ local function drawHudPrinters(
           compactTransform,
           digitBase + 10,
           runX + tile * 8,
-          runY
+          runY,
+          flash
         )
       end
       graphics.push("all")
@@ -3139,7 +3246,17 @@ local function drawHudPrinters(
       local sourceTopX, sourceTopY = hudTileOrigin(anchor, objects, level[1].tile + index)
       local topX, topY, scale = Paint.projectPrinter(compactTransform, sourceTopX, sourceTopY + 4)
       LogicalSurface.pushClip(graphics, topX, topY, 8 * scale, 4 * scale)
-      Paint.drawStripTile(graphics, art, stripWidth, stripHeight, compactTransform, source, sourceTopX, sourceTopY + 4)
+      Paint.drawStripTile(
+        graphics,
+        art,
+        stripWidth,
+        stripHeight,
+        compactTransform,
+        source,
+        sourceTopX,
+        sourceTopY + 4,
+        flash
+      )
       graphics.pop()
       local sourceBottomX, sourceBottomY = hudTileOrigin(anchor, objects, level[2].tile + index)
       local bottomX, bottomY, bottomScale = Paint.projectPrinter(compactTransform, sourceBottomX, sourceBottomY)
@@ -3152,7 +3269,8 @@ local function drawHudPrinters(
         compactTransform,
         source,
         sourceBottomX,
-        sourceBottomY - 4
+        sourceBottomY - 4,
+        flash
       )
       graphics.pop()
     end
@@ -3174,7 +3292,8 @@ local function drawHudPrinters(
         compactTransform,
         Paint.printerTile(digitBase, current:sub(index + 1, index + 1)),
         currentX,
-        currentY
+        currentY,
+        flash
       )
       Paint.drawStripTile(
         graphics,
@@ -3184,7 +3303,8 @@ local function drawHudPrinters(
         compactTransform,
         Paint.printerTile(digitBase, maximum:sub(index + 1, index + 1)),
         maximumX,
-        maximumY
+        maximumY,
+        flash
       )
     end
   end
@@ -3226,9 +3346,10 @@ end
 ---@param sections table<string, unknown> staged role sections
 ---@param artKey string semantic doubles HUD image key
 ---@param anchor table<string, number> native sprite template anchor
+---@param flash integer? live full-bar flash coefficient, nil while the box rests
 ---@return table<string, unknown>? selected source cell, absent without its staged drawable
 ---@return table<string, unknown> source section owning the selected cell
-local function drawDoublesHudCell(graphics, assets, sections, artKey, anchor)
+local function drawDoublesHudCell(graphics, assets, sections, artKey, anchor, flash)
   local sectionKey = assert(DOUBLES_HUD_SECTIONS[artKey], "doubles HUD rows name a source section")
   local section = assert(sections[sectionKey], "the doubled battle manifest carries " .. sectionKey)
   local cell = openingHudCell(section)
@@ -3256,7 +3377,8 @@ local function drawDoublesHudCell(graphics, assets, sections, artKey, anchor)
         assert(stripWidthOf(art), "doubled HUD strips carry their native width") --[[@as integer]],
         anchor.x,
         anchor.y,
-        obj
+        obj,
+        flash
       )
     end
   end
@@ -3306,7 +3428,8 @@ local function drawDoublesDetail(graphics, text, assets, sections, view, players
         x = row.hudX + numberOr(battler.hudOffsetX, 0),
         y = row.hudY + numberOr(battler.hudOffsetY, 0),
       }
-      local cell, section = drawDoublesHudCell(graphics, assets, sections, art, anchor)
+      local flash = battler.hudFlash --[[@as integer?]]
+      local cell, section = drawDoublesHudCell(graphics, assets, sections, art, anchor, flash)
       local componentBase = assert(section.componentBase, "doubled HUD strips publish their native component tile base")
       if cell ~= nil then
         local patchSpans = assert(view.hudPatchSpans, "battle manifest carries source HUD patch spans")
@@ -3319,7 +3442,8 @@ local function drawDoublesDetail(graphics, text, assets, sections, view, players
             anchor,
             cell.objs,
             componentBase,
-            BattleScene.healthBoxModePatchTiles(patchSpans, row.sideType, playerMode)
+            BattleScene.healthBoxModePatchTiles(patchSpans, row.sideType, playerMode),
+            flash
           )
         end
         if playerMode ~= "numbers" then
@@ -3327,7 +3451,7 @@ local function drawDoublesDetail(graphics, text, assets, sections, view, players
             or BattleScene.hpPatchTiles(patchSpans, row.sideType, battler.hp, battler.maxHp)
           -- Bar patches name component-relative source tiles like the
           -- icons below, so they ride the same staged component base.
-          drawBarTiles(graphics, assets, art, anchor, cell.objs, componentBase, patches)
+          drawBarTiles(graphics, assets, art, anchor, cell.objs, componentBase, patches, flash)
         end
         local caught = nil
         if view.battleKind == "wild" and battler.side == 2 then
@@ -3335,7 +3459,7 @@ local function drawDoublesDetail(graphics, text, assets, sections, view, players
         end
         local iconPatches =
           BattleScene.hudIconPatchTiles(patchSpans, row.sideType, battler.condition, battler.gender, caught)
-        drawBarTiles(graphics, assets, art, anchor, cell.objs, componentBase, iconPatches)
+        drawBarTiles(graphics, assets, art, anchor, cell.objs, componentBase, iconPatches, flash)
         drawHudPrinters(
           graphics,
           text,
@@ -3425,7 +3549,8 @@ local function drawSingleHud(graphics, text, assets, view, battler, artKey, anch
   local gaugePatchTiles = view.gaugePatchTiles --[[@as table<string, unknown>?]]
   local cell = openingHudCell(section)
   local objects = cell.objs --[[@as table<integer, table<string, unknown>>]]
-  drawHudComposite(graphics, assets, artKey, anchor, objects)
+  local flash = battler.hudFlash --[[@as integer?]]
+  drawHudComposite(graphics, assets, artKey, anchor, objects, flash)
   -- The safari player cell is the ball-counter bar alone: no gauge,
   -- icons, experience row, or name and HP printers ever overlay it.
   if playerBox and view.battleKind == "safari" then
@@ -3437,7 +3562,7 @@ local function drawSingleHud(graphics, text, assets, view, battler, artKey, anch
     or BattleScene.hpPatchTiles(patchSpans, sideType, battler.hp, battler.maxHp)
   -- Bar patches name component-relative source tiles like the icon
   -- patches below, so they ride the same staged component base.
-  drawBarTiles(graphics, assets, artKey, anchor, objects, componentBase, healthPatches)
+  drawBarTiles(graphics, assets, artKey, anchor, objects, componentBase, healthPatches, flash)
   local caught = nil
   if not playerBox and view.battleKind == "wild" then
     caught = battler.caught
@@ -3449,7 +3574,8 @@ local function drawSingleHud(graphics, text, assets, view, battler, artKey, anch
     anchor,
     objects,
     componentBase,
-    BattleScene.hudIconPatchTiles(patchSpans, sideType, battler.condition, battler.gender, caught)
+    BattleScene.hudIconPatchTiles(patchSpans, sideType, battler.condition, battler.gender, caught),
+    flash
   )
   if playerBox then
     local into = battler.expInto
@@ -3465,7 +3591,8 @@ local function drawSingleHud(graphics, text, assets, view, battler, artKey, anch
       objects,
       componentBase,
       gaugeTaskTiles(gaugePatchTiles, sideType, "experience")
-        or BattleScene.expPatchTiles(patchSpans, BattleScene.expTileFills(into, span))
+        or BattleScene.expPatchTiles(patchSpans, BattleScene.expTileFills(into, span)),
+      flash
     )
   end
   drawHudPrinters(graphics, text, assets, view, artKey, section, anchor, objects, battler, sideType, playerBox)
@@ -3495,6 +3622,7 @@ local function detailWindowContentKey(resources, view)
     message = ""
   end
   local scrollY = numberOr(view.messageScrollY, 0)
+  local textScrollY = numberOr(view.messageTextScrollY, 0)
   local frameKey = resources.frameKey
   local palette = sourcePalette(view, "narration", 0, 1, 2, 15)
   local foreground = palette.foreground --[[@as table<string, number>]]
@@ -3518,6 +3646,7 @@ local function detailWindowContentKey(resources, view)
     "window",
     #message .. ":" .. message,
     keyScalar(scrollY),
+    keyScalar(textScrollY),
     tostring(frameKey),
     keyScalar(foreground.r) .. "," .. keyScalar(foreground.g) .. "," .. keyScalar(foreground.b),
     keyScalar(shadow.r) .. "," .. keyScalar(shadow.g) .. "," .. keyScalar(shadow.b),
@@ -3592,12 +3721,15 @@ local function drawNarration(resources, view)
     height = NARRATION_BOX.height,
   }
   windows.drawWindow(messageBox, resources.frameKey, { fill.r / 255, fill.g / 255, fill.b / 255, 1 })
+  -- A \f scroll (render_text.c ScrollWindow) raises the printed lines
+  -- inside the fixed window.
+  local textY = messageBox.y - numberOr(view.messageTextScrollY, 0)
   LogicalSurface.clip(graphics, messageBox, function()
     local row = 0
     for line in
       (view.message --[[@as string]]):gmatch("[^\n]+")
     do
-      drawRoleText(text, "narration", line, messageBox.x, messageBox.y + row * 16, palette)
+      drawRoleText(text, "narration", line, messageBox.x, textY + row * 16, palette)
       row = row + 1
     end
   end)
@@ -3760,28 +3892,7 @@ local function drawBallCell(graphics, image, flash, flashColor, ...)
     )
     target = { flashColor[1], flashColor[2], flashColor[3] }
   end
-  local drawable = image
-  local palette = nil
-  local coverageSource = false
-  local sampler = samplerOf(image)
-  if sampler ~= nil then
-    -- Headless descriptors stay drawable-shaped for recording; they carry
-    -- no staged pixels to unwrap. A live borrow keeps the shared exact
-    -- nearest rule the sampler would have applied.
-    local pixels = stagedPixelsOf(image)
-    if pixels ~= nil and type(pixels.setFilter) == "function" then
-      pixels:setFilter("nearest", "nearest")
-    end
-    drawable = pixels or image
-    if sampler.kind == "r8" then
-      palette = assert(sampler.palette, "indexed ball cells carry their exact palette") --[[@as table<string, unknown>]]
-      if type(palette.setFilter) == "function" then
-        palette:setFilter("nearest", "nearest")
-      end
-      coverageSource = sampler.coverage == true
-    end
-  end
-  drawPaletteFaded(graphics, target, flash, palette, 0, coverageSource, drawable, ...)
+  Paint.drawFaded(graphics, image, target, flash, ...)
 end
 
 -- Draws the thrown Poke Ball sprite over the battlefield. Ball cells are
@@ -4064,7 +4175,12 @@ local function targetCandidate(view, id)
   local candidates = view.targetCandidates --[[@as table<integer, table<string, unknown>>?]]
   if type(candidates) == "table" then
     for _, candidate in ipairs(candidates) do
-      if type(candidate) == "table" and candidate.id == id and candidate.visible == true then
+      if
+        type(candidate) == "table"
+        and candidate.id == id
+        and candidate.visible == true
+        and candidate.exists == true
+      then
         return candidate
       end
     end
@@ -4118,7 +4234,7 @@ local function drawControls(resources, view, layout, regions)
       end
     end
   end
-  local menuText = assert(view.menuText, "the battle view carries its staged source menu labels") --[[@as table<string, string>]]
+  local menuText = assert(view.menuText, "the battle view carries its staged source menu labels") --[[@as { pp: string, cancel: string, targetCancel: string?, targetGender: table<string, { text: string, color: integer }>? }]]
   -- BattleInput_CreateTextObject centers each label on its anchor when
   -- asked and lifts the 16-pixel text object eight pixels above it; a
   -- pressed button raises its label two more pixels.
@@ -4129,16 +4245,31 @@ local function drawControls(resources, view, layout, regions)
     end
     drawRoleText(text, role, content, x, anchor.y - 8 + offsetY, palette)
   end
+  -- A grouped target press lowers every button of its group together.
+  local function touches(press, controlId)
+    if press == nil or press.scope ~= layout then
+      return false
+    end
+    local group = press.group --[[@as string[]?]]
+    if group == nil then
+      return press.id == controlId
+    end
+    for _, member in ipairs(group) do
+      if member == controlId then
+        return true
+      end
+    end
+    return false
+  end
   local drawRegions = layout == "target" and BattleMenuRegions.forLayout("target") or regions
   for index, region in ipairs(drawRegions) do
     local box = region --[[@as table<string, unknown>]]
     local id = box.id --[[@as string]]
     local command = commandsBySlot[index]
     local controlId = layout == "command" and command ~= nil and command.id or id
-    local pressed = armed ~= nil and armed.id == controlId and armed.scope == layout
-    local offsetY = pressed and -2 or 0
-    if feedback ~= nil and feedback.id == controlId and feedback.scope == layout then
-      offsetY = feedback.offsetY --[[@as number]]
+    local offsetY = touches(armed, controlId) and -2 or 0
+    if touches(feedback, controlId) then
+      offsetY = (feedback --[[@as table<string, unknown>]]).offsetY --[[@as number]]
     end
     local art = assets:drawable("menu:" .. layout .. ":" .. id)
     local slot = id:match("^move:(%d+)$")
@@ -4221,7 +4352,12 @@ local function drawControls(resources, view, layout, regions)
           end
         end
       elseif id == "cancel" then
-        label("menu", menuText.cancel, CANCEL_ANCHOR, true, offsetY, sourcePalette(view, "menu", 2, 10, 11, 12))
+        -- The fight menu prints msg 929 and the target menu msg 930.
+        local cancel = menuText.cancel
+        if layout == "target" then
+          cancel = assert(menuText.targetCancel, "the target menu stages its own cancel label")
+        end
+        label("menu", cancel, CANCEL_ANCHOR, true, offsetY, sourcePalette(view, "menu", 2, 10, 11, 12))
       elseif
         layout == "two-option"
         and (view.mode == "shift" or view.mode == "use-next" or view.mode == "confirm" or (view.mode == "outcome" and view.completionQuestion == true))
@@ -4249,19 +4385,35 @@ local function drawControls(resources, view, layout, regions)
         local targetIndex = tonumber(id:match("^target:(%d+)$")) --[[@as integer]]
         local candidate = targetCandidate(view, id)
         if candidate ~= nil then
-          local gender = candidate.gender
-          local marker = gender == "male" and " ♂" or gender == "female" and " ♀" or ""
           local opponent = candidate.side == 2
           local name = candidate.name
           assert(type(name) == "string", "visible targets carry their public nickname")
-          label(
-            "menu",
-            name .. marker,
-            TARGET_ANCHORS[targetIndex + 1],
-            true,
-            offsetY,
-            sourcePalette(view, "menu", 6, opponent and 1 or 4, opponent and 2 or 5, opponent and 3 or 6)
-          )
+          local background = opponent and 3 or 6
+          local namePalette = sourcePalette(view, "menu", 6, opponent and 1 or 4, opponent and 2 or 5, background)
+          -- msg 962/963 print the marker straight after the nickname in
+          -- its own {COLOR n} slots (fg 2n+1, shadow 2n+2), one centered
+          -- text object.
+          local markers = menuText.targetGender
+          local marker = markers ~= nil and markers[
+            candidate.gender --[[@as string]]
+          ] or nil
+          local anchor = TARGET_ANCHORS[targetIndex + 1]
+          if marker == nil then
+            label("menu", name, anchor, true, offsetY, namePalette)
+          else
+            local nameWidth = measureRoleText(text, "menu", name)
+            local left = anchor.x - math.floor((nameWidth + measureRoleText(text, "menu", marker.text)) / 2)
+            local y = anchor.y - 8 + offsetY
+            drawRoleText(text, "menu", name, left, y, namePalette)
+            drawRoleText(
+              text,
+              "menu",
+              marker.text,
+              left + nameWidth,
+              y,
+              sourcePalette(view, "menu", 6, marker.color * 2 + 1, marker.color * 2 + 2, background)
+            )
+          end
           local iconAnchor = TARGET_ICON_ANCHORS[
             candidate.sideType --[[@as integer?]]
           ]

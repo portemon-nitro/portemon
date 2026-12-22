@@ -219,6 +219,25 @@ function T.compiler_emits_source_panes_rows_and_the_action_menu_atlas(romFs, ver
     Assert.equal(countWindow.width, 2)
     Assert.equal(countWindow.height, 2)
   end
+  local layout = bundle.manifest.quantityLayout
+  local quantityAnchors = {
+    layout.buttonOkSprite,
+    layout.buttonCloseSprite,
+    layout.arrows[1],
+    layout.arrows[2],
+    layout.arrows[3],
+    layout.arrows[4],
+  }
+  for index, anchor in ipairs(quantityAnchors) do
+    local bounds = bundle.manifest.controls.quantityHitboxes[index]
+    Assert.isTrue(
+      anchor.x >= bounds.x
+        and anchor.x < bounds.x + bounds.width
+        and anchor.y >= bounds.y
+        and anchor.y < bounds.y + bounds.height,
+      "quantity touch control " .. index .. " covers its drawn button or arrow"
+    )
+  end
   Assert.deepEqual(ApricornBoxSources.geometry.touchMenu.actions.browse, {
     x = 22,
     y = 14,

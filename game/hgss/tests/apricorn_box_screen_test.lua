@@ -125,12 +125,12 @@ local function manifest()
       windowWidthTiles = 22,
       selection = 0,
       quantityHitboxes = {
-        { x = 104, y = 136, width = 16, height = 48 },
-        { x = 128, y = 136, width = 16, height = 48 },
-        { x = 88, y = 94, width = 16, height = 14 },
-        { x = 128, y = 94, width = 16, height = 14 },
-        { x = 88, y = 74, width = 16, height = 14 },
-        { x = 128, y = 74, width = 16, height = 14 },
+        { x = 136, y = 104, width = 48, height = 16 },
+        { x = 136, y = 128, width = 48, height = 16 },
+        { x = 94, y = 88, width = 14, height = 16 },
+        { x = 94, y = 128, width = 14, height = 16 },
+        { x = 74, y = 88, width = 14, height = 16 },
+        { x = 74, y = 128, width = 14, height = 16 },
       },
       actions = {
         browse = { x = 22, y = 14, width = 8, windowCount = 3, messageIds = { 2, 3, 4 } },
@@ -357,29 +357,6 @@ function T.tests.browse_rows_expose_retail_header_description_and_chrome()
   screen:dispose()
 end
 
-function T.tests.kurt_quantity_exposes_the_panel_message_slot()
-  local screen = dependencies("kurt_select")
-  screen:updateFixed({ { type = "pointer_down", pointerId = "touch:row", x = 74, y = 128 } })
-  screen:updateFixed({ { type = "pointer_up", pointerId = "touch:row", x = 74, y = 128 } })
-  for _ = 1, 4 do
-    screen:updateFixed({})
-  end
-  Assert.equal(screen:status().phase, "quantity")
-  local status = screen:status()
-  Assert.equal(status.phase, "quantity")
-  Assert.equal(status.panelMessage, "", "retail message 26 reserves the quantity window line")
-  Assert.equal(status.quantity, 1)
-  Assert.equal(status.maximum, 6)
-  screen:updateFixed({ { type = "confirm" } })
-  Assert.equal(screen:status().phase, "quantity", "the OK press holds its beat")
-  for _ = 1, 5 do
-    screen:updateFixed({})
-  end
-  Assert.equal(screen:status().phase, "confirm")
-  Assert.equal(screen:status().confirmationText, "Give 1 Wht Apricorn?", "a single Apricorn keeps the singular label")
-  screen:dispose()
-end
-
 function T.tests.display_measurement_is_resolved_again_on_each_fixed_update()
   local screen, _, _ = dependencies()
   local first = screen:status().presentation
@@ -408,20 +385,57 @@ function T.tests.message_bank_lease_is_released_once_for_each_failed_constructor
   end
 end
 
-function T.tests.kurt_touch_select_delay_quantity_controls_and_confirmation_are_composed()
+function T.tests.kurt_quantity_exposes_the_panel_message_slot()
+  local screen = dependencies("kurt_select")
+  screen:updateFixed({ { type = "pointer_down", pointerId = "touch:row", x = 74, y = 128 } })
+  screen:updateFixed({ { type = "pointer_up", pointerId = "touch:row", x = 74, y = 128 } })
+  local status = screen:status()
+  Assert.equal(status.phase, "quantity", "a stocked row opens the quantity panel at once")
+  Assert.equal(status.panelMessage, "", "retail message 26 reserves the quantity window line")
+  Assert.equal(status.quantity, 1)
+  Assert.equal(status.maximum, 6)
+  screen:updateFixed({ { type = "confirm" } })
+  Assert.equal(screen:status().phase, "quantity", "the OK press holds its beat")
+  for _ = 1, 5 do
+    screen:updateFixed({})
+  end
+  Assert.equal(screen:status().phase, "confirm")
+  Assert.equal(screen:status().confirmationText, "Give 1 Wht Apricorn?", "a single Apricorn keeps the singular label")
+  screen:dispose()
+end
+
+function T.tests.close_button_touch_and_close_focus_follow_the_retail_chrome()
+  local screen, _, _, sounds = dependencies("kurt_select")
+  local view = screen:status()
+  Assert.isNil(
+    view.presentation.mapInput({ type = "pointer_down", x = 191, y = 175 }, view),
+    "touches left of the CLOSE button miss it"
+  )
+  for _ = 1, 2 do
+    screen:updateFixed({ { type = "navigate", direction = "right" } })
+  end
+  view = screen:status()
+  Assert.isTrue(view.closeFocused, "the cursor reaches the CLOSE button")
+  Assert.equal(view.descriptionText, "", "CLOSE focus clears the upper description")
+  screen:updateFixed({ { type = "navigate", direction = "left" } })
+  screen:updateFixed({
+    { type = "pointer_down", pointerId = "touch:close", x = 250, y = 186 },
+    { type = "pointer_up", pointerId = "touch:close", x = 250, y = 186 },
+  })
+  local result = screen:takeResult()
+  Assert.equal(result.kind, "closed", "touching the CLOSE button closes the selector")
+  Assert.isNil(result.selected, "CLOSE offers nothing to Kurt")
+  Assert.equal(sounds[#sounds], 1500, "CLOSE answers with the source select cue")
+  screen:dispose()
+end
+
+function T.tests.kurt_quantity_controls_follow_their_drawn_buttons_and_confirm_on_the_right()
   local screen, _, _, sounds = dependencies("kurt_select")
   screen:updateFixed({ { type = "pointer_down", pointerId = "touch:row", x = 74, y = 128 } })
   screen:updateFixed({ { type = "pointer_up", pointerId = "touch:row", x = 74, y = 128 } })
-  Assert.equal(screen:status().selectedIndex, 6)
-  Assert.equal(screen:status().phase, "selection_delay")
-  Assert.equal(screen:status().cursorSequenceId, 4)
-  for _ = 1, 4 do
-    screen:updateFixed({})
-  end
-  Assert.equal(screen:status().phase, "quantity")
-  Assert.equal(screen:status().cursorSequenceId, 5)
-  Assert.equal(screen:status().flowMessage, "Give how many?")
   local snapshot = screen:status()
+  Assert.equal(snapshot.phase, "quantity")
+  Assert.equal(snapshot.flowMessage, "Give how many?")
   Assert.isNil(
     snapshot.presentation.mapInput(
       { type = "pointer_down", pointerId = "touch:outside", outside = true, x = 10, y = 10 },
@@ -429,52 +443,71 @@ function T.tests.kurt_touch_select_delay_quantity_controls_and_confirmation_are_
     ),
     "retail ignores touches outside the quantity overlay"
   )
-  local mapped = snapshot.presentation.mapInput({ type = "pointer_down", x = 95, y = 100 }, snapshot)
-  Assert.equal(mapped.type, "quantity_control")
+  local controls = {
+    { x = 160, y = 112, index = 1, label = "OK" },
+    { x = 160, y = 136, index = 2, label = "CANCEL" },
+    { x = 101, y = 96, index = 3, label = "units up" },
+    { x = 101, y = 136, index = 4, label = "units down" },
+    { x = 81, y = 96, index = 5, label = "tens up" },
+    { x = 81, y = 136, index = 6, label = "tens down" },
+  }
+  for _, control in ipairs(controls) do
+    local mapped = snapshot.presentation.mapInput({ type = "pointer_down", x = control.x, y = control.y }, snapshot)
+    Assert.notNil(mapped, control.label .. " is touchable where it is drawn")
+    Assert.equal(mapped.type, "quantity_control")
+    Assert.equal(mapped.index, control.index, control.label .. " maps to its own control")
+  end
+  Assert.isNil(
+    snapshot.presentation.mapInput({ type = "pointer_down", x = 110, y = 160 }, snapshot),
+    "the space below the digits is not a button"
+  )
   screen:updateFixed({
-    { type = "pointer_down", pointerId = "touch:plus", x = 95, y = 100 },
-    { type = "pointer_up", pointerId = "touch:plus", x = 95, y = 100 },
+    { type = "pointer_down", pointerId = "touch:plus", x = 101, y = 96 },
+    { type = "pointer_up", pointerId = "touch:plus", x = 101, y = 96 },
   })
-  Assert.equal(screen:status().quantity, 2, "source quantity touch geometry changes the same value as keyboard input")
-  screen:updateFixed({ { type = "confirm" } })
-  Assert.equal(screen:status().phase, "quantity", "the OK press holds its beat")
-  Assert.equal(screen:status().pressedAction, 1)
+  Assert.equal(screen:status().quantity, 2, "the units arrow changes the same value as keyboard input")
+  screen:updateFixed({
+    { type = "pointer_down", pointerId = "touch:ok", x = 160, y = 112 },
+    { type = "pointer_up", pointerId = "touch:ok", x = 160, y = 112 },
+  })
+  Assert.equal(screen:status().pressedAction, 1, "touching OK presses OK")
   for _ = 1, 5 do
     screen:updateFixed({})
   end
-  Assert.equal(screen:status().phase, "confirm")
   local confirmation = screen:status()
+  Assert.equal(confirmation.phase, "confirm")
   Assert.equal(confirmation.flowMessage, "Give 2 Wht Apricorns?")
   Assert.equal(confirmation.confirmationText, "Give 2 Wht Apricorns?")
-  Assert.isTrue(confirmation.confirmationPrompt.active)
-  local hiddenRow = confirmation.presentation.mapInput({ type = "pointer_down", x = 26, y = 48 }, confirmation)
-  Assert.equal(hiddenRow.type, "pointer_down", "confirmation forwards raw pointer input to the prompt")
-  local no = confirmation.presentation.mapInput({ type = "pointer_down", x = 150, y = 132 }, confirmation)
-  Assert.equal(no.type, "pointer_down", "the visible prompt receives its logical pointer coordinates")
-  screen:updateFixed({ { type = "pointer_down", pointerId = "touch:no", x = 150, y = 132 } })
-  Assert.equal(screen:status().confirmationPrompt.selected, "no", "No pointer press selects its visible button")
+  Assert.deepEqual(
+    confirmation.confirmationPrompt.buttons.yes,
+    { x = 200, y = 40, width = 48, height = 32 },
+    "the prompt sits at the retail template tile (25, 5)"
+  )
+  Assert.equal(confirmation.confirmationPrompt.selected, "no", "the prompt opens on No")
+  local raw = confirmation.presentation.mapInput({ type = "pointer_down", x = 26, y = 48 }, confirmation)
+  Assert.equal(raw.type, "pointer_down", "confirmation forwards raw pointer input to the prompt")
+  screen:updateFixed({ { type = "pointer_down", pointerId = "touch:no", x = 220, y = 90 } })
   for _ = 1, 9 do
     screen:updateFixed({ { type = "touch_row", index = 1 } })
   end
-  Assert.equal(screen:status().phase, "quantity", "No returns to editing after the prompt blink")
+  Assert.equal(screen:status().phase, "rows", "No returns to Apricorn selection after the prompt blink")
+  Assert.equal(screen:status().flowMessage, "Select which Apricorns to give.")
   Assert.equal(screen:status().selectedIndex, 6)
-  Assert.equal(screen:status().quantity, 2)
-  screen:updateFixed({ { type = "pointer_up", pointerId = "touch:no", x = 150, y = 132 } })
+  screen:updateFixed({ { type = "pointer_up", pointerId = "touch:no", x = 220, y = 90 } })
   screen:updateFixed({ { type = "confirm" } })
-  Assert.equal(screen:status().phase, "quantity", "the second OK press holds its beat")
+  screen:updateFixed({ { type = "confirm" } })
   for _ = 1, 5 do
     screen:updateFixed({})
   end
   Assert.equal(screen:status().phase, "confirm")
-  screen:updateFixed({ { type = "pointer_down", pointerId = "touch:yes", x = 150, y = 100 } })
-  screen:updateFixed({ { type = "pointer_up", pointerId = "touch:yes", x = 150, y = 100 } })
+  screen:updateFixed({ { type = "pointer_down", pointerId = "touch:yes", x = 220, y = 50 } })
+  screen:updateFixed({ { type = "pointer_up", pointerId = "touch:yes", x = 220, y = 50 } })
   for _ = 1, 9 do
     screen:updateFixed({})
   end
-  screen:updateFixed({ { type = "confirm" } })
   local result = screen:takeResult()
   Assert.equal(result.selected.apricornKey, KEYS[6])
-  Assert.equal(result.selected.quantity, 2)
+  Assert.equal(result.selected.quantity, 1, "reopening the panel restarts the quantity at one")
   Assert.isTrue(#sounds >= 4, "row, quantity, and prompt actions use the composed sound port")
   screen:dispose()
 end

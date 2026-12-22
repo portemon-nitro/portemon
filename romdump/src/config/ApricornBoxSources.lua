@@ -152,13 +152,15 @@ ApricornBoxSources.geometry = {
       kurtSelect = { x = 17, y = 12, width = 8, windowCount = 2, messageIds = { 5, 6 } },
     },
     actionCharOffset = 31,
+    -- Pixel rectangles from the overlay's top/bottom/left/right touch table:
+    -- OK, CANCEL, units up/down, then tens up/down.
     quantityHitboxes = {
-      { x = 104, y = 136, width = 16, height = 48 },
-      { x = 128, y = 136, width = 16, height = 48 },
-      { x = 88, y = 94, width = 16, height = 14 },
-      { x = 128, y = 94, width = 16, height = 14 },
-      { x = 88, y = 74, width = 16, height = 14 },
-      { x = 128, y = 74, width = 16, height = 14 },
+      { x = 136, y = 104, width = 48, height = 16 },
+      { x = 136, y = 128, width = 48, height = 16 },
+      { x = 94, y = 88, width = 14, height = 16 },
+      { x = 94, y = 128, width = 14, height = 16 },
+      { x = 74, y = 88, width = 14, height = 16 },
+      { x = 74, y = 128, width = 14, height = 16 },
     },
   },
 }

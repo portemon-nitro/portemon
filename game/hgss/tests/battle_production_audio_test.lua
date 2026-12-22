@@ -39,6 +39,7 @@ local TICK = 1 / 60
 local SCENE_KEY = "general/grass/day"
 local MENU_IMAGE = "assets/generated/battle/menu-command-1.g4im"
 local SELECT_SYMBOL = "SEQ_SE_DP_SELECT"
+local DECIDE_SYMBOL = "SEQ_SE_DP_DECIDE"
 local LEAD_SPECIES = "EEVEE"
 local FOE_SPECIES = "CHIKORITA"
 
@@ -853,8 +854,11 @@ function T.selection_and_cry_reach_the_bound_controller_once()
   Assert.isTrue(foeCries[1].pan ~= leadCries[1].pan, "foe and lead cries voice from their own sides")
   local encounter = {}
   local selections = 0
+  local slides = 0
   for _, call in ipairs(plays) do
-    if call.symbol == "SEQ_SE_DP_PASA2" or call.symbol == "SEQ_SE_DP_PASA3" then
+    if call.symbol == "SEQ_SE_DP_SLIDEIN" then
+      slides = slides + 1
+    elseif call.symbol == "SEQ_SE_DP_PASA2" or call.symbol == "SEQ_SE_DP_PASA3" then
       encounter[call.symbol] = (encounter[call.symbol] or 0) + 1
     else
       selections = selections + 1
@@ -863,6 +867,7 @@ function T.selection_and_cry_reach_the_bound_controller_once()
   Assert.equal(encounter.SEQ_SE_DP_PASA2, 1, "the encounter animation voices PASA2 once")
   Assert.equal(encounter.SEQ_SE_DP_PASA3, 1, "the encounter animation voices PASA3 once")
   Assert.equal(selections, 0, "no selection plays before an accepted reply")
+  Assert.equal(slides, 1, "the first command menu slides in with SLIDEIN")
   rig.screen:input({ { type = "confirm" } })
   pump(rig)
   Assert.equal(rig.screen:status().mode, "moves", "confirming Fight opens move selection")
@@ -872,8 +877,8 @@ function T.selection_and_cry_reach_the_bound_controller_once()
   Assert.equal(rig.screen:status().mode, "awaiting_resolution", "confirming the known slot submits")
   Assert.equal(
     countCalls(audio.calls, "play"),
-    3,
-    "the accepted reply plays its selection once beside the two encounter sounds"
+    5,
+    "the accepted Fight and move inputs each voice once beside the encounter sounds and menu slide"
   )
   local select
   for _, call in ipairs(audio.calls) do
@@ -883,11 +888,11 @@ function T.selection_and_cry_reach_the_bound_controller_once()
   end
   Assert.notNil(select, "the selection dispatch is recorded")
   Assert.isTrue(select.receiver == audio, "the selection reaches the controller with its receiver")
-  Assert.equal(select.symbol, SELECT_SYMBOL, "the selection plays the staged interface role")
+  Assert.equal(select.symbol, DECIDE_SYMBOL, "the accepted move voices DECIDE")
   pump(rig)
   pump(rig)
   Assert.equal(countCalls(audio.calls, "playCry"), 2, "settling replays no cry")
-  Assert.equal(countCalls(audio.calls, "play"), 3, "settling replays no selection or encounter sound")
+  Assert.equal(countCalls(audio.calls, "play"), 5, "settling replays no selection or encounter sound")
   rig.battle:dispose()
   state:dispose()
 end

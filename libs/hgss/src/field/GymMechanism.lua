@@ -49,7 +49,7 @@ local SinjohGym = require("libs.hgss.src.field.gymmick.SinjohGym")
 ---@field cameraOf (fun(): table<string, unknown>|nil)? reads the live field camera; the winch and spider leaves resolve it per activation so a world swap never strands them on a retired camera
 ---@field actors table<string, unknown>
 ---@field followingMon table<string, unknown>
----@field audio table<string, unknown>? the source audio host the rides play through
+---@field audio table<string, unknown> the source audio host the rides play through and wait on
 ---@field camera table<string, unknown>?
 ---@field foregroundScript (fun(): string|nil)? reads the script frame that owns the field
 ---@field trainerEngagement GymMechanismTrainerEngagement? the live engaged-trainer identity owner
@@ -142,6 +142,7 @@ function GymMechanism.new(options)
   )
   local audio = assert(options.audio, "the gym mechanism needs the source audio host")
   assert(audio.play and audio.stop, "the gym mechanism needs the source audio host")
+  assert(type(audio.isEffectWaitComplete) == "function", "the gym mechanism's switch sound needs the effect wait query")
   if options.foregroundScript ~= nil then
     assert(
       type(options.foregroundScript) == "function",
@@ -1148,11 +1149,7 @@ end
 function GymMechanism:step()
   local switchWait = self._switch
   if switchWait ~= nil then
-    local complete = true
-    if type(self._audio.isEffectWaitComplete) == "function" then
-      complete = self._audio:isEffectWaitComplete(switchWait.sound) == true
-    end
-    if complete then
+    if self._audio:isEffectWaitComplete(switchWait.sound) == true then
       self._switch = nil
       return "complete"
     end

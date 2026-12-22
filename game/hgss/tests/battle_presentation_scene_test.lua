@@ -192,7 +192,7 @@ local function snapshot(overrides)
       hud = ManifestFixture.manifest().messages.roles.hud.palette,
       menu = ManifestFixture.manifest().messages.roles.menu.palette,
     },
-    menuText = { pp = "PP", cancel = "CANCEL" },
+    menuText = { pp = "PP", cancel = "CANCEL", targetCancel = "CANCEL" },
     hudSections = {
       player = ManifestFixture.manifest().hud.player,
       enemy = ManifestFixture.manifest().hud.enemy,
@@ -285,6 +285,13 @@ local function drawnDetail(view, opts)
     graphics.draw = function(...)
       opts.observeDraw(...)
       return draw(...)
+    end
+  end
+  if type(opts.observeShader) == "function" then
+    local draw = graphics.draw
+    graphics.draw = function(image, ...)
+      opts.observeShader(graphics.getShader(), image)
+      return draw(image, ...)
     end
   end
   local text = recordingText()
@@ -1488,6 +1495,48 @@ function T.pokepic_shadow_uses_source_adjustment_flags_and_picture_position()
     }
   )
   Assert.deepEqual(fixed[1], { 98, 82 }, "disabled source adjustment uses the explicit shadow center")
+end
+
+-- Task_ExpBarFullFlash blends the whole health-box palette toward
+-- RGB(5,29,28): the box composite and its bar tiles draw through the
+-- source palette fade while the flash coefficient is live.
+function T.full_experience_flash_fades_the_health_box_toward_its_source_color()
+  local function hudFades(flash)
+    local fades = {}
+    drawnDetail(
+      snapshot({
+        battlers = {
+          battler({ combatant = 1, side = 1, hudFlash = flash }),
+          battler({ combatant = 2, side = 2, portraitSelector = "FOE/0/male/plain/front" }),
+        },
+      }),
+      {
+        observeShader = function(shader, image)
+          if type(image) == "table" and image.handle == "hud:player" then
+            local coefficient, target = nil, nil
+            for _, sent in ipairs(type(shader) == "table" and shader.sends or {}) do
+              if sent.name == "u_fadeCoefficient" then
+                coefficient = sent.value
+              elseif sent.name == "u_fadeTarget" then
+                target = sent.value
+              end
+            end
+            fades[#fades + 1] = { coefficient = coefficient, target = target }
+          end
+        end,
+      }
+    )
+    return fades
+  end
+  local flashed = hudFades(6)
+  Assert.isTrue(#flashed > 0, "the flashing player box draws")
+  for _, fade in ipairs(flashed) do
+    Assert.equal(fade.coefficient, 6, "every player-box tile blends by the live coefficient")
+    Assert.deepEqual(fade.target, { 5 / 31, 29 / 31, 28 / 31 }, "the box blends toward RGB(5,29,28)")
+  end
+  for _, fade in ipairs(hudFades(nil)) do
+    Assert.isNil(fade.coefficient, "a resting box draws without the fade")
+  end
 end
 
 return { tests = T }

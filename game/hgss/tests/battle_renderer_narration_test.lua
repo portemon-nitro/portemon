@@ -115,6 +115,72 @@ function T.narration_window_uses_its_live_source_scroll()
   Assert.equal(drawnWindow.y, 101, "the retail message window begins 51 pixels below its resting position")
 end
 
+-- render_text.c ScrollWindow: a \f scroll moves the printed lines up
+-- inside the fixed window, clipped to it, while the frame stays put.
+function T.narration_text_scrolls_inside_its_fixed_window()
+  local drawnWindow, lines, scissors = nil, {}, {}
+  local palette = {}
+  for index = 0, 15 do
+    palette[index + 1] = { r = index, g = index, b = index }
+  end
+  local graphics = {}
+  function graphics.getColor()
+    return 1, 1, 1, 1
+  end
+  function graphics.setColor() end
+  function graphics.transformPoint(x, y)
+    return x, y
+  end
+  function graphics.push() end
+  function graphics.pop() end
+  function graphics.intersectScissor(x, y, width, height)
+    scissors[#scissors + 1] = { x = x, y = y, width = width, height = height }
+  end
+  function graphics.draw() end
+  BattleRenderer.drawPane({
+    graphics = graphics,
+    text = {
+      drawTextForRole = function(_, content, x, y)
+        lines[#lines + 1] = { content = content, x = x, y = y }
+      end,
+    },
+    windows = {
+      drawWindow = function(box)
+        drawnWindow = box
+      end,
+    },
+    assets = {
+      drawable = function()
+        return nil
+      end,
+      renderPictures = function(_, drawGraphics, frame)
+        local CompositionFrameDrain = require("tests.support.CompositionFrameDrain")
+        CompositionFrameDrain.drain(drawGraphics, frame)
+        return { handle = "picture-composite" }
+      end,
+    },
+    frameKey = "default",
+  }, {
+    battlers = {},
+    effectInstances = {},
+    hudPatchSpans = {},
+    message = "AB\nCD",
+    messageTextScrollY = 8,
+    textPalettes = { narration = { colors = palette } },
+  }, "detail", {})
+
+  Assert.deepEqual(drawnWindow, { x = 16, y = 152, width = 216, height = 32 }, "the window frame never scrolls")
+  Assert.deepEqual(lines, {
+    { content = "AB", x = 16, y = 144 },
+    { content = "CD", x = 16, y = 160 },
+  }, "both lines rise by the scroll offset")
+  Assert.deepEqual(
+    scissors[#scissors],
+    { x = 16, y = 152, width = 216, height = 32 },
+    "the rising lines clip to the window"
+  )
+end
+
 -- Retail raises the level-up stat window's BG over the HP boxes by
 -- dropping every box to OAM priority 1 while the window is open, so the
 -- window covers the player box instead of drawing under it.

@@ -5,6 +5,7 @@
 
 local Assert = require("tests.support.Assert")
 local AzaleaGym = require("libs.hgss.src.field.gymmick.AzaleaGym")
+local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
 
 local T = {}
@@ -383,16 +384,16 @@ function T.a_cancelled_ride_keeps_the_source_endpoints()
   Assert.isFalse(host.player:isTransporting(), "dispose leaves no transport behind")
 end
 
--- The reversed selectors board one tile south and therefore carry the
--- follower one tile north of the rider, exactly like the source's
--- playerZOffset.
+-- The reversed selectors board one tile south of the spider's node and ride
+-- there, carrying the follower on the spider's own tile, exactly like the
+-- source's playerZOffset: the rider and the follower never share a position.
 function T.reversed_selectors_carry_the_follower_on_the_other_side()
   local host = newHost(unionFor(3, 0))
   local route = assert(AzaleaGym.routeFor(3, 0))
   local node = route.nodes[#route.nodes]
-  -- The reversed selectors' own trigger tile is the spider's node, so the
-  -- rider boards from one tile north of it.
-  host.player.fieldX, host.player.fieldZ = node[1], node[2] - 1
+  -- The reversed selectors' own trigger tile is the spider's node.
+  host.player.fieldX, host.player.fieldZ = node[1], node[2]
+  host.partner.fieldX, host.partner.fieldZ = node[1], node[2] - 1
   local ride = newRide(host)
   Assert.equal(ride:view().phase == nil, true, "the ride starts unclaimed")
   Assert.isTrue(ride:start(3))
@@ -400,6 +401,14 @@ function T.reversed_selectors_carry_the_follower_on_the_other_side()
   local started = assert(host.started, "the ride boards with one source step")
   Assert.equal(started.action.direction, "south", "a reversed selector boards south")
   drive(host, ride)
+  Assert.isTrue(#host.offsets > 0, "the ride carries the follower")
+  for index, carried in ipairs(host.offsets) do
+    local rider = host.route[index]
+    local followerX, followerZ = FieldGrid.tileCenterToWorld(host.partner.fieldX, host.partner.fieldZ)
+    followerX, followerZ = followerX + carried.offset.x, followerZ + carried.offset.z
+    Assert.equal(followerX, rider.x, "the follower rides in the rider's column")
+    Assert.equal(rider.z - followerZ, 1, "the follower rides one tile north of a reversed rider")
+  end
   local placed = host.placements[#host.placements]
   Assert.equal(placed.fieldZ, host.player.fieldZ - 1, "the follower rides north of a reversed arrival")
 end

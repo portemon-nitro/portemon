@@ -1370,7 +1370,7 @@ local function compileMenuTextSets()
     main = { entries = { "label/cancel", "label/run" }, routes = {}, fonts = { "menu" } },
     ["pal-park"] = { entries = {}, routes = {}, fonts = { "menu" } },
     fight = {
-      entries = { "label/pp", "label/pp-max", "label/target-cancel" },
+      entries = { "label/pp", "label/pp-max", "label/move-cancel" },
       routes = { "menu/give-up-move" },
       fonts = { "menu" },
     },
@@ -5094,12 +5094,41 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
     end
     -- One menu descriptor per lower composition: the staged screen slices
     -- with the source template/priority facts where the source pins them.
-    local function compileMenu(roleMembers, names, label, templates, priorities, planes, feedbackKey)
+    -- A cleared screen stages with its inclusive tile rectangles filled by
+    -- the clear tile under palette 0, as the source's menu setup leaves it;
+    -- its tilemap resource stays the source member.
+    ---@param roleMembers integer[] lower-NARC screen member ids in role order
+    ---@param names string[] staged image base names by screen
+    ---@param label string semantic menu label for validation and metadata
+    ---@param templates integer[] source template ids by screen
+    ---@param priorities integer[] source priority values by screen
+    ---@param planes integer[] physical BG planes by screen
+    ---@param feedbackKey string key of the source menu feedback table
+    ---@param cleared { screenIndex: integer, tile: integer, rects: { left: integer, top: integer, right: integer, bottom: integer }[] }?
+    ---@return { image: string, screens: table<string, unknown>[] } staged menu section descriptor
+    local function compileMenu(roleMembers, names, label, templates, priorities, planes, feedbackKey, cleared)
       local feedback = Sources.MENU_FEEDBACK[feedbackKey]
       local screens = {}
       for index, memberId in ipairs(roleMembers) do
-        local screen = decodeScreen(lower, memberId, label .. " screen " .. index)
-        checkScreenSize(screen, 256, 256, label .. " screen " .. index)
+        local sourceScreen = decodeScreen(lower, memberId, label .. " screen " .. index)
+        checkScreenSize(sourceScreen, 256, 256, label .. " screen " .. index)
+        local screen = sourceScreen
+        if cleared ~= nil and cleared.screenIndex == index then
+          local entries = {}
+          for entryIndex, entry in ipairs(sourceScreen.entries) do
+            entries[entryIndex] = entry
+          end
+          local columns = sourceScreen.width / 8
+          for _, rect in ipairs(cleared.rects) do
+            for tileY = rect.top, rect.bottom do
+              for tileX = rect.left, rect.right do
+                entries[tileY * columns + tileX + 1] =
+                  { tile = cleared.tile, palette = 0, flipH = false, flipV = false }
+              end
+            end
+          end
+          screen = { width = sourceScreen.width, height = sourceScreen.height, entries = entries }
+        end
         local raster = G2dRasterizer.renderScreen(lowerChars, lowerPalette, screen, {
           asset = Sources.LOWER_NARC,
           role = label .. " screen " .. index,
@@ -5131,13 +5160,13 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
         rawFiles[sourceIndexPath] = table.concat(sourceIndexPixels)
         local tilemapKey = "menu/tilemap/" .. name:sub(#"menu-" + 1):gsub("-", "/")
         local tilemapBytes = must(lower:readMember(memberId), "menu tilemap source member is absent")
-        local format, geometry = describeScreen(screen)
+        local format, geometry = describeScreen(sourceScreen)
         stageCatalogResource(staging, tilemapKey, {
           kind = "map",
           contentIdentity = Hashing.sha1hex(tilemapBytes),
           format = format,
           geometry = geometry,
-        }, screen)
+        }, sourceScreen)
         menuTilemapProvenance[tilemapKey] = { archive = Sources.LOWER_NARC, memberId = memberId }
         local backgrounds, touchBackgrounds = backgroundVariants(name, screen, label .. " screen " .. index, raster)
         local entry = {
@@ -5280,11 +5309,109 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
       end
       moves.screens[1].moveButtons = typeButtons
     end
-    local target = compileMenu(ROLES.targetScreens, {
-      "menu-target-1",
-      "menu-target-2",
-      "menu-target-3",
-    }, "target", { 4, 5, 0 }, { 2, 1, 3 }, Sources.MENU_PLANES.target, "target")
+    -- The frame screen stages cleared over every target button; each hit
+    -- button draws its own frame back over the cleared rectangle.
+    local target = compileMenu(
+      ROLES.targetScreens,
+      {
+        "menu-target-1",
+        "menu-target-2",
+        "menu-target-3",
+      },
+      "target",
+      { 4, 5, 0 },
+      { 2, 1, 3 },
+      Sources.MENU_PLANES.target,
+      "target",
+      {
+        screenIndex = Sources.TARGET_BUTTONS.frameScreenIndex,
+        tile = Sources.TARGET_BUTTONS.clearTile,
+        rects = Sources.TARGET_BUTTONS.empty,
+      }
+    )
+    -- Target buttons a range leaves unhit ride the button screen; the
+    -- frames of hit buttons and the link tiles between them ride the frame
+    -- screen.
+    do
+      local buttonSource = Sources.TARGET_BUTTONS
+      local buttonScreen = decodeScreen(lower, ROLES.targetScreens[buttonSource.buttonScreenIndex], "target screen 1")
+      local frameScreen = decodeScreen(lower, ROLES.targetScreens[buttonSource.frameScreenIndex], "target screen 2")
+      local blankBank = {}
+      for index = 1, 16 do
+        blankBank[index] = lowerPalette.colors[buttonSource.emptyBank * 16 + index]
+      end
+      local function placed(name, patch, rect)
+        stageSlice(name, patch.pixels, patch.width, patch.height)
+        return {
+          image = BattlePresentationCache.globalImagePath(name),
+          x = rect.left * 8,
+          y = rect.top * 8,
+          width = patch.width,
+          height = patch.height,
+          sourceIndices = menuPatchSourceIndices(name, patch),
+        }
+      end
+      local empty = {}
+      for _, button in ipairs(buttonSource.empty) do
+        local merged = {}
+        for index, color in ipairs(lowerPalette.colors) do
+          merged[index] = color
+        end
+        for index = 1, 16 do
+          merged[button.bank * 16 + index] = blankBank[index]
+        end
+        local patch = BattlePresentationCompiler.compileMenuFeedbackPatch(
+          lowerChars,
+          { colors = merged },
+          buttonScreen,
+          {
+            left = button.left,
+            top = button.top,
+            right = button.right,
+            bottom = button.bottom,
+            offset = button.offset,
+          },
+          lowerIdentityPalette
+        )
+        empty[button.id] = placed("menu-target-empty-" .. button.id:gsub("[^%w]+", "-"), patch, button)
+      end
+      -- Frame patches restore the source frame screen over each button;
+      -- like every menu patch they sample the scene palette through their
+      -- source-index maps.
+      local frames = {}
+      for _, button in ipairs(buttonSource.empty) do
+        local patch = BattlePresentationCompiler.compileMenuFeedbackPatch(lowerChars, lowerPalette, frameScreen, {
+          left = button.left,
+          top = button.top,
+          right = button.right,
+          bottom = button.bottom,
+          offset = 0,
+        }, lowerIdentityPalette)
+        frames[button.id] = placed("menu-target-frame-" .. button.id:gsub("[^%w]+", "-"), patch, button)
+      end
+      local links = {}
+      for _, link in ipairs(buttonSource.links) do
+        for tileY = link.top, link.bottom do
+          for tileX = link.left, link.right do
+            local entry = frameScreen.entries[tileY * frameScreen.width / 8 + tileX + 1]
+            assert(
+              entry.tile == 0 and entry.palette == 0 and not entry.flipH and not entry.flipV,
+              "target link tiles replace blank frame entries"
+            )
+          end
+        end
+        local patch = BattlePresentationCompiler.compileMenuFeedbackPatch(lowerChars, lowerPalette, frameScreen, {
+          left = link.left,
+          top = link.top,
+          right = link.right,
+          bottom = link.bottom,
+          offset = buttonSource.linkTile,
+        }, lowerIdentityPalette)
+        links[link.id] = placed("menu-target-link-" .. link.id:gsub("[^%w]+", "-"), patch, link)
+      end
+      target.screens[buttonSource.buttonScreenIndex].targetButtons = { empty = empty }
+      target.screens[buttonSource.frameScreenIndex].targetButtons = { frames = frames, links = links }
+    end
     local twoOption = compileMenu(ROLES.twoOptionScreens, {
       "menu-two-option-1",
       "menu-two-option-2",

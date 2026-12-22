@@ -48,7 +48,7 @@
 ---@field restorePicture fun(activation: table<string, unknown>): boolean restore one persisted picture snapshot
 ---@field writeBlend fun(eva: integer, evb: integer): boolean move the main-screen sprite-blend coefficients
 ---@field setSpriteDrawFlag fun(slot: integer, draw: boolean): boolean record one battler-sprite draw flag
----@field setSpritePriority fun(slot: integer, priority: integer): boolean record one battler-sprite draw priority
+---@field setSpriteDrawPriority fun(slot: integer, drawPriority: integer): boolean record one battler-sprite list draw priority
 ---@field startSpriteDraw fun(loopIndex: integer, slot: integer): boolean start one battler-sprite draw loop
 ---@field stopSpriteDraw fun(loopIndex: integer): boolean stop one battler-sprite draw loop
 ---@field pictureState fun(activation: table<string, unknown>): table<string, unknown>? read one activation's presentation state
@@ -1136,7 +1136,7 @@ local ENEMY_SIDE_SLOT_1 = 3
 local PLAYER_SIDE_SLOT_2 = 4
 local ENEMY_SIDE_SLOT_2 = 5
 -- Native ManagedSprite_SetDrawPriority values the opcode writes: 1 is
--- in front of 255. The renderer maps 255 onto the lowest OBJ priority.
+-- in front of 255 in the battler sprite list.
 local SPRITE_DRAW_FRONT_PRIORITY = 1
 local SPRITE_DRAW_BACK_PRIORITY = 255
 
@@ -1270,7 +1270,7 @@ local function handleStartSpriteEffect(exec, instruction, index)
     if not exec.setSpriteDrawFlag(slot, draw) then
       return "done"
     end
-    if priority ~= nil and not exec.setSpritePriority(slot, priority) then
+    if priority ~= nil and not exec.setSpriteDrawPriority(slot, priority) then
       return "done"
     end
     if not exec.startSpriteDraw(loopIndex, slot) then

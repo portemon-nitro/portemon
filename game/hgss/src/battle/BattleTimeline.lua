@@ -1,6 +1,7 @@
 local BattleAudio = require("libs.hgss.src.audio.BattleAudio")
 local BattleEncounterPalette = require("game.hgss.src.battle.BattleEncounterPalette")
 local BattlePresentationFlow = require("game.hgss.src.battle.BattlePresentationFlow")
+local BattleStagedText = require("game.hgss.src.battle.BattleStagedText")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 
 -- Bounded visible-cue player for one battle launch. Translates the
@@ -36,6 +37,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _queue table<integer, table<string, unknown>> ordered unplayed cues
 ---@field _active table<string, unknown>? cue consuming ticks
 ---@field _message string currently displayed narration page
+---@field _messageScroll integer pixels the displayed page has scrolled up toward its next line
 ---@field _messageId integer stable identity of the displayed narration
 ---@field _messageSeq integer narration counter
 ---@field _lastPacketId integer highest accepted per-launch packet identity
@@ -78,7 +80,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _ballOpening (fun(ballKey: string): { frames: { drawableKey: string, durationTicks: integer }[] }?)? staged opening animation of a ball
 ---@field _ballThrow (fun(ballKey: string): { frames: { drawableKey: string, durationTicks: integer }[] }?)? staged throw animation of a ball
 ---@field _faintAppearance (fun(battler: table<string, unknown>): { height: integer, shadowHeight: integer }?)? source picture facts
----@field _messageText fun(context: unknown, key: string, substitutions: string[]): string source text resolver supplied by the battle screen or test fixture
+---@field _messageText fun(context: unknown, key: string, substitutions: string[], printerControls: BattleStagedText.PrinterControls?): string source text resolver supplied by the battle screen or test fixture
 ---@field _messageTextContext unknown? owner passed to the source text resolver
 ---@field _revealPolicy { interGlyphDelay: integer, glyphBudget: integer, abAcceleration: boolean } per-launch narration cadence copied from the shared pace table
 ---@field _accum number fractional accepted seconds awaiting their tick
@@ -95,15 +97,13 @@ local FOE_BALL_START_BY_BATTLER_TYPE = {
 }
 
 BattleTimeline.TICKS_PER_SECOND = SourceTick.HZ
--- Multi-page narration turns its page after this beat. Single-page
--- holds always come from the retail script wait behind the line:
+-- Post-print holds always come from the retail script wait behind the line:
 -- BtlCmd_WaitTime and BtlCmd_WaitButtonABTime counts, task frame
 -- counters, and the printer's own \r auto-scroll all run one-to-one in
 -- source ticks (battle_command.c, battle_controller_opponent.c,
 -- battle_anim_ball.c), while the controller serializes each display
 -- task on print completion. A line with no script wait behind it
 -- therefore carries no hold of its own.
-BattleTimeline.PAGE_TURN_TICKS = 12
 BattleTimeline.HIT_TICKS = 6
 BattleTimeline.HIT_DISPLACEMENT = 2
 BattleTimeline.VANISH_TICKS = 12
@@ -210,11 +210,19 @@ BattleTimeline.PARTY_GAUGE_HIDE_TICKS = 19
 -- subscript_0009_SwitchMon WaitTime between PokemonSendOut and HealthbarSlideIn.
 BattleTimeline.SWITCH_SETTLE_TICKS = 72
 BattleTimeline.HP_BAR_PIXELS = 48
+-- Task_MonFlicker's six toggles two frames apart, restored on the next
+-- frame, before the script's Wait releases UpdateHealthBar.
+BattleTimeline.HP_FLICKER_TICKS = 17
 BattleTimeline.EXP_BAR_PIXELS = 96
-BattleTimeline.PAGE_GLYPHS = 54
 -- A battle line ending in \r auto-waits 100 printer updates (two per
 -- source tick) before its script's own WaitButtonABTime; A/B skips both.
+-- A mid-message \r or \f turns its page after the same wait.
 BattleTimeline.AUTO_SCROLL_TICKS = 50
+-- render_text.c scroll state: a \f moves the window up one line (font
+-- maxLetterHeight 16 plus line spacing 0) four pixels per printer
+-- update, then spends one more update leaving the state.
+BattleTimeline.SCROLL_LINE_PIXELS = 16
+BattleTimeline.SCROLL_STEP_PIXELS = 4
 local SOURCE_TICK_EPSILON = 1e-12
 
 local LEVEL_UP_STATS = {
@@ -225,33 +233,6 @@ local LEVEL_UP_STATS = {
   { key = "specialDefense", field = "specialDefense", label = "Sp. Def" },
   { key = "speed", field = "speed", label = "Speed" },
 }
-
----@param text string
----@return string[] pages of at most PAGE_GLYPHS glyphs, never empty
-local function paginate(text)
-  local pages = {}
-  local glyphs = 0
-  local current = {}
-  -- Pagination counts glyphs, not bytes, so multibyte names never
-  -- split a codepoint across pages.
-  local codepoints = {}
-  for char in Utf8Glyphs.iter(text) do
-    codepoints[#codepoints + 1] = char
-  end
-  for index, char in ipairs(codepoints) do
-    current[#current + 1] = char
-    glyphs = glyphs + 1
-    if glyphs >= BattleTimeline.PAGE_GLYPHS and (char == " " or index == #codepoints) then
-      pages[#pages + 1] = table.concat(current)
-      current = {}
-      glyphs = 0
-    end
-  end
-  if #current > 0 or #pages == 0 then
-    pages[#pages + 1] = table.concat(current)
-  end
-  return pages
-end
 
 local copyValue
 do
@@ -329,7 +310,7 @@ end
 ---@field trainerPictures table<string, table<string, unknown>>? staged source trainer metadata
 ---@field slotGeometry table<integer, table<string, number>>? published native slot rows behind request selection, supplied by the screen or test fixture
 ---@field particleIdleProbe (fun(): boolean)? borrowed ball particle idle probe behind capture joins, supplied by the screen owner
----@field messageText fun(context: unknown, key: string, substitutions: string[]): string staged retail battle message resolver
+---@field messageText fun(context: unknown, key: string, substitutions: string[], printerControls: BattleStagedText.PrinterControls?): string staged retail battle message resolver; a supplied collector receives its source printer controls
 ---@field messageTextContext unknown? explicit owner passed to the staged retail message resolver
 
 ---@param opts BattleTimeline.Options?
@@ -393,6 +374,7 @@ function BattleTimeline.new(opts)
     _queue = {},
     _active = nil,
     _message = "",
+    _messageScroll = 0,
     _messageId = 0,
     _messageSeq = 0,
     _lastPacketId = 0,
@@ -1991,7 +1973,7 @@ local function enqueueMessage(self, text, ackable, holdTicks, ackSkipsHold)
     kind = "message",
     text = text,
     id = self._messageSeq,
-    pages = paginate(text),
+    pages = BattleStagedText.pages(text),
     page = 1,
     revealed = 0,
     hold = 0,
@@ -2003,12 +1985,78 @@ local function enqueueMessage(self, text, ackable, holdTicks, ackSkipsHold)
   return cue
 end
 
+-- Message-printer helpers shared by narration enqueue, reveal, and
+-- acknowledgement.
+local Printer = {}
+
+-- Printer controls index glyphs of a one-page message in source order.
+---@param text string message wording the controls index
+---@param controls table<integer, table<string, unknown>> source printer controls
+function Printer.assertControls(text, controls)
+  assert(#BattleStagedText.pages(text) == 1, "printer control boundaries index one window page")
+  local glyphTotal = 0
+  for _ in Utf8Glyphs.iter(text) do
+    glyphTotal = glyphTotal + 1
+  end
+  local previousBoundary = 0
+  for index, control in ipairs(controls) do
+    local boundary = assert(control.glyphIndex, "printer controls carry a glyph boundary")
+    assert(
+      type(boundary) == "number" and boundary % 1 == 0 and boundary >= previousBoundary and boundary <= glyphTotal,
+      "printer control boundaries stay ordered within the message"
+    )
+    previousBoundary = boundary
+    if control.kind == "pause" then
+      local updates = assert(control.updates, "printer pauses carry their update count")
+      assert(
+        type(updates) == "number" and updates % 1 == 0 and updates >= 0,
+        "printer pauses use whole non-negative updates"
+      )
+    elseif control.kind == "callback" then
+      local callback = assert(control.callback, "printer callbacks carry their source id")
+      assert(
+        type(callback) == "number" and callback % 1 == 0 and callback >= 1 and callback <= 5,
+        "printer callback ids stay within the source callback tables"
+      )
+      assert(control.wait == (callback == 1 or callback == 2), "source callback waits match their callback ids")
+    else
+      error("unsupported printer control " .. tostring(control.kind) .. " at " .. tostring(index), 0)
+    end
+  end
+end
+
+-- Resolves a staged message without printer controls. A record whose
+-- printer runs controls narrates through Printer.enqueueStaged instead,
+-- so no source pause or callback is silently dropped.
 ---@param self BattleTimeline
 ---@param key string semantic key for a staged retail message
 ---@param substitutions string[] ordered text substitutions for the source record
 ---@return string staged text resolved from the source message bank
 local function messageText(self, key, substitutions)
-  return self._messageText(self._messageTextContext, key, substitutions)
+  local controls = { controls = {}, glyphCount = 0 }
+  local text = self._messageText(self._messageTextContext, key, substitutions, controls)
+  assert(#controls.controls == 0, "staged message " .. key .. " runs printer controls: narrate it as staged")
+  return text
+end
+
+-- Queues one staged battle line with its source printer controls. The
+-- battle printer runs BattleSystem_TextPrinterCallback for them.
+---@param self BattleTimeline
+---@param key string semantic key for a staged retail message
+---@param substitutions string[] ordered text substitutions for the source record
+---@param holdTicks integer? explicit post-text hold in source ticks
+---@param ackSkipsHold boolean? whether acknowledgement skips this explicit hold
+---@return table<string, unknown> queued narration cue
+function Printer.enqueueStaged(self, key, substitutions, holdTicks, ackSkipsHold)
+  local controls = { controls = {}, glyphCount = 0 }
+  local text = self._messageText(self._messageTextContext, key, substitutions, controls)
+  local cue = enqueueMessage(self, text, false, holdTicks, ackSkipsHold)
+  if #controls.controls > 0 then
+    Printer.assertControls(text, controls.controls)
+    cue.printerControls = controls.controls
+    cue.battlePrinter = true
+  end
+  return cue
 end
 
 -- Flow helpers defined beside the translators that share them.
@@ -2350,38 +2398,32 @@ local function moveOwner(self, move)
   return nil
 end
 
+-- The drain length is resolved when the cue starts, from the bar value
+-- earlier cues of the same batch left behind.
 ---@param self BattleTimeline
 ---@param target integer damaged combatant under translation
 ---@param to integer checkpoint health under translation
 ---@param noBlink boolean? suppress health-box flicker for source reloads
-local function enqueueHealth(self, target, to, noBlink)
-  local shown = self:_shown(target)
-  local maxHp = to
-  if shown ~= nil and type(shown.maxHp) == "number" then
-    maxHp = shown.maxHp --[[@as integer]]
-  end
-  -- BattleHpBar_CalculatePixelsChangeFrame steps once per source tick:
-  -- one HP at a time from 48 max HP up, otherwise one bar pixel at a time.
-  local ticks = BattleTimeline.HP_BAR_PIXELS
-  if shown ~= nil and type(shown.hp) == "number" then
-    local delta = math.abs(shown.hp --[[@as integer]] - to)
-    if maxHp >= BattleTimeline.HP_BAR_PIXELS then
-      ticks = delta
-    else
-      ticks = math.ceil(delta * BattleTimeline.HP_BAR_PIXELS / math.max(1, maxHp))
-    end
-  end
-  ticks = math.max(1, ticks)
-  enqueue(self, {
+---@param alongside table<string, unknown>? narration cue whose printer runs concurrently with the drain
+local function enqueueHealth(self, target, to, noBlink, alongside)
+  local cue = {
     kind = "hp",
     combatant = target,
     to = to,
     from = nil,
-    duration = ticks,
+    duration = nil,
     flicker = noBlink ~= true,
     flickerToggles = 0,
     requiresImage = self:_imageKeyFor(target),
-  })
+  }
+  if alongside == nil then
+    enqueue(self, cue)
+    return
+  end
+  -- The drain rides the narration cue it runs concurrently with.
+  assert(alongside.kind == "message" and alongside.health == nil, "a narration cue carries one concurrent drain")
+  alongside.health = cue
+  alongside.requiresImage = cue.requiresImage
 end
 
 -- Forward declaration: explicit playback readers below fall back to the
@@ -2676,37 +2718,41 @@ local function enqueueLevelUpStats(self, levelUp)
   enqueue(self, { kind = "stats-window", level = level, page = "total", rows = totalRows, acknowledged = false })
 end
 
+-- battle_command.c STATE_GET_EXP_START: a wild battle plays its win track
+-- for the first living recipient once both enemy battlers' health sums to
+-- zero, before the level check, so level-capped recipients count too.
+---@param hp table<integer, integer> event-time health of every active combatant
 ---@param packet table<string, unknown> event delivery under inspection
 ---@param target integer recipient whose reward is being shown
----@return boolean true if the after view is a surviving player's wild victory
-local function wildVictoryAtExperience(packet, target)
+---@return boolean true if the reward declares a surviving player's wild victory
+local function wildVictoryAtExperience(hp, packet, target)
   local view = packet.after
   if
     type(view) ~= "table" or not BattlePresentationFlow.isWild(view --[[@as table<string, unknown>]])
   then
     return false
   end
-  local foes = view.foes --[[@as table[]?]]
-  local own = view.own --[[@as table[]?]]
-  if type(foes) ~= "table" or #foes == 0 or type(own) ~= "table" then
-    return false
-  end
-  local livingFoe = false
-  for _, foe in ipairs(foes) do
-    if type(foe.hp) == "number" and foe.hp > 0 then
-      livingFoe = true
-      break
+  for _, foe in
+    ipairs(assert(view.foes, "wild views list their foes") --[[@as table<string, unknown>[] ]])
+  do
+    local health = hp[
+      foe.combatant --[[@as integer]]
+    ]
+    if type(health) == "number" and health > 0 then
+      return false
     end
   end
-  if livingFoe then
-    return false
-  end
-  for _, mon in ipairs(own) do
-    if mon.combatant == target and type(mon.hp) == "number" and mon.hp > 0 then
-      return true
+  local health = hp[target]
+  if health == nil then
+    for _, mon in
+      ipairs(assert(view.own, "wild views list the player's party") --[[@as table<string, unknown>[] ]])
+    do
+      if mon.combatant == target then
+        health = mon.hp --[[@as integer?]]
+      end
     end
   end
-  return false
+  return type(health) == "number" and health > 0
 end
 
 ---@param self BattleTimeline
@@ -2719,25 +2765,54 @@ local function translateExp(self, event, packet)
   local _, beforeLevel = progressionOf(packet.before, target)
   local afterExp, afterLevel = progressionOf(packet.after, target)
   assert(type(gained) == "number" and gained >= 0, "experience events carry a non-negative award")
-  if gained == 0 then
-    return
-  end
-  if not self._wildVictoryMusicStarted and wildVictoryAtExperience(packet, target) then
+  -- Event-time health, never the packet's final view: a reward earned
+  -- earlier in the turn sees the foes that still stood at that moment.
+  local observation = eventObservation(event)
+  local hp = type(observation) == "table" and observation.hp or nil
+  assert(type(hp) == "table", "experience events carry their event-time health checkpoint")
+  -- STATE_GET_EXP_START (win track, gained line) opens only the first
+  -- segment; later segments resume at STATE_GET_EXP_GAUGE after the
+  -- previous level's learn-move checks.
+  local continued = payload.continued == true
+  if not continued and not self._wildVictoryMusicStarted and wildVictoryAtExperience(hp, packet, target) then
     local music = BattlePresentationFlow.resultMusicSymbol("win", true)
     if music ~= nil then
       self._wildVictoryMusicStarted = true
       enqueue(self, { kind = "sound", cue = musicCue(music), duration = 0 })
     end
   end
+  if gained == 0 then
+    return
+  end
+  -- Task_GetExp drives the gauge, its full flash and the level-up
+  -- animation only for the active recipient (selectedMonIndex), and
+  -- OpponentData_ExpBarUpdate animates only BATTLER_TYPE_SOLO_PLAYER: a
+  -- doubles box carries no gauge.
+  local active = hp[target] ~= nil
+  local fielded = 0
+  for _, mon in
+    ipairs(assert(packet.after.own, "reward views list the player's party") --[[@as table<string, unknown>[] ]])
+  do
+    if
+      hp[
+        mon.combatant --[[@as integer]]
+      ] ~= nil
+    then
+      fielded = fielded + 1
+    end
+  end
+  local gauge = active and fielded == 1
   local boosted = payload.boosted == true
   local experienceKey = boosted and "battle/narration/experience/boosted" or "battle/narration/experience"
-  enqueueMessage(
-    self,
-    messageText(self, experienceKey, { combatName(self, target), tostring(gained) }),
-    false,
-    BattleTimeline.AUTO_SCROLL_TICKS + 7,
-    true
-  )
+  if not continued then
+    enqueueMessage(
+      self,
+      messageText(self, experienceKey, { combatName(self, target), tostring(gained) }),
+      false,
+      BattleTimeline.AUTO_SCROLL_TICKS + 7,
+      true
+    )
+  end
   local levelUps = payload.levelUps --[[@as table[]?]]
   local levelUpByLevel = {}
   for _, levelUp in ipairs(levelUps or {}) do
@@ -2764,38 +2839,54 @@ local function translateExp(self, event, packet)
     local fromPixels = assert(segment.fromPixels, "experience segments name their start pixel") --[[@as integer]]
     local toPixels = assert(segment.toPixels, "experience segments name their end pixel") --[[@as integer]]
     local levelUp = levelUpByLevel[level + 1]
-    enqueue(self, {
-      kind = "exp",
-      combatant = target,
-      targetExp = targetExp,
-      targetLevel = levelUp ~= nil and levelUp.level or afterLevel or level,
-      startExp = startExp,
-      startLevel = level,
-      duration = math.max(1, toPixels - fromPixels),
-      soundStopTicks = math.max(8, toPixels - fromPixels),
-      soundKey = "battle-exp:" .. tostring(target) .. ":" .. tostring(self._messageSeq) .. ":" .. tostring(index),
-      levelUp = levelUp,
-    })
-    enqueueNativeEffect(self, event, packet, function(request)
-      local anchor = request.anchor
-      return type(anchor) == "table" and anchor.stage == "after-exp" and anchor.index == index
-    end)
+    if gauge then
+      enqueue(self, {
+        kind = "exp",
+        combatant = target,
+        targetExp = targetExp,
+        targetLevel = levelUp ~= nil and level or afterLevel or level,
+        startExp = startExp,
+        startLevel = level,
+        duration = math.max(1, toPixels - fromPixels),
+        soundStopTicks = math.max(8, toPixels - fromPixels),
+        soundKey = "battle-exp:" .. tostring(target) .. ":" .. tostring(self._messageSeq) .. ":" .. tostring(index),
+      })
+    end
     if levelUp ~= nil then
+      -- STATE_GET_EXP_CHECK_LEVEL_UP emits the level-up animation and
+      -- EmitExpBarFullFlash together for an active recipient, and
+      -- STATE_GET_EXP_WAIT_LEVEL_UP_EFFECT waits for both before
+      -- EmitRefreshHealthbar prints the new level. That refresh skips the
+      -- gauge (~0x20), so the box keeps a full bar until the next segment.
+      if active then
+        local queue = self._queue
+        self._queue = {}
+        enqueueNativeEffect(self, event, packet, function(request)
+          local anchor = request.anchor
+          return type(anchor) == "table" and anchor.stage == "after-exp" and anchor.index == index
+        end)
+        local effectLane = self._queue
+        self._queue = {}
+        enqueue(self, { kind = "exp-flash", combatant = target })
+        local flashLane = self._queue
+        self._queue = queue
+        enqueue(self, {
+          kind = "parallel",
+          lanes = { { cues = effectLane, active = nil }, { cues = flashLane, active = nil } },
+        })
+      end
+      enqueue(self, { kind = "level-refresh", combatant = target, level = levelUp.level, gauge = gauge })
       local nextLevel = levelUp.level --[[@as integer]]
-      -- The level line ends in \r (msg_0197_00003): the task waits only
-      -- for the printer, including its hundred-update auto-scroll.
-      enqueueMessage(
+      -- msg_0197_00003 voices SEQ_ME_LVUP and waits on it inside the
+      -- printer, then ends in \r: the task waits only for the printer,
+      -- including its hundred-update auto-scroll.
+      Printer.enqueueStaged(
         self,
-        messageText(self, "battle/narration/level-up", { combatName(self, target), tostring(nextLevel) }),
-        false,
+        "battle/narration/level-up",
+        { combatName(self, target), tostring(nextLevel) },
         BattleTimeline.AUTO_SCROLL_TICKS,
         true
       )
-      enqueue(self, {
-        kind = "sound",
-        cue = fanfareCue(BattleAudio.SINK_SOUNDS.levelUp, true),
-        duration = 0,
-      })
       enqueueLevelUpStats(self, levelUp)
     end
   end
@@ -2827,12 +2918,13 @@ end
 ---@param self BattleTimeline
 ---@param target integer combatant identity under checkpoint lookup
 ---@param event table<string, unknown> sanitized kernel event carrying its event-time checkpoint
-local function enqueueCheckpointHealth(self, target, event)
+---@param alongside table<string, unknown>? narration cue whose printer runs concurrently with the drain
+local function enqueueCheckpointHealth(self, target, event, alongside)
   local observation = eventObservation(event)
   local hp = type(observation) == "table" and observation.hp or nil
   if type(hp) == "table" and type(hp[target]) == "number" then
     local payload = event.payload --[[@as table<string, unknown>?]] or {}
-    enqueueHealth(self, target, hp[target] --[[@as integer]], payload.noBlink == true)
+    enqueueHealth(self, target, hp[target] --[[@as integer]], payload.noBlink == true, alongside)
   end
 end
 
@@ -2873,39 +2965,6 @@ local function enqueueStatus(self, target, condition)
     combatant = target,
     condition = condition,
   })
-end
-
----@param self BattleTimeline
----@param event table<string, unknown> sanitized kernel event under translation
-local function translateFainted(self, event)
-  local payload = event.payload --[[@as table<string, unknown>]]
-  -- Self-inflicted knockouts (Memento and its kin) address their victim
-  -- as the move target rather than the faint owner.
-  local target = payload.target
-  if type(target) ~= "number" then
-    target = payload.combatant
-  end
-  if type(target) ~= "number" then
-    return
-  end
-  enqueue(self, {
-    kind = "faint",
-    combatant = target,
-    duration = BattleTimeline.VANISH_TICKS,
-    requiresImage = self:_imageKeyFor(target),
-  })
-  local address = self._addressing[target]
-  local variant = address == "own" and "own" or address == "wild" and "wild" or "foe"
-  local message = enqueueMessage(
-    self,
-    messageText(self, "battle/narration/fainted/" .. variant, {
-      combatName(self, target --[[@as integer]]),
-    }),
-    false,
-    BattleTimeline.AUTO_SCROLL_TICKS + 30,
-    true
-  )
-  message.slideCombatant = target
 end
 
 ---@param self BattleTimeline
@@ -3861,11 +3920,11 @@ local function moveOutcome(messageKey, targetField, moveField)
     move = move --[[@as string]]
     -- The learned and declined lines end in \r (msg_0197_00004 and
     -- msg_0197_01188): the task waits only for the printer, including
-    -- its hundred-update auto-scroll.
-    enqueueMessage(
+    -- its hundred-update auto-scroll and the learned line's fanfare.
+    Printer.enqueueStaged(
       self,
-      messageText(self, messageKey, { combatName(self, target), moveName(self, target, move) }),
-      false,
+      messageKey,
+      { combatName(self, target), moveName(self, target, move) },
       BattleTimeline.AUTO_SCROLL_TICKS,
       true
     )
@@ -4120,6 +4179,11 @@ local function translateMoveFailed(self, event, narrated)
   local reason = type(payload.reason) == "string" and payload.reason or "failed"
   if reason == "failed" then
     enqueueMessage(self, messageText(self, "battle/narration/move-failed", {}), false, 30, true)
+    return
+  end
+  -- subscript_0281_NoTarget and subscript_0282_BideNoTarget (msg_0197_01234).
+  if reason == "no-target" then
+    enqueueMessage(self, messageText(self, "battle/narration/no-target", {}), false, 30, true)
     return
   end
   local target = payload.failedTarget
@@ -5214,18 +5278,9 @@ local function translateCaught(self, event)
     })
     enqueue(self, { kind = "particles-idle", minHold = CaptureActor.JOIN_GUARD_TICKS })
   end
-  enqueue(self, {
-    kind = "sound",
-    cue = fanfareCue(BattleAudio.SINK_SOUNDS.caught, false),
-    duration = 0,
-  })
-  local caughtName = captureFoeName(self)
-  enqueueMessage(
-    self,
-    messageText(self, "battle/narration/gotcha", { caughtName }),
-    false,
-    BattleTimeline.AUTO_SCROLL_TICKS
-  )
+  -- msg_0197_00867 starts SEQ_ME_POKEGET before its first glyph and
+  -- waits on it after its last through printer callbacks 3 and 2.
+  Printer.enqueueStaged(self, "battle/narration/gotcha", { captureFoeName(self) }, BattleTimeline.AUTO_SCROLL_TICKS)
   if ball ~= nil then
     enqueue(self, {
       kind = "ball-flash",
@@ -5539,13 +5594,9 @@ end
 ---@param event table<string, unknown> sanitized kernel event under translation
 local function translatePoof(self, event)
   local _ = event
-  enqueueMessage(
-    self,
-    messageText(self, "battle/narration/one-two-poof", {}),
-    false,
-    BattleTimeline.AUTO_SCROLL_TICKS,
-    true
-  )
+  -- msg_0197_01189 paces its count with PAUSE 20s and voices
+  -- SEQ_SE_DP_KON before "Poof!" through printer callback 4.
+  Printer.enqueueStaged(self, "battle/narration/one-two-poof", {}, BattleTimeline.AUTO_SCROLL_TICKS, true)
 end
 
 ---@param self BattleTimeline
@@ -5708,6 +5759,87 @@ function Interrupts.healthCost(self, event)
   end
   local key = "battle/narration/curse-ghost/" .. sideOf(user) .. "/" .. sideOf(cursed)
   enqueueMessage(self, messageText(self, key, { combatName(self, user), combatName(self, cursed) }), false, 30, true)
+end
+
+-- subscript_0083_CheckDestinyBondGrudge: the took-down line names the
+-- fainted user, then the attacker (msg 391-397 by both sides). UPDATE_HP
+-- follows the print with no Wait, so the attacker's no-blink drain runs
+-- while the line prints; the Wait behind UpdateHealthBar holds the
+-- attacker's faint until both finish.
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+function Interrupts.destinyBond(self, event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local fainted = payload.combatant
+  local attacker = payload.target
+  assert(type(fainted) == "number" and type(attacker) == "number", "Destiny Bond names both battlers")
+  local function sideOf(combatant)
+    local address = self._addressing[combatant]
+    return address == "wild" and "wild" or address == "foe" and "foe" or "own"
+  end
+  local key = "battle/narration/destiny-bond/" .. sideOf(fainted) .. "/" .. sideOf(attacker)
+  local message =
+    enqueueMessage(self, messageText(self, key, { combatName(self, fainted), combatName(self, attacker) }), false)
+  enqueueCheckpointHealth(self, attacker --[[@as integer]], event, message)
+end
+
+-- subscript_0083_CheckDestinyBondGrudge: msg 568-570 name the attacker
+-- and the move Grudge emptied, then Wait and WaitButtonABTime 30.
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+function Interrupts.grudge(self, event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local attacker = payload.target
+  local move = payload.move
+  assert(type(attacker) == "number" and type(move) == "string", "Grudge names the attacker and its emptied move")
+  local address = self._addressing[attacker]
+  local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/grudge/" .. side, {
+      combatName(self, attacker --[[@as integer]]),
+      moveName(self, attacker --[[@as integer]], move --[[@as string]]),
+    }),
+    false,
+    30,
+    true
+  )
+end
+
+-- TryDisobedience subscripts 0254-0258 name only the player's defier, so
+-- every line is unsided. DisobeyNothing picks its line by the drawn
+-- variant; DisobeyHitSelf follows won't-obey with the sideless
+-- confusion-hurt line before the bar drains.
+Interrupts.DISOBEY_LINES = {
+  asleep = "asleep",
+  orders = "orders",
+  nap = "nap",
+  ["hit-self"] = "wont-obey",
+  nothing = { [0] = "loafing", [1] = "wont-obey", [2] = "turned-away", [3] = "pretended" },
+}
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+function Interrupts.disobeyed(self, event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local defier = payload.combatant
+  assert(type(defier) == "number", "disobedience names its defier")
+  local line = Interrupts.DISOBEY_LINES[payload.outcome]
+  if type(line) == "table" then
+    line = line[payload.variant]
+  end
+  if type(line) ~= "string" then
+    error("unrepresentable disobedience: " .. tostring(payload.outcome), 0)
+  end
+  if payload.outcome ~= "hit-self" then
+    enqueue(self, { kind = "wait", duration = 15, skippable = true })
+  end
+  local name = combatName(self, defier --[[@as integer]])
+  enqueueMessage(self, messageText(self, "battle/narration/disobey/" .. line, { name }), false, 30, true)
+  if payload.outcome == "hit-self" then
+    enqueueMessage(self, messageText(self, "battle/narration/confusion-hurt", {}), false, 30, true)
+    enqueueCheckpointHealth(self, defier --[[@as integer]], event)
+  end
 end
 
 -- Safari bait, rock, and watch narration. The subscripts print the
@@ -5894,6 +6026,9 @@ local OTHER_TRANSLATORS = {
   pp = BattleTimeline._heldItemPp,
   restored = BattleTimeline._heldItemRestored,
   accuracy = BattleTimeline._heldItemAccuracy,
+  ["destiny-bond"] = Interrupts.destinyBond,
+  grudge = Interrupts.grudge,
+  disobeyed = Interrupts.disobeyed,
   -- Silent markers: a pivot's departure readiness plays its move root
   -- before the replacement (subscript_0114_BatonPass), Yawn's sleep
   -- narrates through its status event (BATTLE_SUBSCRIPT_FALL_ASLEEP), and
@@ -5912,7 +6047,6 @@ local OTHER_TRANSLATORS = {
   tick = translateTick,
   recoil = translateRecoil,
   drained = translateDrained,
-  fainted = translateFainted,
   leveled = translateLeveled,
   item = translateItem,
   learn = translateLearn,
@@ -7539,7 +7673,15 @@ local function startCue(self, cue)
   elseif cue.kind == "sound" then
     emitSound(self, cue.cue --[[@as table<string, unknown>]])
   elseif cue.kind == "exp" then
+    local shown = self:_shown(cue.combatant --[[@as integer]])
+    if shown ~= nil then
+      shown.expGaugeFull = nil
+    end
     emitSound(self, effectCue(BattleAudio.SINK_SOUNDS.experience, { voiceKey = cue.soundKey }))
+  elseif cue.kind == "exp-flash" then
+    -- Task_PlayExpBarFullFlash starts the box blend and SEQ_SE_DP_EXPMAX
+    -- together.
+    emitSound(self, effectCue(BattleAudio.SINK_SOUNDS.experienceMax))
   elseif cue.kind == "faint" then
     local shown = self:_shown(cue.combatant --[[@as integer]])
     if shown ~= nil then
@@ -7562,11 +7704,32 @@ local function startCue(self, cue)
   elseif cue.kind == "message" then
     cue.revealedCount = 0
     cue.delayCounter = 0
-    self._message = cue.pages[1] or ""
+    self._message = cue.pages[1].text
+    self._messageScroll = 0
     self._messageId = cue.id --[[@as integer]]
+    local health = cue.health --[[@as table<string, unknown>?]]
+    if health ~= nil then
+      startCue(self, health)
+      health.elapsed = 0
+    end
   elseif cue.kind == "hp" and cue.from == nil then
     local shown = self:_shown(cue.combatant --[[@as integer]])
     cue.from = (shown ~= nil and type(shown.hp) == "number") and shown.hp or cue.to
+    -- BattleHpBar_CalculatePixelsChangeFrame steps once per source tick
+    -- from the bar's live value: one HP at a time from 48 max HP up,
+    -- otherwise one bar pixel at a time.
+    local to = cue.to --[[@as integer]]
+    local ticks = BattleTimeline.HP_BAR_PIXELS
+    if shown ~= nil and type(shown.hp) == "number" then
+      local maxHp = type(shown.maxHp) == "number" and shown.maxHp --[[@as integer]] or to
+      local delta = math.abs(shown.hp --[[@as integer]] - to)
+      if maxHp >= BattleTimeline.HP_BAR_PIXELS then
+        ticks = delta
+      else
+        ticks = math.ceil(delta * BattleTimeline.HP_BAR_PIXELS / math.max(1, maxHp))
+      end
+    end
+    cue.duration = math.max(1, ticks)
     if cue.flicker == true and shown ~= nil then
       shown.visible = not shown.visible
       cue.flickerToggles = 1
@@ -7723,15 +7886,98 @@ function BattleTimeline:_installReveal(id, appearance)
   end
 end
 
+-- Ends a page's wait: a scroll page starts the window scroll, any
+-- other page clears the window and prints from its top.
+---@param cue table<string, unknown> narration cue on a non-final page
+function Printer.turnPage(cue)
+  local pages = cue.pages --[[@as BattleStagedText.Page[] ]]
+  local nextPage = pages[
+    cue.page --[[@as integer]] + 1
+  ]
+  cue.hold = 0
+  if nextPage.scrolled then
+    cue.scrollRemaining = BattleTimeline.SCROLL_LINE_PIXELS
+    cue.scrollOffset = 0
+    return
+  end
+  cue.page = cue.page --[[@as integer]] + 1
+  cue.revealedCount = nextPage.carried
+  cue.delayCounter = 0
+end
+
+-- BattleSystem_TextPrinterCallback (battle_system.c) for staged battle
+-- lines: 3 and 5 start the capture and level-up fanfares, 4 voices
+-- SEQ_SE_DP_KON, and 2 holds the printer while the fanfare plays.
+---@param self BattleTimeline
+---@param cue table<string, unknown> battle narration cue running the control
+---@param callback integer source callback id
+---@param soundComplete (fun(cue: table<string, unknown>): boolean)? held-voice probe
+---@return boolean complete false while a WAIT callback still holds the printer
+function Printer.runBattleCallback(self, cue, callback, soundComplete)
+  if callback == 2 then
+    local fanfare = cue.printerFanfare --[[@as table<string, unknown>?]]
+    if fanfare == nil then
+      return true
+    end
+    -- A fanfare started on this tick voices once the tick's sounds
+    -- drain, so it is still playing for the wait that follows it.
+    if fanfare.fresh == true or (soundComplete ~= nil and soundComplete(fanfare.cue) ~= true) then
+      return false
+    end
+    cue.printerFanfare = nil
+    return true
+  elseif callback == 3 or callback == 5 then
+    local symbol = callback == 3 and BattleAudio.SINK_SOUNDS.caught or BattleAudio.SINK_SOUNDS.levelUp
+    local sound = fanfareCue(symbol, true)
+    emitSound(self, sound)
+    cue.printerFanfare = { cue = sound, fresh = true }
+  elseif callback == 4 then
+    emitSound(self, effectCue(BattleAudio.SINK_SOUNDS.forgetMove))
+  else
+    error("battle printer callback " .. tostring(callback) .. " has no staged battle line", 0)
+  end
+  return true
+end
+
 ---@param self BattleTimeline
 ---@param cue table<string, unknown> narration cue under reveal
----@param printerCallback (fun(messageId: integer, callback: integer, controlIndex: integer): boolean)? source callback dispatcher
+---@param printerCallback (fun(messageId: integer, callback: integer, controlIndex: integer): boolean)? source callback dispatcher for announced lines
+---@param soundComplete (fun(cue: table<string, unknown>): boolean)? held-voice probe for battle printer callbacks
 ---@return boolean finished
-local function tickMessage(self, cue, printerCallback)
-  local pages = cue.pages --[[@as string[] ]]
+local function tickMessage(self, cue, printerCallback, soundComplete)
+  local pages = cue.pages --[[@as BattleStagedText.Page[] ]]
+  local fanfare = cue.printerFanfare --[[@as table<string, unknown>?]]
+  if fanfare ~= nil then
+    fanfare.fresh = false
+  end
+  -- NitroMain runs the print-task queue twice per battle source tick.
+  -- Keep those printer updates inside the tick so reveal speed matches
+  -- retail while waits and animation cues remain on the source cadence.
+  local updates = 0
+  if cue.scrollRemaining ~= nil then
+    while updates < 2 and cue.scrollRemaining ~= nil do
+      updates = updates + 1
+      local remaining = cue.scrollRemaining --[[@as integer]]
+      if remaining > 0 then
+        local step = math.min(BattleTimeline.SCROLL_STEP_PIXELS, remaining)
+        cue.scrollRemaining = remaining - step
+        cue.scrollOffset = cue.scrollOffset --[[@as integer]] + step
+      else
+        cue.scrollRemaining = nil
+        cue.scrollOffset = nil
+        cue.page = cue.page --[[@as integer]] + 1
+        cue.revealedCount = pages[cue.page].carried
+        cue.delayCounter = 0
+      end
+    end
+    self._messageScroll = cue.scrollOffset or 0
+    if cue.scrollRemaining ~= nil then
+      return false
+    end
+  end
   local page = pages[
-    cue.page --[[@as integer]] or 1
-  ] or ""
+    cue.page --[[@as integer]]
+  ].text
   -- The reveal counts glyphs so a multibyte name never shows a torn
   -- codepoint mid-reveal.
   local glyphs = {}
@@ -7756,10 +8002,6 @@ local function tickMessage(self, cue, printerCallback)
   local controlIndex = cue.printerControlIndex --[[@as integer?]]
   local control = controls ~= nil and type(controlIndex) == "number" and controls[controlIndex] or nil
   if shown < full or (type(control) == "table" and control.glyphIndex == shown) then
-    -- NitroMain runs the print-task queue twice per battle source tick.
-    -- Keep those printer updates inside the tick so reveal speed matches
-    -- retail while waits and animation cues remain on the source cadence.
-    local updates = 0
     local printed = 0
     while updates < 2 and (shown < full or (type(control) == "table" and control.glyphIndex == shown)) do
       local pauseUpdates = cue.printerPauseUpdates --[[@as integer?]]
@@ -7776,8 +8018,13 @@ local function tickMessage(self, cue, printerCallback)
             cue.printerPauseUpdates = assert(control.updates, "printer pauses carry their update count")
           elseif control.kind == "callback" then
             local callback = assert(control.callback, "printer callback controls carry their source id") --[[@as integer]]
-            assert(printerCallback ~= nil, "source printer callbacks have an owning dispatcher")
-            local complete = printerCallback(cue.id --[[@as integer]], callback, controlIndex)
+            local complete
+            if cue.battlePrinter == true then
+              complete = Printer.runBattleCallback(self, cue, callback, soundComplete)
+            else
+              assert(printerCallback ~= nil, "source printer callbacks have an owning dispatcher")
+              complete = printerCallback(cue.id --[[@as integer]], callback, controlIndex)
+            end
             if control.wait == true and not complete then
               updates = updates + 1
             else
@@ -7846,11 +8093,8 @@ local function tickMessage(self, cue, printerCallback)
       return false
     end
     cue.hold = (cue.hold or 0) + 1
-    if cue.hold >= BattleTimeline.PAGE_TURN_TICKS then
-      cue.page = cue.page --[[@as integer]] + 1
-      cue.hold = 0
-      cue.revealedCount = 0
-      cue.delayCounter = 0
+    if cue.hold >= BattleTimeline.AUTO_SCROLL_TICKS then
+      Printer.turnPage(cue)
     end
     return false
   end
@@ -7990,14 +8234,56 @@ local function tickNativeEffectCue(self, cue)
   return pollNativeEffect(self, cue)
 end
 
+-- subscript_0002_UpdateHp: FlickerMon and its Wait finish before
+-- UpdateHealthBar starts draining, so a flickering cue drains after the
+-- six toggles.
+local function tickHpCue(self, cue)
+  local shown = self:_shown(cue.combatant --[[@as integer]])
+  local from = cue.from --[[@as integer]]
+  local to = cue.to --[[@as integer]]
+  local duration = cue.duration --[[@as integer]]
+  local flickerTicks = cue.flicker == true and BattleTimeline.HP_FLICKER_TICKS or 0
+  local elapsed = cue.elapsed --[[@as integer]]
+  local drained = math.max(0, elapsed - flickerTicks)
+  local value = from + math.floor((to - from) * math.min(1, drained / duration) + 0.5)
+  if drained >= duration then
+    value = to
+  end
+  if shown ~= nil then
+    shown.hp = value
+    if cue.flicker == true then
+      local toggles = cue.flickerToggles --[[@as integer]]
+      if toggles < 6 and elapsed == toggles * 3 + 1 then
+        shown.visible = not shown.visible
+        cue.flickerToggles = toggles + 1
+      elseif elapsed >= flickerTicks then
+        shown.visible = true
+      end
+    end
+  end
+  return drained >= duration
+end
+
+-- A narration cue may carry concurrent companions: a health-box exit
+-- (HealthbarSlideOut issued with the print) and a health drain (a
+-- PrintMessage followed by UpdateHealthBar before any Wait, which the
+-- controller starts on the printer's frame). The cue releases once the
+-- printer and every companion finish, as the script's next Wait does.
 local function tickMessageCue(self, cue, deps)
   local slideDone = tickHealthBoxExit(self, cue)
+  local health = cue.health --[[@as table<string, unknown>?]]
+  local healthDone = true
+  if health ~= nil and health.done ~= true then
+    health.elapsed = health.elapsed --[[@as integer]] + 1
+    health.done = tickHpCue(self, health)
+    healthDone = health.done == true
+  end
   local previousHold = cue.hold
-  local messageDone = tickMessage(self, cue, deps.printerCallback)
-  if not slideDone then
+  local messageDone = tickMessage(self, cue, deps.printerCallback, deps.soundComplete)
+  if not slideDone or not healthDone then
     cue.hold = previousHold
   end
-  return slideDone and messageDone
+  return slideDone and healthDone and messageDone
 end
 
 local function tickSoundCue(_, cue, deps)
@@ -9112,41 +9398,6 @@ local function tickFormChangeCue(self, cue)
   return elapsed >= 16
 end
 
-local function tickHpCue(self, cue)
-  local shown = self:_shown(cue.combatant --[[@as integer]])
-  local from = cue.from --[[@as integer]]
-  local to = cue.to --[[@as integer]]
-  local duration = cue.duration --[[@as integer]]
-  local progress = math.min(1, cue.elapsed --[[@as integer]] / math.max(1, duration))
-  local value = from + math.floor((to - from) * progress + 0.5)
-  if
-    cue.elapsed --[[@as integer]]
-    >= duration
-  then
-    value = to
-  end
-  if shown ~= nil then
-    shown.hp = value
-    if cue.flicker == true then
-      local toggles = cue.flickerToggles --[[@as integer]]
-      if
-        toggles < 6
-        and cue.elapsed --[[@as integer]]
-          == toggles * 3 + 1
-      then
-        shown.visible = not shown.visible
-        cue.flickerToggles = toggles + 1
-      elseif
-        cue.elapsed --[[@as integer]]
-        >= 17
-      then
-        shown.visible = true
-      end
-    end
-  end
-  return cue.elapsed --[[@as integer]] >= math.max(duration, cue.flicker == true and 17 or 0)
-end
-
 local function tickHitCue(_, cue)
   return cue.elapsed --[[@as integer]] >= BattleTimeline.HIT_TICKS
 end
@@ -9443,9 +9694,6 @@ local function tickExpCue(self, cue)
     >= cue.soundStopTicks --[[@as integer]]
   then
     emitSound(self, { kind = "stop-effect", voiceKey = cue.soundKey })
-    if cue.levelUp ~= nil then
-      emitSound(self, effectCue(BattleAudio.SINK_SOUNDS.experienceMax))
-    end
     return true
   end
   return false
@@ -9593,6 +9841,46 @@ end
 
 TICK_CUE_HANDLERS["parallel"] = tickParallelCue
 
+-- Tick handlers for the experience-bar completion cues.
+do
+  local ExperienceCues = {}
+
+  -- Task_ExpBarFullFlash: the box palette blends toward RGB(5,29,28) up by
+  -- two per frame to ten and back down to zero, restores its palette on the
+  -- next frame, and Task_PlayExpBarFullFlash reports completion one frame
+  -- after that.
+  ---@param self BattleTimeline
+  ---@param cue table<string, unknown> full-bar flash under advancement
+  ---@return boolean finished
+  function ExperienceCues.expFlash(self, cue)
+    local elapsed = cue.elapsed --[[@as integer]]
+    local shown = self:_shown(cue.combatant --[[@as integer]])
+    if shown ~= nil then
+      local coefficient = elapsed <= 5 and 2 * elapsed or 20 - 2 * elapsed
+      shown.hudFlash = coefficient > 0 and coefficient or nil
+    end
+    return elapsed >= 12
+  end
+
+  TICK_CUE_HANDLERS["exp-flash"] = ExperienceCues.expFlash
+
+  -- BattleController_EmitRefreshHealthbar after the level-up effects: the
+  -- box prints its new level and keeps any full gauge it already drew.
+  ---@param self BattleTimeline
+  ---@param cue table<string, unknown> level refresh under advancement
+  ---@return boolean finished
+  function ExperienceCues.levelRefresh(self, cue)
+    local shown = self:_shown(cue.combatant --[[@as integer]])
+    if shown ~= nil then
+      shown.level = cue.level
+      shown.expGaugeFull = cue.gauge == true or nil
+    end
+    return true
+  end
+
+  TICK_CUE_HANDLERS["level-refresh"] = ExperienceCues.levelRefresh
+end
+
 -- Advances the player by accepted presentation seconds. Only whole
 -- source ticks run cues, one cue at a time; a cue needing an
 -- unavailable image holds the clock without advancing.
@@ -9738,31 +10026,42 @@ function BattleTimeline:ack()
   if current.kind ~= "message" then
     return false, false
   end
-  local pages = current.pages --[[@as string[] ]]
-  local page = pages[
-    current.page --[[@as integer]] or 1
-  ] or ""
-  local total = current.glyphTotal
-  if type(total) ~= "number" then
-    total = 0
-    for _ in Utf8Glyphs.iter(page) do
-      total = total + 1
-    end
+  -- A scrolling window or a printer control at the cursor keeps the
+  -- printer busy: the edge is consumed without effect.
+  if current.scrollRemaining ~= nil then
+    return true, false
   end
-  if (current.revealedCount or 0) < total then
-    current.revealedCount = total
+  local pages = current.pages --[[@as BattleStagedText.Page[] ]]
+  local page = pages[
+    current.page --[[@as integer]]
+  ].text
+  local glyphs = {}
+  for char in Utf8Glyphs.iter(page) do
+    glyphs[#glyphs + 1] = char
+  end
+  local revealed = current.revealedCount or 0
+  local boundary = #glyphs
+  local controls = current.printerControls --[[@as table<integer, table<string, unknown>>?]]
+  local pending = controls ~= nil and controls[current.printerControlIndex or 1] or nil
+  if pending ~= nil then
+    local at = pending.glyphIndex --[[@as integer]]
+    if at <= revealed then
+      return true, false
+    end
+    -- Acceleration prints up to the next control, never past it.
+    boundary = math.min(boundary, at)
+  end
+  if revealed < boundary then
+    current.revealedCount = boundary
     current.delayCounter = 0
-    self._message = page
+    self._message = table.concat(glyphs, "", 1, boundary)
     return true, false
   end
   if
     current.page --[[@as integer]]
     < #pages
   then
-    current.page = current.page --[[@as integer]] + 1
-    current.hold = 0
-    current.revealedCount = 0
-    current.delayCounter = 0
+    Printer.turnPage(current)
     return true, false
   end
   if current.ackable == true then
@@ -9780,9 +10079,6 @@ function BattleTimeline:ack()
   -- WaitButtonABTime-style hold ends early on acknowledgement.
   if current.ackSkipsHold == true and (current.slideCombatant == nil or current.slideDone == true) then
     current.hold = current.holdTicks --[[@as integer]]
-  elseif current.holdTicks == nil then
-    -- Ordinary narration keeps its existing fast-forward behavior.
-    current.hold = BattleTimeline.PAGE_TURN_TICKS
   end
   return true, false
 end
@@ -9967,6 +10263,13 @@ function BattleTimeline:message()
   return self._message
 end
 
+-- Pixels the displayed page has scrolled up while a \f scroll runs; the
+-- page's next line enters from below once it reaches a full line.
+---@return integer upward text offset inside the message window
+function BattleTimeline:messageScroll()
+  return self._messageScroll
+end
+
 ---@return integer stable identity of the displayed narration
 function BattleTimeline:messageId()
   return self._messageId
@@ -10022,36 +10325,9 @@ function BattleTimeline:announce(text, ackable, holdTicks, printerControls)
       "announced holds stay finite nonnegative integers"
     )
   end
+  local pages = BattleStagedText.pages(text)
   if printerControls ~= nil then
-    local glyphTotal = 0
-    for _ in Utf8Glyphs.iter(text) do
-      glyphTotal = glyphTotal + 1
-    end
-    local previousBoundary = 0
-    for index, control in ipairs(printerControls) do
-      local boundary = assert(control.glyphIndex, "printer controls carry a glyph boundary")
-      assert(
-        type(boundary) == "number" and boundary % 1 == 0 and boundary >= previousBoundary and boundary <= glyphTotal,
-        "printer control boundaries stay ordered within the announced message"
-      )
-      previousBoundary = boundary
-      if control.kind == "pause" then
-        local updates = assert(control.updates, "printer pauses carry their update count")
-        assert(
-          type(updates) == "number" and updates % 1 == 0 and updates >= 0,
-          "printer pauses use whole non-negative updates"
-        )
-      elseif control.kind == "callback" then
-        local callback = assert(control.callback, "printer callbacks carry their source id")
-        assert(
-          type(callback) == "number" and callback % 1 == 0 and callback >= 1 and callback <= 5,
-          "printer callback ids stay within the EvolutionScene callback table"
-        )
-        assert(control.wait == (callback == 1 or callback == 2), "source callback waits match their callback ids")
-      else
-        error("unsupported announced printer control " .. tostring(control.kind) .. " at " .. tostring(index), 0)
-      end
-    end
+    Printer.assertControls(text, printerControls)
   end
   self._messageSeq = self._messageSeq + 1
   local id = self._messageSeq
@@ -10059,7 +10335,7 @@ function BattleTimeline:announce(text, ackable, holdTicks, printerControls)
     kind = "message",
     text = text,
     id = id,
-    pages = paginate(text),
+    pages = pages,
     page = 1,
     revealed = 0,
     hold = 0,

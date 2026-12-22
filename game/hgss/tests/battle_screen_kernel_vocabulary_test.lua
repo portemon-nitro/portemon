@@ -302,30 +302,8 @@ function T.mimic_names_the_learned_move()
   Assert.isTrue(messages:find("LEAD learned GROWL!", 1, true) ~= nil, "Mimic names the learned move: " .. messages)
 end
 
-function T.self_inflicted_faint_hides_its_battler()
-  local timeline = BattleTimeline.new({})
-  timeline:reset(openingView())
-  timeline:present(packet(1, { event("fainted", { target = 1 }, { [1] = 0, [3] = 57 }) }))
-  local messages = collectMessages(timeline)
-  Assert.isTrue(messages:find("LEAD", 1, true) ~= nil, "the faint names its battler: " .. messages)
-  Assert.isTrue(
-    messages:find("unrepresentable", 1, true) == nil,
-    "a self-inflicted faint never shows the placeholder: " .. messages
-  )
-  local shown = nil
-  for _, battler in ipairs(timeline:battlers()) do
-    if battler.combatant == 1 then
-      shown = battler
-    end
-  end
-  Assert.notNil(shown, "the fainted battler still plays")
-  Assert.isFalse(shown.visible, "a self-inflicted faint hides its battler")
-  assertNoPlaceholder(timeline, "fainted")
-end
-
-function T.replacement_switch_reveals_its_arrival()
-  local timeline = BattleTimeline.new({})
-  timeline:reset(openingView())
+---@return table detached dynamic view with the lead withdrawn and its reserve active
+local function arrivedView()
   local after = openingView()
   after.own = {
     {
@@ -361,6 +339,13 @@ function T.replacement_switch_reveals_its_arrival()
       experience = 7000,
     },
   }
+  return after
+end
+
+function T.replacement_switch_reveals_its_arrival()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  local after = arrivedView()
   timeline:present(packet(1, { event("switch", { position = 1, from = 1, to = 2 }, { [1] = 0, [3] = 57 }) }, after))
   drain(timeline)
   -- The screen reconciles against timeline order, which the reveal cue
@@ -382,6 +367,52 @@ function T.replacement_switch_reveals_its_arrival()
   Assert.isFalse(states[1], "the departed battler stays hidden")
   Assert.isTrue(states[2] == true, "the replacement reveals once its cue drains")
   assertNoPlaceholder(timeline, "switch")
+end
+
+-- subscript_0175_PivotMove then FaintAfterMove: a U-turn knockout keeps
+-- the felled foe on the field through the pivot prompt; the user goes
+-- back and its replacement arrives before the foe faints.
+function T.knockout_pivot_sends_in_before_the_felled_foe_faints()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  local felled = openingView()
+  felled.foes[1].hp = 0
+  timeline:present(packet(1, { event("switch-ready", { departing = 1, position = 1 }, { [1] = 52, [3] = 0 }) }, felled))
+  drain(timeline)
+  local function visibility()
+    local states = {}
+    for _, battler in ipairs(timeline:battlers()) do
+      states[battler.combatant] = battler.visible
+    end
+    return states
+  end
+  Assert.isTrue(visibility()[3] == true, "the felled foe holds the field through the pivot prompt")
+  local arrival = event("switch", { position = 1, from = 1, to = 2 }, { [1] = 52, [2] = 40, [3] = 0 })
+  local faint = event("faint", { combatant = 3, position = 2 }, { [2] = 40, [3] = 0 })
+  faint.sequence = 2
+  local after = arrivedView()
+  after.foes[1].hp = 0
+  after.foes[1].active = false
+  timeline:present(packet(2, { arrival, faint }, after))
+  local revealedAt, faintedAt = nil, nil
+  for tick = 1, 1200 do
+    local states = visibility()
+    if revealedAt == nil and states[2] == true then
+      revealedAt = tick
+    end
+    if faintedAt == nil and states[3] == false then
+      faintedAt = tick
+    end
+    if timeline:settled() then
+      break
+    end
+    timeline:update(TICK, function(_)
+      return true
+    end)
+  end
+  Assert.notNil(revealedAt, "the replacement arrives")
+  Assert.notNil(faintedAt, "the felled foe faints")
+  Assert.isTrue(revealedAt < faintedAt, "the replacement arrives before the felled foe faints")
 end
 
 function T.accounting_events_stay_silent()
@@ -468,6 +499,77 @@ function T.marking_moves_narrate_both_battlers()
   )
   assertNoPlaceholder(timeline, "identified")
   assertNoPlaceholder(timeline, "aimed")
+end
+
+---@param timeline table cue player under test driving
+---@param combatant integer displayed battler under lookup
+---@return integer shown health of the battler
+local function shownHp(timeline, combatant)
+  for _, battler in ipairs(timeline:battlers()) do
+    if battler.combatant == combatant then
+      return battler.hp
+    end
+  end
+  error("the battler still plays", 0)
+end
+
+-- subscript_0083_CheckDestinyBondGrudge prints the took-down line
+-- (msg 391-397 by fainted and attacker sides) before the attacker's
+-- no-blink bar drain.
+function T.destiny_bond_names_both_battlers_before_the_attacker_drains()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  local faint = event("faint", { combatant = 1 }, { [1] = 0, [3] = 0 })
+  faint.sequence = 2
+  timeline:present(packet(1, {
+    event("destiny-bond", { combatant = 3, target = 1, damage = 52, noBlink = true }, { [1] = 0, [3] = 0 }),
+    faint,
+  }))
+  local line = "The wild FOE took\nLEAD down with it!"
+  -- UPDATE_HP follows the PrintMessage with no Wait: the drain runs
+  -- while the line prints, and the Wait behind UpdateHealthBar holds the
+  -- faint animation until both the printer and the bar finish.
+  local drainedWhilePrinting = false
+  local started = false
+  local released = nil
+  for _ = 1, 600 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    local printing = timeline:message() ~= line and line:sub(1, #timeline:message()) == timeline:message()
+    if timeline:messageActive() and timeline:message() ~= "" then
+      started = true
+      if printing and shownHp(timeline, 1) < 52 then
+        drainedWhilePrinting = true
+      end
+    elseif started and released == nil then
+      released = { message = timeline:message(), hp = shownHp(timeline, 1) }
+      break
+    end
+  end
+  Assert.isTrue(drainedWhilePrinting, "the attacker's bar drains while the took-down line prints")
+  Assert.notNil(released, "the took-down line releases to the faint")
+  Assert.equal(released.message, line, "the faint waits for the whole took-down line")
+  Assert.equal(released.hp, 0, "the faint waits for the attacker's bar to empty")
+  drain(timeline)
+  Assert.equal(shownHp(timeline, 1), 0, "the attacker's bar drains to zero")
+  assertNoPlaceholder(timeline, "destiny-bond")
+end
+
+-- subscript_0083_CheckDestinyBondGrudge prints msg 568-570 naming the
+-- attacker and the move Grudge emptied.
+function T.grudge_names_the_attacker_and_its_emptied_move()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  timeline:present(
+    packet(1, { event("grudge", { combatant = 1, target = 3, move = "TACKLE" }, { [1] = 0, [3] = 57 }) })
+  )
+  local messages = collectMessages(timeline)
+  Assert.isTrue(
+    messages:find("The wild FOE’s\nTackle lost all its PP due to the grudge!", 1, true) ~= nil,
+    "Grudge names the attacker and its emptied move: " .. messages
+  )
+  assertNoPlaceholder(timeline, "grudge")
 end
 
 return { tests = T }

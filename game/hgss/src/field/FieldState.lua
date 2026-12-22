@@ -105,6 +105,7 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _entryFade StandardFade? one-shot covered-entry reveal, nil when inactive or complete
 ---@field _entryAccumulator number source-frame time held for the covered-entry reveal
 ---@field _incomingCallStartTick integer? field fixed tick when the current ring first published a caller
+---@field _presentedCallRing FieldCallNoticeRenderer.RingHit? the ringing icon's touch region as the last frame drew it
 ---@field _shortcutTabPresses table<string, integer|"running_shoes"> the closed-menu shortcut each pressed pointer holds
 ---@field _menuPresses table<string, integer> the closed-menu button press each pointer holds, by plan revision
 ---@field _suppressedHudPointers table<string, boolean> invalidated HUD pointers consumed until their physical release
@@ -209,6 +210,7 @@ function FieldState.new(game, options)
     _entryFade = options.initialFadeIn == true and StandardFade.new({ direction = "in", color = 0 }) or nil,
     _entryAccumulator = 0,
     _incomingCallStartTick = nil,
+    _presentedCallRing = nil,
     _shortcutTabPresses = {},
     _menuPresses = {},
     _suppressedHudPointers = {},
@@ -2683,9 +2685,9 @@ end
 -- tick since the notice appeared, so the draw never advances timing. The
 -- source shows this on the touchscreen menu, which this host has no
 -- auxiliary surface for, so it presents over the field itself. Modal
--- application surfaces own the frame instead, and nothing is retained, so
--- hiding, closing, or disposal clears the notice by itself. No audio or
--- call policy lives here.
+-- application surfaces own the frame instead, and only the drawn ring's
+-- touch region is retained (until the next frame), so hiding, closing, or
+-- disposal clears the notice by itself. No audio or call policy lives here.
 ---@param resources FieldPresentationResources
 ---@param hostStatus table<string, unknown>?
 function FieldState:_drawIncomingCallNotice(resources, hostStatus)
@@ -2729,7 +2731,7 @@ function FieldState:_drawIncomingCallNotice(resources, hostStatus)
   if startTick ~= nil and session ~= nil then
     tick = session.tick - startTick
   end
-  resources:callNoticeRenderer():draw(notice, tick, viewport.referenceFrame)
+  self._presentedCallRing = resources:callNoticeRenderer():draw(notice, tick, viewport.referenceFrame)
 end
 
 -- Arms the incoming-call notice clock when the coordinator first publishes a
@@ -3051,6 +3053,7 @@ function FieldState:draw()
   local resources = assert(self.presentationResources, "field presentation resources are unavailable")
   self._presentedClosedHudPlan = nil
   self._presentedClosedHudRevision = self._closedHudRevision or 0
+  self._presentedCallRing = nil
   local width = self.runtime.viewport.width
   local height = self.runtime.viewport.height
   -- The draw's settled topology: read once for the geometry sync below and
@@ -4621,6 +4624,39 @@ function FieldState:_pressClosedHud(source, x, y)
   return true
 end
 
+-- A fresh press on the presented ringing Pokegear icon answers the call the
+-- way the source touchscreen menu reacts to a new touch inside its icon
+-- hitbox: it sends the same Action edge the button answers with, so the
+-- session's one answer path admits or ignores it. The gesture tail stays
+-- consumed until its physical release.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@return boolean consumed
+function FieldState:_pressCallRing(source, x, y)
+  local ring = self._presentedCallRing
+  if ring == nil then
+    return false
+  end
+  local logicalX, logicalY = LayoutGeometry.hostToLogical(ring.placement, x, y)
+  if logicalX == nil or logicalY == nil or not LayoutGeometry.containsPoint(ring.rect, logicalX, logicalY) then
+    return false
+  end
+  local runtime = assert(self.runtime, "a presented ring belongs to a live runtime")
+  ---@type { notification: fun(self: table<string, unknown>): unknown }?
+  local calls = runtime.incomingCalls
+  if calls == nil or type(calls:notification()) ~= "table" or not self:_hudMenuOwnersClear() then
+    return false
+  end
+  local input = runtime.input
+  input:pressAction(source)
+  input:releaseAction(source)
+  local _, _, suppressed = hudCaptures(self)
+  suppressed[source] = true
+  self:_emitHaptic("accept", dialogueHapticSource(source))
+  return true
+end
+
 -- A captured HUD gesture owns its pointer until release: moves never leak
 -- into the field pointer lane. Suppressed tails of invalidated gestures
 -- stay consumed without touching the field.
@@ -4693,6 +4729,7 @@ function FieldState:_cancelHudCaptures()
   self._closedHudRevision = (self._closedHudRevision or 0) + 1
   self._presentedClosedHudPlan = nil
   self._presentedClosedHudRevision = self._closedHudRevision
+  self._presentedCallRing = nil
   local menuPresses, tabPresses, suppressed = hudCaptures(self)
   local runtime = self.runtime
   local input = runtime ~= nil and runtime.input or nil
@@ -5825,6 +5862,9 @@ local function dispatchFieldPointer(self, kind, source, x, y, forTouch, ignoreMo
   if signpost(self, source, x, y, forTouch) then
     return true
   end
+  if kind == "down" and self:_pressCallRing(source, x, y) then
+    return true
+  end
   local hud = kind == "down" and self._pressClosedHud
     or kind == "move" and self._moveClosedHud
     or self._releaseClosedHud
@@ -5929,6 +5969,7 @@ function FieldState:dispose()
   self._entryFade = nil
   self._entryAccumulator = 0
   self._incomingCallStartTick = nil
+  self._presentedCallRing = nil
   -- The retained lane descriptor only borrows live scene and coverage
   -- owners for the last ordinary draw; dropping it releases those
   -- references with the state instead of pinning a replaced map.

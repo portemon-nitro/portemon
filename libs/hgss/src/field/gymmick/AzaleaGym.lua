@@ -446,21 +446,15 @@ function AzaleaGym:start(selector)
   self._spiderZ = self._arrivalNode[2] * AzaleaGym.UNITS_PER_TILE
   self._player:beginTransport()
   self._partnerId = self._actors:partnerId()
-  -- The source's held movement is one cosmetic step in the travel direction,
-  -- started on the ride's own first frame: the coordinate event that started
-  -- the script settles its arrival tile in the same tick and must find an idle
-  -- player there. A rider already standing on the spider's own node has
-  -- nothing to step onto, so the ride carries them straight away instead of
-  -- walking them off the node and back.
+  -- The source's held movement is one unconditional step in the travel
+  -- direction, started on the ride's own first frame: the coordinate event
+  -- that started the script settles its arrival tile in the same tick and must
+  -- find an idle player there. A forward rider steps north onto the spider's
+  -- node; a reversed rider steps south off it onto the tile it rides on.
   self._stepDirection = reversed and "south" or "north"
   self._stepTicks = 0
   self._stepDuration = MovementCalibration.actionTicks({ action = "walk", speed = "normal" })
-  local player = self._player
-  if player.fieldX == self._arrivalNode[1] and player.fieldZ == self._arrivalNode[2] then
-    self._phase = "starting"
-  else
-    self._phase = "boarding"
-  end
+  self._phase = "boarding"
   return true
 end
 
@@ -548,12 +542,11 @@ local function advanceMotion(self)
   self._spiderZ = self._spiderZ + self._segmentZ
 end
 
--- Carry both riders: the player sits on the spider and the visible follower
--- rides one tile behind in the source's own offset.
--- The follower rides one tile behind the spider in the source's own offset
--- (FollowMon position = spider position + 1 - playerZOffset tiles in Z). It is
--- carried as a presentation displacement from its own committed tile: the ride
--- never changes the follower's logical placement or occupancy.
+-- Carry both riders in the source's own Z offsets: the player rides at the
+-- spider position + playerZOffset tiles and the visible follower at the spider
+-- position + 1 - playerZOffset tiles, so the two are always one tile apart.
+-- The follower is carried as a presentation displacement from its own
+-- committed tile: the ride never changes its logical placement or occupancy.
 ---@param self AzaleaGym
 local function carryRiders(self)
   local player = self._player
@@ -562,9 +555,9 @@ local function carryRiders(self)
   local localX = self._spiderX / AzaleaGym.UNITS_PER_TILE - origin.x
   local localZ = self._spiderZ / AzaleaGym.UNITS_PER_TILE - origin.z
   local worldX, worldZ = FieldGrid.tileCenterToWorld(localX, localZ)
-  player:applyTransportPose(worldX, player.worldY, worldZ)
-  -- The prop rides with its rider at the node's north edge, half a tile from
-  -- the rider's own tile centre (see SPIDER_OFFSET_Z).
+  player:applyTransportPose(worldX, player.worldY, worldZ + self._playerZOffset)
+  -- The prop rides at the node's north edge, half a tile from the spider
+  -- position's tile centre (see SPIDER_OFFSET_Z).
   self._spiderWorldX, self._spiderWorldY = worldX, player.worldY
   self._spiderWorldZ = worldZ - AzaleaGym.SPIDER_OFFSET_Z
   local partnerId = self._partnerId

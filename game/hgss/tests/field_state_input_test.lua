@@ -10,6 +10,7 @@ local BagScreenState = require("game.hgss.src.field.BagScreenState")
 local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
+local PixelScale = require("libs.ui.src.PixelScale")
 local HgssInputBindings = require("libs.hgss.src.ui.HgssInputBindings")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local InactiveMonNaming = require("tests.support.InactiveMonNaming")
@@ -34,6 +35,8 @@ local function stateWithInput(calls)
     "releaseMenu",
     "pressRegisteredSlot",
     "releaseRegisteredSlot",
+    "pressAction",
+    "releaseAction",
   }) do
     input[name] = function(_, ...)
       calls[#calls + 1] = { name, ... }
@@ -340,6 +343,63 @@ function T.closed_menu_tab_presses_hold_their_registered_slot()
     { "pointerUp", "mouse:1", 12, 34 },
     { "pointerDown", "mouse:1", 210, 70 },
   })
+end
+
+-- A fresh press on the presented ringing Pokegear icon answers the call
+-- through the same Action edge the button sends, and its gesture tail never
+-- reaches the field pointer. A press that misses the icon, lands after the
+-- ring went quiet, or lands while another owner holds the field stays an
+-- ordinary field pointer.
+function T.a_press_on_the_presented_ringing_icon_sends_one_action_edge()
+  local calls = {}
+  local state = stateWithInput(calls)
+  local ringing = true
+  state.runtime.incomingCalls = {
+    notification = function()
+      return ringing and { name = "MOM" } or false
+    end,
+  }
+  local ownersClear = true
+  state._hudMenuOwnersClear = function()
+    return ownersClear
+  end
+  state._presentedCallRing = {
+    placement = assert(PixelScale.placeFixed({ x = 0, y = 0, width = 512, height = 384 }, 256, 192)),
+    rect = { x = 16, y = 142, width = 60, height = 32 },
+  }
+
+  state:touchpressed(1, 40, 290)
+  state:touchmoved(1, 300, 200)
+  state:touchreleased(1, 300, 200)
+  state:mousepressed(150, 346, 1)
+  state:mousereleased(150, 346, 1)
+  Assert.deepEqual(calls, {
+    { "pressAction", "touch:1" },
+    { "releaseAction", "touch:1" },
+    { "pressAction", "mouse:1" },
+    { "releaseAction", "mouse:1" },
+  }, "each press on the ringing icon answers once and consumes its tail")
+
+  for index = #calls, 1, -1 do
+    calls[index] = nil
+  end
+  state:mousepressed(200, 100, 1)
+  state:mousereleased(200, 100, 1)
+  ownersClear = false
+  state:mousepressed(40, 290, 1)
+  state:mousereleased(40, 290, 1)
+  ownersClear = true
+  ringing = false
+  state:mousepressed(40, 290, 1)
+  state:mousereleased(40, 290, 1)
+  Assert.deepEqual(calls, {
+    { "pointerDown", "mouse:1", 200, 100 },
+    { "pointerUp", "mouse:1", 200, 100 },
+    { "pointerDown", "mouse:1", 40, 290 },
+    { "pointerUp", "mouse:1", 40, 290 },
+    { "pointerDown", "mouse:1", 40, 290 },
+    { "pointerUp", "mouse:1", 40, 290 },
+  }, "misses, held fields, and quiet rings stay ordinary field pointers")
 end
 
 function T.typed_text_reaches_input_only_while_a_naming_screen_is_active()

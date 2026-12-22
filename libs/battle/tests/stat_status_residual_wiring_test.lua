@@ -1430,13 +1430,40 @@ function T.destiny_bond_faints_its_attacker_and_grudge_empties_the_knocking_move
   local bondScenario = duelScenario({ bonded, attacker }, {}, {})
   bondScenario.moveFacts.TACKLE.accuracy = 100
   local bondSession = contracts.Battle.newSession(bondScenario, nativeContent())
-  local bondTurn = playTurn(
+  local bondTurn, bondEvents = playTurn(
     bondSession,
     strikeAnswer({
       alpha = { slot = 0, target = SessionFixture.positionTarget(1) },
       beta = { slot = 0, target = SessionFixture.positionTarget(1) },
     })
   )
+  -- The bonded user moves first, so it leads the faint sweep; its
+  -- CheckDestinyBondGrudge subscript still faints the attacker before the
+  -- user's own faint.
+  local faintOrder = {}
+  for _, event in ipairs(bondEvents) do
+    if event.kind == "faint" then
+      faintOrder[#faintOrder + 1] = (event.payload --[[@as table<string, unknown>]]).combatant
+    end
+  end
+  Assert.deepEqual(faintOrder, { 10, 9 }, "the attacker taken down faints before the bonded user")
+  -- subscript_0083_CheckDestinyBondGrudge prints the took-down line and
+  -- drains the attacker's bar without a blink ahead of its faint.
+  local reactionOrder = {}
+  for _, event in ipairs(bondEvents) do
+    local payload = event.payload --[[@as table<string, unknown>]]
+    if event.kind == "destiny-bond" then
+      reactionOrder[#reactionOrder + 1] = "destiny-bond"
+      Assert.equal(payload.combatant, 9, "Destiny Bond names its fainted user")
+      Assert.equal(payload.target, 10, "Destiny Bond names the attacker it takes down")
+      Assert.isTrue(payload.noBlink == true, "the taken-down attacker's bar drains without a blink")
+      local observation = event.observation --[[@as table<string, unknown>]]
+      Assert.equal((observation.hp --[[@as table<integer, integer>]])[10], 0, "the attacker's bar drains to zero")
+    elseif event.kind == "faint" then
+      reactionOrder[#reactionOrder + 1] = "faint:" .. tostring(payload.combatant)
+    end
+  end
+  Assert.deepEqual(reactionOrder, { "destiny-bond", "faint:10", "faint:9" }, "the took-down line precedes both faints")
   Assert.equal(bondTurn.status, "ended", "Destiny Bond ends the one-on-one battle")
   Assert.equal(combatantOf(bondSession:capture(), 9).hp, 0, "Destiny Bond's user faints")
   Assert.equal(combatantOf(bondSession:capture(), 10).hp, 0, "Destiny Bond also faints its attacker")
@@ -1448,7 +1475,7 @@ function T.destiny_bond_faints_its_attacker_and_grudge_empties_the_knocking_move
   local grudgeScenario = duelScenario({ cursed, user }, {}, {})
   grudgeScenario.moveFacts.TACKLE.accuracy = 100
   local grudgeSession = contracts.Battle.newSession(grudgeScenario, nativeContent())
-  local grudgeTurn = playTurn(
+  local grudgeTurn, grudgeEvents = playTurn(
     grudgeSession,
     strikeAnswer({
       alpha = { slot = 0, target = SessionFixture.positionTarget(1) },
@@ -1457,6 +1484,153 @@ function T.destiny_bond_faints_its_attacker_and_grudge_empties_the_knocking_move
   )
   Assert.equal(grudgeTurn.status, "ended", "Grudge resolves the knockout in the one-on-one battle")
   Assert.equal(combatantOf(grudgeSession:capture(), 12).mon.moves[1].pp, 0, "Grudge drains Tackle's power points")
+  local grudgeOrder = {}
+  for _, event in ipairs(grudgeEvents) do
+    local payload = event.payload --[[@as table<string, unknown>]]
+    if event.kind == "grudge" then
+      grudgeOrder[#grudgeOrder + 1] = "grudge"
+      Assert.equal(payload.combatant, 11, "Grudge names its fainted user")
+      Assert.equal(payload.target, 12, "Grudge names the attacker losing PP")
+      Assert.equal(payload.move, "TACKLE", "Grudge names the emptied move")
+    elseif event.kind == "faint" then
+      grudgeOrder[#grudgeOrder + 1] = "faint:" .. tostring(payload.combatant)
+    end
+  end
+  Assert.deepEqual(grudgeOrder, { "grudge", "faint:11" }, "the grudge line precedes the user's faint")
+  grudgeSession:dispose()
+end
+
+---@param events table[] emitted turn events under inspection
+---@return string[] reaction, faint, and pivot milestones in emission order
+local function pivotReactionOrder(events)
+  local order = {}
+  for _, event in ipairs(events) do
+    local payload = event.payload --[[@as table<string, unknown>]]
+    if event.kind == "destiny-bond" or event.kind == "grudge" or event.kind == "switch-ready" then
+      order[#order + 1] = event.kind
+    elseif event.kind == "faint" then
+      order[#order + 1] = "faint:" .. tostring(payload.combatant)
+    elseif event.kind == "switch" then
+      order[#order + 1] = "switch:" .. tostring(payload.from) .. ">" .. tostring(payload.to)
+    end
+  end
+  return order
+end
+
+---@param session table live session suspended on its pivot prompt
+---@param frame table waiting frame carrying the pivot prompt
+---@param reserve integer benched reserve the pivot sends in
+---@return table frame after the pivot turn settles
+---@return table[] events emitted while it settled
+local function commitPivot(session, frame, reserve)
+  Assert.equal(#frame.request.requests, 1, "the pivot prompts its one user")
+  local request = frame.request.requests[1]
+  local ok, err = session:submit(SessionFixture.replyFor(request, { SessionFixture.switchChoice(request.actors[1], reserve) }))
+  Assert.isTrue(ok, "the pivot replacement is accepted")
+  Assert.isNil(err, "the accepted pivot has no input error")
+  return collectTurn(session)
+end
+
+-- subscript_0175_PivotMove then FaintAfterMove: a U-turn that fells a
+-- foe whose party still stands goes back first; the replacement
+-- arrives, and only then does the felled foe faint and its trainer
+-- choose a replacement.
+function T.u_turn_knockout_pivots_before_the_felled_foe_faints()
+  local contracts = SessionFixture.sessionContracts()
+  local felled = movesetCombatant(61, 601, { moveSlot("SPLASH", 40) })
+  felled.mon.condition.currentHp = 1
+  local user = movesetCombatant(62, 611, { moveSlot("U_TURN", 20) })
+  local scenario = duelScenario(
+    { felled, user },
+    { movesetCombatant(63, 621, { moveSlot("TACKLE", 35) }) },
+    { movesetCombatant(64, 631, { moveSlot("TACKLE", 35) }) }
+  )
+  scenario.moveFacts.U_TURN.power = 10
+  scenario.moveFacts.U_TURN.accuracy = 100
+  local session = contracts.Battle.newSession(scenario, nativeContent())
+  local pivotFrame, strikeEvents = playTurn(
+    session,
+    strikeAnswer({
+      alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
+      beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+    })
+  )
+  Assert.equal(pivotFrame.status, "waiting", "the knockout pivot asks for its replacement")
+  Assert.deepEqual(pivotReactionOrder(strikeEvents), { "switch-ready" }, "the felled foe stays up through the prompt")
+  Assert.equal(combatantOf(session:capture(), 61).hp, 0, "the felled foe holds the field at zero HP")
+  local settled, arrivalEvents = commitPivot(session, pivotFrame, 64)
+  Assert.deepEqual(
+    pivotReactionOrder(arrivalEvents),
+    { "switch:62>64", "faint:61" },
+    "the replacement arrives before the felled foe faints"
+  )
+  Assert.equal(settled.status, "waiting", "the felled foe's trainer chooses next")
+  Assert.equal(settled.request.requests[1].controller, "alpha", "the felled foe's side owes the replacement")
+  session:dispose()
+end
+
+-- subscript_0175_PivotMove: a U-turn that fells a bonded foe with
+-- benched allies on both sides runs Destiny Bond inside the pivot
+-- subscript, so the user falls and never goes back; the bonded foe
+-- faints behind it. Grudge prints ahead of the cursed foe's faint.
+function T.u_turn_knockouts_run_destiny_bond_and_grudge()
+  local contracts = SessionFixture.sessionContracts()
+  local bonded = movesetCombatant(51, 501, { moveSlot("DESTINY_BOND", 5) })
+  bonded.mon.condition.currentHp = 1
+  local pivot = movesetCombatant(52, 511, { moveSlot("U_TURN", 20) })
+  local bondScenario = duelScenario(
+    { bonded, pivot },
+    { movesetCombatant(53, 521, { moveSlot("TACKLE", 35) }) },
+    { movesetCombatant(54, 531, { moveSlot("TACKLE", 35) }) }
+  )
+  bondScenario.moveFacts.U_TURN.power = 10
+  bondScenario.moveFacts.U_TURN.accuracy = 100
+  local bondSession = contracts.Battle.newSession(bondScenario, nativeContent())
+  local _, bondEvents = playTurn(
+    bondSession,
+    strikeAnswer({
+      alpha = { slot = 0, target = SessionFixture.positionTarget(1) },
+      beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+    })
+  )
+  Assert.deepEqual(
+    pivotReactionOrder(bondEvents),
+    { "destiny-bond", "faint:52", "faint:51" },
+    "Destiny Bond fells the pivot user before the bonded foe faints, and the user never goes back"
+  )
+  bondSession:dispose()
+
+  local cursed = movesetCombatant(55, 541, { moveSlot("GRUDGE", 5) })
+  cursed.mon.condition.currentHp = 1
+  local user = movesetCombatant(56, 551, { moveSlot("U_TURN", 20) })
+  local grudgeScenario = duelScenario(
+    { cursed, user },
+    { movesetCombatant(57, 561, { moveSlot("TACKLE", 35) }) },
+    { movesetCombatant(58, 571, { moveSlot("TACKLE", 35) }) }
+  )
+  grudgeScenario.moveFacts.U_TURN.power = 10
+  grudgeScenario.moveFacts.U_TURN.accuracy = 100
+  local grudgeSession = contracts.Battle.newSession(grudgeScenario, nativeContent())
+  local pivotFrame, grudgeEvents = playTurn(
+    grudgeSession,
+    strikeAnswer({
+      alpha = { slot = 0, target = SessionFixture.positionTarget(1) },
+      beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+    })
+  )
+  Assert.deepEqual(
+    pivotReactionOrder(grudgeEvents),
+    { "grudge", "switch-ready" },
+    "Grudge prints before the user goes back, with the cursed foe still up"
+  )
+  Assert.equal(combatantOf(grudgeSession:capture(), 56).mon.moves[1].pp, 0, "Grudge empties U-turn")
+  local _, arrivalEvents = commitPivot(grudgeSession, pivotFrame, 58)
+  Assert.deepEqual(
+    pivotReactionOrder(arrivalEvents),
+    { "switch:56>58", "faint:55" },
+    "the cursed foe faints behind the arrival, and Grudge never runs again"
+  )
+  Assert.equal(combatantOf(grudgeSession:capture(), 58).mon.moves[1].pp, 35, "the arrival keeps its PP")
   grudgeSession:dispose()
 end
 

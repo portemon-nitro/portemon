@@ -99,7 +99,7 @@ local function snapshot(mode, candidates)
       menu = manifest.messages.roles.menu.palette,
       bag = manifest.messages.roles.bag.palette,
     },
-    menuText = { pp = "PP", cancel = "CANCEL" },
+    menuText = { pp = "PP", cancel = "CANCEL", targetCancel = "CANCEL" },
     effectInstances = {},
   }
   if mode == "target" then

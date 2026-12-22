@@ -539,6 +539,14 @@ local function captureServices(scope, cacheFs, versionId)
             end
           end
         end
+        if type(menuScreen.targetButtons) == "table" then
+          for kind, patches in pairs(menuScreen.targetButtons) do
+            for id, patch in pairs(patches) do
+              images["menu:target:" .. kind .. ":" .. id] =
+                stagedImage(scope, cacheFs, patch.image, versionId .. " target " .. kind .. " " .. id)
+            end
+          end
+        end
         if type(menuScreen.feedback) == "table" then
           for controlId, states in pairs(menuScreen.feedback) do
             for state, variant in pairs(states) do
@@ -2805,13 +2813,14 @@ function T.compact_doubles_captures_four_bounded_panels_and_half_scale_portraits
         choice = { kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
       },
     }
-    packet.request.actors = { { kind = "command" }, { kind = "command" } }
+    packet.request.actors = { { kind = "command", combatant = 0 }, { kind = "command", combatant = 1 } }
     packet.request.options.actors = {
       {
         kind = "command",
+        combatant = 0,
         choices = { move, { role = "run", enabled = true, choice = { kind = "run", payload = {} } } },
       },
-      { kind = "command", choices = { moveChoice("move:0", "TACKLE", 35, 35, "NORMAL", 0) } },
+      { kind = "command", combatant = 1, choices = { moveChoice("move:0", "TACKLE", 35, 35, "NORMAL", 0) } },
     }
     packet.after.foeBalls = { 1, 1, 0, 0, 0, 0 }
     return packet
@@ -3356,7 +3365,7 @@ function T.compact_doubles_captures_four_bounded_panels_and_half_scale_portraits
       regionDistance(
         targetPixels,
         femalePixels,
-        { x = interactionFrame.x + 20, y = interactionFrame.y + 108, width = 88, height = 16 },
+        { x = interactionFrame.x + 152, y = interactionFrame.y + 24, width = 88, height = 16 },
         1
       ) > 0,
       versionId .. " paints different gender markers for the same native target nickname"
@@ -3415,6 +3424,68 @@ function T.compact_doubles_captures_four_bounded_panels_and_half_scale_portraits
       blank.x = interactionFrame.x + blank.x
       blank.y = interactionFrame.y + blank.y
       Assert.isTrue(countInk(targetPixels, blank) > 100, versionId .. " paints source target-menu art in empty slots")
+    end
+    -- The both-foes range leaves the own buttons unhit: they show the
+    -- staged blank art (BattleInput_SetEmptyTargetButton) and the foe
+    -- buttons draw their link strip.
+    Assert.deepEqual(screen:view().targetLinks, { "target:1+target:3" }, versionId .. " links the two foe buttons")
+    local targetScreens = BattlePresentationCache.load(cacheFs).menus.target.screens
+    local blanks = assert(targetScreens[1].targetButtons, versionId .. " stages the blank target buttons").empty
+    for _, id in ipairs({ "target:0", "target:2" }) do
+      local patch = blanks[id]
+      local source = decodeData(scope, cacheFs, patch.image, versionId .. " blank " .. id)
+      local x, y = interactionFrame.x + patch.x, interactionFrame.y + patch.y
+      local matches, occupied =
+        countSourceMatches(targetPixels, source, { x = x, y = y, width = patch.width, height = patch.height }, x, y)
+      Assert.isTrue(occupied > 1000, versionId .. " samples the staged blank art of " .. id)
+      Assert.isTrue(
+        matches / occupied > 0.5,
+        versionId .. " paints the staged blank art over unhit " .. id .. " (" .. matches .. "/" .. occupied .. ")"
+      )
+    end
+    -- The frame screen clears an unhit button's rectangle, outline
+    -- included, and keeps the frames of the hit buttons and their link.
+    -- The frame plane blends its purple source ink over the planes below,
+    -- so the census counts purple pixels (blue and red well above green)
+    -- under each patch's opaque source pixels.
+    local frameButtons = assert(targetScreens[2].targetButtons, versionId .. " stages the target frame screen art")
+    local frameChecks = {
+      { patch = frameButtons.frames["target:0"], drawn = false, label = "unhit target:0 frame" },
+      { patch = frameButtons.frames["target:2"], drawn = false, label = "unhit target:2 frame" },
+      { patch = frameButtons.frames["target:1"], drawn = true, label = "hit target:1 frame" },
+      { patch = frameButtons.frames["target:3"], drawn = true, label = "hit target:3 frame" },
+      { patch = frameButtons.links["target:1+target:3"], drawn = true, label = "foe link" },
+    }
+    for _, check in ipairs(frameChecks) do
+      local patch = assert(check.patch, versionId .. " stages the " .. check.label)
+      local source = decodeData(scope, cacheFs, patch.image, versionId .. " " .. check.label)
+      local originX, originY = interactionFrame.x + patch.x, interactionFrame.y + patch.y
+      local purple, occupied = 0, 0
+      for y = 0, patch.height - 1 do
+        for x = 0, patch.width - 1 do
+          local _, _, _, sourceAlpha = source:getPixel(x, y)
+          if sourceAlpha > 0.5 then
+            occupied = occupied + 1
+            local r, g, b = targetPixels:getPixel(originX + x, originY + y)
+            if b - g > 80 / 255 and r - g > 20 / 255 then
+              purple = purple + 1
+            end
+          end
+        end
+      end
+      Assert.isTrue(occupied > 20, versionId .. " samples the staged " .. check.label)
+      local ratio = purple / occupied
+      Assert.isTrue(
+        check.drawn and ratio > 0.4 or not check.drawn and ratio < 0.05,
+        versionId
+          .. (check.drawn and " paints the " or " clears the ")
+          .. check.label
+          .. " ("
+          .. purple
+          .. "/"
+          .. occupied
+          .. ")"
+      )
     end
   end
 end
@@ -3960,7 +4031,7 @@ function T.compact_settled_return_shows_the_result_word(scope, context)
         foeBalls = { 2, 0, 0, 0, 0, 0 },
       },
       events = {
-        { kind = "fainted", sequence = 1, payload = { combatant = 2 } },
+        { kind = "faint", sequence = 1, payload = { combatant = 2 } },
       },
       result = { word = "win" },
     })

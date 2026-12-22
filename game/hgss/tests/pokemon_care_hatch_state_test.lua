@@ -53,6 +53,28 @@ local function scene(variant, options)
   })
 end
 
+-- The scene waits on the source cry and fanfare, so a host that cannot
+-- answer either completion query is refused instead of skipping the wait.
+function T.tests.a_host_without_a_completion_query_is_refused()
+  for _, query in ipairs({ "isCryFinished", "isFanfarePlaying" }) do
+    local audio = recordingAudio()
+    audio[query] = nil
+    local err = Assert.throws(function()
+      EggHatchState.new({
+        variant = "egg",
+        species = 172,
+        form = 0,
+        yesText = "Yes",
+        noText = "No",
+        audio = audio,
+        hatched = { messageId = 0, frames = 2 },
+        question = { messageId = 1, frames = 2 },
+      })
+    end, "a host without " .. query .. " must not construct the scene")
+    Assert.isTrue(tostring(err):find(query, 1, true) ~= nil, "the refusal names " .. query)
+  end
+end
+
 ---@param state table hatch scene
 ---@param predicate fun(phase: string): boolean
 ---@param limit integer?

@@ -3439,21 +3439,44 @@ function BattleScene:stopAnimationSpriteFollow(slot)
   record.followStopped = true
 end
 
--- Records one native battler-sprite draw priority on its slot: the
--- per-role writes of StartBattlerSpriteDraw select 1 or 255, and the
--- port's OBJ layer maps the value onto its own 0..3 OAM priority range.
+-- Records one battler-sprite OAM priority on its slot
+-- (ManagedSprite_SetPriority): the 0..3 layer the copy composites at
+-- against the BG planes.
 ---@param slot integer source battler-sprite slot under priority
----@param priority integer native ManagedSprite_SetDrawPriority value
+---@param priority integer native OAM priority 0..3
 function BattleScene:setAnimationSpritePriority(slot, priority)
   assert(not self._released, "released scenes prioritize no battler sprites")
   assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0, "sprite draw priorities name a source slot")
-  assert(type(priority) == "number" and priority % 1 == 0, "sprite draw priorities carry a source value")
+  assert(
+    type(priority) == "number" and priority % 1 == 0 and priority >= 0 and priority <= 3,
+    "sprite OAM priorities carry a 0..3 source value"
+  )
   local record = self._animationSprites[slot]
   if record == nil then
     record = { draw = true, followStopped = false }
     self._animationSprites[slot] = record
   end
   record.priority = priority
+end
+
+-- Records one battler-sprite list draw priority on its slot
+-- (ManagedSprite_SetDrawPriority): it orders the copies among themselves,
+-- lower values in front, without changing their OAM priority.
+---@param slot integer source battler-sprite slot under ordering
+---@param drawPriority integer native sprite-list draw priority
+function BattleScene:setAnimationSpriteDrawPriority(slot, drawPriority)
+  assert(not self._released, "released scenes order no battler sprites")
+  assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0, "sprite draw priorities name a source slot")
+  assert(
+    type(drawPriority) == "number" and drawPriority % 1 == 0 and drawPriority >= 0,
+    "sprite draw priorities carry a source value"
+  )
+  local record = self._animationSprites[slot]
+  if record == nil then
+    record = { draw = true, followStopped = false }
+    self._animationSprites[slot] = record
+  end
+  record.drawPriority = drawPriority
 end
 
 -- Records one battler-sprite OBJ palette blend on its slot: the native
@@ -3550,7 +3573,7 @@ end
 -- Returns a detached copy of one slot record, absent before any native
 -- draw or follow transition names the slot.
 ---@param slot integer source battler-sprite slot under reading
----@return { draw: boolean, followStopped: boolean, priority: integer?, paletteFade: table<string, unknown>?, mosaic: boolean }? detached slot record
+---@return { draw: boolean, followStopped: boolean, priority: integer?, drawPriority: integer?, paletteFade: table<string, unknown>?, mosaic: boolean }? detached slot record
 function BattleScene:animationSprite(slot)
   assert(not self._released, "released scenes expose no battler sprites")
   local record = self._animationSprites[slot]
@@ -3562,6 +3585,7 @@ function BattleScene:animationSprite(slot)
     draw = record.draw,
     followStopped = record.followStopped,
     priority = record.priority,
+    drawPriority = record.drawPriority,
     paletteFade = fade ~= nil and { applied = true, intensity = fade.intensity, targetColor = fade.targetColor } or nil,
     mosaic = record.mosaic == true,
   }
@@ -3593,12 +3617,12 @@ end
 
 -- Publishes detached effect records in launch allocation order into
 -- scene-owned records the next call rewrites. A battler
--- sprite copy also carries the native draw flag and draw priority its
+-- sprite copy also carries the native draw flag, OAM and draw priorities its
 -- source slot currently holds, plus the shared manager draw loop: copies
 -- stay hidden until StartBattlerSpriteDraw starts drawing and
 -- SetBattlerSpriteVisible/StopBattlerSpriteDraw clear or set their flag,
 -- so the renderer needs the flags, not just the slot.
----@return table<integer, { id: integer, sourceKey: string, age: integer, draw?: boolean, priority?: integer, picture?: table<string, unknown> }> scene-owned renderable effect snapshot, rewritten by the next call
+---@return table<integer, { id: integer, sourceKey: string, age: integer, draw?: boolean, priority?: integer, drawPriority?: integer, picture?: table<string, unknown> }> scene-owned renderable effect snapshot, rewritten by the next call
 function BattleScene:effectViews()
   local ids = self._effectIdsOut
   local views = self._effectViewsOut
@@ -3652,7 +3676,7 @@ function BattleScene:effectViews()
         end
       end
     end
-    local draw, priority, paletteFade, mosaic = nil, nil, nil, nil
+    local draw, priority, drawPriority, paletteFade, mosaic = nil, nil, nil, nil, nil
     if type(picture) == "table" and type(picture.spriteSlot) == "number" then
       local slotRecord = self._animationSprites[picture.spriteSlot]
       mosaic = slotRecord ~= nil and slotRecord.mosaic == true or nil
@@ -3670,12 +3694,14 @@ function BattleScene:effectViews()
         and (next(self._animationSpriteDrawLoops) ~= nil or next(self._animationSpriteDrawWindows) ~= nil)
         and (slotRecord == nil or slotRecord.draw ~= false)
       priority = slotRecord ~= nil and slotRecord.priority or nil
+      drawPriority = slotRecord ~= nil and slotRecord.drawPriority or nil
     end
     view.id = record.id
     view.sourceKey = record.sourceKey
     view.age = record.age
     view.draw = draw
     view.priority = priority
+    view.drawPriority = drawPriority
     view.paletteFade = paletteFade
     view.mosaic = mosaic
     view.picture = picture

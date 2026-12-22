@@ -1092,30 +1092,43 @@ local function checkMoveButtons(screen, context, code, entry)
   end
 end
 
-local function checkScreenFeedback(screen, context, code, entry)
-  local function checkSourceIndices(indices, width, height, field)
-    SchemaCheck.checkRecord(
-      indices,
-      { path = true, format = true, plane = true, width = true, height = true },
-      context,
-      code,
-      field
-    )
-    checkImagePath(indices.path, context, code, field .. ".path")
-    if
-      indices.path:find("..", 1, true) ~= nil
-      or indices.path:sub(-6) ~= ".rgba8"
-      or indices.format ~= "source-index-rgba8"
-      or indices.plane ~= "subBg"
-    then
-      fail(code, field .. " must be a raw SUB_BG source-index map", context)
-    end
-    checkInt(indices.width, 1, nil, context, code, field .. ".width")
-    checkInt(indices.height, 1, nil, context, code, field .. ".height")
-    if indices.width ~= width or indices.height ~= height then
-      fail(code, field .. " dimensions must match its cropped drawable", context)
-    end
+-- One cropped tilemap patch drawn over its screen: its art, screen
+-- placement, and raw SUB_BG source-index map.
+local function checkScreenPatch(patch, screen, context, code, field)
+  SchemaCheck.checkRecord(
+    patch,
+    { image = true, x = true, y = true, width = true, height = true, sourceIndices = true },
+    context,
+    code,
+    field
+  )
+  checkImagePath(patch.image, context, code, field .. ".image")
+  checkScreenRect(patch, screen, context, code, field)
+  local indices = patch.sourceIndices
+  SchemaCheck.checkRecord(
+    indices,
+    { path = true, format = true, plane = true, width = true, height = true },
+    context,
+    code,
+    field .. ".sourceIndices"
+  )
+  checkImagePath(indices.path, context, code, field .. ".sourceIndices.path")
+  if
+    indices.path:find("..", 1, true) ~= nil
+    or indices.path:sub(-6) ~= ".rgba8"
+    or indices.format ~= "source-index-rgba8"
+    or indices.plane ~= "subBg"
+  then
+    fail(code, field .. ".sourceIndices must be a raw SUB_BG source-index map", context)
   end
+  checkInt(indices.width, 1, nil, context, code, field .. ".sourceIndices.width")
+  checkInt(indices.height, 1, nil, context, code, field .. ".sourceIndices.height")
+  if indices.width ~= patch.width or indices.height ~= patch.height then
+    fail(code, field .. ".sourceIndices dimensions must match its cropped drawable", context)
+  end
+end
+
+local function checkScreenFeedback(screen, context, code, entry)
   SchemaCheck.checkRecord(screen.feedback, nil, context, code, entry .. ".feedback")
   for controlId, states in pairs(screen.feedback) do
     local controlField = entry .. ".feedback[" .. tostring(controlId) .. "]"
@@ -1125,17 +1138,40 @@ local function checkScreenFeedback(screen, context, code, entry)
       fail(code, controlField .. " must carry a selected or pressed patch", context)
     end
     for state, patch in pairs(states) do
-      local patchField = controlField .. "." .. tostring(state)
-      SchemaCheck.checkRecord(
-        patch,
-        { image = true, x = true, y = true, width = true, height = true, sourceIndices = true },
-        context,
-        code,
-        patchField
-      )
-      checkImagePath(patch.image, context, code, patchField .. ".image")
-      checkScreenRect(patch, screen, context, code, patchField)
-      checkSourceIndices(patch.sourceIndices, patch.width, patch.height, patchField .. ".sourceIndices")
+      checkScreenPatch(patch, screen, context, code, controlField .. "." .. tostring(state))
+    end
+  end
+end
+
+local TARGET_BUTTON_IDS = { "target:0", "target:1", "target:2", "target:3" }
+local TARGET_LINK_IDS = { "target:0+target:2", "target:0+target:3", "target:1+target:2", "target:1+target:3" }
+
+-- Target-menu screens carry the blank art of every target button (the
+-- button screen), or the frame of every target button and the link tiles
+-- between hit buttons (the frame screen, staged with the button frames
+-- cleared).
+local function checkTargetButtons(screen, context, code, entry)
+  local field = entry .. ".targetButtons"
+  local buttons = screen.targetButtons
+  SchemaCheck.checkRecord(buttons, { empty = true, frames = true, links = true }, context, code, field)
+  if next(buttons) == nil then
+    fail(code, field .. " must carry blank buttons, button frames, or link tiles", context)
+  end
+  for _, group in ipairs({
+    { key = "empty", ids = TARGET_BUTTON_IDS },
+    { key = "frames", ids = TARGET_BUTTON_IDS },
+    { key = "links", ids = TARGET_LINK_IDS },
+  }) do
+    local patches = buttons[group.key]
+    if patches ~= nil then
+      local allowed = {}
+      for _, id in ipairs(group.ids) do
+        allowed[id] = true
+      end
+      SchemaCheck.checkRecord(patches, allowed, context, code, field .. "." .. group.key)
+      for _, id in ipairs(group.ids) do
+        checkScreenPatch(patches[id], screen, context, code, field .. "." .. group.key .. "[" .. id .. "]")
+      end
     end
   end
 end
@@ -1153,6 +1189,7 @@ local MENU_SCREEN_FIELDS = {
   backgrounds = true,
   touchBackgrounds = true,
   moveButtons = true,
+  targetButtons = true,
   pulse = true,
 }
 
@@ -1207,6 +1244,9 @@ local function checkMenuScreen(screen, planes, context, code, field, entry)
   end
   if screen.feedback ~= nil then
     checkScreenFeedback(screen, context, code, entry)
+  end
+  if screen.targetButtons ~= nil then
+    checkTargetButtons(screen, context, code, entry)
   end
 end
 

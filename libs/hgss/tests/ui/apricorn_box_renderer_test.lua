@@ -244,8 +244,6 @@ local function view()
     },
     selectedIndex = 4,
     selectedName = "Grn Apricorn",
-    selectedAction = 3,
-    actionsEnabled = { false, false, true },
     actionLabels = { [2] = "USE", [3] = "TASTE", [4] = "CANCEL", [5] = "OK", [6] = "CLOSE" },
     headerText = "Collected Apricorns are inside.",
     descriptionText = "Grn Apricorn\nA green Apricorn.\nIt has a mysterious, aromatic scent.",
@@ -254,8 +252,6 @@ local function view()
     quantity = 1,
     maximum = 2,
     confirmationPrompt = nil,
-    cursorSequenceId = 3,
-    cursorOffsetY = 0,
     animationTick = 0,
   }
 end
@@ -458,6 +454,16 @@ function T.tests.quantity_feedback_replays_pressed_art_bounce_and_dimming()
     resting ~= nil and resting:find("cursor-24.g4im", 1, true) ~= nil,
     "the untouched arrow rests on its first frame"
   )
+  local tensUp = drawnImageAt(graphicsFake.draws, 65, 80)
+  local tensDown = drawnImageAt(graphicsFake.draws, 65, 120)
+  Assert.isTrue(
+    tensUp ~= nil and tensUp:find("cursor-25.g4im", 1, true) ~= nil,
+    "under ten Apricorns the tens up arrow shows its disabled art"
+  )
+  Assert.isTrue(
+    tensDown ~= nil and tensDown:find("cursor-27.g4im", 1, true) ~= nil,
+    "under ten Apricorns the tens down arrow shows its disabled art"
+  )
   instance:release()
   local unfocusedText = text()
   local unfocused, unfocusedGraphics = renderer(unfocusedText)
@@ -485,6 +491,14 @@ function T.tests.stock_sprites_center_on_their_slots_and_chrome_sits_on_its_butt
   Assert.isTrue(drawAt(graphicsFake.draws, 192, 160), "the close art centers on its source button")
   Assert.isTrue(drawAt(graphicsFake.draws, 63, 65), "the cursor anchors beside the selected slot")
   instance:release()
+  local closeText = text()
+  local closeInstance, closeGraphics = renderer(closeText)
+  local closeView = view()
+  closeView.closeFocused = true
+  closeInstance:drawPane(closeView, { id = "lower" })
+  Assert.isTrue(drawAt(closeGraphics.draws, 224, 152), "the cursor hovers over the focused CLOSE button")
+  Assert.isFalse(drawAt(closeGraphics.draws, 63, 65), "CLOSE focus moves the cursor off the rows")
+  closeInstance:release()
 end
 
 function T.tests.chrome_labels_use_their_source_inks()

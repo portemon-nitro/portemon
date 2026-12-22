@@ -128,6 +128,9 @@ local function newHost(options)
       return host.switchSettled == true
     end,
   }
+  if options.withoutEffectWaitQuery then
+    host.audio.isEffectWaitComplete = nil
+  end
   host.state = GymMechanismState.restore(options.union)
   host.mechanism = GymMechanism.new({
     state = host.state,
@@ -426,6 +429,15 @@ function T.the_switch_flip_commits_its_bit_and_waits_for_its_own_sound()
     host.mechanism:begin("switch", { switchNumber = 2 })
   end)
   Assert.equal(err.code, FieldErrors.FIELD_GYM_MECHANISM_INVALID)
+end
+
+-- The switch waits on the source sound, so a sink that cannot answer the
+-- effect-wait query is refused instead of treating the sound as finished.
+function T.a_sink_without_the_effect_wait_query_is_refused()
+  local err = Assert.throws(function()
+    newHost({ union = union("azalea", { endpoints = { 0, 1, 2, 7 }, switchMask = 0 }), withoutEffectWaitQuery = true })
+  end, "a sink without the effect-wait query must not construct the mechanism")
+  Assert.isTrue(tostring(err):find("effect wait", 1, true) ~= nil, "the refusal names the missing query")
 end
 
 -- The Azalea gym switch props: four source models whose two animation

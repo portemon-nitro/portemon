@@ -219,7 +219,18 @@ local function composeGear(friends, latch)
     catalog = friends.catalog,
     assets = assetFamily(friends.catalog),
     clock = runtime.localClock,
-    audio = nil,
+    -- The field audio boundary with instant effects: calls dial and settle
+    -- at once.
+    audio = {
+      play = function() end,
+      stop = function() end,
+      isEffectPlaying = function()
+        return false
+      end,
+      isEffectWaitComplete = function()
+        return true
+      end,
+    },
     -- The composed call resolves static lines, dynamic contact
     -- entries, and greetings through these readers, so the stub
     -- formats every bank entry like the production provider.

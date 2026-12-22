@@ -466,6 +466,12 @@ local function playerRewardContext(ctx, isProduction)
   base.trainerId = record.trainerId
   base.trainerName = record.trainerName
   base.language = record.language
+  -- The trainer gender and open badge set complete the original-trainer
+  -- identity and level cap the obedience check reads; they travel together.
+  if type(record.trainerGender) == "number" and type(record.badges) == "table" then
+    base.trainerGender = record.trainerGender
+    base.badges = copyValue(record.badges)
+  end
   if type(record.trainerClassKey) == "string" then
     base.trainerClassKey = record.trainerClassKey
   end

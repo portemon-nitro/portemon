@@ -122,6 +122,16 @@ local function fixtureWorld(gateFacts, species)
   }
 end
 
+-- An audio boundary whose dial tones finish at once.
+local function instantAudio()
+  return {
+    play = function() end,
+    isEffectWaitComplete = function()
+      return true
+    end,
+  }
+end
+
 -- Opens one generic-header call over the real engine: the compiled
 -- catalog, the state owner, and the two source dial stages settle before
 -- the header resolves, so every scenario starts at its branch.
@@ -143,6 +153,7 @@ local function openCall(opts)
     catalog = catalog,
     messages = opts.messages or fixtureMessages(),
     world = world,
+    audio = instantAudio(),
     random = PokegearRandom.new(opts.seed),
   })
   local handle = call:begin({
@@ -348,6 +359,7 @@ local function composedChatterPair(memberId)
     catalog = catalog,
     messages = messages,
     world = world,
+    audio = instantAudio(),
     random = PokegearRandom.new(7),
   })
   local handle = call:begin({ id = "generic-world", contact = CONTACT, direction = "outgoing", kind = "ordinary" })

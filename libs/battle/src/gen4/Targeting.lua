@@ -60,7 +60,6 @@ local KNOWN_POLICIES = {
   entire_field = true,
   own_side = true,
   foe_side = true,
-  random_foe = true,
 }
 
 ---@param ref TargetRef reference under test
@@ -171,9 +170,8 @@ end
 
 ---@param request TargetRequest target request under test
 ---@param field TargetField field sampled at the native point
----@param stream BattleRng? stream drawing the random-target index
 ---@return TargetResolution ordered target set at the sample point
-function Targeting.resolve(request, field, stream)
+function Targeting.resolve(request, field)
   requireSelection(request)
   assert(type(field) == "table" and type(field.positions) == "table", "targeting resolves over its field")
   local policy = request.policy
@@ -226,24 +224,8 @@ function Targeting.resolve(request, field, stream)
     end
     return { targets = refs(ids) }
   end
-  if policy == "entire_field" then
-    return { targets = refs(liveSlots(field)) }
-  end
-  assert(policy == "random_foe", "targeting names a known policy")
-  local foes = {}
-  for _, slot in ipairs(field.positions) do
-    if slot.side ~= userSlot.side and isLive(slot) then
-      foes[#foes + 1] = slot.id
-    end
-  end
-  table.sort(foes)
-  assert(#foes > 0, "random targets need a live foe")
-  if stream ~= nil then
-    assert(type(stream.nextU16) == "function", "random targets draw from the battle stream")
-    local draw = stream:nextU16("target_roll", { kind = "target_roll" })
-    return { targets = refs({ foes[(draw % #foes) + 1] }) }
-  end
-  return { targets = refs({ foes[1] }) }
+  assert(policy == "entire_field", "targeting names a known policy")
+  return { targets = refs(liveSlots(field)) }
 end
 
 ---@param request TargetRedirectRequest redirect request under test

@@ -313,6 +313,22 @@ function T.production_player_context_carries_reward_identity()
   Assert.deepEqual(playerOf(headless).context, {}, "scenarios without a live party keep an empty context")
 end
 
+-- The live trainer gender and open badge set ride the player context
+-- together as detached obedience facts.
+function T.production_player_context_carries_obedience_facts()
+  local badges = { zephyr = true, fog = true }
+  local live = {
+    party = mixedParty(),
+    bag = stockedBag(),
+    player = { trainerId = 99, trainerName = "MINT", language = "french", trainerGender = 1, badges = badges },
+  }
+  local context = playerOf(ScenarioFactory.fromEncounter(wildPayload(), live)).context
+  Assert.equal(context.trainerGender, 1, "the player context carries the trainer gender")
+  Assert.deepEqual(context.badges, badges, "the player context carries the open badge set")
+  badges.rising = true
+  Assert.isNil(context.badges.rising, "the badge set is a detached copy")
+end
+
 function T.production_half_wired_facts_keep_only_the_production_marker()
   local party = mixedParty()
   local live = {

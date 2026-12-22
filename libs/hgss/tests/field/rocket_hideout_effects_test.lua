@@ -31,6 +31,9 @@ local function newOwner(overrides)
       return host.soundDone ~= false
     end,
   }
+  if overrides.withoutEffectWaitQuery then
+    host.audio.isEffectWaitComplete = nil
+  end
   host.world = {
     flags = {},
     variables = {},
@@ -146,6 +149,15 @@ function T.the_trap_blocks_until_its_clips_and_source_sound_finished()
   model.complete = true
   Assert.equal(host.owner:step(), "complete", "the finished trap completes")
   Assert.isFalse(host.owner:isRunning(), "a completed trap owns nothing")
+end
+
+-- Traps and the alarm wait on their source sounds, so a sink that cannot
+-- answer the effect-wait query is refused instead of skipping the wait.
+function T.a_sink_without_the_effect_wait_query_is_refused()
+  local err = Assert.throws(function()
+    newOwner({ withoutEffectWaitQuery = true })
+  end, "a sink without the effect-wait query must not construct the effects owner")
+  Assert.isTrue(tostring(err):find("effect wait", 1, true) ~= nil, "the refusal names the missing query")
 end
 
 function T.the_alarm_runs_two_alpha_pulses_then_waits_for_the_siren()

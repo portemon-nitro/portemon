@@ -8,6 +8,7 @@ local Assert = require("tests.support.Assert")
 local FieldCallNoticeRenderer = require("game.hgss.src.field.FieldCallNoticeRenderer")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local StubLease = require("tests.support.StubLease")
 
 local T = {}
@@ -255,6 +256,28 @@ function T.the_notice_borrows_its_atlases_from_the_shared_image_owner()
   for token, lease in ipairs(pool.leases) do
     Assert.equal(pool.returned[token], lease, "release returns lease " .. token .. " itself, never a copy")
   end
+end
+
+-- The drawn ring publishes the source touchscreen-menu hit region of the
+-- Pokegear position in the drawn notice's own placement, so a tap answers
+-- exactly where the ringing icon was presented.
+function T.the_drawn_ring_publishes_its_source_touch_region_in_the_drawn_placement()
+  local lg = fakeGraphics({ imageSizes = { { 120, 32 }, { 40, 32 } } })
+  local subject = renderer(lg)
+  local startMenu = callManifest().startMenu
+  local expected = startMenu.interactive.positions[startMenu.actionIcons["vanilla.pokegear"]].hitRect
+  local ring = assert(
+    subject:draw({ name = "MOM" }, 0, { x = 0, y = 0, width = 512, height = 384 }),
+    "a presented notice publishes its ring hit region"
+  )
+  Assert.deepEqual(ring.rect, expected, "the ring answers the source Pokegear touch region")
+  local insideX, insideY = LayoutGeometry.hostToLogical(ring.placement, 2 * expected.x + 1, 2 * expected.y + 1)
+  Assert.equal(insideX, expected.x + 0.5, "the hit placement is the doubled drawn placement")
+  Assert.equal(insideY, expected.y + 0.5, "the hit placement is the doubled drawn placement")
+  Assert.isNil(
+    subject:draw({ name = "MOM" }, 0, { x = 0, y = 0, width = 100, height = 80 }),
+    "a frame too small to place the notice presents no ring"
+  )
 end
 
 return { tests = T }

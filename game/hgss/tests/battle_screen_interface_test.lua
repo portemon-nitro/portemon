@@ -210,7 +210,7 @@ local function view(mode)
       hud = manifest.messages.roles.hud.palette,
       menu = manifest.messages.roles.menu.palette,
     },
-    menuText = { pp = "PP", cancel = "CANCEL" },
+    menuText = { pp = "PP", cancel = "CANCEL", targetCancel = "CANCEL" },
     effectInstances = {},
   }
 end

@@ -383,6 +383,7 @@ function NpcTradeState.new(opts)
   assert(type(opts) == "table", "the trade sequence requires its options")
   local request = PokemonCareInterface.assertTradeRequest(opts.request)
   assert(type(opts.audio) == "table", "the trade sequence requires the source audio host")
+  assert(type(opts.audio.isFanfarePlaying) == "function", "the trade receipt waits on the isFanfarePlaying query")
   local animations = opts.animations
   assert(type(animations) == "table", "the trade sequence requires its subjects' picture animations")
   for _, subject in ipairs({ "outgoing", "incoming" }) do
@@ -551,7 +552,7 @@ function NpcTradeState:_waitFramesAndFanfare(frames)
     return false
   end
   local query = self._audio --[[@as { isFanfarePlaying: fun(self: table): boolean }]]
-  return type(query.isFanfarePlaying) ~= "function" or query:isFanfarePlaying() ~= true
+  return query:isFanfarePlaying() ~= true
 end
 
 -- The link-layer palette indices the pulse walk currently holds white. The

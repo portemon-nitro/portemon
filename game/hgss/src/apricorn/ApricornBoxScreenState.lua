@@ -120,12 +120,8 @@ function ApricornBoxScreenState.new(opts)
         uiManifest.yesNoPrompt and uiManifest.yesNoPrompt.shapes and uiManifest.yesNoPrompt.shapes.compact,
         "Apricorn Box requires generated compact Yes/No art geometry"
       ),
-      promptPlacement = {
-        x = manifest.controls.actions.kurtSelect.x * 8,
-        y = manifest.controls.actions.kurtSelect.y * 8,
-        shape = "compact",
-        initialSelection = "yes",
-      },
+      -- Retail opens the Kurt Yes/No prompt at tile (25, 5) with No focused.
+      promptPlacement = { x = 25 * 8, y = 5 * 8, shape = "compact", initialSelection = "no" },
       apricornKeys = (function()
         local keys = {}
         for index, row in ipairs(manifest.rows) do
@@ -197,7 +193,7 @@ function ApricornBoxScreenState:_view()
   view.closeText = assert(self._closeText, "the Box view carries its source close label")
   view.panelMessage = assert(self._panelMessageText, "the Box view carries its quantity panel message")
   local selectedStock = assert(view.rows[view.selectedIndex], "selected stock belongs to one canonical row")
-  if selectedStock.quantity > 0 then
+  if selectedStock.quantity > 0 and not view.closeFocused then
     view.descriptionText =
       assert(self._descriptions[view.selectedIndex], "the selected Box row has a source description")
   else
@@ -235,12 +231,7 @@ function ApricornBoxScreenState:_view()
       view.flowMessage = formatted.text
     elseif view.phase == "quantity" then
       view.flowMessage = assert(self._flowTemplates.quantity).text
-    elseif
-      view.phase == "rows"
-      or view.phase == "selection_delay"
-      or view.phase == "row_return_delay"
-      or view.phase == "actions"
-    then
+    elseif view.phase == "rows" then
       view.flowMessage = assert(self._flowTemplates.selection).text
     end
   end

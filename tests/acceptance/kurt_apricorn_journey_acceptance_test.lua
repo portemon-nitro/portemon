@@ -322,16 +322,8 @@ local function selectKurtOrder(game, host, apricornKey, quantity)
   game.runtime:pressAction()
   game:step()
   game.runtime:releaseAction()
-  status = assert(host:status(), "confirming the focused row starts native row selection")
-  Assert.equal(status.phase, "selection_delay")
-  for _ = 1, 8 do
-    if status.phase == "quantity" then
-      break
-    end
-    game:step()
-    status = assert(host:status(), "Kurt's row transition keeps the selector open")
-  end
-  Assert.equal(status.phase, "quantity", "the selected row finishes its native cursor delay")
+  status = assert(host:status(), "confirming the focused row opens the quantity panel")
+  Assert.equal(status.phase, "quantity", "the selected row opens its quantity panel at once")
   Assert.equal(status.rows[targetIndex].quantity, 3, "the selected color has enough source stock")
   for _ = 2, quantity do
     tapDirection(game, "north")
@@ -348,6 +340,8 @@ local function selectKurtOrder(game, host, apricornKey, quantity)
   end
   status = assert(host:status(), "the selected quantity opens the native confirmation prompt")
   Assert.equal(status.phase, "confirm")
+  Assert.equal(status.confirmationPrompt.selected, "no", "Kurt's prompt opens on No")
+  tapDirection(game, "north")
   game.runtime:pressAction()
   game:step()
   game.runtime:releaseAction()
@@ -360,16 +354,8 @@ local function openKurtQuantityAtRow(game, host, targetIndex, quantity)
   game.runtime:pressAction()
   game:step()
   game.runtime:releaseAction()
-  status = assert(host:status(), "confirming the focused row starts native row selection")
-  Assert.equal(status.phase, "selection_delay")
-  for _ = 1, 8 do
-    if status.phase == "quantity" then
-      break
-    end
-    game:step()
-    status = assert(host:status(), "Kurt's row transition keeps the selector open")
-  end
-  Assert.equal(status.phase, "quantity", "the selected row finishes its native cursor delay")
+  status = assert(host:status(), "confirming the focused row opens the quantity panel")
+  Assert.equal(status.phase, "quantity", "the selected row opens its quantity panel at once")
   for _ = 2, quantity do
     tapDirection(game, "north")
     status = assert(host:status(), "Kurt's selector stays open during quantity selection")
@@ -569,6 +555,7 @@ function T.tests.yellow_and_blue_rows_keep_their_native_apricorn_and_ball_identi
         "the question has no raw substitution control"
       )
       Assert.equal(mart:apricornQuantity(case.apricornKey), 3, "opening confirmation does not spend stock")
+      tapDirection(game, "north")
       game.runtime:pressAction()
       game:step()
       game.runtime:releaseAction()

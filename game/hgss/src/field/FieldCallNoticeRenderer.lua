@@ -9,7 +9,9 @@
 -- maximum, so the bubble always fits the caller name. Placement and the
 -- single logical transform come from the shared PixelScale/LogicalSurface
 -- primitives; the renderer resolves no caller or ring policy and owns only
--- the generated art it borrows.
+-- the generated art it borrows. Each draw publishes the ringing icon's
+-- touch region: the Pokegear position's compiled source hit rectangle
+-- (gTouchscreenMenuIconHitboxes) in the placement that frame drew with.
 
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local PixelScale = require("libs.ui.src.PixelScale")
@@ -20,11 +22,18 @@ local PixelScale = require("libs.ui.src.PixelScale")
 ---@field b integer
 ---@field a integer
 
+-- The presented ringing icon's touch region: a logical rectangle in the
+-- 256x192 reference surface and the placement that frame drew it with.
+---@class FieldCallNoticeRenderer.RingHit
+---@field placement LayoutGeometry.Placement
+---@field rect LayoutGeometry.Rect
+
 ---@class FieldCallNoticeRenderer
 ---@field _graphics love.graphics
 ---@field _text FieldTextRenderer
 ---@field _window { tileLeft: integer, top: integer, height: integer, maxWidth: integer }
 ---@field _gear { x: number, y: number }
+---@field _gearHit LayoutGeometry.Rect the Pokegear position's source touch rectangle
 ---@field _ringingAsset string
 ---@field _ringingQuads love.Quad[]
 ---@field _ringingOffsets { x: number, y: number }[]
@@ -188,6 +197,7 @@ function FieldCallNoticeRenderer.new(opts)
     _text = text,
     _window = window,
     _gear = assert(gearPosition.anchor, "the Pokegear position must carry its source anchor"),
+    _gearHit = assert(gearPosition.hitRect, "the Pokegear position must carry its source touch rectangle"),
     _bubbleAsset = assert(bubble.asset, "the caller bubble must name its asset"),
     _plate = assert(bubble.plate, "the caller bubble must carry its plate color"),
     _name = assert(bubble.name, "the caller bubble must carry its name colors"),
@@ -329,10 +339,12 @@ function FieldCallNoticeRenderer:_drawRing(tick)
 end
 
 -- Draws one ringing notice into the MAIN reference frame: the gear icon then
--- the caller bubble, both at their source coordinates.
+-- the caller bubble, both at their source coordinates. Returns the drawn
+-- ring's touch region, or nil when the frame could not place the notice.
 ---@param notice { name: string }
 ---@param tick integer elapsed source ticks since the ring began
 ---@param referenceFrame LayoutGeometry.Rect
+---@return FieldCallNoticeRenderer.RingHit?
 function FieldCallNoticeRenderer:draw(notice, tick, referenceFrame)
   assert(type(notice) == "table" and type(notice.name) == "string", "a caller notice names its caller")
   assert(type(tick) == "number" and tick % 1 == 0, "the caller notice advances on whole source ticks")
@@ -342,7 +354,7 @@ function FieldCallNoticeRenderer:draw(notice, tick, referenceFrame)
     FieldCallNoticeRenderer.REFERENCE_HEIGHT
   )
   if placement == nil then
-    return
+    return nil
   end
   local graphics = assert(self._graphics)
   LogicalSurface.draw(graphics, placement, function()
@@ -350,6 +362,7 @@ function FieldCallNoticeRenderer:draw(notice, tick, referenceFrame)
     self:_drawRing(tick)
     self:_drawBubble(notice.name)
   end)
+  return { placement = placement, rect = self._gearHit }
 end
 
 -- Returns every borrowed lease to the shared image owner exactly once.

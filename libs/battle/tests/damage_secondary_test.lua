@@ -25,14 +25,21 @@ local function damageOwner(behavior)
   return SessionFixture.requirePresent("libs.battle.src.gen4.behaviors.moves.DamageMoves", behavior)
 end
 
+---@param benched boolean? true to bench one healthy reserve behind each lead
 ---@return table live battle state with two healthy combatants over real owners
-local function liveState()
+local function liveState(benched)
   local contracts = SessionFixture.sessionContracts()
+  local alphaRoster = { SessionFixture.combatant(1, 11) }
+  local betaRoster = { SessionFixture.combatant(2, 23) }
+  if benched == true then
+    alphaRoster[2] = SessionFixture.combatant(3, 31)
+    betaRoster[2] = SessionFixture.combatant(4, 43)
+  end
   local scenario = SessionFixture.buildScenario({
     sides = { SessionFixture.side(1, { 1 }), SessionFixture.side(2, { 2 }) },
     participants = {
-      SessionFixture.participant(1, 1, "scripted", { SessionFixture.combatant(1, 11) }),
-      SessionFixture.participant(2, 2, "scripted", { SessionFixture.combatant(2, 23) }),
+      SessionFixture.participant(1, 1, "scripted", alphaRoster),
+      SessionFixture.participant(2, 2, "scripted", betaRoster),
     },
     positions = {
       SessionFixture.position(1, 1, { 1 }, 1),
@@ -1694,7 +1701,7 @@ end
 ---@param moveKey string strike identity under execution
 ---@param facts table<string, table<string, unknown>> compiled-shaped move facts
 ---@param seed integer fixed seed for the probe stream
----@param extra table<string, unknown>|nil extra frame inputs for the probe
+---@param extra table<string, unknown>|nil extra frame inputs for the probe; `benched` seats one reserve behind each lead instead
 ---@param setup fun(state: table, ctx: table)|nil battle preparation under the probe
 ---@return table terminal execution step plus observed health and context
 local function runPreparedStrike(moveKey, facts, seed, extra, setup)
@@ -1702,7 +1709,7 @@ local function runPreparedStrike(moveKey, facts, seed, extra, setup)
     "libs.battle.src.gen4.MoveExecution",
     "the shared move continuation owns native hit progression"
   )
-  local state = liveState()
+  local state = liveState(extra ~= nil and extra.benched == true)
   local ctx = liveContext(state)
   if setup ~= nil then
     setup(state, ctx)
@@ -1731,7 +1738,9 @@ local function runPreparedStrike(moveKey, facts, seed, extra, setup)
     stream = BattleRng.new(seed),
   }
   for key, value in pairs(extra or {}) do
-    inputs[key] = value
+    if key ~= "benched" then
+      inputs[key] = value
+    end
   end
   local node = Execution.start(inputs)
   for _ = 1, 8 do
@@ -3225,8 +3234,6 @@ end
 -- landed hit with a standing user (retail pivot subscript).
 function T.u_turn_strikes_for_damage_before_pivoting()
   damageOwner("u-turn owns its pivot strike")
-  -- Power stays low enough that the fixture defender survives: the
-  -- knockout legs below prove a felling pivot announces no intent.
   local facts = moveFacts("U_TURN", {
     power = 10,
     accuracy = 100,
@@ -3234,7 +3241,7 @@ function T.u_turn_strikes_for_damage_before_pivoting()
     moveType = "bug",
     contact = true,
   })
-  local probe = runPreparedStrike("U_TURN", facts, FIXED_SEED)
+  local probe = runPreparedStrike("U_TURN", facts, FIXED_SEED, { benched = true })
   Assert.equal(probe.outcome.result, "hit", "the pivot strike connects")
   Assert.isTrue(probe.dealt --[[@as integer]] > 0, "u-turn deals striker damage")
   local pivoted = false
@@ -3254,14 +3261,15 @@ function T.u_turn_strikes_for_damage_before_pivoting()
   Assert.isTrue(pivoted, "the landed pivot announces its switch")
 end
 
--- Knockout pivots keep the user in place: felling the defender
--- with the strike, or falling to the Life Orb backlash on the same
--- strike, announces no switch intent (retail pivot subscript blackout
--- and attacker-alive gates). Both gates live in the pivot step beside
--- the ordinary striker, so pre-wounded probes cover them without a
--- session journey.
-function T.knockout_pivot_strikes_keep_the_user_in_place()
-  damageOwner("u-turn owns its knockout gates")
+-- subscript_0175_PivotMove gates: felling a defender whose party still
+-- stands pivots; felling the defender's last standing mon
+-- (CheckBlackOut over BtlCmd_CheckWhiteout's party HP sum), a user
+-- with no living reserve (TryReplaceFaintedMon), and a user felled by
+-- its own Life Orb backlash all keep the user in place. The gates live
+-- in the pivot step beside the ordinary striker, so pre-wounded probes
+-- cover them without a session journey.
+function T.pivot_strikes_follow_the_whiteout_reserve_and_user_gates()
+  damageOwner("u-turn owns its pivot gates")
   local facts = function()
     return moveFacts("U_TURN", {
       power = 10,
@@ -3284,21 +3292,36 @@ function T.knockout_pivot_strikes_keep_the_user_in_place()
     end
     return false
   end
-  local felled = runPreparedStrike("U_TURN", facts(), FIXED_SEED, nil, function(_, ctx)
+  local function wound(_, ctx)
     local ceiling = ctx:entryOf(2).maxHp --[[@as integer]]
     ctx:damage(2, ceiling - 1, { kind = "probe" })
-  end)
+  end
+  local felled = runPreparedStrike("U_TURN", facts(), FIXED_SEED, { benched = true }, wound)
   Assert.equal(felled.outcome.result, "hit", "the felling pivot connects")
   Assert.equal(felled.dealt, 1, "the felling strike deals the last point")
-  Assert.isFalse(pivoted(felled), "the knockout announces no pivot")
+  Assert.isTrue(pivoted(felled), "felling a defender whose party stands still pivots")
+  local whiteout = runPreparedStrike("U_TURN", facts(), FIXED_SEED, { benched = true }, function(state, ctx)
+    wound(state, ctx)
+    BattleState.combatant(state, 4).hp = 0
+  end)
+  Assert.isFalse(pivoted(whiteout), "felling the defender's last standing mon keeps the user in place")
+  local alone = runPreparedStrike("U_TURN", facts(), FIXED_SEED)
+  Assert.equal(alone.outcome.result, "hit", "the reserveless pivot connects")
+  Assert.isFalse(pivoted(alone), "a user without a living reserve stays in place")
   local ceiling = felled.ctx:entryOf(1).maxHp --[[@as integer]]
   local recoil = math.floor(ceiling / 10)
   if recoil < 1 then
     recoil = 1
   end
-  local backlash = runPreparedStrike("U_TURN", facts(), FIXED_SEED, { heldItem = "LIFE_ORB" }, function(_, ctx)
-    ctx:damage(1, ceiling - recoil, { kind = "probe" })
-  end)
+  local backlash = runPreparedStrike(
+    "U_TURN",
+    facts(),
+    FIXED_SEED,
+    { heldItem = "LIFE_ORB", benched = true },
+    function(_, ctx)
+      ctx:damage(1, ceiling - recoil, { kind = "probe" })
+    end
+  )
   Assert.equal(backlash.outcome.result, "hit", "the recoiling pivot connects")
   Assert.equal(backlash.ctx:damage(1, 0, { kind = "probe" }).after, 0, "the backlash fells its user")
   Assert.isTrue(backlash.ctx:damage(2, 0, { kind = "probe" }).after > 0, "the defender survives the recoil leg")

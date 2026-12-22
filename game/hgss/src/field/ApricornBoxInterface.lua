@@ -8,6 +8,8 @@ local ApricornBoxInterface = {}
 local UPPER = { id = "upper", width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT }
 local LOWER = { id = "lower", width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT }
 local ZERO_CROP = { left = 0, right = 0, top = 0, bottom = 0 }
+-- The retail view/Kurt touch table ends with the CLOSE button's rectangle.
+local CLOSE_HITBOX = { x = 192, y = 160, width = 64, height = 32 }
 
 local function render(resources, view, plan)
   local graphics = assert(resources.graphics, "Box drawing borrows the host graphics")
@@ -33,17 +35,6 @@ local function mapInput(event, view)
     if mode == "kurt_select" and view.phase == "confirm" then
       return event
     end
-    if view.phase == "actions" then
-      local menu = assert(view.controls.actions[mode == "browse" and "browse" or "kurtSelect"])
-      for index = 1, menu.windowCount do
-        local left = (menu.x + 1) * 8
-        local top = (menu.y + 1) * 8 + 24 * (index - 1)
-        if event.x >= left and event.x < left + menu.width * 8 and event.y >= top and event.y < top + 16 then
-          return { type = "action_control", index = index }
-        end
-      end
-      return nil
-    end
     if mode == "kurt_select" and view.phase == "quantity" then
       for index, bounds in ipairs(assert(view.controls.quantityHitboxes, "Kurt controls use source touch geometry")) do
         if
@@ -66,6 +57,14 @@ local function mapInput(event, view)
       if dx * dx + dy * dy < hitbox.radius * hitbox.radius then
         return { type = "touch_row", index = index }
       end
+    end
+    if
+      event.x >= CLOSE_HITBOX.x
+      and event.x < CLOSE_HITBOX.x + CLOSE_HITBOX.width
+      and event.y >= CLOSE_HITBOX.y
+      and event.y < CLOSE_HITBOX.y + CLOSE_HITBOX.height
+    then
+      return { type = "cancel", source = "touch" }
     end
     return nil
   end

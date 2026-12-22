@@ -199,19 +199,30 @@ function T.traded_experience_reports_each_level_and_stat_snapshot()
   local recipient = entry(mon, 600, { defense = 4 })
   recipient.boosted = true
   local opened = Progression.start(startInput({ recipient }))
-  local result = Progression.step(opened.flow, opened.frame, nil)
-  local experience = findEvent(result.events, "exp")
-  Assert.notNil(experience, "the reward reports its experience display facts")
-  Assert.isTrue(experience.boosted, "traded recipients select the boosted source message")
-  Assert.equal(#experience.crossedLevels, 3, "the award exposes each crossed level in order")
-  Assert.equal(experience.crossedLevels[1], 10, "the first segment ends at level ten")
-  Assert.equal(experience.crossedLevels[3], 12, "the final segment ends at level twelve")
-  Assert.equal(#experience.expSegments, 4, "the display facts split progress at each level boundary")
-  Assert.equal(experience.expSegments[1].toPixels, 96, "the first segment fills to the level boundary")
-  Assert.equal(experience.expSegments[2].fromPixels, 0, "the next level starts with an empty bar")
-  Assert.equal(experience.levelUps[2].statsBefore.level, 10, "the middle stat page starts at level ten")
-  Assert.equal(experience.levelUps[2].statsAfter.level, 11, "the middle stat page ends at level eleven")
-  Assert.equal(experience.levelUps[2].statsAfter.maxHp, 32, "the page carries recalculated maximum HP")
+  local paused = Progression.step(opened.flow, opened.frame, nil)
+  local segments, levels = {}, {}
+  local function collect(events)
+    for _, event in ipairs(events) do
+      if event.kind == "exp" then
+        Assert.isTrue(event.boosted, "traded recipients select the boosted source message")
+        segments[#segments + 1] = event.expSegments[1]
+        levels[#levels + 1] = event.levelUps[1]
+      end
+    end
+  end
+  collect(paused.events)
+  Assert.equal(#segments, 3, "the level-twelve prompt holds the closing segment")
+  local givingUp = Progression.step(paused.flow, paused.frame, { combatant = 1, decision = "no" })
+  collect(Progression.step(givingUp.flow, givingUp.frame, { combatant = 1, decision = "yes" }).events)
+  Assert.equal(#segments, 4, "the display facts split progress at each level boundary")
+  Assert.equal(levels[1].level, 10, "the first segment ends at level ten")
+  Assert.equal(levels[3].level, 12, "the third segment ends at level twelve")
+  Assert.isNil(levels[4], "the closing segment crosses no level")
+  Assert.equal(segments[1].toPixels, 96, "the first segment fills to the level boundary")
+  Assert.equal(segments[2].fromPixels, 0, "the next level starts with an empty bar")
+  Assert.equal(levels[2].statsBefore.level, 10, "the middle stat page starts at level ten")
+  Assert.equal(levels[2].statsAfter.level, 11, "the middle stat page ends at level eleven")
+  Assert.equal(levels[2].statsAfter.maxHp, 32, "the page carries recalculated maximum HP")
 end
 
 -- Level awards apply the retail GROW_LEVEL companions once per crossed
@@ -316,6 +327,58 @@ function T.free_slots_fill_declines_stick_and_stale_replies_change_nothing()
   Assert.isTrue(stale.done, "a stale reply after giving up stays finished")
   Assert.equal(#stale.events, 0, "a stale reply emits nothing new")
   Assert.equal(stale.flow.mons[1].moves[4].move, "POISONPOWDER", "a stale reply changes no move")
+end
+
+-- Retail Task_GetExp walks one level at a time: each gauge segment fills
+-- to its boundary and levels up, that level's moves are learned
+-- (STATE_GET_EXP_CHECK_LEARN_MOVE), and only then does the gauge resume.
+-- The gained line opens the first segment; later segments continue it.
+function T.learning_interleaves_with_each_level_segment()
+  local Progression = progressionOwner("reward events follow the retail per-level order")
+  local small = makeMon(23, { level = 5 })
+  pinProgressionBaseline(small, 135, 20)
+  local opened = Progression.start(startInput({ entry(small, 465, { attack = 2 }) }))
+  local finished = Progression.step(opened.flow, Progression.validateFrame(opened.frame), nil)
+  Assert.isTrue(finished.done, "free slots learn without pausing")
+  local order = {}
+  for _, event in ipairs(finished.events) do
+    if event.kind == "exp" then
+      Assert.equal(#event.expSegments, 1, "each experience event carries one gauge segment")
+      Assert.equal(event.continued, #order > 0, "only the first segment opens with the gained line")
+      local levelUp = event.levelUps[1]
+      order[#order + 1] = "exp:" .. (levelUp ~= nil and tostring(levelUp.level) or "-")
+    elseif event.kind == "learn" then
+      order[#order + 1] = "learn:" .. event.move
+    end
+  end
+  Assert.deepEqual(order, {
+    "exp:6",
+    "learn:RAZOR_LEAF",
+    "exp:7",
+    "exp:8",
+    "exp:9",
+    "learn:POISONPOWDER",
+    "exp:10",
+    "exp:-",
+  }, "each level's moves are learned before the next gauge segment")
+  Assert.equal(finished.events[2].kind, "stats", "the stat reload follows the opening segment")
+
+  local exact = makeMon(23, { level = 5 })
+  pinProgressionBaseline(exact, 135, 20)
+  local boundary = Progression.start(startInput({ entry(exact, 44, { attack = 2 }) }))
+  local landed = Progression.step(boundary.flow, Progression.validateFrame(boundary.frame), nil)
+  local closing = nil
+  for _, event in ipairs(landed.events) do
+    if event.kind == "exp" then
+      closing = event
+    end
+  end
+  Assert.isTrue(closing ~= nil and closing.continued, "an award landing on the boundary still resumes the gauge")
+  Assert.deepEqual(
+    closing.expSegments,
+    { { level = 6, startExp = 179, targetExp = 179, fromPixels = 0, toPixels = 0 } },
+    "the resumed gauge redraws the new level empty"
+  )
 end
 
 -- Cancelling the move selection asks whether to give up, exactly like
@@ -575,7 +638,7 @@ end
 local function expGains(collected)
   local gains = {} ---@type table<integer, integer[]>
   for _, event in ipairs(collected) do
-    if type(event) == "table" and event.kind == "exp" then
+    if type(event) == "table" and event.kind == "exp" and event.continued ~= true then
       local combatant = event.combatant --[[@as integer]]
       gains[combatant] = gains[combatant] or {}
       gains[combatant][#gains[combatant] + 1] = event.gained --[[@as integer]]

@@ -46,13 +46,15 @@ local function menuLabel(text)
   return { tokens = tokens }
 end
 
----@param parts (string|false)[] synthetic glyph chunks and substitution slots
+---@param parts (string|false|table)[] synthetic glyph chunks, substitution slots, and raw control tokens
 ---@return table source-shaped token record for message-resolver consumers
 local function messageRecord(parts)
   local tokens = {}
   for _, part in ipairs(parts) do
     if part == false then
       tokens[#tokens + 1] = { kind = "substitution" }
+    elseif type(part) == "table" then
+      tokens[#tokens + 1] = part
     else
       for index = 1, #part do
         local character = part:sub(index, index)
@@ -62,6 +64,35 @@ local function messageRecord(parts)
   end
   tokens[#tokens + 1] = { kind = "eos" }
   return { tokens = tokens }
+end
+
+-- Source printer controls: {WAIT n} runs BattleSystem_TextPrinterCallback
+-- n, {PAUSE n} holds the printer for n updates.
+---@param callback integer source printer callback id
+---@return table printer-callback control token
+local function waitControl(callback)
+  return { kind = "printer_callback", control = 0x0202, args = { callback } }
+end
+
+---@param updates integer printer updates under pause
+---@return table pause control token
+local function pauseControl(updates)
+  return { kind = "pause", control = 0x0201, args = { updates } }
+end
+
+---@param marker string gender glyph after the nickname
+---@param color integer source COLOR the marker prints in
+---@return table source-shaped msg 962/963 target name record
+local function genderMarkerRecord(marker, color)
+  return {
+    tokens = {
+      { kind = "substitution" },
+      { kind = "style", name = "COLOR", control = 0xFF00, args = { color } },
+      { kind = "glyph", text = marker },
+      { kind = "style", name = "COLOR", control = 0xFF00, args = { 0 } },
+      { kind = "eos" },
+    },
+  }
 end
 
 ---@return table source-shaped command prompt record with its yes/no marker
@@ -409,7 +440,7 @@ local function fullManifest()
     evolutionEmitters[#evolutionEmitters + 1] = emitter
   end
   local old = {
-    schema = "g4-battle-presentation-v25",
+    schema = "g4-battle-presentation-v26",
     version = { id = "soulsilver", language = "en" },
     scenes = {
       { key = "general/grass/day", background = "general", terrain = "grass", time = "day" },
@@ -2223,6 +2254,20 @@ local function fullManifest()
         ["battle/narration/rest-healed/own"] = messageRecord({ false, " slept and\nbecame healthy!" }),
         ["battle/narration/regained-health/own"] = messageRecord({ false, " regained\nhealth!" }),
         ["battle/narration/yawn-drowsy/own/own"] = messageRecord({ false, " made\n", false, " drowsy!" }),
+        ["battle/narration/destiny-bond/wild/own"] = messageRecord({
+          "The wild ",
+          false,
+          " took\n",
+          false,
+          " down with it!",
+        }),
+        ["battle/narration/grudge/wild"] = messageRecord({
+          "The wild ",
+          false,
+          "’s\n",
+          false,
+          " lost all its PP due to the grudge!",
+        }),
         ["battle/narration/already-asleep/own"] = messageRecord({ false, " is\nalready asleep!" }),
         ["battle/narration/already-asleep/wild"] = messageRecord({ "The wild ", false, " is\nalready asleep!" }),
         ["battle/narration/status-stayed-awake/own"] = messageRecord({
@@ -2281,7 +2326,14 @@ local function fullManifest()
         }),
         ["battle/narration/experience"] = messageRecord({ false, " gained ", false, " Exp. Points!" }),
         ["battle/narration/experience/boosted"] = messageRecord({ false, " gained a boosted ", false, " Exp. Points!" }),
-        ["battle/narration/level-up"] = messageRecord({ false, " grew to Lv. ", false, "!" }),
+        ["battle/narration/level-up"] = messageRecord({
+          false,
+          " grew to Lv. ",
+          false,
+          "!",
+          waitControl(5),
+          waitControl(2),
+        }),
         ["battle/level-up/stat-name"] = messageRecord({ false }),
         ["battle/level-up/stat-delta"] = messageRecord({ "+", false }),
         ["battle/level-up/stat-total"] = messageRecord({ false }),
@@ -2299,7 +2351,13 @@ local function fullManifest()
         ["battle/narration/stage/max-up/own"] = messageRecord({ false, "’s ", false, " won’t go higher!" }),
         ["battle/narration/fled-with-item"] = messageRecord({ false, " fled using its ", false, "!" }),
         ["battle/narration/fled-run-away"] = messageRecord({ false, " fled using ", false, "!" }),
-        ["battle/narration/gotcha"] = messageRecord({ "Gotcha! ", false, " was caught!" }),
+        ["battle/narration/gotcha"] = messageRecord({
+          waitControl(3),
+          "Gotcha! ",
+          false,
+          " was caught!",
+          waitControl(2),
+        }),
         ["battle/narration/caught-nickname-question"] = messageRecord({ "Give a nickname to the caught ", false, "?" }),
         ["battle/narration/throw-ball"] = messageRecord({ false, " used one ", false, "!" }),
         ["battle/narration/safari-watching"] = messageRecord({ false, " is watching carefully!" }),
@@ -2459,14 +2517,32 @@ local function fullManifest()
         ["battle/narration/foretold/wild"] = messageRecord({ "The wild ", false, " foresaw an attack!" }),
         ["battle/narration/foretold/foe"] = messageRecord({ "The foe’s ", false, " foresaw an attack!" }),
         ["battle/narration/did-not-learn"] = messageRecord({ false, " did not learn ", false, "." }),
-        ["battle/narration/learn-move"] = messageRecord({ false, " learned ", false, "!" }),
+        ["battle/narration/learn-move"] = messageRecord({
+          false,
+          " learned ",
+          false,
+          "!",
+          waitControl(5),
+          waitControl(2),
+        }),
         ["battle/narration/wants-to-learn"] = messageRecord({ false, " wants to learn the move ", false, "." }),
         ["battle/narration/cant-learn-more"] = messageRecord({ false, " can’t learn more than four moves." }),
         ["battle/learn/prompt/forget-another"] = messageRecord({ "Make it forget another move?" }),
         ["battle/narration/which-move"] = messageRecord({ "Which move should be forgotten?" }),
         ["battle/narration/well-then"] = messageRecord({ "Well, then..." }),
         ["battle/learn/prompt/give-up"] = messageRecord({ "Should this Pokémon give up on learning this new move?" }),
-        ["battle/narration/one-two-poof"] = messageRecord({ "1, 2, and... ... Poof!" }),
+        ["battle/narration/one-two-poof"] = messageRecord({
+          "1, ",
+          pauseControl(20),
+          "2, and",
+          pauseControl(20),
+          "... ",
+          pauseControl(20),
+          "... ",
+          pauseControl(20),
+          waitControl(4),
+          "Poof!",
+        }),
         ["battle/narration/forgot-move"] = messageRecord({ false, " forgot how to use ", false, "." }),
         ["battle/narration/and-dots"] = messageRecord({ "And..." }),
         ["battle/narration/charged/own"] = messageRecord({ false, " began charging power!" }),
@@ -2614,7 +2690,11 @@ local function fullManifest()
         ["label/cancel"] = menuLabel("CANCEL"),
         ["label/run"] = menuLabel("RUN"),
         ["label/pp-max"] = menuLabel("PP"),
+        ["label/move-cancel"] = menuLabel("CANCEL"),
         ["label/target-cancel"] = menuLabel("CANCEL"),
+        ["label/target-gender-male"] = genderMarkerRecord("♂", 3),
+        ["label/target-gender-female"] = genderMarkerRecord("♀", 4),
+        ["label/target-gender-unknown"] = messageRecord({ false }),
         ["label/yes"] = menuLabel("Yes"),
         ["label/no"] = menuLabel("No"),
         ["label/switch"] = menuLabel("Switch Pokémon"),

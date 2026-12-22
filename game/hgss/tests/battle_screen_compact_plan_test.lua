@@ -106,7 +106,7 @@ local function snapshot(mode, overrides)
       menu = manifest.messages.roles.menu.palette,
       bag = manifest.messages.roles.bag.palette,
     },
-    menuText = { pp = "PP", cancel = "CANCEL" },
+    menuText = { pp = "PP", cancel = "CANCEL", targetCancel = "CANCEL" },
     effectInstances = {},
   }
   if mode == "moves" then
@@ -621,15 +621,17 @@ function T.hud_anchors_and_native_defaults_unaffected()
 end
 
 -- The input key is stable across equivalent resolutions, turns on
--- semantic changes, and never turns on a held press alone.
+-- mode and request changes, and never turns on a held press or the
+-- selection that press moves.
 function T.input_key_semantics()
   require(COMPACT_MODULE)
   local measurement = singleMeasurement(256, 192, "compact-plan-test:key")
   local key = resolve(measurement, snapshot("command")).inputKey
   Assert.equal(resolve(measurement, snapshot("command")).inputKey, key, "equivalent resolutions keep the key")
-  Assert.isTrue(
-    resolve(measurement, snapshot("command", { selection = "bag" })).inputKey ~= key,
-    "a semantic selection change turns the key"
+  Assert.equal(
+    resolve(measurement, snapshot("command", { selection = "bag" })).inputKey,
+    key,
+    "a selection change keeps the key"
   )
   Assert.isTrue(resolve(measurement, snapshot("moves")).inputKey ~= key, "a mode change turns the key")
   Assert.isTrue(

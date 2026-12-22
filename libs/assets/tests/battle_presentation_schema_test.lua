@@ -1204,6 +1204,32 @@ function T.separate_menu_patches_require_source_index_maps()
   end
   local valid, failure = pcall(Schema.assertManifest, missingButtons)
   Assert.isTrue(valid, "all move-button images carry matching source maps: " .. tostring(failure))
+
+  local targetButtons = manifest()
+  local frame = targetButtons.menus.target.screens[1]
+  local function patch(name)
+    return { image = frame.image, x = 0, y = 0, width = 8, height = 8, sourceIndices = sourceIndices(name, 8, 8) }
+  end
+  frame.targetButtons = { empty = {}, frames = {}, links = {} }
+  for index = 0, 3 do
+    frame.targetButtons.empty["target:" .. index] = patch("target-empty-" .. index)
+    frame.targetButtons.frames["target:" .. index] = patch("target-frame-" .. index)
+  end
+  for _, id in ipairs({ "target:0+target:2", "target:0+target:3", "target:1+target:2", "target:1+target:3" }) do
+    frame.targetButtons.links[id] = patch("target-link-" .. id:gsub("%W", "-"))
+  end
+  valid, failure = pcall(Schema.assertManifest, targetButtons)
+  Assert.isTrue(
+    valid,
+    "every target button carries its blank and frame art and every link its tiles: " .. tostring(failure)
+  )
+  frame.targetButtons.frames["target:2"] = nil
+  Assert.isFalse(Schema.isValidManifest(targetButtons), "a staged frame set restores all four button frames")
+  frame.targetButtons.frames["target:2"] = patch("target-frame-2")
+  frame.targetButtons.links["target:1+target:3"] = nil
+  Assert.isFalse(Schema.isValidManifest(targetButtons), "a staged link set carries all four source link strips")
+  frame.targetButtons = {}
+  Assert.isFalse(Schema.isValidManifest(targetButtons), "target button art is never staged empty")
 end
 
 function T.native_slot_geometry_is_complete_unique_and_semantic()
@@ -1579,12 +1605,12 @@ function T.safari_projectiles_carry_both_clips_beside_the_ball_counter_hud()
   local Contract = require("libs.assets.src.DerivedAssetContract")
   Assert.equal(
     Contract.battlePresentation.schema,
-    "g4-battle-presentation-v25",
+    "g4-battle-presentation-v26",
     "the global battle presentation contract advances past the projectile palette revision"
   )
   Assert.equal(
     Contract.battlePresentation.cacheFormat,
-    "battle-presentation-cache-v17",
+    "battle-presentation-cache-v18",
     "the global battle presentation cache advances with the projectile family"
   )
   local function projectileClip(key, clipName, playMode)
@@ -1615,7 +1641,7 @@ function T.safari_projectiles_carry_both_clips_beside_the_ball_counter_hud()
   end
   local function candidateWithProjectiles()
     local candidate = manifest()
-    candidate.schema = "g4-battle-presentation-v25"
+    candidate.schema = "g4-battle-presentation-v26"
     candidate.safariProjectiles = { bait = projectileRecord("bait"), mud = projectileRecord("mud") }
     for _, record in pairs(candidate.safariProjectiles) do
       for _, clip in pairs({ flight = record.flight, landed = record.landed }) do

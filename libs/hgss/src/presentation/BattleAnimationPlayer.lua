@@ -834,9 +834,9 @@ function BattleAnimationPlayer:_exec(occurrence)
   function exec.setSpriteDrawFlag(slot, draw)
     return applyScene("setAnimationSpriteDrawFlag", slot, draw)
   end
-  -- Records one native battler-sprite draw priority on its slot.
-  function exec.setSpritePriority(slot, priority)
-    return applyScene("setAnimationSpritePriority", slot, priority)
+  -- Records one native battler-sprite list draw priority on its slot.
+  function exec.setSpriteDrawPriority(slot, drawPriority)
+    return applyScene("setAnimationSpriteDrawPriority", slot, drawPriority)
   end
   -- Starts the draw loop that finally paints the shared battler sprite
   -- manager; a copy draws only while one loop is active.

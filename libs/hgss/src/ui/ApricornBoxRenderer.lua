@@ -54,6 +54,10 @@ local function setWhite(graphics)
 end
 
 local TEXT_LINE_HEIGHT = 16
+-- The view and Kurt modes keep the hand cursor on its pointing sequence and
+-- park it at a fixed anchor while CLOSE holds focus.
+local HAND_SEQUENCE = 3
+local CLOSE_CURSOR = { x = 240, y = 168 }
 
 -- Retail chrome ink follows the decomp color arguments: the title uses
 -- MAKE_TEXT_COLOR(15,2,0) and the quantity buttons (15,3,0)/(15,5,0) from
@@ -358,7 +362,13 @@ function ApricornBoxRenderer:_drawQuantity(view, rows, tick)
   self._text:drawTextWithPalette(closeLabel, closeX, layout.confirmClose.y, self:_fontInk(15, 5, FALLBACK_INKS.cancel))
   local flashes = assert(view.arrowFlashes, "the quantity panel carries its arrow bounce state")
   for slot, arrow in ipairs(assert(layout.arrows, "the quantity panel carries its arrow anchors")) do
-    self:_drawChromeSprite(arrow.sequence, arrow.x, arrow.y, flashes[slot])
+    -- Under ten Apricorns the tens arrows (slots 3-4) switch to the
+    -- following disabled sequence.
+    local sequence = arrow.sequence
+    if slot >= 3 and maximum < 10 then
+      sequence = sequence + 1
+    end
+    self:_drawChromeSprite(sequence, arrow.x, arrow.y, flashes[slot])
   end
 end
 
@@ -367,7 +377,7 @@ end
 ---@param tick integer fixed animation tick
 function ApricornBoxRenderer:_drawCursor(view, selectedRow, tick)
   local cursor = assert(self._manifest.selectionCursor, "the Box manifest carries its source cursor art")
-  local cursorState = assert(cursor.states[view.cursorSequenceId], "source cursor sequence is compiled")
+  local cursorState = assert(cursor.states[HAND_SEQUENCE], "source hand cursor sequence is compiled")
   local cursorElapsed = tick % cursorState.totalTicks
   local cursorFrame = cursorState.frames[#cursorState.frames]
   for _, candidate in ipairs(cursorState.frames) do
@@ -379,16 +389,13 @@ function ApricornBoxRenderer:_drawCursor(view, selectedRow, tick)
   end
   local cursorLease = imageFor(self, cursorFrame.image)
   setWhite(self._graphics)
-  -- The retail cursor hovers up and left of the slot center; the fixed hover
-  -- offset comes from ApricornBoxScreen_UpdateCursor while the tick offset
-  -- replays the hand lift.
-  ImageSampling.draw(
-    self._graphics,
-    cursorLease,
-    nil,
-    selectedRow.icon.x + 4 + cursorFrame.offsetX,
-    selectedRow.icon.y - 16 + cursorFrame.offsetY + view.cursorOffsetY
-  )
+  -- ApricornBoxScreen_UpdateCursor hovers the hand right of and above the
+  -- slot center, or at its fixed CLOSE position.
+  local x, y = selectedRow.icon.x + 4, selectedRow.icon.y - 16
+  if view.closeFocused then
+    x, y = CLOSE_CURSOR.x, CLOSE_CURSOR.y
+  end
+  ImageSampling.draw(self._graphics, cursorLease, nil, x + cursorFrame.offsetX, y + cursorFrame.offsetY)
 end
 
 ---@param view table<string, unknown>
@@ -437,58 +444,6 @@ function ApricornBoxRenderer:drawPane(view, pane)
   end
   if view.phase == "confirm" then
     self._promptRenderer:draw(assert(view.confirmationPrompt, "confirmation renders its active prompt status"))
-  end
-  if view.phase == "actions" then
-    local modeName = view.mode == "browse" and "browse" or "kurtSelect"
-    local menu = assert(self._manifest.controls.actions[modeName])
-    local x = menu.x * 8
-    local y = menu.y * 8
-    local atlas = imageFor(self, self._manifest.actionMenu.image)
-    local atlasWidth = assert(atlas.width, "shared leases carry their menu atlas width")
-    local atlasHeight = assert(atlas.height, "shared leases carry their menu atlas height")
-    local function drawTile(tileIndex, tileX, tileY)
-      local quad = graphics.newQuad(tileIndex * 8, 0, 8, 8, atlasWidth, atlasHeight)
-      setWhite(graphics)
-      ImageSampling.draw(graphics, atlas, quad, tileX, tileY)
-    end
-    local function drawRowTiles(tileIndex, tileY)
-      drawTile(tileIndex, x, tileY)
-      for column = 1, menu.width do
-        drawTile(tileIndex + 1, x + column * 8, tileY)
-      end
-      drawTile(tileIndex + 2, x + (menu.width + 1) * 8, tileY)
-    end
-    local selectedAction = assert(view.selectedAction, "the active Box action list carries its selection")
-    drawRowTiles(selectedAction == 1 and 12 or 0, y)
-    for index = 1, menu.windowCount do
-      local rowY = y + 8 + (index - 1) * 24
-      local side = 3 + (selectedAction == index and 12 or 0)
-      drawTile(side, x, rowY)
-      drawTile(side + 2, x + (menu.width + 1) * 8, rowY)
-      drawTile(side, x, rowY + 8)
-      drawTile(side + 2, x + (menu.width + 1) * 8, rowY + 8)
-      local actionLabel = assert(view.actionLabels[menu.messageIds[index]], "source action message resolves")
-      if view.actionsEnabled[index] then
-        self._text:drawText(actionLabel, x + 8 + 2, rowY)
-      else
-        graphics.setColor(0.45, 0.45, 0.45, 1)
-        self._text:drawText(actionLabel, x + 8 + 2, rowY)
-        setWhite(graphics)
-      end
-    end
-    for index = 1, menu.windowCount - 1 do
-      local separatorIndex = 6
-      if (selectedAction == 1 and index == 1) or selectedAction == index then
-        separatorIndex = separatorIndex + 12
-      elseif (selectedAction == menu.windowCount and index == menu.windowCount - 1) or selectedAction == index + 1 then
-        separatorIndex = separatorIndex + 18
-      end
-      drawRowTiles(separatorIndex, y + index * 24)
-    end
-    local bottom = selectedAction == menu.windowCount and 21 or 9
-    drawRowTiles(bottom, y + menu.windowCount * 24)
-    -- The rounded tile art and selected variants come from NARC165. The menu
-    -- text sits in the source list windows, one line inset from each border.
   end
 end
 

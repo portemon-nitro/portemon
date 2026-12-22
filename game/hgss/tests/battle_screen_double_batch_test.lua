@@ -519,7 +519,7 @@ function T.two_leads_answer_different_foes_in_one_reply()
   Assert.equal(rig.screen:status().mode, "target", "a move with two foes opens target selection")
   local targets = rig.screen:view().targets
   Assert.notNil(targets, "the target list stays observable")
-  Assert.equal(#targets, 2, "both projected foe positions stay selectable")
+  Assert.equal(#targets, 3, "both projected foe positions and the partner stay selectable")
   local acting = rig.screen:view().actor
   Assert.notNil(acting, "the acting lead stays observable")
   Assert.equal(acting.index, 1, "the first lead decides first")
@@ -1154,21 +1154,23 @@ function T.exhausted_doubled_lead_reaches_struggle_targets_and_batches_atomicall
   local struggle = struggleOptionForActor(rig, request, 1)
   Assert.isTrue(struggle.enabled == true, "the exhausted lead keeps its projected struggle")
   local variants = assert(struggle.targets, "the two-foe struggle projects its target picker")
-  Assert.equal(#variants, 2, "both projected foe positions stay selectable")
+  Assert.equal(#variants, 3, "both projected foe positions and the partner stay selectable")
   local otherFoe = assert(variants[2], "the other foe stays projected")
   Assert.equal(otherFoe.id, "target:1", "the other foe keeps its projected identity")
   press(rig, { type = "confirm" })
   Assert.equal(rig.screen:status().mode, "target", "Fight opens the projected targets without the spent move list")
   local targets = assert(rig.screen:view().targets, "the target list stays observable")
-  Assert.equal(#targets, 2, "both projected foe positions stay listed")
+  Assert.equal(#targets, 3, "both projected foe positions and the partner stay listed")
   press(rig, { type = "cancel" })
   Assert.equal(rig.screen:status().mode, "command", "backing out of the struggle picker returns to command")
   Assert.equal(rig.screen:view().selection, "fight", "the cancelled picker refocuses Fight")
   Assert.equal(rig.screen:view().actor.index, 1, "the cancelled picker keeps the acting lead")
   press(rig, { type = "confirm" })
   Assert.equal(rig.screen:status().mode, "target", "Fight reopens the projected targets")
+  Assert.equal(rig.screen:view().selection, "target:3", "the picker opens on the other foe's upper-left slot")
   press(rig, { type = "navigate", direction = "right" })
-  Assert.equal(rig.screen:view().selection, "target:2", "the picker reaches the other foe's native slot")
+  Assert.equal(rig.screen:view().selection, "target:1", "the picker reaches the upper-right foe")
+  press(rig, { type = "navigate", direction = "left" })
   press(rig, { type = "confirm" })
   Assert.equal(#rig.submits, 0, "the first staged struggle submits nothing")
   Assert.equal(rig.screen:view().actor.index, 2, "staging advances to the second lead")
@@ -1202,7 +1204,7 @@ function T.exhausted_doubled_lead_reaches_struggle_targets_and_batches_atomicall
   local touchRequest = openScreenRequest(touch)
   local touchStruggle = struggleOptionForActor(touch, touchRequest, 1)
   Assert.isTrue(touchStruggle.enabled == true, "the touch run keeps its projected struggle")
-  Assert.equal(#touchStruggle.targets, 2, "the touch run projects both foe positions")
+  Assert.equal(#touchStruggle.targets, 3, "the touch run projects both foe positions and the partner")
   local function tap(id, x, y)
     for _ = 1, 12 do
       if touch.screen:view().menuInputEnabled ~= false then
@@ -1241,7 +1243,7 @@ function T.exhausted_doubled_lead_reaches_struggle_targets_and_batches_atomicall
   Assert.equal(touch.screen:view().selection, "fight", "the tapped Back refocuses Fight")
   tap("touch:fight", 128, 276)
   Assert.equal(touch.screen:status().mode, "target", "tapping Fight reopens the projected targets")
-  tap("touch:other-foe", 196, 300)
+  tap("touch:other-foe", 60, 232)
   Assert.equal(#touch.submits, 0, "the tapped struggle stages without submitting")
   Assert.equal(touch.screen:view().actor.index, 2, "the tapped pick advances to the second lead")
   press(touch, { type = "navigate", direction = "up" })
@@ -1282,7 +1284,7 @@ local function openTargetLabelRig(layout, launchId, requestId)
   function rig.windows.drawWindow(box, frameKey, background)
     rig.windows.calls[#rig.windows.calls + 1] = { box = box, frame = frameKey, background = background }
   end
-  function rig.audio.play(name)
+  function rig.audio.play(_, name)
     rig.audio.plays[#rig.audio.plays + 1] = name
     return true
   end
@@ -1495,9 +1497,9 @@ function T.target_pickers_name_projected_recipients_on_both_layouts()
   Assert.isFalse(targets[3].enabled, "the unadmitted candidate stays refused")
   Assert.isNil(targets[3].id, "the unlisted candidate has no native slot or hit region")
   press(rig, { type = "navigate", direction = "right" })
-  Assert.equal(rig.screen:view().selection, "target:1", "the picker reaches the partner's native slot")
+  Assert.equal(rig.screen:view().selection, "target:2", "the picker reaches the partner's lower-right slot")
   press(rig, { type = "navigate", direction = "left" })
-  Assert.equal(rig.screen:view().selection, "target:3", "the picker reaches the lead's native slot")
+  Assert.equal(rig.screen:view().selection, "target:0", "the picker reaches the lead's lower-left slot")
   press(rig, { type = "navigate", direction = "right" })
   press(rig, { type = "confirm" })
   Assert.equal(#rig.submits, 0, "the first staged pick submits nothing")
@@ -1525,9 +1527,9 @@ function T.target_pickers_name_projected_recipients_on_both_layouts()
       requestId = 7202,
       fight = { x = 128, y = 276 },
       move = { x = 64, y = 237 },
-      partner = { x = 196, y = 224 },
-      foe = { x = 60, y = 308 },
-      barred = { x = 196, y = 308 },
+      partner = { x = 196, y = 308 },
+      foe = { x = 196, y = 224 },
+      barred = { x = 60, y = 224 },
     },
     {
       layout = "compact",
@@ -1620,6 +1622,63 @@ function T.target_pickers_name_projected_recipients_on_both_layouts()
   end
 end
 
+-- Every accepted command, move, and target input voices DECIDE
+-- (battle_controller_opponent.c command/move/target WAIT_INPUT states);
+-- the completed batch adds no further cue of its own.
+function T.accepted_menu_inputs_voice_decide_for_each_lead()
+  local rig = openTargetLabelRig("paired", "launch-target-decide", 7205)
+  openScreenRequest(rig)
+  local function decided(step)
+    local before = #rig.audio.plays
+    press(rig, { type = "confirm" })
+    local voiced = {}
+    for index = before + 1, #rig.audio.plays do
+      local symbol = rig.audio.plays[index]
+      if symbol ~= "SEQ_SE_DP_SLIDEIN" then
+        voiced[#voiced + 1] = symbol
+      end
+    end
+    Assert.deepEqual(voiced, { "SEQ_SE_DP_DECIDE" }, step .. " voices DECIDE once")
+  end
+  decided("the first Fight")
+  decided("the first move")
+  decided("the first target")
+  Assert.equal(rig.screen:view().actor.index, 2, "staging advances to the second lead")
+  decided("the second Fight")
+  decided("the second move")
+  decided("the completing target")
+  Assert.equal(#rig.submits, 1, "the completed pair submits exactly once")
+  rig.screen:dispose()
+end
+
+-- The second lead's Run slot reads CANCEL and steps back to the first
+-- lead (BattleSystem_GetCancelRunDisplay, input 0xFF); the first lead
+-- keeps RUN.
+function T.second_lead_run_slot_cancels_back_to_the_first_lead()
+  local rig = openTargetLabelRig("paired", "launch-run-cancel", 7206)
+  openScreenRequest(rig)
+  local function runCommand()
+    for _, command in ipairs(rig.screen:view().commands) do
+      if command.id == "run" then
+        return command
+      end
+    end
+    error("the command menu offers its run slot", 0)
+  end
+  Assert.equal(runCommand().label, "RUN", "the first lead's slot reads RUN")
+  press(rig, { type = "confirm" })
+  press(rig, { type = "confirm" })
+  press(rig, { type = "confirm" })
+  Assert.equal(rig.screen:view().actor.index, 2, "staging advances to the second lead")
+  Assert.equal(runCommand().label, "CANCEL", "the second lead's slot reads CANCEL")
+  Assert.isTrue(runCommand().enabled == true, "the CANCEL slot stays enabled")
+  rig.screen:_activateCommand("run")
+  Assert.equal(rig.screen:status().mode, "command", "CANCEL keeps command selection open")
+  Assert.equal(rig.screen:view().actor.index, 1, "CANCEL steps back to the first lead")
+  Assert.equal(#rig.submits, 0, "CANCEL submits nothing")
+  rig.screen:dispose()
+end
+
 -- An empty-content press does not authenticate the focused compact
 -- target row: releasing over that row must leave the current actor's
 -- projected choice open until the same control was actually pressed.
@@ -1630,7 +1689,7 @@ function T.compact_focused_target_needs_its_matching_control_press()
   Assert.equal(rig.screen:status().mode, "moves", "Fight opens the compact move picker")
   press(rig, { type = "confirm" })
   Assert.equal(rig.screen:status().mode, "target", "the move opens its multi-target picker")
-  Assert.equal(rig.screen:view().selection, "target:3", "the first target uses its native upper-left slot")
+  Assert.equal(rig.screen:view().selection, "target:0", "the first target uses its native lower-left slot")
   Assert.equal(rig.screen:view().actor.index, 1, "the first actor owns the open picker")
 
   rig.screen:input({ { type = "pointer_up", pointerId = "touch:orphan", x = 128, y = 138 } })
@@ -1914,8 +1973,14 @@ function T.both_sides_field_two_battlers_with_their_own_pictures_and_health()
   Assert.equal(rig.screen:status().mode, "target", "a move with two foes opens target selection")
   local targets = rig.screen:view().targets
   Assert.notNil(targets, "the target list stays observable")
-  Assert.equal(#targets, 2, "both foe slots stay selectable")
-  local struckPosition = assert(targets[1], "the first target resolves").position
+  Assert.equal(#targets, 3, "both foe slots and the partner stay selectable")
+  local struckPosition = nil
+  for _, target in ipairs(targets) do
+    if target.id == rig.screen:view().selection then
+      struckPosition = target.position
+    end
+  end
+  Assert.notNil(struckPosition, "the opening cursor focuses one listed target")
   press(rig, { type = "confirm" })
   Assert.equal(#rig.submits, 0, "the first staged strike submits nothing")
   Assert.equal(rig.screen:view().actor.index, 2, "staging advances to the second lead")

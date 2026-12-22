@@ -146,7 +146,7 @@ local function snapshot(battlers, effectInstances)
       hud = manifest.messages.roles.hud.palette,
       menu = manifest.messages.roles.menu.palette,
     },
-    menuText = { pp = "PP", cancel = "CANCEL" },
+    menuText = { pp = "PP", cancel = "CANCEL", targetCancel = "CANCEL" },
     mode = "command",
     selection = "fight",
     armed = nil,
@@ -592,26 +592,42 @@ function T.palette_faded_copies_keep_their_obj_layer()
   Assert.isTrue(faded, "the copy draw applies the source palette blend")
 end
 
-function T.sprite_copy_priority_follows_the_source_draw_priority()
-  -- StartBattlerSpriteDraw writes 1 (front) or 255 (behind); the OBJ
-  -- layer consumes the same 0..3 OAM priority, so 255 lands on the
-  -- behind slot and 1 keeps the copy in front.
+function T.sprite_copies_order_by_native_draw_priority_on_their_oam_layer()
+  -- ManagedSprite_SetDrawPriority reorders the battler sprite list, never
+  -- the OAM priority: every copy keeps the template's OAM priority 1, a
+  -- lower draw priority wins, and creation order breaks ties.
   local player = battler({ activation = 1 })
-  local function copyPriority(priority)
-    local instance = copyInstance(player, true)
-    instance.priority = priority
+  local foe = foeBattler()
+  local function copiesOf(firstPriority, secondPriority)
+    local first = copyInstance(player, true)
+    first.drawPriority = firstPriority
+    local second = copyInstance(foe, true)
+    second.picture.spriteSlot = 1
+    second.picture.frozenSelector = "FOE/0/male/plain/front"
+    second.drawPriority = secondPriority
     local opts = {}
-    drawnDetail(snapshot({ player, foeBattler() }, { instance }), opts)
+    drawnDetail(snapshot({ player, foe }, { first, second }), opts)
     local fragments = assert(opts.objects, "the detail draw publishes its ordered OBJ fragments")
-    -- Copies are appended after the caller's own OBJ fragments, so the copy
-    -- is the last one and the caller's bundle keeps the top priority.
-    Assert.equal(fragments[1].objPriority, 0, "the caller's own fragment keeps OAM priority 0")
-    local copy = assert(fragments[#fragments], "the copy fragment is appended after the caller's")
-    Assert.equal(copy.submissionOrder, 1, "the copy keeps the native submission order")
-    return copy.objPriority
+    local byCombatant = {}
+    for _, fragment in ipairs(fragments) do
+      local picture = fragment.picture
+      if type(picture) == "table" and fragment.art ~= nil then
+        local handle = fragment.art.handle
+        byCombatant[handle == "mon:" .. FROZEN_SELECTOR and 1 or 2] = fragment
+      end
+    end
+    local playerCopy = assert(byCombatant[1], "the player copy draws as an OBJ fragment")
+    local foeCopy = assert(byCombatant[2], "the foe copy draws as an OBJ fragment")
+    Assert.equal(playerCopy.objPriority, 1, "the copy keeps the template OAM priority")
+    Assert.equal(foeCopy.objPriority, 1, "the copy keeps the template OAM priority")
+    return playerCopy.submissionOrder, foeCopy.submissionOrder
   end
-  Assert.equal(copyPriority(1), 1, "the front role draws at OAM priority 1")
-  Assert.equal(copyPriority(255), 3, "the behind role draws at the lowest OAM priority")
+  local playerOrder, foeOrder = copiesOf(20, 10)
+  Assert.isTrue(foeOrder < playerOrder, "the lower draw priority wins over an earlier copy")
+  playerOrder, foeOrder = copiesOf(nil, nil)
+  Assert.isTrue(playerOrder < foeOrder, "equal draw priorities keep creation order")
+  playerOrder, foeOrder = copiesOf(1, 255)
+  Assert.isTrue(playerOrder < foeOrder, "the front role draws ahead of the behind role")
 end
 
 return { tests = T }

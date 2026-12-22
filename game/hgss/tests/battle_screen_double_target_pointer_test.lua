@@ -132,8 +132,10 @@ end
 ---@param layout string surface arrangement under test driving
 ---@param launchId string stable launch identity under test driving
 ---@param requestId integer stable request identity under test driving
+---@param opts table? move overrides: `move` display, `targets`, `choice` target, `monCatalog`, `foeHp`
 ---@return table live rig with a three-enabled-target decision open
-local function openThreeTargetRig(layout, launchId, requestId)
+local function openThreeTargetRig(layout, launchId, requestId, opts)
+  opts = opts or {}
   local BattleScreenState = require(STATE_MODULE)
   local Model = require(MODEL_MODULE)
   local BattleProtocol = require("libs.battle.src.BattleProtocol")
@@ -212,6 +214,7 @@ local function openThreeTargetRig(layout, launchId, requestId)
     hapticFeedback = function(kind, source)
       rig.haptics[#rig.haptics + 1] = { kind = kind, source = source }
     end,
+    monCatalog = opts.monCatalog,
   })
   rig.screen = screen
   seedHeadlessPass(rig)
@@ -229,8 +232,8 @@ local function openThreeTargetRig(layout, launchId, requestId)
   -- foe while a fourth candidate stays refused: the identical EEVEE
   -- labels force the dock to distinguish battlers by slot, never by name.
   -- The combatant set mirrors the proven double-batch label rig, whose
-  -- admitted slots resolve to the distinct native identities target:0,
-  -- target:1, and target:3.
+  -- admitted slots resolve to the distinct native identities target:0
+  -- (lead), target:2 (partner), and target:1 (foe).
   local threeTargets = {
     { id = "target:0", position = 1, combatant = 1, enabled = true, choice = attackChoice(1, 1) },
     { id = "target:1", position = 2, combatant = 2, enabled = true, choice = attackChoice(1, 2) },
@@ -238,6 +241,20 @@ local function openThreeTargetRig(layout, launchId, requestId)
     { id = "target:2", position = 4, combatant = 99, enabled = false, reason = "disallowed", choice = attackChoice(1, 4) },
   }
   rig.expected = { lead = threeTargets[1].choice, partner = threeTargets[2].choice, foe = threeTargets[3].choice }
+  local moveChoice = attackChoice(1, 2)
+  if opts.choice ~= nil then
+    moveChoice = {
+      actor = { combatant = 1, activation = 1 },
+      kind = "attack",
+      payload = { moveSlot = 0, target = opts.choice },
+    }
+    BattleProtocol.validateChoice(moveChoice, "action")
+  end
+  rig.expected.move = moveChoice
+  local targets = threeTargets
+  if opts.targets ~= nil then
+    targets = opts.targets or nil
+  end
   local actors = {
     {
       combatant = 1,
@@ -247,10 +264,10 @@ local function openThreeTargetRig(layout, launchId, requestId)
         {
           id = "move:0",
           role = "move",
-          display = { move = "TACKLE", name = "Tackle", pp = 35, maxPp = 35, type = "NORMAL" },
+          display = opts.move or { move = "TACKLE", name = "Tackle", pp = 35, maxPp = 35, type = "NORMAL" },
           enabled = true,
-          choice = attackChoice(1, 2),
-          targets = threeTargets,
+          choice = moveChoice,
+          targets = targets,
         },
       },
     },
@@ -270,6 +287,10 @@ local function openThreeTargetRig(layout, launchId, requestId)
     actors = actors,
   }
   local function ownRecord(combatant, name)
+    local hp = 20
+    if opts.ownHp ~= nil and opts.ownHp[combatant] ~= nil then
+      hp = opts.ownHp[combatant]
+    end
     return {
       combatant = combatant,
       position = combatant,
@@ -277,7 +298,7 @@ local function openThreeTargetRig(layout, launchId, requestId)
       side = 1,
       controller = "player",
       active = true,
-      hp = 20,
+      hp = hp,
       maxHp = 20,
       species = "EEVEE",
       form = 0,
@@ -288,6 +309,10 @@ local function openThreeTargetRig(layout, launchId, requestId)
     }
   end
   local function foeRecord(combatant, position, name)
+    local hp = 20
+    if opts.foeHp ~= nil and opts.foeHp[combatant] ~= nil then
+      hp = opts.foeHp[combatant]
+    end
     return {
       combatant = combatant,
       position = position,
@@ -295,7 +320,7 @@ local function openThreeTargetRig(layout, launchId, requestId)
       side = 2,
       controller = "wild",
       active = true,
-      hp = 20,
+      hp = hp,
       maxHp = 20,
       species = "EEVEE",
       form = 0,
@@ -395,9 +420,9 @@ function T.compact_pointer_reaches_all_three_legal_targets()
   for _, row in ipairs(content.targetRows) do
     centers[row.id] = { x = row.x + math.floor(row.width / 2), y = row.y + 8 }
   end
-  Assert.notNil(centers["target:3"], "the acting-lead row is exposed to the pointer")
-  Assert.notNil(centers["target:1"], "the partner row is exposed to the pointer")
-  Assert.notNil(centers["target:0"], "the foe row is exposed to the pointer, not truncated")
+  Assert.notNil(centers["target:0"], "the acting-lead row is exposed to the pointer")
+  Assert.notNil(centers["target:2"], "the partner row is exposed to the pointer")
+  Assert.notNil(centers["target:1"], "the foe row is exposed to the pointer, not truncated")
   Assert.notNil(centers["cancel"], "Back stays exposed with three legal rows")
   for _, row in ipairs(content.targetRows) do
     local mapped = plan.mapInput(
@@ -408,7 +433,7 @@ function T.compact_pointer_reaches_all_three_legal_targets()
     Assert.notNil(mapped, "row " .. tostring(row.id) .. " claims its own control")
     Assert.equal(mapped.control.id, row.id, "the hit plan matches the drawn rows")
   end
-  local pressed = compactTap(rig, plan, view, "touch:foe", centers["target:0"])
+  local pressed = compactTap(rig, plan, view, "touch:foe", centers["target:1"])
   Assert.notNil(pressed, "the third row arms through the compact translation")
   Assert.equal(#rig.submits, 1, "the tapped third row seals its own fragment")
   Assert.deepEqual(rig.submits[1].choices[1], rig.expected.foe, "the third fragment keeps its candidate")
@@ -451,7 +476,7 @@ function T.compact_back_cancels_and_reselects_the_third_row()
   local reopenedContent = assert(reopened.content, "the reopened plan carries its content")
   local third = nil
   for _, row in ipairs(reopenedContent.targetRows) do
-    if row.id == "target:0" then
+    if row.id == "target:1" then
       third = row
     end
   end
@@ -495,7 +520,126 @@ function T.paired_layout_lists_every_legal_target_and_cancels_cleanly()
   end
   press(rig, { type = "confirm" })
   Assert.equal(#rig.submits, 1, "the focused legal target seals through navigation")
-  Assert.deepEqual(rig.submits[1].choices[1], rig.expected.lead, "navigation seals the admitted candidate")
+  Assert.deepEqual(rig.submits[1].choices[1], rig.expected.foe, "the opening cursor seals the upper-right foe first")
+end
+
+---@param range integer native move range the stub catalog reports
+---@return table stub mon catalog naming the range behind every move
+local function rangeCatalog(range)
+  return {
+    move = function()
+      return { range = range }
+    end,
+  }
+end
+
+---@param id string target control under test driving
+---@return table lower-display point inside the control's source region
+local function pairedTargetPoint(id)
+  local regions = {
+    ["target:0"] = { x = 60, y = 116 },
+    ["target:1"] = { x = 196, y = 44 },
+    ["target:2"] = { x = 196, y = 116 },
+    ["target:3"] = { x = 60, y = 44 },
+  }
+  local point = assert(regions[id], "known target control")
+  return { x = point.x, y = 192 + point.y }
+end
+
+-- A doubles move without a target picker still opens the native target
+-- menu (BattleControllerPlayer_NeedsTargetSelection answers TRUE in
+-- doubles): a self-targeting move offers only the user's own button,
+-- every other button shows the blank art, and the confirm seals the
+-- move's own fragment.
+function T.doubles_self_targeting_move_opens_the_menu_on_the_user_only()
+  local rig = openThreeTargetRig("paired", "launch-self-target", 9105, {
+    move = { move = "SWORDS_DANCE", name = "Swords Dance", pp = 20, maxPp = 20, type = "NORMAL" },
+    targets = false,
+    choice = { kind = "position", position = 1 },
+    monCatalog = rangeCatalog(16),
+  })
+  openTargetPicker(rig)
+  local view = rig.screen:view()
+  Assert.deepEqual(view.targetHits, { ["target:0"] = true }, "RANGE_USER hits only the left user's button")
+  local enabled = {}
+  for _, target in ipairs(view.targets) do
+    if target.enabled == true then
+      enabled[#enabled + 1] = target.id
+    end
+  end
+  Assert.deepEqual(enabled, { "target:0" }, "only the user's button is selectable")
+  Assert.equal(view.selection, "target:0", "the cursor opens on the only hit button")
+  press(rig, { type = "confirm" })
+  Assert.equal(#rig.submits, 1, "the user's button seals the move")
+  Assert.deepEqual(rig.submits[1].choices[1], rig.expected.move, "the sealed fragment is the move's own projection")
+end
+
+-- A single remaining foe still opens the doubles menu: the fainted foe's
+-- button keeps its art but neither its name nor input, and the single
+-- projected fragment seals through the live foe's button only.
+function T.doubles_single_live_foe_still_opens_the_menu()
+  local rig = openThreeTargetRig("paired", "launch-last-foe", 9106, {
+    targets = false,
+    choice = { kind = "position", position = 5 },
+    monCatalog = rangeCatalog(0),
+    foeHp = { [6] = 0 },
+  })
+  openTargetPicker(rig)
+  local view = rig.screen:view()
+  Assert.deepEqual(
+    view.targetHits,
+    { ["target:1"] = true, ["target:2"] = true, ["target:3"] = true },
+    "a single-target move from the left user hits every other button"
+  )
+  local enabled = {}
+  for _, target in ipairs(view.targets) do
+    if target.enabled == true then
+      enabled[#enabled + 1] = target.id
+    end
+  end
+  Assert.deepEqual(enabled, { "target:1" }, "only the projected live foe is selectable")
+  tap(rig, "touch:fainted", pairedTargetPoint("target:3"))
+  Assert.equal(#rig.submits, 0, "the fainted foe's button takes no input")
+  tap(rig, "touch:live", pairedTargetPoint("target:1"))
+  Assert.equal(#rig.submits, 1, "the live foe's button seals")
+  Assert.deepEqual(rig.submits[1].choices[1], rig.expected.move, "the projected fragment seals unchanged")
+end
+
+-- A spread move opens the grouped menu: both foes are hit, linked, and
+-- pressed together (Task_TargetMenuButtonFeedback presses every hit
+-- button), and either foe's button seals the move's own fragment.
+function T.doubles_spread_move_presses_its_whole_group()
+  local rig = openThreeTargetRig("paired", "launch-spread", 9107, {
+    targets = false,
+    choice = { kind = "none" },
+    monCatalog = rangeCatalog(4),
+  })
+  openTargetPicker(rig)
+  local view = rig.screen:view()
+  Assert.deepEqual(view.targetHits, { ["target:1"] = true, ["target:3"] = true }, "both foes are hit")
+  Assert.notNil(view.targetGroup, "the spread range selects the whole group")
+  Assert.deepEqual(view.targetLinks, { "target:1+target:3" }, "the two foe buttons are linked")
+  local point = pairedTargetPoint("target:3")
+  rig.screen:input({ { type = "pointer_down", pointerId = "touch:spread", x = point.x, y = point.y } })
+  local armed = assert(rig.screen:_snapshot().armed, "the press arms its control")
+  Assert.deepEqual(armed.group, { "target:1", "target:3" }, "the press feedback covers the whole hit group")
+  rig.screen:input({ { type = "pointer_up", pointerId = "touch:spread", x = point.x, y = point.y } })
+  pump(rig, 6)
+  Assert.equal(#rig.submits, 1, "either grouped button seals the move")
+  Assert.deepEqual(rig.submits[1].choices[1], rig.expected.move, "the spread fragment seals unchanged")
+end
+
+-- RANGE_ALLY without a live partner skips the menu entirely.
+function T.doubles_ally_move_without_a_partner_skips_the_menu()
+  local rig = openThreeTargetRig("paired", "launch-ally", 9108, {
+    targets = false,
+    choice = { kind = "position", position = 1 },
+    monCatalog = rangeCatalog(256),
+    ownHp = { [2] = 0 },
+  })
+  press(rig, { type = "confirm" })
+  press(rig, { type = "confirm" })
+  Assert.equal(#rig.submits, 1, "the ally move seals without a target menu")
 end
 
 return { tests = T }

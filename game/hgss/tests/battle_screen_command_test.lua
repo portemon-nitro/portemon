@@ -877,6 +877,7 @@ local function openRig(opts)
     audio = rig.audio,
     overrides = opts.overrides,
     itemCatalog = opts.itemCatalog,
+    monCatalog = opts.monCatalog,
     monIconProvider = opts.monIconProvider,
     battleMenus = opts.battleMenus,
   })
@@ -1677,7 +1678,7 @@ end
 -- the pointer path acknowledges exactly like the keypad confirm, so
 -- touch-only players leave the level-up pages without a gamepad.
 function T.taps_advance_the_stat_window_while_resolving()
-  local rig = openRig({ launchId = "launch-screen-tap-stats-local" })
+  local rig = openRig({ launchId = "launch-screen-tap-stats-local", monCatalog = CatalogFixture.makeCatalog() })
   driveToMode(rig, "command")
   -- The injected experience plays while the turn resolves, matching the
   -- production resolution mode that owns narration input.
@@ -1717,6 +1718,17 @@ function T.taps_advance_the_stat_window_while_resolving()
   end
   Assert.notNil(stats, "the injected experience reaches its stat window")
   Assert.equal(stats.page, "delta", "the window opens on the gain page")
+  -- RefreshHealthbar printed the new level without redrawing the gauge.
+  local lead = nil
+  for _, battler in ipairs(rig.screen:_publishedView().battlers) do
+    if battler.combatant == 1 then
+      lead = battler
+    end
+  end
+  lead = assert(lead, "the published view carries the lead")
+  Assert.equal(lead.level, 21, "the stat window shows over the refreshed level")
+  Assert.notNil(lead.expSpan, "the lead box resolves its experience span")
+  Assert.equal(lead.expInto, lead.expSpan, "the refreshed box keeps its full experience bar")
   rig.screen:input({ { type = "pointer_down", pointerId = "touch:stats", x = 128, y = 288 } })
   rig.screen:input({ { type = "pointer_up", pointerId = "touch:stats", x = 128, y = 288 } })
   rig.pump(1)
@@ -1757,11 +1769,10 @@ end
 
 local openSealingScreen ---@type fun(launchId: string, specs: table[], requestId: integer): table
 
--- Paired pointer focus then confirmation seals the focused move once:
--- the first complete press on a new slot only moves focus, the second
--- matched press seals the exact projected fragment, and a later orphan
--- release seals nothing more.
-function T.paired_second_tap_seals_the_focused_move_once()
+-- One paired tap on an unfocused move seals it once, like the retail
+-- fight-menu touch: the matched press seals the exact projected fragment,
+-- and a later orphan release seals nothing more.
+function T.paired_tap_seals_an_unfocused_move_once()
   local rig = openSealingScreen("launch-paired-confirm-local", {
     {
       id = "move:0",
@@ -1787,18 +1798,13 @@ function T.paired_second_tap_seals_the_focused_move_once()
   Assert.equal(rig.screen:status().mode, "moves", "Fight opens move selection")
   Assert.equal(rig.screen:view().selection, "move:0", "move selection rests on the first slot")
   local x, y = 192, 236
-  rig.screen:input({ { type = "pointer_down", pointerId = "touch:focus", x = x, y = y } })
-  rig.screen:input({ { type = "pointer_up", pointerId = "touch:focus", x = x, y = y } })
-  rig.pump(3)
-  Assert.equal(rig.screen:view().selection, "move:1", "the first tap focuses the new slot")
-  Assert.equal(#rig.submits, 0, "the first tap seals nothing")
   local request = assert(rig.screen:status().request, "the prompt mirrors its request")
   local projected = rig.expectedById["move:1"]
-  Assert.notNil(projected, "the focused slot carries its projected fragment")
+  Assert.notNil(projected, "the tapped slot carries its projected fragment")
   rig.screen:input({ { type = "pointer_down", pointerId = "touch:seal", x = x, y = y } })
   rig.screen:input({ { type = "pointer_up", pointerId = "touch:seal", x = x, y = y } })
   rig.pump(3)
-  Assert.equal(#rig.submits, 1, "the second matched tap seals once")
+  Assert.equal(#rig.submits, 1, "one matched tap on the unfocused slot seals once")
   Assert.equal(rig.screen:status().mode, "awaiting_resolution", "the sealed move waits for resolution")
   local sealed = assert(rig.submits[1], "the sealed reply is recorded")
   Assert.equal(sealed.requestId, request.requestId, "the reply answers the open request")
@@ -1933,6 +1939,7 @@ function openSealingScreen(launchId, specs, requestId)
   local function ownRecord()
     return {
       combatant = 1,
+      position = 1,
       participant = 1,
       side = 1,
       controller = "player",
@@ -1951,6 +1958,7 @@ function openSealingScreen(launchId, specs, requestId)
   local function foeRecordEntry()
     return {
       combatant = 3,
+      position = 2,
       participant = 3,
       side = 2,
       controller = "wild",
@@ -1996,6 +2004,39 @@ function openSealingScreen(launchId, specs, requestId)
   end
   error("the sealing screen never reached its command decision", 0)
   return rig
+end
+
+-- The main menu slides in with SLIDEIN only the first time a battler's
+-- command menu opens (opponent->mainMenuShown); later prompts for the
+-- same battler open the menu in place.
+function T.command_menu_slides_in_once_per_battler_with_its_cue()
+  local rig = openSealingScreen("launch-screen-slide-once", {
+    {
+      id = "move:0",
+      slot = 0,
+      move = "TACKLE",
+      name = "Tackle",
+      pp = 35,
+      maxPp = 35,
+      target = { kind = "position", position = 2 },
+    },
+  }, 4320)
+  local function slides()
+    local count = 0
+    for _, symbol in ipairs(rig.audio.plays) do
+      if symbol == "SEQ_SE_DP_SLIDEIN" then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  Assert.equal(slides(), 1, "the first command prompt slides in with SLIDEIN")
+  rig.screen:_enterActorPrompt()
+  Assert.equal(rig.screen._menuRevealStep, 4, "a later prompt for the same battler opens without the slide")
+  rig.pump(2)
+  Assert.equal(slides(), 1, "the later prompt voices no SLIDEIN")
+  Assert.isTrue(rig.screen:view().menuInputEnabled == true, "the in-place menu accepts input")
+  rig.screen:dispose()
 end
 
 function T.target_navigation_uses_native_slots_and_remembers_the_target_beneath_cancel()
@@ -2069,9 +2110,9 @@ function T.double_ally_targets_keep_both_native_slots()
 
   local view = screen:view()
   Assert.equal(screen:status().mode, "target", "a double ally move opens the native target menu")
-  Assert.equal(view.selection, "target:3", "the left ally keeps its native upper-left slot")
-  Assert.equal(view.targets[1].id, "target:3", "side type 2 maps to the upper-left control")
-  Assert.equal(view.targets[2].id, "target:1", "side type 4 maps to the upper-right control")
+  Assert.equal(view.selection, "target:0", "the left ally keeps its native lower-left slot")
+  Assert.equal(view.targets[1].id, "target:0", "side type 2 maps to the lower-left control")
+  Assert.equal(view.targets[2].id, "target:2", "side type 4 maps to the lower-right control")
   screen:dispose()
 end
 
@@ -2093,8 +2134,8 @@ local function doubleAllyBattlers(screen)
 end
 
 -- The target menu opens on the native priority cell, not on the first
--- kernel candidate: the upper-left foe outranks a kernel-first
--- upper-right ally.
+-- kernel candidate: the lower-left ally outranks a kernel-first
+-- lower-right ally.
 function T.target_focus_prefers_the_native_priority_over_kernel_order()
   local rig = openSealingScreen("launch-screen-target-priority", {
     {
@@ -2120,8 +2161,8 @@ function T.target_focus_prefers_the_native_priority_over_kernel_order()
   Assert.equal(screen:status().mode, "target", "a double ally move opens the native target menu")
   Assert.equal(
     screen:view().selection,
-    "target:3",
-    "the upper-left cell wins over the kernel-first upper-right candidate"
+    "target:0",
+    "the lower-left cell wins over the kernel-first lower-right candidate"
   )
   screen:dispose()
 end
@@ -2152,15 +2193,15 @@ function T.target_focus_returns_to_the_remembered_cell_for_the_same_range()
     },
   }
   screen:_submitMove(entry)
-  Assert.equal(screen:view().selection, "target:3", "the first opening follows the native priority")
+  Assert.equal(screen:view().selection, "target:0", "the first opening follows the native priority")
   local combatant = assert(screen:_actingCombatant(), "the target choice answers the acting entry")
   local rangeKey = assert(screen._targetRangeKey, "the open target choice names its move range")
-  screen._savedTargetCursor[combatant] = { id = "target:1", range = rangeKey }
+  screen._savedTargetCursor[combatant] = { id = "target:2", range = rangeKey }
   screen:_submitMove(entry)
-  Assert.equal(screen:view().selection, "target:1", "the same range reopens on the remembered cell")
-  screen._savedTargetCursor[combatant] = { id = "target:1", range = "range:changed" }
+  Assert.equal(screen:view().selection, "target:2", "the same range reopens on the remembered cell")
+  screen._savedTargetCursor[combatant] = { id = "target:2", range = "range:changed" }
   screen:_submitMove(entry)
-  Assert.equal(screen:view().selection, "target:3", "a changed range falls back to the native priority")
+  Assert.equal(screen:view().selection, "target:0", "a changed range falls back to the native priority")
   screen:dispose()
 end
 
@@ -2656,7 +2697,7 @@ local function nativeView(overrides)
       hud = battleManifest().messages.roles.hud.palette,
       menu = battleManifest().messages.roles.menu.palette,
     },
-    menuText = { pp = "PP", cancel = "CANCEL" },
+    menuText = { pp = "PP", cancel = "CANCEL", targetCancel = "CANCEL" },
     childIntent = nil,
   }
   if overrides ~= nil then
@@ -2722,7 +2763,7 @@ local function drawNativePane(paneId, view, layout, held, doublesHud, graphicsOv
       hud = manifest.messages.roles.hud.palette,
       menu = manifest.messages.roles.menu.palette,
     }
-  drawView.menuText = drawView.menuText or { pp = "PP", cancel = "CANCEL" }
+  drawView.menuText = drawView.menuText or { pp = "PP", cancel = "CANCEL", targetCancel = "CANCEL" }
   local resources = {
     graphics = graphics,
     text = text,
@@ -2838,15 +2879,29 @@ local function drawsOf(graphics, handle)
 end
 
 function T.target_renderer_uses_icon_clock_and_keeps_empty_source_buttons()
+  -- Every menu palette slot carries a distinct color so the printed
+  -- slots are observable.
+  local colors = {}
+  for index = 1, 256 do
+    colors[index] = { r = index / 256, g = 0, b = 0 }
+  end
   local view = nativeView({
     mode = "target",
     selection = "target:0",
     cursorVisible = false,
+    textPalettes = { menu = { colors = colors } },
+    menuText = {
+      pp = "PP",
+      cancel = "CANCEL",
+      targetCancel = "BACK",
+      targetGender = { female = { text = "F", color = 4 } },
+    },
     targetCandidates = {
       {
         id = "target:0",
         enabled = true,
         visible = true,
+        exists = true,
         name = "FOE",
         gender = "female",
         side = 2,
@@ -2865,14 +2920,22 @@ function T.target_renderer_uses_icon_clock_and_keeps_empty_source_buttons()
     #drawsOf(drawn.graphics, "menu:target:target:3") > 0,
     "an empty target slot still draws its native blank button art"
   )
-  local targetLabel = false
+  local printed = {}
   for _, entry in ipairs(drawn.text.draws) do
-    if entry.content == "FOE ♀" then
-      targetLabel = true
-      break
-    end
+    printed[entry.content] = entry
   end
-  Assert.isTrue(targetLabel, "the target nickname and gender marker share the native text line")
+  local name = assert(printed.FOE, "the target nickname prints")
+  local marker = assert(printed.F, "the gender marker prints")
+  -- msg 963 is one centered text object: the marker follows the
+  -- nickname directly, in its {COLOR 4} slots 9 and 10 of bank 6.
+  Assert.equal(name.x, 60 - math.floor(32 / 2), "nickname and marker center together on the anchor")
+  Assert.equal(marker.x, name.x + 24, "the marker follows the nickname without a space")
+  Assert.equal(marker.y, name.y, "the marker shares the nickname's line")
+  Assert.equal(name.colors.foreground.r, (6 * 16 + 1 + 1) / 256, "the foe nickname prints in slot 1")
+  Assert.equal(marker.colors.foreground.r, (6 * 16 + 9 + 1) / 256, "the female marker prints in slot 9")
+  Assert.equal(marker.colors.shadow.r, (6 * 16 + 10 + 1) / 256, "the female marker shadow prints in slot 10")
+  Assert.notNil(printed.BACK, "the target menu prints its own cancel label")
+  Assert.isNil(printed.CANCEL, "the fight menu cancel label stays off the target menu")
 end
 
 -- BattleInput centers the 32-pixel mon icon on the fight text origin:
@@ -4674,7 +4737,7 @@ local function doublesDetailView(overrides)
       hud = battleManifest().messages.roles.hud.palette,
       menu = battleManifest().messages.roles.menu.palette,
     },
-    menuText = { pp = "PP", cancel = "CANCEL" },
+    menuText = { pp = "PP", cancel = "CANCEL", targetCancel = "CANCEL" },
     mode = "command",
     arrowFrame = 1,
     actor = { combatant = 5, index = 1, total = 2 },

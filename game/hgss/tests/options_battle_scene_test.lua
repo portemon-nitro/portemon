@@ -518,12 +518,12 @@ function T.scene_off_preserves_faint_and_capture_intake()
       events = {
         {
           sequence = 1,
-          kind = "fainted",
+          kind = "faint",
           cause = { key = "TACKLE" },
           audience = "public",
           actors = { { combatant = 1 } },
           targets = { { combatant = 2 } },
-          payload = { target = 2 },
+          payload = { combatant = 2 },
         },
         {
           sequence = 2,

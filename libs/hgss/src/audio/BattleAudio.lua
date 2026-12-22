@@ -77,6 +77,8 @@ BattleAudio.SINK_SOUNDS = {
   -- Ball misses (before the out-of-balls game over message).
   safariOutOfBalls = "SEQ_SE_DP_PINPON",
   levelUp = "SEQ_ME_LVUP",
+  -- msg_0197_01189 voices "Poof!" through BattleSystem_TextPrinterCallback 4.
+  forgetMove = "SEQ_SE_DP_KON",
   experience = "SEQ_SE_DP_EXP",
   experienceMax = "SEQ_SE_DP_EXPMAX",
 }

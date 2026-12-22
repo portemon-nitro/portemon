@@ -492,7 +492,7 @@ function T.doubles_projection_names_each_move_scope()
     moveSlot("PROBE_ALLY", 30),
     moveSlot("PROBE_SPREAD", 30),
   })
-  local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA202), { moveSlot("TACKLE", 35) })
+  local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA202), { moveSlot("PROBE_FRONT", 35) })
   local b1 = withMoves(monSeed(2, "CHIKORITA", 5, 0xB101), { moveSlot("SPLASH", 40) })
   local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB202), { moveSlot("SPLASH", 40) })
   local seeds = { a1, a2, b1, b2 }
@@ -501,6 +501,7 @@ function T.doubles_projection_names_each_move_scope()
     PROBE_SELF = probeFacts(16),
     PROBE_ALLY = probeFacts(256),
     PROBE_SPREAD = probeFacts(4),
+    PROBE_FRONT = probeFacts(1024),
   }
   local scenario = doublesScenario({ a1, a2 }, { b1, b2 }, scenarioMoveFacts(seeds, extra), scenarioSpeciesFacts(seeds))
   local session, frame = openWaiting(scenario)
@@ -511,7 +512,14 @@ function T.doubles_projection_names_each_move_scope()
   local entry = actorEntry(first, 1)
 
   local single = moveOption(entry, 0)
-  Assert.deepEqual(variantPositions(single), { 2, 4 }, "the selected-foe move offers both live foe slots")
+  Assert.deepEqual(variantPositions(single), { 2, 4, 3 }, "the single-target move offers both foes, then the partner")
+  for _, variant in ipairs(single.targets) do
+    Assert.isTrue(variant.enabled, "the single-target move admits slot " .. tostring(variant.position))
+  end
+  Assert.equal(((single.choice.payload or {}).target or {}).position, 2, "the default single target is the first foe")
+
+  local front = moveOption(actorEntry(first, 3), 0)
+  Assert.deepEqual(variantPositions(front), { 2, 4 }, "the front move offers only the live foe slots")
 
   local selfMove = moveOption(entry, 1)
   Assert.isTrue(selfMove.targets == nil, "the user move offers no foe picker")
@@ -577,8 +585,90 @@ function T.follow_me_redirects_selected_foe_strikes()
   session:dispose()
 end
 
--- Forged choices are refused before any mutation: a strike retargeted
--- onto the partner, a side or field fragment for a foe-scoped move, a
+-- A single-target strike may select the partner (RANGE_SINGLE_TARGET
+-- hits every slot but the user's): the chosen partner takes the strike
+-- while both foes stay unharmed.
+function T.single_target_strikes_reach_a_selected_partner()
+  local a1 = withMoves(monSeed(1, "CHIKORITA", 5, 0xA3A1), { moveSlot("TACKLE", 35) })
+  local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA3A2), { moveSlot("SPLASH", 40) })
+  local b1 = withMoves(monSeed(2, "CHIKORITA", 5, 0xB3A1), { moveSlot("SPLASH", 40) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB3A2), { moveSlot("SPLASH", 40) })
+  local seeds = { a1, a2, b1, b2 }
+  local extra = { TACKLE = catalogCopy("TACKLE", 0) }
+  local scenario = doublesScenario({ a1, a2 }, { b1, b2 }, scenarioMoveFacts(seeds, extra), scenarioSpeciesFacts(seeds))
+  local session, frame = openWaiting(scenario)
+  local answers = projectedSlotZero(session, frame)
+  answers.alpha[1].payload.target = { kind = "position", position = 3 }
+  local before = session:capture()
+  local settled = playAnswers(session, answers)
+  Assert.equal(settled.status, "waiting", "the partner strike leaves the battle waiting")
+  local after = session:capture()
+  Assert.isTrue(after.combatants[3].hp < before.combatants[3].hp, "the selected partner takes the strike")
+  Assert.equal(after.combatants[2].hp, before.combatants[2].hp, "the first foe stays unharmed")
+  Assert.equal(after.combatants[4].hp, before.combatants[4].hp, "the second foe stays unharmed")
+  session:dispose()
+end
+
+-- An opposing Follow Me draws every single-target strike, even one aimed
+-- at the striker's own partner (BattleSystem_GetMoveTarget checks the
+-- opposing side's Follow Me before the chosen target).
+function T.follow_me_draws_partner_aimed_strikes()
+  local a1 = withMoves(monSeed(1, "CHIKORITA", 5, 0xA3B1), { moveSlot("TACKLE", 35) })
+  local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA3B2), { moveSlot("SPLASH", 40) })
+  local b1 = withMoves(monSeed(2, "CHIKORITA", 5, 0xB3B1), { moveSlot("FOLLOW_ME", 20) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB3B2), { moveSlot("SPLASH", 40) })
+  local seeds = { a1, a2, b1, b2 }
+  local followMe = tackleBase()
+  followMe.nativeId = 266
+  followMe.effect = 172
+  followMe.power = 0
+  followMe.priority = 2
+  followMe.category = "other"
+  followMe.range = 16
+  local extra = { TACKLE = catalogCopy("TACKLE", 0), FOLLOW_ME = followMe }
+  local scenario = doublesScenario({ a1, a2 }, { b1, b2 }, scenarioMoveFacts(seeds, extra), scenarioSpeciesFacts(seeds))
+  local session, frame = openWaiting(scenario)
+  local answers = projectedSlotZero(session, frame)
+  answers.alpha[1].payload.target = { kind = "position", position = 3 }
+  local before = session:capture()
+  playAnswers(session, answers)
+  local after = session:capture()
+  Assert.isTrue(after.combatants[2].hp < before.combatants[2].hp, "Follow Me's user takes the partner-aimed strike")
+  Assert.equal(after.combatants[3].hp, before.combatants[3].hp, "the aimed partner stays unharmed")
+  session:dispose()
+end
+
+-- A single-target strike whose chosen partner fell earlier in the turn
+-- retargets onto a live foe instead of fizzling
+-- (Battler_GetRandomOpposingBattlerId).
+function T.fainted_partner_targets_retarget_onto_a_foe()
+  local a1 = withMoves(monSeed(1, "TOTODILE", 5, 0xA3C1), { moveSlot("TACKLE", 35) })
+  local a2 = withMoves(monSeed(3, "CHIKORITA", 5, 0xA3C2), { moveSlot("SPLASH", 40) })
+  a2.mon.condition.currentHp = 1
+  local b1 = withMoves(monSeed(2, "CHIKORITA", 5, 0xB3C1), { moveSlot("TACKLE", 35) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB3C2), { moveSlot("SPLASH", 40) })
+  local seeds = { a1, a2, b1, b2 }
+  local extra = { TACKLE = catalogCopy("TACKLE", 0) }
+  local species = scenarioSpeciesFacts(seeds)
+  species.CHIKORITA[0].baseStats.speed = 250
+  local scenario = doublesScenario({ a1, a2 }, { b1, b2 }, scenarioMoveFacts(seeds, extra), species)
+  local session, frame = openWaiting(scenario)
+  local answers = projectedSlotZero(session, frame)
+  answers.alpha[1].payload.target = { kind = "position", position = 3 }
+  answers.beta[1].payload.target = { kind = "position", position = 3 }
+  local before = session:capture()
+  playAnswers(session, answers)
+  local after = session:capture()
+  Assert.equal(after.combatants[3].hp, 0, "the faster foe fells the chosen partner first")
+  local foeLoss = (before.combatants[2].hp - after.combatants[2].hp)
+    + (before.combatants[4].hp - after.combatants[4].hp)
+  Assert.isTrue(foeLoss > 0, "the orphaned strike lands on a live foe")
+  Assert.equal(after.combatants[1].mon.moves[1].pp, 34, "the retargeted strike spends one power point")
+  session:dispose()
+end
+
+-- Forged choices are refused before any mutation: a strike aimed at
+-- its own user, a side or field fragment for a foe-scoped move, a
 -- spent-slot strike while another slot stays usable, and a stale actor
 -- token are each rejected without spending power points or randomness,
 -- while the legitimately projected fragments still answer afterwards.
@@ -611,9 +701,9 @@ function T.forged_choices_are_refused_without_spending_state()
   end
 
   local wrongSide = copyChoice(honestFirst)
-  wrongSide.payload.target = { kind = "position", position = 3 }
+  wrongSide.payload.target = { kind = "position", position = 1 }
   local stored, _ = session:submit(SessionFixture.replyFor(request, { wrongSide, copyChoice(honestPartner) }))
-  Assert.isTrue(not stored, "a strike retargeted onto the partner is refused")
+  Assert.isTrue(not stored, "a single-target strike aimed at its own user is refused")
   refusalsLeaveStateUntouched()
 
   local wrongScope = copyChoice(honestFirst)
@@ -650,10 +740,10 @@ function T.forged_choices_are_refused_without_spending_state()
   session:dispose()
 end
 
--- A spread strike finishes every recipient from one action: the wounded
--- foe falls yet the standing foe still takes its share computed from its
--- own facts, one power point is spent, and an identical seed replays the
--- identical recipient state.
+-- A spread strike finishes every recipient from one action: the faster
+-- wounded foe is struck first and falls, yet the standing foe still takes
+-- its share computed from its own facts, one power point is spent, and an
+-- identical seed replays the identical recipient state.
 function T.spread_strikes_finish_every_recipient_after_a_faint()
   local a1 = withMoves(monSeed(1, "CHIKORITA", 5, 0xA121), { moveSlot("TACKLE", 35) })
   local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA222), { moveSlot("SPLASH", 40) })
@@ -664,6 +754,7 @@ function T.spread_strikes_finish_every_recipient_after_a_faint()
   local seeds = { a1, a2, b1, b2 }
   local extra = { TACKLE = probeFacts(4) }
   local species = scenarioSpeciesFacts(seeds)
+  species.CHIKORITA[0].baseStats.speed = 250
 
   local function openSpread()
     local scenario = doublesScenario({ a1, a2 }, { b1, b2 }, scenarioMoveFacts(seeds, extra), species)
@@ -961,6 +1052,570 @@ function T.charge_still_marks_its_user_in_singles()
   local after = session:capture()
   Assert.equal(after.combatants[1].stages.specialDefense, 1, "Charge raises its user's Special Defense in singles")
   Assert.equal(after.combatants[1].mon.moves[1].pp, 29, "the self boost spends one power point")
+  session:dispose()
+end
+
+-- Plays one scripted turn and answers the captures around it, the stream
+-- draws it spent in order, and the events it settled.
+---@param session table live headless session waiting on its decisions
+---@param answers table<string, table[]> scripted choices keyed by controller
+---@return table capture before the turn
+---@return table capture after the turn
+---@return table[] stream draws spent during the turn, in order
+---@return table[] settled turn events
+local function traceTurn(session, answers)
+  local before = session:capture()
+  local mark = #session:_live().rng._trace
+  local events = {}
+  local settled = SessionFixture.driveUntilSettled(session)
+  for _, request in ipairs(settled.request.requests) do
+    Assert.isTrue(session:submit(SessionFixture.replyFor(request, answers[request.controller])), "the turn submits")
+  end
+  for _ = 1, 64 do
+    local turn = session:advance()
+    for _, event in ipairs(turn.events or {}) do
+      events[#events + 1] = event
+    end
+    if turn.status ~= "running" then
+      break
+    end
+  end
+  local trace = {}
+  for index, entry in ipairs(session:_live().rng._trace) do
+    if index > mark then
+      trace[#trace + 1] = entry
+    end
+  end
+  return before, session:capture(), trace, events
+end
+
+---@param trace table[] stream draws under inspection
+---@param label string draw label under count
+---@return integer draws carrying the label
+local function drawsLabeled(trace, label)
+  local count = 0
+  for _, entry in ipairs(trace) do
+    if entry.label == label then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+-- Opens a doubles turn where the alpha lead calls Nature Power while
+-- everyone else splashes (or uses the named beta lead move), and
+-- answers each combatant's HP loss beside the turn's target draws.
+---@param seed integer battle stream seed under the vector
+---@param terrain string battle terrain naming the called move
+---@param betaLeadMove string? beta lead move identity, SPLASH when absent
+---@param betaMateAbility string? beta partner ability override
+---@return table<integer, integer> hp lost by combatant identity
+---@return table[] target-roll draws spent during the turn
+---@return table[] settled turn events
+local function natureCallTurn(seed, terrain, betaLeadMove, betaMateAbility)
+  local a1 = withMoves(monSeed(1, "CHIKORITA", 5, 0xA4D1), { moveSlot("NATURE_POWER", 20) })
+  local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA4D2), { moveSlot("SPLASH", 40) })
+  local b1 = withMoves(monSeed(2, "CHIKORITA", 5, 0xB4D1), { moveSlot(betaLeadMove or "SPLASH", 40) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB4D2), { moveSlot("SPLASH", 40) })
+  b2.mon.ability = betaMateAbility
+  local seeds = { a1, a2, b1, b2 }
+  local followMe = tackleBase()
+  followMe.nativeId = 266
+  followMe.effect = 172
+  followMe.power = 0
+  followMe.priority = 2
+  followMe.category = "other"
+  followMe.range = 16
+  local triAttack = probeFacts(0)
+  triAttack.nativeId = 161
+  local hydroPump = probeFacts(0)
+  hydroPump.nativeId = 56
+  hydroPump.moveType = "water"
+  local extra = {
+    NATURE_POWER = {
+      nativeId = 267,
+      effect = 173,
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      range = 1,
+    },
+    TRI_ATTACK = triAttack,
+    HYDRO_PUMP = hydroPump,
+    FOLLOW_ME = followMe,
+  }
+  local scenario = doublesScenario({ a1, a2 }, { b1, b2 }, scenarioMoveFacts(seeds, extra), scenarioSpeciesFacts(seeds))
+  scenario.random.seed = seed
+  scenario.environment.terrain = terrain
+  local session, frame = openWaiting(scenario)
+  local before, after, trace, events = traceTurn(session, projectedSlotZero(session, frame))
+  local lost = {}
+  for id = 1, 4 do
+    lost[id] = before.combatants[id].hp - after.combatants[id].hp
+  end
+  local rolls = {}
+  for _, entry in ipairs(trace) do
+    if entry.label == "target_roll" then
+      rolls[#rolls + 1] = entry
+    end
+  end
+  session:dispose()
+  return lost, rolls, events
+end
+
+-- A called single-target move ignores the calling slot's target and
+-- draws one live foe (BattleSystem_GetMoveTarget with a4 == 1 from
+-- BtlCmd_GoToMoveScript): with both foes standing it spends one
+-- Random & 1 over the opposing pair and lands on the drawn foe only.
+function T.called_single_target_moves_draw_a_random_foe()
+  local hitFoes = {}
+  for seed = 1, 8 do
+    local lost, rolls = natureCallTurn(seed, "building")
+    Assert.equal(#rolls, 1, "the called strike spends one target draw (seed " .. seed .. ")")
+    local drawn = (rolls[1].value % 2 == 0) and 2 or 4
+    local other = drawn == 2 and 4 or 2
+    Assert.isTrue(lost[drawn] > 0, "the drawn foe takes the called strike (seed " .. seed .. ")")
+    Assert.equal(lost[other], 0, "the undrawn foe stays unharmed (seed " .. seed .. ")")
+    Assert.equal(lost[1], 0, "the caller never strikes itself (seed " .. seed .. ")")
+    Assert.equal(lost[3], 0, "the caller's partner stays unharmed (seed " .. seed .. ")")
+    hitFoes[drawn] = true
+  end
+  Assert.isTrue(hitFoes[2] and hitFoes[4], "the draw reaches both opposing slots across seeds")
+end
+
+-- An opposing Follow Me draws the called strike before any target draw.
+function T.called_single_target_moves_follow_an_opposing_follow_me()
+  for seed = 1, 4 do
+    local lost, rolls = natureCallTurn(seed, "building", "FOLLOW_ME")
+    Assert.equal(#rolls, 0, "Follow Me settles the called target without a draw (seed " .. seed .. ")")
+    Assert.isTrue(lost[2] > 0, "Follow Me's user takes the called strike (seed " .. seed .. ")")
+    Assert.equal(lost[4], 0, "the other foe stays unharmed (seed " .. seed .. ")")
+  end
+end
+
+-- GoToMoveScript redirects the drawn target through Storm Drain after the
+-- draw (BattleSystem_TryRedirectMoveTarget), so the holder takes the
+-- called water strike whichever foe the draw named, announcing it only
+-- when the draw named the other foe.
+function T.called_water_strikes_redirect_through_storm_drain()
+  local drewOtherFoe = false
+  for seed = 1, 8 do
+    local lost, rolls, events = natureCallTurn(seed, "water", nil, "STORM_DRAIN")
+    Assert.equal(#rolls, 1, "the redirect still follows the target draw (seed " .. seed .. ")")
+    local redirects = rolls[1].value % 2 == 0
+    drewOtherFoe = drewOtherFoe or redirects
+    Assert.isTrue(lost[4] > 0, "the Storm Drain holder takes the called strike (seed " .. seed .. ")")
+    Assert.equal(lost[2], 0, "the other foe stays unharmed (seed " .. seed .. ")")
+    local announced = false
+    for _, event in ipairs(events) do
+      if event.kind == "ability" and event.payload.ability == "STORM_DRAIN" and event.payload.redirected then
+        announced = true
+      end
+    end
+    Assert.equal(announced, redirects, "Storm Drain announces only a redirect (seed " .. seed .. ")")
+  end
+  Assert.isTrue(drewOtherFoe, "some draw names the other foe before Storm Drain redirects it")
+end
+
+---@return table<string, table<string, unknown>> source-ranged facts for the ordinary draw vectors
+local function drawVectorFacts()
+  local followMe = tackleBase()
+  followMe.nativeId = 266
+  followMe.effect = 172
+  followMe.power = 0
+  followMe.priority = 2
+  followMe.category = "other"
+  followMe.range = 16
+  return {
+    TACKLE = catalogCopy("TACKLE", 2),
+    SCRATCH = catalogCopy("SCRATCH", 0),
+    RAZOR_LEAF = catalogCopy("RAZOR_LEAF", 4),
+    FOLLOW_ME = followMe,
+    -- The replacement prompt's trainer evaluation reads native identities.
+    SPLASH = {
+      nativeId = 150,
+      effect = 85,
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      range = 16,
+    },
+    SPIKES = {
+      nativeId = 191,
+      effect = 112,
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "ground",
+      priority = 0,
+      range = 128,
+    },
+  }
+end
+
+-- A random-opponent strike in singles takes the lone foe without a
+-- draw (BattleSystem_GetMoveTarget's RANGE_RANDOM_OPPONENT branch reads
+-- battlerIdAttacker ^ 1 outside doubles).
+function T.random_strikes_in_singles_spend_no_target_draw()
+  local a1 = withMoves(monSeed(1, "CHIKORITA", 5, 0xA5A1), { moveSlot("TACKLE", 35) })
+  local b1 = withMoves(monSeed(2, "TOTODILE", 5, 0xB5A1), { moveSlot("SPLASH", 40) })
+  local seeds = { a1, b1 }
+  local scenario = singlesScenario(a1, b1, scenarioMoveFacts(seeds, drawVectorFacts()), scenarioSpeciesFacts(seeds))
+  local session, frame = openWaiting(scenario)
+  local before, after, trace = traceTurn(session, projectedSlotZero(session, frame))
+  Assert.equal(drawsLabeled(trace, "target_roll"), 0, "the singles random strike draws no target")
+  Assert.isTrue(after.combatants[2].hp < before.combatants[2].hp, "the lone foe takes the random strike")
+  session:dispose()
+end
+
+-- In doubles the random-opponent branch takes an opposing Follow Me
+-- first and draws Random & 1 only while both foes stand: a lone standing
+-- foe takes the strike without a draw.
+function T.random_strikes_follow_follow_me_and_draw_only_between_two_foes()
+  local a1 = withMoves(monSeed(1, "TOTODILE", 5, 0xA5B1), { moveSlot("TACKLE", 35) })
+  local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA5B2), { moveSlot("SPLASH", 40) })
+  local b1 = withMoves(monSeed(2, "TOTODILE", 5, 0xB5B1), { moveSlot("FOLLOW_ME", 20) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB5B2), { moveSlot("SPLASH", 40) })
+  local seeds = { a1, a2, b1, b2 }
+  local scenario = doublesScenario(
+    { a1, a2 },
+    { b1, b2 },
+    scenarioMoveFacts(seeds, drawVectorFacts()),
+    scenarioSpeciesFacts(seeds)
+  )
+  local session, frame = openWaiting(scenario)
+  local before, after, trace = traceTurn(session, projectedSlotZero(session, frame))
+  Assert.equal(drawsLabeled(trace, "target_roll"), 0, "Follow Me settles the random strike without a draw")
+  Assert.isTrue(after.combatants[2].hp < before.combatants[2].hp, "Follow Me's user takes the random strike")
+  Assert.equal(after.combatants[4].hp, before.combatants[4].hp, "the other foe stays unharmed")
+  session:dispose()
+
+  local c1 = withMoves(monSeed(1, "TOTODILE", 5, 0xA5C1), { moveSlot("TACKLE", 35) })
+  local c2 = withMoves(monSeed(3, "CHIKORITA", 5, 0xA5C2), { moveSlot("SCRATCH", 35) })
+  local d1 = withMoves(monSeed(2, "TOTODILE", 5, 0xB5C1), { moveSlot("SPLASH", 40) })
+  local d2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB5C2), { moveSlot("SPLASH", 40) })
+  d2.mon.condition.currentHp = 1
+  local loneSeeds = { c1, c2, d1, d2 }
+  local species = scenarioSpeciesFacts(loneSeeds)
+  species.CHIKORITA[0].baseStats.speed = 250
+  local lone = doublesScenario({ c1, c2 }, { d1, d2 }, scenarioMoveFacts(loneSeeds, drawVectorFacts()), species)
+  local loneSession, loneFrame = openWaiting(lone)
+  local answers = projectedSlotZero(loneSession, loneFrame)
+  answers.alpha[2].payload.target = { kind = "position", position = 4 }
+  local loneBefore, loneAfter, loneTrace = traceTurn(loneSession, answers)
+  Assert.equal(loneAfter.combatants[4].hp, 0, "the faster partner fells the second foe first")
+  Assert.equal(drawsLabeled(loneTrace, "target_roll"), 0, "a lone standing foe takes the strike without a draw")
+  Assert.isTrue(loneAfter.combatants[2].hp < loneBefore.combatants[2].hp, "the standing foe takes the random strike")
+  loneSession:dispose()
+end
+
+-- FightInput resolves the target before TryMove checks the attacker's
+-- status, so the target draw precedes the paralysis roll and a sleeping
+-- striker still spends it.
+function T.target_draws_precede_the_status_gate()
+  local function gatedTurn(effect)
+    local a1 = withMoves(monSeed(1, "TOTODILE", 5, 0xA5D1), { moveSlot("TACKLE", 35) })
+    a1.mon.condition.effects = { effect }
+    local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA5D2), { moveSlot("SPLASH", 40) })
+    local b1 = withMoves(monSeed(2, "TOTODILE", 5, 0xB5D1), { moveSlot("SPLASH", 40) })
+    local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB5D2), { moveSlot("SPLASH", 40) })
+    local seeds = { a1, a2, b1, b2 }
+    local scenario = doublesScenario(
+      { a1, a2 },
+      { b1, b2 },
+      scenarioMoveFacts(seeds, drawVectorFacts()),
+      scenarioSpeciesFacts(seeds)
+    )
+    local session, frame = openWaiting(scenario)
+    local _, _, trace = traceTurn(session, projectedSlotZero(session, frame))
+    session:dispose()
+    return trace
+  end
+  local paralyzed = gatedTurn({ key = "paralysis", version = 1, state = {} })
+  local rollAt, gateAt = nil, nil
+  for index, entry in ipairs(paralyzed) do
+    if entry.label == "target_roll" and rollAt == nil then
+      rollAt = index
+    elseif entry.label == "paralysis_check" and gateAt == nil then
+      gateAt = index
+    end
+  end
+  Assert.notNil(rollAt, "the paralyzed striker spends its target draw")
+  Assert.notNil(gateAt, "the paralyzed striker rolls its gate")
+  Assert.isTrue(rollAt < gateAt, "the target draw precedes the paralysis roll")
+  local asleep = gatedTurn({ key = "sleep", version = 1, state = { turns = 3 } })
+  Assert.equal(drawsLabeled(asleep, "target_roll"), 1, "a sleeping striker still spends its target draw")
+end
+
+-- An opposing-side move in doubles spends Battler_GetRandomOpposingBattlerId's
+-- draw at FightInput before settling on the foe side.
+function T.opposing_side_moves_spend_the_opposing_draw_in_doubles()
+  local a1 = withMoves(monSeed(1, "TOTODILE", 5, 0xA5E1), { moveSlot("SPIKES", 20) })
+  local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA5E2), { moveSlot("SPLASH", 40) })
+  local b1 = withMoves(monSeed(2, "TOTODILE", 5, 0xB5E1), { moveSlot("SPLASH", 40) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB5E2), { moveSlot("SPLASH", 40) })
+  local seeds = { a1, a2, b1, b2 }
+  local scenario = doublesScenario(
+    { a1, a2 },
+    { b1, b2 },
+    scenarioMoveFacts(seeds, drawVectorFacts()),
+    scenarioSpeciesFacts(seeds)
+  )
+  local session, frame = openWaiting(scenario)
+  local _, after, trace = traceTurn(session, projectedSlotZero(session, frame))
+  Assert.equal(drawsLabeled(trace, "target_roll"), 1, "the doubles side move spends one target draw")
+  Assert.isTrue(hasSideEffect(after, "spikes", 2), "the spikes settle on the foe side")
+  session:dispose()
+end
+
+-- A called ally move whose partner fell earlier in the turn fails: the
+-- source targets the fallen partner (RANGE_ALLY has no HP check) and
+-- BtlCmd_TryHelpingHand refuses it; here the vacated slot collapses the
+-- target onto the user, which Helping Hand refuses the same way.
+function T.called_helping_hand_fails_on_a_fallen_partner()
+  local a1 = withMoves(monSeed(1, "TOTODILE", 5, 0xA6A1), { moveSlot("SLEEP_TALK", 10), moveSlot("HELPING_HAND", 20) })
+  a1.mon.condition.effects = { { key = "sleep", version = 1, state = { turns = 3 } } }
+  local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA6A2), { moveSlot("SPLASH", 40) })
+  a2.mon.condition.currentHp = 1
+  local b1 = withMoves(monSeed(2, "CHIKORITA", 5, 0xB6A1), { moveSlot("SCRATCH", 35) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB6A2), { moveSlot("SPLASH", 40) })
+  local seeds = { a1, a2, b1, b2 }
+  local facts = drawVectorFacts()
+  facts.SLEEP_TALK = {
+    nativeId = 214,
+    effect = 97,
+    power = 0,
+    accuracy = 0,
+    category = "other",
+    moveType = "normal",
+    priority = 0,
+    range = 1,
+  }
+  facts.HELPING_HAND = catalogCopy("HELPING_HAND", 256)
+  -- Sleep Talk's banned charge effects resolve through their reference moves.
+  local bannedEffects = {
+    BIDE = 26,
+    RAZOR_WIND = 39,
+    SKY_ATTACK = 75,
+    SKULL_BASH = 145,
+    SOLAR_BEAM = 151,
+    FLY = 155,
+    DIVE = 255,
+    DIG = 256,
+    BOUNCE = 263,
+    SHADOW_FORCE = 272,
+  }
+  for key, effect in pairs(bannedEffects) do
+    facts[key] = { effect = effect, power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0 }
+  end
+  local species = scenarioSpeciesFacts(seeds)
+  species.CHIKORITA[0].baseStats.speed = 250
+  local scenario = doublesScenario({ a1, a2 }, { b1, b2 }, scenarioMoveFacts(seeds, facts), species)
+  local session, frame = openWaiting(scenario)
+  local answers = projectedSlotZero(session, frame)
+  answers.beta[1].payload.target = { kind = "position", position = 3 }
+  local _, after, _, events = traceTurn(session, answers)
+  Assert.equal(after.combatants[3].hp, 0, "the faster foe fells the partner first")
+  local failed = false
+  for _, event in ipairs(events) do
+    if event.kind == "move-failed" and event.payload.user == 1 then
+      failed = true
+    end
+  end
+  Assert.isTrue(failed, "the called Helping Hand fails")
+  Assert.isFalse(hasUserMarker(after, "HELPING_HAND", 1), "Helping Hand fails on the fallen partner")
+  session:dispose()
+end
+
+-- Bide's release whose stored attacker has fallen redraws through
+-- Battler_GetRandomOpposingBattlerId (CheckAttackerStatus case 14 in
+-- battle_controller_player.c): doubles draw Random & 1 and fall to the
+-- standing foe, spending no other draw.
+function T.bide_release_redraws_a_fallen_attacker_through_the_opposing_draw()
+  local a1 = withMoves(monSeed(1, "TOTODILE", 5, 0xA7A1), { moveSlot("BIDE", 10) })
+  local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA7A2), { moveSlot("SCRATCH", 35), moveSlot("SPLASH", 40) })
+  local b1 = withMoves(monSeed(2, "CHIKORITA", 5, 0xB7A1), { moveSlot("TACKLE", 35) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB7A2), { moveSlot("SPLASH", 40) })
+  b1.mon.condition.currentHp = 1
+  local seeds = { a1, a2, b1, b2 }
+  local facts = drawVectorFacts()
+  facts.TACKLE = catalogCopy("TACKLE", 0)
+  facts.BIDE = {
+    nativeId = 117,
+    effect = 26,
+    power = 0,
+    accuracy = 0,
+    category = "physical",
+    moveType = "normal",
+    priority = 1,
+    range = 16,
+  }
+  local species = scenarioSpeciesFacts(seeds)
+  species.CHIKORITA[0].baseStats.speed = 250
+  local scenario = doublesScenario({ a1, a2 }, { b1, b2 }, scenarioMoveFacts(seeds, facts), species)
+  local session, frame = openWaiting(scenario)
+  local answers = projectedSlotZero(session, frame)
+  answers.alpha[2].payload.target = { kind = "position", position = 2 }
+  answers.beta[1].payload.target = { kind = "position", position = 1 }
+  local _, stored = traceTurn(session, answers)
+  Assert.equal(stored.combatants[2].hp, 0, "the stored attacker falls after striking the Bide user")
+  local released = false
+  for _ = 1, 3 do
+    local waiting = SessionFixture.driveUntilSettled(session)
+    if waiting.status ~= "waiting" then
+      break
+    end
+    local turnAnswers = {}
+    for _, request in ipairs(waiting.request.requests) do
+      local options = optionsFor(session, request)
+      local choices = {}
+      for _, actor in ipairs(request.actors) do
+        local entry = actorEntry(options, actor.combatant)
+        local slot = actor.combatant == 3 and 1 or 0
+        choices[#choices + 1] =
+          copyChoice(entry.choices[1].id == "move:0" and moveOption(entry, slot).choice or entry.choices[1].choice)
+      end
+      turnAnswers[request.controller] = choices
+    end
+    local before, after, trace, events = traceTurn(session, turnAnswers)
+    for _, event in ipairs(events) do
+      local move = event.move --[[@as table<string, string>?]]
+      if event.kind == "struck" and type(move) == "table" and move.executed == "BIDE" then
+        released = true
+      end
+    end
+    if released then
+      Assert.equal(drawsLabeled(trace, "bide_target"), 0, "the release spends no bespoke target draw")
+      Assert.equal(drawsLabeled(trace, "target_roll"), 1, "the release spends the opposing-battler draw")
+      Assert.isTrue(after.combatants[4].hp < before.combatants[4].hp, "the standing foe takes the release")
+      break
+    end
+  end
+  Assert.isTrue(released, "Bide releases its stored damage")
+  session:dispose()
+end
+
+-- Plays a doubles turn where the fast alpha partner's Razor Leaf fells
+-- both one-health foes before the slow alpha lead strikes with leadMove;
+-- the beta reserve keeps the battle running past the double faint.
+---@param leadMove string alpha lead move identity
+---@return table capture after the turn
+---@return table[] settled turn events
+local function strandedLeadTurn(leadMove)
+  local a1 = withMoves(monSeed(1, "TOTODILE", 5, 0xA8A1), { moveSlot(leadMove, 20) })
+  local a2 = withMoves(monSeed(3, "CHIKORITA", 5, 0xA8A2), { moveSlot("RAZOR_LEAF", 25) })
+  local b1 = withMoves(monSeed(2, "TOTODILE", 5, 0xB8A1), { moveSlot("SPLASH", 40) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB8A2), { moveSlot("SPLASH", 40) })
+  local b3 = withMoves(monSeed(5, "TOTODILE", 5, 0xB8A3), { moveSlot("SPLASH", 40) })
+  b1.mon.condition.currentHp = 1
+  b2.mon.condition.currentHp = 1
+  local seeds = { a1, a2, b1, b2, b3 }
+  local species = scenarioSpeciesFacts(seeds)
+  species.CHIKORITA[0].baseStats.speed = 250
+  local scenario = doublesScenario({ a1, a2 }, { b1, b2, b3 }, scenarioMoveFacts(seeds, drawVectorFacts()), species)
+  local session, frame = openWaiting(scenario)
+  local _, after, _, events = traceTurn(session, projectedSlotZero(session, frame))
+  Assert.equal(after.combatants[2].hp, 0, "the spread strike fells the first foe")
+  Assert.equal(after.combatants[4].hp, 0, "the spread strike fells the second foe")
+  session:dispose()
+  return after, events
+end
+
+-- BattleControllerPlayer_TryNoTargetScript runs subscript_0281_NoTarget
+-- once every foe has fallen: the slot still spends its point after
+-- BattleControllerPlayer_DeductPP and the attack is reported targetless.
+function T.targetless_strikes_spend_their_point_and_report_no_target()
+  local after, events = strandedLeadTurn("TACKLE")
+  local stranded = nil
+  for _, event in ipairs(events) do
+    local cause = event.cause --[[@as table<string, unknown>]]
+    if event.kind == "move-failed" and cause.key == "TACKLE" then
+      stranded = event.payload --[[@as table<string, unknown>]]
+    end
+  end
+  Assert.notNil(stranded, "the targetless strike reports its failure")
+  Assert.equal(stranded.reason, "no-target", "the failure names the missing target")
+  Assert.equal(stranded.user, 1, "the failure names its attacker")
+  Assert.equal(after.combatants[1].mon.moves[1].pp, 19, "the targetless strike spends one power point")
+end
+
+-- A Bide release with no standing foe runs subscript_0282_BideNoTarget:
+-- the release line, then "But there was no target...", with no strike.
+function T.bide_release_without_a_standing_foe_reports_no_target()
+  local a1 = withMoves(monSeed(1, "TOTODILE", 5, 0xA9A1), { moveSlot("BIDE", 10) })
+  local a2 = withMoves(monSeed(3, "CHIKORITA", 5, 0xA9A2), { moveSlot("SPLASH", 40), moveSlot("RAZOR_LEAF", 25) })
+  -- The slower beta lead strikes only after Bide has begun storing.
+  local b1 = withMoves(monSeed(2, "TOTODILE", 2, 0xB9A1), { moveSlot("TACKLE", 35) })
+  local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB9A2), { moveSlot("SPLASH", 40) })
+  local b3 = withMoves(monSeed(5, "TOTODILE", 5, 0xB9A3), { moveSlot("SPLASH", 40) })
+  b1.mon.condition.currentHp = 1
+  b2.mon.condition.currentHp = 1
+  local seeds = { a1, a2, b1, b2, b3 }
+  local facts = drawVectorFacts()
+  facts.TACKLE = catalogCopy("TACKLE", 0)
+  facts.BIDE = {
+    nativeId = 117,
+    effect = 26,
+    power = 0,
+    accuracy = 0,
+    category = "physical",
+    moveType = "normal",
+    priority = 0,
+    range = 16,
+  }
+  local species = scenarioSpeciesFacts(seeds)
+  species.CHIKORITA[0].baseStats.speed = 250
+  local scenario = doublesScenario({ a1, a2 }, { b1, b2, b3 }, scenarioMoveFacts(seeds, facts), species)
+  local session, frame = openWaiting(scenario)
+  local answers = projectedSlotZero(session, frame)
+  answers.beta[1].payload.target = { kind = "position", position = 1 }
+  traceTurn(session, answers)
+  local released = nil
+  local releaseEvents = nil
+  for _ = 1, 3 do
+    local waiting = SessionFixture.driveUntilSettled(session)
+    if waiting.status ~= "waiting" then
+      break
+    end
+    local turnAnswers = {}
+    for _, request in ipairs(waiting.request.requests) do
+      local options = optionsFor(session, request)
+      local choices = {}
+      for _, actor in ipairs(request.actors) do
+        local entry = actorEntry(options, actor.combatant)
+        local slot = actor.combatant == 3 and 1 or 0
+        choices[#choices + 1] =
+          copyChoice(entry.choices[1].id == "move:0" and moveOption(entry, slot).choice or entry.choices[1].choice)
+      end
+      turnAnswers[request.controller] = choices
+    end
+    local _, after, _, events = traceTurn(session, turnAnswers)
+    for _, event in ipairs(events) do
+      local cause = event.cause --[[@as table<string, unknown>]]
+      if
+        cause.key == "BIDE" and (event.kind == "move-used" or event.kind == "move-failed" or event.kind == "struck")
+      then
+        releaseEvents = releaseEvents or {}
+        releaseEvents[#releaseEvents + 1] = event
+      end
+    end
+    if releaseEvents ~= nil then
+      released = after
+      break
+    end
+  end
+  Assert.notNil(released, "Bide reaches its release")
+  Assert.equal(released.combatants[2].hp, 0, "the stored attacker has fallen")
+  Assert.equal(released.combatants[4].hp, 0, "its partner has fallen too")
+  Assert.equal(#releaseEvents, 2, "the release reports two beats and no strike")
+  Assert.equal(releaseEvents[1].kind, "move-used", "the release line comes first")
+  Assert.equal(releaseEvents[1].payload.phase, "release", "the first beat is the release line")
+  Assert.equal(releaseEvents[2].kind, "move-failed", "the missing target follows")
+  Assert.equal(releaseEvents[2].payload.reason, "no-target", "the release reports no target")
   session:dispose()
 end
 

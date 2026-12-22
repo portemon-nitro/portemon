@@ -40,6 +40,8 @@ end
 
 local PULSE_COLOR = { 0.741176, 0.549020, 1.0 }
 
+---@alias BattleMenuTargetButtons { empty: table<string, { x: number, y: number }>?, frames: table<string, { x: number, y: number }>?, links: table<string, { x: number, y: number }>? }
+
 -- Source lower BG planes ride fixed sub-engine roles: buttons on menu,
 -- panels on window, the backdrop on transition. The unified sub-engine
 -- frame owns visibility, priority, windows and blending; a plane entry
@@ -67,7 +69,7 @@ end
 ---@param assets table<string, unknown> generated image holder
 ---@param layout string selected lower menu layout
 ---@param view table<string, unknown> semantic render snapshot
----@param entry { index: integer, layer: { plane: integer, priority: number?, pulse?: boolean, feedback: table<string, table<string, { x: number, y: number }>>? } } selected screen entry
+---@param entry { index: integer, layer: { plane: integer, priority: number?, pulse?: boolean, feedback: table<string, table<string, { x: number, y: number }>>?, targetButtons: BattleMenuTargetButtons? } } selected screen entry
 function BattleMenuPresenter.drawPlane(graphics, assets, layout, view, entry)
   assert(type(entry) == "table", "menu plane draws carry their screen entry")
   assert(
@@ -82,7 +84,7 @@ end
 ---@param assets table<string, unknown> generated image holder
 ---@param layout string selected lower menu layout
 ---@param view table<string, unknown> semantic render snapshot
----@param entry { index: integer, layer: { plane: integer, priority: number?, pulse?: boolean, feedback: table<string, table<string, { x: number, y: number }>>? } } selected screen entry
+---@param entry { index: integer, layer: { plane: integer, priority: number?, pulse?: boolean, feedback: table<string, table<string, { x: number, y: number }>>?, targetButtons: BattleMenuTargetButtons? } } selected screen entry
 function BattleMenuPresenter._drawLayer(graphics, assets, layout, view, entry)
   local layer = entry.layer
   local touch = view.touchFeedback == true and ":touch" or ""
@@ -133,6 +135,36 @@ function BattleMenuPresenter._drawLayer(graphics, assets, layout, view, entry)
       end
     end
   end
+  -- The target button screen blanks the buttons the move range leaves
+  -- unhit; the frame screen, staged with every button frame cleared,
+  -- restores the frames of the hit buttons and links the hit buttons it
+  -- selects together.
+  local targetButtons = layer.targetButtons
+  local hits = view.targetHits --[[@as table<string, true>?]]
+  for _, kind in ipairs({ "empty", "frames" }) do
+    local patches = targetButtons ~= nil and targetButtons[kind] or nil
+    if patches ~= nil and hits ~= nil then
+      for index = 0, 3 do
+        local id = "target:" .. tostring(index)
+        if (hits[id] == true) == (kind == "frames") then
+          local patch = assets:drawable("menu:target:" .. kind .. ":" .. id)
+          if patch ~= nil then
+            drawArtwork(graphics, patch, patches[id].x, patches[id].y)
+          end
+        end
+      end
+    end
+  end
+  if targetButtons ~= nil and targetButtons.links ~= nil and hits ~= nil then
+    for _, id in
+      ipairs(view.targetLinks --[[@as string[] ]])
+    do
+      local link = assets:drawable("menu:target:links:" .. id)
+      if link ~= nil then
+        drawArtwork(graphics, link, targetButtons.links[id].x, targetButtons.links[id].y)
+      end
+    end
+  end
   if type(layer.feedback) ~= "table" then
     return
   end
@@ -141,14 +173,17 @@ function BattleMenuPresenter._drawLayer(graphics, assets, layout, view, entry)
   if armed == nil or (moveButtons ~= nil and armed.id:match("^move:") ~= nil) then
     return
   end
-  local controls = layer.feedback[armed.id]
-  local feedback = type(controls) == "table" and controls.pressed or nil
-  if type(feedback) ~= "table" then
-    return
-  end
-  local patchImage = assets:drawable("menu:" .. layout .. ":feedback:" .. armed.id .. ":pressed")
-  if patchImage ~= nil then
-    drawArtwork(graphics, patchImage, feedback.x, feedback.y)
+  -- A grouped target press lowers every button of its group.
+  local pressed = type(armed.group) == "table" and armed.group or { armed.id }
+  for _, id in ipairs(pressed) do
+    local controls = layer.feedback[id]
+    local feedback = type(controls) == "table" and controls.pressed or nil
+    if type(feedback) == "table" then
+      local patchImage = assets:drawable("menu:" .. layout .. ":feedback:" .. id .. ":pressed")
+      if patchImage ~= nil then
+        drawArtwork(graphics, patchImage, feedback.x, feedback.y)
+      end
+    end
   end
 end
 

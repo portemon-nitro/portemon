@@ -2466,6 +2466,16 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/curse-ghost/foe/foe"] = { bank = "scriptController", messageId = 423 },
   -- subscript_0039_HurtSelfInConfusion (msg 797, TAG_NONE).
   ["battle/narration/confusion-hurt"] = { bank = "scriptController", messageId = 797 },
+  -- TryDisobedience subscripts 0254-0258 (TAG_NICKNAME, attacker): only
+  -- the player's mons disobey, so each line has one unsided record.
+  -- DisobeyNothing picks 828-831 by its Random 3, 0 variant.
+  ["battle/narration/disobey/asleep"] = { bank = "scriptController", messageId = 825 },
+  ["battle/narration/disobey/orders"] = { bank = "scriptController", messageId = 826 },
+  ["battle/narration/disobey/nap"] = { bank = "scriptController", messageId = 827 },
+  ["battle/narration/disobey/loafing"] = { bank = "scriptController", messageId = 828 },
+  ["battle/narration/disobey/wont-obey"] = { bank = "scriptController", messageId = 829 },
+  ["battle/narration/disobey/turned-away"] = { bank = "scriptController", messageId = 830 },
+  ["battle/narration/disobey/pretended"] = { bank = "scriptController", messageId = 831 },
   -- subscript_0069_LeechSeed: a Liquid Ooze victim drains its seeder.
   ["battle/narration/residual/liquid-ooze"] = { bank = "scriptController", messageId = 720 },
   -- Source catching-tutorial select prompt on the throwing turn
@@ -2504,6 +2514,7 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/drained/foe"] = { bank = "scriptController", messageId = 84 },
   ["battle/narration/multi-hit"] = { bank = "scriptController", messageId = 46 },
   ["battle/narration/move-failed"] = { bank = "scriptController", messageId = 796 },
+  ["battle/narration/no-target"] = { bank = "scriptController", messageId = 1234 },
   ["battle/narration/super-effective"] = { bank = "scriptController", messageId = 780 },
   ["battle/narration/not-very-effective"] = { bank = "scriptController", messageId = 779 },
   ["battle/narration/fainted/own"] = { bank = "scriptController", messageId = 30 },
@@ -2766,6 +2777,30 @@ local YAWN_DROWSY_RECORDS = {
 }
 for route, messageId in pairs(YAWN_DROWSY_RECORDS) do
   BattlePresentationSources.MESSAGE_RECORDS["battle/narration/yawn-drowsy/" .. route] = {
+    bank = "scriptController",
+    messageId = messageId,
+  }
+end
+-- subscript_0083_CheckDestinyBondGrudge prints msg 391-397 by fainted
+-- user and taken-down attacker sides, then msg 568-570 by the side of
+-- the attacker whose move Grudge emptied.
+local DESTINY_BOND_RECORDS = {
+  ["own/own"] = 391,
+  ["own/wild"] = 392,
+  ["own/foe"] = 393,
+  ["wild/own"] = 394,
+  ["wild/wild"] = 395,
+  ["foe/own"] = 396,
+  ["foe/foe"] = 397,
+}
+for route, messageId in pairs(DESTINY_BOND_RECORDS) do
+  BattlePresentationSources.MESSAGE_RECORDS["battle/narration/destiny-bond/" .. route] = {
+    bank = "scriptController",
+    messageId = messageId,
+  }
+end
+for side, messageId in pairs({ own = 568, wild = 569, foe = 570 }) do
+  BattlePresentationSources.MESSAGE_RECORDS["battle/narration/grudge/" .. side] = {
     bank = "scriptController",
     messageId = messageId,
   }
@@ -3094,8 +3129,8 @@ BattlePresentationSources.MENU_MESSAGES = {
   ["label/pokemon"] = 926,
   ["label/run"] = 927,
   ["label/cancel"] = 928,
-  ["label/target-cancel"] = 929,
-  ["label/party-cancel"] = 930,
+  ["label/move-cancel"] = 929,
+  ["label/target-cancel"] = 930,
   ["label/safari-ball"] = 931,
   ["label/safari-bait"] = 932,
   ["label/safari-mud"] = 933,
@@ -3472,6 +3507,34 @@ BattlePresentationSources.MOVE_BUTTONS = {
     { offset = 0x22C, left = 16, top = 3, right = 31, bottom = 9 },
     { offset = 0x229, left = 0, top = 11, right = 15, bottom = 17 },
     { offset = 0x226, left = 16, top = 11, right = 31, bottom = 17 },
+  },
+}
+
+-- Target-menu buttons a move range does not hit
+-- (BattleInput_SetEmptyTargetButton): the blank tiles at
+-- sEmptyTargetButtonsScreenOffsets over sEmptyTargetButtonsTouchscreenRect
+-- with lower bank 14 loaded into the button's bank, while the frame
+-- screen above fills the same rectangle with the clear tile (the last
+-- character of the 0x6000-byte lower block, palette 0).
+-- BattleInput_DrawTargetLinkTiles writes tile 676 into the frame screen
+-- between linked hit buttons.
+BattlePresentationSources.TARGET_BUTTONS = {
+  buttonScreenIndex = 1,
+  frameScreenIndex = 2,
+  emptyBank = 14,
+  clearTile = 0x6000 / 0x20 - 1,
+  empty = {
+    { id = "target:0", bank = 6, offset = 0x238, left = 0, top = 11, right = 14, bottom = 17 },
+    { id = "target:1", bank = 12, offset = 0x235, left = 17, top = 1, right = 31, bottom = 9 },
+    { id = "target:2", bank = 13, offset = 0x232, left = 17, top = 11, right = 31, bottom = 17 },
+    { id = "target:3", bank = 5, offset = 0x23B, left = 0, top = 1, right = 14, bottom = 9 },
+  },
+  linkTile = 676,
+  links = {
+    { id = "target:0+target:2", left = 15, top = 12, right = 16, bottom = 16 },
+    { id = "target:0+target:3", left = 2, top = 10, right = 12, bottom = 10 },
+    { id = "target:1+target:2", left = 19, top = 10, right = 29, bottom = 10 },
+    { id = "target:1+target:3", left = 15, top = 3, right = 16, bottom = 7 },
   },
 }
 

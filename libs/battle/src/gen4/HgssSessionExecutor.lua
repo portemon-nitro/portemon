@@ -687,14 +687,16 @@ end
 
 -- Native move-range law: the compiled numeric range selects the target
 -- scope, never the move name or a guessed foe. Source: the retail ROM's
--- move range and target-selection cases. The front range
--- keeps the ordinary user-selected opposing target; the special called
--- front/random distinction has no caller-mode input at this seam, so
--- ordinary selection binds it like a single opposing target. Unknown
--- numeric ranges refuse loudly at submission and execution instead of
--- falling back to a first foe.
+-- move range and target-selection cases. The single-target range selects
+-- any other battler, partner included (sMoveRangeHitMons in
+-- src/battle/battle_input.c). The front range keeps the ordinary
+-- user-selected opposing target; the special called front/random
+-- distinction has no caller-mode input at this seam, so ordinary
+-- selection binds it like a single opposing target. Unknown numeric
+-- ranges refuse loudly at submission and execution instead of falling
+-- back to a first foe.
 local NATIVE_RANGE_POLICY = {
-  [0] = "selected_foe", -- RANGE_SINGLE_TARGET
+  [0] = "selected_other", -- RANGE_SINGLE_TARGET
   [1] = "user", -- RANGE_SINGLE_TARGET_SPECIAL, automatic user targeting
   [2] = "random_foe", -- RANGE_RANDOM_OPPONENT
   [4] = "both_foes", -- RANGE_ADJACENT_OPPONENTS
@@ -947,16 +949,14 @@ end
 -- Samples the ordered battle positions a policy strikes from current
 -- topology: selected policies resolve through the shared resolver
 -- (departed selections retarget instead of fizzling), the ally policy
--- defaults to the user with no partner standing, and every other
--- scope resolves from the live field. Random draws come only from the
--- given stream, so read-only projection passes none.
+-- defaults to the user with no partner standing, and every other scope
+-- resolves from the live field without drawing.
 ---@param state table<string, unknown> live battle state under read-only inspection
 ---@param actorId integer striking combatant under sampling
 ---@param policy string native target policy under sampling
 ---@param selected table<string, unknown>? submitted selected reference for selection policies
----@param stream table<string, unknown>? battle stream drawing random targets, absent during projection
 ---@return integer[] ordered battle position identities under the policy
-local function sampleNativePositions(state, actorId, policy, selected, stream)
+local function sampleNativePositions(state, actorId, policy, selected)
   local ownSide = actorSide(state, actorId)
   if ownSide == nil then
     return {}
@@ -996,24 +996,6 @@ local function sampleNativePositions(state, actorId, policy, selected, stream)
   end
   if policy == "foe_side" then
     return scopeIds("both_foes")
-  end
-  if policy == "random_foe" then
-    local ok, resolution = pcall(Targeting.resolve, { policy = "random_foe", user = user }, field, stream)
-    if not ok then
-      return {}
-    end
-    local ids = {} ---@type integer[]
-    for _, ref in
-      ipairs((resolution --[[@as table<string, unknown>]]).targets --[[@as table<integer, table<string, unknown>>]])
-    do
-      local positionId = toPosition[
-        (ref --[[@as table<string, unknown>]]).position --[[@as integer]]
-      ]
-      if positionId ~= nil then
-        ids[#ids + 1] = positionId --[[@as integer]]
-      end
-    end
-    return ids
   end
   if policy == "selected_foe" or policy == "selected_own_side" then
     if type(selected) ~= "table" then
@@ -1372,6 +1354,9 @@ local function checkScopeTarget(state, actorId, target, policy)
     if target.activation ~= nil and active.activation ~= target.activation then
       return BattleErrors.input("locked references die with their entry", { combatant = target.combatant })
     end
+    if policy == "selected_other" and target.combatant == actorId then
+      return BattleErrors.input("single-target strikes never select their own user", {})
+    end
     if policy == "selected_foe" or policy == "selected_own_side" then
       local participant = (state.participants --[[@as table<integer, table<string, unknown>>]])[
         combatant.participant --[[@as integer]]
@@ -1389,7 +1374,7 @@ local function checkScopeTarget(state, actorId, target, policy)
     end
     return nil
   end
-  if policy ~= "selected_foe" and policy ~= "selected_own_side" then
+  if policy ~= "selected_foe" and policy ~= "selected_own_side" and policy ~= "selected_other" then
     return nil
   end
   if kind == "position" then
@@ -1398,6 +1383,12 @@ local function checkScopeTarget(state, actorId, target, policy)
     ]
     if position == nil then
       return BattleErrors.input("strikes must name a declared position", {})
+    end
+    if policy == "selected_other" then
+      if target.position == userPosition(state, actorId) then
+        return BattleErrors.input("single-target strikes never select their own user", {})
+      end
+      return nil
     end
     local side = position.side --[[@as integer]]
     if policy == "selected_foe" then
@@ -2723,39 +2714,143 @@ local function strikeCombatFacts(state, combatant, defender, speciesFacts, categ
   }
 end
 
+-- Battler_GetRandomOpposingBattlerId (src/battle/battle_util.c): doubles
+-- draw one of the two opposing slots and fall to the other when the drawn
+-- one has fainted; singles take the lone opposing slot without a draw.
+-- The source answers a fallen battler's id too, but fallen battlers vacate
+-- their slot here, so only a standing combatant answers.
+---@param state table<string, unknown> live battle state under execution
+---@param foeSide integer opposing side under the draw
+---@param stream table<string, unknown> battle stream drawing the opposing slot
+---@return integer? live opposing combatant, nil when none stands
+function StrikeFacts.randomOpposingCombatant(state, foeSide, stream)
+  local slots = StrikeFacts.sideSlots(state, foeSide)
+  local standing = StrikeFacts.standingOccupant
+  if #slots < 2 then
+    return standing(state, slots[1])
+  end
+  local index = (stream:nextU16("target_roll", { kind = "target_roll" }) % 2) + 1
+  return standing(state, slots[index]) or standing(state, slots[3 - index])
+end
+
+-- BattleSystem_GetMoveTarget's RANGE_RANDOM_OPPONENT branch, which every
+-- called single-target move also takes: a live opposing Follow Me first,
+-- then Random & 1 over the opposing pair while both stand, else the lone
+-- standing foe without a draw.
+---@param state table<string, unknown> live battle state under execution
+---@param foeSide integer opposing side under the draw
+---@param stream table<string, unknown> battle stream drawing the opposing slot
+---@return integer[] the single recipient, empty when no foe stands
+function StrikeFacts.randomOpponentRecipients(state, foeSide, stream)
+  local redirect = followMeForSide(state, foeSide)
+  if redirect ~= nil then
+    return { redirect }
+  end
+  local slots = StrikeFacts.sideSlots(state, foeSide)
+  local first = StrikeFacts.standingOccupant(state, slots[1])
+  local second = StrikeFacts.standingOccupant(state, slots[2])
+  if first ~= nil and second ~= nil then
+    local index = (stream:nextU16("target_roll", { kind = "target_roll" }) % 2) + 1
+    return { index == 1 and first or second }
+  end
+  local lone = first or second
+  return lone ~= nil and { lone } or {}
+end
+
+---@param state table<string, unknown> live battle state under inspection
+---@param side integer side identity owning the slots
+---@return integer[] the side's battle positions in position order
+function StrikeFacts.sideSlots(state, side)
+  local slots = {} ---@type integer[]
+  for _, positionId in
+    ipairs(state.positionOrder --[[@as integer[] ]])
+  do
+    if
+      BattleState.position(state, positionId --[[@as integer]]).side == side
+    then
+      slots[#slots + 1] = positionId --[[@as integer]]
+    end
+  end
+  return slots
+end
+
+---@param state table<string, unknown> live battle state under inspection
+---@param positionId integer? battle position under inspection
+---@return integer? active occupant with HP left, nil otherwise
+function StrikeFacts.standingOccupant(state, positionId)
+  local occupant = positionId ~= nil and BattleState.position(state, positionId).occupant or nil
+  if occupant == nil then
+    return nil
+  end
+  local holder = BattleState.combatant(state, occupant --[[@as integer]])
+  if holder.active == nil or holder.hp <= 0 then
+    return nil
+  end
+  return occupant --[[@as integer]]
+end
+
 -- Resolves one action's ordered recipient combatants from its policy:
--- the historical single-defender read for range-less moves, otherwise
--- the sampled native positions mapped onto their live occupants.
+-- selected single-target scopes follow BattleSystem_GetMoveTarget's
+-- default case (an opposing Follow Me first, then the chosen battler,
+-- then a random opposing battler when a chosen slot's holder has
+-- fallen), random-opponent scopes follow its RANGE_RANDOM_OPPONENT
+-- branch, and the opposing side spends its Battler_GetRandomOpposingBattlerId
+-- draw; otherwise the sampled native positions map onto their live
+-- occupants. Spread recipients follow the sampled battler order, as
+-- NextMoveTarget walks turnOrder.
 ---@param state table<string, unknown> live battle state under execution
 ---@param actorId integer striking combatant under resolution
 ---@param policy string native target policy owning the action
 ---@param selected table<string, unknown> submitted strike target under resolution
 ---@param stream table<string, unknown> battle stream drawing random targets
+---@param battlerOrder integer[] combatants in the sampled controller battler order
 ---@param bindSelectedTarget boolean? true keeps the submitted target for redirection policy
 ---@return integer[] ordered recipient combatants under the action
-local function resolveStrikeRecipients(state, actorId, policy, selected, stream, bindSelectedTarget)
-  if policy == "legacy" or policy == "selected_foe" then
-    local defenderId = resolveTarget(state, actorId, selected)
-    if defenderId == nil then
-      return {}
-    end
-    local defender = BattleState.combatant(state, defenderId)
-    local defenderSide = BattleState.participant(state, defender.participant --[[@as integer]]).side
-    local user = BattleState.combatant(state, actorId)
-    local userSide = BattleState.participant(state, user.participant --[[@as integer]]).side
-    if bindSelectedTarget ~= true and defenderSide ~= userSide then
-      local redirect = followMeForSide(state, defenderSide)
+local function resolveStrikeRecipients(state, actorId, policy, selected, stream, battlerOrder, bindSelectedTarget)
+  local user = BattleState.combatant(state, actorId)
+  local foeSide =
+    opposingSide(state, BattleState.participant(state, user.participant --[[@as integer]]).side --[[@as integer]])
+  if policy == "random_foe" then
+    return foeSide ~= nil and StrikeFacts.randomOpponentRecipients(state, foeSide, stream) or {}
+  end
+  if policy == "foe_side" and foeSide ~= nil then
+    -- The drawn battler names no recipient: the side scope below does.
+    StrikeFacts.randomOpposingCombatant(state, foeSide, stream)
+  end
+  if policy == "legacy" or policy == "selected_foe" or policy == "selected_other" then
+    if bindSelectedTarget ~= true and foeSide ~= nil then
+      local redirect = followMeForSide(state, foeSide)
       if redirect ~= nil then
         return { redirect }
       end
     end
-    return { defenderId }
+    local defenderId = resolveTarget(state, actorId, selected)
+    if defenderId ~= nil and BattleState.combatant(state, defenderId).hp > 0 then
+      return { defenderId }
+    end
+    if selected.kind ~= "position" or foeSide == nil then
+      return defenderId ~= nil and { defenderId } or {}
+    end
+    local replacement = StrikeFacts.randomOpposingCombatant(state, foeSide, stream)
+    return replacement ~= nil and { replacement } or {}
   end
   local ids = {} ---@type integer[]
-  for _, positionId in ipairs(sampleNativePositions(state, actorId, policy, selected, stream)) do
+  for _, positionId in ipairs(sampleNativePositions(state, actorId, policy, selected)) do
     local occupant = BattleState.position(state, positionId).occupant --[[@as integer?]]
     if occupant ~= nil then
       ids[#ids + 1] = occupant
+    end
+  end
+  if policy == "both_foes" or policy == "all_others" then
+    local recipients = {} ---@type table<integer, boolean>
+    for _, occupant in ipairs(ids) do
+      recipients[occupant] = true
+    end
+    ids = {}
+    for _, combatantId in ipairs(battlerOrder) do
+      if recipients[combatantId] == true then
+        ids[#ids + 1] = combatantId
+      end
     end
   end
   return ids
@@ -4768,31 +4863,89 @@ function StrikeFacts.user(state, actor, userMon)
   return { heldItem = heldItem, species = species, ivs = ivs, usedMoves = usedMoves }
 end
 
+-- Resolves a called move's recipients the way BattleSystem_GetMoveTarget
+-- does with a4 == 1 (BtlCmd_GoToMoveScript and BtlCmd_SetMirrorMove in
+-- src/battle/battle_command.c): the calling slot's chosen target never
+-- binds. Single-target and random ranges take the RANGE_RANDOM_OPPONENT
+-- branch; the front range draws Battler_GetRandomOpposingBattlerId and
+-- keeps a standing holder (only Me First carries that range, and no
+-- caller can draw it); the user-side single target draws Random % 2 in
+-- doubles, landing on a live partner on zero and on the user otherwise.
+-- Every other range, the opposing side's draw included, shares the
+-- ordinary resolution.
+---@param state table<string, unknown> live battle state under execution
+---@param actorId integer striking combatant under resolution
+---@param policy string native target policy of the called move, before the lone-user collapse
+---@param stream table<string, unknown> battle stream drawing random targets
+---@param battlerOrder integer[] combatants in the sampled controller battler order
+---@return integer[] ordered recipient combatants under the called move
+function StrikeFacts.calledRecipients(state, actorId, policy, stream, battlerOrder)
+  local user = BattleState.combatant(state, actorId)
+  local userSide = BattleState.participant(state, user.participant --[[@as integer]]).side --[[@as integer]]
+  local foeSide = opposingSide(state, userSide)
+  if policy == "selected_other" or policy == "legacy" or policy == "random_foe" then
+    return foeSide ~= nil and StrikeFacts.randomOpponentRecipients(state, foeSide, stream) or {}
+  elseif policy == "selected_foe" then
+    local drawnFoe = foeSide ~= nil and StrikeFacts.randomOpposingCombatant(state, foeSide, stream) or nil
+    return drawnFoe ~= nil and { drawnFoe } or {}
+  elseif policy == "selected_own_side" then
+    local slots = StrikeFacts.sideSlots(state, userSide)
+    if #slots >= 2 and stream:nextU16("target_roll", { kind = "target_roll" }) % 2 == 0 then
+      local userPos = userPosition(state, actorId)
+      for _, positionId in ipairs(slots) do
+        if positionId ~= userPos then
+          return { StrikeFacts.standingOccupant(state, positionId) or actorId }
+        end
+      end
+    end
+    return { actorId }
+  end
+  return resolveStrikeRecipients(state, actorId, policy, { kind = "none" }, stream, battlerOrder)
+end
+
+-- Resolves a move's native target policy for its user, before the
+-- lone-user collapse; unknown ranges refuse with the move and range named.
+---@param state table<string, unknown> live battle state under execution
+---@param combatant table<string, unknown> combatant using the move
+---@param move string move identity under resolution
+---@param moveFacts table<string, unknown> immutable move facts by identity
+---@param speciesFacts table<string, unknown> static species facts, read for curse typing
+---@return string native target policy
+function StrikeFacts.rangePolicyOf(state, combatant, move, moveFacts, speciesFacts)
+  local facts = moveFacts[move] --[[@as table<string, unknown>?]]
+  local types = nil
+  if move == "CURSE" then
+    types = combatantTypes(combatant, speciesFacts, state)
+  end
+  local policy = rangePolicy(move, facts, types)
+  if policy == nil then
+    error(unknownRangeError(move, facts))
+  end
+  return policy
+end
+
 -- A called move drew a different execution: the execution-time target class
--- follows the drawn move, while selection and power-point ownership stay on
--- the requested slot. Returns the redrawn targets, or nil when the target
--- class is unchanged or the started frame already failed.
+-- follows the drawn move through the called-move target draw, while
+-- selection and power-point ownership stay on the requested slot. Every
+-- caller but Mirror Move then passes the drawn target through Lightning
+-- Rod and Storm Drain (BtlCmd_GoToMoveScript's
+-- BattleSystem_TryRedirectMoveTarget). Returns the redrawn targets, or nil
+-- when the draw-free target class is unchanged or the started frame
+-- already failed.
 ---@param state table<string, unknown>
 ---@param combatant table<string, unknown>
 ---@param actor table<string, unknown>
----@param payload table<string, unknown>
 ---@param stream table<string, unknown>
----@param started {moveFacts: table<string, unknown>, speciesFacts: table<string, unknown>, node: table<string, unknown>, policy: unknown}
+---@param started {moveFacts: table<string, unknown>, speciesFacts: table<string, unknown>, itemFacts: table<string, table<string, unknown>>, node: table<string, unknown>, policy: unknown, battlerOrder: integer[]}
 ---@return table<integer, table<string, unknown>>?
-function StrikeFacts.redrawCalledTargets(state, combatant, actor, payload, stream, started)
+function StrikeFacts.redrawCalledTargets(state, combatant, actor, stream, started)
   local node = started.node
   local frame = node.locals --[[@as table<string, unknown>]]
   local drawn = node.executingMove --[[@as string]]
   local drawnFacts = started.moveFacts[drawn]
-  local drawnTypes = nil
-  if drawn == "CURSE" then
-    drawnTypes = combatantTypes(combatant, started.speciesFacts, state)
-  end
-  local drawnPolicy = rangePolicy(drawn, drawnFacts, drawnTypes)
-  if drawnPolicy == nil then
-    error(unknownRangeError(drawn, drawnFacts))
-  end
-  drawnPolicy = effectivePolicy(state, actor.combatant --[[@as integer]], drawnPolicy)
+  local rawPolicy = StrikeFacts.rangePolicyOf(state, combatant, drawn, started.moveFacts, started.speciesFacts)
+  local actorId = actor.combatant --[[@as integer]]
+  local drawnPolicy = effectivePolicy(state, actorId, rawPolicy)
   local retaliationKey = nil
   if drawn == "COUNTER" then
     retaliationKey = "revengePhysical"
@@ -4801,29 +4954,61 @@ function StrikeFacts.redrawCalledTargets(state, combatant, actor, payload, strea
   elseif drawn == "METAL_BURST" then
     retaliationKey = "revengeAny"
   end
-  if drawnPolicy == started.policy and retaliationKey == nil then
+  local keepsTargets = drawnPolicy == started.policy
+    and rawPolicy ~= "selected_other"
+    and rawPolicy ~= "legacy"
+    and rawPolicy ~= "random_foe"
+    and rawPolicy ~= "selected_foe"
+    and rawPolicy ~= "foe_side"
+    and rawPolicy ~= "selected_own_side"
+  if keepsTargets and retaliationKey == nil then
     return nil
   end
   local drawnCategory = type(drawnFacts) == "table" and (drawnFacts --[[@as table<string, unknown>]]).category or nil
   local redrawn = {} ---@type integer[]
-  if drawnPolicy == started.policy then
+  if keepsTargets then
     for _, target in
       ipairs(node.targets --[[@as table<integer, table<string, unknown>>]])
     do
       redrawn[#redrawn + 1] = target.combatant --[[@as integer]]
     end
   else
-    redrawn = resolveStrikeRecipients(
-      state,
-      actor.combatant --[[@as integer]],
-      drawnPolicy,
-      payload.target --[[@as table<string, unknown>]],
-      stream
-    )
+    redrawn = StrikeFacts.calledRecipients(state, actorId, rawPolicy, stream, started.battlerOrder)
   end
   if #redrawn == 0 then
     frame.failed = "no-targets"
     return nil
+  end
+  if node.requestedMove ~= "MIRROR_MOVE" and type(drawnFacts) == "table" then
+    local redirected = redirectAbilityRecipient(
+      state,
+      actorId,
+      drawn,
+      drawnFacts --[[@as table<string, unknown>]],
+      started.itemFacts,
+      false,
+      redrawn,
+      started.battlerOrder
+    )
+    if redirected ~= nil then
+      redrawn = {
+        redirected.combatant --[[@as integer]],
+      }
+      if
+        require("libs.battle.src.gen4.NativeMoveInterference").applyAbilityResponse(
+          state,
+          BattleContext.wrap(state),
+          redirected.combatant --[[@as integer]],
+          redirected.ability --[[@as string]],
+          drawn,
+          redirected.moveType --[[@as string]],
+          (combatant.mon --[[@as table<string, unknown>]]).ability
+        )
+      then
+        frame.failed = "ability-redirected"
+        return nil
+      end
+    end
   end
   frame.retaliationPrepared = false
   if retaliationKey ~= nil then
@@ -5061,6 +5246,48 @@ function StrikeFacts.updateChoiceLock(
   end
 end
 
+-- BattleControllerPlayer_TryNoTargetScript (battle_controller_player.c)
+-- after BattleControllerPlayer_DeductPP: the slot spends one point (no
+-- target, so no Pressure), subscript_0281_NoTarget prints the attack and
+-- "But there was no target...", UnlockMoveChoice ends any lock, ramp, or
+-- charge, Rage ends unless Rage was the move, and UpdateMoveHistory records
+-- the displayed attack.
+---@param state table<string, unknown> live battle state under execution
+---@param actor table<string, unknown> acting combatant and activation
+---@param moveName string move the attacker ordered
+---@param ownerSlot integer? zero-based slot spending the point, nil without one
+---@param moveFacts table<string, table<string, unknown>> immutable move facts by move identity
+---@param ordinal integer action commit ordinal tagging the report
+function StrikeFacts.reportNoTarget(state, actor, moveName, ownerSlot, moveFacts, ordinal)
+  local actorId = actor.combatant --[[@as integer]]
+  local context = BattleContext.wrap(state)
+  if ownerSlot ~= nil then
+    local mon = BattleState.combatant(state, actorId).mon --[[@as table<string, unknown>]]
+    local slot = (mon.moves --[[@as table<integer, table<string, unknown>>]])[ownerSlot + 1]
+    assert(type(slot) == "table" and type(slot.pp) == "number", "a targetless strike spends from its selected slot")
+    slot.pp = math.max(slot.pp --[[@as integer]] - 1, 0)
+  end
+  local cause = { kind = "move", key = moveName, combatant = actorId }
+  local report = context:emit("move-failed", cause, { user = actorId, reason = "no-target" })
+  report.actionId = ordinal
+  SequenceMoveState.update(context, actorId, cause, function(current)
+    current.lock = nil
+    current.ramp = nil
+    current.chargeMove = nil
+    return current
+  end)
+  if moveName ~= "RAGE" then
+    context:removeBattleEffect(actorId, "rage")
+  end
+  StrikeFacts.recordHistory(
+    state,
+    actor,
+    { requestedMove = moveName, executingMove = moveName, locals = { moveFacts = moveFacts } },
+    {}
+  )
+  StrikeFacts.updateChoiceLock(state, actor, moveName, moveName, true, false, false, {})
+end
+
 -- Sequences that lock the user into a repeated move freeze the
 -- metronome streak instead of counting it: rampage, uproar, the
 -- thrash-family locks, and the hitting turn of a charge move never
@@ -5149,6 +5376,234 @@ function StrikeFacts.undoMetronomeOnFail(state, actor, move, failed)
       (entry --[[@as table<string, unknown>]]).turns = turns - 1
     end
   end
+end
+
+-- StruggleCheck with every flag (battle_util.c): zero-based slots the
+-- defier cannot draw for a random move. Empty and spent slots, the
+-- Disabled move, the Tormented repeat, Taunted zero-power moves, moves
+-- an opposing Imprison sealed, Gravity and Heal Block illegal moves,
+-- every slot but the Encored move, and every slot but the Choice-locked
+-- move.
+---@param state table<string, unknown> live battle state under the checkpoint
+---@param combatantId integer defier under the check
+---@param moveFacts table<string, table<string, unknown>> immutable move facts carried by the session
+---@return table<integer, boolean> unselectable zero-based slots
+function StrikeFacts.unselectableSlots(state, combatantId, moveFacts)
+  local CalledMoves = require("libs.battle.src.gen4.behaviors.moves.CalledMoves")
+  local context = BattleContext.wrap(state)
+  local combatant = BattleState.combatant(state, combatantId)
+  local userSide = BattleState.participant(state, combatant.participant --[[@as integer]]).side
+  local disabled, encored, sealed = nil, nil, {} ---@type string?, string?, table<string, boolean>
+  for _, effect in ipairs(liveEffectBag(state):capture()) do
+    local scope = effect.scope --[[@as table<string, unknown>]]
+    local effectState = effect.state --[[@as table<string, unknown>?]]
+    if scope.kind == "active" and scope.combatant == combatantId and type(effectState) == "table" then
+      if effect.key == "disable" then
+        disabled = effectState.move --[[@as string]]
+      elseif effect.key == "encore" then
+        encored = effectState.move --[[@as string]]
+      end
+    elseif effect.key == "imprison" and scope.kind == "active" and type(effectState) == "table" then
+      local owner = BattleState.combatant(state, scope.combatant --[[@as integer]])
+      if
+        owner.active ~= nil
+        and BattleState.participant(state, owner.participant --[[@as integer]]).side ~= userSide
+      then
+        for _, move in
+          ipairs(effectState.moves --[[@as string[] ]])
+        do
+          sealed[move] = true
+        end
+      end
+    end
+  end
+  local lastMoves = state.lastMoves
+  local previous = type(lastMoves) == "table" and (lastMoves --[[@as table<integer, string>]])[combatantId] or nil
+  local tormented = context:hasBattleEffect(combatantId, "torment")
+  local taunted = context:hasBattleEffect(combatantId, "taunt")
+  local healBlocked = context:hasBattleEffect(combatantId, "healblock")
+  local gravity = fieldActive(state, "gravity")
+  local locked = require("libs.battle.src.gen4.ChoiceLock").lockedSlot(state, combatantId)
+  local unselectable = {} ---@type table<integer, boolean>
+  for slot = 0, 3 do
+    local entry = (combatant.mon --[[@as table<string, unknown>]]).moves[slot + 1] --[[@as table<string, unknown>?]]
+    local move = entry ~= nil and entry.move or nil
+    local pp = entry ~= nil and entry.pp or nil
+    local facts = type(move) == "string" and moveFacts[move] or nil
+    unselectable[slot] = type(move) ~= "string"
+      or move == "NONE"
+      or type(pp) ~= "number"
+      or pp <= 0
+      or move == disabled
+      or (tormented and move == previous)
+      or (taunted and type(facts) == "table" and facts.power == 0)
+      or sealed[move] == true
+      or (gravity and CalledMoves.GRAVITY_ILLEGAL[move] == true)
+      or (healBlocked and CalledMoves.HEALBLOCK_ILLEGAL[move] == true)
+      or (encored ~= nil and move ~= encored)
+      or (locked ~= nil and slot ~= locked)
+  end
+  return unselectable
+end
+
+-- TryDisobedience at the before-action checkpoint, after the status gates
+-- (BattleControllerPlayer_TryMove state 2). Only the player participant
+-- carrying its badge set and trainer identity rolls, and only for a mon
+-- the player did not originally train that can still select its action:
+-- sequence-forced and Pursuit-interrupting strikes never roll. Every
+-- defiance emits one disobeyed event; napping applies sleep through the
+-- FallAsleep draw, a self-hit drains the defier by a 40-power Pound of
+-- its own Attack against its own Defense, and ignored orders return the
+-- drawn slot whose move executes against the a4 == 1 target.
+---@param state table<string, unknown> live battle state under the checkpoint
+---@param actor table<string, unknown> acting combatant and activation
+---@param payload table<string, unknown> attack payload under execution
+---@param moveName string ordered move under the checkpoint
+---@param ownerSlot integer? ordered zero-based slot, nil for Struggle
+---@param moveFacts table<string, table<string, unknown>> immutable move facts carried by the session
+---@param speciesFacts table<string, SpeciesFormFacts> static species facts by species and form
+---@param checkpointPositions integer[] frozen controller slot order for this strike
+---@return table<string, unknown>? nil when the mon obeys, the ended action, or the drawn slot, move, and recipients
+function StrikeFacts.disobey(state, actor, payload, moveName, ownerSlot, moveFacts, speciesFacts, checkpointPositions)
+  local combatantId = actor.combatant --[[@as integer]]
+  local combatant = BattleState.combatant(state, combatantId)
+  local owner = BattleState.participant(state, combatant.participant --[[@as integer]])
+  local player = owner.context --[[@as table<string, unknown>]]
+  if type(player) ~= "table" or player.badges == nil then
+    return nil
+  end
+  if payload.forcedMove ~= nil or payload.pursuitInterruption == true then
+    return nil
+  end
+  local mon = combatant.mon --[[@as table<string, unknown>]]
+  local origin = mon.origin --[[@as table<string, unknown>]]
+  if type(origin) ~= "table" then
+    error(BattleErrors.missingBehavior("obedience reads the defier's origin", { combatant = combatantId }))
+  end
+  if type(player.trainerName) ~= "string" or type(player.trainerGender) ~= "number" then
+    error(BattleErrors.missingBehavior("obedience reads the player's trainer identity", { combatant = combatantId }))
+  end
+  local traded = origin.trainerId ~= player.trainerId
+    or origin.trainerGender ~= player.trainerGender
+    or origin.trainerName ~= player.trainerName
+  local context = BattleContext.wrap(state)
+  local effects = (mon.condition --[[@as table<string, unknown>]]).effects --[[@as table<integer, table<string, unknown>>]]
+  local ability = NativePassiveBridge.wrap(state):abilityOf(combatantId)
+  local uproar = false
+  for _, candidateId in
+    ipairs(state.combatantOrder --[[@as integer[] ]])
+  do
+    if BattleState.combatant(state, candidateId).active ~= nil and context:hasBattleEffect(candidateId, "uproar") then
+      uproar = true
+    end
+  end
+  local moves = {} ---@type string[]
+  for slot, entry in
+    ipairs(mon.moves --[[@as table<integer, table<string, unknown>>]])
+  do
+    moves[slot] = entry.move --[[@as string]]
+  end
+  local stream = state.rng --[[@as table<string, unknown>]]
+  local projected = projectCombatant(combatant, speciesFacts, NativePassiveBridge.wrap(state), state)
+  local verdict = require("libs.battle.src.gen4.MoveSelection").obey({
+    requestedMove = moveName,
+    moveSlot = ownerSlot,
+    moves = moves,
+    unselectable = StrikeFacts.unselectableSlots(state, combatantId, moveFacts),
+    level = projected.level,
+    traded = traded,
+    badges = player.badges,
+    asleep = #effects > 0 and effects[1].key == "sleep",
+    napAllowed = #effects == 0 and ability ~= "VITAL_SPIRIT" and ability ~= "INSOMNIA" and not uproar,
+    stream = stream,
+  })
+  local outcome = verdict.outcome
+  if outcome == "obeys" then
+    return nil
+  end
+  if moveName == "RAGE" then
+    context:removeBattleEffect(combatantId, "rage")
+  end
+  local cause = { kind = "disobedience", combatant = combatantId }
+  local defiance = { combatant = combatantId, outcome = outcome, variant = verdict.variant }
+  if outcome == "orders" then
+    -- BattleSystem_GetMoveTarget(..., a4 = 1) retargets the drawn move;
+    -- a missing target still draws Battler_GetRandomOpposingBattlerId for
+    -- the discarded player-action target.
+    local drawn = verdict.executingMove --[[@as string]]
+    local drawnFacts = moveFacts[drawn]
+    local drawnPolicy =
+      rangePolicy(drawn, drawnFacts, drawn == "CURSE" and combatantTypes(combatant, speciesFacts, state) or nil)
+    if drawnPolicy == nil then
+      error(unknownRangeError(drawn, drawnFacts))
+    end
+    local battlerOrder = NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions)
+    local targets = StrikeFacts.calledRecipients(state, combatantId, drawnPolicy, stream, battlerOrder)
+    local foeSide = opposingSide(state, owner.side --[[@as integer]])
+    if #targets == 0 and foeSide ~= nil then
+      StrikeFacts.randomOpposingCombatant(state, foeSide, stream)
+    end
+    context:emit("disobeyed", cause, defiance)
+    return { moveSlot = verdict.moveSlot, move = drawn, targets = targets }
+  end
+  if outcome == "nap" then
+    -- subscript_0257_DisobeySleep prints its line before FallAsleep.
+    context:emit("disobeyed", cause, defiance)
+    local turns = require("libs.battle.src.gen4.behaviors.moves.StatusAdmission").freshState("sleep", stream, cause)
+    context:applyStatus(combatantId, "sleep", turns, cause, {
+      operation = {
+        kind = "status-applied",
+        subject = { combatant = combatantId, activation = actor.activation },
+        source = { kind = "system", key = "disobedience" },
+        condition = "sleep",
+        application = "standard",
+      },
+    })
+    return { ended = true }
+  end
+  if outcome == "hit-self" then
+    local result = require("libs.battle.src.gen4.Damage").calculate({
+      level = projected.level,
+      power = ability == "TECHNICIAN" and 60 or 40,
+      attack = projected.attack,
+      defense = projected.defense,
+      rawAttack = projected.attack,
+      rawDefense = projected.defense,
+      attackStage = 0,
+      defenseStage = 0,
+      criticalMultiplier = 1,
+      category = "physical",
+      burned = false,
+      guts = false,
+      stab = { numerator = 1, denominator = 1 },
+      effectiveness = { numerator = 1, denominator = 1 },
+      effectivenessFactors = { { numerator = 1, denominator = 1 } },
+      weather = "none",
+      weatherSuppressed = false,
+      moveType = "normal",
+      solarBeam = false,
+    }, stream)
+    local dealt = context:damage(combatantId, result.amount --[[@as integer]], cause)
+    local ceiling = combatant.maxHp
+    if type(ceiling) ~= "number" then
+      ceiling = combatant.entryHp
+    end
+    context:emit("disobeyed", cause, defiance, nil, {
+      healthChanges = {
+        {
+          combatant = combatantId,
+          activation = actor.activation,
+          before = dealt.before,
+          after = dealt.after,
+          maxHp = ceiling,
+          kind = "body",
+        },
+      },
+    })
+    return { ended = true }
+  end
+  context:emit("disobeyed", cause, defiance)
+  return { ended = true }
 end
 
 -- Reactive execution helpers share one dependency at the large turn
@@ -5891,33 +6346,88 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     return event
   end
 
-  --- Settles newly zero-HP actives in detection order: each knockout
-  --- emits once, leaves its position, and banks its enriched replacement
-  --- obligation for turn-end replacement work.
+  --- Settles newly zero-HP actives in the caller's sampled battler order
+  --- (TryFaintMon walks turnOrder): each knockout emits once, leaves its
+  --- position, and banks its enriched replacement obligation for turn-end
+  --- replacement work. Actives absent from the order stay standing, except
+  --- an attacker Destiny Bond takes down: its faint plays inside the bonded
+  --- user's CheckDestinyBondGrudge subscript, just before the user's own.
+  --- A still-standing departing pivot user defers the knockouts instead
+  --- (`state.pivotDeferredFaints`): their reactions run now, and their
+  --- faints wait for the replacement, which later sweeps skip.
   ---@param state table<string, unknown> live battle state under faint settlement
-  local function sweepFaints(state)
-    require("libs.battle.src.gen4.NativeFaintReactions").resolve(state)
-    local detected = false
-    for _, combatantId in
-      ipairs(state.combatantOrder --[[@as integer[] ]])
-    do
+  ---@param order integer[] combatants in the sampled controller battler order
+  ---@param pivotUser integer? departing pivot user whose replacement precedes the knockouts
+  local function sweepFaints(state, order, pivotUser)
+    local reactions = require("libs.battle.src.gen4.NativeFaintReactions")
+    local faints = state.faints --[[@as table<integer, table<string, unknown>>]]
+    local swept = {} ---@type table<integer, true>
+    local narrations = {} ---@type table<integer, NativeFaintReaction>
+    local function detect(combatantId)
+      local active = BattleState.combatant(state, combatantId).active --[[@as table<string, unknown>]]
+      Fainting.detect(faints, {
+        combatant = combatantId,
+        activation = active.activation,
+      }, { kind = "faint", combatant = combatantId }, #faints + 1)
+      swept[combatantId] = true
+    end
+    local deferred = state.pivotDeferredFaints --[[@as table<integer, true>?]]
+    local knocked = {} ---@type { combatant: integer, reaction: NativeFaintReaction? }[]
+    for _, combatantId in ipairs(order) do
       local combatant = BattleState.combatant(state, combatantId)
       if
-        combatant.active ~= nil
+        swept[combatantId] == nil
+        and combatant.active ~= nil
         and combatant.hp --[[@as integer]]
           <= 0
+        and not (deferred ~= nil and deferred[combatantId] == true)
       then
-        local active = combatant.active --[[@as table<string, unknown>]]
-        local faints = state.faints --[[@as table<integer, table<string, unknown>>]]
-        Fainting.detect(faints, {
-          combatant = combatantId,
-          activation = active.activation,
-        }, { kind = "faint", combatant = combatantId }, #faints + 1)
-        detected = true
+        swept[combatantId] = true
+        local reaction = reactions.resolve(state, combatantId)
+        if reaction ~= nil and reaction.kind == "destiny-bond" then
+          -- The attacker it takes down faints inside this subscript.
+          swept[reaction.target] = true
+        end
+        knocked[#knocked + 1] = { combatant = combatantId, reaction = reaction }
       end
     end
-    if not detected then
+    if #knocked == 0 then
       return
+    end
+    if
+      pivotUser ~= nil
+      and BattleState.combatant(state, pivotUser).hp --[[@as integer]]
+        > 0
+    then
+      -- subscript_0175_PivotMove settles Grudge before the user goes
+      -- back; the knocked-out targets stay on the field until
+      -- FaintAfterMove, behind the replacement's arrival.
+      deferred = {}
+      for _, entry in ipairs(knocked) do
+        if entry.reaction ~= nil then
+          reactions.emit(state, entry.reaction)
+        end
+        deferred[entry.combatant] = true
+      end
+      state.pivotDeferredFaints = deferred
+      return
+    end
+    swept = {}
+    for _, entry in ipairs(knocked) do
+      local reaction = entry.reaction
+      if reaction ~= nil then
+        -- Destiny Bond's line plays ahead of the attacker it takes
+        -- down, which faints first; Grudge's line precedes the
+        -- user's own faint.
+        local precedes = reaction.kind == "destiny-bond" and reaction.target or entry.combatant
+        narrations[precedes] = reaction
+        if reaction.kind == "destiny-bond" and swept[reaction.target] == nil then
+          detect(reaction.target)
+        end
+      end
+      if swept[entry.combatant] == nil then
+        detect(entry.combatant)
+      end
     end
     local function spawnRewardChild(record)
       return startRewardChild(state, rewardCatalog, record)
@@ -5975,6 +6485,12 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     local vacated = {} ---@type table<string, integer>
     for _, event in ipairs(outcome.events) do
       local record = event --[[@as table<string, unknown>]]
+      local narration = narrations[
+        record.combatant --[[@as integer]]
+      ]
+      if narration ~= nil then
+        reactions.emit(state, narration)
+      end
       local emitted = emitFaint(state, record)
       local payload = emitted.payload --[[@as table<string, unknown>]]
       vacated[
@@ -6096,19 +6612,16 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
   ---@param timing string finite timing under invocation
   ---@param target integer combatant entering or acting under the timing
   ---@param pending table<string, unknown>? pending strike identity and power for before-action gates
-  ---@param entryOrder integer[]? previously sampled full-set entry order
+  ---@param order integer[] previously sampled full-set controller battler order
   ---@return string? blocking effect key when a before-action handler denied the action
   ---@return integer[]? sampled full-set entry order
-  local function invokeTiming(state, timing, target, pending, entryOrder)
+  local function invokeTiming(state, timing, target, pending, order)
     if timing == "entry" and BattleState.combatant(state, target).active == nil then
       return nil
     end
     local bag = liveEffectBag(state)
     local sample = sampleTimingState(state, speciesFacts)
-    local orderedEntryIds = entryOrder ---@type integer[]?
-    if timing == "entry" then
-      assert(type(orderedEntryIds) == "table", "entry checkpoints retain their frozen controller order")
-    end
+    assert(type(order) == "table", "timing checkpoints retain their frozen controller order")
     local view = BattleContext.wrap(state)
     ---@type table<string, unknown>
     local context = { speeds = sample.speeds, health = sample.health, stream = state.rng }
@@ -6248,7 +6761,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     end
     commitTimingHealth(state, sample.health, sample.ceilings)
     sweepExpiredEffects(state)
-    sweepFaints(state)
+    sweepFaints(state, order)
     if timing == "entry" then
       local entrant = view:entryOf(target)
       local wish = view:sideEffect(sample.sides[target], "sacrificewish")
@@ -6287,7 +6800,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       end
     end
     return context.blockedBy, --[[@as string?]]
-      orderedEntryIds
+      order
   end
 
   -- An arrival is not complete until its hazards and ability phases have
@@ -6377,21 +6890,43 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     end
     local pendingPower = movePower(moveFacts, moveName)
     local pursuitInterruption = payload.pursuitInterruption == true
+    -- BattleControllerPlayer_FightInput resolves the target before
+    -- BattleControllerPlayer_TryMove runs the attacker's checks
+    -- (src/battle/battle_controller_player.c), so recipients and their
+    -- random draws settle here even when a later gate blocks the strike.
+    -- Random draws happen only at action time, never during projection.
+    local fightTargets = resolveStrikeRecipients(
+      state,
+      actor.combatant --[[@as integer]],
+      effectivePolicy(
+        state,
+        actor.combatant --[[@as integer]],
+        StrikeFacts.rangePolicyOf(state, combatant, moveName, moveFacts, speciesFacts)
+      ),
+      payload.target --[[@as table<string, unknown>]],
+      stream,
+      NativeAbilitySupport.combatantsAtPositions(
+        state,
+        assert(checkpointPositions, "strikes retain the sampled controller order")
+      ),
+      pursuitInterruption
+    )
     if
       not pursuitInterruption
       and invokeTiming(
           state,
           "beforeAction",
           actor.combatant --[[@as integer]],
-          { move = moveName, power = pendingPower }
+          { move = moveName, power = pendingPower },
+          NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions)
         )
         ~= nil
     then
       return
     end
     -- Persistent status gates every strike at the before-action
-    -- checkpoint: blocked actions never start, spend nothing, and draw
-    -- nothing beyond the gate's own labeled roll. A live Uproar wakes a
+    -- checkpoint: blocked actions never start and spend nothing; past the
+    -- target draws above they draw only the gate's own labeled roll. A live Uproar wakes a
     -- sleeping attacker before its sleep counter is spent unless that
     -- attacker's effective ability is Soundproof.
     local uproarWake = false
@@ -6499,6 +7034,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       local storedDamage = bideState.damage --[[@as integer]]
       local target = nil
       if storedDamage > 0 then
+        -- CheckAttackerStatus case 14 (battle_controller_player.c): the
+        -- last damaging battler while it stands, whichever side it is on,
+        -- else Battler_GetRandomOpposingBattlerId.
         local attacker = bideState.attacker --[[@as integer]]
         if attacker > 0 then
           local candidate = BattleState.combatant(state, attacker)
@@ -6506,32 +7044,16 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
             candidate.active ~= nil
             and candidate.hp --[[@as integer]]
               > 0
-            and BattleState.participant(state, candidate.participant --[[@as integer]]).side
-              ~= BattleState.participant(state, combatant.participant --[[@as integer]]).side
           then
             target = attacker
           end
         end
         if target == nil then
-          local opposing = {} ---@type integer[]
-          local userSide = BattleState.participant(state, combatant.participant --[[@as integer]]).side
-          for _, candidateId in
-            ipairs(state.combatantOrder --[[@as integer[] ]])
-          do
-            local candidate = BattleState.combatant(state, candidateId)
-            if
-              candidate.active ~= nil
-              and candidate.hp --[[@as integer]]
-                > 0
-              and BattleState.participant(state, candidate.participant --[[@as integer]]).side ~= userSide
-            then
-              opposing[#opposing + 1] = candidateId
-            end
-          end
-          if #opposing > 0 then
-            target =
-              opposing[stream:nextU16("bide_target", { kind = "bide", combatant = actor.combatant }) % #opposing + 1]
-          end
+          local foeSide = opposingSide(
+            state,
+            BattleState.participant(state, combatant.participant --[[@as integer]]).side --[[@as integer]]
+          )
+          target = foeSide ~= nil and StrikeFacts.randomOpposingCombatant(state, foeSide, stream) or nil
         end
       end
       local cause = { key = "BIDE", combatant = actor.combatant, activation = actor.activation }
@@ -6603,9 +7125,24 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         local strike =
           context:emit("struck", cause, { target = target, hitIndex = 1, damage = dealt }, nil, releaseFacts)
         strike.actionId = ordinal
+      elseif storedDamage > 0 then
+        -- subscript_0282_BideNoTarget follows the release line.
+        local stranded = context:emit("move-failed", cause, { user = actor.combatant, reason = "no-target" })
+        stranded.actionId = ordinal
       end
       context:removeBattleEffect(actor.combatant --[[@as integer]], "bide")
       return
+    end
+    -- TryDisobedience follows the status gates; ignored orders execute
+    -- the drawn slot against its a4 == 1 recipients.
+    local disobeyed =
+      StrikeFacts.disobey(state, actor, payload, moveName, ownerSlot, moveFacts, speciesFacts, checkpointPositions)
+    if disobeyed ~= nil and disobeyed.ended == true then
+      return
+    end
+    if disobeyed ~= nil then
+      moveName = disobeyed.move --[[@as string]]
+      ownerSlot = disobeyed.moveSlot --[[@as integer]]
     end
     -- Executed strikes reveal their move to every opposing trainer
     -- memory; a fresh entry clears that knowledge again at arrival.
@@ -6613,27 +7150,15 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     -- upvalue budget.
     executor:_observeTrainerMove(state, actor.combatant --[[@as integer]], moveName)
     local moveRecord = moveFacts[moveName]
-    local attackerTypes = nil
-    if moveName == "CURSE" then
-      attackerTypes = NativeAbilitySupport.combatantTypes(combatant, speciesFacts, state)
-    end
-    local policy = rangePolicy(moveName, moveRecord, attackerTypes)
-    if policy == nil then
-      error(unknownRangeError(moveName, moveRecord))
-    end
-    policy = effectivePolicy(state, actor.combatant --[[@as integer]], policy)
-    -- Recipients sample once at action time from current topology:
-    -- one move execution carries the whole ordered set, and random
-    -- draws happen here, never during read-only projection.
-    local targetIds = resolveStrikeRecipients(
+    local policy = effectivePolicy(
       state,
       actor.combatant --[[@as integer]],
-      policy,
-      payload.target --[[@as table<string, unknown>]],
-      stream,
-      pursuitInterruption
+      StrikeFacts.rangePolicyOf(state, combatant, moveName, moveFacts, speciesFacts)
     )
+    local battlerOrder = NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions)
+    local targetIds = disobeyed ~= nil and disobeyed.targets --[[@as integer[] ]] or fightTargets
     if #targetIds == 0 then
+      StrikeFacts.reportNoTarget(state, actor, moveName, ownerSlot, moveFacts, ordinal)
       return
     end
     local pressureExtraPp =
@@ -6665,10 +7190,6 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     end
     local executionActorId = actor.combatant --[[@as integer]]
     local MoveInterference = require("libs.battle.src.gen4.NativeMoveInterference")
-    local redirectOrder = NativeAbilitySupport.combatantsAtPositions(
-      state,
-      assert(checkpointPositions, "strikes retain the sampled controller order")
-    )
     local moveFlags = moveRecord.flags
     local interception = nil --[[@type table<string, unknown>?]]
     if type(moveFlags) == "table" and not pursuitInterruption then
@@ -6678,7 +7199,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         executionActorId,
         targetIds,
         moveFlags --[[@as table<string, unknown>]],
-        redirectOrder
+        battlerOrder
       )
     end
     if interception ~= nil then
@@ -6692,7 +7213,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           moveName,
           moveRecord --[[@as table<string, unknown>]],
           itemFacts,
-          redirectOrder
+          battlerOrder
         )
         local recipient = redirected.combatant --[[@as integer]]
         targetIds = { recipient }
@@ -6702,7 +7223,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         selectedTarget = { kind = "combatant", combatant = targetIds[1] }
       else
         local targetPolicy = effectivePolicy(state, executionActorId, policy)
-        targetIds = resolveStrikeRecipients(state, executionActorId, targetPolicy, selectedTarget, stream)
+        targetIds = resolveStrikeRecipients(state, executionActorId, targetPolicy, selectedTarget, stream, battlerOrder)
         if #targetIds == 0 then
           return
         end
@@ -6726,7 +7247,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         itemFacts,
         sequenceState ~= nil and type(sequenceState.chargeMove) == "string",
         targetIds,
-        redirectOrder
+        battlerOrder
       )
       if redirected ~= nil then
         local recipient = redirected.combatant --[[@as integer]]
@@ -6852,7 +7373,18 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     local hitEntryCheckpointSettled = false
     local function settleHitCheckpoint(defenderId, phase, executedMove)
       local order
-      if phase == "entry" then
+      if phase == "recipient_faints" then
+        -- The striker keeps acting through its remaining recipients; its
+        -- own knockout settles with the post-move sweep.
+        order = {}
+        for _, combatantId in ipairs(battlerOrder) do
+          if combatantId ~= executionActorId then
+            order[#order + 1] = combatantId
+          end
+        end
+        sweepFaints(state, order)
+        return
+      elseif phase == "entry" then
         hitEntryCheckpointSettled = true
         order = NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions)
         NativeAbilitySupport.settlePostAction(state, speciesFacts, moveFacts, chart, order)
@@ -7006,11 +7538,13 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       -- A called move drew a different execution: the execution-time
       -- target class follows the drawn move, while selection and
       -- power-point ownership stay on the requested slot.
-      settledTargets = StrikeFacts.redrawCalledTargets(state, effectiveCombatant, executionActor, payload, stream, {
+      settledTargets = StrikeFacts.redrawCalledTargets(state, effectiveCombatant, executionActor, stream, {
         moveFacts = moveFacts,
         speciesFacts = speciesFacts,
+        itemFacts = itemFacts,
         node = node,
         policy = policy,
+        battlerOrder = battlerOrder,
       }) or settledTargets
     end
     local executed = node.executingMove
@@ -7189,7 +7723,11 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       end
       NativeAbilitySupport.settleEntryStatusCures(state, targeted)
     end
-    sweepFaints(state)
+    sweepFaints(
+      state,
+      NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions),
+      pivoted and departs and executionActorId or nil
+    )
   end
 
   ---@param state table<string, unknown> live battle state under execution
@@ -8054,8 +8592,15 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         and (payload.mode == "strike-and-leave" or payload.mode == "pass-markers")
       then
         local suspended = requestPivotReplacement(state, action, event, checkpointPositions)
+        -- Knockouts the pivot deferred wait for the replacement commit,
+        -- or settle now when Pursuit kept the user from leaving.
+        local deferredFaints = state.pivotDeferredFaints
+        state.pivotDeferredFaints = nil
         if suspended then
           return
+        end
+        if deferredFaints ~= nil then
+          sweepFaints(state, NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions))
         end
         if pivoting then
           local drainActionRewards = executor.drainActionRewards
@@ -8625,7 +9170,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         end
       end
       commitTimingHealth(state, health, ceilings)
-      sweepFaints(state)
+      sweepFaints(state, turnOrder)
       local children = state.progressionChildren --[[@as table<integer, unknown>]]
       if #children > 0 then
         state.residualContinuation = {
@@ -8680,7 +9225,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       require("libs.battle.src.gen4.SequenceMoveState").settleFatigue(context, stream, combatantId)
     end
     sweepExpiredEffects(state)
-    sweepFaints(state)
+    sweepFaints(state, turnOrder)
     NativeAbilitySupport.settleWeatherForms(state, turnOrder)
   end
 
@@ -9541,6 +10086,18 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     local spent = pending
     state.status = "running"
     local context = BattleContext.wrap(state)
+    -- The targets a knockout pivot left standing at zero HP keep the
+    -- field through the arrival and only faint behind it.
+    local deferred = {} ---@type table<integer, true>
+    for _, combatantId in ipairs(context:activeCombatants()) do
+      if
+        BattleState.combatant(state, combatantId).hp --[[@as integer]]
+        <= 0
+      then
+        deferred[combatantId] = true
+      end
+    end
+    state.pivotDeferredFaints = deferred
     executeSwitch(state, context, action, ordinal, cause, reason, readyEventSequence, checkpointPositions)
     -- The post-switch after-move machine answers the newcomer first:
     -- a damaged reserve arriving with a pinch or status berry spends
@@ -9554,6 +10111,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         ResidualAnswers.midTurn(state, context, speciesFacts, executor._moveFacts, occupant, {}, nil, nil, true)
       end
     end
+    -- FaintAfterMove: the deferred knockouts faint behind the arrival.
+    state.pivotDeferredFaints = nil
+    sweepFaints(state, NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions))
     local drainActionRewards = executor.drainActionRewards
     assert(type(drainActionRewards) == "function", "pivot ActionEnd drains rewards through this session owner")
     if not drainActionRewards(state, checkpointPositions) then
@@ -11443,9 +12003,41 @@ local function projectEntireField()
   return { kind = "field" }, {}
 end
 
+-- A single-target strike defaults to the first live foe; the live
+-- foes and then the standing partner slots, never the user, are its
+-- selection candidates, so the default stays the first variant.
+---@param state table<string, unknown> live battle state under read-only inspection
+---@param actorId integer striking combatant under projection
+---@return table<string, unknown> canonical target fragment for the choice
+---@return integer[] selection candidates in battle order, empty for automatic scopes
+local function projectSelectedOther(state, actorId)
+  local target, candidates = projectFirstFoe(state, actorId)
+  local ownSide = actorSide(state, actorId)
+  local userPos = userPosition(state, actorId)
+  for _, positionId in
+    ipairs(state.positionOrder --[[@as integer[] ]])
+  do
+    local position = BattleState.position(state, positionId --[[@as integer]])
+    local occupant = position.occupant --[[@as integer?]]
+    if
+      position.side == ownSide
+      and positionId ~= userPos
+      and occupant ~= nil
+      and BattleState.combatant(state, occupant).active ~= nil
+    then
+      candidates[#candidates + 1] = positionId --[[@as integer]]
+    end
+  end
+  if target.kind == "none" and #candidates > 0 then
+    target = { kind = "position", position = candidates[1] }
+  end
+  return target, candidates
+end
+
 ---@type table<string, fun(state: table<string, unknown>, actorId: integer): table<string, unknown>, integer[]>
 local PROJECTIONS = {
   selected_foe = projectFirstFoe,
+  selected_other = projectSelectedOther,
   legacy = projectFirstFoe,
   selected_own_side = projectOwnSideMate,
   user = projectUser,

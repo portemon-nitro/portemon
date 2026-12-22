@@ -769,19 +769,18 @@ function T.interactive_commands_reach_the_runtime_exactly_once()
   )
   Assert.equal(#rig.submits, 0, "cancelling spends no turn")
 
-  -- One accepted move seals exactly one reply: selecting the slot and
-  -- confirming resolves the single-target choice without a invented
-  -- target prompt, and every later edge is dropped.
+  -- One accepted move seals exactly one reply: a single tap on the slot
+  -- resolves the single-target choice without an invented target prompt
+  -- (singles never open the target menu), and every later edge is dropped.
   tap(rig, 128, 83 + 192)
   rig.pump(1)
   Assert.equal(rig.screen:status().mode, "moves", "activating the top command opens move selection by pointer")
   tap(rig, 64, 45 + 192)
   rig.pump(1)
   Assert.equal(rig.screen:view().selection, "move:0", "activating the first move slot selects that slot")
-  rig.screen:input({ { type = "confirm" } })
-  rig.pump(1)
-  Assert.equal(rig.screen:status().mode, "awaiting_resolution", "an accepted move waits for its resolution")
+  Assert.equal(rig.screen:status().mode, "awaiting_resolution", "one move tap seals and waits for its resolution")
   Assert.equal(#rig.submits, 1, "exactly one valid reply reaches the runtime")
+  rig.screen:input({ { type = "confirm" } })
   rig.screen:input({ { type = "confirm" } })
   tap(rig, 192, 44 + 192)
   rig.pump(2)
@@ -953,14 +952,14 @@ function T.paired_panes_use_source_regions_and_survive_redraw()
   tap(rig, 128, 83 + 192)
   rig.pump(1)
   Assert.equal(rig.screen:status().mode, "moves", "the top anchor opens move selection")
-  -- Focus then seal: the first tap on a new slot only moves focus, so
-  -- stepping focus away first keeps the anchor tap from sealing the
-  -- already-focused slot while still proving the anchor selects it.
+  -- A move tap seals, so the anchor is proven by a press released off
+  -- every control: the press moves the selection without sealing.
   rig.screen:input({ { type = "navigate", direction = "down" } })
   rig.pump(1)
   rig.screen:input({ { type = "navigate", direction = "down" } })
   rig.pump(1)
-  tap(rig, 64, 45 + 192)
+  rig.screen:input({ { type = "pointer_down", pointerId = "touch:anchor", x = 64, y = 45 + 192 } })
+  rig.screen:input({ { type = "pointer_up", pointerId = "touch:anchor", x = 10, y = 10 } })
   rig.pump(1)
   Assert.equal(rig.screen:view().selection, "move:0", "the first move anchor selects the first slot")
   tap(rig, 128, 175 + 192)
@@ -1010,17 +1009,7 @@ function T.paired_panes_use_source_regions_and_survive_redraw()
   -- remaining anchors leave the selection alone.
   tap(rig, 128, 83 + 192)
   driveToMode(rig, "moves", 30)
-  -- See the focus note above: stepping focus away first keeps the
-  -- anchor tap to a focus move instead of a seal.
-  rig.screen:input({ { type = "navigate", direction = "down" } })
-  rig.pump(1)
-  rig.screen:input({ { type = "navigate", direction = "down" } })
-  rig.pump(1)
-  tap(rig, 64, 45 + 192)
-  rig.pump(1)
-  Assert.equal(rig.screen:view().selection, "move:0", "the first move anchor selects the known slot")
-  Assert.equal(rig.screen:status().mode, "moves", "the known slot tap only focuses the move")
-  Assert.equal(#rig.submits, 0, "the known slot focus does not submit")
+  Assert.equal(rig.screen:view().selection, "move:0", "move selection rests on the known slot")
   tap(rig, 192, 44 + 192)
   rig.pump(1)
   Assert.equal(rig.screen:view().selection, "move:0", "an empty slot leaves the selection alone")
@@ -1412,7 +1401,8 @@ function T.visible_cues_drain_in_order_without_host_clock_effects()
   for _, played in ipairs(sounding.audio.plays) do
     if type(played) == "string" and played:sub(1, 4) == "cry:" then
       cryPlays[#cryPlays + 1] = played
-    else
+    elseif played ~= "SEQ_SE_DP_DECIDE" then
+      -- DECIDE is menu input feedback, voiced per accepted input.
       otherCounts[played] = (otherCounts[played] or 0) + 1
     end
   end

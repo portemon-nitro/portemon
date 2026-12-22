@@ -332,6 +332,9 @@ local function openHost(catalog, messages)
     audio = {
       playDialing = function() end,
       playHangup = function() end,
+      isEffectWaitComplete = function()
+        return true
+      end,
     },
     random = PokegearRandom.new(4242),
   }),

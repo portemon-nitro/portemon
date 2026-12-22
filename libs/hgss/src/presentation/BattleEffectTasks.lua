@@ -5851,10 +5851,18 @@ local function newTwoStateTask(kind)
   return setmetatable({ _state = "pending", _ticks = 0, _disposed = false }, BattleTwoStateTask)
 end
 
+-- gBattleAnimSpriteDrawPriorities: the draw priority
+-- BattleAnimFunc_AnimateSprites writes on battler sprites 0..3, keeping
+-- the nearer doubles battlers (slots 1 and 2) over the farther ones.
+local ANIMATED_SPRITE_DRAW_PRIORITIES = { [0] = 20, [1] = 10, [2] = 10, [3] = 20 }
+
 -- One shared battler-sprite manager draw window. The native frame loop
--- draws the manager on its creation frame and on each of its remaining
--- source ticks; the window therefore opens at construction and closes
--- exactly once when the loop retires, is cancelled, or is disposed.
+-- writes the four battler sprites' draw priorities, then draws the manager
+-- on its creation frame and on each of its remaining source ticks; the
+-- window therefore opens at construction and closes exactly once when the
+-- loop retires, is cancelled, or is disposed. The native loop skips absent
+-- sprites; a slot created later starts from its creation defaults anyway,
+-- so writing every slot is equivalent.
 ---@param kind string normalized task kind under construction
 ---@param args table<string, unknown> instruction-derived construction arguments
 ---@param services table<string, unknown> scene collaborator
@@ -5864,6 +5872,7 @@ local function newManagedSpriteDrawTask(kind, args, services)
   if
     type(scene.openAnimationSpriteDrawWindow) ~= "function"
     or type(scene.closeAnimationSpriteDrawWindow) ~= "function"
+    or type(scene.setAnimationSpriteDrawPriority) ~= "function"
   then
     error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " requires its scene draw window", 0)
   end
@@ -5871,6 +5880,9 @@ local function newManagedSpriteDrawTask(kind, args, services)
   local frameTicks = type(parameters) == "table" and parameters.frameTicks or nil
   if type(frameTicks) ~= "number" or frameTicks % 1 ~= 0 or frameTicks < 1 then
     error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " carries a positive frame count", 0)
+  end
+  for slot = 0, 3 do
+    scene.setAnimationSpriteDrawPriority(scene, slot, ANIMATED_SPRITE_DRAW_PRIORITIES[slot])
   end
   local owner = {}
   local state = "pending"

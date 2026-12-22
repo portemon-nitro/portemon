@@ -29,6 +29,15 @@ local DROP_WINDOWS = {
 local INSIDE_MASK = { world3d = true, window = true, transition = true, battlefield = true, objects = false }
 local OUTSIDE_MASK = { world3d = true, window = true, transition = true, battlefield = true, objects = true }
 
+-- The callback's placement draw priorities by battler type: the standard
+-- pattern puts the copy behind the farther doubles battlers' slots (player
+-- slot 1, enemy slot 2) and ahead of the nearer ones; reversed swaps them.
+-- Solo battler types match no case and keep the base draw priority.
+local PLACEMENT_DRAW_PRIORITY = {
+  standard = { [2] = 20, [3] = 10, [4] = 10, [5] = 20 },
+  reversed = { [2] = 10, [3] = 20, [4] = 20, [5] = 10 },
+}
+
 local FALL_STEP = 4
 local MAX_DROPS = 20
 
@@ -166,11 +175,9 @@ local function advance(self)
 end
 
 -- BattleAnimFunc_DropSpriteStepwise. The callback writes the copy's OAM
--- priority, then either hides the copy and returns without a task (singles
--- with a behind-battler placement) or starts the per-frame task.
--- The copy's ManagedSprite draw priority (the base word and the 10/20
--- battler-type pattern) orders it only among OBJs; the port draws battler
--- copies in creation order, so it has no scene expression. The fall's
+-- priority and base draw priority, then either hides the copy and returns
+-- without a task (singles with a behind-battler placement) or applies the
+-- placement draw-priority pattern and starts the per-frame task. The fall's
 -- `y > 130` early hide reads the copy's absolute OAM Y, which lives in the
 -- renderer's settled-row and species geometry rather than the scene, so only
 -- the twenty-drop hide is reproduced.
@@ -185,6 +192,19 @@ local function newSpriteDrop(kind, args, context, services)
   local duration = whole(parameters, "durationTicks", 0xFFFFFFFF)
   local stepwise = flag(parameters, "stepwiseDrop")
   local hideInSingles = flag(parameters, "hideWhenNotDoubleBattle")
+  local baseDrawPriorityEnabled = flag(parameters, "baseDrawPriorityEnabled")
+  local baseDrawPriority = whole(parameters, "baseDrawPriority", 0xFFFFFFFF)
+  local placementBattler = parameters.drawPriorityBattler
+  local placementPattern = parameters.drawPriorityPattern
+  -- A placement mode outside 0..3 matches no native case: the copy keeps
+  -- only its base draw priority.
+  local placed = placementBattler == "attacker" or placementBattler == "defender"
+  if
+    placed and (not baseDrawPriorityEnabled or PLACEMENT_DRAW_PRIORITY[placementPattern] == nil)
+    or not placed and (placementBattler ~= "none" or placementPattern ~= "unchanged")
+  then
+    Support.malformed(kind, "carries a known draw-priority placement")
+  end
   local priorityName = parameters.spritePriority
   if priorityName ~= "unchanged" and OAM_PRIORITY[priorityName] == nil then
     Support.malformed(kind, "carries a known sprite priority kind")
@@ -226,7 +246,12 @@ local function newSpriteDrop(kind, args, context, services)
     _offsetY = 0,
   }, advance)
   local scene = body:scene()
-  for _, name in ipairs({ "setAnimationSpritePriority", "setAnimationSpriteDrawFlag", "applyBattlerSpriteOffset" }) do
+  for _, name in ipairs({
+    "setAnimationSpritePriority",
+    "setAnimationSpriteDrawPriority",
+    "setAnimationSpriteDrawFlag",
+    "applyBattlerSpriteOffset",
+  }) do
     if type(scene[name]) ~= "function" then
       Support.malformed(kind, "needs its scene " .. name .. " seam")
     end
@@ -234,11 +259,25 @@ local function newSpriteDrop(kind, args, context, services)
   if priorityName ~= "unchanged" then
     scene.setAnimationSpritePriority(scene, slot, OAM_PRIORITY[priorityName])
   end
+  if baseDrawPriorityEnabled then
+    scene.setAnimationSpriteDrawPriority(scene, slot, baseDrawPriority)
+  end
   -- BATTLER_TYPE_SOLO_* (0, 1) mark a single battle.
   if hideInSingles and sideType < 2 then
     scene.setAnimationSpriteDrawFlag(scene, slot, false)
     local own = body --[[@as SourceTimedSpriteDrop]]
     own._noTask = true
+    return body
+  end
+  if placed then
+    local placement = placementBattler == "attacker" and attacker
+      or type(topology) == "table" and topology.defender
+      or nil
+    local placementType = type(placement) == "table" and placement.sideType or nil
+    local drawPriority = PLACEMENT_DRAW_PRIORITY[placementPattern][placementType]
+    if drawPriority ~= nil then
+      scene.setAnimationSpriteDrawPriority(scene, slot, drawPriority)
+    end
   end
   return body
 end

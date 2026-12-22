@@ -1123,12 +1123,12 @@ function T.heard_battle_cases_trace_their_cues_and_render_audible_samples()
         local foeCry = cryIdentity(runtime.monCatalog, "CATERPIE")
         local selects = 0
         for _, entry in ipairs(log) do
-          if entry.method == "play" and entry.symbol == selectSymbol then
+          if entry.method == "play" and entry.symbol == BattleAudio.SINK_SOUNDS.decide then
             selects = selects + 1
           end
           check(problems, entry.receiver ~= nil, "every cue reaches its controller with its receiver on " .. versionId)
         end
-        check(problems, selects >= 1, "the accepted menu reply plays its staged role on " .. versionId)
+        check(problems, selects >= 1, "the accepted menu inputs voice DECIDE on " .. versionId)
         check(problems, countCries(log, leadCry) == 1, "the lead send-out cries exactly once on " .. versionId)
         check(problems, countCries(log, foeCry) == 2, "the wild foe cries at send-out and at faint on " .. versionId)
         local programVoices, unstagedVoices = 0, {}
@@ -1726,8 +1726,6 @@ end
 function T.quiet_visual_modes_keep_the_mandatory_cues_and_no_substitutes()
   local problems = {}
   for _, versionId in ipairs(readyVersions()) do
-    local roles = stagedRoleSymbols(versionId)
-    local selectSymbol = roles.select
     local journeys = {
       { name = "ordinary path", details = { species = "CATERPIE", level = 3 } },
       { name = "quiet path", details = { species = "CATERPIE", level = 3, moveEffects = false } },
@@ -1774,7 +1772,7 @@ function T.quiet_visual_modes_keep_the_mandatory_cues_and_no_substitutes()
             observed.lead = observed.lead + 1
           elseif entry.method == "playCry" and entry.species == foeCry then
             observed.foe = observed.foe + 1
-          elseif entry.method == "play" and entry.symbol == selectSymbol then
+          elseif entry.method == "play" and entry.symbol == BattleAudio.SINK_SOUNDS.decide then
             observed.selects = observed.selects + 1
           elseif entry.method == "playPanned" and entry.symbol == BattleAudio.SINK_SOUNDS.faint then
             observed.faint = observed.faint + 1

@@ -120,6 +120,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _targetCandidates table<integer, table<string, unknown>>? projected target variants behind the pending move
 ---@field _lastTargetSelection string? previous native target slot beneath cancel
 ---@field _targetGroup table<string, unknown>? native selected move target grouping
+---@field _targetMenu { hits: table<string, true>, links: string[] }? native target buttons the open menu hits and links
 ---@field _targetRangeKey string? move range identity behind the open target choice
 ---@field _pendingMoveId string? move control identity behind the pending target choice
 ---@field _pendingFinal table<string, unknown>? retained final view behind playing cues
@@ -172,6 +173,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _activeEffectRunning boolean whether the player selection bob is active
 ---@field _sourceAccum number accepted seconds banked toward the next source tick
 ---@field _menuRevealStep integer source menu reveal frame, 0 through 4
+---@field _mainMenuShown table<integer, true> own battler positions whose main menu already slid in
 ---@field _battleSpeed integer frozen launch presentation speed factor behind voice holds
 ---@field _menuGateTicks integer source ticks until menu input opens
 ---@field _messageScrollY integer source BG1 message-window scroll from -51 to 0
@@ -257,14 +259,74 @@ local COMPACT_SLOT_CELLS = {
 local TARGET_PRIORITY = { "target:3", "target:1", "target:0", "target:2" }
 
 -- Source target text slots are positional and do not share target-choice
--- ordinals. Native source slot types map to their visible button IDs.
+-- ordinals. Target button i names battler type i + 2
+-- (BattleInput_CreateTargetMenuObjects reads battlerIds[2 + i]).
 local TARGET_CONTROL_BY_SIDE_TYPE = {
   [0] = "target:1",
-  [2] = "target:3",
-  [3] = "target:0",
-  [4] = "target:1",
-  [5] = "target:2",
+  [2] = "target:0",
+  [3] = "target:1",
+  [4] = "target:2",
+  [5] = "target:3",
 }
+
+-- sMoveRangeHitMons by BattleMenuTargetType: the buttons a move range
+-- hits, by target button (battle_input.c).
+local TARGET_MENU_HITS = {
+  [0] = { true, true, true, true },
+  [1] = { false, true, false, true },
+  [2] = { false, true, true, true },
+  [3] = { true, true, true, true },
+  [4] = { true, false, false, false },
+  [5] = { true, false, true, false },
+  [6] = { false, false, true, false },
+  [7] = { true, true, false, true },
+  [8] = { false, true, true, true },
+  [9] = { true, true, false, true },
+  [10] = { true, false, true, false },
+  [11] = { false, true, false, true },
+}
+
+-- The TARGET_ANY family selects only the pressed button
+-- (BattleInput_GetMonsHitBySelectedTarget); every other target type
+-- selects all its hit buttons together.
+local TARGET_MENU_SINGLE = { [0] = true, [8] = true, [9] = true, [10] = true, [11] = true }
+
+-- Button pairs BattleInput_DrawTargetLinkTiles joins, in source order.
+local TARGET_LINKS = {
+  { "target:0", "target:2" },
+  { "target:0", "target:3" },
+  { "target:1", "target:2" },
+  { "target:1", "target:3" },
+}
+
+-- BattleInput_GetTargetSelectionType: the menu target type behind a move
+-- range for the acting battler type (2 left, 4 right).
+---@param range integer native move range
+---@param battlerType integer acting battler type
+---@return integer? BattleMenuTargetType, nil for a range the menu does not know
+local function targetSelectionType(range, battlerType)
+  local right = battlerType == 4
+  if range == 0 then
+    return right and 9 or 8
+  elseif range == 1 or range == 2 or range == 16 then
+    return right and 6 or 4
+  elseif range == 4 or range == 128 then
+    return 1
+  elseif range == 8 then
+    return right and 7 or 2
+  elseif range == 256 then
+    return right and 4 or 6
+  elseif range == 64 then
+    return 3
+  elseif range == 512 then
+    return 10
+  elseif range == 32 then
+    return 5
+  elseif range == 1024 then
+    return 11
+  end
+  return nil
+end
 
 -- Launch kind behind the staged menu mode: safari, pal-park, and
 -- bug-contest swap the native command labels; every other kind keeps
@@ -390,9 +452,10 @@ local stagedBattleText = BattleStagedText.decode
 ---@param screen BattleScreenState screen owning the staged message manifest
 ---@param key string semantic battle message key
 ---@param substitutions string[] source substitutions in message order
+---@param printerControls BattleStagedText.PrinterControls? collector for the source printer controls
 ---@return string decoded source battle text
-local function resolveBattleText(screen, key, substitutions)
-  return stagedBattleText(screen._manifest, key, substitutions)
+local function resolveBattleText(screen, key, substitutions, printerControls)
+  return stagedBattleText(screen._manifest, key, substitutions, printerControls)
 end
 
 -- Maps one consumed battle item key to the first battle pocket holding
@@ -491,6 +554,32 @@ local function failNative(screen, reason)
   screen._error = reason
 end
 
+-- Polls one owned voice for completion. An unanswerable completion
+-- query fails the screen with launch and voice provenance instead of
+-- parking behind a wait the sink can never release: a sink that stages
+-- voices but answers no completion query is a bug, never a silent hold.
+-- Legacy sinks never reach this poll; their callers release first.
+---@param screen BattleScreenState owning screen behind voice routing
+---@param handle table<string, unknown> owned voice handle under query
+---@param name unknown voice identity behind failure context
+---@return boolean complete true once the owned voice needs no further wait
+local function ownedVoiceComplete(screen, handle, name)
+  local ok, done = pcall(screen._battleAudio.voiceComplete, screen._battleAudio, handle)
+  if not ok then
+    failNative(
+      screen,
+      "battle voice "
+        .. tostring(name)
+        .. " failed for launch "
+        .. screen._launchId
+        .. ": unanswerable completion query: "
+        .. tostring(done)
+    )
+    return false
+  end
+  return done == true
+end
+
 ---@param screen BattleScreenState owning screen behind voice routing
 ---@return integer battle sequence tempo ratio behind accelerated effects
 local function battleTempoRatio(screen)
@@ -579,26 +668,7 @@ local function nativeVoiceFinished(screen, name)
   if handle == nil then
     return true
   end
-  -- An unanswerable completion query fails the screen with
-  -- launch and voice provenance instead of parking behind a wait
-  -- the sink can never release: a sink that stages voices but
-  -- answers no completion query is a bug, never a silent hold.
-  local ok, done = pcall(function()
-    return screen._battleAudio:voiceComplete(handle)
-  end)
-  if not ok then
-    failNative(
-      screen,
-      "battle voice "
-        .. tostring(name)
-        .. " failed for launch "
-        .. screen._launchId
-        .. ": unanswerable completion query: "
-        .. tostring(done)
-    )
-    return false
-  end
-  return done == true
+  return ownedVoiceComplete(screen, handle, name)
 end
 
 ---@param screen BattleScreenState owning screen behind voice routing
@@ -1281,6 +1351,7 @@ function BattleScreenState.new(opts)
     _targetCandidates = nil,
     _lastTargetSelection = nil,
     _targetGroup = nil,
+    _targetMenu = nil,
     _targetRangeKey = nil,
     _pendingMoveId = nil,
     _pendingFinal = nil,
@@ -1333,6 +1404,7 @@ function BattleScreenState.new(opts)
     _activeEffectRunning = false,
     _sourceAccum = 0,
     _menuRevealStep = 4,
+    _mainMenuShown = {},
     _menuGateTicks = 0,
     _messageScrollY = -51,
     _menuPulseBlend = 0,
@@ -1650,8 +1722,10 @@ function BattleScreenState.new(opts)
   local function subflowAudioEffect(symbol)
     self._battleAudio:playEffect(symbol)
   end
+  -- Child pages paint their messages whole: each shows the window its
+  -- printer leaves behind.
   local function subflowResolveMessage(key, subs)
-    return resolveBattleText(self, key, subs or {})
+    return BattleStagedText.window(resolveBattleText(self, key, subs or {}))
   end
   self._subflows = BattleSubflows.new({
     launchId = opts.launchId,
@@ -1668,7 +1742,8 @@ end
 
 -- Resolves one battler's experience progress within its level from the
 -- borrowed mon catalog growth curve: the absolute experience minus the
--- level base over the level span. Anything unanswerable stays absent;
+-- level base over the level span. A level-up refresh holds the bar full
+-- until its next gauge segment. Anything unanswerable stays absent;
 -- the renderer draws an empty experience row without a span.
 ---@param catalog table<string, unknown>? borrowed immutable mon catalog
 ---@param battler table<string, unknown> displayed battler facts under reading
@@ -1710,7 +1785,7 @@ local function expProgress(catalog, battler)
   local into = exp - base
   if into < 0 then
     into = 0
-  elseif into > top - base then
+  elseif into > top - base or battler.expGaugeFull == true then
     into = top - base
   end
   return into, top - base
@@ -2344,13 +2419,10 @@ function BattleScreenState:_stepTutorialFinger()
   self._tutorialTicks = 0
   self._tutorialStep = math.min(self._tutorialStep + 1, TUTORIAL_THROW_STEP)
   self._selection = step.id
-  local armed = nil
   if step.mode == "command" then
     self:_syncCommandCursor(step.id)
-  else
-    armed = { focused = true }
   end
-  self:_startButtonFeedback(step.mode, step.id, armed)
+  self:_startButtonFeedback(step.mode, step.id, nil)
 end
 
 ---@return { id: string, x: integer, y: integer, dy: integer }? touched control, armed sprite center, and pose offset; nil while no finger shows
@@ -2866,6 +2938,7 @@ local function snapshotTargets(self, names, iconKeys)
         iconFrameIndex = iconFrameIndex,
         sideType = type(known) == "table" and known.sideType or nil,
         visible = type(known) == "table" and known.visible ~= false,
+        exists = candidate.exists == true,
         side = type(known) == "table" and known.side or nil,
       }
     end
@@ -3556,12 +3629,16 @@ function BattleScreenState:_snapshot(borrowStatic)
   view.bagCursorFrames = self:_bagCursorFrames()
   view.wrapperCursorTick = self._wrapperCursorTick
   view.wrapperCursorFrames = self:_bagCursorFrames()
-  view.armed = armed ~= nil and { scope = armed.scope, id = armed.id } or nil
+  view.armed = armed ~= nil and { scope = armed.scope, id = armed.id, group = self:_pressGroup(armed) } or nil
+  if buttonFeedback ~= nil then
+    buttonFeedback.group = self:_pressGroup(buttonFeedback)
+  end
   view.buttonFeedback = buttonFeedback
   view.touchFeedback = self._armed ~= nil and self._armed.id == "dialogue" and self._armed.pointerId ~= nil or false
   view.requestId = self._request ~= nil and self._request.requestId or 0
   view.message = publishedMessage
   view.messageScrollY = self._messageScrollY
+  view.messageTextScrollY = publishedMessage == self._timeline:message() and self._timeline:messageScroll() or 0
   view.menuPulse = self._menuPulseBlend
   view.battlers = battlers
   -- Native ReinitMainBgLayers resets the BG scroll with the restored
@@ -3649,6 +3726,9 @@ function BattleScreenState:_snapshot(borrowStatic)
   view.commandIcon = self._mode == "command" and commandIcon or nil
   view.targetCandidates = targets
   view.targetGroup = copyValue(self._targetGroup)
+  local targetMenu = targets ~= nil and self._targetMenu or nil
+  view.targetHits = targetMenu ~= nil and copyValue(targetMenu.hits) or nil
+  view.targetLinks = targetMenu ~= nil and copyValue(targetMenu.links) or nil
   view.stagedChoices = staged
   view.childIntent = self._child ~= nil and copyValue(self._child) or nil
   view.childView = childView
@@ -3871,14 +3951,49 @@ function BattleScreenState:_menuLayoutVariant()
   return "standard"
 end
 
----@return table<string, string> source fight-menu labels: the PP marker and the cancel control
+-- The gender marker msg 962/963 append to a target nickname: the glyphs
+-- after its nickname substitution and the {COLOR n} they print in.
+---@param tokens table<integer, table<string, unknown>> staged marker template tokens
+---@return { text: string, color: integer }? marker glyphs and color, nil for the bare nickname
+local function targetGenderMarker(tokens)
+  local glyphs = {}
+  local color = nil
+  for _, token in ipairs(tokens) do
+    if token.kind == "eos" then
+      break
+    elseif token.kind == "glyph" then
+      assert(color ~= nil, "target gender markers print in their own color")
+      glyphs[#glyphs + 1] = assert(token.text, "marker glyphs carry decoded text")
+    elseif token.kind == "style" and token.name == "COLOR" then
+      if #glyphs == 0 then
+        color = assert((token.args --[[@as integer[] ]])[1], "COLOR names its color")
+      end
+    else
+      assert(token.kind == "substitution", "target name templates hold the nickname, color, and marker")
+    end
+  end
+  if #glyphs == 0 then
+    return nil
+  end
+  return { text = table.concat(glyphs), color = color }
+end
+
+---@return table<string, unknown> source fight- and target-menu labels: the PP marker, both cancel controls, and the target gender markers
 function BattleScreenState:_menuText()
   local entries = self._manifest.messages.entries --[[@as table<string, table<string, unknown>>]]
-  local function text(key)
-    local record = assert(entries[key], "the fight menu stages its source label " .. key)
-    return menuLabelText(record.tokens --[[@as table<integer, table<string, unknown>>]])
+  local function tokens(key)
+    local record = assert(entries[key], "the battle menu stages its source label " .. key)
+    return record.tokens --[[@as table<integer, table<string, unknown>>]]
   end
-  return { pp = text("label/pp-max"), cancel = text("label/target-cancel") }
+  return {
+    pp = menuLabelText(tokens("label/pp-max")),
+    cancel = menuLabelText(tokens("label/move-cancel")),
+    targetCancel = menuLabelText(tokens("label/target-cancel")),
+    targetGender = {
+      male = targetGenderMarker(tokens("label/target-gender-male")),
+      female = targetGenderMarker(tokens("label/target-gender-female")),
+    },
+  }
 end
 
 ---@return table<integer, table<string, unknown>> command facts with kernel refusal reasons
@@ -3903,7 +4018,8 @@ function BattleScreenState:_commands()
   local commands = {} ---@type table<integer, table<string, unknown>>
   for index, id in ipairs(self:_surfaceIds()) do
     local fact = { id = id, enabled = true } ---@type table<string, unknown>
-    if id == "run" then
+    local runCancels = id == "run" and self:_runCancels()
+    if id == "run" and not runCancels then
       fact.enabled = runEnabled
       if runReason ~= nil then
         fact.reason = runReason
@@ -3911,7 +4027,10 @@ function BattleScreenState:_commands()
     end
     -- Every control carries the source label its text object prints.
     local slotKey = SURFACE_LABEL_KEYS[index]
-    local labelKey = slotKey == "run" and runLabels.ordinary or labels[slotKey]
+    local labelKey = labels[slotKey]
+    if slotKey == "run" then
+      labelKey = runCancels and runLabels.cancel or runLabels.ordinary
+    end
     local record = assert(entries[labelKey], "the command menu stages its source label " .. tostring(labelKey))
     fact.label = menuLabelText(record.tokens --[[@as table<integer, table<string, unknown>>]])
     commands[#commands + 1] = fact
@@ -4036,6 +4155,8 @@ function BattleScreenState:view()
     moves = copyValue(snapshot.moves),
     commandIcon = copyValue(snapshot.commandIcon),
     targetGroup = copyValue(snapshot.targetGroup),
+    targetHits = copyValue(snapshot.targetHits),
+    targetLinks = copyValue(snapshot.targetLinks),
     cursorVisible = snapshot.cursorVisible,
     cursorTick = snapshot.cursorTick,
     battlers = battlers,
@@ -6218,10 +6339,7 @@ function BattleScreenState:_soundCueComplete(cue)
     self._waitingCueVoice = nil
     return true
   end
-  local ok, done = pcall(function()
-    return self._battleAudio:voiceComplete(handle)
-  end)
-  if ok and done == true then
+  if ownedVoiceComplete(self, handle, cue.kind) then
     self._waitingCueVoice = nil
     return true
   end
@@ -6234,6 +6352,13 @@ end
 -- but unused by these child paths. Menu feedback voices at single rate
 -- even at accelerated battle speeds.
 function BattleScreenState:_playCancelFeedback()
+  self._battleAudio:playEffect(BattleAudio.SINK_SOUNDS.decide)
+end
+
+-- Voices DECIDE behind one accepted command, move, or target input: the
+-- native command, move, and target WAIT_INPUT states play it on every
+-- input BattleInput_CheckTouch returns, before handling it.
+function BattleScreenState:_playDecideFeedback()
   self._battleAudio:playEffect(BattleAudio.SINK_SOUNDS.decide)
 end
 
@@ -6341,7 +6466,6 @@ function BattleScreenState:_submitStaged()
   end
   self:_recordBattleLastUsed(choices, self._sealedBagPocket)
   self:_releaseAnsweredPrompt()
-  self:_playCue("select")
 end
 
 -- The shared answered tail: a request answered by anyone — the screen
@@ -6411,6 +6535,38 @@ function BattleScreenState:_reconcileExternallyAnsweredPrompt()
     self._child = nil
   end
   self._armed = nil
+end
+
+-- A later entry of the open request can step back to the earlier one:
+-- its Run slot reads CANCEL (BattleSystem_GetCancelRunDisplay) and Back
+-- returns there.
+---@return boolean
+function BattleScreenState:_runCancels()
+  return self._request ~= nil and self._actorIndex > 1
+end
+
+-- Returns command selection to the previous entry with its staged
+-- fragment intact and editable; the request itself is kept.
+function BattleScreenState:_stepBackActor()
+  self._actorIndex = self._actorIndex - 1
+  self._mode = "command"
+  self:_restoreCommandSelection()
+  self._notice = nil
+  self:cancelPointerCapture()
+end
+
+---@return integer? own battle position of the acting entry, nil when undisplayed
+function BattleScreenState:_actingPosition()
+  local combatant = self:_actingCombatant()
+  if combatant == nil then
+    return nil
+  end
+  for _, battler in ipairs(self._timeline:battlers()) do
+    if battler.combatant == combatant and type(battler.position) == "number" then
+      return battler.position --[[@as integer]]
+    end
+  end
+  return nil
 end
 
 -- Names the acting combatant behind per-battler cursor memory: the
@@ -6596,7 +6752,10 @@ function BattleScreenState:_shiftPrompt()
     return nil
   end
   local className = stagedBattleText(self._manifest, "battle/trainer-class/" .. classKey, {})
-  return stagedBattleText(self._manifest, "battle/prompt/shift-offer", { className, trainerName, incomingName })
+  -- The offer scrolls its trainer line away before the question.
+  return BattleStagedText.window(
+    stagedBattleText(self._manifest, "battle/prompt/shift-offer", { className, trainerName, incomingName })
+  )
 end
 
 ---@return table<string, unknown>? staged source option labels behind the Shift prompt, nil outside the offer
@@ -6981,8 +7140,21 @@ function BattleScreenState:_enterActorPrompt()
     self._subflows:closeChild()
     self._mode = "command"
     self:_restoreCommandSelection()
-    self._menuRevealStep = 0
-    self._menuGateTicks = 5
+    -- The main menu slides in only while its battler's
+    -- opponent->mainMenuShown is clear; later prompts open in place.
+    local position = self:_actingPosition()
+    if position ~= nil and self._mainMenuShown[position] then
+      self._menuRevealStep = 4
+      self._menuGateTicks = 1
+    else
+      if position ~= nil then
+        self._mainMenuShown[position] = true
+      end
+      self._menuRevealStep = 0
+      self._menuGateTicks = 5
+      -- BattleInput_InitMenuSlideIn voices SLIDEIN as it starts the slide.
+      self._battleAudio:playEffect(BattleAudio.SINK_SOUNDS.slide)
+    end
     self._child = nil
     return
   end
@@ -7314,6 +7486,7 @@ function BattleScreenState:_activateCommand(id)
     self:_refuse(nil)
     return
   end
+  self:_playDecideFeedback()
   -- The accepted choice remembers its cursor cell per battler, like
   -- the native cursor save behind touch and keypad confirms.
   self:_syncCommandCursor(id)
@@ -7351,6 +7524,8 @@ function BattleScreenState:_activateCommand(id)
     self:_openVoluntaryChild("bag", "bag")
   elseif id == "pokemon" then
     self:_openVoluntaryChild("party", "switch")
+  elseif id == "run" and self:_runCancels() then
+    self:_stepBackActor()
   elseif id == "run" then
     local fragment = self:_fragmentFor("run")
     if fragment == nil and self._kind == "trainer" then
@@ -7522,8 +7697,7 @@ function BattleScreenState:_defaultMoveSelection()
 end
 
 ---@param id string move control identity under activation
----@param armed table<string, unknown>? pressed control behind the release
-function BattleScreenState:_activateMove(id, armed)
+function BattleScreenState:_activateMove(id)
   if id == "cancel" then
     self._mode = "command"
     self:_restoreCommandSelection()
@@ -7537,15 +7711,11 @@ function BattleScreenState:_activateMove(id, armed)
     self:_refuse(reason --[[@as string]])
     return
   end
-  -- A matched release whose press began on the already-focused slot
-  -- seals the projected fragment exactly like semantic confirm; any
-  -- other release only moves focus.
-  if armed ~= nil and armed.focused == true and self._selection == id then
-    self:_submitMove(entry)
-    return
-  end
+  -- A matched release seals the tapped slot exactly like semantic
+  -- confirm, focused or not (BattleInput_TouchCallback_FightMenu).
   self._selection = id
-  self._notice = nil
+  self:_playDecideFeedback()
+  self:_submitMove(entry)
 end
 
 ---@param id string target control identity under activation
@@ -7560,6 +7730,35 @@ function BattleScreenState:_targetVariant(id)
     end
   end
   return nil
+end
+
+-- The buttons one target press lowers together: every hit button whose
+-- mon stands for a grouped target type, the pressed one alone otherwise
+-- (Task_TargetMenuButtonFeedback over BattleInput_GetMonsHitBySelectedTarget).
+---@param press { scope: unknown, id: unknown } pressed control under projection
+---@return string[]? grouped target controls in button order, nil for a lone press
+function BattleScreenState:_pressGroup(press)
+  if press.scope ~= "target" or self._targetGroup == nil or self._targetCandidates == nil then
+    return nil
+  end
+  local pressed = self:_targetVariant(press.id --[[@as string]])
+  if pressed == nil or pressed.enabled ~= true then
+    return nil
+  end
+  local standing = {} ---@type table<string, true>
+  for _, candidate in ipairs(self._targetCandidates) do
+    if candidate.exists == true and type(candidate.controlId) == "string" then
+      standing[candidate.controlId] = true
+    end
+  end
+  local group = {} ---@type string[]
+  for index = 0, 3 do
+    local controlId = "target:" .. tostring(index)
+    if standing[controlId] then
+      group[#group + 1] = controlId
+    end
+  end
+  return group
 end
 
 -- Emits one optional host pulse for an explicit user-initiated target
@@ -7595,6 +7794,7 @@ function BattleScreenState:_activateTarget(id, armed, source)
     self._targetCandidates = nil
     self._lastTargetSelection = nil
     self._targetGroup = nil
+    self._targetMenu = nil
     self._targetRangeKey = nil
     self:_playCancelFeedback()
     if self._pendingMoveId == "move:struggle" then
@@ -7623,6 +7823,7 @@ function BattleScreenState:_activateTarget(id, armed, source)
   self._targetCandidates = nil
   self._lastTargetSelection = nil
   self._targetGroup = nil
+  self._targetMenu = nil
   -- The sealed target remembers its cell beside its move range, like
   -- the native target-cursor save behind the accepted choice.
   local combatant = self:_actingCombatant()
@@ -7631,6 +7832,7 @@ function BattleScreenState:_activateTarget(id, armed, source)
   end
   self._targetRangeKey = nil
   self._pendingMoveId = nil
+  self:_playDecideFeedback()
   self:_seal(copyValue(candidate.choice) --[[@as table<string, unknown>]])
   self:_emitTargetHaptic("accept", armed, source)
 end
@@ -7641,7 +7843,7 @@ function BattleScreenState:_sealControl(control, armed)
   if self._mode == "command" then
     self:_activateCommand(control.id --[[@as string]])
   elseif self._mode == "moves" then
-    self:_activateMove(control.id --[[@as string]], armed)
+    self:_activateMove(control.id --[[@as string]])
   elseif self._mode == "target" then
     self:_activateTarget(control.id --[[@as string]], armed)
   end
@@ -8005,9 +8207,6 @@ function BattleScreenState:_consume(event)
         if id ~= "cancel" then
           local entry = self:_moveEntry(id)
           if entry ~= nil and entry.enabled == true then
-            -- Remember whether the press began on the focused slot so
-            -- the matched release can tell a focusing tap from a seal.
-            self._armed.focused = (self._selection == id)
             self._selection = id
           end
         end
@@ -8161,6 +8360,7 @@ function BattleScreenState:_confirm(source)
         local reason = (entry ~= nil and type(entry.reason) == "string") and entry.reason or "empty"
         self:_refuse(reason --[[@as string]])
       else
+        self:_playDecideFeedback()
         self:_submitMove(entry)
       end
     end
@@ -8235,9 +8435,9 @@ end
 ---@param entry table<string, unknown> accepted move option under sealing
 function BattleScreenState:_submitMove(entry)
   -- Every enabled move option already carries its complete legal
-  -- fragment: a single admitted position seals its projected fragment
-  -- unchanged, while several admitted positions open the projected
-  -- target list for an explicit choice. Nothing here rewrites targets.
+  -- fragment, and nothing here rewrites targets. A doubles move opens
+  -- the native target menu over its range; without a native range the
+  -- projected variants alone decide whether a choice is needed.
   -- The accepted move remembers its fight-menu cell per battler, like
   -- the native move-cursor save behind keypad and touch confirms.
   local combatant = self:_actingCombatant()
@@ -8247,6 +8447,156 @@ function BattleScreenState:_submitMove(entry)
       self._savedMoveCursor[combatant] = { x = math.floor(slot % 2), y = math.floor(slot / 2) }
     end
   end
+  local battlers = self._timeline:battlers()
+  local foeOrder, allyOrder = sceneSlotOrders(battlers)
+  local actingType = nil
+  local byControl = {} ---@type table<string, table<string, unknown>>
+  local controlOf = {} ---@type table<integer, string>
+  local sides = {} ---@type table<integer, integer>
+  local displayed = {} ---@type table<integer, true>
+  for _, battler in ipairs(battlers) do
+    if type(battler.combatant) == "number" and battler.visible ~= false then
+      local order = battler.side == 1 and allyOrder or foeOrder
+      local sideType = BattleScene.slotRow(battler, order, self._manifest.battlefield.slots).sideType --[[@as integer]]
+      local controlId = TARGET_CONTROL_BY_SIDE_TYPE[sideType]
+      displayed[battler.combatant] = true
+      sides[battler.combatant] = battler.side
+      controlOf[battler.combatant] = controlId
+      if sideType >= 2 and controlId ~= nil then
+        byControl[controlId] = battler
+        if battler.combatant == combatant then
+          actingType = sideType
+        end
+      end
+    end
+  end
+  -- Positioned singles records also resolve doubled slot rows, so only a
+  -- side claiming two positions marks BATTLE_TYPE_DOUBLES; singles never
+  -- open the native target menu (BattleControllerPlayer_NeedsTargetSelection).
+  local doubles = #foeOrder >= 2 or #allyOrder >= 2
+  local selectionType = nil
+  local range = self:_moveRange(entry)
+  if doubles and actingType ~= nil and range ~= nil then
+    selectionType = targetSelectionType(range, actingType)
+  end
+  if selectionType == nil then
+    self:_openProjectedTargets(entry, displayed, controlOf, sides)
+    return
+  end
+  -- Doubles always open the native target menu, except an ally move
+  -- with no partner to receive it (BattleControllerPlayer_NeedsTargetSelection).
+  local partnerControl = actingType == 2 and "target:2" or "target:0"
+  local partner = byControl[partnerControl]
+  if range == 256 and (partner == nil or (partner.hp or 0) <= 0) then
+    self:_seal(copyValue(entry.choice) --[[@as table<string, unknown>]])
+    return
+  end
+  local single = TARGET_MENU_SINGLE[selectionType] == true
+  local hits = {} ---@type table<string, true>
+  for index, hit in ipairs(TARGET_MENU_HITS[selectionType]) do
+    if hit then
+      hits["target:" .. tostring(index - 1)] = true
+    end
+  end
+  local links = {} ---@type string[]
+  if not single then
+    for _, pair in ipairs(TARGET_LINKS) do
+      if hits[pair[1]] and hits[pair[2]] then
+        links[#links + 1] = pair[1] .. "+" .. pair[2]
+      end
+    end
+  end
+  -- A button takes input only while it is hit and its mon stands
+  -- (BattleInput_TouchCallback_TargetMenu checks targetMons exists).
+  local function stands(controlId)
+    local battler = byControl[controlId]
+    return hits[controlId] == true and battler ~= nil and type(battler.hp) == "number" and battler.hp > 0
+  end
+  -- The kernel's per-position variants own target legality; a move
+  -- without variants seals its own projected fragment, through the one
+  -- position it names when a single-target type selects a position.
+  local records = {} ---@type table<integer, table<string, unknown>>
+  local covered = {} ---@type table<string, true>
+  if type(entry.targets) == "table" then
+    for _, variant in ipairs(entry.targets) do
+      local record = copyValue(variant) --[[@as table<string, unknown>]]
+      local controlId = type(record.combatant) == "number" and controlOf[record.combatant] or nil
+      record.controlId = controlId
+      record.side = type(record.combatant) == "number" and sides[record.combatant] or nil
+      record.exists = controlId ~= nil and stands(controlId)
+      record.enabled = record.enabled == true and record.exists == true
+      if controlId ~= nil then
+        covered[controlId] = true
+      end
+      records[#records + 1] = record
+    end
+  end
+  local target = type(entry.choice) == "table" and type(entry.choice.payload) == "table" and entry.choice.payload.target
+    or nil
+  local position = single and type(target) == "table" and target.kind == "position" and target.position or nil
+  for index = 0, 3 do
+    local controlId = "target:" .. tostring(index)
+    local battler = byControl[controlId]
+    if hits[controlId] and battler ~= nil and not covered[controlId] then
+      local exists = stands(controlId)
+      local enabled = exists and type(entry.targets) ~= "table" and (position == nil or battler.position == position)
+      records[#records + 1] = {
+        combatant = battler.combatant,
+        position = battler.position,
+        controlId = controlId,
+        side = battler.side,
+        exists = exists,
+        enabled = enabled,
+        choice = copyValue(entry.choice),
+      }
+    end
+  end
+  self._pendingMoveId = entry.id
+  self._targetCandidates = records
+  self._lastTargetSelection = nil
+  self._targetMenu = { hits = hits, links = links }
+  self._targetGroup = nil
+  if not single then
+    local groups = { own = {}, foes = {} }
+    for _, controlId in ipairs({ "target:0", "target:1", "target:2", "target:3" }) do
+      if hits[controlId] then
+        local side = (controlId == "target:1" or controlId == "target:3") and groups.foes or groups.own
+        side[#side + 1] = controlId
+      end
+    end
+    if #groups.own + #groups.foes > 1 then
+      self._targetGroup = { range = range, groups = groups }
+    end
+  end
+  self:_openTargetMenu("range:" .. tostring(range))
+end
+
+-- Native move range behind one move option: the catalog range, except
+-- a non-Ghost Curse, which the source retargets to RANGE_USER. A Ghost
+-- Curse is the one Curse the kernel offers per-foe variants for.
+---@param entry table<string, unknown> accepted move option under projection
+---@return integer? native move range, nil without the catalog or its range
+function BattleScreenState:_moveRange(entry)
+  local display = entry.display
+  local moveKey = type(display) == "table" and (display.move or display.name) or nil
+  if type(moveKey) ~= "string" or self._monCatalog == nil then
+    return nil
+  end
+  if moveKey == "CURSE" then
+    return type(entry.targets) == "table" and 0 or 16
+  end
+  local range = self._monCatalog:move(moveKey).range
+  return type(range) == "number" and range --[[@as integer]] or nil
+end
+
+-- Opens the kernel's projected target variants without a native range:
+-- a single admitted position seals its projected fragment unchanged,
+-- several open the variant list for an explicit choice.
+---@param entry table<string, unknown> accepted move option under projection
+---@param displayed table<integer, true> displayed combatants
+---@param controlOf table<integer, string> target button by displayed combatant
+---@param sides table<integer, integer> battle side by displayed combatant
+function BattleScreenState:_openProjectedTargets(entry, displayed, controlOf, sides)
   local candidates = nil
   if type(entry.targets) == "table" then
     candidates = {}
@@ -8256,23 +8606,9 @@ function BattleScreenState:_submitMove(entry)
       end
     end
   end
-  local displayedCombatants = {}
-  local battlers = self._timeline:battlers()
-  local foeOrder, allyOrder = sceneSlotOrders(battlers)
-  local sideTypes = {}
-  local sides = {}
-  for _, battler in ipairs(battlers) do
-    if type(battler.combatant) == "number" and battler.visible ~= false then
-      displayedCombatants[battler.combatant] = true
-      local order = battler.side == 1 and allyOrder or foeOrder
-      local row = BattleScene.slotRow(battler, order, self._manifest.battlefield.slots)
-      sideTypes[battler.combatant] = row.sideType
-      sides[battler.combatant] = battler.side
-    end
-  end
   if candidates == nil or #candidates <= 1 then
     if candidates ~= nil and #candidates == 1 then
-      if type(candidates[1].combatant) == "number" and displayedCombatants[candidates[1].combatant] ~= true then
+      if type(candidates[1].combatant) == "number" and displayed[candidates[1].combatant] ~= true then
         self:_refuse(candidates[1].reason)
         return
       end
@@ -8285,42 +8621,28 @@ function BattleScreenState:_submitMove(entry)
   self._pendingMoveId = entry.id
   self._targetCandidates = copyValue(entry.targets)
   self._lastTargetSelection = nil
+  local hits = {} ---@type table<string, true>
   for _, candidate in ipairs(self._targetCandidates) do
     local candidateCombatant = candidate.combatant
-    local sideType = type(candidateCombatant) == "number" and sideTypes[candidateCombatant] or nil
-    candidate.controlId = type(sideType) == "number" and TARGET_CONTROL_BY_SIDE_TYPE[sideType] or nil
+    candidate.controlId = type(candidateCombatant) == "number" and controlOf[candidateCombatant] or nil
     candidate.side = type(candidateCombatant) == "number" and sides[candidateCombatant] or nil
+    candidate.exists = candidate.controlId ~= nil
+    if candidate.controlId ~= nil then
+      hits[candidate.controlId] = true
+    end
   end
+  self._targetMenu = { hits = hits, links = {} }
   self._targetGroup = nil
   local display = entry.display
   local moveKey = type(display) == "table" and (display.move or display.name) or nil
-  -- The target cursor is remembered per move range, matching the
-  -- native per-battler target position saved beside its target type.
-  local rangeKey = "move:" .. tostring(moveKey)
-  if type(moveKey) == "string" and self._monCatalog ~= nil then
-    local range = self._monCatalog:move(moveKey).range
-    if type(range) == "number" then
-      rangeKey = "range:" .. tostring(range)
-    end
-    local includeSide = range == 4 and 2 or range == 32 and 1 or range == 128 and 2 or nil
-    local groups = { own = {}, foes = {} }
-    for _, candidate in ipairs(self._targetCandidates) do
-      if candidate.enabled == true and type(candidate.controlId) == "string" then
-        local include = includeSide == nil or candidate.side == includeSide
-        if range == 8 or range == 64 then
-          include = true
-        end
-        if include then
-          local side = candidate.side == 2 and groups.foes or groups.own
-          side[#side + 1] = candidate.controlId
-        end
-      end
-    end
-    local groupCount = #groups.own + #groups.foes
-    if (range == 4 or range == 8 or range == 32 or range == 64 or range == 128) and groupCount > 1 then
-      self._targetGroup = { range = range, groups = groups }
-    end
-  end
+  self:_openTargetMenu("move:" .. tostring(moveKey))
+end
+
+-- Enters target mode over the prepared candidates. The target cursor is
+-- remembered per move range, matching the native per-battler target
+-- position saved beside its target type.
+---@param rangeKey string remembered target-cursor identity
+function BattleScreenState:_openTargetMenu(rangeKey)
   self._targetRangeKey = rangeKey
   self._mode = "target"
   local firstControlId = self:_initialTargetSelection(self._targetCandidates, rangeKey)
@@ -8329,6 +8651,7 @@ function BattleScreenState:_submitMove(entry)
     self._targetRangeKey = nil
     self._pendingMoveId = nil
     self._targetGroup = nil
+    self._targetMenu = nil
     self:_refuse(nil)
     return
   end
@@ -8366,12 +8689,8 @@ function BattleScreenState:_cancel(source)
     -- staged fragment intact and editable; the request itself is kept.
     -- Every backing-out edge voices its interface feedback.
     self:_playCancelFeedback()
-    if self._request ~= nil and self._actorIndex > 1 then
-      self._actorIndex = self._actorIndex - 1
-      self._mode = "command"
-      self:_restoreCommandSelection()
-      self._notice = nil
-      self:cancelPointerCapture()
+    if self:_runCancels() then
+      self:_stepBackActor()
     end
   elseif self._mode == "child" and self._child ~= nil then
     self:_cancelChild()
@@ -9008,6 +9327,18 @@ local function commandEntryArtReady(self, request)
         for slot = 0, math.min(#screen.moveButtons, 4) - 1 do
           for _, variant in ipairs(buttons[slot + 1]) do
             need("menu:moves:move-button:" .. tostring(slot) .. ":" .. variant)
+          end
+        end
+      end
+    end
+    -- A move's target menu paints its blank buttons and link strips the
+    -- moment it opens.
+    for _, screen in ipairs(menus.target.screens) do
+      local targetButtons = screen.targetButtons --[[@as table<string, table<string, unknown>>?]]
+      if targetButtons ~= nil then
+        for kind, patches in pairs(targetButtons) do
+          for id in pairs(patches) do
+            need("menu:target:" .. kind .. ":" .. id)
           end
         end
       end
@@ -9761,13 +10092,41 @@ function BattleScreenState:_updateEncounterPaletteDrawables()
           and "two-option"
         or (type(armed) == "table" and armed.scope or nil)
       if type(armed) == "table" and armedScope == activeLayout then
-        local feedback = type(screen.feedback) == "table" and screen.feedback[armed.id] or nil
-        local patch = type(feedback) == "table" and feedback.pressed or nil
-        if type(patch) == "table" then
-          addDescriptor(
-            "menu:" .. activeLayout .. ":feedback:" .. armed.id .. ":pressed",
-            assert(patch.sourceIndices, "visible menu feedback art carries source indices")
-          )
+        for _, id in ipairs(self:_pressGroup(armed) or { armed.id }) do
+          local feedback = type(screen.feedback) == "table" and screen.feedback[id] or nil
+          local patch = type(feedback) == "table" and feedback.pressed or nil
+          if type(patch) == "table" then
+            addDescriptor(
+              "menu:" .. activeLayout .. ":feedback:" .. id .. ":pressed",
+              assert(patch.sourceIndices, "visible menu feedback art carries source indices")
+            )
+          end
+        end
+      end
+      local targetButtons = screen.targetButtons --[[@as table<string, table<string, table<string, unknown>>>?]]
+      local targetMenu = self._targetCandidates ~= nil and self._targetMenu or nil
+      if activeLayout == "target" and targetButtons ~= nil and targetMenu ~= nil then
+        for _, kind in ipairs({ "empty", "frames" }) do
+          local patches = targetButtons[kind]
+          if patches ~= nil then
+            for targetIndex = 0, 3 do
+              local id = "target:" .. tostring(targetIndex)
+              if (targetMenu.hits[id] == true) == (kind == "frames") then
+                addDescriptor(
+                  "menu:target:" .. kind .. ":" .. id,
+                  assert(patches[id].sourceIndices, "visible target button art carries source indices")
+                )
+              end
+            end
+          end
+        end
+        if targetButtons.links ~= nil then
+          for _, id in ipairs(targetMenu.links) do
+            addDescriptor(
+              "menu:target:links:" .. id,
+              assert(targetButtons.links[id].sourceIndices, "visible target link art carries source indices")
+            )
+          end
         end
       end
       if activeLayout == "moves" and type(screen.moveButtons) == "table" then

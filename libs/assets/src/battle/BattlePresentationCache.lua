@@ -1347,6 +1347,15 @@ function BattlePresentationCache.isGlobalReady(cacheFs, expectedMarker)
           end
         end
       end
+      if screen.targetButtons ~= nil then
+        for _, patches in pairs(screen.targetButtons) do
+          for _, patch in pairs(patches) do
+            if not sourceMapReady(patch.sourceIndices) then
+              return false
+            end
+          end
+        end
+      end
       if screen.moveButtons ~= nil then
         for _, button in ipairs(screen.moveButtons) do
           local indices = button.sourceIndices

@@ -546,8 +546,40 @@ function T.hp_updates_flicker_six_times_at_three_tick_intervals()
     end
     Assert.equal(battler(timeline:battlers(), 3).visible, visible, "each flicker toggle is three source ticks apart")
   end
+  Assert.equal(battler(timeline:battlers(), 3).hp, 57, "the bar holds through FlickerMon before UpdateHealthBar")
   advance(timeline, TICK)
   Assert.isTrue(battler(timeline:battlers(), 3).visible, "the picture is restored after the sixth toggle")
+  local drained = 0
+  while battler(timeline:battlers(), 3).hp > 40 do
+    advance(timeline, TICK)
+    drained = drained + 1
+    Assert.isTrue(drained < 100, "the bar drains after the flicker")
+  end
+  Assert.equal(drained, 17, "the drain then steps one HP per source tick")
+end
+
+-- Each UpdateHealthBar steps from the bar's live value: a second hit on
+-- the same battler in one batch drains only its own HP delta.
+function T.consecutive_hp_updates_drain_from_the_live_bar()
+  local timeline = BattleTimeline.new({ sound = function(_) end })
+  timeline:reset(openingView())
+  local after = openingView()
+  after.foes[1].hp = 7
+  local second = event("struck", { target = 3, damage = 33 }, { [1] = 52, [3] = 7 })
+  second.sequence = 2
+  timeline:present(packet(1, { event("struck", { target = 3, damage = 17 }, { [1] = 52, [3] = 40 }), second }, after))
+  local durations = {}
+  local seen = nil
+  for _ = 1, 600 do
+    advance(timeline, TICK)
+    local active = timeline._active
+    if active ~= nil and active.kind == "hp" and active ~= seen then
+      seen = active
+      durations[#durations + 1] = active.duration
+    end
+  end
+  Assert.deepEqual(durations, { 17, 33 }, "each drain lasts its own HP delta")
+  Assert.equal(battler(timeline:battlers(), 3).hp, 7, "the second drain lands on its checkpoint")
 end
 
 function T.small_hp_updates_finish_the_full_flicker_task()
@@ -608,6 +640,43 @@ function T.failed_move_announces_without_starting_a_visual()
   Assert.equal(#started, 0, "the failed move starts no visual")
   Assert.isTrue(timeline:settled(), "the failed-move narration drains")
   Assert.equal(battler(timeline:battlers(), 3).hp, 57, "the failed move changes neither health bar")
+end
+
+-- subscript_0281_NoTarget prints the attack message, then msg_0197_01234,
+-- without a move animation.
+function T.targetless_move_announces_then_reports_no_target()
+  local selected = {}
+  local started = {}
+  local timeline = BattleTimeline.new({
+    textSpeed = "fastest",
+    messageText = function(_, key, substitutions)
+      selected[#selected + 1] = { key = key, substitutions = substitutions }
+      return "staged " .. key
+    end,
+    effects = {
+      start = function(cue)
+        started[#started + 1] = cue
+        return { phase = "complete" }
+      end,
+      status = function(handle)
+        return handle.phase
+      end,
+    },
+  })
+  timeline:reset(openingView())
+  local stranded = event("move-failed", { user = 1, reason = "no-target" }, { [1] = 52, [3] = 57 })
+  stranded.actors = { { combatant = 1 } }
+  Assert.isTrue(timeline:present(packet(1, { stranded }, openingView())), "the targetless packet is accepted")
+  for _ = 1, 200 do
+    advance(timeline, TICK)
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(#selected, 2, "the targetless move prints its two source lines")
+  Assert.equal(selected[1].key, "battle/move-use/TACKLE/own", "the attack message comes first")
+  Assert.equal(selected[2].key, "battle/narration/no-target", "the no-target line follows")
+  Assert.equal(#started, 0, "the targetless move starts no visual")
 end
 
 function T.residual_uproar_wake_prints_its_source_line()
@@ -898,6 +967,55 @@ function T.uproar_wake_uses_its_source_narration()
     "the Uproar wake selects its distinct source record"
   )
   Assert.deepEqual(selected[1].substitutions, { "LEAD" }, "the Uproar wake names the sleeper")
+end
+
+-- Disobedience prints its subscript lines: ignored orders, the nap, the
+-- asleep refusal, the four DisobeyNothing variants, and the self-hit's
+-- won't-obey line followed by the sideless confusion-hurt line.
+function T.disobedience_prints_its_subscript_lines()
+  local cases = {
+    { payload = { outcome = "orders" }, keys = { "battle/narration/disobey/orders" } },
+    { payload = { outcome = "nap" }, keys = { "battle/narration/disobey/nap" } },
+    { payload = { outcome = "asleep" }, keys = { "battle/narration/disobey/asleep" } },
+    { payload = { outcome = "nothing", variant = 0 }, keys = { "battle/narration/disobey/loafing" } },
+    { payload = { outcome = "nothing", variant = 1 }, keys = { "battle/narration/disobey/wont-obey" } },
+    { payload = { outcome = "nothing", variant = 2 }, keys = { "battle/narration/disobey/turned-away" } },
+    { payload = { outcome = "nothing", variant = 3 }, keys = { "battle/narration/disobey/pretended" } },
+    {
+      payload = { outcome = "hit-self" },
+      keys = { "battle/narration/disobey/wont-obey", "battle/narration/confusion-hurt" },
+      hp = 40,
+    },
+  }
+  for _, case in ipairs(cases) do
+    local selected = {}
+    local timeline = BattleTimeline.new({
+      textSpeed = "fastest",
+      sound = function(_) end,
+      messageText = function(_, key, substitutions)
+        selected[#selected + 1] = { key = key, substitutions = substitutions }
+        return key
+      end,
+    })
+    timeline:reset(openingView())
+    case.payload.combatant = 1
+    local after = openingView()
+    after.own[1].hp = case.hp or 52
+    local defiance = event("disobeyed", case.payload, { [1] = case.hp or 52, [3] = 57 })
+    Assert.isTrue(timeline:present(packet(1, { defiance }, after)), "the defiance packet is accepted")
+    for _ = 1, 400 do
+      advance(timeline, TICK)
+      if timeline:settled() then
+        break
+      end
+    end
+    Assert.equal(#selected, #case.keys, "the defiance prints its source lines")
+    for index, key in ipairs(case.keys) do
+      Assert.equal(selected[index].key, key, "the defiance selects its source record")
+    end
+    Assert.deepEqual(selected[1].substitutions, { "LEAD" }, "the defiance names the defier")
+    Assert.equal(battler(timeline:battlers(), 1).hp, case.hp or 52, "the defier's bar lands on its checkpoint")
+  end
 end
 
 function T.multi_hit_summary_uses_its_staged_source_record()
@@ -4192,6 +4310,329 @@ function T.level_up_exposes_two_six_stat_pages_that_wait_for_input()
   Assert.isTrue(timeline:settled(), "acknowledging the total page releases progression")
 end
 
+---@param record table view record under duplication
+---@return table shallow copy of the record
+local function copy(record)
+  local out = {}
+  for key, value in pairs(record) do
+    out[key] = value
+  end
+  return out
+end
+
+---@param combatant integer recipient under the award
+---@param levelUp boolean true when the single segment crosses into level 21
+---@return table experience payload with producer-shaped segments
+local function experiencePayload(combatant, levelUp)
+  local stats = { hp = 45, attack = 30, defense = 25, specialAttack = 30, specialDefense = 25, speed = 20 }
+  local grown = { hp = 48, attack = 32, defense = 26, specialAttack = 31, specialDefense = 27, speed = 22 }
+  if not levelUp then
+    return {
+      combatant = combatant,
+      gained = 90,
+      experienceBefore = 8000,
+      experienceAfter = 8090,
+      expSegments = { { level = 20, startExp = 8000, targetExp = 8090, fromPixels = 0, toPixels = 7 } },
+      levelUps = {},
+    }
+  end
+  return {
+    combatant = combatant,
+    gained = 1300,
+    experienceBefore = 8000,
+    experienceAfter = 9300,
+    expSegments = {
+      { level = 20, startExp = 8000, targetExp = 9261, fromPixels = 0, toPixels = 96 },
+      { level = 21, startExp = 9261, targetExp = 9300, fromPixels = 0, toPixels = 2 },
+    },
+    levelUps = { { level = 21, statsBefore = stats, statsAfter = grown } },
+  }
+end
+
+---@param timeline table cue player under test driving
+---@param sounds table recording sound sink
+---@param combatant integer recipient under observation
+---@return table[] per-tick samples of the recipient box and the narration
+local function sampleExperience(timeline, sounds, combatant)
+  local samples = {}
+  for tick = 1, 3000 do
+    advance(timeline, TICK)
+    local shown = battler(timeline:battlers(), combatant)
+    samples[#samples + 1] = {
+      tick = tick,
+      exp = shown.exp,
+      level = shown.level,
+      flash = shown.hudFlash,
+      full = shown.expGaugeFull,
+      message = timeline:message(),
+      expmax = sounds.countEffect("SEQ_SE_DP_EXPMAX"),
+      fills = sounds.countEffect("SEQ_SE_DP_EXP"),
+    }
+    if timeline:levelUpStats() ~= nil or timeline:messageActive() then
+      timeline:ack()
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  return samples
+end
+
+-- battle_command.c STATE_GET_EXP_CHECK_LEVEL_UP emits the level-up
+-- animation and BattleController_EmitExpBarFullFlash together once the
+-- gauge is full; the RefreshHealthbar that prints the new level waits for
+-- both, and it never redraws the gauge (~0x20), so the bar stays full
+-- until the next STATE_GET_EXP_GAUGE refills it from zero.
+function T.level_up_flashes_the_full_bar_before_the_new_level_prints()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  timeline:reset(openingView())
+  local after = openingView()
+  after.own[1].experience = 9300
+  after.own[1].level = 21
+  timeline:present(packet(1, { event("exp", experiencePayload(1, true), { [1] = 52, [3] = 57 }) }, after))
+  local samples = sampleExperience(timeline, sounds, 1)
+  local flashes, flashStart, flashEnd, levelTick, lineTick = {}, nil, nil, nil, nil
+  for _, sample in ipairs(samples) do
+    if sample.flash ~= nil then
+      flashes[#flashes + 1] = sample.flash
+      flashStart = flashStart or sample.tick
+      flashEnd = sample.tick
+      Assert.equal(sample.exp, 9261, "the flash runs over the full bar")
+      Assert.equal(sample.level, 20, "the old level shows while the bar flashes")
+    end
+    if levelTick == nil and sample.level == 21 then
+      levelTick = sample.tick
+      Assert.isTrue(sample.full == true, "the refresh keeps the gauge drawn full")
+    end
+    if lineTick == nil and sample.message:find("grew to") ~= nil then
+      lineTick = sample.tick
+    end
+  end
+  Assert.deepEqual(flashes, { 2, 4, 6, 8, 10, 8, 6, 4, 2 }, "the box blends toward the flash color by twos")
+  Assert.equal(samples[flashStart].expmax, 1, "SEQ_SE_DP_EXPMAX starts with the flash")
+  Assert.equal(samples[flashStart - 1].expmax, 0, "the full sound waits for the full bar")
+  Assert.notNil(levelTick, "the new level prints")
+  Assert.isTrue(levelTick > flashEnd, "the new level prints after the flash completes")
+  Assert.isTrue(lineTick >= levelTick, "the level line follows the refresh")
+  local refill = nil
+  for _, sample in ipairs(samples) do
+    if sample.tick > lineTick and sample.exp > 9261 then
+      refill = sample
+      break
+    end
+  end
+  Assert.notNil(refill, "the remainder refills after the level-up")
+  Assert.isTrue(refill.full ~= true, "the refill draws from zero instead of the held full bar")
+  Assert.equal(sounds.countEffect("SEQ_SE_DP_EXPMAX"), 1, "one crossed level flashes once")
+  Assert.equal(sounds.countEffect("SEQ_SE_DP_EXP"), 2, "both gauge segments play their fill sound")
+end
+
+-- Task_GetExp learns a level's moves (STATE_GET_EXP_CHECK_LEARN_MOVE)
+-- before STATE_GET_EXP_GAUGE resumes: the producer splits the award per
+-- segment, so the learned line lands between the level-up pages and the
+-- next fill, and the continued segment never repeats the gained line.
+function T.level_moves_are_learned_before_the_next_gauge_segment()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  timeline:reset(openingView())
+  local after = openingView()
+  after.own[1].experience = 9300
+  after.own[1].level = 21
+  local award = experiencePayload(1, true)
+  local opening = copy(award)
+  opening.expSegments = { award.expSegments[1] }
+  local resumed = copy(award)
+  resumed.continued = true
+  resumed.expSegments = { award.expSegments[2] }
+  resumed.levelUps = {}
+  local learned = event("learn", { combatant = 1, move = "TACKLE" }, { [1] = 52, [3] = 57 })
+  learned.sequence = 2
+  local closing = event("exp", resumed, { [1] = 52, [3] = 57 })
+  closing.sequence = 3
+  timeline:present(packet(1, { event("exp", opening, { [1] = 52, [3] = 57 }), learned, closing }, after))
+  Assert.deepEqual(transcript(timeline, sounds, 6000), {
+    "LEAD gained 1300 Exp. Points!",
+    "effect:SEQ_SE_DP_EXP",
+    "stop-effect:nil",
+    "effect:SEQ_SE_DP_EXPMAX",
+    "LEAD grew to Lv. 21!",
+    "fanfare:SEQ_ME_LVUP",
+    "LEAD learned Tackle!",
+    "fanfare:SEQ_ME_LVUP",
+    "effect:SEQ_SE_DP_EXP",
+    "stop-effect:nil",
+  }, "the level's move is learned before the remaining experience fills")
+end
+
+-- Task_GetExp animates the gauge, flashes it and plays the level-up
+-- animation only when the recipient is the active battler: a benched
+-- (Exp. Share) recipient prints its lines without any gauge or sound.
+function T.benched_recipient_prints_without_gauge_or_flash()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  local function withBench(view)
+    local bench = copy(view.own[1])
+    bench.combatant = 2
+    bench.participant = 2
+    bench.active = false
+    bench.name = "BENCH"
+    view.own[2] = bench
+    return view
+  end
+  timeline:reset(withBench(openingView()))
+  local after = withBench(openingView())
+  after.own[2].experience = 9300
+  after.own[2].level = 21
+  timeline:present(packet(1, { event("exp", experiencePayload(2, true), { [1] = 52, [3] = 57 }) }, after))
+  local samples = sampleExperience(timeline, sounds, 1)
+  local leveled = false
+  for _, sample in ipairs(samples) do
+    Assert.isNil(sample.flash, "a benched recipient never flashes the active health box")
+    leveled = leveled or sample.message:find("grew to") ~= nil
+  end
+  Assert.isTrue(leveled, "the benched recipient still prints its level-up")
+  Assert.equal(sounds.countEffect("SEQ_SE_DP_EXP"), 0, "a benched recipient plays no gauge sound")
+  Assert.equal(sounds.countEffect("SEQ_SE_DP_EXPMAX"), 0, "a benched recipient plays no full-bar sound")
+end
+
+-- OpponentData_ExpBarUpdate animates only BATTLER_TYPE_SOLO_PLAYER: a
+-- doubles box has no gauge, so the fill is silent, while the full flash
+-- and level-up animation still play on the active recipient.
+function T.doubles_recipient_flashes_without_a_gauge_fill()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  local function withPartner(view)
+    local partner = copy(view.own[1])
+    partner.combatant = 2
+    partner.participant = 2
+    partner.name = "PARTNER"
+    view.own[2] = partner
+    return view
+  end
+  timeline:reset(withPartner(openingView()))
+  local after = withPartner(openingView())
+  after.own[1].experience = 9300
+  after.own[1].level = 21
+  timeline:present(packet(1, { event("exp", experiencePayload(1, true), { [1] = 52, [2] = 52, [3] = 57 }) }, after))
+  local samples = sampleExperience(timeline, sounds, 1)
+  local flashed = false
+  for _, sample in ipairs(samples) do
+    flashed = flashed or sample.flash ~= nil
+  end
+  Assert.isTrue(flashed, "the doubles box still flashes at the level-up")
+  Assert.equal(sounds.countEffect("SEQ_SE_DP_EXP"), 0, "a doubles box plays no gauge fill sound")
+  Assert.equal(sounds.countEffect("SEQ_SE_DP_EXPMAX"), 1, "the doubles flash plays its full-bar sound")
+end
+
+-- STATE_GET_EXP_START declares a wild victory from the live foe health
+-- at that recipient's turn: an earlier knockout's reward in the same
+-- turn keeps the battle music while the partner foe still stands.
+function T.wild_double_victory_music_waits_for_the_last_foe_reward()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  local function withSecondFoe(view)
+    local second = copy(view.foes[1])
+    second.combatant = 4
+    second.participant = 4
+    view.foes[2] = second
+    return view
+  end
+  timeline:reset(withSecondFoe(openingView()))
+  local after = withSecondFoe(openingView())
+  after.foes[1].hp = 0
+  after.foes[2].hp = 0
+  after.own[1].experience = 8180
+  local first = event("exp", experiencePayload(1, false), { [1] = 52, [3] = 0, [4] = 40 })
+  local secondPayload = experiencePayload(1, false)
+  secondPayload.experienceBefore = 8090
+  secondPayload.experienceAfter = 8180
+  secondPayload.expSegments = { { level = 20, startExp = 8090, targetExp = 8180, fromPixels = 7, toPixels = 14 } }
+  local second = event("exp", secondPayload, { [1] = 52, [3] = 0, [4] = 0 })
+  second.sequence = 2
+  local delivery = packet(1, { first, second }, after)
+  delivery.result = { word = "win" }
+  timeline:present(delivery)
+  local fillsBeforeMusic = nil
+  for _ = 1, 3000 do
+    advance(timeline, TICK)
+    if timeline:messageActive() then
+      timeline:ack()
+    end
+    if fillsBeforeMusic == nil then
+      for _, cue in ipairs(sounds.played) do
+        if type(cue) == "table" and cue.kind == "music" then
+          fillsBeforeMusic = sounds.countEffect("SEQ_SE_DP_EXP")
+        end
+      end
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(fillsBeforeMusic, 1, "the win track starts with the last foe's reward, after the first fill")
+  local music = 0
+  for _, cue in ipairs(sounds.played) do
+    if type(cue) == "table" and cue.kind == "music" then
+      music = music + 1
+      Assert.equal(cue.symbol, "SEQ_GS_WIN2", "the wild win track plays")
+    end
+  end
+  Assert.equal(music, 1, "the win track starts exactly once")
+end
+
+-- STATE_GET_EXP_START plays the wild win track before it checks the
+-- level: a living level-100 recipient still starts the victory music.
+function T.level_capped_recipient_still_starts_wild_victory_music()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  timeline:reset(openingView())
+  local after = openingView()
+  after.foes[1].hp = 0
+  local capped = event("exp", {
+    combatant = 1,
+    gained = 0,
+    experienceBefore = 8000,
+    experienceAfter = 8000,
+    expSegments = {},
+    levelUps = {},
+  }, { [1] = 52, [3] = 0 })
+  timeline:present(packet(1, { capped }, after))
+  transcript(timeline, sounds, 200)
+  Assert.equal(sounds.played[1].kind, "music", "the capped recipient starts the win track")
+  Assert.equal(sounds.played[1].symbol, "SEQ_GS_WIN2", "the wild win track plays")
+end
+
 function T.experience_bar_advances_one_pixel_per_source_tick()
   local timeline = BattleTimeline.new({ textSpeed = "fastest" })
   timeline:reset(openingView())
@@ -4382,7 +4823,7 @@ function T.enemy_battlers_are_addressed_through_source_name_variants()
     local strike = event("struck", { target = 1, damage = 12, hitIndex = 1 }, { [1] = 40, [3] = 57 })
     strike.actors = { { combatant = 3 } }
     strike.targets = { { combatant = 1 } }
-    local faint = event("fainted", { target = 3 }, { [1] = 40, [3] = 0 })
+    local faint = event("faint", { combatant = 3 }, { [1] = 40, [3] = 0 })
     faint.sequence = 2
     local delivery = packet(1, { strike, faint }, after)
     delivery.before.foes[1].controller = case.controller
