@@ -1436,9 +1436,19 @@ function FieldRuntime:_loadInitialWorld(boot)
   boot.initialActorRestore = entryGame and restoredWorld.objects or nil
   boot.initialActorRestoreMapId = entryGame and entryGame.mapId or nil
   self.actorAssets = FieldActorDefinitionProvider.new(boot.cacheFs, boot.actorIndex)
+  local runtime = self
+  local function presenceSyncDeferred()
+    local scripts = runtime.scripts
+    if scripts == nil then
+      return false
+    end
+    local scheduler = scripts.scheduler
+    return scheduler ~= nil and scheduler:foregroundEnvironmentId() ~= nil
+  end
   self.actors = FieldActorManager.new({
     assets = self.actorAssets,
     policy = { variableSprites = self.actorConfig.variableSprites },
+    presenceSyncDeferred = presenceSyncDeferred,
   })
 
   -- The player's graphic is one more compiled actor visual: FieldPlayer
@@ -2994,6 +3004,10 @@ function FieldRuntime:_startFieldSession(boot)
     if restore ~= nil then
       assert(self.runtimeMap.mapId == boot.initialActorRestoreMapId, "loaded actor snapshot map mismatch")
     end
+    -- The destination map entry creates its actors under the cover: flag
+    -- changes queued by the blocked warp script or the transition lifecycle
+    -- become visible here, never during the old view's fade-out.
+    self.actors:syncEventStateChanges(true)
     self.actors:enterMap(self.runtimeMap, self.eventState, restore)
     if restore ~= nil then
       boot.initialActorRestore = nil
@@ -3459,7 +3473,14 @@ function FieldRuntime:update(dt)
       )
     end
     local inputSnapshot = self.input:snapshot()
+    local entryWasActive = self.session.mapEntryController:isActive()
     self.session:updateFixed(inputSnapshot)
+    if entryWasActive and not self.session.mapEntryController:isActive() then
+      -- Flag writes performed by the entry's on-load/on-resume lifecycles
+      -- reconcile with the destination actors as the entry settles under the
+      -- cover, before the blocked warp script resumes its reveal.
+      self.actors:syncEventStateChanges(true)
+    end
     self:_reconcileSafariVisitFlag()
     if self:_stepTitleReturn() then
       return

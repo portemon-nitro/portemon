@@ -946,6 +946,44 @@ function T.a_recreated_actor_observes_clean_state_after_slot_release()
   mgr:dispose()
 end
 
+-- While a field script foreground owns the field, flag writes do not touch
+-- live map objects (retail SetFlag/ClearFlag only record state); they wait
+-- for the next map entry to reconcile presence from the current flags.
+function T.deferred_presence_sync_holds_flag_changes_until_a_forced_reconcile()
+  local deferred = true
+  local eventState = FieldEventState.new({ flags = { [401] = true } })
+  local assets = fakeAssets({ [99] = true })
+  local mgr = FieldActorManager.new({
+    assets = assets,
+    policy = POLICY,
+    presenceSyncDeferred = function()
+      return deferred
+    end,
+  })
+  local map = runtimeMap({ object({ eventFlag = 401 }) })
+  mgr:enterMap(map, eventState)
+  Assert.isNil(mgr:getById("map:61:object:0"))
+
+  eventState:clearFlag(401)
+  deferred = false
+  mgr:syncEventStateChanges()
+  Assert.isNil(mgr:getById("map:61:object:0"), "a script flag write waits for map entry even after the script ends")
+  mgr:syncEventStateChanges(true)
+  Assert.notNil(mgr:getById("map:61:object:0"), "the forced map-entry reconcile materializes the actor")
+
+  deferred = true
+  eventState:setFlag(401)
+  deferred = false
+  mgr:syncEventStateChanges()
+  Assert.notNil(mgr:getById("map:61:object:0"), "a script flag set leaves the live actor in place")
+  mgr:syncEventStateChanges(true)
+  Assert.isNil(mgr:getById("map:61:object:0"), "the forced map-entry reconcile retires the actor")
+
+  eventState:clearFlag(401)
+  mgr:syncEventStateChanges()
+  Assert.notNil(mgr:getById("map:61:object:0"), "a non-script flag change still applies on the normal sync")
+end
+
 function T.begin_fixed_step_captures_current_map_actors_without_advancing_them()
   local mgr = manager({
     object({ eventFlag = 401 }),

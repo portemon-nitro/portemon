@@ -35,6 +35,7 @@
 ---@field private lastMode FieldMapEntryMode|nil the mode of the most recent entry, kept after it completes
 ---@field private connectionArrivalPending boolean
 ---@field private prePresentationResume boolean
+---@field private scriptedWarp boolean
 local FieldMapEntryController = {}
 FieldMapEntryController.__index = FieldMapEntryController
 
@@ -56,6 +57,17 @@ local function foregroundEnvironmentId(scheduler)
   return nil
 end
 
+-- A scripted covered warp owns the foreground with its blocked warp script;
+-- the entry's map-load lifecycles run as background roots and settle while
+-- that script waits, so the warp entry must not wait for the foreground to
+-- clear before advancing them.
+---@param scriptedWarp boolean
+---@param scheduler table<string, unknown>
+---@return boolean
+local function foregroundBlocksLifecycle(scriptedWarp, scheduler)
+  return not scriptedWarp and foregroundEnvironmentId(scheduler) ~= nil
+end
+
 ---@param options unknown
 ---@return FieldMapEntryController
 function FieldMapEntryController.new(options)
@@ -72,11 +84,13 @@ function FieldMapEntryController.new(options)
     lastMode = nil,
     connectionArrivalPending = false,
     prePresentationResume = false,
+    scriptedWarp = false,
   }, FieldMapEntryController)
 end
 
 ---@param mode FieldMapEntryMode
-function FieldMapEntryController:begin(mode)
+---@param options { scriptedWarp: boolean? }?
+function FieldMapEntryController:begin(mode, options)
   assert(mode == "full" or mode == "load" or mode == "connection", "map entry mode required")
   assert(type(self.enterMapActors) == "function", "map actor entry capability required")
   assert(self.initController and self.initController.startLifecycle, "map lifecycle controller required")
@@ -90,6 +104,7 @@ function FieldMapEntryController:begin(mode)
   self.stageName = mode == "load" and "actors" or "transition"
   self.connectionArrivalPending = mode == "connection"
   self.prePresentationResume = false
+  self.scriptedWarp = options ~= nil and options.scriptedWarp == true
 end
 
 ---@return FieldMapEntryMode?
@@ -151,13 +166,8 @@ function FieldMapEntryController:advance(tick)
     return false
   end
   if stage == "transition" then
-    -- Only an actual on-transition lifecycle waits for the
-    -- foreground to clear: a continuity script that issued the
-    -- warp legitimately owns the field across it, and the
-    -- destination actor set must publish before it resumes
-    -- (it may immediately address the new map's actors).
     if self:hasLifecycle("on_transition") then
-      if foregroundEnvironmentId(self.scriptScheduler) ~= nil then
+      if foregroundBlocksLifecycle(self.scriptedWarp, self.scriptScheduler) then
         return false
       end
       if self:startLifecycle("on_transition", tick) then
@@ -168,7 +178,9 @@ function FieldMapEntryController:advance(tick)
     end
     return true
   elseif stage == "transition_running" then
-    if foregroundEnvironmentId(self.scriptScheduler) ~= nil then
+    if
+      foregroundBlocksLifecycle(self.scriptedWarp, self.scriptScheduler) or not self.initController:isLifecycleSettled()
+    then
       return false
     end
     self.stageName = "actors"
@@ -178,7 +190,7 @@ function FieldMapEntryController:advance(tick)
     self.stageName = self.mode == "connection" and "ready" or "load"
     return true
   elseif stage == "load" then
-    if foregroundEnvironmentId(self.scriptScheduler) ~= nil then
+    if foregroundBlocksLifecycle(self.scriptedWarp, self.scriptScheduler) then
       return false
     end
     if self:hasLifecycle("on_load") then
@@ -195,13 +207,17 @@ function FieldMapEntryController:advance(tick)
     end
     return true
   elseif stage == "load_running" then
-    if foregroundEnvironmentId(self.scriptScheduler) ~= nil or not self.initController:isLifecycleSettled() then
+    if
+      foregroundBlocksLifecycle(self.scriptedWarp, self.scriptScheduler) or not self.initController:isLifecycleSettled()
+    then
       return false
     end
     self.stageName = "await_presentation"
     return true
   elseif stage == "load_resume_running" then
-    if foregroundEnvironmentId(self.scriptScheduler) ~= nil or not self.initController:isLifecycleSettled() then
+    if
+      foregroundBlocksLifecycle(self.scriptedWarp, self.scriptScheduler) or not self.initController:isLifecycleSettled()
+    then
       return false
     end
     self.stageName = "await_presentation"
@@ -217,7 +233,7 @@ function FieldMapEntryController:advance(tick)
       self.stageName = "ready"
       return true
     end
-    if foregroundEnvironmentId(self.scriptScheduler) ~= nil then
+    if foregroundBlocksLifecycle(self.scriptedWarp, self.scriptScheduler) then
       return false
     end
     if self:hasLifecycle("on_resume") then
@@ -229,7 +245,9 @@ function FieldMapEntryController:advance(tick)
     end
     return true
   elseif stage == "resume_running" then
-    if foregroundEnvironmentId(self.scriptScheduler) ~= nil then
+    if
+      foregroundBlocksLifecycle(self.scriptedWarp, self.scriptScheduler) or not self.initController:isLifecycleSettled()
+    then
       return false
     end
     self.stageName = "ready"

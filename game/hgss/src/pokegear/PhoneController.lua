@@ -47,6 +47,7 @@ local TrainerPhonePrograms = require("game.hgss.src.pokegear.phone.TrainerPhoneP
 ---@field _choiceCursor integer zero-based call choice cursor
 ---@field _held table<string, unknown>? the captured pointer press, when present
 ---@field _effect fun(sequence: string)? source UI sound effect boundary
+---@field _tapAdvances boolean whether call-surface touch presses advance the conversation
 ---@field _disposed boolean
 local PhoneController = {}
 PhoneController.__index = PhoneController
@@ -259,6 +260,7 @@ end
 ---@field incoming { id: string, contact: string, direction: string, kind: string, isScriptedCall: integer?, callScriptID: integer? }? an answered call a browse entry starts with, returning to the list after hangup
 ---@field tooltips string[]? the eight context labels for normal browse entry
 ---@field menuLabels string[]? the eight action and sort option labels for normal browse entry, in source bank order
+---@field tapAdvances boolean? whether touch presses on the call surface advance the conversation (field calls)
 
 ---@param opts PhoneController.Options
 ---@return PhoneController
@@ -281,6 +283,7 @@ function PhoneController.new(opts)
   assert(opts.audio == nil or type(opts.audio) == "table", "the phone card uses the audio boundary as a record")
   assert(opts.random == nil or type(opts.random) == "table", "the phone card draws through the companion streams")
   assert(opts.assets == nil or type(opts.assets) == "table", "the phone card borrows its asset family as a record")
+  assert(opts.tapAdvances == nil or type(opts.tapAdvances) == "boolean", "the phone call tap advance mode is a boolean")
   -- Normal browse entry carries its eight context labels and its eight
   -- action/sort option labels from the composition; direct call entry
   -- never reaches the menus and omits them. The stored arrays are
@@ -358,6 +361,7 @@ function PhoneController.new(opts)
     _choiceCursor = 0,
     _held = nil,
     _effect = effect,
+    _tapAdvances = opts.tapAdvances == true,
     _animTick = 0,
     _disposed = false,
   }, PhoneController)
@@ -1125,11 +1129,11 @@ end
 -- advancing edges fast-forward the conversation and choice input answers
 -- the owed choice. Touch taps route like the choice plumbing: tapping
 -- an owed option answers it, while a new touch inside the fast-forward
--- hitbox advances at once on press, never again on release. Choice taps
--- keep the drag-cancel release convention. Cancellation and pointer
--- capture drain in updateFixed, never here. Navigation and unrelated
--- pointer input never reach the list, the tabs, or the field behind
--- the call.
+-- hitbox (or anywhere on a field call's surface) advances at once on
+-- press, never again on release. Choice taps keep the drag-cancel release
+-- convention. Cancellation and pointer capture drain in updateFixed,
+-- never here. Navigation and unrelated pointer input never reach the
+-- list, the tabs, or the field behind the call.
 ---@param event table<string, unknown>
 ---@return table<string, unknown>? the engine edge, if the event carries one
 function PhoneController:_callEdge(event)
@@ -1161,7 +1165,7 @@ function PhoneController:_callEdge(event)
   end
   if event.type == "pointer_down" then
     if type(event.x) == "number" and type(event.y) == "number" then
-      if not waiting and fastForwardHit(event.x, event.y) then
+      if not waiting and (self._tapAdvances or fastForwardHit(event.x, event.y)) then
         return { advance = true }
       end
       self._held = { id = event.pointerId, x = event.x, y = event.y }

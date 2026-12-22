@@ -1528,4 +1528,99 @@ function T.tests.configuration_change_fades_out_writes_then_fades_in()
   controller:dispose()
 end
 
+-- A browse open parks focus in the strip on the remembered card; tapping
+-- that same card slot must enter it rather than being ignored, so a
+-- touch-only player can reach the phone list and place a call. Once
+-- entered, a non-strip tap reaches the card.
+function T.tests.tapping_the_active_card_slot_enters_it_for_touch_play()
+  local host = openShell({ manifest = fixtureManifest() })
+  settle(host.shell)
+  Assert.equal(host.shell:status().tab, "phone", "the shell opens on the remembered phone card")
+  Assert.isFalse(host.shell:status().entered, "a browse open starts with the strip focused")
+  local x, y = slotCenter(host.shell, 4)
+  local effectsBefore = #host.log.effects
+  local buildsBefore = #host.log.builds
+  tap(host.shell, x, y)
+  Assert.isTrue(host.shell:status().entered, "tapping the active slot enters its card")
+  Assert.equal(host.shell:status().tab, "phone", "entering the active slot keeps its card")
+  Assert.equal(#host.log.effects, effectsBefore + 1, "entering the active slot answers audibly")
+  Assert.equal(
+    host.log.effects[#host.log.effects],
+    "SEQ_SE_GS_GEARAPPLICHANGE",
+    "entering the active slot plays the application-change tone"
+  )
+  Assert.equal(#host.log.builds, buildsBefore, "entering the active slot reuses its child")
+  local child = assert(host.log.children.phone, "the active phone child exists")
+  local eventsBefore = #child.events
+  local placement = assert(controlsPane(host.shell:status()).placement, "the controls pane is published")
+  local rowX, rowY = toHost(placement, 60, 30)
+  tap(host.shell, rowX, rowY)
+  Assert.equal(child.events[eventsBefore + 1], "pointer_down", "an entered card receives the touch press")
+  Assert.equal(child.events[eventsBefore + 2], "pointer_up", "an entered card receives the touch release")
+  host.shell:dispose()
+end
+
+-- A call-ending tap on the continue hitbox overlaps the bottom strip.
+-- Its press belongs to the call even when the call finishes before the
+-- release, so the matching release must never select the card under it.
+function T.tests.call_pointer_release_over_the_strip_never_selects_a_tab()
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  Assert.notNil(record, "the synthetic companion catalog must validate")
+  assert(record ~= nil, "synthetic catalog validated above")
+  local log = freshLog()
+  local baseChildren = stubChildren(log)
+  local children = {}
+  for tab, factory in pairs(baseChildren) do
+    children[tab] = factory
+  end
+  children.phone = function(context)
+    local child = baseChildren.phone(context)
+    child.busy = true
+    local baseStatus = child.status
+    function child:status()
+      local status = baseStatus(self)
+      status.busy = self.busy
+      status.dismissible = not self.busy
+      return status
+    end
+    local baseUpdate = child.updateFixed
+    function child:updateFixed(mapped)
+      baseUpdate(self, mapped)
+      for _, event in ipairs(mapped) do
+        if event.type == "pointer_down" then
+          self.busy = false
+        end
+      end
+    end
+    return child
+  end
+  local host = openShell({
+    manifest = fixtureManifest(),
+    log = log,
+    children = children,
+    entry = {
+      kind = "call",
+      request = { id = "call-1", contact = "custom.mom", direction = "incoming", kind = "incoming" },
+    },
+  })
+  settle(host.shell)
+  Assert.equal(host.shell:status().tab, "phone", "an answered call opens on the phone card")
+  Assert.isTrue(host.shell:status().entered, "an answered call starts inside the phone card")
+  local placement = assert(controlsPane(host.shell:status()).placement, "the controls pane is published")
+  -- Logical (128, 176) lies both in the source fast-forward hitbox and in
+  -- the map card's strip slot.
+  local pressX, pressY = toHost(placement, 128, 176)
+  local effectsBefore = #log.effects
+  local buildsBefore = #log.builds
+  host.shell:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = pressX, y = pressY } })
+  Assert.equal(host.shell:status().tab, "phone", "the call owns its continue press")
+  host.shell:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = pressX, y = pressY } })
+  Assert.equal(host.shell:status().tab, "phone", "the call-ending release never selects the tab below")
+  Assert.equal(#log.effects, effectsBefore, "the stale release plays no tab-change tone")
+  Assert.equal(#log.builds, buildsBefore, "the stale release builds no replacement card")
+  local child = assert(log.children.phone, "the phone child stays active")
+  Assert.equal(child.events[#child.events], "pointer_up", "the release stays with the call owner")
+  host.shell:dispose()
+end
+
 return T

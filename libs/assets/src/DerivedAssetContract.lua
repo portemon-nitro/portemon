@@ -7,6 +7,13 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- Revision 28 / battlePresentation effect v10: the palette-grayscale
+-- callback (selector 74) lowers its zero operand to an explicit
+-- restore-main-background-from-grayscale operation instead of the
+-- retired silent palette-copy no-op, and rejects any operand count other
+-- than one. Stale effect-v9 records must fail readiness and rebuild; only
+-- the identities change.
+--
 -- battlePresentation schema 26/cache v18: the target menu stages its frame
 -- screen with every button frame cleared, plus per-button frame art, blank
 -- button art, and the link tiles between hit buttons. Stale v25 manifests
@@ -348,7 +355,7 @@
 
 local DerivedAssetContract = {}
 
-DerivedAssetContract.revision = 27
+DerivedAssetContract.revision = 28
 
 DerivedAssetContract.map = {
   cacheFormat = "map-cache-v8",
@@ -745,7 +752,7 @@ DerivedAssetContract.battlePresentation = {
   ballSchema = "g4-battle-ball-v6",
   evolutionSchema = "g4-battle-evolution-v3",
   sceneSchema = "g4-battle-scene-v9",
-  effectSchema = "g4-battle-effect-v9",
+  effectSchema = "g4-battle-effect-v10",
 }
 
 -- v2 publishes the compiled bug-contest encounter sets and opponent lists

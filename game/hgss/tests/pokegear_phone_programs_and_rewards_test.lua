@@ -609,11 +609,22 @@ function T.tests.final_page_waits_for_a_press_only_behind_a_trailing_break()
   local PokegearState = require("libs.hgss.src.save.PokegearState")
   local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
   local glyph = { kind = "glyph", code = 1, text = "A", raw = { 1 } }
+  local eos = { kind = "eos", raw = { 0xFFFF } }
   local cases = {
     { name = "unterminated text", tokens = { glyph, glyph }, presses = 1 },
     {
       name = "text behind a trailing break",
       tokens = { glyph, glyph, { kind = "prompt_break", raw = { 1 } } },
+      presses = 2,
+    },
+    {
+      name = "text behind a trailing prompt break before eos",
+      tokens = { glyph, glyph, { kind = "prompt_break", raw = { 1 } }, eos },
+      presses = 2,
+    },
+    {
+      name = "text behind a trailing page break before eos",
+      tokens = { glyph, glyph, { kind = "page_break", raw = { 1 } }, eos },
       presses = 2,
     },
   }
@@ -639,11 +650,7 @@ function T.tests.final_page_waits_for_a_press_only_behind_a_trailing_break()
     for _ = 1, 40 do
       call:step(handle, {})
     end
-    Assert.equal(
-      #(call:view(handle) --[[@as table]]).lines,
-      1,
-      case.name .. " prints one page"
-    )
+    Assert.equal(#(call:view(handle) --[[@as table]]).lines, 1, case.name .. " prints one page")
     for press = 1, case.presses do
       Assert.equal(
         (call:view(handle) --[[@as table<string, unknown>]]).stage,
@@ -2515,19 +2522,26 @@ function T.tests.bill_off_map_outgoing_plays_its_source_conversation()
   local messages = phoneMessages()
   messages.resolveCallGreeting = function(_, contact, timeOfDay, isIncoming)
     Assert.equal(contact, "custom.bill", "the greeting resolves for Bill")
-    return { tokens = { { kind = "glyph", code = 1, text = "bill-greeting", raw = { 1 } } } }
+    return {
+      tokens = {
+        { kind = "glyph", code = 1, text = "bill-greeting", raw = { 1 } },
+        { kind = "eos", raw = { 0xFFFF } },
+      },
+    }
   end
   messages.resolveContactEntry = function(_, contact, entry, opts)
     Assert.equal(contact, "custom.bill", "dynamic entries resolve for Bill")
     seenEntries[#seenEntries + 1] = entry
     Assert.equal(opts.boxName, "BOX1", "the box name stages for slot 10")
     Assert.equal(opts.freeCount, 5, "the free count stages for slot 11")
-    -- Production bank entries carry their own page breaks; the stub
-    -- splits the same way so each source message prints as one page.
+    -- Production bank entries carry their own page breaks and EOS
+    -- terminators; the stub splits the same way so each source message
+    -- prints as one page.
     return {
       tokens = {
         { kind = "glyph", code = 1, text = "bill-" .. entry, raw = { 1 } },
         { kind = "page_break", raw = {} },
+        { kind = "eos", raw = { 0xFFFF } },
       },
     }
   end

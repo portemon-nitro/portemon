@@ -197,4 +197,69 @@ function T.tests.a_load_entry_skips_the_transition_lifecycle()
   Assert.equal(controller:lastEntryMode(), "load")
 end
 
+-- A scripted covered warp blocks its foreground interaction script while the
+-- destination map entry runs inside the warp task: the destination lifecycles
+-- start as non-owning background roots and settle while that foreground stays
+-- active, so the destination is presentable before the warp script resumes.
+function T.tests.scripted_warp_entry_progresses_while_the_warp_script_stays_foreground()
+  local order = {}
+  local settled = false
+  local scheduler = {
+    foregroundEnvironmentId = function()
+      return "warp-script"
+    end,
+    foregroundTrigger = function()
+      return { type = "field_interaction" }
+    end,
+  }
+  local controller = controllerFixture({
+    scriptScheduler = scheduler,
+    initController = {
+      hasLifecycle = function(_, lifecycle)
+        return lifecycle == "on_transition" or lifecycle == "on_load" or lifecycle == "on_resume"
+      end,
+      startLifecycle = function(_, lifecycle, tick)
+        order[#order + 1] = lifecycle .. ":" .. tick
+        settled = false
+        return true
+      end,
+      isLifecycleSettled = function()
+        return settled
+      end,
+    },
+    enterMapActors = function()
+      order[#order + 1] = "actors"
+    end,
+  })
+
+  controller:begin("full", { scriptedWarp = true })
+  Assert.isTrue(controller:advance(1))
+  Assert.equal(controller:currentStage(), "transition_running")
+  Assert.isFalse(controller:advance(2), "the unsettled transition lifecycle keeps the entry pending")
+  Assert.equal(controller:currentStage(), "transition_running")
+  Assert.isFalse(controller:destinationWorldPresentable())
+  settled = true
+  Assert.isTrue(controller:advance(3))
+  Assert.equal(controller:currentStage(), "actors")
+  Assert.isTrue(controller:advance(4))
+  Assert.equal(controller:currentStage(), "load")
+  Assert.isTrue(controller:advance(5))
+  Assert.equal(controller:currentStage(), "load_running")
+  Assert.isFalse(controller:advance(6), "the unsettled load lifecycle keeps the entry pending")
+  settled = true
+  Assert.isTrue(controller:advance(7))
+  Assert.equal(controller:currentStage(), "await_presentation")
+  Assert.isTrue(controller:destinationWorldPresentable())
+  controller:acknowledgeDestinationPresentation()
+  Assert.isTrue(controller:advance(8))
+  Assert.equal(controller:currentStage(), "resume_running")
+  Assert.isFalse(controller:advance(9), "the unsettled resume lifecycle keeps the entry pending")
+  settled = true
+  Assert.isTrue(controller:advance(10))
+  Assert.equal(controller:currentStage(), "ready")
+  Assert.isFalse(controller:advance(11))
+  Assert.isNil(controller:currentStage())
+  Assert.deepEqual(order, { "on_transition:1", "actors", "on_load:5", "on_resume:8" })
+end
+
 return T

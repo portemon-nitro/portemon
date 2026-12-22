@@ -2017,8 +2017,8 @@ local OPERATIONS = {
     },
     check = checkCallbackInvocation,
   },
-  ["copy-main-background-palette-to-fade-buffer"] = {},
   ["grayscale-main-background-fade-buffer"] = {},
+  ["restore-main-background-from-grayscale"] = {},
   ["set-pokemon-picture-vanished"] = { fields = { "pictureSets", "vanished" }, check = checkPictureVanished },
   ["delete-managed-sprite"] = {
     values = 1,

@@ -2864,14 +2864,17 @@ function FieldCoverage:doorAt(runtimeMap, fieldX, fieldZ)
   end
   local entry = door.entry
   local hasRoles = entry ~= nil and entry.roles ~= nil and (entry.roles.open ~= nil or entry.roles.close ~= nil)
-  if hasRoles or door.instance ~= nil or door.doorSoundType ~= nil then
+  -- A live instance is not door semantics: non-door animated props (such as
+  -- time-of-day street lights) carry one without owning a door animation.
+  -- Only the generated door roles or sound identify an owning-cell door.
+  if hasRoles or door.doorSoundType ~= nil then
     return door
   end
-  -- The owning cell resolved statically (a nearby static prop won its
-  -- per-cell census) or missed its index, yet the tile is door-kind: a
-  -- large building can straddle the border with its animated pivot just
-  -- across it. Search committed cells for the global nearest door-capable
-  -- placement and prefer it when it beats the owning static owner.
+  -- The owning cell resolved a semantically static prop from its per-cell
+  -- census or missed its index, yet the tile is door-kind: a large building
+  -- can straddle the border with its animated pivot just across it. Search
+  -- committed cells for the global nearest door-capable placement and prefer
+  -- it when it beats the owning static owner.
   if door == nil then
     local localX, localZ = fieldX - view.coordinateOrigin.x, fieldZ - view.coordinateOrigin.z
     if not view.collision:containsLocal(localX, localZ) then

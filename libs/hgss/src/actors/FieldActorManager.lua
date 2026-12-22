@@ -176,6 +176,10 @@ end
 ---@field oldValue boolean
 ---@field newValue boolean
 
+---@class FieldActorPendingFlag
+---@field id integer
+---@field newValue boolean
+
 ---@class FieldActorManager
 ---@field assets FieldActorAssets
 ---@field persistence FieldActorPersistence
@@ -184,7 +188,9 @@ end
 ---@field maps table<integer, FieldActorManager.Entry>
 ---@field eventState FieldEventState?
 ---@field unsubscribe fun()?
----@field pendingFlags FieldActorFlagChange[]
+---@field pendingFlags FieldActorPendingFlag[]
+---@field deferredFlags table<integer, boolean>
+---@field presenceSyncDeferred (fun(): boolean)?
 ---@field presentationTickAllowedWhileLocked table<string, boolean>
 ---@field removedOverrides table<string, boolean>
 ---@field currentMapId integer|nil
@@ -226,8 +232,8 @@ end
 ---@field drawRecords fun(self: FieldActorManager, alpha: number?): FieldActorManager.DrawRecord[]
 ---@field reconcilePhysicalWorld fun(self: FieldActorManager)
 ---@field onEventStateChanged fun(self: FieldActorManager, change: FieldActorStateChange)
----@field syncEventStateChanges fun(self: FieldActorManager)
----@field _applyFlag fun(self: FieldActorManager, change: FieldActorFlagChange)
+---@field syncEventStateChanges fun(self: FieldActorManager, force: boolean?)
+---@field _applyFlag fun(self: FieldActorManager, change: FieldActorPendingFlag)
 ---@field getById fun(self: FieldActorManager, actorId: string): FieldActorManager.Actor?
 ---@field getActor fun(self: FieldActorManager, actorId: string): FieldActorManager.Actor?
 ---@field getPosition fun(self: FieldActorManager, actorId: string): FieldActorManager.ActorPosition?
@@ -385,6 +391,7 @@ end
 ---@field policy { variableSprites: FieldActorManager.VariableSprites }
 ---@field autonomyRng table<string, unknown>?
 ---@field autonomySeed string?
+---@field presenceSyncDeferred (fun(): boolean)?
 
 -- opts.assets: a FieldActorAssetProvider-shaped acquire/release/knows owner.
 -- opts.policy: the generated actor index's runtime block
@@ -407,6 +414,8 @@ function FieldActorManager.new(opts)
     eventState = nil,
     unsubscribe = nil,
     pendingFlags = {},
+    deferredFlags = {},
+    presenceSyncDeferred = opts.presenceSyncDeferred,
     presentationTickAllowedWhileLocked = {},
     -- Sparse source-scoped logical removals by "mapId:objectEventId":
     -- flag-less obstacles destroyed through removePresence with recording.
@@ -1682,7 +1691,10 @@ function FieldActorManager:leaveMap(mapId)
 end
 
 -- Queued rather than applied inline: a flag written mid-tick must not change
--- the world under code that has already consulted occupancy this tick.
+-- the world under code that has already consulted occupancy this tick. A flag
+-- written by a field script foreground is deferred until a forced map-entry
+-- reconcile: retail SetFlag/ClearFlag only record save state and never delete
+-- or create live map objects.
 ---@param change FieldActorStateChange
 ---@param self FieldActorManager
 function FieldActorManager:onEventStateChanged(change)
@@ -1690,34 +1702,57 @@ function FieldActorManager:onEventStateChanged(change)
     return
   end
   local flagChange = change --[[@as FieldActorFlagChange]]
-  self.pendingFlags[#self.pendingFlags + 1] = flagChange
+  if self.presenceSyncDeferred ~= nil and self.presenceSyncDeferred() == true then
+    self.deferredFlags[flagChange.id] = true
+    return
+  end
+  self.pendingFlags[#self.pendingFlags + 1] = {
+    id = flagChange.id,
+    newValue = flagChange.newValue,
+  }
 end
 
----@param change FieldActorFlagChange
+---@param change FieldActorPendingFlag
 ---@param self FieldActorManager
 function FieldActorManager:_applyFlag(change)
+  local flagSet = self.eventState ~= nil and self.eventState:isFlagSet(change.id) or change.newValue
   for _, entry in pairs(self.maps) do
     for _, event in ipairs(entry.store:eventsForFlag(change.id)) do
       local actorId = FieldObjectActor.actorId(entry.runtimeMap.mapId, event.objectEventId)
       local actor = entry.store:getActor(actorId)
-      if change.newValue and actor then
+      if flagSet and actor then
         self:_destroy(entry, actor)
-      elseif not change.newValue and not actor then
-        self:_instantiate(entry, event)
+      elseif not flagSet and not actor then
+        self:_instantiate(entry, event, self.eventState)
       end
     end
   end
 end
 
+-- Apply queued flag changes. Script-foreground changes stay pending until a
+-- forced map-entry reconcile; other changes apply on the next fixed step.
 ---@param self FieldActorManager
-function FieldActorManager:syncEventStateChanges()
+---@param force boolean?
+function FieldActorManager:syncEventStateChanges(force)
   local pending = self.pendingFlags
-  if #pending == 0 then
+  if #pending > 0 then
+    self.pendingFlags = {}
+    for _, change in ipairs(pending) do
+      self:_applyFlag(change)
+    end
+  end
+  if force ~= true or next(self.deferredFlags) == nil then
     return
   end
-  self.pendingFlags = {}
-  for _, change in ipairs(pending) do
-    self:_applyFlag(change)
+  local deferred = self.deferredFlags
+  self.deferredFlags = {}
+  local ids = {}
+  for id in pairs(deferred) do
+    ids[#ids + 1] = id
+  end
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    self:_applyFlag({ id = id, newValue = self.eventState ~= nil and self.eventState:isFlagSet(id) or false })
   end
 end
 
@@ -3968,6 +4003,7 @@ function FieldActorManager:dispose()
   end
   self.unsubscribe, self.eventState = nil, nil
   self.pendingFlags = {}
+  self.deferredFlags = {}
   self._committedSteps = {}
 end
 

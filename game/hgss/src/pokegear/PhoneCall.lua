@@ -1245,6 +1245,22 @@ local function resolveMotherEntry(messages, session, entry)
   error("dynamic mother needs its contact-entry message reader, got entry " .. tostring(entry), 0)
 end
 
+-- Appends one formatted message's tokens up to its EOS terminator. Each
+-- source message carries its own EOS; concatenated conversations strip
+-- the intermediate terminators so later entries survive text rendering
+-- and pagination.
+---@param destination table<integer, unknown>
+---@param tokens table<integer, unknown>
+local function appendMessageTokens(destination, tokens)
+  for _, token in ipairs(tokens) do
+    local record = token --[[@as table<string, unknown>]]
+    if record.kind == "eos" then
+      break
+    end
+    destination[#destination + 1] = token
+  end
+end
+
 -- Resolves the dynamic Bill conversation behind GearPhoneCall_Bill:
 -- the gendered intro (665.3/4), the box status (665.9 when full,
 -- else 665.5/6/7), and the closer 665.8. The box name and free count
@@ -1294,9 +1310,7 @@ local function resolveBillDialogue(self, messages, session)
       type(formatted) == "table" and type(formatted.tokens) == "table",
       "bill dialogue returns formatted source tokens"
     )
-    for _, token in ipairs(formatted.tokens) do
-      tokens[#tokens + 1] = token
-    end
+    appendMessageTokens(tokens, formatted.tokens)
   end
   return { tokens = tokens }
 end
@@ -1328,9 +1342,7 @@ local function resolveContactEntries(messages, contact, entries, opts)
       type(formatted) == "table" and type(formatted.tokens) == "table",
       "dynamic dialogue returns formatted source tokens"
     )
-    for _, token in ipairs(formatted.tokens) do
-      tokens[#tokens + 1] = token
-    end
+    appendMessageTokens(tokens, formatted.tokens)
   end
   return { tokens = tokens }
 end
@@ -2072,9 +2084,10 @@ local function pageGlyphTotal(session)
   for _, token in
     ipairs(tokens --[[@as table<integer, unknown>]])
   do
-    if
-      type(token) == "table" and (token --[[@as table<string, unknown>]]).kind == "glyph"
-    then
+    local record = token --[[@as table<string, unknown>]]
+    if record.kind == "eos" then
+      break
+    elseif record.kind == "glyph" then
       total = total + 1
     end
   end
@@ -2520,7 +2533,9 @@ function PhoneCall:_pagesFromTokens(tokens)
     ipairs(tokens --[[@as table<integer, unknown>]])
   do
     local kind = (token --[[@as table<string, unknown>]]).kind
-    if kind == "page_break" or kind == "prompt_break" then
+    if kind == "eos" then
+      break
+    elseif kind == "page_break" or kind == "prompt_break" then
       finishPage(true)
     else
       pageTokens[#pageTokens + 1] = token

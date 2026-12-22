@@ -101,21 +101,28 @@ function ScriptInteractionClient:startInitScript(target, tick, mapScene)
     scriptId = ScriptIdentity.formatVanilla(assert(self._scriptBankId), target)
   end
   assert(type(scriptId) == "string", "map init target identity required")
-  if self._scheduler:foregroundEnvironmentId() ~= nil then
+  -- Source StartMapSceneScript (the frame table) runs a field task, so the
+  -- field is not interactable while it lives; StartMapLoadScript (the
+  -- load/transition/resume lifecycles) runs during the map load and owns
+  -- nothing afterwards. A load lifecycle that starts while a scripted warp
+  -- holds the foreground runs beside that blocked script as a background
+  -- environment instead of taking the foreground away from it.
+  local ownsField = mapScene == true
+  if ownsField and self._scheduler:foregroundEnvironmentId() ~= nil then
     return false
   end
   local composed = self._compose(scriptId)
   if composed == nil then
     error("missing generated map-init script " .. scriptId)
   end
-  -- Source StartMapSceneScript (the frame table) runs a field task, so the
-  -- field is not interactable while it lives; StartMapLoadScript (the
-  -- load/transition/resume lifecycles) runs the script synchronously
-  -- during the load and owns nothing afterwards.
-  local ownsField = mapScene == true
-  local instanceId =
-    self._scheduler:startInteraction({ type = "map_init", scriptId = scriptId }, composed, tick, ownsField)
-  assert(instanceId ~= nil, "map-init scheduler start did not create an instance")
+  local trigger = { type = "map_init", scriptId = scriptId }
+  local instanceId
+  if not ownsField and self._scheduler:foregroundEnvironmentId() ~= nil then
+    instanceId = self._scheduler:createBackground(composed, trigger, tick)
+  else
+    instanceId = self._scheduler:startInteraction(trigger, composed, tick, ownsField)
+    assert(instanceId ~= nil, "map-init scheduler start did not create an instance")
+  end
   self._initLifecycleActive = true
   self._initLifecycleInstanceId = instanceId
   return true

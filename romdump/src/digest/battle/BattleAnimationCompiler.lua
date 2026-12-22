@@ -1243,8 +1243,8 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
           local isVanishedOperation = resolved.op == "set-pokemon-picture-vanished"
             and type(resolved.pictureSets) == "table"
             and type(resolved.vanished) == "boolean"
-          local isPaletteOperation = resolved.op == "copy-main-background-palette-to-fade-buffer"
-            or resolved.op == "grayscale-main-background-fade-buffer"
+          local isPaletteOperation = resolved.op == "grayscale-main-background-fade-buffer"
+            or resolved.op == "restore-main-background-from-grayscale"
           local isNoop = resolved.op == "noop"
           if not isVanishedOperation and not isPaletteOperation and not isNoop then
             error(decodeError(key, start, "source resolver returned an invalid direct callback operation", offset), 0)

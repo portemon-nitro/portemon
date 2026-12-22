@@ -14,6 +14,7 @@ local Assert = require("tests.support.Assert")
 local Fixture = require("tests.support.PokegearJourneyFixture")
 local LocalClock = require("game.src.LocalClock")
 local FieldState = require("game.hgss.src.field.FieldState")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local PixelScale = require("libs.ui.src.PixelScale")
 
@@ -371,6 +372,72 @@ function T.tests.incoming_calls_lock_the_field_until_their_source_hangup()
       Assert.isTrue(playCallToHangup(game, host), "the tapped call publishes its conversation text")
       Assert.isFalse(host:isActive(), "the tapped call reaches its hangup")
       assertFieldReleased(game, "the tap answered call")
+    end
+
+    -- A field call accepts touch taps: the production pointer lane
+    -- translates the host tap into the presented phone surface, and a
+    -- fresh tap advances the conversation exactly like one Action edge
+    -- without stepping the field behind it.
+    do
+      local trigger = elmTrigger(catalog)
+      calls:setTrigger(trigger.key, true)
+      Assert.isTrue(
+        advanceMinutes(function()
+          return calls:notification() ~= false
+        end, 30),
+        "the trigger rings again for the tap-driven field call"
+      )
+      for _, direction in ipairs({ "north", "south", "west", "east" }) do
+        game:face(direction)
+        if game:interaction().kind == nil then
+          break
+        end
+      end
+      Assert.isNil(game:interaction().kind, "the tap-driven answer faces no interactable")
+      game:pressAction()
+      Assert.isTrue(host:isActive(), "answering acquires the field call host")
+      game:advanceUntil("the field call starts typing its first page", function()
+        local status = host:status()
+        local call = status ~= nil and status.view ~= nil and status.view.call or nil
+        return call ~= nil and call.stage == "message" and type(call.total) == "number" and call.total > 1
+      end, 240)
+      local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
+        runtime = game.runtime,
+        _actorDesiredReady = true,
+        _presentedRuntimeMap = game.runtime.runtimeMap,
+        presentationResources = {
+          shortcutAt = function()
+            return nil
+          end,
+        },
+      }, FieldState))
+      local placement = assert(
+        PixelScale.placeFixed(
+          { x = 0, y = 0, width = game.runtime.viewport.width, height = game.runtime.viewport.height },
+          256,
+          192
+        ),
+        "the field call window has its placement"
+      )
+      local tapX, tapY = LayoutGeometry.logicalToHost(placement, 128, 64)
+      local before = assert(host:status(), "the live call keeps its status").view.call
+      Assert.isTrue(before.revealed < before.total, "the opened page is still typing before the tap")
+      state:touchpressed(21, tapX, tapY)
+      game:step()
+      state:touchreleased(21, tapX, tapY)
+      game:step()
+      local after = assert(host:status(), "the tapped call keeps its status").view.call
+      Assert.equal(after.revealed, after.total, "one tap completes the typing page")
+      local guard = 0
+      while host:isActive() and guard < 400 do
+        guard = guard + 1
+        state:touchpressed(21, tapX, tapY)
+        game:step()
+        state:touchreleased(21, tapX, tapY)
+        game:step()
+      end
+      Assert.isFalse(host:isActive(), "fresh taps carry the field call through its hangup")
+      assertFieldReleased(game, "the tap-driven field call")
     end
   end, { localClock = clockAt(sample) })
 end

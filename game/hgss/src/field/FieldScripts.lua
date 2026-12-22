@@ -591,6 +591,7 @@ end
 ---@field gameClear table<string, unknown>|nil the League ending's transaction owner behind 163 (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field blackout { loader: table<string, unknown>, sourceMap: fun(): table<string, unknown> }? blackout flow construction inputs
 ---@field blackoutFlow FieldBlackoutFlow? runtime-owned whiteout presentation and recovery flow
+---@field entrySettled (fun(): boolean)? destination map-entry settlement query for scripted warps
 
 ---@class FieldScripts
 ---@field registry table<string, unknown>
@@ -810,6 +811,7 @@ function FieldScripts.new(opts)
     sourceMap = opts.sourceMap,
     screen = opts.screen,
     travel = opts.travel,
+    entrySettled = opts.entrySettled,
   })
   local function resolveText(message, textArgs)
     return dialogueHost:resolveMessage(message, {}, textArgs or {})

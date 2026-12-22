@@ -2451,12 +2451,16 @@ end
 -- a nearby static prop, but the global nearest door-capable placement is
 -- the neighbor's gym door. The coverage must return the animated neighbor
 -- door (with sound and a timed open) instead of walking through the closed
--- visual with no sound.
+-- visual with no sound. A live presentation instance on the owning static
+-- prop (a non-door animated prop such as Goldenrod's time-of-day street
+-- light) does not make that prop a door owner; door semantics come from the
+-- generated door roles, not from the presence of any ModelInstance.
 function T.cross_cell_gym_door_prefers_the_neighbor_animated_placement()
   local MapProps = require("libs.hgss.src.world.MapProps")
   local DOOR_BEHAVIOR = 105
   local doorTileX, doorTileZ = 31, 1
-  -- Owning cell (0,0): a static signboard 4 tiles from the door tile.
+  -- Owning cell (0,0): a static signboard 4 tiles from the door tile, with
+  -- a live presentation instance carrying only a non-door animation.
   local owningPlacements = {
     {
       placementIndex = 0,
@@ -2468,7 +2472,16 @@ function T.cross_cell_gym_door_prefers_the_neighbor_animated_placement()
   }
   local owningMapProps = MapProps.new({
     placements = owningPlacements,
-    instances = {},
+    instances = {
+      [0] = {
+        definition = {
+          key = "board",
+          animation = function()
+            return nil
+          end,
+        },
+      },
+    },
     doorTiles = { { x = doorTileX, z = doorTileZ } },
   })
   -- Neighbor cell (1,0): the gym door 0.19 tiles from the same global tile.

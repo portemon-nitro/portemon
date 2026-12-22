@@ -37,6 +37,7 @@ local StandardFade = require("libs.hgss.src.presentation.StandardFade")
 ---@field _easyFade { from: integer, to: integer, steps: integer, t: integer }? the local handoff fade
 ---@field _ticks integer source ticks since open; drives the colon sequence only
 ---@field _pendingChild table<string, unknown>[] the child batch behind the current tick
+---@field _callPointers table<string, boolean> live pointers a phone call already owns through release
 ---@field _disposed boolean
 local PokegearScreenState = {}
 PokegearScreenState.__index = PokegearScreenState
@@ -161,6 +162,7 @@ function PokegearScreenState.new(opts)
     _closed = false,
     _ticks = 0,
     _pendingChild = {},
+    _callPointers = {},
     _openEasyChat = opts.openEasyChat,
     _easyChat = nil,
     _easyPhase = nil,
@@ -246,8 +248,10 @@ function PokegearScreenState:_resolveView()
     tab = self._tab,
     focus = self._focus,
     entered = self._entered,
+    child = status,
     dismissible = status.dismissible ~= false and status.busy ~= true,
     nestedCancel = status.nestedCancel == true,
+    callPointers = self._callPointers,
     skin = preferences.skin,
     assets = self._assets,
     -- The fixed source tick behind every focus indicator: the shell owns
@@ -490,8 +494,16 @@ function PokegearScreenState:_handle(mapped, view)
       local eventType = event.type
       if eventType == "select_tab" then
         local tab = event.tab
-        if type(tab) == "string" and KNOWN_TABS[tab] and tab ~= self._tab and isAvailable(self._state, tab) then
-          self:_switch(tab)
+        if type(tab) == "string" and KNOWN_TABS[tab] and isAvailable(self._state, tab) then
+          if tab ~= self._tab then
+            self:_switch(tab)
+          elseif not self._entered then
+            -- The browsing open parks focus in the strip on the remembered
+            -- card. Tapping that active slot enters the card exactly like a
+            -- confirm press, so touch-only play can reach its controls.
+            self._entered = true
+            self:_playSound(APPLY_SOUND)
+          end
         end
       elseif eventType == "dismiss" then
         if view.dismissible == true then
@@ -539,13 +551,30 @@ function PokegearScreenState:_handle(mapped, view)
         end
       elseif eventType == "pointer_cancel" then
         -- A cancelled capture owns nothing: the stale release never fires.
+        if event.pointerId ~= nil then
+          self._callPointers[event.pointerId] = nil
+        end
       elseif
         eventType == "pointer_down"
         or eventType == "pointer_move"
         or eventType == "pointer_up"
         or eventType == "pointer_scroll"
       then
+        if eventType == "pointer_up" and event.pointerId ~= nil then
+          self._callPointers[event.pointerId] = nil
+        end
         if self._entered then
+          if
+            eventType == "pointer_down"
+            and event.pointerId ~= nil
+            and self._tab == "phone"
+            and type(view.child) == "table"
+            and (view.child --[[@as table<string, unknown>]]).busy == true
+          then
+            -- A press the live call owns keeps its release even if the call
+            -- ends before the finger lifts.
+            self._callPointers[event.pointerId] = true
+          end
           self:_forwardToChild(event)
         end
       end
@@ -700,6 +729,7 @@ end
 -- loss or an input-mode change.
 function PokegearScreenState:cancelPointerCapture()
   self._session:cancelPointers()
+  self._callPointers = {}
   if self._easyChat ~= nil then
     self._easyChat:cancelPointerCapture()
   end
@@ -722,6 +752,7 @@ function PokegearScreenState:dispose()
   self._easyPhase = nil
   self._easyFade = nil
   self._easyRequest = nil
+  self._callPointers = {}
   self._result = nil
 end
 

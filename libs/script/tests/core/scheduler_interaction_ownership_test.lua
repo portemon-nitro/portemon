@@ -171,6 +171,38 @@ end
 -- interaction claim; a frame-table entry is a source map-scene script and
 -- does own the field while it runs. Explicit lock opcodes still work
 -- normally and independently drive the explicit and combined facts.
+
+-- A map-load lifecycle may start while a foreground script owns the field:
+-- the map-entry lifecycle runs as a project-native background environment, so
+-- the blocked warp script keeps its foreground slot and the lifecycle still
+-- settles for the entry controller.
+function T.map_load_init_runs_as_background_while_foreground_waits()
+  local h = harness()
+  install(
+    h,
+    script("test.foreground_warp_holder", {
+      S.waitTicks({ ticks = 5 }),
+      S.stop(),
+    })
+  )
+  install(
+    h,
+    script("test.map_init_background", {
+      S.setVar({ variable = "VAR_BACKGROUND_INIT", value = 7 }),
+      S.stop(),
+    })
+  )
+  h.setResolvedScriptId("test.foreground_warp_holder")
+  h.client:consume({ kind = "background" }, 600)
+  local foregroundId = assert(h.scheduler:foregroundEnvironmentId())
+
+  Assert.isTrue(h.client:startInitScript("test.map_init_background", 601, false))
+  h.scheduler:step(601, nil)
+  Assert.equal(h.services.world:getVar("VAR_BACKGROUND_INIT"), 7, "the background lifecycle ran")
+  Assert.isTrue(h.client:isInitLifecycleSettled(), "the background lifecycle settled for map entry")
+  Assert.equal(h.scheduler:foregroundEnvironmentId(), foregroundId, "the warp script keeps its foreground slot")
+end
+
 function T.map_load_init_root_does_not_implicitly_own_player_input()
   local h = harness()
   install(

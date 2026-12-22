@@ -25,6 +25,7 @@ local RuntimeValues = require("libs.hgss.src.script.RuntimeValues")
 ---@field private _screen table<string, unknown>|nil screen-fade-cover-shaped: isOpaque(): boolean
 ---@field private _coveredSwap FieldCoveredSwap direct covered map replacement owner
 ---@field private _travel table<string, unknown>|nil the durable travel owner for special-spawn state
+---@field private _entrySettled (fun(): boolean)? destination map-entry settlement query
 ---@field private pendingWarp table<string, unknown>|nil
 ---@field private _error unknown|nil
 local ScriptMapsService = {}
@@ -46,12 +47,14 @@ function ScriptMapsService.new(opts)
     type(opts) == "table" and opts.transition and opts.loader and opts.sourceMap,
     "script maps service requires a transition, loader, and source map"
   )
+  assert(opts.entrySettled == nil or type(opts.entrySettled) == "function", "entrySettled must be a function")
   return setmetatable({
     _transition = opts.transition,
     _loader = opts.loader,
     _sourceMap = opts.sourceMap,
     _screen = opts.screen,
     _travel = opts.travel,
+    _entrySettled = opts.entrySettled,
     pendingWarp = nil,
     _error = nil,
     _coveredSwap = FieldCoveredSwap.new({
@@ -330,14 +333,23 @@ end
 -- transition failure is captured so the warp task can fault its script.
 ---@return boolean
 function ScriptMapsService:warpDone()
-  if self.pendingWarp == nil then
+  local pendingWarp = self.pendingWarp
+  if pendingWarp == nil then
     return false
   end
   if self._screen ~= nil then
-    if not self._coveredSwap:done() then
+    if pendingWarp.coveredDone ~= true then
+      if not self._coveredSwap:done() then
+        return false
+      end
+      pendingWarp.coveredDone = true
+      pendingWarp.coveredError = self._coveredSwap:error()
+    end
+    local failure = pendingWarp.coveredError
+    if failure == nil and self._entrySettled ~= nil and not self._entrySettled() then
       return false
     end
-    self._error = self._coveredSwap:error()
+    self._error = failure
     self.pendingWarp = nil
     return true
   end
@@ -348,6 +360,9 @@ function ScriptMapsService:warpDone()
     return true
   end
   if transition.phase == FieldTransition.PHASES.idle and transition.sourceMap == nil then
+    if self._entrySettled ~= nil and not self._entrySettled() then
+      return false
+    end
     self.pendingWarp = nil
     return true
   end

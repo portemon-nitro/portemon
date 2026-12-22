@@ -374,6 +374,21 @@ function T.tests.headbutt_tree_in_front_runs_the_headbutt_script_and_starts_the_
   end)
 end
 
+function T.tests.headbutt_with_an_uninstalled_follower_strikes_the_facing_tree()
+  withGame(ROUTE_30, function(game)
+    headbuttSetup(game)
+    game.runtime.followingMon:setInhibited(true)
+    Assert.isTrue(game.runtime.followingMon:isActive(), "the suppressed follower keeps its lead")
+    Assert.isNil(game.runtime.followingMon:partnerActorId(), "the suppressed follower has no field actor")
+    local events = #game:hostEvents().records
+    game:pressAction()
+    Assert.equal(game:interaction().scriptId, "common.field_headbutt")
+    local ended = runScriptToEnd(game, "common.field_headbutt", events)
+    Assert.isTrue(ended.battle == true or ended.completed == true)
+    assertPreparedRareEncounter(game)
+  end)
+end
+
 function T.tests.headbutt_from_the_party_menu_runs_the_menu_script()
   withGame(ROUTE_30, function(game)
     headbuttSetup(game)

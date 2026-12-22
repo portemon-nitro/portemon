@@ -1077,12 +1077,18 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
       parameters = { pictureSets = pictureSets },
     }
   elseif selector == 74 then
-    -- The interpreter's +8 palette-mode field is initialized to zero and has no writer.
-    -- The source's nonzero field branches therefore cannot narrow this to 48 entries.
-    if (operands[3] or 0) == 0 then
-      return { op = "copy-main-background-palette-to-fade-buffer" }
+    -- BattleAnimFunc_SetBgPaletteGrayscale (battle_anim_move_effects.c):
+    -- a nonzero argument converts the MAIN_BG palette to grayscale and
+    -- zero restores the unfaded palette. The callback reads exactly one
+    -- source word; missing or extra operands fail loudly instead of
+    -- silently choosing a palette direction.
+    if count ~= 1 then
+      return nil, "background palette grayscale callback requires one source operand"
     end
-    return { op = "grayscale-main-background-fade-buffer" }
+    if operands[3] ~= 0 then
+      return { op = "grayscale-main-background-fade-buffer" }
+    end
+    return { op = "restore-main-background-from-grayscale" }
   elseif selector == 70 then
     return {
       callback = "pokemon-picture-affine-blend-palette-transition",

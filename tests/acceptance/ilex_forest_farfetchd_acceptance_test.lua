@@ -38,6 +38,10 @@ local T = {
 local ILEX = "MAP_ILEX_FOREST"
 local GATEHOUSE = "MAP_AZALEA_ILEX_FOREST_GATEHOUSE"
 local CUT_TREE = "map:117:object:5"
+local APPRENTICE_ACTOR = "map:117:object:3"
+local CUT_MASTER_ACTOR = "map:117:object:4"
+local FIRST_FOUND_ACTOR = "map:117:object:10"
+local SECOND_FOUND_ACTOR = "map:117:object:11"
 local MAPTEMP_010 = assert(FieldScriptSymbols.flagsByName.FLAG_MAPTEMP_010)
 local BEAT_ROCKETS = assert(FieldScriptSymbols.flagsByName.FLAG_BEAT_AZALEA_ROCKETS)
 local APPRENTICE_TRIGGER_VAR = assert(FieldScriptSymbols.variablesByName.VAR_UNK_40F4)
@@ -48,6 +52,8 @@ local FOUND_SECOND = assert(FieldScriptSymbols.flagsByName.FLAG_FOUND_SECOND_FAR
 local GOT_HM01 = assert(FieldScriptSymbols.flagsByName.FLAG_GOT_HM01)
 local FIRST_FOUND_HIDDEN = assert(FieldScriptSymbols.flagsByName.FLAG_HIDE_FARFETCHD_1_FOUND)
 local SECOND_FOUND_HIDDEN = assert(FieldScriptSymbols.flagsByName.FLAG_HIDE_FARFETCHD_2_FOUND)
+local KIMONO_STARTED_VAR = assert(FieldScriptSymbols.variablesByName.VAR_UNK_40E9)
+local KIMONO_GIRL_HIDDEN = assert(FieldScriptSymbols.flagsByName.FLAG_UNK_23D)
 
 local function clock()
   return LocalClock.new(function()
@@ -142,16 +148,46 @@ end
 
 -- Drive ticks, confirming dialogue as the source script asks, until the
 -- field unlocks. Records whether the production screen fade reached
--- opaque and whether it is clear again once the sequence settles.
-local function driveUntilUnlocked(game, maxTicks)
+-- opaque and whether it is clear again once the sequence settles, plus the
+-- return-contract observations: the found Farfetch'd actor must not appear
+-- before the fade covers the old view, and the destination world must be
+-- presentable when the fade-in completes and when the receiving NPC talks.
+local function driveUntilUnlocked(game, maxTicks, oldPosition)
   local sawOpaque = false
   local clearAfterOpaque = false
   local settled = false
+  local foundBeforeFadeOut = false
+  local hiddenAtFadeInEnd = false
+  local dialogueWhileHidden = false
+  local sawFadeIn = false
   for _ = 1, maxTicks do
     local snap = game:snapshot()
     local fade = snap.screenFade
+    local presentable = game.runtime.session:destinationWorldPresentable()
     if fade ~= nil and fade.coefficient == 16 then
       sawOpaque = true
+    end
+    if
+      oldPosition ~= nil
+      and snap.player.fieldX == oldPosition.fieldX
+      and snap.player.fieldZ == oldPosition.fieldZ
+      and (fade == nil or not fade.active or fade.coefficient < 16)
+      and game.runtime.actors:getById(FIRST_FOUND_ACTOR) ~= nil
+    then
+      foundBeforeFadeOut = true
+    end
+    if snap.player.fieldX == 15 and snap.player.fieldZ == 65 then
+      if fade ~= nil and fade.direction == "in" and fade.active then
+        sawFadeIn = true
+      end
+      if sawFadeIn and (fade == nil or not fade.active) and not presentable then
+        hiddenAtFadeInEnd = true
+      end
+      if snap.dialogue and snap.dialogue.modal then
+        if not presentable or (fade ~= nil and fade.active) then
+          dialogueWhileHidden = true
+        end
+      end
     end
     if snap.dialogue and (snap.dialogue.modal or snap.dialogue.waiting) then
       game.runtime:pressAction()
@@ -173,7 +209,14 @@ local function driveUntilUnlocked(game, maxTicks)
       break
     end
   end
-  return { sawOpaque = sawOpaque, clearAfterOpaque = clearAfterOpaque, settled = settled }
+  return {
+    sawOpaque = sawOpaque,
+    clearAfterOpaque = clearAfterOpaque,
+    settled = settled,
+    foundBeforeFadeOut = foundBeforeFadeOut,
+    hiddenAtFadeInEnd = hiddenAtFadeInEnd,
+    dialogueWhileHidden = dialogueWhileHidden,
+  }
 end
 
 -- Dismiss the apprentice approach dialogue (member-92 script_017) that
@@ -218,11 +261,14 @@ function T.tests.first_farfetchd_return_fades_back_in_at_apprentice()
     game:step()
     game:face("south")
     game:pressAction()
-    local outcome = driveUntilUnlocked(game, 900)
+    local outcome = driveUntilUnlocked(game, 900, { fieldX = 25, fieldZ = 61 })
     Assert.equal(#member92Faults(game), 0, "the first return must not fault (got " .. faultDetail(game) .. ")")
     Assert.isTrue(outcome.sawOpaque, "the return fades the field out")
     Assert.isTrue(outcome.clearAfterOpaque, "the return fades the field back in at the new position")
     Assert.isTrue(outcome.settled, "the return releases the field")
+    Assert.isFalse(outcome.foundBeforeFadeOut, "the found Farfetch'd must not appear before the fade-out cover")
+    Assert.isFalse(outcome.hiddenAtFadeInEnd, "the destination field must be presentable when fade-in completes")
+    Assert.isFalse(outcome.dialogueWhileHidden, "the receiving NPC dialogue must run over the revealed field")
     local snap = game:snapshot()
     Assert.equal(snap.player.fieldX, 15, "the return lands before the apprentice")
     Assert.equal(snap.player.fieldZ, 65, "the return lands before the apprentice")
@@ -230,7 +276,7 @@ function T.tests.first_farfetchd_return_fades_back_in_at_apprentice()
     Assert.isFalse(world:isFlagSet(FIRST_FOUND_HIDDEN), "the found first Farfetch'd stands by the apprentice")
   end, {
     entry = "gatehouse",
-    flags = { MAPTEMP_010, BEAT_ROCKETS },
+    flags = { MAPTEMP_010, BEAT_ROCKETS, FIRST_FOUND_HIDDEN },
     vars = { VAR_UNK_40F4 = 1 },
   })
 end
@@ -256,6 +302,8 @@ function T.tests.second_farfetchd_return_fades_back_in_and_awards_cut()
     Assert.isTrue(outcome.sawOpaque, "the return fades the field out")
     Assert.isTrue(outcome.clearAfterOpaque, "the return fades the field back in at the new position")
     Assert.isTrue(outcome.settled, "the return releases the field")
+    Assert.isFalse(outcome.hiddenAtFadeInEnd, "the destination field must be presentable when fade-in completes")
+    Assert.isFalse(outcome.dialogueWhileHidden, "the receiving NPC dialogue must run over the revealed field")
     local snap = game:snapshot()
     Assert.equal(snap.player.fieldX, 15, "the return lands before the apprentice")
     Assert.equal(snap.player.fieldZ, 65, "the return lands before the apprentice")
@@ -263,11 +311,59 @@ function T.tests.second_farfetchd_return_fades_back_in_and_awards_cut()
     Assert.isTrue(world:isFlagSet(GOT_HM01), "the Cut master awards HM01 after both returns")
     -- The both-found branch re-hides both found birds after awarding HM01.
     Assert.isTrue(world:isFlagSet(SECOND_FOUND_HIDDEN), "the awarded branch re-hides the found second Farfetch'd")
+    -- Retail SetFlag only records the hide flag; it neither deletes live
+    -- map objects nor runs a fade. The NPCs and birds remain until the next
+    -- map entry creates objects from the flags again.
+    Assert.notNil(game.runtime.actors:getById(APPRENTICE_ACTOR), "the apprentice stays live until the map reloads")
+    Assert.notNil(game.runtime.actors:getById(CUT_MASTER_ACTOR), "the Cut master stays live until the map reloads")
+    Assert.notNil(
+      game.runtime.actors:getById(FIRST_FOUND_ACTOR),
+      "the first found Farfetch'd stays live until the map reloads"
+    )
+    Assert.notNil(
+      game.runtime.actors:getById(SECOND_FOUND_ACTOR),
+      "the second found Farfetch'd stays live until the map reloads"
+    )
   end, {
     map = ILEX,
     location = { mapSymbol = ILEX, fieldX = 48, fieldZ = 54 - 32, facing = "east" },
     flags = { FOUND_FIRST, BEAT_ROCKETS },
     vars = { VAR_UNK_40F4 = 1 },
+  })
+end
+
+-- The Kimono Girl's Ilex Forest script releases the partner and then moves
+-- both the player and the partner through its own ApplyMovement commands.
+-- The following-mon controller must yield the partner actor to that scripted
+-- choreography instead of starting a second walk on the same actor, and the
+-- whole scripted encounter must finish without faulting.
+function T.tests.kimono_girl_scripted_partner_movement_completes_without_faulting()
+  withGame(function(game)
+    game:waitForFieldEntry()
+    local placed = game:snapshot()
+    Assert.equal(placed.player.fieldX, 39, "the spawn starts next to the trigger")
+    Assert.equal(placed.player.fieldZ, 20, "the spawn starts next to the trigger")
+    game.runtime.monService:giveMon({ species = "CHIKORITA", level = 5, form = 0 })
+    game:advanceUntil("follower", function()
+      return game.runtime.actors:partnerId() ~= nil
+    end, 240)
+    game:face("east")
+    game:move("east")
+    local entered = game:advanceUntil("the Kimono Girl trigger claims the step", function(snapshot)
+      return snapshot.fieldLocked or snapshot.dialogue.modal
+    end, 120)
+    Assert.equal(entered.player.fieldX, 40, "the player steps onto the Kimono Girl trigger")
+    Assert.equal(entered.player.fieldZ, 20, "the player steps onto the Kimono Girl trigger")
+    local outcome = driveUntilUnlocked(game, 1200)
+    Assert.equal(#member92Faults(game), 0, "the Kimono Girl script must not fault (got " .. faultDetail(game) .. ")")
+    Assert.isTrue(outcome.settled, "the Kimono Girl script releases the field")
+    local world = game.runtime.scripts.worldState
+    Assert.equal(world:getVar(KIMONO_STARTED_VAR), 1, "the Kimono Girl encounter completes")
+    Assert.isTrue(world:isFlagSet(KIMONO_GIRL_HIDDEN), "the Kimono Girl leaves after the encounter")
+    Assert.notNil(game.runtime.actors:partnerId(), "the follower stays installed after the scripted movement")
+  end, {
+    map = ILEX,
+    location = { mapSymbol = ILEX, fieldX = 39, fieldZ = 20 - 32, facing = "east" },
   })
 end
 

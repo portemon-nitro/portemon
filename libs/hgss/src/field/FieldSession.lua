@@ -760,7 +760,8 @@ end
 -- on its saved map) is not a map-enter: it runs the map's load and resume
 -- scripts without its transition scripts and marks no flypoint.
 ---@param mode FieldMapEntryMode? defaults to a warp entry
-function FieldSession:beginMapEntry(mode)
+---@param options { scriptedWarp: boolean? }? map-entry lifecycle options
+function FieldSession:beginMapEntry(mode, options)
   self:cancelPendingMenu()
   if self.fieldMoves ~= nil then
     self.fieldMoves:clearTransient()
@@ -776,7 +777,7 @@ function FieldSession:beginMapEntry(mode)
   end
   self:validateSurfSpawn()
   self:_announceEntryMap()
-  self.mapEntryController:begin(mode or "full")
+  self.mapEntryController:begin(mode or "full", options)
   self._entryTerrainPending = true
 end
 

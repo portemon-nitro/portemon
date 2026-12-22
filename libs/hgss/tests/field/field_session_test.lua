@@ -1229,6 +1229,9 @@ function T.blocked_lifecycle_stays_at_head_until_foreground_is_free()
       starts[#starts + 1] = { lifecycle = lifecycle, tick = tick }
       return not scheduler.busy
     end,
+    isLifecycleSettled = function()
+      return not scheduler.busy
+    end,
     evaluateFrame = function()
       error("frame lifecycle overtook pending work")
     end,
@@ -3945,6 +3948,9 @@ function T.map_entry_waits_for_yielding_transition_before_entering_actors()
       end
       return true
     end,
+    isLifecycleSettled = function()
+      return not scheduler.busy
+    end,
     evaluateFrame = function(_, tick)
       order[#order + 1] = "frame:" .. tick
       return true
@@ -4021,6 +4027,9 @@ local function connectionSeamScenario(arrivalKind)
         scheduler.busy = true
       end
       return true
+    end,
+    isLifecycleSettled = function()
+      return not scheduler.busy
     end,
   }
   local stepCompletedOnce = false
@@ -6803,19 +6812,21 @@ function T.a_locked_preview_advances_the_covered_map_entry_without_gameplay()
     end,
   }
   local order = {}
+  local currentLifecycle = nil
   local controller = {
     hasLifecycle = function(_, lifecycle)
       return lifecycle == "on_transition" or lifecycle == "on_load" or lifecycle == "on_resume"
     end,
     startLifecycle = function(_, lifecycle)
       order[#order + 1] = lifecycle
+      currentLifecycle = lifecycle
       if lifecycle == "on_load" then
         loadStarted = true
       end
       return true
     end,
     isLifecycleSettled = function()
-      return settled
+      return currentLifecycle ~= "on_load" or settled
     end,
   }
   local entered = 0

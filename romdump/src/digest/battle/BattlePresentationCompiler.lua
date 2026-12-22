@@ -7568,8 +7568,8 @@ local function resolveParticleAction(state, role, operands, selection)
 end
 
 local PALETTE_CALLBACK_OPERATIONS = {
-  ["copy-main-background-palette-to-fade-buffer"] = true,
   ["grayscale-main-background-fade-buffer"] = true,
+  ["restore-main-background-from-grayscale"] = true,
 }
 
 -- Resolves a callback whose source plan is one direct operation instead

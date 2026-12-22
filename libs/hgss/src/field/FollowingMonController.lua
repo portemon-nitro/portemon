@@ -118,6 +118,7 @@ FollowingMonController.__index = FollowingMonController
 ---@field _enqueueVacatedTarget fun(self: FollowingMonController, tx: FieldPlayer.MovementTransaction, speed: string)
 ---@field _enqueueReplay fun(self: FollowingMonController, mapId: integer, direction: string, speed: string)
 ---@field _driveQueue fun(self: FollowingMonController, mapId: integer)
+---@field _yieldToScriptedPartner fun(self: FollowingMonController): boolean
 ---@field _advanceAction fun(self: FollowingMonController)
 ---@field _advanceHopIntoBall fun(self: FollowingMonController, mapId: integer)
 ---@field _clearHopIntoBall fun(self: FollowingMonController)
@@ -1292,6 +1293,29 @@ function FollowingMonController:_advanceAction()
   end
 end
 
+-- A scripted partner action started outside the controller (source
+-- ApplyMovement obj_partner_poke) owns the actor's single action slot: the
+-- follower must yield the actor to the script, consume the player steps
+-- observed during the scripted movement, and drop stale trail obligations
+-- instead of contending for the partner with a second walk.
+---@param self FollowingMonController
+---@return boolean scriptOwned
+function FollowingMonController:_yieldToScriptedPartner()
+  local partnerId = self._actors:partnerId()
+  if partnerId == nil or self._action ~= nil then
+    return false
+  end
+  if not self._actors:isScriptedMoving(partnerId) then
+    return false
+  end
+  self._queue = {}
+  self._consumedStep = nil
+  self._ledgeLanding = nil
+  self._lastFollowerCommand = nil
+  rebaselinePlayerObservation(self)
+  return true
+end
+
 -- One fixed-tick reconciliation: map ownership, party identity, placement,
 -- anchor observation, queue driving, and action advancement.
 ---@param self FollowingMonController
@@ -1336,8 +1360,10 @@ function FollowingMonController:update()
   if not sameIdentity(self._published, self._lead) then
     self:_publish(mapId)
   end
-  self:_observeMovementStart(mapId)
-  self:_observePlayer(mapId)
+  if not self:_yieldToScriptedPartner() then
+    self:_observeMovementStart(mapId)
+    self:_observePlayer(mapId)
+  end
   self:_driveQueue(mapId)
   self:_advanceAction()
   self:_advanceHopIntoBall(mapId)

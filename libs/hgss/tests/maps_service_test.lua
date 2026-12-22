@@ -78,6 +78,43 @@ function T.covered_scripted_warps_can_be_reused_after_success()
   Assert.equal(calls[2], replacementSourceMap, "the next covered warp uses the rebound source map")
 end
 
+-- A covered scripted warp owns the destination map entry inside the source
+-- warp task: the transition swap settling alone does not finish the script
+-- warp. The caller resumes only once the destination entry has settled and
+-- presented its world.
+function T.covered_scripted_warp_waits_for_the_destination_map_entry()
+  local entrySettled = false
+  local transition = {
+    phase = FieldTransition.PHASES.idle,
+    sourceMap = nil,
+    startCoveredSwap = function(self, sourceMap)
+      self.phase = FieldTransition.PHASES.load_destination
+      self.sourceMap = sourceMap
+    end,
+  }
+  local service = ScriptMapsService.new({
+    transition = transition,
+    loader = fakeLoader(),
+    sourceMap = fakeSourceMap(),
+    screen = {
+      isOpaque = function()
+        return true
+      end,
+    },
+    entrySettled = function()
+      return entrySettled
+    end,
+  })
+
+  service:startWarp(target())
+  transition.phase = FieldTransition.PHASES.idle
+  transition.sourceMap = nil
+  Assert.isFalse(service:warpDone(), "swap completion waits for the destination entry to settle")
+  entrySettled = true
+  Assert.isTrue(service:warpDone(), "the warp completes once the destination entry settles")
+  Assert.isFalse(service:warpDone(), "the completed warp is still consumed once")
+end
+
 function T.covered_scripted_warp_failure_is_exposed_and_does_not_poison_reuse()
   local calls = 0
   local transition = {

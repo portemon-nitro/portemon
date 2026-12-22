@@ -113,6 +113,7 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _closedHudRevision integer the closed-HUD plan revision owned by the current captures
 ---@field _presentedClosedHudPlan ClosedHudPlan? last plan drawn successfully for the field HUD
 ---@field _presentedClosedHudRevision integer revision paired with the presented HUD plan
+---@field _phoneCallCapture { source: string, host: table<string, unknown> }? one active field-call pointer gesture
 ---@field _signpostCapture { source: string, x: number, y: number, signpost: table<string, unknown>, modalGeneration: integer, dragged: boolean? }? one active signpost tap
 ---@field _pressSignpostCapture fun(self: FieldState, source: string, x: number, y: number, forTouch: boolean): boolean
 ---@field _moveSignpostCapture fun(self: FieldState, source: string, x: number, y: number): boolean
@@ -144,6 +145,22 @@ local ENTRY_MAX_CATCH_UP = 6
 -- native size inside the host viewport.
 local PHONE_SURFACE_WIDTH = 256
 local PHONE_SURFACE_HEIGHT = 192
+
+-- The fitted placement of the field call window inside the host
+-- viewport, shared by its draw and its pointer inversion.
+---@param runtime FieldRuntime?
+---@return LayoutGeometry.Placement?
+local function phoneCallPlacement(runtime)
+  local viewport = runtime ~= nil and runtime.viewport or nil
+  if type(viewport) ~= "table" or type(viewport.width) ~= "number" or type(viewport.height) ~= "number" then
+    return nil
+  end
+  return PixelScale.placeFixed(
+    { x = 0, y = 0, width = viewport.width, height = viewport.height },
+    PHONE_SURFACE_WIDTH,
+    PHONE_SURFACE_HEIGHT
+  )
+end
 
 ---@param options FieldStateOptions? field state options under construction
 ---@return nil
@@ -229,6 +246,7 @@ function FieldState.new(game, options)
     -- lane; the session and dialogue controller stay the real owners of
     -- the advance, and no route is ever queued from this capture.
     _dialogueCapture = nil,
+    _phoneCallCapture = nil,
     _signpostCapture = nil,
     _fishingCapture = nil,
     -- Optional host haptic effect borrowed from the application shell:
@@ -2615,15 +2633,8 @@ function FieldState:_drawPhoneCallWindow(resources, appStatus)
   local content = assert(plan.content, "the live call plan carries its payload") --[[@as table<string, unknown>]]
   local graphics = assert(love and love.graphics, "companion drawing requires its host graphics namespace")
   local images = self:_realizeCompanionImages({ content.upper, content.menuTiles })
-  local viewport = assert(self.runtime.viewport, "field presentation needs its viewport")
-  local placement = assert(
-    PixelScale.placeFixed(
-      { x = 0, y = 0, width = viewport.width, height = viewport.height },
-      PHONE_SURFACE_WIDTH,
-      PHONE_SURFACE_HEIGHT
-    ),
-    "the phone call window needs its placement record"
-  )
+  assert(self.runtime.viewport, "field presentation needs its viewport")
+  local placement = assert(phoneCallPlacement(self.runtime), "the phone call window needs its placement record")
   LogicalSurface.draw(graphics, placement, function()
     (render --[[@as fun(resources: table, snapshot: table, plan: table)]])({
       graphics = graphics,
@@ -4917,6 +4928,10 @@ function FieldState:_clearWorldPointer()
     self._stalePointerTails[self._fishingCapture.source] = true
   end
   self._fishingCapture = nil
+  if self._phoneCallCapture ~= nil then
+    self._stalePointerTails[self._phoneCallCapture.source] = true
+  end
+  self._phoneCallCapture = nil
 end
 
 -- The picker's resident read queries over the live runtime map: terrain
@@ -5608,6 +5623,112 @@ function FieldState:_releaseDialogueCapture(source, x, y)
   return true
 end
 
+-- The live script-hosted phone call when one owns the field foreground;
+-- nil for every other companion mode or an idle host. The first direct or
+-- bundled host reference keeps test doubles and production composition on
+-- the same owner.
+---@param runtime FieldRuntime?
+---@return table<string, unknown>?
+local function activeFieldCallHost(runtime)
+  if runtime == nil then
+    return nil
+  end
+  local host = runtime.pokegearApplications
+  if host == nil and type(runtime.pokegear) == "table" then
+    host = (runtime.pokegear --[[@as table<string, unknown>]]).scriptHost
+  end
+  if type(host) ~= "table" then
+    return nil
+  end
+  if type(host.isActive) ~= "function" or host:isActive() ~= true then
+    return nil
+  end
+  if type(host.isCallActive) ~= "function" or host:isCallActive() ~= true then
+    return nil
+  end
+  return host
+end
+
+-- Maps one host pointer point into the phone call window's logical
+-- surface through the same fitted placement the call draw consumes.
+---@param runtime FieldRuntime?
+---@param x number host x
+---@param y number host y
+---@return number? logicalX
+---@return number? logicalY
+local function fieldCallLogicalPoint(runtime, x, y)
+  local placement = phoneCallPlacement(runtime)
+  if placement == nil then
+    return nil
+  end
+  return LayoutGeometry.hostToLogical(placement, x, y)
+end
+
+-- Routes a live field-call pointer gesture to the phone input in logical
+-- surface coordinates so taps advance the conversation and choice rows hit
+-- their drawn bands. The capture owns the release tail even if the call
+-- finishes on the press, so the lift never leaks into the field below.
+---@param self FieldState
+---@param kind "down"|"move"|"up"
+---@param source string
+---@param x number
+---@param y number
+---@return boolean consumed
+local function dispatchFieldCallPointer(self, kind, source, x, y)
+  local capture = self._phoneCallCapture
+  if capture ~= nil then
+    if kind == "down" then
+      if capture.source ~= source and activeFieldCallHost(self.runtime) == capture.host then
+        return true
+      end
+      self._phoneCallCapture = nil
+    elseif capture.source ~= source then
+      return true
+    elseif kind == "move" then
+      if activeFieldCallHost(self.runtime) == capture.host then
+        local logicalX, logicalY = fieldCallLogicalPoint(self.runtime, x, y)
+        if logicalX ~= nil and logicalY ~= nil then
+          local input = assert(self.runtime, "field call pointer dispatch requires its runtime").input
+          input:pointerMove(source, logicalX, logicalY)
+        end
+      end
+      return true
+    elseif kind == "up" then
+      self._phoneCallCapture = nil
+      if activeFieldCallHost(self.runtime) == capture.host then
+        local logicalX, logicalY = fieldCallLogicalPoint(self.runtime, x, y)
+        if logicalX ~= nil and logicalY ~= nil then
+          local input = assert(self.runtime, "field call pointer dispatch requires its runtime").input
+          input:pointerUp(source, logicalX, logicalY)
+        end
+      end
+      return true
+    end
+  end
+  if kind ~= "down" then
+    return false
+  end
+  local host = activeFieldCallHost(self.runtime)
+  if host == nil then
+    return false
+  end
+  local input = assert(self.runtime, "field call pointer dispatch requires its runtime").input
+  if
+    input == nil
+    or type(input.pointerDown) ~= "function"
+    or type(input.pointerMove) ~= "function"
+    or type(input.pointerUp) ~= "function"
+  then
+    return false
+  end
+  self._phoneCallCapture = { source = source, host = host }
+  local logicalX, logicalY = fieldCallLogicalPoint(self.runtime, x, y)
+  if logicalX ~= nil and logicalY ~= nil then
+    input:pointerDown(source, logicalX, logicalY)
+  end
+  return true
+end
+
 -- Forgets any in-flight dialogue tap without emitting: modal, battle,
 -- geometry, focus, and disposal transitions share this seam.
 function FieldState:_clearDialogueCapture()
@@ -5812,6 +5933,9 @@ local function dispatchFieldPointer(self, kind, source, x, y, forTouch, ignoreMo
       return true
     end
   end
+  if dispatchFieldCallPointer(self, kind, source, x, y) then
+    return true
+  end
   if kind ~= "down" then
     local menuPresses, tabPresses, suppressed = hudCaptures(self)
     if menuPresses[source] ~= nil then
@@ -5970,6 +6094,7 @@ function FieldState:dispose()
   self._entryAccumulator = 0
   self._incomingCallStartTick = nil
   self._presentedCallRing = nil
+  self._phoneCallCapture = nil
   -- The retained lane descriptor only borrows live scene and coverage
   -- owners for the last ordinary draw; dropping it releases those
   -- references with the state instead of pinning a replaced map.

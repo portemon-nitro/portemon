@@ -224,6 +224,7 @@ function PokegearScriptHost:open(args)
     audio = self._audio,
     random = self._random,
     assets = self._assets,
+    tapAdvances = true,
     request = {
       id = request.id,
       contact = request.contact,

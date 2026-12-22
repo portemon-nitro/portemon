@@ -313,6 +313,17 @@ local function mapControlsInput(event, view, plan)
   -- The phone still owns its hitbox bounds; idle phone and every other
   -- card keep the strip mapping below.
   if view.tab == "phone" then
+    -- A pointer the live call already owns stays with the call through its
+    -- release, even when the call finishes on the press before the lift.
+    local callPointers = view.callPointers
+    if
+      type(callPointers) == "table"
+      and event.pointerId ~= nil
+      and callPointers[event.pointerId] == true
+      and (event.type == "pointer_down" or event.type == "pointer_move" or event.type == "pointer_up")
+    then
+      return event
+    end
     local busy = type(child) == "table" and (child --[[@as table<string, unknown>]]).busy == true
     if busy and (event.type == "pointer_down" or event.type == "pointer_move" or event.type == "pointer_up") then
       return event

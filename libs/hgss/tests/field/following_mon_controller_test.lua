@@ -1369,6 +1369,44 @@ function T.transition_mode_scripted_walk_starts_the_trail_before_the_player_comm
   w.mgr:dispose()
 end
 
+-- A script that drives the partner actor itself (source ApplyMovement
+-- obj_partner_poke) owns the actor's single action slot: an observed player
+-- step must not start a second walk through the same actor, and the script's
+-- own movement must survive untouched without leaving a stale trail.
+function T.scripted_partner_motion_supersedes_the_observed_player_step()
+  local w = world()
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  local partnerId = assert(w.mgr:partnerId(), "setup installs the partner")
+  local scriptedStart = assert(w.mgr:getPosition(partnerId), "the partner position is required")
+  local duration = MovementCalibration.actionTicks({ action = "walk", direction = "north", speed = "normal" })
+  w.mgr:setFacing(partnerId, "north")
+  w.mgr:beginScriptedAction(partnerId, { action = "walk", direction = "north", speed = "normal" })
+  w.player:beginScriptedAction({ action = "walk", direction = "south", speed = "normal" })
+
+  w.controller:update()
+  local actor = assert(w.mgr:getById(partnerId), "the partner survives the scripted step start")
+  local motion = assert(actor:scriptedMotionState(), "the script's own motion stays active")
+  Assert.equal(motion.action, "walk", "the script's walk remains the active action")
+  Assert.equal(actor.facing, "north", "the script's facing is preserved")
+  Assert.isNil(w.controller._action, "the follower controller starts no walk of its own")
+
+  for progress = 1, duration do
+    w.mgr:advanceScriptedAction(partnerId, progress, duration)
+    w.player:advanceScriptedAction(progress, duration)
+    w.controller:update()
+  end
+  w.mgr:commitScriptedAction(partnerId)
+  w.player:commitScriptedAction()
+  tick(w, 12)
+  actor = assert(w.mgr:getById(partnerId), "the partner survives the scripted movement")
+  Assert.equal(actor:getFieldPosition().fieldX, scriptedStart.fieldX, "the scripted motion keeps its column")
+  Assert.equal(actor:getFieldPosition().fieldZ, scriptedStart.fieldZ - 1, "the scripted motion reaches its tile")
+  Assert.isNil(w.controller._action, "no stale follower walk replays from the scripted player step")
+  Assert.isTrue(w.controller:isMovementSettled(), "the scripted movement leaves no trail obligation")
+  w.mgr:dispose()
+end
+
 -- The previous-tile transition mode steers the follower toward the tile the
 -- player vacated and remembers the executed walk as the follower command:
 -- one cardinal step at the transaction pace, no duplicate obligation, and a

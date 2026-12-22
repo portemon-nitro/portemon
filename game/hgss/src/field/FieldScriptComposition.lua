@@ -421,7 +421,10 @@ local function fieldMoveAftermathService(runtime)
       return nil
     end
     local id = following:partnerActorId()
-    local at = runtime.actors:getPosition(id)
+    if id == nil then
+      return nil
+    end
+    local at = assert(runtime.actors:getPosition(id), "the installed follower has a position")
     return { x = at.fieldX, z = at.fieldZ, facing = runtime.actors:getFacing(id) }
   end
   local function trainerId()
@@ -886,6 +889,9 @@ function FieldScriptComposition.compose(runtime, options)
       calls:setTrigger(triggerKey, true)
     end
   end
+  local function entrySettled()
+    return runtime.session == nil or not runtime.session.mapEntryController:isActive()
+  end
   local scripts = FieldScripts.new({
     cacheFs = options.cacheFs,
     overrideFs = runtime.overrideFs,
@@ -1004,6 +1010,7 @@ function FieldScriptComposition.compose(runtime, options)
       status = monPictureStatus,
     },
     overworld = runtime.overworld,
+    entrySettled = entrySettled,
     propAnimations = runtime.propAnimations,
     gymMechanism = runtime.gymMechanism,
     trainerEncounter = runtime.trainerEncounter,

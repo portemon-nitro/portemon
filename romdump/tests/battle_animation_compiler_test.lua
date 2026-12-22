@@ -836,9 +836,9 @@ end
 function T.synchronous_palette_callback_lowers_its_two_fixed_buffer_operations()
   local Sources = require("romdump.src.config.BattleAnimationSources")
   local cases = {
-    { words = {}, op = "copy-main-background-palette-to-fade-buffer" },
+    { words = { 0 }, op = "restore-main-background-from-grayscale" },
     { words = { 1 }, op = "grayscale-main-background-fade-buffer" },
-    { words = { 0, 0xFFFFFFFF }, op = "copy-main-background-palette-to-fade-buffer" },
+    { words = { 7 }, op = "grayscale-main-background-fade-buffer" },
   }
   for _, case in ipairs(cases) do
     local streamWords = { 45, 74, #case.words }
@@ -859,6 +859,11 @@ function T.synchronous_palette_callback_lowers_its_two_fixed_buffer_operations()
     Assert.equal(program.instructions[1].op, case.op, "callback selector resolves to its immediate palette operation")
     Assert.equal(#program.instructions, 1, "the counted callback frame is consumed exactly once")
     Assert.isNil(program.instructions[1].callback, "the synchronous operation has no runtime callback key")
+  end
+  for _, operands in ipairs({ { 74, 0 }, { 74, 2, 0, 1 } }) do
+    local invalid, reason = Sources.resolveSourceSelection("battle-animation-callback", operands)
+    Assert.isNil(invalid, "palette grayscale requires exactly one source operand")
+    Assert.equal(reason, "background palette grayscale callback requires one source operand")
   end
 end
 

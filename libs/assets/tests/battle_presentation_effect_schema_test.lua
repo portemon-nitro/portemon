@@ -29,7 +29,7 @@ end
 
 local function effectArtifact()
   return {
-    schema = "g4-battle-effect-v9",
+    schema = "g4-battle-effect-v10",
     key = "synthetic-effect-probe",
     catalogIdentity = "synthetic-catalog",
     program = {

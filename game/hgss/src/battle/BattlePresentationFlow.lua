@@ -97,6 +97,21 @@ function BattlePresentationFlow.isWild(view)
       return false
     end
   end
+  -- Fainted foes leave the active display before their replacement
+  -- enters, so a trainer view can carry no active foe while the battle
+  -- waits for replacements. The opposing participant controller still
+  -- names the encounter kind.
+  local participants = view.participants --[[@as table<integer, table<string, unknown>>?]]
+  if type(participants) == "table" then
+    for _, participant in ipairs(participants) do
+      if type(participant) == "table" then
+        local controller = participant.controller
+        if type(controller) == "string" and controller ~= "player" then
+          return controller == "wild"
+        end
+      end
+    end
+  end
   return true
 end
 

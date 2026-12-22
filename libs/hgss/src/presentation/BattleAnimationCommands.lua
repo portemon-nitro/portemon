@@ -1926,19 +1926,9 @@ local function handleClearBackgroundPlane(exec, _, index)
 end
 Handlers["clear-background-plane"] = handleClearBackgroundPlane
 
-local function handleCopyMainBackgroundPaletteToFadeBuffer(exec, _, index)
-  -- Native palette-buffer copies snapshot the background palette for a
-  -- later grayscale apply; the production renderer re-derives every
-  -- plane from source art each frame, so the copy carries no stored
-  -- content and journals its intent without scene state. The grayscale
-  -- apply below is the pixel-affecting half of the pair.
-  exec.note({ op = "copy-main-background-palette-to-fade-buffer", index = index })
-  exec.advance()
-  return "continue"
-end
-Handlers["copy-main-background-palette-to-fade-buffer"] = handleCopyMainBackgroundPaletteToFadeBuffer
-
 local function handleGrayscaleMainBackgroundFadeBuffer(exec, _, index)
+  -- BattleAnimFunc_SetBgPaletteGrayscale with a nonzero operand converts
+  -- the MAIN_BG palette buffer to grayscale.
   if not exec.writeCompositor("main", { paletteGrayscale = true }) then
     return "done"
   end
@@ -1947,6 +1937,20 @@ local function handleGrayscaleMainBackgroundFadeBuffer(exec, _, index)
   return "continue"
 end
 Handlers["grayscale-main-background-fade-buffer"] = handleGrayscaleMainBackgroundFadeBuffer
+
+local function handleRestoreMainBackgroundFromGrayscale(exec, _, index)
+  -- The zero-operand branch of BattleAnimFunc_SetBgPaletteGrayscale
+  -- restores the MAIN_BG palette from the unfaded buffer. The scene
+  -- consumer re-derives palette pixels from source art, so clearing the
+  -- grayscale flag is the pixel-affecting restore.
+  if not exec.writeCompositor("main", { paletteGrayscale = false }) then
+    return "done"
+  end
+  exec.note({ op = "restore-main-background-from-grayscale", index = index })
+  exec.advance()
+  return "continue"
+end
+Handlers["restore-main-background-from-grayscale"] = handleRestoreMainBackgroundFromGrayscale
 
 local function handleSubmitPresentationLayout(exec, instruction, index)
   -- Native ChangeBattlerPic always addresses the attacker picture: the

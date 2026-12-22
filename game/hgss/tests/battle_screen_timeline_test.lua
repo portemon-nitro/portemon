@@ -4606,6 +4606,55 @@ function T.wild_double_victory_music_waits_for_the_last_foe_reward()
   Assert.equal(music, 1, "the win track starts exactly once")
 end
 
+-- Trainer battles never play the wild win track: when both leads faint
+-- together the next battle packet awards experience while the fainted
+-- foe has left the active display and replacements are still pending,
+-- so the encounter kind must come from the participant, not from the
+-- empty foe list.
+function T.trainer_experience_during_replacement_wait_starts_no_victory_music()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  local function trainerView()
+    local view = openingView()
+    view.foes[1].controller = "trainer:3"
+    view.foeTrainers = { { participant = 3, classKey = "YOUNGSTER", name = "WHITNEY" } }
+    view.participants = {
+      { participant = 1, side = 1, controller = "player" },
+      { participant = 3, side = 2, controller = "trainer:3" },
+    }
+    return view
+  end
+  local before = trainerView()
+  timeline:reset(before)
+  timeline:intro(before, false)
+  local after = trainerView()
+  after.foes = {}
+  after.own[1].active = false
+  after.own[1].hp = 0
+  local reserve = copy(after.own[1])
+  reserve.combatant = 2
+  reserve.participant = 1
+  reserve.name = "RESERVE"
+  reserve.active = false
+  reserve.hp = 52
+  after.own[2] = reserve
+  local award = experiencePayload(2, false)
+  timeline:present(packet(1, { event("exp", award, { [1] = 0, [2] = 52, [3] = 0 }) }, after))
+  transcript(timeline, sounds, 6000)
+  Assert.isTrue(timeline:settled(), "the experience award drains")
+  for _, cue in ipairs(sounds.played) do
+    Assert.isTrue(
+      type(cue) ~= "table" or cue.kind ~= "music",
+      "a continuing trainer battle plays no victory music: " .. tostring(type(cue) == "table" and cue.symbol)
+    )
+  end
+end
+
 -- STATE_GET_EXP_START plays the wild win track before it checks the
 -- level: a living level-100 recipient still starts the victory music.
 function T.level_capped_recipient_still_starts_wild_victory_music()

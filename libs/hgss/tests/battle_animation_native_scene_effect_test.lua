@@ -278,17 +278,56 @@ end
 function T.palette_operations_land_on_the_main_engine()
   local scene, calls = recordingScene()
   local player, handle = runToCompletion({
-    { op = "copy-main-background-palette-to-fade-buffer" },
     { op = "grayscale-main-background-fade-buffer" },
+    { op = "restore-main-background-from-grayscale" },
     { op = "reset-blend-alpha" },
   }, scene)
   Assert.equal(player:status(handle), "complete", "the palette program completes")
   local main = compositorCalls(calls, "main")
-  -- The fade-buffer copy journals without scene state (every plane
-  -- re-derives from source art); the grayscale apply is the
-  -- pixel-affecting half the compositor consumes.
-  Assert.equal(#main, 1, "only the grayscale apply writes the main engine")
-  Assert.isTrue(main[1].patch.paletteGrayscale == true, "the grayscale flags the fade buffer")
+  -- Both source branches of BattleAnimFunc_SetBgPaletteGrayscale land
+  -- on the main compositor: the nonzero apply and the zero restore.
+  Assert.equal(#main, 2, "the apply and restore each write the main engine")
+  Assert.isTrue(main[1].patch.paletteGrayscale == true, "the grayscale apply flags the fade buffer")
+  Assert.isTrue(main[2].patch.paletteGrayscale == false, "the restore clears the grayscale flag")
+end
+
+function T.palette_grayscale_restores_the_battlefield_plane_on_restore()
+  local scene = BattleScene.new()
+  local helpers = collaborators(scene)
+  local player = assert(BattleAnimationPlayer.new({
+    scene = helpers.scene,
+    audio = helpers.audio,
+    resources = helpers.resources,
+    tasks = helpers.tasks,
+    services = { onNativeFrame = function() end },
+  }))
+  local handle = assert(player:start(
+    packet(),
+    programOf({
+      { op = "grayscale-main-background-fade-buffer" },
+      { op = "interpreter-wait", values = { 1 } },
+      { op = "restore-main-background-from-grayscale" },
+      { op = "reset-blend-alpha" },
+    })
+  ))
+  player:stepSourceTick({ tick = 1 })
+  local grayed = scene:animationFrame().main
+  Assert.isTrue(
+    grayed.compositor.paletteGrayscale == true,
+    "the grayscale apply flags the battlefield plane"
+  )
+  for tick = 2, 20 do
+    player:stepSourceTick({ tick = tick })
+    if player:status(handle) == "complete" then
+      break
+    end
+  end
+  Assert.equal(player:status(handle), "complete", "the palette program completes")
+  local restored = scene:animationFrame().main
+  Assert.isTrue(
+    restored.compositor.paletteGrayscale == false,
+    "the restore clears the grayscale flag on the battlefield plane"
+  )
 end
 
 function T.presentation_layouts_write_and_restore_the_attacker_picture()

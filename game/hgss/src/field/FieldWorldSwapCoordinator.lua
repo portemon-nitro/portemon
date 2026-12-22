@@ -400,18 +400,7 @@ function FieldWorldSwapCoordinator:commit(resolution, _, prepared)
   if runtime.gymMechanism ~= nil then
     runtime.gymMechanism:enterMap(runtimeMap)
   end
-  runtime.session:beginMapEntry()
-  if runtime.transition.coveredSwap then
-    -- A covered swap is a scripted warp: its foreground script resumes
-    -- the tick the warp completes and may immediately address
-    -- destination actors (the both-Farfetch'd return walks the Cut
-    -- master in). Retail creates the destination map objects inside
-    -- the warp task before that resume, so publish them at commit;
-    -- the map-entry controller's later actors stage re-enters the
-    -- same runtime map idempotently. An ordinary warp has no such
-    -- resuming script and keeps the staged entry order.
-    runtime.actors:enterMap(runtimeMap, runtime.eventState)
-  end
+  runtime.session:beginMapEntry(nil, { scriptedWarp = runtime.transition.coveredSwap == true })
   runtime:resetEncounterStepCounters()
   -- The roamer transition publishes with the committed destination: an
   -- ordinary warp records the route the player left and moves nothing, and

@@ -598,7 +598,9 @@ local function pageVisibleText(page, revealed)
       break
     end
     local record = token --[[@as table<string, unknown>]]
-    if record.kind == "glyph" then
+    if record.kind == "eos" then
+      break
+    elseif record.kind == "glyph" then
       if seen >= revealed then
         break
       end

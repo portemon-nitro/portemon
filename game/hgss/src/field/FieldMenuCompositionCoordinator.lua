@@ -663,11 +663,15 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   local function measureDisplay()
     return runtime.presentationDisplay
   end
+  local function entrySettled()
+    return runtime.session == nil or not runtime.session.mapEntryController:isActive()
+  end
   local lane = ScriptMapsService.new({
     transition = assert(runtime.transition, "menu-origin returns require the live transition"),
     loader = assert(runtime.mapLoader, "menu-origin returns require the map loader"),
     sourceMap = assert(runtime.runtimeMap, "menu-origin returns require the active map"),
     screen = assert(runtime.screenFade, "menu-origin returns cover the swap with the screen fade"),
+    entrySettled = entrySettled,
   })
   runtime.menuLaneWarps = lane
   -- The warp port always serves the live map: the lane instance keeps
