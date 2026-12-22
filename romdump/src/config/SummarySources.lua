@@ -79,7 +79,7 @@ SummarySources.fixedWindows = {
   { bg = "bg1", x = 0, y = 17, width = 7, height = 2, palette = 13, charBase = 0x147 },
   { bg = "bg1", x = 1, y = 22, width = 6, height = 2, palette = 13, charBase = 0x147 },
   { bg = "bg4", x = 25, y = 21, width = 5, height = 2, palette = 13, charBase = 0x153 },
-  { bg = "bg4", x = 18, y = 4, width = 6, height = 2, palette = 13, charBase = 0x169 },
+  { bg = "bg4", x = 18, y = 4, width = 6, height = 2, palette = 13, charBase = 0x15D },
   { bg = "bg4", x = 18, y = 6, width = 6, height = 2, palette = 13, charBase = 0x169 },
   { bg = "bg4", x = 18, y = 8, width = 8, height = 2, palette = 13, charBase = 0x175 },
   { bg = "bg1", x = 18, y = 11, width = 9, height = 2, palette = 13, charBase = 0x185 },
@@ -402,6 +402,7 @@ SummarySources.pictureAnchor = { x = 208, y = 104 }
 -- at the compiler boundary; runtime sees named templates only.
 SummarySources.textBanks = {
   summary = 302,
+  moveNames = 750,
   ribbons = 424,
   landmarks = 279,
   giftLandmarks = 281,
@@ -2249,6 +2250,33 @@ SummarySources.chromeResources = {
     paletteBank = 0,
     sequences = { ribbonCursor = 0, ribbonPagePrev = 4, ribbonPageNext = 5 },
   },
+  -- Persistent status icons use sprite template 20 (resource set 12,
+  -- main pane at (232, 58), palette bank 3): the animation sequence is
+  -- the PartyMonStatusIconId value 1..6. Pokerus-infected uses template
+  -- 72 (set 37, (228, 54), bank 1); shiny and pokerus-cured share set 23
+  -- (templates 52/53 at (252, 72)/(252, 132), bank 2).
+  statusIcons = {
+    resourceSet = 12,
+    paletteBank = 3,
+    sequences = {
+      paralysis = 1,
+      freeze = 2,
+      sleep = 3,
+      poison = 4,
+      burn = 5,
+      faint = 6,
+    },
+  },
+  pokerusInfected = {
+    resourceSet = 37,
+    paletteBank = 1,
+    sequences = { pokerusInfected = 0 },
+  },
+  shinyCured = {
+    resourceSet = 23,
+    paletteBank = 2,
+    sequences = { shiny = 0, pokerusCured = 1 },
+  },
 }
 
 -- Dynamic-chrome placement in native pixels, transcribed from the
@@ -2319,13 +2347,17 @@ SummarySources.chromeGeometry = {
     starXs = { 64, 80, 96, 112, 128 },
     modifierX = 80,
     rows = {
-      { stat = "speed", y = 48, modifierY = 32 },
+      { stat = "stamina", y = 48, modifierY = 32 },
       { stat = "power", y = 80, modifierY = 64 },
-      { stat = "skill", y = 112, modifierY = 96 },
-      { stat = "stamina", y = 144, modifierY = 128 },
+      { stat = "speed", y = 112, modifierY = 96 },
+      { stat = "skill", y = 144, modifierY = 128 },
       { stat = "jump", y = 176, modifierY = 160 },
     },
   },
+  status = { anchor = { x = 232, y = 58 } },
+  pokerus = { anchor = { x = 228, y = 54 } },
+  shiny = { anchor = { x = 252, y = 72 } },
+  pokerusCured = { anchor = { x = 252, y = 132 } },
   leaves = {
     anchors = {
       { x = 91, y = 182 },

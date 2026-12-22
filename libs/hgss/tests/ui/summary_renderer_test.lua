@@ -195,6 +195,9 @@ local function generatedLabels()
     slashSeparator = "/",
     dashes = "SYN-DASHES",
     dashesLong = "SYN-LONG-DASHES",
+    moveNone = "SYN-MOVE-NONE",
+    unknownValue = "???",
+    shinyLeaf = "SYN-SHINY-LEAF",
     powerLabel = "SYN-POWER",
     accuracyLabel = "SYN-ACCURACY",
     categoryLabel = "SYN-CATEGORY",
@@ -254,8 +257,10 @@ local function manifest()
       levelPrefix = { image = "syn/level-prefix.png", width = 16, height = 8 },
       ["hp-empty"] = { image = "syn/hp-empty.png", width = 8, height = 8 },
       ["hp-full"] = { image = "syn/hp-full.png", width = 8, height = 8 },
+      ["hp-partials"] = { image = "syn/hp-partials.png", width = 56, height = 8 },
       ["exp-empty"] = { image = "syn/exp-empty.png", width = 8, height = 8 },
       ["exp-full"] = { image = "syn/exp-full.png", width = 8, height = 8 },
+      ["exp-partials"] = { image = "syn/exp-partials.png", width = 56, height = 8 },
     },
     sprites = { ballIcons = { center = { x = 0, y = 0 }, icons = {} }, markings = {} },
     hitboxes = {
@@ -277,6 +282,7 @@ local function manifest()
         },
         empty = { image = "syn/hp-empty.png", width = 8, height = 8 },
         full = { image = "syn/hp-full.png", width = 8, height = 8 },
+        partials = { image = "syn/hp-partials.png", width = 56, height = 8 },
       },
       exp = {
         length = 56,
@@ -288,6 +294,7 @@ local function manifest()
         },
         empty = { image = "syn/exp-empty.png", width = 8, height = 8 },
         full = { image = "syn/exp-full.png", width = 8, height = 8 },
+        partials = { image = "syn/exp-partials.png", width = 56, height = 8 },
       },
     },
     pictures = {
@@ -462,7 +469,7 @@ local function facts(overrides)
     ribbons = {},
     performance = nil,
     indicators = {
-      status = "SYN-OK",
+      status = "ok",
       pokerus = "none",
       markings = { false, false, false, false, false, false },
       leaves = { false, false, false, false, false },
@@ -502,10 +509,10 @@ end
 ---@return table<string, unknown>[] five performance rows in display order
 local function performanceRows()
   return {
-    { stat = "speed", base = 5, min = 0, max = 10, stars = 7, tone = "above", modifier = 0 },
-    { stat = "power", base = 5, min = 0, max = 10, stars = 5, tone = "base", modifier = 0 },
-    { stat = "skill", base = 5, min = 0, max = 10, stars = 3, tone = "below", modifier = 0 },
     { stat = "stamina", base = 5, min = 0, max = 10, stars = 6, tone = "above", modifier = 0 },
+    { stat = "power", base = 5, min = 0, max = 10, stars = 5, tone = "base", modifier = 0 },
+    { stat = "speed", base = 5, min = 0, max = 10, stars = 7, tone = "above", modifier = 0 },
+    { stat = "skill", base = 5, min = 0, max = 10, stars = 3, tone = "below", modifier = 0 },
     { stat = "jump", base = 5, min = 0, max = 10, stars = 4, tone = "below", modifier = 0 },
   }
 end
@@ -871,7 +878,7 @@ function T.info_and_memo_draw_through_named_roles_with_generated_copy()
   local textRoles = assert(assert(family.text, "the family carries text").roles, "text carries roles")
   Assert.isTrue(roleMatches(blockLines[1].palette, textRoles.ordinary), "the first run keeps its ink")
   Assert.isTrue(roleMatches(blockLines[2].palette, textRoles.dark), "the second run keeps its ink")
-  assertRoleValue(textCalls, sub.dexNumber, "SYN-DEX-025", family)
+  assertRoleValue(textCalls, sub.dexNumber, "SYN-DEX-025", family, family.text.roles.dark)
   assertRoleValue(textCalls, sub.speciesName, "SYN-SPECIES", family)
   assertRoleValue(textCalls, sub.otName, "SYN-OT", family, family.text.roles.female)
   assertRoleValue(textCalls, sub.idNumber, "SYN-ID-12345", family)
@@ -1469,7 +1476,7 @@ function T.hp_bar_tints_follow_filled_pixels_not_tiles()
     renderer:drawPane(openStatus(facts({ skills = barSkills(pixels) }), "skills"), "main", bundle)
     local tints = {}
     for _, draw in ipairs(graphics.draws) do
-      if draw.image == realized["hp-full"] then
+      if draw.image == realized["hp-full"] or draw.image == realized["hp-partials"] then
         local color = assert(draw.color, "bar draws carry their tint")
         tints[#tints + 1] = string.format("%g,%g,%g,%g", color[1], color[2], color[3], color[4])
       end
@@ -2058,10 +2065,10 @@ end
 function T.performance_stars_and_modifier_markers_follow_their_facts()
   local family, sourced = sourcedFamily()
   local rows = {
-    { stat = "speed", base = 5, min = 0, max = 10, stars = 7, tone = "above", modifier = 2 },
-    { stat = "power", base = 5, min = 0, max = 10, stars = 5, tone = "base", modifier = 0 },
-    { stat = "skill", base = 5, min = 0, max = 10, stars = 3, tone = "below", modifier = -1 },
     { stat = "stamina", base = 5, min = 0, max = 3, stars = 2, tone = "below", modifier = 0 },
+    { stat = "power", base = 5, min = 0, max = 10, stars = 5, tone = "base", modifier = 0 },
+    { stat = "speed", base = 5, min = 0, max = 10, stars = 7, tone = "above", modifier = 2 },
+    { stat = "skill", base = 5, min = 0, max = 10, stars = 3, tone = "below", modifier = -1 },
     { stat = "jump", base = 5, min = 0, max = 10, stars = 0, tone = "below", modifier = 0 },
   }
   local record = facts({ performance = rows })
@@ -2141,7 +2148,7 @@ function T.shiny_leaves_and_crown_render_on_the_info_main_pane_only()
   local crownAnchor = assert(leafRoles.crownAnchor, "leaves carry the crown anchor")
   local function indicatorsWith(crown, slots)
     return {
-      status = "SYN-OK",
+      status = "ok",
       pokerus = "none",
       markings = { false, false, false, false, false, false },
       leaves = slots,
@@ -2457,22 +2464,16 @@ function T.sampled_frames_hold_prefix_and_loop_origins_with_visual_offsets()
   Assert.equal(leafHits, 1, "single-frame playbacks draw once at any tick")
 end
 
-function T.performance_pane_draws_one_sheen_sparkle_per_projected_count()
+function T.performance_pane_never_fabricates_sheen_sparkles()
   local family = manifest()
-  local function sparkleCount(contest)
-    local record = facts({ performance = performanceRows(), contest = contest })
-    local graphics = drawWithChrome(family, record, "performance", "main", { spriteTick = 0 })
-    local count = 0
-    for _, rectangle in ipairs(graphics.rectangles) do
-      if rectangle.w ~= SummaryRenderer.PANE_WIDTH then
-        count = count + 1
-      end
-    end
-    return count
+  local record = facts({ performance = performanceRows(), contest = { sheen = 255, sheenSparkles = 12 } })
+  local graphics = drawWithChrome(family, record, "performance", "main", { spriteTick = 0 })
+  for _, rectangle in ipairs(graphics.rectangles) do
+    Assert.isTrue(
+      rectangle.w == SummaryRenderer.PANE_WIDTH and rectangle.h == SummaryRenderer.PANE_HEIGHT,
+      "the performance pane draws no fabricated sparkle rectangles"
+    )
   end
-  Assert.equal(sparkleCount({ sheen = 0, sheenSparkles = 0 }), 0, "no sheen draws no sparkles")
-  Assert.equal(sparkleCount({ sheen = 255, sheenSparkles = 12 }), 12, "full sheen draws twelve sparkles")
-  Assert.equal(sparkleCount({ sheen = 128, sheenSparkles = 6 }), 6, "mid sheen draws its truncated sparkle count")
 end
 
 return { tests = T }

@@ -12,6 +12,7 @@ local T = {}
 local function facts(overrides)
   local record = {
     itemKey = "POTION",
+    pocket = "items",
     preventToss = false,
     registerable = false,
     registered = false,
@@ -58,6 +59,10 @@ function T.toss_follows_the_source_toss_metadata()
   Assert.isFalse(
     has(BagActionPolicy.actionsFor(facts({ preventToss = true })), "toss"),
     "a protected item never offers to toss"
+  )
+  Assert.isFalse(
+    has(BagActionPolicy.actionsFor(facts({ pocket = "tmhm", pocketOrdering = "native_id" })), "toss"),
+    "the TM/HM pocket withholds toss even when the item allows it"
   )
 end
 
@@ -157,6 +162,7 @@ local function fieldFacts(overrides)
     directUse = nil,
     canHold = true,
     isHm = false,
+    isJohtoBall = false,
     pocket = "medicine",
     featureReason = nil,
     preventToss = false,
@@ -397,6 +403,14 @@ function T.field_give_needs_holdable_non_hm_item_or_stationery()
   Assert.isTrue(
     has(BagActionPolicy.actionsForField(fieldFacts({ useKind = "machine", isHm = false })), "give"),
     "an ordinary teachable disk stays giveable"
+  )
+  Assert.isFalse(
+    has(BagActionPolicy.actionsForField(fieldFacts({ pocket = "balls", isBall = true, isJohtoBall = true })), "give"),
+    "a Johto Ball is never offered as Give"
+  )
+  Assert.isTrue(
+    has(BagActionPolicy.actionsForField(fieldFacts({ pocket = "balls", isBall = true, isJohtoBall = false })), "give"),
+    "an ordinary Ball remains giveable"
   )
 end
 

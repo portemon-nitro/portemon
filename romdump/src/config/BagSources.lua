@@ -463,6 +463,11 @@ BagSources.messages = {
     tossConfirm = { bank = 10, index = 55 },
     tossResult = { bank = 10, index = 54 },
     selectedItem = { bank = 10, index = 43 },
+    -- TM/HM Use messages (BagApp_UseTMHMTask): the boot line, then the
+    -- move-named teach confirmation that precedes the Yes/No prompt.
+    tmBoot = { bank = 10, index = 59 },
+    hmBoot = { bank = 10, index = 60 },
+    teachConfirm = { bank = 10, index = 61 },
     -- The one-pocket selection refusal (mode 6): the selected berry
     -- names itself through the item slot, as selectedItem does for
     -- eligible rows.

@@ -793,6 +793,11 @@ local function collectEntries(paths, presentation)
         keys[#keys + 1] = "cancelFace"
       end
       return keys
+    elseif state == "machine_use" then
+      local keys = browseLayers(targetPocket)
+      keys[#keys + 1] = "overlay:action:" .. targetPocket
+      keys[#keys + 1] = "cancelFace"
+      return keys
     elseif state == "move_select" then
       local keys = { "background:move:" .. targetPocket .. ":" .. count }
       if origin ~= "none" then
@@ -1235,6 +1240,10 @@ function BagRenderer:_drawStateBackground(state, pocket, presentation)
     drawBrowseLayers()
     keys = { "overlay:" .. base .. ":" .. pocket }
     cancelAt = base == "action"
+  elseif state == "machine_use" then
+    drawBrowseLayers()
+    keys = { "overlay:action:" .. pocket }
+    cancelAt = true
   elseif state == "move_select" then
     keys = { "background:move:" .. pocket .. ":" .. count }
     local originKey = moveOriginKey(presentation)
@@ -1309,6 +1318,7 @@ local INTERACTIVE_LAYERS = {
   sale_ack = { cells = false, browseFocus = false, moveFocus = false, page = false, cancelLabel = false },
   toss_confirm = { cells = false, browseFocus = false, moveFocus = false, page = false, cancelLabel = false },
   toss_ack = { cells = false, browseFocus = false, moveFocus = false, page = false, cancelLabel = false },
+  machine_use = { cells = false, browseFocus = false, moveFocus = false, page = false, cancelLabel = false },
 }
 
 -- Resolves the visible dynamic layers for a presentation state. An unknown
@@ -1627,6 +1637,7 @@ function BagRenderer:_drawLowerMessage(presentation)
   local windowKey = (
     state == "toss_confirm"
     or state == "toss_ack"
+    or state == "machine_use"
     or state == "sale_result"
     or state == "sale_refusal"
     or state == "sale_ack"
@@ -1770,6 +1781,10 @@ function BagRenderer:_drawInteractive(presentation, icons, content, palettes)
   elseif state == "toss_confirm" or state == "toss_ack" then
     -- The acknowledgement carries no interactive widgets beyond the
     -- retained panel, the result message, and the open prompt.
+    self:_drawSelectedItemPanel(presentation, icons, iconImage, palettes.item)
+    self:_drawLowerMessage(presentation)
+    self:_drawTossPrompt(presentation)
+  elseif state == "machine_use" then
     self:_drawSelectedItemPanel(presentation, icons, iconImage, palettes.item)
     self:_drawLowerMessage(presentation)
     self:_drawTossPrompt(presentation)

@@ -1498,6 +1498,21 @@ local function openReminderScene(scope)
   local cacheFs = GeneratedCacheFixture.reader(versionId)
   local manifest = PokemonCareCache.loadReminderManifest(cacheFs)
   local imagePaths = PokemonCareCache.referencedReminderPaths(manifest)
+  local MoveIconCache = require("libs.assets.src.MoveIconCache")
+  local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
+  local moveIcons = MoveIconCache.loadManifest(cacheFs)
+  for _, path in ipairs(MoveIconCache.referencedPaths(moveIcons)) do
+    imagePaths[#imagePaths + 1] = path
+  end
+  local promptManifest = assert(cacheFs:loadLua(FieldUiAssetCache.manifestPath()), "the field-UI manifest is published")
+  local shape = assert(promptManifest.yesNoPrompt.shapes.compact)
+  for _, row in ipairs({ "yes", "no" }) do
+    for _, state in ipairs({ "normal", "selected" }) do
+      local visual = assert(shape[row][state])
+      local asset = assert(promptManifest.assets[visual.asset])
+      imagePaths[#imagePaths + 1] = assert(asset.image)
+    end
+  end
   local portraits = cacheFs:loadLua(MonCache.portraitManifestPath())
   local entries = assert(type(portraits) == "table" and portraits.entries, "the portrait family is published")
   local selector = MonCache.portraitSelector("PIDGEY", 0, "male", false)
@@ -1537,6 +1552,8 @@ local function openReminderScene(scope)
     window = window,
     fontDef = {},
     frameIndex = 0,
+    moveIcons = moveIcons,
+    promptManifest = promptManifest,
   })
   return { manifest = manifest, images = images, renderer = renderer, recorded = recorded }
 end
@@ -1673,21 +1690,37 @@ function T.the_reminder_prints_its_source_message_columns(scope)
   )
   scene.recorded.texts = {}
   -- The reminder reads its own eleven-id column: index 1 is the source's
-  -- "Should the move ... be remembered?" prompt.
+  -- "Should the move ... / be remembered?" two-line prompt.
   local reminder = reminderSnapshot({ mode = "relearn", message = 1 })
   drawReminder(scope, scene.renderer, reminder, 512, 384)
-  local remembered = assert(scene.recorded.texts[#scene.recorded.texts], "the reminder line prints")
-  Assert.isTrue(remembered.text:find("remember", 1, true) ~= nil, "the reminder column prints its own prompt")
-  Assert.isTrue(remembered.text:find("Tackle", 1, true) ~= nil, "the reminder prompt names the selected move")
+  local rows = {}
+  for _, entry in ipairs(scene.recorded.texts) do
+    rows[#rows + 1] = entry.text
+  end
+  local joined = table.concat(rows, "|")
+  Assert.isTrue(joined:find("remember", 1, true) ~= nil, "the reminder column prints its own prompt")
+  Assert.isTrue(joined:find("Tackle", 1, true) ~= nil, "the reminder prompt names the selected move")
+  local firstRow, secondRow = nil, nil
+  for _, entry in ipairs(scene.recorded.texts) do
+    if entry.text:find("Tackle", 1, true) ~= nil then
+      firstRow = entry
+    elseif entry.text:find("remembered", 1, true) ~= nil and firstRow ~= nil then
+      secondRow = entry
+    end
+  end
+  Assert.notNil(firstRow, "the first prompt row prints")
+  Assert.notNil(secondRow, "the second prompt row prints")
+  Assert.equal(secondRow.y - firstRow.y, 16, "compiled line breaks step one 16px text row")
   Assert.isNil(scene.renderer:lineText(99, tutor), "an unknown source line prints nothing")
 end
 
--- The yes/no prompt draws the source's two answer boxes with the held answer
--- highlighted, inside the compiled prompt rectangles.
+-- The yes/no prompt draws the shared compact YES/NO button art at the source
+-- prompt rectangles: the selected answer uses its selected visual, and no
+-- blank framed prompt boxes are drawn.
 function T.the_reminder_confirmation_draws_the_source_prompt(scope)
   local scene = openReminderScene(scope)
   local manifest = scene.manifest
-  drawReminder(
+  local noSelected = drawReminder(
     scope,
     scene.renderer,
     reminderSnapshot({ question = { kind = "teach", selection = "no" }, message = 1 }),
@@ -1695,20 +1728,39 @@ function T.the_reminder_confirmation_draws_the_source_prompt(scope)
     384
   )
   local boxes = scene.recorded.windows
-  local sawYes = false
-  local sawNo = false
   for _, entry in ipairs(boxes) do
-    if entry.box.x == manifest.windows.promptYes.x and entry.box.y == manifest.windows.promptYes.y then
-      sawYes = true
+    Assert.isFalse(
+      entry.box.x == manifest.windows.promptYes.x and entry.box.y == manifest.windows.promptYes.y,
+      "the prompt no longer draws a framed yes box"
+    )
+    Assert.isFalse(
+      entry.box.x == manifest.windows.promptNo.x and entry.box.y == manifest.windows.promptNo.y,
+      "the prompt no longer draws a framed no box"
+    )
+  end
+  scene.recorded.focus = {}
+  local yesSelected = drawReminder(
+    scope,
+    scene.renderer,
+    reminderSnapshot({ question = { kind = "teach", selection = "yes" }, message = 1 }),
+    512,
+    384
+  )
+  local differs = false
+  for y = 0, noSelected:getHeight() - 1 do
+    for x = 0, noSelected:getWidth() - 1 do
+      local nr, ng, nb, na = noSelected:getPixel(x, y)
+      local yr, yg, yb, ya = yesSelected:getPixel(x, y)
+      if nr ~= yr or ng ~= yg or nb ~= yb or na ~= ya then
+        differs = true
+        break
+      end
     end
-    if entry.box.x == manifest.windows.promptNo.x and entry.box.y == manifest.windows.promptNo.y then
-      sawNo = true
+    if differs then
+      break
     end
   end
-  Assert.isTrue(sawYes, "the prompt draws its yes box at the source rectangle")
-  Assert.isTrue(sawNo, "the prompt draws its no box at the source rectangle")
-  local focus = assert(scene.recorded.focus[#scene.recorded.focus], "the held answer is highlighted")
-  Assert.equal(focus.y, manifest.windows.promptNo.y + 4, "the highlight follows the held answer")
+  Assert.isTrue(differs, "the selected answer draws a different compact prompt visual")
 end
 
 local suite = GraphicsSmoke.suite(T, { tags = { "mons", "hatch", "trade", "move-relearner" } })

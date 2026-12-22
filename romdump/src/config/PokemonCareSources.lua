@@ -257,6 +257,15 @@ PokemonCareSources.relearnerArt = {
   main = { char = 1, screen = 4, palette = 0 },
   sub = { char = 1, screen = 2, palette = 0 },
   buttons = { char = 1, screen = 3, palette = 0 },
+  scrollArrows = {
+    char = 6,
+    palette = 5,
+    cell = 7,
+    animation = 8,
+    sequences = { down = 0, up = 4 },
+    width = 40,
+    height = 24,
+  },
   windows = {
     { key = "categoryLabel", x = 17, y = 4, width = 6, height = 2 },
     { key = "powerLabel", x = 17, y = 6, width = 6, height = 2 },

@@ -271,7 +271,7 @@ function T.nested_reminder_presents_the_child_summary_while_it_owns_input()
         { move = "SAND_ATTACK", pp = 15, ppUps = 0 },
         { move = "QUICK_ATTACK", pp = 30, ppUps = 0 },
       },
-      subject = { speciesKey = "BULBASAUR", form = 0, gender = "male", shiny = false },
+      subject = { speciesKey = "BULBASAUR", speciesName = "BULBASAUR", form = 0, gender = "male", shiny = false },
     },
     catalog = catalog,
     audio = {},

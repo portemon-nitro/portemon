@@ -815,6 +815,13 @@ local function drawBar(scope, ruleName, pixels)
   end
   local emptyHandle = visualHandle(scope, ruleName .. "-empty")
   local fullHandle = visualHandle(scope, ruleName .. "-full")
+  local partials = visualImage(scope, ruleName .. "-partials")
+  local partialsHandle = visualHandle(scope, ruleName .. "-partials")
+  local partialsWidth = nil
+  if partials ~= nil then
+    local partialRecord = assert(scope.manifest.visuals[ruleName .. "-partials"], "partial bar visual is declared")
+    partialsWidth = assert(partialRecord.width, "partial bar visuals carry their width")
+  end
   local tile = 8
   local tiles = math.floor(length / tile)
   local filled = math.floor(pixels / tile)
@@ -843,14 +850,19 @@ local function drawBar(scope, ruleName, pixels)
         graphics.setColor(red, green, blue, alpha)
       end
     elseif index == filled and partial > 0 then
-      if tint ~= nil then
-        local r, g, b = normalizeColor(tint)
-        graphics.setColor(r, g, b, 1)
-      end
-      local quad = graphics.newQuad(0, 0, partial, tile, tile, tile)
-      drawSampled(graphics, fullHandle, full, quad, x, originY)
-      if tint ~= nil then
-        graphics.setColor(red, green, blue, alpha)
+      if partials ~= nil and partialsWidth ~= nil then
+        if tint ~= nil then
+          local r, g, b = normalizeColor(tint)
+          graphics.setColor(r, g, b, 1)
+        end
+        local quad = graphics.newQuad((partial - 1) * tile, 0, tile, tile, partialsWidth, tile)
+        drawSampled(graphics, partialsHandle, partials, quad, x, originY)
+        if tint ~= nil then
+          graphics.setColor(red, green, blue, alpha)
+        end
+      else
+        local quad = graphics.newQuad(0, 0, partial, tile, tile, tile)
+        drawSampled(graphics, fullHandle, full, quad, x, originY)
       end
     else
       drawSampled(graphics, emptyHandle, empty, nil, x, originY)
@@ -973,7 +985,8 @@ local function drawInfo(scope, facts)
     scope,
     groupWindow(manifest, "info", "sub", "dexNumber"),
     tostring(assert(info.dexText, "info carries dex text")),
-    "center"
+    "center",
+    inkRole(manifest, identity.shiny == true and "female" or "dark")
   )
   drawWindowLine(
     scope,
@@ -1010,9 +1023,24 @@ end
 ---@param scope SummaryRenderer.DrawScope
 ---@param facts table<string, unknown>
 local function drawMemo(scope, facts)
-  local window = groupWindow(scope.manifest, "info", "main", "memoBody")
+  local manifest = scope.manifest
+  local window = groupWindow(manifest, "info", "main", "memoBody")
   local memo = assert(facts.memo, "facts carry their memo")
   drawMemoRuns(scope, window, assert(memo.blocks, "memos carry their line blocks"))
+  local indicators = assert(facts.indicators, "facts carry their indicators")
+  local hasLeaf = indicators.crown == true
+  if not hasLeaf and type(indicators.leaves) == "table" then
+    for _, earned in ipairs(indicators.leaves) do
+      if earned then
+        hasLeaf = true
+        break
+      end
+    end
+  end
+  if hasLeaf then
+    local aux = groupWindow(manifest, "info", "main", "memoAuxLine")
+    drawWindowLine(scope, aux, labelText(manifest, "shinyLeaf"), "left", inkRole(manifest, "dark"))
+  end
 end
 
 -- The SKILLS main pane: current and maximum health around their
@@ -1279,9 +1307,17 @@ end
 local function drawMoveRow(scope, window, move)
   local manifest = scope.manifest
   if move == nil then
+    drawWindowLine(scope, window, labelText(manifest, "moveNone"), "left", nil, { x = MOVE_NAME_X, y = MOVE_NAME_Y })
     local dashes = labelText(manifest, "dashes")
-    drawWindowLine(scope, window, dashes, "left", nil, { x = MOVE_NAME_X, y = MOVE_NAME_Y })
-    drawWindowLine(scope, window, dashes, "center", nil, { y = SummaryRenderer.LINE_STEP })
+    local width = lineWidth(scope, dashes)
+    drawWindowLine(
+      scope,
+      window,
+      dashes,
+      "left",
+      nil,
+      { x = MOVE_PP_CENTER_X - math.floor(width / 2), y = SummaryRenderer.LINE_STEP }
+    )
     return
   end
   drawWindowLine(
@@ -1432,6 +1468,15 @@ local function drawMoves(scope, status, facts, tick)
   end
   if picking and facts.prospectiveMove ~= nil and not confirming then
     drawMoveRow(scope, groupWindow(manifest, "skills", "sub", "prospectiveRow"), facts.prospectiveMove)
+  elseif picking and status.pickerCancelRow == true and not confirming then
+    drawWindowLine(
+      scope,
+      groupWindow(manifest, "skills", "sub", "prospectiveRow"),
+      labelText(manifest, "cancelButton"),
+      "left",
+      nil,
+      { x = MOVE_NAME_X, y = MOVE_NAME_Y }
+    )
   end
   if confirming then
     -- PokemonSummary_ShowForgetLabel prints the focus caption in the footer
@@ -1529,36 +1574,6 @@ local function drawLeafCrown(scope, facts, tick)
   end
 end
 
--- The sheen sparkles above the main-pane picture: one pip per
--- projected sparkle. The generated family carries no sparkle sprite,
--- so the count itself is the display; absent contest facts draw none.
----@param scope SummaryRenderer.DrawScope
----@param facts table<string, unknown>
-local function drawSheenSparkles(scope, facts)
-  local contest = facts.contest
-  if contest == nil then
-    return
-  end
-  assert(type(contest) == "table", "contest facts arrive as a record")
-  local sparkles = assert(contest.sheenSparkles, "contest facts carry their sparkle count")
-  assert(
-    type(sparkles) == "number" and sparkles % 1 == 0 and sparkles >= 0 and sparkles <= 12,
-    "sparkle counts stay within the source dozen"
-  )
-  ---@cast sparkles integer
-  if sparkles == 0 then
-    return
-  end
-  local graphics = scope.graphics
-  local red, green, blue, alpha = currentColor(graphics)
-  graphics.setColor(1, 1, 0.85, 1)
-  local anchor = SummaryRenderer.PICTURE_ANCHOR
-  for index = 1, sparkles do
-    graphics.rectangle("fill", anchor.x - 30 + (index - 1) * 5, anchor.y - 48, 3, 3)
-  end
-  graphics.setColor(red, green, blue, alpha)
-end
-
 -- The PERFORMANCE main pane: one generated name per contest row in
 -- presentation order, then five star positions per row plus the
 -- signed modifier marker. Positions past the row maximum draw
@@ -1575,7 +1590,6 @@ local function drawPerformance(scope, facts, tick)
     return
   end
   assert(type(rows) == "table", "performance rows arrive as records")
-  drawSheenSparkles(scope, facts)
   local manifest = scope.manifest
   for _, stat in ipairs({ "speed", "power", "skill", "stamina", "jump" }) do
     drawWindowLine(
@@ -1800,7 +1814,7 @@ local function drawHeader(scope, facts)
     nil,
     { nickname = assert(identity.displayName, "identities carry a display name") }
   )
-  if facts.isEgg ~= true then
+  if facts.isEgg ~= true and identity.noPrintGender ~= true then
     if identity.gender == "male" then
       drawFixedLabel(scope, "nickname", "genderMale", "male", nil, "right")
     elseif identity.gender == "female" then
@@ -1909,6 +1923,42 @@ local function drawGroupLabels(scope, group, pane, facts, status)
   end
 end
 
+-- Persistent status, pokerus, shiny and cured markers on the main pane:
+-- the source status sprite shows the condition icon (or the infected
+-- pokerus icon in its place while healthy), shiny and cured markers sit
+-- at the right edge, and eggs show none of them.
+---@param scope SummaryRenderer.DrawScope
+---@param facts table<string, unknown>
+---@param tick integer non-negative animation tick
+local function drawIndicators(scope, facts, tick)
+  if facts.isEgg == true then
+    return
+  end
+  local indicators = assert(facts.indicators, "facts carry their indicators")
+  assert(type(indicators) == "table", "indicators arrive as a record")
+  local sprites = assert(scope.manifest.sprites, "indicators need their sprite roles")
+  assert(type(sprites) == "table", "sprite roles arrive as a record")
+  local status = indicators.status
+  local pokerus = indicators.pokerus
+  if pokerus == "active" and (status == "ok" or status == "custom") then
+    local role = assert(sprites.pokerus, "sprite roles carry the pokerus marker")
+    drawAnimation(scope, assert(role.animation, "pokerus names its animation"), "pokerus", role.anchor, tick)
+  elseif type(status) == "string" and status ~= "ok" and status ~= "custom" then
+    local role = assert(sprites.status, "sprite roles carry status icons")
+    local animations = assert(role.animations, "status icons carry their animations")
+    local animation = assert(animations[status], "status animation covers " .. status)
+    drawAnimation(scope, animation, "status icon", role.anchor, tick)
+  end
+  if indicators.shiny == true then
+    local role = assert(sprites.shiny, "sprite roles carry the shiny marker")
+    drawAnimation(scope, assert(role.animation, "shiny names its animation"), "shiny", role.anchor, tick)
+  end
+  if pokerus == "cured" then
+    local role = assert(sprites.pokerusCured, "sprite roles carry the cured marker")
+    drawAnimation(scope, assert(role.animation, "cured names its animation"), "cured", role.anchor, tick)
+  end
+end
+
 -- Draws one native pane: the condition-selected backdrop, the pane role
 -- content for the current group, the current picture on main, and state
 -- sprites. Every text role uses its window palette, alignment, and
@@ -1947,6 +1997,7 @@ function SummaryRenderer:drawPane(status, pane, assets)
     drawGroupLabels(scope, group, pane, facts, status)
     local tick = animationTick(status)
     if pane == "main" then
+      drawIndicators(scope, facts, tick)
       drawPicture(scope, status)
       if group == "info" then
         drawMemo(scope, facts)

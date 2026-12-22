@@ -63,7 +63,7 @@ end
 local SNAPSHOT_KEYS =
   "contest,contextKey,iconKey,identity,indicators,info,isEgg,memo,moves,performance,pictureKey,portraitSelector,revision,ribbons,roster,skills,slot,slotCount"
 local MOVE_ROW_KEYS = "accuracyText,category,description,key,kind,moveSlot,name,powerText,pp,ppMax,ppUps,type"
-local DISPLAY_ORDER = { "speed", "power", "skill", "stamina", "jump" }
+local DISPLAY_ORDER = { "stamina", "power", "speed", "skill", "jump" }
 local SOURCE_INDEX = { power = 0, skill = 1, speed = 2, jump = 3, stamina = 4 }
 local BOUNDARY_SCORES = {
   -121,

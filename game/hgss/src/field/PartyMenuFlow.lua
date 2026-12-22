@@ -31,6 +31,7 @@ local PAGE = {
   BAG_PICK_HELD = "bag_pick_held",
   PARTY_BROWSE = "party_browse",
   PARTY_ITEM_TARGET = "party_item_target",
+  PARTY_REVIVE_ALL = "party_revive_all",
   PARTY_GIVE_TARGET = "party_give_target",
   APRICORN_BOX = "apricorn_box",
   UNOWN_REPORT = "unown_report",
@@ -523,6 +524,26 @@ function PartyMenuFlow:_openPage(page, continuation)
       effect = self._effect,
     })
   end
+  if page == PAGE.PARTY_REVIVE_ALL then
+    local cont = assert(continuation, "the revive-all page opens for its captured item")
+    local itemKey = assert(cont.itemKey, "the revive-all page carries its item key")
+    return PartyScreenState.new({
+      service = self._mons,
+      manifest = assets.partyManifest,
+      actionPolicy = flowPartyPolicy(assets.partyManifest),
+      uiManifest = assets.uiManifest,
+      context = "revive_all",
+      canCancel = false,
+      item = {
+        key = itemKey,
+        bagRevision = assert(cont.bagRevision, "the revive-all page carries its bag revision"),
+      },
+      measureDisplay = measureDisplay,
+      prepareIcons = self._prepareIcons,
+      cancelIconPreparation = self._cancelIconPreparation,
+      effect = self._effect,
+    })
+  end
   if page == PAGE.PARTY_ITEM_TARGET or page == PAGE.PARTY_GIVE_TARGET then
     local cont = assert(continuation, "target pages open for a captured item")
     local itemKey = assert(cont.itemKey, "target pages carry the item key")
@@ -890,6 +911,52 @@ function PartyMenuFlow:_directUse(itemKey)
   return nil
 end
 
+-- Starts the source Sacred Ash sequence: the request commits every fainted
+-- non-egg slot in one domain publication and one bag spend, then the party
+-- controller visits each slot with its own revived message and HP animation.
+---@param continuation table<string, unknown>
+function PartyMenuFlow:_startReviveAll(continuation)
+  if not self:_continuationCurrent(continuation) then
+    self:_rewind(continuation)
+    return
+  end
+  local itemKey = assert(continuation.itemKey, "the revive-all continuation names its item")
+  local request = {
+    kind = "use_item",
+    slot = 0,
+    partyRevision = assert(continuation.partyRevision, "the revive-all continuation carries its party revision"),
+    bagRevision = assert(continuation.bagRevision, "the revive-all continuation carries its bag revision"),
+    item = itemKey,
+  }
+  local decision = self._partyActions:preview(request)
+  if decision.kind == "stale" then
+    self:_rewind(continuation)
+    return
+  end
+  self._closingBeats = {}
+  if decision.kind ~= "ready" then
+    local completion = self:_useCompletion({ kind = decision.kind }, 0, itemKey)
+    completion.continues = true
+    self:_completeParty(completion)
+    return
+  end
+  local outcome = self._partyActions:commit(request)
+  if outcome.kind ~= "changed" then
+    if outcome.kind == "stale" then
+      self._closingBeats = nil
+      self:_rewind(continuation)
+      return
+    end
+    local completion = self:_useCompletion({ kind = outcome.kind }, 0, itemKey)
+    completion.continues = true
+    self:_completeParty(completion)
+    return
+  end
+  local completion = self:_useCompletion(outcome, 0, itemKey)
+  completion.continues = true
+  self:_completeParty(completion)
+end
+
 -- Routes a bag intent into its party target page with a captured
 -- continuation. The launching batch stays with the retired bag child.
 ---@param intent table<string, unknown>
@@ -933,6 +1000,17 @@ function PartyMenuFlow:_routeBagIntent(intent)
   end
   if intent.kind == "use" and self:_directUse(itemKey) ~= nil then
     self:_routeDirectItem(itemKey)
+    return
+  end
+  if intent.kind == "use" and self:_useKind(itemKey) == "revive_all" then
+    self:_replace(PAGE.PARTY_REVIVE_ALL, {
+      root = self._root,
+      returnPage = PAGE.BAG_BROWSE,
+      operation = "use",
+      itemKey = itemKey,
+      bagRevision = assert(intent.bagRevision, "bag intents snapshot the bag revision"),
+      partyRevision = self._mons:partyRevision(),
+    })
     return
   end
   local operation = intent.kind == "use" and "use" or "give"
@@ -1479,9 +1557,25 @@ function PartyMenuFlow:_useCompletion(outcome, slot, itemKey)
       displayName = displayName,
       quantities = { amount },
     }
-  elseif textKey == "revived" or textKey == "sacred_ash" then
+  elseif textKey == "revived" then
     completion.sound = "SEQ_SE_DP_KAIFUKU"
     completion.message = { templateKey = "revived", displayName = displayName }
+  elseif textKey == "sacred_ash" then
+    completion.sound = "SEQ_SE_DP_KAIFUKU"
+    local slots = assert(feedback.slots, "sacred ash feedback visits its slots")
+    assert(type(slots) == "table" and #slots > 0, "sacred ash feedback names its revived slots")
+    local slotMessages = {}
+    for _, entry in ipairs(slots) do
+      local revivedSlot = assert(entry.slot, "sacred ash feedback names its slot")
+      slotMessages[#slotMessages + 1] = {
+        slot = revivedSlot,
+        message = {
+          templateKey = "revived",
+          displayName = Mon.displayName(self._mons:partyMon(revivedSlot), self._mons:catalog()),
+        },
+      }
+    end
+    completion.slotMessages = slotMessages
   elseif textKey == "status_cured" then
     completion.sound = "SEQ_SE_DP_KAIFUKU"
     completion.message = { templateKey = "statusCured", displayName = displayName }
@@ -2965,6 +3059,14 @@ function PartyMenuFlow:updateFixed(uiInput)
     return
   end
   self._terminalChildStatus = nil
+  if self._page == PAGE.PARTY_REVIVE_ALL then
+    local continuation = assert(self._continuation, "the revive-all page carries its continuation")
+    if continuation.reviveStarted ~= true then
+      continuation.reviveStarted = true
+      self:_startReviveAll(continuation)
+      return
+    end
+  end
   local child = assert(self._child, "the flow owns one active child")
   self._lastChildStatus = child:status()
   child:updateFixed(uiInput)

@@ -258,6 +258,7 @@ function SummaryScreenState.new(opts)
     showMemberCursor = subjectPort == nil and opts.mode == "summary",
     allowReorder = opts.mode == "summary",
     allowCancel = opts.allowCancel,
+    showMonButtons = subjectPort ~= nil and opts.mode == "summary",
   }
   if opts.mode == "summary" then
     local function reorderThroughCommand(slot, a, b, revision)
@@ -383,6 +384,13 @@ local function classifyTouchBox(key)
   if member ~= nil then
     return { kind = "member", slot = tonumber(member) }
   end
+  local selector = lower:match("selectorpair(%d+)$")
+  if selector ~= nil then
+    local index = tonumber(selector)
+    if index == 0 or index == 1 then
+      return { kind = "monButton", direction = index == 0 and -1 or 1 }
+    end
+  end
   local move = lower:match("moverow(%d+)$")
   if move ~= nil then
     return { kind = "move", index = tonumber(move) }, "skills"
@@ -437,21 +445,70 @@ function SummaryScreenState:resolveLayout()
         { top = top, bottom = bottom, left = left, right = right, target = target, affinity = affinity }
     end
   end
+  -- Root controls always outrank the overlapping panel boxes they share
+  -- pixels with (the skills-page tabs overlap moveWideRow).
+  local function priority(target)
+    local kind = target.kind
+    if kind == "group" or kind == "return" then
+      return 1
+    end
+    if kind == "member" or kind == "monButton" then
+      return 2
+    end
+    if kind == "move" or kind == "ribbon" or kind == "ribbonPage" then
+      return 3
+    end
+    return 4
+  end
+  for index, entry in ipairs(boxes) do
+    entry.order = index
+    entry.priority = priority(entry.target)
+  end
+  table.sort(boxes, function(a, b)
+    if a.priority ~= b.priority then
+      return a.priority < b.priority
+    end
+    return a.order < b.order
+  end)
+  local subjectPort = self._subjectPort
+  local function active(entry, status)
+    local target = entry.target
+    local kind = target.kind
+    local mode = type(status) == "table" and status.mode or nil
+    local phase = type(status) == "table" and status.phase or nil
+    if kind == "group" then
+      return mode == "summary" and phase == "root"
+    elseif kind == "member" then
+      return subjectPort == nil and mode == "summary" and phase == "root"
+    elseif kind == "monButton" then
+      return subjectPort ~= nil and mode == "summary" and phase == "root"
+    elseif kind == "move" then
+      return mode == "move_pick"
+        or (mode == "summary" and (phase == "root" or phase == "move_detail" or phase == "move_reorder"))
+    elseif kind == "skillsWideRow" then
+      return mode == "summary" and phase == "move_detail"
+    elseif kind == "moveWideRow" then
+      return mode == "move_pick" and (phase == "root" or phase == "picker_confirm")
+    elseif kind == "ribbon" then
+      return mode == "summary" and (phase == "root" or phase == "ribbon_detail")
+    elseif kind == "ribbonPage" then
+      return mode == "summary" and phase == "ribbon_detail"
+    end
+    return kind == "return"
+  end
   local function hitTest(x, y)
-    local group = nil
+    local status = nil
     local controller = self._controller
     if controller ~= nil then
-      local status = controller:status()
-      if type(status) == "table" and type(status.group) == "string" then
-        group = status.group
-      end
+      status = controller:status()
     end
+    local group = type(status) == "table" and status.group or nil
     for _, entry in ipairs(boxes) do
       if entry.affinity ~= nil and entry.affinity ~= group then
         -- A state-bound box stays inert outside its native group so the
         -- overlapping skills and performance regions resolve to the live
         -- state instead of the first compiled box.
-      elseif x >= entry.left and x < entry.right and y >= entry.top and y < entry.bottom then
+      elseif active(entry, status) and x >= entry.left and x < entry.right and y >= entry.top and y < entry.bottom then
         return entry.target
       end
     end

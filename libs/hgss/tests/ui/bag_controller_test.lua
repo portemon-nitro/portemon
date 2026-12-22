@@ -893,6 +893,7 @@ local function fieldController(bag, cursor, context)
     moveByNativeId = function(_, nativeId)
       assert(type(nativeId) == "number", "move lookup names its native identity")
       return {
+        name = "TEST MOVE",
         moveType = "NORMAL",
         category = "physical",
         basePp = 35,
@@ -984,6 +985,64 @@ function T.field_use_emits_a_value_intent_and_stops_the_batch()
   Assert.isNil(control:takeIntent(), "the intent drains exactly once")
   Assert.isNil(control:takeResult(), "an intent is not a terminal close")
   Assert.equal(bag:quantity("POTION"), 3, "emitting an intent mutates nothing")
+end
+
+-- TM/HM Use confirms through two source messages and the shared yes/no
+-- prompt before the party target opens: No returns to browsing untouched,
+-- Yes emits the original Use intent; HMs use their own boot line.
+local function openMachineUse(itemKey)
+  local bag = service()
+  Assert.isTrue(bag:add(itemKey, 1), "setup stocks the machine")
+  local cursor = BagCursor.new()
+  cursor:setPocket("tmhm")
+  cursor:setPosition("tmhm", 0)
+  local control = fieldController(bag, cursor, "field")
+  control:updateFixed({})
+  openFieldMenu(control)
+  chooseActionSlot(control, 0)
+  settleFeedback(control)
+  Assert.equal(control:status().state, "machine_use", "machine Use starts its confirmation")
+  Assert.isNil(control:takeIntent(), "the first message withholds the party intent")
+  return control, bag
+end
+
+function T.field_tm_use_confirms_with_boot_teach_and_prompt_before_intent()
+  local control, bag = openMachineUse("TM01")
+  control:updateFixed({})
+  local boot = assert(control:status().lowerMessage, "the boot line prints")
+  Assert.isTrue(boot.visibleText:find("Booted up a TM", 1, true) ~= nil, "the TM boot line shows")
+  control:updateFixed({ { type = "confirm" } })
+  control:updateFixed({})
+  local teach = assert(control:status().lowerMessage, "the teach confirmation prints")
+  Assert.isTrue(teach.visibleText:find("TEST MOVE", 1, true) ~= nil, "the teach prompt names the move")
+  control:updateFixed({})
+  local prompt = assert(control:status().yesNoPrompt, "the yes/no prompt opens after the teach line")
+  Assert.equal(prompt.selected, "yes", "the prompt preselects Yes")
+  control:updateFixed({ navigate("down") })
+  Assert.equal(assert(control:status().yesNoPrompt).selected, "no", "down toggles to No")
+  control:updateFixed({ { type = "confirm" } })
+  settlePromptChoice(control)
+  Assert.equal(control:status().state, "browsing", "No returns to the bag")
+  Assert.isNil(control:takeIntent(), "No emits no party intent")
+  Assert.equal(bag:quantity("TM01"), 1, "No consumes nothing")
+end
+
+function T.field_hm_use_confirms_then_emits_the_use_intent()
+  local control, bag = openMachineUse("HM01")
+  control:updateFixed({})
+  local boot = assert(control:status().lowerMessage, "the HM boot line prints")
+  Assert.isTrue(boot.visibleText:find("Booted up an HM", 1, true) ~= nil, "the HM boot line shows")
+  control:updateFixed({ { type = "confirm" } })
+  control:updateFixed({})
+  control:updateFixed({})
+  Assert.notNil(control:status().yesNoPrompt, "the teach prompt opens after the message")
+  control:updateFixed({ { type = "confirm" } })
+  settlePromptChoice(control)
+  local intent = assert(control:takeIntent(), "Yes emits the party use intent")
+  Assert.equal(intent.kind, "use")
+  Assert.equal(intent.item, "HM01")
+  Assert.equal(control:status().state, "browsing", "the bag returns to browsing while the party opens")
+  Assert.equal(bag:quantity("HM01"), 1, "the bag does not consume before teaching")
 end
 
 function T.field_give_emits_a_value_intent()
@@ -2117,6 +2176,15 @@ local function saleTemplates()
     movePrompt = text("move"),
     tossConfirm = text("toss?"),
     tossResult = text("tossed"),
+    tmBoot = text("booted TM"),
+    hmBoot = text("booted HM"),
+    teachConfirm = {
+      segments = {
+        { kind = "text", value = "It contained " },
+        { kind = "move" },
+        { kind = "text", value = "." },
+      },
+    },
     escapeRopeHaveFollower = text("with you"),
     escapeRopeNotNow = text("not now"),
     escapeRopeNotHere = {

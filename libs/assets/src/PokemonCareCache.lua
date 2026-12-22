@@ -215,6 +215,11 @@ function PokemonCareCache.referencedReminderPaths(manifest)
     local surface = assert(manifest[key], "the reminder manifest carries its " .. key .. " surface") --[[@as table]]
     paths[#paths + 1] = assert(surface.image, "the reminder surface carries its staged image") --[[@as string]]
   end
+  local arrows = assert(manifest.scrollArrows, "the reminder manifest carries its scroll arrows") --[[@as table]]
+  for _, key in ipairs({ "up", "down" }) do
+    local arrow = assert(arrows[key], "the reminder manifest carries its " .. key .. " arrow") --[[@as table]]
+    paths[#paths + 1] = assert(arrow.image, "the reminder arrow carries its staged image") --[[@as string]]
+  end
   table.sort(paths)
   return paths
 end

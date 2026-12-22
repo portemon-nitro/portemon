@@ -278,6 +278,10 @@ local function reminderManifest()
     main = { image = image, width = 256, height = 256 },
     sub = { image = image, width = 256, height = 256 },
     buttons = { image = image, width = 512, height = 256 },
+    scrollArrows = {
+      up = { image = image, width = 40, height = 24 },
+      down = { image = image, width = 40, height = 24 },
+    },
     windows = {
       categoryLabel = box(136, 32, 48, 16),
       powerLabel = box(136, 48, 48, 16),

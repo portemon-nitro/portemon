@@ -686,6 +686,27 @@ end
 
 -- A cycle whose last decrement reaches zero without an already-zero Egg
 -- requests no hatch: only an Egg already waiting triggers the source walk.
+function T.hatched_subject_keys_its_species_by_catalog_key_not_display_name()
+  local MonCatalog = require("libs.mons.src.MonCatalog")
+  local root = CatalogFixture.buildAssetRoot()
+  root.species.PICHU.name = "PICHUX"
+  local catalog = MonCatalog.new(root, CatalogFixture.makeItemCatalog())
+  local world = fixture(catalog)
+  Assert.isTrue(world.mons:giveEgg({ species = "PICHU", locationOffset = 14 }), "the party takes one Egg")
+  stageMon(world, 0, function(mon)
+    mon.friendship = 0
+  end)
+  for _ = 1, 255 do
+    world.service:noteCommittedStep()
+  end
+  local hatch = assert(world.service:activeHatch(), "the zero-friendship Egg requests its hatch")
+  Assert.equal(hatch.subject.species, "PICHU", "the subject preserves its native species identity")
+  Assert.equal(hatch.subject.speciesKey, "PICHU", "the generated identity stays the catalog key")
+  Assert.equal(hatch.subject.speciesName, "PICHUX", "the display name survives separately")
+  world.service:finishHatch()
+  world.service:releaseHatch()
+end
+
 function T.a_cycle_that_only_reaches_zero_requests_no_hatch()
   local world = fixture()
   Assert.isTrue(world.mons:giveEgg({ species = "PICHU", locationOffset = 14 }), "the party takes its first Egg")

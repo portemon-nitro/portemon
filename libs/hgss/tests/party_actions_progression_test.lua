@@ -131,6 +131,28 @@ function T.learning_fills_free_slots_and_replaces_full_sets()
   Assert.equal(mons:partyMon(0).moves[2].move, "SYNTHESIS")
 end
 
+function T.learn_move_refuses_replacing_an_hm_slot()
+  local mons, bag, actions = openServices()
+  mons:setMove(0, 0, "CUT")
+  local before = mons:partyMon(0).moves
+  local revision = mons:partyRevision()
+  local outcome = actions:commit(request(mons, bag, {
+    kind = "learn_move",
+    move = "SYNTHESIS",
+    moveSlot = 0,
+    expectedOldMove = "CUT",
+  }))
+  Assert.equal(outcome.kind, "protected", "the domain learn path refuses replacing an HM move")
+  Assert.equal(mons:partyRevision(), revision, "the refusal publishes nothing")
+  Assert.equal(mons:partyMon(0).moves[1].move, before[1].move, "the moveset stays untouched")
+  Assert.equal(actions:commit(request(mons, bag, {
+    kind = "learn_move",
+    move = "SYNTHESIS",
+    moveSlot = 1,
+    expectedOldMove = before[2].move,
+  })).kind, "changed", "ordinary replacements still publish")
+end
+
 function T.evolution_items_spend_only_with_the_published_evolution()
   local mons, bag, actions, catalog = openServices()
   Assert.isTrue(bag:add("FIRE_STONE", 1))

@@ -819,6 +819,7 @@ function ItemCatalogCompiler.compileCatalog(romFs, opts)
         preventToss = decoded.preventToss,
         selectable = decoded.selectable,
         isBall = ItemSources.ballItemIds[nativeId] == true,
+        isJohtoBall = ItemSources.johtoBallItemIds[nativeId] == true,
         friendshipBoost = decoded.holdEffect == ItemSources.HOLD_EFFECT_FRIENDSHIP_UP,
         icon = key,
         isHm = isHm,

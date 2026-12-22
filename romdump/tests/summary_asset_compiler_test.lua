@@ -229,6 +229,7 @@ local function validBar(length)
     },
     empty = barVisual("bar-empty"),
     full = barVisual("bar-full"),
+    partials = barVisual("bar-partials"),
   }
 end
 

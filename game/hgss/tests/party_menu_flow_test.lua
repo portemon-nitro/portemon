@@ -170,6 +170,17 @@ local function bagManifest()
             { kind = "text", value = "?" },
           },
         },
+        tmBoot = { segments = { { kind = "text", value = "Booted up a TM." } } },
+        hmBoot = { segments = { { kind = "text", value = "Booted up an HM." } } },
+        teachConfirm = {
+          segments = {
+            { kind = "text", value = "It contained\n" },
+            { kind = "move" },
+            { kind = "text", value = ".\nTeach " },
+            { kind = "move" },
+            { kind = "text", value = "\nto a Pokémon?" },
+          },
+        },
         tossConfirm = {
           segments = {
             { kind = "text", value = "Toss " },
@@ -464,8 +475,9 @@ local function driveToAction(rig, id)
       drive(rig, { { type = "confirm" } })
       -- Activation latches behind feedback before the semantic transition
       -- runs, so settle until the menu leaves or the flow changes pages.
-      return driveUntil(rig, "the chosen action", 30, function(current)
+      return driveUntil(rig, "the chosen action", 60, function(current)
         return current.page ~= "bag_browse"
+          or (current.child ~= nil and current.child.state == "machine_use")
       end)
     end
     local node = assert(child.actionNode, "the menu exposes its node")
@@ -585,13 +597,27 @@ end
 
 -- The Party child owns the replacement text, prompt, and result. Bag
 -- callers return only after feedback; Party callers remain in that child.
-local function answerYes(rig)
+local function openPartyPrompt(rig)
   settleParty(rig)
-  drive(rig, { { type = "confirm" } }) -- acknowledge the generated replacement question
-  drive(rig, {}) -- arm the prompt after the message handoff
-  drive(rig, { { type = "navigate", direction = "down" } })
+  for _ = 1, 60 do
+    local status = liveStatus(rig)
+    local child = status.child
+    if child ~= nil and child.state == "confirm" and child.prompt ~= nil then
+      return status
+    end
+    if child ~= nil and child.state == "message" then
+      drive(rig, { { type = "confirm" } })
+    else
+      rig.flow:updateFixed({})
+    end
+  end
+  error("the party replacement prompt never opened", 0)
+end
+
+local function answerYes(rig)
+  openPartyPrompt(rig)
   drive(rig, { { type = "confirm" } })
-  local status = driveUntil(rig, "the held-item result or safe Bag return", 30, function(current)
+  local status = driveUntil(rig, "the held-item result or safe Bag return", 60, function(current)
     return current.page == "bag_browse" or (current.child ~= nil and current.child.state == "message")
   end)
   if status.page == "bag_browse" then
@@ -609,18 +635,18 @@ local function answerYes(rig)
 end
 
 local function answerNo(rig)
-  settleParty(rig)
-  drive(rig, { { type = "confirm" } }) -- acknowledge the generated replacement question
-  drive(rig, {}) -- arm the prompt after the message handoff
-  local status = drive(rig, { { type = "cancel" } })
+  openPartyPrompt(rig)
+  drive(rig, { { type = "navigate", direction = "down" } })
+  drive(rig, { { type = "confirm" } })
+  local status = driveUntil(rig, "the declined held-item return", 60, function(current)
+    return current.page == "bag_browse" or current.page == "party_browse"
+  end)
   if status.page == "party_browse" then
     return driveUntil(rig, "ordinary Party browse", 10, function(current)
       return current.child ~= nil and current.child.state == "browse"
     end)
   end
-  return driveUntil(rig, "the originating Bag", 30, function(current)
-    return current.page == "bag_browse"
-  end)
+  return status
 end
 
 local function injureLead(rig, amount)
@@ -1620,8 +1646,8 @@ function T.tests.bag_give_to_an_occupied_holder_asks_before_any_change(context)
     status = drive(rig, {})
     Assert.equal(
       status.child.prompt and status.child.prompt.selected,
-      "no",
-      "the replacement question defaults to its safe answer"
+      "yes",
+      "the replacement question opens on the source yes default"
     )
     Assert.equal(rig.mons:partyMon(0).heldItem, "CHERI_BERRY", "asking publishes nothing yet")
     Assert.equal(rig.mons:partyRevision(), partyRevision, "asking publishes no party revision")
@@ -1948,10 +1974,7 @@ end
 -- Answers the held-item replacement question with Yes and settles until
 -- the exchange resolves to visible feedback or a silent return.
 local function answerYesAndSettle(rig)
-  settleParty(rig)
-  drive(rig, { { type = "confirm" } }) -- acknowledge the generated replacement question
-  drive(rig, {}) -- arm the prompt after the message handoff
-  drive(rig, { { type = "navigate", direction = "down" } })
+  openPartyPrompt(rig)
   drive(rig, { { type = "confirm" } })
 end
 
@@ -2331,8 +2354,10 @@ function T.tests.evolution_stone_target_stamps_able_and_unable(context)
   drive(rig, { { type = "navigate", direction = "right" } })
   drive(rig, { { type = "navigate", direction = "right" } })
   drive(rig, { { type = "confirm" } })
-  local eggStatus = untilChildState(rig, "message")
-  Assert.equal(partyChild(eggStatus).message.templateKey, "noEffect", "confirming the egg reports the retail refusal")
+  local eggStatus = liveStatus(rig)
+  Assert.equal(eggStatus.page, "party_item_target", "the stamped egg confirmation stays on the target")
+  Assert.equal(partyChild(eggStatus).state, "choosing_item_target", "the shared input refusal keeps the target open")
+  Assert.isNil(partyChild(eggStatus).message, "the egg refusal shows no message")
   Assert.equal(rig.bag:quantity("FIRE_STONE"), 1, "the egg refusal consumes nothing")
   rig.flow:dispose()
 end
@@ -2379,10 +2404,13 @@ function T.tests.rare_candy_full_move_set_decline_keeps_the_moves_and_still_evol
   drive(rig, { { type = "confirm" } })
   local status = askToDeleteAMove(rig)
   Assert.equal(partyChild(status).message.templateKey, "learnMove", "a full set asks to delete a move")
-  drive(rig, { { type = "cancel" } })
+  drive(rig, { { type = "navigate", direction = "down" } })
+  drive(rig, { { type = "confirm" } })
+  for _ = 1, 12 do
+    rig.flow:updateFixed({})
+  end
   status = untilChildState(rig, "confirm")
   Assert.equal(partyChild(status).message.templateKey, "stopTeach", "declining asks whether to stop")
-  drive(rig, { { type = "navigate", direction = "up" } })
   drive(rig, { { type = "confirm" } })
   status = untilChildState(rig, "message")
   Assert.equal(partyChild(status).message.templateKey, "didNotLearn")
@@ -2428,7 +2456,6 @@ function T.tests.rare_candy_picked_move_is_forgotten_then_learned_before_evolvin
   drive(rig, { { type = "confirm" } })
   local status = askToDeleteAMove(rig)
   local learning = partyChild(status).message.moveNames[1]
-  drive(rig, { { type = "navigate", direction = "up" } })
   drive(rig, { { type = "confirm" } })
   local promptStatus = untilChildState(rig, "message")
   Assert.equal(
@@ -2521,7 +2548,6 @@ function T.tests.rare_candy_aborts_a_stale_replacement_after_the_forgot_message(
   drive(rig, { { type = "confirm" } })
   drive(rig, { { type = "confirm" } })
   askToDeleteAMove(rig)
-  drive(rig, { { type = "navigate", direction = "up" } })
   drive(rig, { { type = "confirm" } })
   local promptStatus = untilChildState(rig, "message")
   Assert.equal(
@@ -2629,11 +2655,14 @@ end
 -- protected picker; declining or backing out asks whether to stop and
 -- leaves everything untouched; accepting reports the forgotten and
 -- learned moves in order before the bag returns.
-local function teachRig(versionId, species)
+local function teachRig(versionId, species, configureRoot)
   local ItemCatalog = require("libs.items.src.ItemCatalog")
   local MonCatalog = require("libs.mons.src.MonCatalog")
   local itemRoot = ItemFixture.buildAssetRoot()
   itemRoot.items.TM01.tmhmMoveNativeId = 331
+  if configureRoot ~= nil then
+    configureRoot(itemRoot)
+  end
   local itemCatalog = ItemCatalog.new(itemRoot)
   local catalog = MonCatalog.new(CatalogFixture.buildAssetRoot(), itemCatalog)
   local mons = HgssMonService.new({
@@ -2689,7 +2718,27 @@ local function openMachineTarget(rig)
   drive(rig, {})
   drive(rig, { { type = "confirm" } })
   local status = driveToAction(rig, "use")
-  Assert.equal(status.page, "party_item_target", "machine Use opens the party target page")
+  Assert.equal(status.page, "bag_browse", "machine Use stays in the Bag for its confirmation")
+  Assert.equal(assert(status.child).state, "machine_use", "machine Use starts its confirmation")
+  for _ = 1, 300 do
+    status = liveStatus(rig)
+    if status.page == "party_item_target" then
+      break
+    end
+    local child = assert(status.child, "the Bag stays live during machine use")
+    if child.state == "machine_use" then
+      if child.yesNoPrompt ~= nil then
+        drive(rig, { { type = "confirm" } })
+      elseif child.lowerMessage ~= nil then
+        drive(rig, { { type = "confirm" } })
+      else
+        rig.flow:updateFixed({})
+      end
+    else
+      rig.flow:updateFixed({})
+    end
+  end
+  Assert.equal(liveStatus(rig).page, "party_item_target", "confirmed machine Use opens the party target page")
   return settleParty(rig)
 end
 
@@ -2728,7 +2777,6 @@ local function acknowledgeTeachMessage(rig)
 end
 
 local function answerTeachYes(rig)
-  drive(rig, { { type = "navigate", direction = "up" } })
   drive(rig, { { type = "confirm" } })
   -- Yes to the delete question prints the forget prompt (msg 60) before
   -- the picker opens; settle until it appears, then acknowledge it
@@ -2771,12 +2819,10 @@ function T.tests.tm_teach_target_lists_compat_stamps_and_keeps_teach_prompt(cont
   drive(rig, { { type = "navigate", direction = "right" } })
   drive(rig, { { type = "navigate", direction = "right" } })
   drive(rig, { { type = "confirm" } })
-  local eggStatus = untilChildState(rig, "message")
-  Assert.equal(
-    partyChild(eggStatus).message.templateKey,
-    "noEffect",
-    "confirming the egg reports the retail refusal, not incompatibility"
-  )
+  local eggStatus = liveStatus(rig)
+  Assert.equal(eggStatus.page, "party_item_target", "the stamped egg confirmation stays on the target")
+  Assert.equal(partyChild(eggStatus).state, "choosing_item_target", "the shared input refusal keeps the target open")
+  Assert.isNil(partyChild(eggStatus).message, "the egg refusal shows no message")
   Assert.equal(rig.bag:quantity("TM01"), 1, "the egg refusal consumes nothing")
   rig.flow:dispose()
 end
@@ -2878,7 +2924,8 @@ function T.tests.tm_decline_forget_asks_stop_then_leaves_without_consuming(conte
   openMachineTarget(rig)
   drive(rig, { { type = "confirm" } })
   openTeachQuestion(rig, "learnMove")
-  drive(rig, { { type = "cancel" } })
+  drive(rig, { { type = "navigate", direction = "down" } })
+  drive(rig, { { type = "confirm" } })
   openTeachQuestion(rig, "stopTeach")
   answerTeachYes(rig)
   local status = untilChildState(rig, "message")
@@ -2907,9 +2954,11 @@ function T.tests.tm_stop_no_returns_to_learn_question(context)
   openMachineTarget(rig)
   drive(rig, { { type = "confirm" } })
   openTeachQuestion(rig, "learnMove")
-  drive(rig, { { type = "cancel" } })
+  drive(rig, { { type = "navigate", direction = "down" } })
+  drive(rig, { { type = "confirm" } })
   openTeachQuestion(rig, "stopTeach")
-  drive(rig, { { type = "cancel" } })
+  drive(rig, { { type = "navigate", direction = "down" } })
+  drive(rig, { { type = "confirm" } })
   openTeachQuestion(rig, "learnMove")
   Assert.equal(liveStatus(rig).page, "party_item_target", "re-asking stays on the target screen")
   Assert.equal(rig.bag:quantity("TM01"), 1, "re-asking consumes nothing")
@@ -2931,7 +2980,6 @@ function T.tests.tm_accept_forget_reports_both_beats_then_bag(context)
   openMachineTarget(rig)
   drive(rig, { { type = "confirm" } })
   openTeachQuestion(rig, "learnMove")
-  drive(rig, { { type = "navigate", direction = "up" } })
   drive(rig, { { type = "confirm" } })
   local promptStatus = untilChildState(rig, "message")
   Assert.equal(
@@ -3144,6 +3192,133 @@ function T.tests.pp_picker_cancel_returns_to_target_without_publishing(context)
   Assert.equal(partyChild(status).state, "choosing_item_target", "backing out resumes target selection")
   Assert.equal(rig.mons:partyMon(0).moves[1].pp, 10, "backing out restores nothing")
   Assert.equal(rig.bag:quantity("ETHER"), 1, "backing out consumes nothing")
+  rig.flow:dispose()
+end
+
+local function sacredAshRig(versionId, species)
+  return teachRig(versionId, species, function(root)
+    root.items["ITEM_44"] = nil
+    root.items.SACRED_ASH = {
+      nativeId = 44,
+      price = 200,
+      pocket = "medicine",
+      name = "Sacred Ash",
+      nameIndefinite = "some Sacred Ash",
+      namePlural = "Sacred Ashes",
+      description = "Sacred Ash description",
+      preventToss = false,
+      selectable = true,
+      isBall = false,
+      friendshipBoost = false,
+      icon = "SACRED_ASH",
+      isHm = false,
+      canHold = true,
+      heldFormEffect = "none",
+      fieldUseFunc = 1,
+      partyUse = { kind = "revive_all" },
+    }
+  end)
+end
+
+local function faintSlots(rig, slotsToFaint)
+  local updates = {}
+  for _, slot in ipairs(slotsToFaint) do
+    local mon = rig.mons:partyMon(slot)
+    mon.condition.currentHp = 0
+    updates[#updates + 1] = { slot = slot, mon = mon }
+  end
+  local prepared, reason = rig.mons:preparePartyChanges(rig.mons:partyRevision(), updates)
+  Assert.isNil(reason, "fainting the setup party must prepare cleanly")
+  assert(prepared).publish()
+end
+
+local function useSacredAsh(rig)
+  rig.cursor:setPocket("medicine")
+  rig.cursor:setPosition("medicine", 0)
+  drive(rig, {})
+  drive(rig, { { type = "confirm" } })
+  local status = driveToAction(rig, "use")
+  Assert.equal(status.page, "party_revive_all", "Sacred Ash bypasses the target picker")
+  return status
+end
+
+local function reviveMessage(rig, expectedName)
+  return driveUntil(rig, "the revived message for " .. tostring(expectedName), 200, function(current)
+    return current.page == "party_revive_all"
+      and current.child ~= nil
+      and current.child.state == "message"
+      and current.child.message ~= nil
+      and current.child.message.templateKey == "revived"
+      and (expectedName == nil or current.child.message.displayName == expectedName)
+  end)
+end
+
+function T.tests.sacred_ash_visits_every_fainted_slot_with_its_own_message(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = sacredAshRig(versions[1], { "CHIKORITA", "TOTODILE" })
+  faintSlots(rig, { 0, 1 })
+  Assert.isTrue(rig.bag:add("SACRED_ASH", 1), "the fixture must stock a sacred ash")
+  local partyRevision = rig.mons:partyRevision()
+  local bagRevision = rig.bag:revision()
+  useSacredAsh(rig)
+  local active = driveUntil(rig, "the revive-all reveal", 200, function(current)
+    return current.page == "party_revive_all"
+      and current.child ~= nil
+      and current.child.preparationState == "ready"
+      and current.child.state == "item_use_anim"
+  end)
+  Assert.equal(active.child.context, "revive_all", "the party opens directly in the revive-all context")
+  Assert.equal(rig.bag:quantity("SACRED_ASH"), 0, "one Sacred Ash is consumed for the whole party")
+  Assert.equal(rig.mons:partyRevision(), partyRevision + 1, "the whole party publishes one revision")
+  Assert.equal(rig.bag:revision(), bagRevision + 1, "the bag publishes one revision for the single spend")
+  local first = reviveMessage(rig, "CHIKORITA")
+  Assert.equal(first.child.message.templateKey, "revived", "the first fainted slot reports its revival")
+  drive(rig, { { type = "confirm" } })
+  local second = reviveMessage(rig, "TOTODILE")
+  Assert.equal(second.child.message.templateKey, "revived", "the next fainted slot reports its own revival")
+  Assert.notNil(second.child.message.displayName, "the second revived message names its slot")
+  drive(rig, { { type = "confirm" } })
+  driveUntil(rig, "the originating bag after Sacred Ash", 200, function(current)
+    return current.page == "bag_browse"
+  end)
+  Assert.isNil(rig.flow:takeResult(), "the Sacred Ash round trip reports no terminal result")
+  rig.flow:dispose()
+end
+
+function T.tests.sacred_ash_with_no_fainted_slots_reports_no_effect_without_consuming(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = sacredAshRig(versions[1], { "CHIKORITA" })
+  Assert.isTrue(rig.bag:add("SACRED_ASH", 1), "the fixture must stock a sacred ash")
+  local partyRevision = rig.mons:partyRevision()
+  local bagRevision = rig.bag:revision()
+  useSacredAsh(rig)
+  local status = driveUntil(rig, "the Sacred Ash no-effect message", 200, function(current)
+    return current.page == "party_revive_all"
+      and current.child ~= nil
+      and current.child.state == "message"
+      and current.child.message ~= nil
+      and current.child.message.templateKey == "noEffect"
+  end)
+  Assert.equal(status.child.message.templateKey, "noEffect", "a healthy party reports no effect")
+  Assert.equal(rig.bag:quantity("SACRED_ASH"), 1, "the no-effect path consumes no Sacred Ash")
+  Assert.equal(rig.mons:partyRevision(), partyRevision, "the no-effect path publishes no party revision")
+  Assert.equal(rig.bag:revision(), bagRevision, "the no-effect path publishes no bag revision")
+  drive(rig, { { type = "confirm" } })
+  driveUntil(rig, "the originating bag after the refusal", 200, function(current)
+    return current.page == "bag_browse"
+  end)
   rig.flow:dispose()
 end
 

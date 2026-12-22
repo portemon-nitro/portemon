@@ -63,6 +63,7 @@ local function projectSlot(service, registrationSlot, itemKey, quantity, monCata
     description = definition.description,
     icon = definition.icon,
     registrationSlot = registrationSlot,
+    isHm = definition.isHm == true,
   }
   if definition.tmhmMoveNativeId ~= nil then
     assert(
@@ -79,7 +80,9 @@ local function projectSlot(service, registrationSlot, itemKey, quantity, monCata
       "TM/HM move carries display facts"
     )
     assert(type(move.description) == "string", "TM/HM move carries its description")
+    assert(type(move.name) == "string" and move.name ~= "", "TM/HM move carries its display name")
     slot.moveSummary = {
+      name = move.name,
       moveType = move.moveType,
       category = move.category,
       pp = move.basePp,

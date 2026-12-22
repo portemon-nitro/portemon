@@ -59,6 +59,8 @@ function T.catalogs_reject_malformed_item_records()
     obsolete_gift_scalar = { naturalGiftPower = 120 },
     invalid_price = { price = 65536 },
     text_ball = { isBall = "yes" },
+    text_johto_ball = { isJohtoBall = "yes" },
+    johto_non_ball = { isJohtoBall = true, isBall = false },
     negative_id = { nativeId = -1 },
     past_range_id = { nativeId = 537 },
     fractional_id = { nativeId = 4.5 },

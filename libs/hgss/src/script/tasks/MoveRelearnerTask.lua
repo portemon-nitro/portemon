@@ -85,7 +85,8 @@ local function lessonRequest(request, ctx)
     gender = "male"
   end
   local subject = {
-    speciesKey = assert(species.name, "a catalog species carries its generated identity"),
+    speciesKey = assert(mon.species, "a stored mon carries its catalog species key"),
+    speciesName = assert(species.name, "a catalog species carries its display name"),
     form = assert(mon.form, "a stored mon carries its form"),
     gender = gender,
     shiny = Personality.shiny(

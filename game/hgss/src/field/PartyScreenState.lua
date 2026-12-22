@@ -152,7 +152,8 @@ function PartyScreenState.new(opts)
       or context == "give_target"
       or context == "give_resume"
       or context == "daycare_store"
-      or context == "npc_trade",
+      or context == "npc_trade"
+      or context == "revive_all",
     "the party screen requires a named context"
   )
   local targetPromptKey = opts.targetPromptKey

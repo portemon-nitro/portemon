@@ -298,6 +298,17 @@ local function semanticText()
         { kind = "text", value = "?" },
       },
     },
+    tmBoot = { segments = { { kind = "text", value = "Booted up a TM." } } },
+    hmBoot = { segments = { { kind = "text", value = "Booted up an HM." } } },
+    teachConfirm = {
+      segments = {
+        { kind = "text", value = "It contained\n" },
+        { kind = "move" },
+        { kind = "text", value = ".\nTeach " },
+        { kind = "move" },
+        { kind = "text", value = "\nto a Pokémon?" },
+      },
+    },
     tossConfirm = {
       segments = {
         { kind = "text", value = "Toss " },

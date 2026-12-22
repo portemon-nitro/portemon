@@ -967,6 +967,50 @@ local function compileReminderSurface(archive, charData, palette, screenMember, 
   return stageImage(PokemonCareCache.reminderDir() .. "/" .. role .. ".g4im", image, assets)
 end
 
+-- One source scroll-arrow sprite (MoveRelearner_UpdateScrollArrows): the
+-- down arrow is sequence 0 and the up arrow sequence 4 of the source sprite
+-- bank at their template origins (0,168) and (40,168).
+---@param archive table<string, unknown>
+---@param art table<string, unknown>
+---@param role string
+---@param sequence integer
+---@param dependencies table<string, unknown>[]
+---@param assets table<string, string>
+---@return table<string, unknown>
+local function compileReminderArrow(archive, art, role, sequence, dependencies, assets)
+  local arrows = assert(art.scrollArrows, "the reminder art declares its scroll arrows")
+  local charData = decode(
+    "decodeChar",
+    readMember(archive, arrows.char, role .. "-char", dependencies, "reminder-art"),
+    role .. "-char"
+  )
+  local palette = decode(
+    "decodePalette",
+    readMember(archive, arrows.palette, role .. "-palette", dependencies, "reminder-art"),
+    role .. "-palette"
+  )
+  local cellData = decode(
+    "decodeCell",
+    readMember(archive, arrows.cell, role .. "-cell", dependencies, "reminder-art"),
+    role .. "-cell"
+  )
+  local animation = decode(
+    "decodeAnimation",
+    readMember(archive, arrows.animation, role .. "-anim", dependencies, "reminder-art"),
+    role .. "-anim"
+  )
+  local selected = assert(animation.anims[sequence + 1], "the reminder arrow sequence is missing")
+  local rendered = G2dRasterizer.renderAnimationFrame(
+    charData,
+    palette,
+    cellData,
+    selected,
+    1,
+    { role = role, animation = sequence, frame = 0 }
+  )
+  return stageImage(PokemonCareCache.reminderDir() .. "/" .. role .. ".g4im", rendered, assets)
+end
+
 -- Compiles the move reminder / singleton tutor presentation: the source's main
 -- and sub screens, its button tile screen, the source window rectangles in
 -- pixels, and the compiled msg_0747 lines both modes print.
@@ -1052,6 +1096,24 @@ function PokemonCareAssetCompiler.compileReminder(romFs)
         dependencies,
         assets
       ),
+      scrollArrows = {
+        up = compileReminderArrow(
+          archive,
+          art,
+          "reminder-arrow-up",
+          assert(assert(art.scrollArrows).sequences.up, "the reminder arrow names its up sequence"),
+          dependencies,
+          assets
+        ),
+        down = compileReminderArrow(
+          archive,
+          art,
+          "reminder-arrow-down",
+          assert(assert(art.scrollArrows).sequences.down, "the reminder arrow names its down sequence"),
+          dependencies,
+          assets
+        ),
+      },
       windows = windows,
       messages = lines,
     }

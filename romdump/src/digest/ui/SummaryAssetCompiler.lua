@@ -348,6 +348,9 @@ local function compileChrome(resdatArchive, archives, dependencies, assets, visu
   compileRole("performance", "performance")
   compileRole("leaves", "leaves")
   compileRole("ribbonControls", "ribbon controls")
+  compileRole("statusIcons", "status icons")
+  compileRole("pokerusInfected", "pokerus")
+  compileRole("shinyCured", "shiny markers")
   local function anchor(point, what)
     if type(point) ~= "table" or type(point.x) ~= "number" or type(point.y) ~= "number" then
       sourceError("the chrome inventory carries a malformed anchor", { role = what })
@@ -406,6 +409,23 @@ local function compileChrome(resdatArchive, archives, dependencies, assets, visu
       restrictedSpecialAnchor = anchor(move.restrictedSpecialAnchor, "secondary move cursor"),
     },
     performance = { rows = performanceRows },
+    status = {
+      anchor = anchor(geometry.status.anchor, "status"),
+      animations = {
+        paralysis = "paralysis",
+        freeze = "freeze",
+        sleep = "sleep",
+        poison = "poison",
+        burn = "burn",
+        faint = "faint",
+      },
+    },
+    pokerus = { anchor = anchor(geometry.pokerus.anchor, "pokerus"), animation = "pokerusInfected" },
+    shiny = { anchor = anchor(geometry.shiny.anchor, "shiny"), animation = "shiny" },
+    pokerusCured = {
+      anchor = anchor(geometry.pokerusCured.anchor, "pokerus cured"),
+      animation = "pokerusCured",
+    },
     leaves = {
       anchors = leafAnchors,
       crownAnchor = anchor(geometry.leaves.crownAnchor, "leaves"),
@@ -854,6 +874,19 @@ local function joinDisplayText(record, what)
   return table.concat(parts)
 end
 
+local function compileMoveNoneText(messageArchive, dependencies)
+  local bankId = assert(SummarySources.textBanks.moveNames, "the summary text inventory names the move-name bank")
+  local bank = readMessageBank(messageArchive, bankId, "message-bank-750", dependencies)
+  local tokens = tokenizeBank(bank, bankId, "message-bank-750")
+  local stream = tokens[1]
+  if stream == nil then
+    sourceError("the move-name bank carries no MOVE_NONE label", {})
+  end
+  assert(stream ~= nil, "missing move-none label fails above")
+  local record, _ = lowerMessage(stream, bankId, 0)
+  return joinDisplayText(record, "the move-name MOVE_NONE label")
+end
+
 local function compileRibbonText(messageArchive, dependencies)
   local bankId = SummarySources.textBanks.ribbons
   local bank = readMessageBank(messageArchive, bankId, "message-bank-424", dependencies)
@@ -1265,10 +1298,17 @@ local function barRunTiles(charData, bank, base, columns, role)
     end
     return rasterizeScreen(charData, bank, { width = width * 8, height = 8, entries = entries }, name)
   end
+  local partialEntries = {}
+  for offset = 1, 7 do
+    partialEntries[#partialEntries + 1] = { tile = base + offset, flipH = false, flipV = false, palette = 0 }
+  end
+  local partial =
+    rasterizeScreen(charData, bank, { width = 7 * 8, height = 8, entries = partialEntries }, role .. "-partials")
   return strip(base, columns, role .. "-empty"),
     strip(base + 8, columns, role .. "-full"),
     strip(base, 1, role .. "-tile-empty"),
-    strip(base + 8, 1, role .. "-tile-full")
+    strip(base + 8, 1, role .. "-tile-full"),
+    partial
 end
 
 local function bankInk(palette, bank, slot, role)
@@ -1301,7 +1341,7 @@ local function compileBars(charMain, charSub, palette, assets)
     local runs = assert(spec.runs, "the " .. name .. " track carries its tile runs")
     local emptyBase = name == "hp" and assert(runs.high, "the health track carries its high run")
       or assert(runs.fill, "the experience track carries its fill run")
-    local emptyImage, fullImage, emptyTile, fullTile =
+    local emptyImage, fullImage, emptyTile, fullTile, partialImage =
       barRunTiles(charData, bank, emptyBase, spec.columns, name .. " bar")
     if opaquePixelCount(emptyImage.pixels) == 0 then
       sourceError("the " .. name .. " empty track addresses no visible pixels", { member = memberId })
@@ -1312,6 +1352,7 @@ local function compileBars(charMain, charSub, palette, assets)
     local dir = SummaryCache.assetDir()
     visuals[tileName .. "-empty"] = writeRaster(emptyTile, dir .. "/" .. tileName .. "-empty.g4im", assets)
     visuals[tileName .. "-full"] = writeRaster(fullTile, dir .. "/" .. tileName .. "-full.g4im", assets)
+    visuals[tileName .. "-partials"] = writeRaster(partialImage, dir .. "/" .. tileName .. "-partials.g4im", assets)
     local colors = nil
     if name == "hp" then
       colors = {
@@ -1333,6 +1374,7 @@ local function compileBars(charMain, charSub, palette, assets)
       colors = colors,
       empty = writeRaster(emptyImage, dir .. "/" .. tileName .. "-track-empty.g4im", assets),
       full = writeRaster(fullImage, dir .. "/" .. tileName .. "-track-full.g4im", assets),
+      partials = visuals[tileName .. "-partials"],
     }
   end
   compileRule("hp", "hp")
@@ -2099,6 +2141,7 @@ local function _compile(romFs, catalog, portraitManifest)
   sprites.ballIcons = compileBallIcons(archive, sharedArchive, dependencies, assets, visuals)
   sprites.markings = compileMarkings(archive, sharedArchive, dependencies, assets, visuals)
   local summaryText = compileSummaryText(messageArchive, dependencies)
+  local moveNoneLabel = compileMoveNoneText(messageArchive, dependencies)
   local ribbonLabels = compileRibbonText(messageArchive, dependencies)
   local months = compileMonthText(messageArchive, dependencies)
   local landmarks = compileLandmarkText(messageArchive, dependencies)
@@ -2106,6 +2149,7 @@ local function _compile(romFs, catalog, portraitManifest)
   for name, value in pairs(summaryText.labels) do
     labels[name] = value
   end
+  labels.moveNone = moveNoneLabel
   for name, value in pairs(ribbonLabels) do
     labels[name] = value
   end

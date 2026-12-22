@@ -24,11 +24,9 @@ SummaryModel.LEAF_COUNT = 5
 SummaryModel.CROWN_BIT = 32
 
 -- Presentation order for the performance rows.
-local DISPLAY_ORDER = { "speed", "power", "skill", "stamina", "jump" }
+local DISPLAY_ORDER = { "stamina", "power", "speed", "skill", "jump" }
 
 local APRIJUICE_KEYS = { "power", "stamina", "skill", "jump", "speed" }
-
-local UNKNOWN_DEX_TEXT = "???"
 
 ---@param mask integer
 ---@return { leaves: boolean[], crown: boolean }
@@ -723,10 +721,7 @@ local function buildRich(reader, slot0, context, manifest, catalog, derive)
     local eggHeldItem = assert(mon.heldItem, "stored mons carry their held item")
     local eggExperience = assert(mon.experience, "stored mons carry experience")
     assert(type(eggExperience) == "number", "experience is numeric")
-    local unknownText = labels["synUnknownDex"]
-    if type(unknownText) ~= "string" or unknownText == "" then
-      unknownText = UNKNOWN_DEX_TEXT
-    end
+    local unknownText = assert(labels.unknownValue, "the summary family carries its unknown dex label")
     snapshot = {
       revision = revision,
       contextKey = contextKey(context),
@@ -743,6 +738,7 @@ local function buildRich(reader, slot0, context, manifest, catalog, derive)
         otName = eggOtName,
         otGender = origin.trainerGender == 0 and "male" or "female",
         gender = "genderless",
+        noPrintGender = false,
         shiny = false,
       },
       pictureKey = "EGG",
@@ -842,12 +838,8 @@ local function buildRich(reader, slot0, context, manifest, catalog, derive)
     assert(type(dexNumber) == "number", "dex numbers are numeric")
     local dexText = string.format("%03d", dexNumber)
     if dexMode == "regional" and dexNumber == 0 then
-      local unknownText = labels["synUnknownDex"]
-      if type(unknownText) == "string" and unknownText ~= "" then
-        dexText = unknownText
-      else
-        dexText = UNKNOWN_DEX_TEXT
-      end
+      local unknownText = assert(labels.unknownValue, "the summary family carries its unknown dex label")
+      dexText = unknownText
     end
     local experience = assert(mon.experience, "stored mons carry experience")
     assert(type(experience) == "number", "experience is numeric")
@@ -876,6 +868,7 @@ local function buildRich(reader, slot0, context, manifest, catalog, derive)
         otName = otName,
         otGender = origin.trainerGender == 0 and "male" or "female",
         gender = gender,
+        noPrintGender = mon.nickname == nil and (speciesKey == "NIDORAN_F" or speciesKey == "NIDORAN_M"),
         shiny = shiny,
       },
       pictureKey = pictureKey,

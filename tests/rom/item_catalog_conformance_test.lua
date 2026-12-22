@@ -120,6 +120,12 @@ function T.ball_and_friendship_facts_match_source(romFs, versionId)
   for _, key in ipairs({ "NONE", "POTION", "SOOTHE_BELL", "RARE_CANDY" }) do
     Assert.isFalse(record(key).isBall, key .. " must not classify as a ball")
   end
+  for _, key in ipairs({ "FAST_BALL", "LEVEL_BALL", "LURE_BALL", "HEAVY_BALL", "LOVE_BALL", "FRIEND_BALL", "MOON_BALL", "SPORT_BALL", "PARK_BALL" }) do
+    Assert.isTrue(record(key).isJohtoBall, key .. " must classify as a Johto Ball")
+  end
+  for _, key in ipairs({ "POKE_BALL", "MASTER_BALL", "CHERISH_BALL", "NONE", "POTION" }) do
+    Assert.isFalse(record(key).isJohtoBall, key .. " must not classify as a Johto Ball")
+  end
   Assert.isTrue(record("SOOTHE_BELL").friendshipBoost, "SOOTHE_BELL must carry the friendship boost")
   for _, key in ipairs({ "NONE", "POKE_BALL", "MASTER_BALL", "POTION" }) do
     Assert.isFalse(record(key).friendshipBoost, key .. " must not carry the friendship boost")

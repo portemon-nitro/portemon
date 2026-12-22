@@ -46,7 +46,8 @@ local MAX_MON_MOVES = 4
 -- The source's own decision and cancel cues.
 local SOUND = {
   decide = "SEQ_SE_DP_DECIDE",
-  cancel = "SEQ_SE_GS_GEARCANCEL",
+  cursor = "SEQ_SE_DP_SELECT",
+  prompt = "SEQ_SE_DP_BUTTON9",
 }
 
 ---@class MoveRelearnerState.Line
@@ -128,7 +129,7 @@ function MoveRelearnerState.new(opts)
     _slot = request.slot,
     _revision = request.revision,
     _nickname = request.nickname,
-    _speciesName = request.subject.speciesKey,
+    _speciesName = request.subject.speciesName,
     _level = request.level,
     _moves = moves,
     _known = known,
@@ -345,6 +346,8 @@ function MoveRelearnerState:_handleListInput(input)
   local direction = typed.pressedDirection
   if direction == "up" or direction == "down" then
     local step = direction == "down" and 1 or -1
+    local beforeOffset = self._scrollOffset
+    local beforeCursor = self._cursor
     local last = math.min(#self._moves, self._scrollOffset + VISIBLE_ROWS) - self._scrollOffset - 1
     local cursor = self._cursor + step
     if cursor < 0 then
@@ -362,14 +365,14 @@ function MoveRelearnerState:_handleListInput(input)
         cursor = last
       end
     end
-    if cursor ~= self._cursor then
-      self._cursor = cursor
+    self._cursor = cursor
+    if cursor ~= beforeCursor or self._scrollOffset ~= beforeOffset then
       self:_play(SOUND.decide)
     end
     return
   end
   if typed.pressedCancel == true then
-    self:_play(SOUND.cancel)
+    self:_play(SOUND.decide)
     self:_startFlash("return", PHASE.ASK_GIVE_UP)
     return
   end
@@ -386,21 +389,18 @@ end
 function MoveRelearnerState:_handleQuestionInput(input)
   local typed = input or {}
   local direction = typed.pressedDirection
-  if direction == "up" or direction == "left" then
-    self._selection = "yes"
-    return
-  end
-  if direction == "down" or direction == "right" then
-    self._selection = "no"
+  if direction == "up" or direction == "down" then
+    self._selection = self._selection == "yes" and "no" or "yes"
+    self:_play(SOUND.cursor)
     return
   end
   if typed.pressedCancel == true then
-    self:_play(SOUND.cancel)
+    self:_play(SOUND.prompt)
     self:_answerQuestion("no")
     return
   end
   if typed.pressedAction == true then
-    self:_play(self._selection == "yes" and SOUND.decide or SOUND.cancel)
+    self:_play(SOUND.prompt)
     self:_answerQuestion(self._selection)
   end
 end
@@ -522,8 +522,24 @@ function MoveRelearnerState:handlePointer(target)
       self:_startFlash("teach", PHASE.ASK_TEACH)
       return
     end
+    if target.kind == "scroll" then
+      local direction = assert(target.direction, "a scroll target names its direction")
+      assert(direction == -1 or direction == 1, "a scroll target names its direction")
+      if direction == 1 and self._scrollOffset + VISIBLE_ROWS < #self._moves then
+        self:_play(SOUND.decide)
+        self._scrollOffset = self._scrollOffset + 1
+        local last = math.min(#self._moves, self._scrollOffset + VISIBLE_ROWS) - self._scrollOffset - 1
+        if self._cursor > last then
+          self._cursor = last
+        end
+      elseif direction == -1 and self._scrollOffset > 0 then
+        self:_play(SOUND.decide)
+        self._scrollOffset = self._scrollOffset - 1
+      end
+      return
+    end
     if target.kind == "return" then
-      self:_play(SOUND.cancel)
+      self:_play(SOUND.decide)
       self:_startFlash("return", PHASE.ASK_GIVE_UP)
     end
     return
@@ -531,7 +547,7 @@ function MoveRelearnerState:handlePointer(target)
   if phase == PHASE.HANDLE_YES_NO and target.kind == "answer" then
     local answer = assert(target.answer, "a prompt answer names yes or no")
     assert(answer == "yes" or answer == "no", "a prompt answer names yes or no")
-    self:_play(answer == "yes" and SOUND.decide or SOUND.cancel)
+    self:_play(SOUND.prompt)
     self:_answerQuestion(answer)
   end
 end

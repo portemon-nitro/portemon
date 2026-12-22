@@ -900,6 +900,7 @@ local REMINDER_FIELDS = {
   main = true,
   sub = true,
   buttons = true,
+  scrollArrows = true,
 }
 local REMINDER_WINDOW_KEYS = {
   categoryLabel = true,
@@ -942,6 +943,11 @@ function PokemonCareAssetSchema.assertReminderManifest(manifest)
   requireReminderSurface(manifest.main, "reminder main screen")
   requireReminderSurface(manifest.sub, "reminder sub screen")
   requireReminderSurface(manifest.buttons, "reminder button tiles")
+  local arrows = requireRecord(manifest.scrollArrows, "reminder scroll arrows")
+  assert(type(arrows) == "table")
+  SchemaCheck.checkKeys(arrows, { up = true, down = true }, {}, HATCH_ERROR, "reminder scroll arrows")
+  requireReminderSurface(arrows.up, "reminder up arrow")
+  requireReminderSurface(arrows.down, "reminder down arrow")
   local windows = requireRecord(manifest.windows, "reminder windows")
   assert(type(windows) == "table")
   SchemaCheck.checkKeys(windows, REMINDER_WINDOW_KEYS, {}, HATCH_ERROR, "reminder windows")

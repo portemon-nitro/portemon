@@ -974,7 +974,6 @@ function T.take_entry_routes_through_the_yesno_confirm()
   pressThrough(controller)
   Assert.equal(nativeStatus(controller).state, "confirm", "take arms the yes/no confirm")
   Assert.isNil(controller:takeIntent(), "arming the confirm emits nothing yet")
-  controller:updateFixed({ { type = "navigate", direction = "down" } })
   controller:updateFixed({ { type = "confirm" } })
   Assert.equal(nativeStatus(controller).state, "confirm", "latching starts the confirmation interval")
   Assert.isNil(controller:takeIntent(), "a latched choice publishes nothing yet")
@@ -1072,7 +1071,7 @@ function T.item_target_egg_holds_with_invalid_effect_and_no_intent()
   local controller = nativeController({
     context = "item_target",
     item = { key = "POTION", bagRevision = 7 },
-    specs = { [1] = { isEgg = true } },
+    specs = { [1] = { isEgg = true, compatStamp = "unable" } },
     effect = function(sequence)
       sounds[#sounds + 1] = sequence
     end,
@@ -1219,6 +1218,10 @@ function T.give_resume_decline_returns_to_browse_in_the_same_controller()
   controller:updateFixed({})
   Assert.equal(nativeStatus(controller).state, "confirm")
   controller:updateFixed({ { type = "cancel" } })
+  Assert.equal(nativeStatus(controller).state, "confirm", "decline waits through the prompt confirmation interval")
+  for _ = 1, 9 do
+    controller:updateFixed({})
+  end
   Assert.deepEqual(controller:takeResult(), { kind = "give_complete" }, "decline completes in the same Party child")
   Assert.equal(nativeStatus(controller).context, "browse", "the same controller becomes ordinary browse")
   Assert.equal(nativeStatus(controller).state, "browse")
@@ -1239,7 +1242,6 @@ function T.give_resume_yes_shows_ordered_result_then_browses_in_place()
   })
   controller:updateFixed({ { type = "confirm" } })
   controller:updateFixed({})
-  controller:updateFixed({ { type = "navigate", direction = "down" } })
   controller:updateFixed({ { type = "confirm" } })
   for _ = 1, 8 do
     controller:updateFixed({})
@@ -1281,6 +1283,9 @@ function T.bag_give_question_decline_returns_from_the_same_controller()
   controller:updateFixed({ { type = "confirm" } })
   controller:updateFixed({})
   controller:updateFixed({ { type = "cancel" } })
+  for _ = 1, 9 do
+    controller:updateFixed({})
+  end
   Assert.deepEqual(controller:takeResult(), { kind = "cancelled" }, "Bag caller returns after the in-place decline")
   Assert.isFalse(nativeStatus(controller).open, "the original Bag-origin target child returns to its caller")
   Assert.notNil(intent)
@@ -1470,6 +1475,7 @@ function T.confirmation_opens_at_the_native_prompt_anchor()
     { 200, 80 },
     "the confirmation opens at the native yes/no anchor"
   )
+  Assert.equal(prompt.selected, "yes", "the confirmation opens on the source yes default")
 end
 
 function T.opening_a_menu_without_a_generated_layout_fails_before_arming()
@@ -2964,7 +2970,12 @@ function T.fixed_tick_preserves_source_order_across_revision_press_and_prompt()
   pressThrough(confirming)
   Assert.equal(nativeStatus(confirming).state, "confirm", "setup opens the yes/no prompt")
   confirming:updateFixed({ { type = "cancel" } })
-  Assert.equal(nativeStatus(confirming).state, "item_context", "prompt cancellation returns to the arming menu")
+  Assert.equal(nativeStatus(confirming).state, "confirm", "prompt cancel waits through its confirmation interval")
+  Assert.isNil(confirming:takeIntent(), "prompt cancellation publishes nothing yet")
+  for _ = 1, 9 do
+    confirming:updateFixed({})
+  end
+  Assert.equal(nativeStatus(confirming).state, "item_context", "the confirmed no returns to the arming menu")
   Assert.isNil(confirming:takeIntent(), "prompt cancellation publishes nothing")
   Assert.isNil(confirming:takeResult(), "prompt cancellation completes nothing")
 end
@@ -3100,8 +3111,8 @@ end
 
 function T.question_outcome_answers_yes_no_and_cancel()
   for _, case in ipairs({
-    { events = { { type = "navigate", direction = "up" }, { type = "confirm" } }, choice = "yes" },
-    { events = { { type = "confirm" } }, choice = "no" },
+    { events = { { type = "confirm" } }, choice = "yes" },
+    { events = { { type = "navigate", direction = "down" }, { type = "confirm" } }, choice = "no" },
     { events = { { type = "cancel" } }, choice = "no" },
   }) do
     local sounds = {}
@@ -3497,6 +3508,70 @@ function T.a_controller_without_an_injected_menu_interaction_fails_to_construct(
       },
     })
   end, "the per-open menu interaction is injected explicitly, never created or adopted as a fallback")
+end
+
+
+-- Sacred Ash visits every fainted slot in order: each slot climbs one HP per
+-- tick, then its own revived message waits for acknowledgement before the
+-- next slot arms. One committed outcome carries every slot and its bag spend.
+function T.revive_all_animates_each_slot_with_its_own_message()
+  local sounds = {}
+  local controller = nativeController({
+    context = "revive_all",
+    item = { key = "SACRED_ASH", bagRevision = 7 },
+    specs = {
+      [1] = { currentHp = 20, maxHp = 20 },
+      [2] = { currentHp = 20, maxHp = 20 },
+      [3] = { currentHp = 20, maxHp = 20 },
+    },
+    effect = function(sequence)
+      sounds[#sounds + 1] = sequence
+    end,
+  })
+  Assert.equal(nativeStatus(controller).state, "waiting_action", "the revive-all context waits for its commit")
+  controller:completeAction({
+    kind = "changed",
+    sound = "SEQ_SE_DP_KAIFUKU",
+    feedback = {
+      slots = {
+        { slot = 0, hpBefore = 0, hpAfter = 3 },
+        { slot = 2, hpBefore = 0, hpAfter = 2 },
+      },
+      textKey = "sacred_ash",
+      bindings = { item = "SACRED_ASH" },
+    },
+    slotMessages = {
+      { slot = 0, message = { templateKey = "revived", displayName = "MON0" } },
+      { slot = 2, message = { templateKey = "revived", displayName = "MON2" } },
+    },
+    continues = true,
+  })
+  Assert.equal(nativeStatus(controller).state, "item_use_anim", "the revived slots arm their HP animation")
+  Assert.equal(nativeStatus(controller).cursorNode, 0, "the cursor visits the first revived slot")
+  Assert.deepEqual(sounds, { "SEQ_SE_DP_KAIFUKU" }, "the first slot starts with the recovery sound")
+  for _ = 1, 3 do
+    controller:updateFixed({})
+  end
+  local firstMessage = nativeStatus(controller)
+  Assert.equal(firstMessage.state, "message", "the first revived slot prints its message")
+  Assert.equal(firstMessage.message.templateKey, "revived")
+  Assert.equal(firstMessage.message.displayName, "MON0")
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(nativeStatus(controller).state, "item_use_anim", "acknowledgement advances to the next slot")
+  controller:updateFixed({})
+  Assert.equal(nativeStatus(controller).cursorNode, 2, "the cursor moves to the next fainted slot")
+  Assert.equal(#sounds, 2, "the next slot starts with its own recovery sound")
+  for _ = 1, 2 do
+    controller:updateFixed({})
+  end
+  local secondMessage = nativeStatus(controller)
+  Assert.equal(secondMessage.state, "message", "the second revived slot prints its own message")
+  Assert.equal(secondMessage.message.displayName, "MON2")
+  controller:updateFixed({ { type = "confirm" } })
+  controller:updateFixed({})
+  local intent = controller:takeIntent()
+  Assert.notNil(intent, "the finished sequence continues the flow")
+  Assert.equal(intent.kind, "continue", "the finished sequence parks one continue intent")
 end
 
 return { tests = T }

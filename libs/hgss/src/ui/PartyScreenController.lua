@@ -79,7 +79,7 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field _tail { levelUpStats: { before: table<string, integer>, after: table<string, integer> }?, question: unknown, continues: boolean }? the outcome presentation that follows the HP animation and result message
 ---@field _flowSlot integer? the party slot a continued or questioned outcome addresses
 ---@field _levelUpStats { page: "gains"|"totals", before: table<string, integer>, after: table<string, integer> }? the open level-up stats window
----@field _itemUseAnim { slots: table<integer, { slot: integer, from: integer, to: integer, current: integer }>, index: integer, message: string|table<string, unknown>|nil, origin: PartyScreenController.Origin }? the retail item-use HP animation: sequential 1-HP-per-tick slots with sound, then message
+---@field _itemUseAnim { slots: table<integer, { slot: integer, from: integer, to: integer, current: integer }>, index: integer, message: string|table<string, unknown>|nil, slotMessages: table<integer, table<string, unknown>>?, shown: table<integer, boolean>, origin: PartyScreenController.Origin }? the retail item-use HP animation: sequential 1-HP-per-tick slots with sound, then message
 local PartyScreenController = {}
 PartyScreenController.__index = PartyScreenController
 
@@ -240,7 +240,8 @@ function PartyScreenController.new(opts)
       or opts.context == "give_target"
       or opts.context == "give_resume"
       or opts.context == "daycare_store"
-      or opts.context == "npc_trade",
+      or opts.context == "npc_trade"
+      or opts.context == "revive_all",
     "the party controller requires a named party context"
   )
   assert(
@@ -417,6 +418,14 @@ function PartyScreenController.new(opts)
     assert(self:_selectable(view, opts.resume.slot), "resumption targets an occupied slot")
     self._cursorNode = opts.resume.slot
     self._flowSlot = opts.resume.slot
+  end
+  if opts.context == "revive_all" then
+    self._state = "waiting_action"
+    self._origin = {
+      state = "revive_all",
+      cursorNode = self._cursorNode,
+      partyRevision = view.revision,
+    }
   end
   -- The one executable chooseEntry command every menu route
   -- (pointer, keyboard, quit, semantic) dispatches through.
@@ -864,7 +873,7 @@ function PartyScreenController:_parkIntent(intent, origin)
 end
 
 -- Arms the owned yes/no confirm over one menu entry. The prompt opens at
--- the generated native anchor with a safe negative default; keyboard and pointer
+-- the generated native anchor with the source yes default; keyboard and pointer
 -- rows share the prompt controller, which latches a choice and publishes
 -- it after its confirmation interval. The tick-owned resolution step
 -- below consumes the published result.
@@ -879,7 +888,7 @@ function PartyScreenController:_openConfirm(entry, returnState)
     x = assert(anchor.x, "the prompt anchor carries x"),
     y = assert(anchor.y, "the prompt anchor carries y"),
     shape = "compact",
-    initialSelection = "no",
+    initialSelection = "yes",
   })
   self._prompt = prompt
   self._promptEntry = entry
@@ -1155,9 +1164,17 @@ function PartyScreenController:_advanceItemUseAnim()
   if current.current ~= current.to then
     return
   end
+  local slotMessage = anim.slotMessages ~= nil and anim.slotMessages[current.slot] or nil
+  if slotMessage ~= nil and anim.shown[current.slot] ~= true then
+    anim.shown[current.slot] = true
+    self._cursorNode = current.slot
+    self:_showMessage(slotMessage, "item_use_anim")
+    return
+  end
   anim.index = anim.index + 1
   local nxt = anim.slots[anim.index]
   if nxt ~= nil then
+    self._cursorNode = nxt.slot
     self:_requestRecoverySound()
     return
   end
@@ -1286,11 +1303,10 @@ function PartyScreenController:_confirmSlotTarget()
     return
   end
   local record = assert(self._view.slots[node + 1], "targeting reads visible slots")
-  -- Retail answers an egg confirm in a stamped target (TM/HM or
-  -- evolution stone) with msg 102 via the flow (party_menu.c
-  -- Subtask_UseTMHM / HandleUseItemOnMon); other targets keep the
-  -- invalid-sound refusal here.
-  if record.isEgg == true and record.compatStamp == nil then
+  -- The shared source input handler refuses egg confirmation in every
+  -- target context (party_menu.c PartyMenu_GiveOrUseItemOnMon_HandleInput),
+  -- including the stamped machine and stone targets.
+  if record.isEgg == true then
     self:_requestInvalidSound()
     return
   end
@@ -1823,22 +1839,14 @@ function PartyScreenController:_finishGive()
   end
 end
 
--- Owns one fixed tick inside the yes/no confirm: cancel declines
--- immediately without publishing, and every other event batch drives
--- the owned prompt exactly once before the tick-owned resolution
--- consumes a published result. Unknown events were already rejected by
--- the tick's single validation pass, so only the cancel edge is scanned
--- here. Prompt rows latch on press through the owned prompt; the
--- release never activates by itself.
+-- Owns one fixed tick inside the yes/no confirm: every event batch drives
+-- the owned prompt exactly once before the tick-owned resolution consumes
+-- a published result. Cancel is an ordinary prompt no choice, so it waits
+-- through the same confirmation interval and button sound as the source.
+-- Prompt rows latch on press through the owned prompt; the release never
+-- activates by itself.
 ---@param uiInput table[]
 function PartyScreenController:_stepPrompt(uiInput)
-  for _, event in ipairs(uiInput) do
-    assert(type(event) == "table" and type(event.type) == "string", "party events need a type")
-    if event.type == "cancel" then
-      self:_declinePrompt()
-      return
-    end
-  end
   local prompt = assert(self._prompt, "prompt ticks need the owned prompt")
   prompt:updateFixed(uiInput)
   self:_resolvePrompt()
@@ -2598,7 +2606,24 @@ function PartyScreenController:completeAction(outcome)
         if message == nil then
           message = outcome.text
         end
-        self._itemUseAnim = { slots = animSlots, index = 1, message = message, origin = origin }
+        local slotMessages = nil
+        if type(outcome.slotMessages) == "table" then
+          slotMessages = {}
+          for _, entry in ipairs(outcome.slotMessages) do
+            if type(entry) == "table" and type(entry.slot) == "number" then
+              slotMessages[entry.slot] = assert(entry.message, "a per-slot message carries its text")
+            end
+          end
+        end
+        self._cursorNode = animSlots[1].slot
+        self._itemUseAnim = {
+          slots = animSlots,
+          index = 1,
+          message = message,
+          slotMessages = slotMessages,
+          shown = {},
+          origin = origin,
+        }
         self:_transition("item_use_anim")
         return
       end

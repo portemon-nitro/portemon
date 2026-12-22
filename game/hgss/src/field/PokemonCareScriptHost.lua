@@ -248,6 +248,23 @@ function PokemonCareScriptHost:_summaryChild(request)
   local function acquirePreparation()
     return host:_summaryPreparation()
   end
+  local audio = runtime.audio or (runtime.scriptHosts and runtime.scriptHosts.audio)
+  local effect = nil
+  local playCry = nil
+  if type(audio) == "table" then
+    if type(audio.play) == "function" then
+      local function playSequence(sequence)
+        audio:play(sequence)
+      end
+      effect = playSequence
+    end
+    if type(audio.playCry) == "function" then
+      local function playSpeciesCry(species, pattern, form)
+        audio:playCry(species, pattern, form)
+      end
+      playCry = playSpeciesCry
+    end
+  end
   local options = {
     mons = mons,
     manifest = manifest,
@@ -257,6 +274,8 @@ function PokemonCareScriptHost:_summaryChild(request)
     readNavigation = readNavigation,
     acquirePreparation = acquirePreparation,
     overrides = runtime.presentationOverrides ~= nil and runtime.presentationOverrides.summary or nil,
+    effect = effect,
+    playCry = playCry,
   }
   if request.mode == PokemonCareInterface.SUMMARY_MODES.summary then
     options.mode = "summary"
@@ -647,7 +666,11 @@ function PokemonCareScriptHost:result(handle)
     if not active.state:isDone() then
       return nil
     end
-    return active.state:result()
+    local result = active.state:result()
+    if active.request.kind == PokemonCareInterface.KINDS.summary_application then
+      return PokemonCareInterface.assertSummaryResult(result)
+    end
+    return result
   end
   local last = self._last
   if last ~= nil and handle == last.handle then
@@ -674,6 +697,9 @@ function PokemonCareScriptHost:close(handle)
     renderer:cancelPointerCapture()
   end
   local result = active.state:isDone() and active.state:result() or nil
+  if result ~= nil and active.request.kind == PokemonCareInterface.KINDS.summary_application then
+    result = PokemonCareInterface.assertSummaryResult(result)
+  end
   if active.lease ~= nil then
     active.lease:release()
   end

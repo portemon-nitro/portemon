@@ -169,6 +169,7 @@ PokemonCareInterface.HATCH_PHASES = {
 -- identity, the form, and the gender/palette its portrait reads.
 ---@class PokemonCareRelearnerSubject
 ---@field speciesKey string
+---@field speciesName string
 ---@field form integer
 ---@field gender "male"|"female"
 ---@field shiny boolean
@@ -788,13 +789,17 @@ function PokemonCareInterface.assertRelearnerRequest(request)
     pairs(subject --[[@as table<string, unknown>]])
   do
     assert(
-      key == "speciesKey" or key == "form" or key == "gender" or key == "shiny",
+      key == "speciesKey" or key == "speciesName" or key == "form" or key == "gender" or key == "shiny",
       "a care reminder subject carries " .. tostring(key)
     )
   end
   assert(
     type(subject.speciesKey) == "string" and subject.speciesKey ~= "",
     "a care reminder subject carries its generated species identity"
+  )
+  assert(
+    type(subject.speciesName) == "string" and subject.speciesName ~= "",
+    "a care reminder subject carries its display species name"
   )
   assert(
     type(subject.form) == "number" and subject.form % 1 == 0 and subject.form >= 0,

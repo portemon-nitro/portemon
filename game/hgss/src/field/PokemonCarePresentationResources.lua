@@ -15,11 +15,13 @@ local CryPlayer = require("libs.hgss.src.audio.CryPlayer")
 local EggHatchRenderer = require("libs.hgss.src.ui.EggHatchRenderer")
 local EggHatchSurface = require("libs.hgss.src.ui.EggHatchSurface")
 local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
+local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldYesNoRenderer = require("libs.hgss.src.ui.FieldYesNoRenderer")
 local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
 local MenuVisual = require("libs.assets.src.MenuVisual")
 local MoveRelearnerRenderer = require("libs.hgss.src.ui.MoveRelearnerRenderer")
 local MonCache = require("libs.assets.src.MonCache")
+local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local NpcTradeRenderer = require("libs.hgss.src.ui.NpcTradeRenderer")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
@@ -84,6 +86,7 @@ end
 ---@field private _frameIndex integer? the player's selected window frame
 ---@field private _measureDisplay (fun(): table<string, unknown>)? live display facts for the centered care scenes
 ---@field private _derivedAssets table<string, unknown>? semantic derived-asset host demanding portrait pages
+---@field private _promptManifest table<string, unknown>? validated field-UI manifest carrying the compact prompt
 ---@field private _lease table<string, unknown>? the one active per-open lease
 ---@field private _released boolean
 local PokemonCarePresentationResources = {}
@@ -101,6 +104,7 @@ PokemonCarePresentationResources.__index = PokemonCarePresentationResources
 ---@field frameIndex integer?
 ---@field measureDisplay (fun(): table<string, unknown>)?
 ---@field derivedAssets table<string, unknown>? semantic derived-asset host demanding portrait pages
+---@field promptManifest table<string, unknown>? validated field-UI manifest carrying the compact prompt
 
 ---@param opts PokemonCarePresentationResources.Options
 ---@return PokemonCarePresentationResources
@@ -130,6 +134,7 @@ function PokemonCarePresentationResources.new(opts)
     _frameIndex = opts.frameIndex,
     _measureDisplay = opts.measureDisplay,
     _derivedAssets = opts.derivedAssets,
+    _promptManifest = opts.promptManifest,
     _lease = nil,
     _released = false,
   }, PokemonCarePresentationResources)
@@ -198,6 +203,8 @@ function PokemonCarePresentationResources:_releaseLeaseInterests(lease)
   end
   lease._manifest = nil
   lease._reminderManifest = nil
+  lease._moveIcons = nil
+  lease._promptManifest = nil
   lease._picture = nil
   lease._assets = nil
   lease._portraitPageIds = nil
@@ -610,6 +617,36 @@ function PokemonCarePresentationResources:_reminderPicture(request)
     pageId
 end
 
+-- The compact prompt atlas paths referenced by the field-UI manifest: the
+-- reminder reuses the shared Yes/No prompt art rather than a private copy.
+---@param promptManifest table<string, unknown>
+---@return string[]
+local function promptAtlasPaths(promptManifest)
+  local paths, seen = {}, {}
+  local shape = assert(
+    assert(
+      assert(promptManifest.yesNoPrompt, "the field-UI manifest carries the prompt section").shapes,
+      "prompt shapes"
+    ).compact,
+    "the field-UI manifest carries the compact prompt shape"
+  )
+  local assets = assert(promptManifest.assets, "the field-UI manifest carries its asset map")
+  for _, row in ipairs({ "yes", "no" }) do
+    local states = assert(shape[row], "the compact prompt carries its " .. row .. " row")
+    for _, state in ipairs({ "normal", "selected" }) do
+      local visual = assert(states[state], "the compact prompt carries its " .. row .. "." .. state .. " visual")
+      local asset = assert(assets[assert(visual.asset, "a prompt visual names its atlas")], "prompt asset is missing")
+      local path = assert(asset.image, "a prompt asset names its image")
+      if not seen[path] then
+        seen[path] = true
+        paths[#paths + 1] = path
+      end
+    end
+  end
+  table.sort(paths)
+  return paths
+end
+
 -- The scripted Summary kinds commit the summary family beside the reminder's
 -- own art: the child screen and the reminder's replacement Summary draw from the
 -- family the field already publishes, never from a second definition.
@@ -642,11 +679,33 @@ function PokemonCarePresentationResources:_prepareScriptedManifests(lease, reque
       lease._picture = picture
       return false, nil, true
     end
+    local iconsOk, icons = pcall(MoveIconCache.loadManifest, self._cacheFs)
+    if not iconsOk or type(icons) ~= "table" then
+      return false, "the move icon family is unavailable: " .. tostring(icons), nil
+    end
+    local promptManifest = self._promptManifest
+    if promptManifest == nil then
+      local promptOk, loaded = pcall(self._cacheFs.loadLua, self._cacheFs, FieldUiAssetCache.manifestPath())
+      if not promptOk or type(loaded) ~= "table" or loaded.schema ~= FieldUiAssetCache.SCHEMA then
+        return false, "the field-UI prompt manifest is unavailable: " .. tostring(loaded), nil
+      end
+      promptManifest = loaded
+    end
     assets.reminder = reminder
+    assets.moveIcons = icons
+    assets.promptManifest = promptManifest
     lease._reminderManifest = reminder
+    lease._moveIcons = icons
+    lease._promptManifest = promptManifest
     lease._picture = picture
     paths[#paths + 1] = page
     for _, path in ipairs(PokemonCareCache.referencedReminderPaths(reminder)) do
+      paths[#paths + 1] = path
+    end
+    for _, path in ipairs(MoveIconCache.referencedPaths(icons)) do
+      paths[#paths + 1] = path
+    end
+    for _, path in ipairs(promptAtlasPaths(promptManifest)) do
       paths[#paths + 1] = path
     end
   end
@@ -772,6 +831,8 @@ function PokemonCarePresentationResources:_prepareLease(lease, request)
       window = self._window,
       fontDef = self._fontDef,
       frameIndex = self._frameIndex,
+      moveIcons = lease._moveIcons,
+      promptManifest = lease._promptManifest,
     })
     if not built then
       self:_releaseLeaseInterests(lease)

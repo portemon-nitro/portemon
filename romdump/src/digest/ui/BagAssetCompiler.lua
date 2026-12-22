@@ -1119,6 +1119,9 @@ local SALE_TOTAL_SUBSTITUTION = FieldMessageText.STRVAR_1 + 55
 -- name through STRVAR_1 field 3: GetItemUseErrorMessage buffers the
 -- profile name into the selected placeholder before expanding.
 local PLAYER_SUBSTITUTION = FieldMessageText.STRVAR_1 + 3
+-- The TM/HM teach confirmation addresses the move name through STRVAR_1
+-- field 6 (BufferMoveName into field 0 before expanding msg 61).
+local MOVE_SUBSTITUTION = FieldMessageText.STRVAR_1 + 6
 
 local function readMessageBank(archive, bankId, role, dependencies)
   return UiAssetHelpers.readMessageBank(archive, bankId, role, dependencies, "bag", sourceError)
@@ -1168,10 +1171,16 @@ local function lowerTemplate(bank, bankId, index, role)
       break
     elseif token.kind == "glyph" then
       pending[#pending + 1] = token.text
-    elseif token.kind == "line_break" or token.kind == "page_break" then
-      -- The bag window is a single lower window: a retail page
-      -- break inside a refusal message reads as a line break.
+    elseif token.kind == "line_break" or token.kind == "page_break" or token.kind == "prompt_break" then
+      -- The bag window is a single lower window: retail page/prompt
+      -- breaks inside a message read as line breaks.
       pending[#pending + 1] = "\n"
+    elseif token.kind == "pause" or token.kind == "printer_callback" then
+      -- Timed message waits are owned by the controller acknowledgement;
+      -- they never split the surrounding printable text.
+    elseif token.kind == "substitution" and token.control == MOVE_SUBSTITUTION then
+      flush()
+      segments[#segments + 1] = { kind = "move" }
     elseif token.kind == "substitution" and token.control == ITEM_SUBSTITUTION then
       flush()
       segments[#segments + 1] = { kind = "item" }
@@ -1223,6 +1232,9 @@ local function compileText(messageArchive, dependencies)
     "tossConfirm",
     "tossResult",
     "selectedItem",
+    "tmBoot",
+    "hmBoot",
+    "teachConfirm",
     "berryPotsCannotChoose",
     "escapeRopeHaveFollower",
     "escapeRopeNotNow",
@@ -1247,6 +1259,9 @@ local function compileText(messageArchive, dependencies)
     tossConfirm = templates.tossConfirm,
     tossResult = templates.tossResult,
     selectedItem = templates.selectedItem,
+    tmBoot = templates.tmBoot,
+    hmBoot = templates.hmBoot,
+    teachConfirm = templates.teachConfirm,
     berryPotsCannotChoose = templates.berryPotsCannotChoose,
     escapeRopeHaveFollower = templates.escapeRopeHaveFollower,
     escapeRopeNotNow = templates.escapeRopeNotNow,

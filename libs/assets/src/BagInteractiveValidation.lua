@@ -105,6 +105,9 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
       tossConfirm = true,
       tossResult = true,
       selectedItem = true,
+      tmBoot = true,
+      hmBoot = true,
+      teachConfirm = true,
       berryPotsCannotChoose = true,
       escapeRopeHaveFollower = true,
       escapeRopeNotNow = true,
@@ -123,6 +126,10 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
     checkTemplate(text.tossConfirm, schemaContext, "interactive.text.tossConfirm", quantityKinds)
     checkTossResult(text.tossResult, schemaContext)
     checkTemplate(text.selectedItem, schemaContext, "interactive.text.selectedItem", itemKinds)
+    local bootKinds = { text = true }
+    checkTemplate(text.tmBoot, schemaContext, "interactive.text.tmBoot", bootKinds)
+    checkTemplate(text.hmBoot, schemaContext, "interactive.text.hmBoot", bootKinds)
+    checkTemplate(text.teachConfirm, schemaContext, "interactive.text.teachConfirm", { text = true, move = true })
     checkTemplate(text.berryPotsCannotChoose, schemaContext, "interactive.text.berryPotsCannotChoose", itemKinds)
     local refusalKinds = { text = true }
     checkTemplate(text.escapeRopeHaveFollower, schemaContext, "interactive.text.escapeRopeHaveFollower", refusalKinds)

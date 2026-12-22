@@ -106,6 +106,11 @@ local function barStub(length)
       width = 8,
       height = 8,
     },
+    partials = {
+      image = "assets/generated/summary/syn-bar-partials.g4im",
+      width = 56,
+      height = 8,
+    },
   }
 end
 

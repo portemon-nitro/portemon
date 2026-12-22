@@ -207,7 +207,7 @@ end
 -- Confirming the selected item must open the action menu through the
 -- timed selection entry: the transient state runs its generated total,
 -- then the stable menu opens with its dynamic actions.
-local function openActionMenu(control)
+local function openActionMenu(control, allowEmpty)
   control:updateFixed({ confirmEvent() })
   for _ = 1, 64 do
     if control:status().state == "action_menu" then
@@ -218,7 +218,9 @@ local function openActionMenu(control)
   end
   local view = control:status()
   Assert.equal(view.state, "action_menu", "confirming an item must open the action menu")
-  Assert.isTrue(type(view.actions) == "table" and #view.actions >= 1, "the action menu must offer a dynamic action")
+  if allowEmpty ~= true then
+    Assert.isTrue(type(view.actions) == "table" and #view.actions >= 1, "the action menu must offer a dynamic action")
+  end
   return view
 end
 
@@ -372,8 +374,9 @@ function T.canonical_machine_pocket_never_offers_move()
   cursor:setPocket("tmhm")
   local control = controller(bag, cursor)
   local revision = bag:revision()
-  local view = openActionMenu(control)
+  local view = openActionMenu(control, true)
   Assert.isFalse(hasAction(view, "move"), "a canonical-order pocket must not offer to move")
+  Assert.isFalse(hasAction(view, "toss"), "the TM/HM pocket never offers to toss")
   backToBrowsing(control)
   Assert.equal(bag:revision(), revision, "browsing a machine must not mutate the inventory")
 end

@@ -309,6 +309,11 @@ function PartyActions:_resolveLearn(request, mon)
     local moves = mon.moves --[[@as table<integer, table<string, unknown>>]]
     local replaced = moves[request.moveSlot + 1]
     assert(type(replaced) == "table", "a replacement names an occupied move slot")
+    local replacedNative = assert(catalog:move(assert(replaced.move, "entries name their move")).nativeId)
+    assert(type(replacedNative) == "number", "catalog moves carry native identities")
+    if self._bag:catalog():hmMoveNativeIds()[replacedNative] == true then
+      return { kind = "protected" }
+    end
     if request.expectedOldMove ~= nil and replaced.move ~= request.expectedOldMove then
       return { kind = "stale" }
     end

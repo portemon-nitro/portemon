@@ -62,6 +62,15 @@ end
 -- generated semantic vocabulary so preparation and schema tests
 -- exercise reference resolution.
 local CHROME_ANIMATIONS = {
+  "paralysis",
+  "freeze",
+  "sleep",
+  "poison",
+  "burn",
+  "faint",
+  "pokerusInfected",
+  "shiny",
+  "pokerusCured",
   "rootFocus",
   "moveRowFocus",
   "restrictedCancel",
@@ -264,6 +273,20 @@ function SummaryPresentationFixture.chromeSprites()
       monIcon = { x = 160, y = 16 },
       switchTab = { visual = "stamp71", pressedVisual = "stamp71Pressed", origin = { x = 8, y = 128 } },
     },
+    status = {
+      anchor = { x = 232, y = 58 },
+      animations = {
+        paralysis = "paralysis",
+        freeze = "freeze",
+        sleep = "sleep",
+        poison = "poison",
+        burn = "burn",
+        faint = "faint",
+      },
+    },
+    pokerus = { anchor = { x = 228, y = 54 }, animation = "pokerusInfected" },
+    shiny = { anchor = { x = 252, y = 72 }, animation = "shiny" },
+    pokerusCured = { anchor = { x = 252, y = 132 }, animation = "pokerusCured" },
     leaves = { anchors = leafAnchors, crownAnchor = { x = 8, y = 16 }, leaf = "leaf", crown = "crown" },
     ribbons = {
       origin = { x = 32, y = 24 },
@@ -396,7 +419,9 @@ local function memoLabels(labels)
   labels["synEggWatchClose"] = "SYN HATCH CLOSE"
   labels["synEggWatchDistant"] = "SYN HATCH DISTANT"
   labels["synEggWatchFar"] = "SYN HATCH FAR"
-  labels["synUnknownDex"] = "???"
+  labels["unknownValue"] = "???"
+  labels["moveNone"] = "SYN-MOVE-NONE"
+  labels["shinyLeaf"] = "SYN SHINY LEAF"
   for key, text in pairs({
     info = "SYN INFO",
     trainerMemo = "SYN MEMO",
@@ -951,6 +976,7 @@ function SummaryPresentationFixture.manifest()
         },
         empty = barVisual("syn-hp-empty"),
         full = barVisual("syn-hp-full"),
+        partials = barVisual("syn-hp-partials"),
       },
       exp = {
         length = 56,
@@ -962,6 +988,7 @@ function SummaryPresentationFixture.manifest()
         },
         empty = barVisual("syn-exp-empty"),
         full = barVisual("syn-exp-full"),
+        partials = barVisual("syn-exp-partials"),
       },
     },
     pictures = {

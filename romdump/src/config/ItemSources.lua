@@ -782,6 +782,20 @@ ItemSources.ballItemIds = {
   [500] = true,
 }
 
+-- Johto Ball classification used by the field Bag's Give gating
+-- (ItemIdIsNotJohtoBall, src/item.c:1044-1049): source items 492..500.
+ItemSources.johtoBallItemIds = {
+  [492] = true,
+  [493] = true,
+  [494] = true,
+  [495] = true,
+  [496] = true,
+  [497] = true,
+  [498] = true,
+  [499] = true,
+  [500] = true,
+}
+
 -- item_data NARC member for a native item identity, from the ITEMNARC_PARAM
 -- column of sItemNarcIds. Identities without their own data row
 -- (the UNUSED 113..134 block and the dataless EXPLORER_KIT 428) share member

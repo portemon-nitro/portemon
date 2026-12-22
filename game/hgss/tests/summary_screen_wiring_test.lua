@@ -126,6 +126,9 @@ function T.pages_turn_members_change_and_close_returns_the_displayed_slot()
   state:updateFixed({ { type = "navigate", direction = "down" } })
   Assert.equal(state:status().slot, 1, "navigation changes the member")
   state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 8 do
+    state:updateFixed({})
+  end
   local result = assert(state:takeResult(), "a terminal gesture reports its result")
   Assert.equal(result.kind, "return", "closing reports a return")
   Assert.equal(result.slot, 1, "party resumes on the displayed member")
@@ -189,7 +192,7 @@ function T.reorder_publishes_whole_entries_and_preserves_the_rest()
   end
   Assert.equal(state:status().phase, "move_detail", "the detail settles after its transition")
   state:updateFixed({ { type = "confirm" } })
-  for _ = 1, 6 do
+  for _ = 1, 7 do
     state:updateFixed({})
   end
   state:updateFixed({ { type = "navigate", direction = "down" } })
@@ -890,7 +893,7 @@ function T.native_touches_follow_the_compiled_hitboxes()
   Assert.equal(detail.phase, "move_detail", "move detail settles on the touched row")
   Assert.equal(detail.moveSlot, occupiedRow, "move detail keeps the touched row")
   state:updateFixed({ { type = "cancel" } })
-  for _ = 1, 6 do
+  for _ = 1, 20 do
     if state:status().phase == "root" then
       break
     end
@@ -911,7 +914,7 @@ function T.native_touches_follow_the_compiled_hitboxes()
   Assert.equal(ribboned2.phase, "ribbon_detail", "touch on an earned cell opens ribbon detail")
   Assert.equal(ribboned2.ribbonIndex, 0, "ribbon detail keeps the touched cell")
   state:updateFixed({ { type = "cancel" } })
-  for _ = 1, 6 do
+  for _ = 1, 20 do
     if state:status().phase == "root" then
       break
     end
@@ -924,6 +927,9 @@ function T.native_touches_follow_the_compiled_hitboxes()
   press("member1")
   Assert.equal(state:status().slot, 1, "touch selects the touched eligible member")
   press("exitChrome")
+  for _ = 1, 8 do
+    state:updateFixed({})
+  end
   local result = assert(state:takeResult(), "touch on the exit control reports its result")
   Assert.equal(result.kind, "return", "touch exit closes with a return")
   Assert.equal(result.slot, 1, "touch exit resumes on the displayed member")
@@ -1478,7 +1484,7 @@ function T.fact_reads_leave_picture_and_cry_clocks_untouched()
     end
     Assert.equal(state:status().phase, "move_detail", "the detail settles after its transition")
     state:updateFixed({ { type = "confirm" } })
-    for _ = 1, 6 do
+    for _ = 1, 7 do
       state:updateFixed({})
     end
     Assert.equal(state:status().phase, "move_reorder", "confirmation arms the source row")

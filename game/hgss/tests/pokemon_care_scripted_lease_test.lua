@@ -7,9 +7,12 @@
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
+local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local MonCache = require("libs.assets.src.MonCache")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
+local FieldUiFixture = require("tests.support.FieldUiFixture")
+local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local SummaryCache = require("libs.assets.src.SummaryCache")
 
@@ -31,11 +34,24 @@ end
 local function scriptedCache(subjects)
   local cacheFs = CacheFs.forVersion("soulsilver", FakeCache.new())
   cacheFs:writeLua(SummaryCache.manifestPath(), { schema = SummaryCache.SCHEMA })
+  cacheFs:writeLua(FieldUiAssetCache.manifestPath(), FieldUiFixture.manifest())
+  local icons = { schema = MoveIconCache.SCHEMA, types = {}, categories = {} }
+  for _, key in ipairs(MoveIconCache.TYPE_KEYS) do
+    icons.types[key] = { image = MoveIconCache.assetDir() .. "/type-" .. key .. ".g4im", width = 32, height = 16 }
+  end
+  for _, key in ipairs(MoveIconCache.CATEGORY_KEYS) do
+    icons.categories[key] = { image = MoveIconCache.assetDir() .. "/category-" .. key .. ".g4im", width = 32, height = 16 }
+  end
+  cacheFs:writeLua(MoveIconCache.manifestPath(), icons)
   cacheFs:writeLua(PokemonCareCache.reminderManifestPath(), {
     schema = PokemonCareCache.REMINDER_SCHEMA,
     main = { image = REMINDER_SURFACE },
     sub = { image = PokemonCareCache.reminderDir() .. "/sub.png" },
     buttons = { image = PokemonCareCache.reminderDir() .. "/buttons.png" },
+    scrollArrows = {
+      up = { image = PokemonCareCache.reminderDir() .. "/arrow-up.png" },
+      down = { image = PokemonCareCache.reminderDir() .. "/arrow-down.png" },
+    },
     windows = {},
     messages = { { id = 0, text = "Which move should be remembered?" } },
   })
@@ -120,7 +136,7 @@ local function tradeManifest(heights)
   }
 end
 
-local SUBJECT = { speciesKey = "PICHU", form = 0, gender = "male", shiny = false }
+local SUBJECT = { speciesKey = "PICHU", speciesName = "PICHU", form = 0, gender = "male", shiny = false }
 
 function T.tests.a_reminder_lease_resolves_its_subject_picture()
   local cacheFs = scriptedCache({ SUBJECT })
@@ -146,7 +162,7 @@ function T.tests.a_reminder_lease_resolves_its_subject_picture()
 end
 
 function T.tests.the_subject_picture_follows_the_shiny_selector()
-  local shiny = { speciesKey = "PICHU", form = 0, gender = "male", shiny = true }
+  local shiny = { speciesKey = "PICHU", speciesName = "PICHU", form = 0, gender = "male", shiny = true }
   local cacheFs = scriptedCache({ shiny })
   local owner = resources(cacheFs)
   local lease = owner:acquire(PokemonCareInterface.assertRelearnerRequest({

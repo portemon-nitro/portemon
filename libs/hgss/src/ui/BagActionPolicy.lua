@@ -13,6 +13,7 @@ local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
 
 ---@class BagActionPolicyFacts
 ---@field itemKey string? the selected semantic item, nil when nothing is selected
+---@field pocket string? the selected item's catalog pocket, nil when nothing is selected
 ---@field preventToss boolean the source item toss metadata
 ---@field registerable boolean whether the catalog marks the item field-registerable
 ---@field registered boolean whether the item currently holds a registration slot
@@ -45,6 +46,7 @@ function BagActionPolicy.actionsFor(facts)
   local actions = {}
   if facts.itemKey ~= nil then
     assert(type(facts.itemKey) == "string" and facts.itemKey ~= "", "a selected action needs its item key")
+    assert(type(facts.pocket) == "string", "a selected action needs its catalog pocket")
     assert(type(facts.preventToss) == "boolean", "the action policy needs the source toss metadata")
     assert(type(facts.registerable) == "boolean", "the action policy needs registerability")
     assert(type(facts.registered) == "boolean", "the action policy needs the registration state")
@@ -54,7 +56,7 @@ function BagActionPolicy.actionsFor(facts)
       elseif facts.registeredCount < 2 then
         actions[#actions + 1] = { id = "register", enabled = true, slot = 1 }
       end
-    elseif not facts.preventToss then
+    elseif not facts.preventToss and facts.pocket ~= "tmhm" then
       actions[#actions + 1] = { id = "toss", enabled = true, slot = 1 }
     end
     if facts.pocketOrdering == "manual" then
@@ -87,6 +89,7 @@ function BagActionPolicy.forService(service)
     local selected = view.selected
     local facts = {
       itemKey = nil,
+      pocket = view.pocket,
       preventToss = false,
       registerable = false,
       registered = false,
@@ -98,6 +101,7 @@ function BagActionPolicy.forService(service)
       local itemKey = assert(selected.item, "selected slots carry their item key")
       local definition = catalog:item(itemKey)
       facts.itemKey = itemKey
+      facts.pocket = definition.pocket
       facts.preventToss = definition.preventToss == true
       facts.registerable = catalog:isRegisterable(itemKey)
       facts.registered = registeredSet[itemKey] == true
@@ -114,6 +118,7 @@ end
 ---@field directUse table<string, unknown>? the semantic direct in-place use (repel, flute, honey), nil for party-targeted items
 ---@field canHold boolean whether the catalog marks the item holdable
 ---@field isHm boolean whether the catalog marks the item a hidden machine
+---@field isJohtoBall boolean? whether the catalog marks the item a Johto Ball
 ---@field pocket string? the catalog pocket of the selected item
 ---@field featureReason string? the stable deferral reason for deferred effects
 ---@field preventToss boolean the source item toss metadata
@@ -150,6 +155,7 @@ function BagActionPolicy.fieldFacts(service, itemKey)
     directUse = nil,
     canHold = false,
     isHm = false,
+    isJohtoBall = false,
     pocket = nil,
     featureReason = nil,
     preventToss = false,
@@ -181,6 +187,7 @@ function BagActionPolicy.fieldFacts(service, itemKey)
   end
   facts.canHold = definition.canHold == true
   facts.isHm = definition.isHm == true
+  facts.isJohtoBall = definition.isJohtoBall == true
   facts.pocket = definition.pocket
   if useKind == "deferred" and type(partyUse) == "table" then
     facts.featureReason = partyUse.reason
@@ -231,13 +238,18 @@ function BagActionPolicy.actionsForField(facts)
       actions[#actions + 1] = { id = "use", enabled = true, slot = 0 }
     end
     local giveableMail = facts.pocket == "mail" and targetsExist
-    local giveableOrdinary = targetsExist and facts.canHold == true and facts.isHm ~= true and facts.pocket ~= "mail"
+    local giveableOrdinary = targetsExist
+      and facts.canHold == true
+      and facts.isHm ~= true
+      and facts.isJohtoBall ~= true
+      and facts.pocket ~= "mail"
     if giveableMail or giveableOrdinary then
       actions[#actions + 1] = { id = "give", enabled = true, slot = 2 }
     end
   end
   local inventory = {
     itemKey = facts.itemKey,
+    pocket = facts.pocket,
     preventToss = facts.preventToss == true,
     registerable = facts.registerable == true,
     registered = facts.registered == true,

@@ -314,8 +314,9 @@ local function chooseBagAction(flow, id)
       drive(flow, { { type = "confirm" } })
       -- Activation latches behind feedback before the semantic transition
       -- runs, so settle until the menu leaves or the flow changes pages.
-      return driveUntil(flow, "the chosen action", 30, function(current)
+      return driveUntil(flow, "the chosen action", 60, function(current)
         return id == "toss" and current.child ~= nil and current.child.state == "toss_quantity"
+          or (id == "use" and current.child ~= nil and current.child.state == "machine_use")
           or current.page ~= "bag_browse"
       end)
     end
@@ -348,6 +349,29 @@ local function chooseBagAction(flow, id)
     status = drive(flow, { { type = "navigate", direction = direction } })
   end
   error("the action menu never selects " .. id, 0)
+end
+
+-- Confirms the Bag's TM/HM Use boot line, teach line, and compact prompt so
+-- the party target page opens.
+local function confirmMachineUse(flow)
+  for _ = 1, 300 do
+    local status = flowStatus(flow)
+    if status.page == "party_item_target" then
+      return status
+    end
+    local child = liveChild(status)
+    if
+      status.page == "bag_browse"
+      and child ~= nil
+      and child.state == "machine_use"
+      and (child.yesNoPrompt ~= nil or child.lowerMessage ~= nil)
+    then
+      drive(flow, { { type = "confirm" } })
+    else
+      flow:updateFixed({})
+    end
+  end
+  error("the machine Use confirmation never opened the party target page", 0)
 end
 
 local function gotoPocket(flow, pocket)
@@ -523,8 +547,9 @@ local function hmRows(game, slot)
 end
 
 -- Drives one teach-dialogue question through its printer pages and
--- answers it: yes navigates up from the safe negative default, no
--- cancels. Transition and reveal ticks settle silently.
+-- answers it: yes confirms the source's initial YES selection, no
+-- selects the second row first. Transition and reveal ticks settle
+-- silently.
 local function answerTeachQuestion(flow, templateKey, accept)
   for _ = 1, 40 do
     local status = flowStatus(flow)
@@ -533,10 +558,10 @@ local function answerTeachQuestion(flow, templateKey, accept)
       if child.message ~= nil and child.message.templateKey == templateKey then
         if child.state == "confirm" then
           if accept then
-            status = drive(flow, { { type = "navigate", direction = "up" } })
             return drive(flow, { { type = "confirm" } })
           end
-          return drive(flow, { { type = "cancel" } })
+          drive(flow, { { type = "navigate", direction = "down" } })
+          return drive(flow, { { type = "confirm" } })
         end
         status = drive(flow, { { type = "confirm" } })
       else
@@ -619,7 +644,7 @@ function T.tests.move_reorder_swaps_whole_entries_and_rejects_stale_gestures()
 
     status = drive(flow, { { type = "confirm" } })
     Assert.equal(summaryPhase(flow), "move_arming", "confirming the detail presses the Switch tab")
-    status = settleChild(flow, 6)
+    status = settleChild(flow, 7)
     Assert.equal(summaryPhase(flow), "move_reorder", "the pressed tab arms the reorder")
     Assert.notNil(liveChild(status).reorderSource, "the armed reorder names its source row")
     status = drive(flow, { { type = "confirm" } })
@@ -628,7 +653,7 @@ function T.tests.move_reorder_swaps_whole_entries_and_rejects_stale_gestures()
     Assert.equal(service:partyRevision(), revisionBefore, "disarming publishes no revision")
 
     status = drive(flow, { { type = "confirm" } })
-    status = settleChild(flow, 6)
+    status = settleChild(flow, 7)
     Assert.equal(summaryPhase(flow), "move_reorder", "confirming the detail arms again")
     status = drive(flow, { { type = "navigate", direction = "down" } })
     Assert.equal(liveChild(status).moveSlot, 1, "the armed cursor reaches the second row")
@@ -643,7 +668,7 @@ function T.tests.move_reorder_swaps_whole_entries_and_rejects_stale_gestures()
     Assert.equal(after.moves[2].pp, 20, "the other entry keeps its power points")
 
     status = drive(flow, { { type = "confirm" } })
-    status = settleChild(flow, 6)
+    status = settleChild(flow, 7)
     Assert.equal(summaryPhase(flow), "move_reorder", "the swapped detail arms a third gesture")
     service:setMove(0, 0, "SCRATCH")
     local drifted = service:partyRevision()
@@ -655,9 +680,13 @@ function T.tests.move_reorder_swaps_whole_entries_and_rejects_stale_gestures()
     status = drive(flow, { { type = "confirm" } })
     Assert.equal(service:partyRevision(), drifted, "a drifted gesture publishes nothing")
     Assert.isNil(flow:takeResult(), "a drifted gesture reports no terminal result")
-
+    status = settleChild(flow, 7)
+    Assert.equal(summaryPhase(flow), "move_reorder", "the fresh gesture arms after the stale notice")
     status = drive(flow, { { type = "cancel" } })
-    status = driveUntil(flow, "the browsed root", 12, function(current)
+    Assert.equal(summaryPhase(flow), "move_detail", "cancelling the fresh gesture disarms into detail")
+    status = settleChild(flow, 8)
+    status = drive(flow, { { type = "cancel" } })
+    status = driveUntil(flow, "the browsed root", 30, function(current)
       local child = current.child
       return child ~= nil and child.phase == "root"
     end)
@@ -790,6 +819,7 @@ function T.tests.machine_replace_protects_hm_previews_and_cancels()
       "the borrowed cursor selects the stocked machine"
     )
     status = chooseBagAction(flow, "use")
+    status = confirmMachineUse(flow)
     Assert.equal(status.page, "party_item_target", "choosing Use must open the party target page")
     status = settleParty(flow)
     status = choosePartySlot(flow, 0)
@@ -884,6 +914,7 @@ function T.tests.machine_replace_protects_hm_previews_and_cancels()
     end)
     Assert.equal(bag:quantity(machine), 1, "the declined journey keeps its disc")
     status = chooseBagAction(flow, "use")
+    status = confirmMachineUse(flow)
     Assert.equal(status.page, "party_item_target", "re-entering Use must open the target page")
     status = settleParty(flow)
     status = choosePartySlot(flow, 0)

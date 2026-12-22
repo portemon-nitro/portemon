@@ -136,7 +136,7 @@ local function state(taught)
       moves = { "TACKLE", "GUST" },
       level = 10,
       known = { { move = "SAND_ATTACK", pp = 15, ppUps = 0 } },
-      subject = { speciesKey = "PIDGEY", form = 0, gender = "male", shiny = false },
+      subject = { speciesKey = "PIDGEY", speciesName = "PIDGEY", form = 0, gender = "male", shiny = false },
     },
     catalog = catalog(),
     audio = {

@@ -78,7 +78,7 @@ local function subject(catalog, mon)
     species = assert(species.nativeId, "a trade subject carries its native species identity"),
     form = mon.form,
     nickname = name,
-    speciesKey = assert(species.name, "a trade subject carries its generated species identity"),
+    speciesKey = assert(mon.species, "a trade subject carries its generated species identity"),
     gender = gender,
     shiny = Personality.shiny(
       assert(mon.origin.trainerId, "a trade subject carries its trainer identity"),
@@ -153,10 +153,7 @@ function NpcTradeTask.create(spec, ctx)
     })
   end
   assert(type(outgoingMon) == "table", "the trade application reads the selected party slot")
-  local outgoingKey = assert(
-    mons:catalog():species(assert(outgoingMon.species, "the selected record carries its species")).name,
-    "the selected record carries its generated species identity"
-  )
+  local outgoingKey = assert(outgoingMon.species, "the selected record carries its generated species identity")
   local incomingKey =
     assert(service(ctx, "npcTrade"):tradeIdentity(tradeId), "the trade application names a known trade").offeredSpecies
   assert(type(incomingKey) == "string", "the trade record carries its offered species")

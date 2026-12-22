@@ -738,6 +738,10 @@ function SummaryAssetSchema.assertManifest(manifest)
     moveDetail = true,
     ballIcons = true,
     markings = true,
+    status = true,
+    pokerus = true,
+    shiny = true,
+    pokerusCured = true,
   }, {}, "manifest.sprites")
   if type(sprites.animations) ~= "table" then
     fail("manifest.sprites.animations must be a record", {})
@@ -996,6 +1000,40 @@ function SummaryAssetSchema.assertManifest(manifest)
       end
     end
   end
+  if type(sprites.status) ~= "table" then
+    fail("manifest.sprites.status must be a record", {})
+  end
+  local statusChrome = sprites.status --[[@as table<string, unknown>]]
+  checkKeys(statusChrome, { anchor = true, animations = true }, {}, "manifest.sprites.status")
+  checkAnchor(statusChrome.anchor, {}, "manifest.sprites.status.anchor")
+  if type(statusChrome.animations) ~= "table" then
+    fail("manifest.sprites.status.animations must be a record", {})
+  end
+  checkKeys(
+    statusChrome.animations --[[@as table<string, unknown>]],
+    { paralysis = true, freeze = true, sleep = true, poison = true, burn = true, faint = true },
+    {},
+    "manifest.sprites.status.animations"
+  )
+  for _, state in ipairs({ "paralysis", "freeze", "sleep", "poison", "burn", "faint" }) do
+    animationRef(
+      statusChrome
+        .animations --[[@as table<string, unknown>]]
+        [state],
+      "manifest.sprites.status.animations." .. state
+    )
+  end
+  for _, field in ipairs({ "pokerus", "shiny", "pokerusCured" }) do
+    local what = "manifest.sprites." .. field
+    local role = sprites[field]
+    if type(role) ~= "table" then
+      fail(what .. " must be a record", {})
+    end
+    local typed = role --[[@as table<string, unknown>]]
+    checkKeys(typed, { anchor = true, animation = true }, {}, what)
+    checkAnchor(typed.anchor, {}, what .. ".anchor")
+    animationRef(typed.animation, what .. ".animation")
+  end
   if type(sprites.ribbons) ~= "table" then
     fail("manifest.sprites.ribbons must be a record", {})
   end
@@ -1160,7 +1198,12 @@ function SummaryAssetSchema.assertManifest(manifest)
       fail(what .. " must be a record", {})
     end
     local typed = bar --[[@as table<string, unknown>]]
-    checkKeys(typed, { length = true, origin = true, colors = true, empty = true, full = true }, {}, what)
+    checkKeys(
+      typed,
+      { length = true, origin = true, colors = true, empty = true, full = true, partials = true },
+      {},
+      what
+    )
     checkInt(typed.length, {}, what .. ".length")
     if
       typed.length --[[@as integer]]
@@ -1179,6 +1222,7 @@ function SummaryAssetSchema.assertManifest(manifest)
     end
     checkVisual(typed.empty, {}, what .. ".empty")
     checkVisual(typed.full, {}, what .. ".full")
+    checkVisual(typed.partials, {}, what .. ".partials")
   end
   if type(root.pictures) ~= "table" then
     fail("manifest.pictures must be a record", {})

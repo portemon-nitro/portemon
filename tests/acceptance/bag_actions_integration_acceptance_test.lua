@@ -25,7 +25,16 @@ local FieldState = require("game.hgss.src.field.FieldState")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map-data:7", "map-data:45", "map-data:88", "map:7", "map:88" },
+    derivedAssets = {
+      "field-runtime",
+      "map-data:7",
+      "map-data:45",
+      "map-data:88",
+      "map:7",
+      "map:88",
+      "message-bank:626",
+      "audio-bank:730",
+    },
     tags = { "field", "bag" },
   },
   tests = {},

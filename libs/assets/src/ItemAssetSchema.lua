@@ -64,6 +64,7 @@ local ITEM_FIELDS = {
   preventToss = true,
   selectable = true,
   isBall = true,
+  isJohtoBall = true,
   friendshipBoost = true,
   tmhmMoveNativeId = true,
   berryNameSingular = true,
@@ -409,6 +410,12 @@ local function assertItem(key, record, context)
   checkInteger(record.fieldUseFunc, context, "ITEM_CATALOG_INVALID", "item " .. key .. " fieldUseFunc", 0, 255)
   assertDirectUse(key, record.directUse, context)
   checkBoolean(record.isBall, context, "ITEM_CATALOG_INVALID", "item " .. key .. " isBall")
+  if record.isJohtoBall ~= nil then
+    checkBoolean(record.isJohtoBall, context, "ITEM_CATALOG_INVALID", "item " .. key .. " isJohtoBall")
+    if record.isJohtoBall and not record.isBall then
+      fail("ITEM_CATALOG_INVALID", "item " .. key .. " isJohtoBall requires isBall", context)
+    end
+  end
   checkBoolean(record.friendshipBoost, context, "ITEM_CATALOG_INVALID", "item " .. key .. " friendshipBoost")
   checkNonEmptyString(record.icon, context, "ITEM_CATALOG_INVALID", "item " .. key .. " icon")
   -- Held-item action metadata: HMs never leave the bag, key items and mail

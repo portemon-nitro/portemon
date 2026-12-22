@@ -27,6 +27,7 @@ local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
+local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
 
 ---@class MoveRelearnerRenderer
 ---@field private _graphics table<string, unknown>
@@ -39,6 +40,10 @@ local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 ---@field private _window table<string, unknown>? borrowed window frame renderer
 ---@field private _frameIndex integer? the player's selected window frame
 ---@field private _lines table<integer, table<string, unknown>> compiled source lines by id
+---@field private _moveIcons table<string, unknown>? shared move-icons manifest
+---@field private _promptManifest table<string, unknown>? field-UI manifest carrying the compact prompt
+---@field private _promptRenderer table<string, unknown>? owned compact prompt renderer
+---@field private _quads table<string, love.Quad> source viewports built for the button sheet
 local MoveRelearnerRenderer = {}
 MoveRelearnerRenderer.__index = MoveRelearnerRenderer
 
@@ -103,6 +108,8 @@ end
 ---@field text table<string, unknown>
 ---@field window table<string, unknown>?
 ---@field frameIndex integer?
+---@field moveIcons table<string, unknown>?
+---@field promptManifest table<string, unknown>?
 
 ---@param opts MoveRelearnerRenderer.Options
 ---@return MoveRelearnerRenderer
@@ -124,6 +131,10 @@ function MoveRelearnerRenderer.new(opts)
     _text = assert(opts.text, "the reminder renderer requires the field text renderer"),
     _window = opts.window,
     _frameIndex = opts.frameIndex,
+    _moveIcons = opts.moveIcons,
+    _promptManifest = opts.promptManifest,
+    _promptRenderer = nil,
+    _quads = {},
     _lines = lineIndex(manifest),
   }, MoveRelearnerRenderer)
   local renderer = self
@@ -138,6 +149,37 @@ end
 ---@return ImageAssetPoolLease
 function MoveRelearnerRenderer:_image(path)
   return assert(self._images[path], "the reminder image is not realized: " .. tostring(path))
+end
+
+-- One source rectangle of a staged sheet drawn at its destination pixel
+-- position, through the shared sampler when the lease supports it.
+---@param path string
+---@param sx integer
+---@param sy integer
+---@param sw integer
+---@param sh integer
+---@param dx number
+---@param dy number
+function MoveRelearnerRenderer:_drawSubrect(path, sx, sy, sw, sh, dx, dy)
+  local image = self:_image(path)
+  local lg = self._graphics
+  local width = image.width
+  local height = image.height
+  if type(lg.newQuad) == "function" then
+    local key = path .. "\0" .. sx .. "," .. sy .. "," .. sw .. "," .. sh
+    local quad = self._quads[key]
+    if quad == nil then
+      quad = lg.newQuad(sx, sy, sw, sh, width, height)
+      self._quads[key] = quad
+    end
+    if type(image.drawQuad) == "function" then
+      image:drawQuad(lg, quad, dx, dy)
+      return
+    end
+  end
+  if type(image.draw) == "function" then
+    image:draw(lg, dx, dy)
+  end
 end
 
 -- One framed source window in pixels (the templates carry 8px tiles).
@@ -168,6 +210,17 @@ function MoveRelearnerRenderer:lineText(id, status)
   local text = assert(line.text, "a compiled line carries its text") --[[@as string]]
   local selected = status.moves[status.cursor + 1 + (status.scrollOffset or 0)]
   local moveName = selected ~= nil and selected.label or nil
+  local base = COLUMN_BASE[assert(status.mode, "a reminder snapshot names its mode")]
+  local messageIndex = id - base
+  if (messageIndex == 5 or messageIndex == 10) and type(status.known) == "table" then
+    local replacedIndex = status.selected
+    if type(replacedIndex) == "number" and replacedIndex >= 0 and replacedIndex < 4 then
+      local replaced = status.known[replacedIndex + 1]
+      if replaced ~= nil then
+        moveName = assert(replaced.label, "a replaced move carries its display name")
+      end
+    end
+  end
   ---@param value string
   ---@return string
   local function escape(value)
@@ -206,6 +259,26 @@ local function drawTextAt(self, box, text, dx, dy)
   self._text:drawTextWithPalette(text, box.x + dx, box.y + dy, TEXT_PALETTE)
 end
 
+-- Splits a compiled source line into its visible text rows, stepping one
+-- 16px text row and never drawing past the window height.
+---@param box { x: integer, y: integer, width: integer, height: integer, framed: boolean }
+---@param text string
+---@param dx integer
+---@param dy integer
+local function drawLinesAt(self, box, text, dx, dy)
+  local row = 0
+  local maxRows = math.max(1, math.floor(box.height / 16))
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    if row >= maxRows then
+      break
+    end
+    if line ~= "" then
+      drawTextAt(self, box, line, dx, dy + row * 16)
+    end
+    row = row + 1
+  end
+end
+
 -- MoveRelearner_PrintString alignment 1: right-aligned inside the window.
 ---@param box { x: integer, y: integer, width: integer, height: integer, framed: boolean }
 ---@param text string
@@ -224,25 +297,40 @@ local function drawCentre(self, box, text, dy)
   drawTextAt(self, box, text, math.floor((box.width - self:_textWidth(text)) / 2), dy)
 end
 
--- The source list: four rows inside the list window, the focused row drawn
--- with the selection ink and rows past the end of the list left empty.
+-- The source list: four row backgrounds copied from the button sheet at
+-- their source destination tiles (selected/normal/empty), with the four
+-- list rows printed over them and the focused row highlighted.
 ---@param status table<string, unknown>
 function MoveRelearnerRenderer:_drawList(status)
   local box = self:_box("list")
+  local buttons = assert(self._manifest.buttons, "the reminder manifest carries its button tiles") --[[@as table]]
+  local sheet = assert(buttons.image) --[[@as string]]
+  local offset = status.scrollOffset or 0
+  for row = 0, VISIBLE_ROWS - 1 do
+    local record = status.moves[offset + row + 1]
+    local sourceY = 0
+    if record == nil then
+      sourceY = 32
+    elseif row == status.cursor then
+      sourceY = 64
+    end
+    self:_drawSubrect(sheet, 0, sourceY, 128, 32, 0, 32 + row * ROW_HEIGHT)
+  end
   local ppLine = self._lines[LABEL.pp]
   local ppLabel = ppLine ~= nil and assert(ppLine.text) --[[@as string]] or nil
-  for index, rowIndex in ipairs(status.visible) do
-    local record = assert(status.moves[rowIndex], "a drawn list row names its move") --[[@as table<string, unknown>]]
-    local row = index - 1
-    if row == status.cursor then
-      self._text:drawFocusIndicator(nil, box.x + 4, box.y + row * ROW_HEIGHT + 2)
+  for row = 0, VISIBLE_ROWS - 1 do
+    local record = status.moves[offset + row + 1]
+    if record ~= nil then
+      if row == status.cursor then
+        self._text:drawFocusIndicator(nil, box.x + 4, box.y + row * ROW_HEIGHT + 2)
+      end
+      drawTextAt(self, box, assert(record.label) --[[@as string]], 0, row * ROW_HEIGHT)
+      if ppLabel ~= nil then
+        drawTextAt(self, box, ppLabel, 16, row * ROW_HEIGHT + 16)
+      end
+      local ppText = string.format("%2d/%-2d", assert(record.pp), assert(record.maxPp))
+      drawTextAt(self, box, ppText, 45, row * ROW_HEIGHT + 16)
     end
-    drawTextAt(self, box, assert(record.label) --[[@as string]], 0, row * ROW_HEIGHT)
-    if ppLabel ~= nil then
-      drawTextAt(self, box, ppLabel, 16, row * ROW_HEIGHT + 16)
-    end
-    local ppText = string.format("%2d/%-2d", assert(record.pp), assert(record.maxPp))
-    drawTextAt(self, box, ppText, 45, row * ROW_HEIGHT + 16)
   end
 end
 
@@ -266,6 +354,14 @@ function MoveRelearnerRenderer:_drawDetail(status)
   label(LABEL.power, "powerLabel")
   label(LABEL.accuracy, "accuracyLabel")
   local value = assert(selected) --[[@as table<string, unknown>]]
+  local categories = type(self._moveIcons) == "table" and self._moveIcons.categories or nil
+  local visual = type(categories) == "table" and value.category ~= nil and categories[value.category] or nil
+  if type(visual) == "table" then
+    local offset = visual.offset or { x = 0, y = 0 }
+    local lg = self._graphics
+    lg.setColor(1, 1, 1, 1)
+    self:_image(assert(visual.image) --[[@as string]]):draw(lg, 236 + (offset.x or 0), 40 + (offset.y or 0))
+  end
   drawRight(self, self:_box("power"), value.power > 1 and tostring(value.power) or noneText, 0)
   drawRight(self, self:_box("accuracy"), value.accuracy ~= 0 and tostring(value.accuracy) or noneText, 0)
   local description = assert(value.description, "a catalog move carries its description") --[[@as string]]
@@ -274,16 +370,20 @@ function MoveRelearnerRenderer:_drawDetail(status)
   end
 end
 
--- The source buttons: the TEACH/RETURN tile sheet under the framed captions,
--- with the flashing button drawn in the source's pressed state.
+-- The source buttons: only the two used 8x4-tile source rectangles are
+-- copied to their destination tiles (TEACH at 120,160 and RETURN at
+-- 192,160), with the framed captions and flash highlight kept.
 ---@param status table<string, unknown>
 function MoveRelearnerRenderer:_drawButtons(status)
   local buttons = assert(self._manifest.buttons, "the reminder manifest carries its button tiles") --[[@as table]]
   local lg = self._graphics
-  lg.setColor(1, 1, 1, 1)
-  self:_image(assert(buttons.image) --[[@as string]]):draw(lg, 0, 0)
+  local sheet = assert(buttons.image) --[[@as string]]
   local teach = self:_box("teach")
   local returnButton = self:_box("returnButton")
+  lg.setColor(1, 1, 1, 1)
+  local teachSourceX = status.learnButton ~= false and 64 or 0
+  self:_drawSubrect(sheet, teachSourceX, 96, 64, 32, teach.x, 160)
+  self:_drawSubrect(sheet, 64, 96, 64, 32, returnButton.x, 160)
   local teachLine = self._lines[LABEL.teach]
   if teachLine ~= nil then
     drawCentre(self, teach, assert(teachLine.text) --[[@as string]], 4)
@@ -315,11 +415,26 @@ function MoveRelearnerRenderer:_drawMessage(status)
     local base = assert(COLUMN_BASE[mode], "a reminder snapshot names the source line column")
     local line = self:lineText(base + message, status)
     if line ~= nil then
-      drawTextAt(self, box, line, 0, 0)
+      drawLinesAt(self, box, line, 0, 0)
     end
   end
   local question = status.question
   if question == nil then
+    return
+  end
+  local prompt = self:_prompt()
+  if prompt ~= nil then
+    local yes = self:_box("promptYes")
+    local no = self:_box("promptNo")
+    prompt:draw({
+      active = true,
+      selected = assert(question.selection, "a reminder question names its answer"),
+      selectionHighlighted = true,
+      buttons = {
+        yes = { x = yes.x, y = yes.y, width = yes.width, height = yes.height },
+        no = { x = no.x, y = no.y, width = no.width, height = no.height },
+      },
+    })
     return
   end
   for _, entry in ipairs({ { key = "promptYes", answer = "yes" }, { key = "promptNo", answer = "no" } }) do
@@ -328,6 +443,44 @@ function MoveRelearnerRenderer:_drawMessage(status)
     if question.selection == entry.answer then
       self._text:drawFocusIndicator(nil, target.x + 4, target.y + 4)
     end
+  end
+end
+
+-- Lazily binds the shared compact prompt art over the realized prompt atlas
+-- borrows; absent prompt chrome keeps the source window fallback.
+---@return table<string, unknown>?
+function MoveRelearnerRenderer:_prompt()
+  if self._promptRenderer ~= nil then
+    return self._promptRenderer
+  end
+  local manifest = self._promptManifest
+  if type(manifest) ~= "table" or type(self._graphics.newQuad) ~= "function" then
+    return nil
+  end
+  self._promptRenderer = YesNoPromptRenderer.newPrepared({
+    manifest = manifest,
+    graphics = self._graphics,
+    images = self._images,
+  })
+  return self._promptRenderer
+end
+
+-- Draws the source scroll arrows only while the list can scroll in that
+-- direction: down at (0,168) and up at (40,168).
+---@param status table<string, unknown>
+function MoveRelearnerRenderer:_drawScrollArrows(status)
+  local arrows = self._manifest.scrollArrows
+  if type(arrows) ~= "table" then
+    return
+  end
+  local lg = self._graphics
+  lg.setColor(1, 1, 1, 1)
+  local offset = status.scrollOffset or 0
+  if offset + VISIBLE_ROWS < #assert(status.moves) then
+    self:_image(assert(arrows.down.image) --[[@as string]]):draw(lg, 0, 168)
+  end
+  if offset > 0 then
+    self:_image(assert(arrows.up.image) --[[@as string]]):draw(lg, 40, 168)
   end
 end
 
@@ -399,6 +552,7 @@ function MoveRelearnerRenderer:drawPane(status, paneId)
   self:_drawDetail(status)
   self:_drawButtons(status)
   self:_drawMessage(status)
+  self:_drawScrollArrows(status)
   lg.setColor(1, 1, 1, 1)
 end
 
@@ -455,11 +609,19 @@ function MoveRelearnerRenderer:targetAt(status, x, y)
   if inside(self:_box("returnButton"), x, y) then
     return { kind = "return" }
   end
+  if y >= 168 and y <= 191 then
+    if x >= 0 and x <= 39 and (status.scrollOffset or 0) + VISIBLE_ROWS < #assert(status.moves) then
+      return { kind = "scroll", direction = 1 }
+    end
+    if x >= 40 and x <= 79 and (status.scrollOffset or 0) > 0 then
+      return { kind = "scroll", direction = -1 }
+    end
+  end
   local list = self:_box("list")
   if not inside(list, x, y) then
     return nil
   end
-  local row = math.floor((y - list.y - 4) / ROW_HEIGHT)
+  local row = math.floor((y - list.y) / ROW_HEIGHT)
   if row < 0 or row >= VISIBLE_ROWS then
     return nil
   end
@@ -618,6 +780,12 @@ end
 -- Releases the owned presentation session. Realized images and the borrowed
 -- text/window renderers belong to the field presentation that created them.
 function MoveRelearnerRenderer:release()
+  local prompt = self._promptRenderer
+  self._promptRenderer = nil
+  if prompt ~= nil then
+    prompt:release()
+  end
+  self._quads = {}
   if self._session ~= nil then
     self._session:dispose()
     self._session = nil

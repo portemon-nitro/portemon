@@ -4088,6 +4088,7 @@ function FieldPresentationResources:pokemonCare()
     frameIndex = runtime.playerData and runtime.playerData.options and runtime.playerData.options.textFrame or nil,
     measureDisplay = measureDisplay,
     derivedAssets = runtime.derivedAssets or {},
+    promptManifest = assert(runtime.uiManifest, "the care presentation borrows the field-UI manifest"),
   })
   self.pokemonCareResources = created
   return created

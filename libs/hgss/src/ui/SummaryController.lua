@@ -24,6 +24,7 @@ local SummaryPicturePlayer = require("libs.hgss.src.ui.SummaryPicturePlayer")
 ---@field _allowReorder boolean
 ---@field _cancellable boolean
 ---@field _showMemberCursor boolean whether the root member cursor chrome is meaningful
+---@field _showMonButtons boolean whether the detached box previous/next buttons answer touch
 ---@field _slot integer
 ---@field _group string
 ---@field _phase string
@@ -47,7 +48,7 @@ local SummaryPicturePlayer = require("libs.hgss.src.ui.SummaryPicturePlayer")
 ---@field _playerFresh boolean?
 ---@field _pressId string?
 ---@field _transition table<string, unknown>?
----@field _arming integer? ticks the Switch tab has been pressed before the reorder arms
+---@field _flash { kind: string, elapsed: integer, pending: fun(self: SummaryController) }?
 ---@field _spriteTick integer
 ---@field _navTick integer?
 ---@field _repeatStart integer?
@@ -75,10 +76,12 @@ local function play(self, sequence)
   self._effects[#self._effects + 1] = { kind = "sound", role = sequence }
 end
 SummaryController.ENTRY_CRY_WINDOW_TICKS = 3
--- The Switch tab holds its pressed palette for four ticks, then its
--- normal palette for two, before the reorder arms.
+-- A flashed source button holds its pressed palette for four ticks, then
+-- its normal palette for two, before its pending transition runs.
 SummaryController.SWITCH_PRESS_TICKS = 4
-SummaryController.SWITCH_PRESS_TOTAL_TICKS = 6
+SummaryController.SWITCH_PRESS_TOTAL_TICKS = 7
+SummaryController.BUTTON_FLASH_PRESSED_TICKS = SummaryController.SWITCH_PRESS_TICKS
+SummaryController.BUTTON_FLASH_TOTAL_TICKS = SummaryController.SWITCH_PRESS_TOTAL_TICKS
 -- Delay-zero cries drain within a bounded post-entry window instead of on the
 -- entry tick: silent while the entry settles, then exactly once.
 
@@ -96,6 +99,7 @@ SummaryController.SWITCH_PRESS_TOTAL_TICKS = 6
 ---@field initialSlot integer?
 ---@field allowCancel boolean?
 ---@field showMemberCursor boolean? root member cursor chrome, default true for Party sources
+---@field showMonButtons boolean? box-subject previous/next mon buttons
 
 ---@param groups table<string, unknown>?
 ---@return string[]
@@ -156,6 +160,11 @@ function SummaryController.new(opts)
     showMemberCursor = true
   end
   assert(type(showMemberCursor) == "boolean", "member cursor chrome must be a boolean")
+  local showMonButtons = opts.showMonButtons
+  if showMonButtons == nil then
+    showMonButtons = false
+  end
+  assert(type(showMonButtons) == "boolean", "mon button visibility must be a boolean")
   local manifestGroups = nil
   if type(opts.manifest) == "table" then
     manifestGroups = opts.manifest.groups
@@ -177,6 +186,7 @@ function SummaryController.new(opts)
     _allowReorder = allowReorder,
     _cancellable = cancellable,
     _showMemberCursor = showMemberCursor,
+    _showMonButtons = showMonButtons,
     _slot = opts.initialSlot or 0,
     _group = opts.mode == "move_pick" and "skills" or "info",
     _phase = "root",
@@ -199,7 +209,7 @@ function SummaryController.new(opts)
     _player = nil,
     _pressId = nil,
     _transition = nil,
-    _arming = nil,
+    _flash = nil,
     _spriteTick = 0,
     _navTick = nil,
     _repeatStart = nil,
@@ -309,6 +319,29 @@ local function dropOldCries(self)
   self._effects = kept
 end
 
+---@param self SummaryController
+---@param kind string
+---@param pending fun(self: SummaryController)?
+local function startFlash(self, kind, pending)
+  assert(self._flash == nil, "one summary button flash owns the tick")
+  self._flash = { kind = kind, elapsed = 0, pending = pending or function() end }
+end
+
+---@param self SummaryController
+---@return table<string, unknown>?
+local function flashStatus(self)
+  local flash = self._flash
+  if flash == nil then
+    return nil
+  end
+  local elapsed = flash.elapsed
+  return {
+    kind = flash.kind,
+    elapsed = elapsed,
+    pressed = elapsed >= 1 and elapsed <= SummaryController.BUTTON_FLASH_PRESSED_TICKS,
+  }
+end
+
 -- Refreshes facts for the current slot and reconciles transient state: an
 -- emptied party recovers once as cancelled, revision or identity drift drops
 -- an armed reorder gesture, and member or appearance changes advance the
@@ -347,7 +380,9 @@ local function reconcile(self)
     self._sourceIdentity = nil
     if self._phase == "move_reorder" or self._phase == "move_arming" then
       self._phase = "move_detail"
-      self._arming = nil
+      if self._flash ~= nil and self._flash.kind == "swap" then
+        self._flash = nil
+      end
     end
   end
   self._observedRevision = revision
@@ -366,7 +401,9 @@ local function reconcile(self)
     self._sourceIdentity = nil
     if self._phase == "move_reorder" or self._phase == "move_arming" then
       self._phase = "move_detail"
-      self._arming = nil
+      if self._flash ~= nil and self._flash.kind == "swap" then
+        self._flash = nil
+      end
     end
     self._pictureIdentity = epochKey
     self._pictureEpoch = self._pictureEpoch + 1
@@ -587,7 +624,6 @@ local function closeToRoot(self)
   self._reorderSource = nil
   self._sourceRevision = nil
   self._sourceIdentity = nil
-  self._arming = nil
   self._ribbonIndex = nil
   self._notice = nil
 end
@@ -647,6 +683,9 @@ end
 
 ---@param self SummaryController
 local function cancel(self)
+  if self._flash ~= nil then
+    return
+  end
   if self._mode == "move_pick" then
     -- Retail B always leaves the forget input: it restores the row list
     -- from the confirmation state or cancels the picker outright, even
@@ -658,22 +697,24 @@ local function cancel(self)
     self._notice = nil
     if self._phase == "picker_confirm" then
       self._phase = "root"
+      startFlash(self, "cancel", nil)
       return
     end
-    terminate(self, { kind = "cancelled" })
-    return
-  end
-  if self._notice ~= nil then
-    self._notice = nil
+    startFlash(self, "cancel", function(ctrl)
+      terminate(ctrl, { kind = "cancelled" })
+    end)
     return
   end
   if not self._cancellable then
     return
   end
+  self._notice = nil
   play(self, EFFECT.cancel)
   if self._phase == "move_detail" then
-    self._group = "skills"
-    beginTransition(self, "moveDetail", "close", "move_closing")
+    startFlash(self, "cancel", function(ctrl)
+      ctrl._group = "skills"
+      beginTransition(ctrl, "moveDetail", "close", "move_closing")
+    end)
     return
   end
   if self._phase == "move_reorder" then
@@ -681,51 +722,50 @@ local function cancel(self)
     self._reorderSource = nil
     self._sourceRevision = nil
     self._sourceIdentity = nil
+    startFlash(self, "cancel", nil)
     return
   end
   if self._phase == "ribbon_detail" then
-    self._group = "performance"
-    beginTransition(self, "ribbonDetail", "close", "ribbon_closing")
+    startFlash(self, "ribbonCancel", function(ctrl)
+      ctrl._group = "performance"
+      beginTransition(ctrl, "ribbonDetail", "close", "ribbon_closing")
+    end)
     return
   end
-  terminate(self, { kind = "return", slot = self._slot })
+  startFlash(self, "cancel", function(ctrl)
+    terminate(ctrl, { kind = "return", slot = ctrl._slot })
+  end)
 end
 
 -- Ends the Switch tab press: the held detail row becomes the reorder
 -- source and the cursor starts from it.
 ---@param self SummaryController
 local function armReorder(self)
-  local entry = assert(self._detailEntry, "arming needs its detail row")
-  self._arming = nil
+  local entry = assert(self._moveSlot, "arming needs its detail row")
   self._reorderSource = entry
   self._sourceRevision = self._observedRevision
   local view = assert(self._view, "arming needs current facts")
   self._sourceIdentity = identityKey(view)
   self._phase = "move_reorder"
-  self._moveSlot = entry
 end
 
 ---@param self SummaryController
 local function armOrCompleteReorder(self)
-  if self._notice ~= nil then
-    self._notice = nil
+  if not self._allowReorder or self._flash ~= nil then
     return
   end
-  if not self._allowReorder then
-    return
-  end
+  self._notice = nil
   local cursor = self._moveSlot
   if cursor == nil then
     return
   end
   cursor = math.floor(cursor)
   if self._reorderSource == nil then
-    if self._detailEntry == nil then
-      return
-    end
     play(self, EFFECT.decide)
     self._phase = "move_arming"
-    self._arming = 0
+    startFlash(self, "swap", function(ctrl)
+      armReorder(ctrl)
+    end)
     return
   end
   local source = self._reorderSource
@@ -789,14 +829,26 @@ local function confirmRoot(self)
   end
 end
 
--- The picker's last reachable row: the replacement contexts that preview the
--- move being learned carry the source's "new move" row below the four learned
--- rows, every other context stops at the learned moves.
+-- The source party-menu PP picker appends the context QUIT row below the
+-- learned moves; replacement pickers instead carry the preview row there.
+---@param request table<string, unknown>?
+---@return boolean
+local function hasPickerCancelRow(request)
+  if type(request) ~= "table" or request.prospectiveMove ~= nil then
+    return false
+  end
+  return request.context == "pp_restore" or request.context == "pp_up"
+end
+
+-- The picker's last reachable row: replacement contexts preview the move
+-- being learned in the source's "new move" row below the four learned rows,
+-- and the PP contexts carry their QUIT row there; every other context stops
+-- at the learned moves.
 ---@param self SummaryController
 ---@return integer
 local function pickerMaxRow(self)
   local request = assert(self._request, "move_pick mode carries its request")
-  if request.prospectiveMove ~= nil then
+  if request.prospectiveMove ~= nil or hasPickerCancelRow(request) then
     return 4
   end
   return 3
@@ -820,18 +872,29 @@ local function confirmPickerRow(self)
   if self._phase == "picker_confirm" then
     self._notice = nil
     play(self, EFFECT.decide)
-    terminate(self, {
+    local result = {
       kind = "move_selected",
       slot = self._slot,
       moveSlot = cursor,
       partyRevision = assert(self._view.revision, "facts carry their party revision"),
-    })
+    }
+    startFlash(self, "confirm", function(ctrl)
+      terminate(ctrl, result)
+    end)
     return
   end
   if request.prospectiveMove ~= nil and cursor == 4 then
     self._notice = nil
     play(self, EFFECT.cancel)
     terminate(self, { kind = "cancelled" })
+    return
+  end
+  if hasPickerCancelRow(request) and cursor == 4 then
+    self._notice = nil
+    play(self, EFFECT.cancel)
+    startFlash(self, "cancel", function(ctrl)
+      terminate(ctrl, { kind = "cancelled" })
+    end)
     return
   end
   local moves = viewMoves(assert(self._view, "picker selection needs current facts"))
@@ -937,7 +1000,9 @@ local function moveRibbonCursor(self, index)
 end
 
 -- The grid is three cells wide and three rows per page: left and right
--- stop at the row edges, up and down cross pages from the outer rows.
+-- stop at the row edges, and up/down cross pages from the outer rows.
+-- The cursor occupies every cell of an existing page row, including
+-- cells past the last earned ribbon (PokemonSummary_MoveRibbonCursor).
 ---@param self SummaryController
 ---@param direction string
 local function navigateRibbonDetail(self, direction)
@@ -955,24 +1020,23 @@ local function navigateRibbonDetail(self, direction)
       next = cursor - 1
     end
   elseif direction == "right" then
-    if cursor % 3 < 2 and cursor + 1 < count then
+    if cursor % 3 < 2 then
       next = cursor + 1
     end
   elseif direction == "up" then
-    if cell >= 3 then
+    if cell >= 3 or page > 0 then
       next = cursor - 3
-    elseif page > 0 then
-      next = (page - 1) * 9 + 6 + cursor % 3
     end
-  elseif cell < 6 then
-    next = math.min(cursor + 3, count - 1)
-  elseif (page + 1) * 9 < count then
-    next = math.min((page + 1) * 9 + cursor % 3, count - 1)
+  else
+    if cell < 6 or (page + 1) * 9 < count then
+      next = cursor + 3
+    end
   end
   moveRibbonCursor(self, next)
 end
 
--- Page arrows keep the page-local cell and clamp to the last earned one.
+-- Page arrows keep the page-local cell; only pages with an existing row
+-- answer.
 ---@param self SummaryController
 ---@param direction integer -1 for the previous page, 1 for the next
 local function turnRibbonPage(self, direction)
@@ -982,7 +1046,7 @@ local function turnRibbonPage(self, direction)
   if page < 0 or page * 9 >= count then
     return
   end
-  moveRibbonCursor(self, math.min(page * 9 + cursor % 9, count - 1))
+  moveRibbonCursor(self, page * 9 + cursor % 9)
 end
 
 -- Retail PokemonSummary_MoveMoveCursor wraps in the movement direction and
@@ -1007,7 +1071,7 @@ local function navigatePicker(self, direction)
     elseif next > maxRow then
       next = 0
     end
-    if next == maxRow and request.prospectiveMove ~= nil then
+    if next == maxRow and (request.prospectiveMove ~= nil or hasPickerCancelRow(request)) then
       break
     end
     local row = moves[next + 1]
@@ -1084,7 +1148,7 @@ local function activateRoot(self, target)
     return
   end
   if kind == "member" then
-    if self._mode == "move_pick" then
+    if self._mode == "move_pick" or not self._showMemberCursor then
       return
     end
     local slot = target.slot
@@ -1106,6 +1170,28 @@ local function activateRoot(self, target)
     reconcile(self)
     return
   end
+  if kind == "monButton" then
+    if self._mode ~= "summary" or self._phase ~= "root" or not self._showMonButtons or self._flash ~= nil then
+      return
+    end
+    local direction = target.direction
+    if direction ~= -1 and direction ~= 1 then
+      return
+    end
+    local count = assert(self._slotCount, "member scans need the party size")
+    local candidate = self._slot + direction
+    while candidate >= 0 and candidate < count and not isSlotEligible(self, candidate) do
+      candidate = candidate + direction
+    end
+    if candidate < 0 or candidate >= count then
+      return
+    end
+    play(self, EFFECT.decide)
+    startFlash(self, direction < 0 and "monPrev" or "monNext", function(ctrl)
+      scanMember(ctrl, direction)
+    end)
+    return
+  end
   if kind == "moveWideRow" then
     -- The source's confirm-button box: in the forget-move list it selects
     -- the prospective row and refreshes the readout without leaving the
@@ -1121,6 +1207,9 @@ local function activateRoot(self, target)
     return
   end
   if kind == "skillsWideRow" then
+    if self._mode == "summary" and self._phase == "move_detail" then
+      armOrCompleteReorder(self)
+    end
     return
   end
   if kind == "move" then
@@ -1146,6 +1235,12 @@ local function activateRoot(self, target)
         return
       end
       if request.prospectiveMove ~= nil and index == 4 then
+        self._notice = nil
+        self._moveSlot = 4
+        play(self, EFFECT.decide)
+        return
+      end
+      if hasPickerCancelRow(request) and index == 4 then
         self._notice = nil
         self._moveSlot = 4
         play(self, EFFECT.decide)
@@ -1220,17 +1315,50 @@ local function pointerDown(self, event)
     return
   end
   if self._phase ~= "root" then
-    -- Nested states answer their Cancel box and, in ribbon detail, the
-    -- grid cells and page arrows; other gestures travel through
-    -- directional input.
+    -- Nested states answer their Cancel box, the move panel's rows and
+    -- Switch hitbox, and ribbon cells/page arrows; other gestures travel
+    -- through directional input.
     if target.kind == "return" then
       cancel(self)
+    elseif self._phase == "move_detail" or self._phase == "move_reorder" then
+      if target.kind == "skillsWideRow" and self._phase == "move_detail" then
+        armOrCompleteReorder(self)
+      elseif target.kind == "move" then
+        local index = target.index
+        if type(index) ~= "number" or index % 1 ~= 0 then
+          return
+        end
+        index = math.floor(index)
+        local moves = viewMoves(assert(self._view, "move touches need current facts"))
+        if index == 4 and self._mode == "move_pick" then
+          local request = assert(self._request, "move_pick mode carries its request")
+          if request.prospectiveMove == nil and not hasPickerCancelRow(request) then
+            return
+          end
+          self._notice = nil
+          self._moveSlot = 4
+          play(self, EFFECT.decide)
+          return
+        end
+        if index < 0 or index >= #moves or not isOccupied(moves[index + 1]) then
+          return
+        end
+        if self._phase == "move_detail" then
+          self._moveSlot = index
+          play(self, EFFECT.cursor)
+        else
+          self._moveSlot = index
+          armOrCompleteReorder(self)
+        end
+      end
     elseif self._phase == "ribbon_detail" then
       if target.kind == "ribbon" then
-        local index = self._ribbonIndex ~= nil and math.floor(self._ribbonIndex / 9) * 9 + target.index or nil
-        if index ~= nil and index < #viewRibbons(assert(self._view, "ribbon touches need current facts")) then
-          moveRibbonCursor(self, index)
+        local index = target.index
+        if type(index) ~= "number" or index % 1 ~= 0 then
+          return
         end
+        local pageBase = math.floor((self._ribbonIndex or 0) / 9) * 9
+        moveRibbonCursor(self, pageBase + math.floor(index))
       elseif target.kind == "ribbonPage" then
         turnRibbonPage(self, target.direction)
       end
@@ -1346,12 +1474,15 @@ function SummaryController:updateFixed(uiInput, gates)
   if transitional then
     advanceTransition(self)
   end
-  if self._phase == "move_arming" then
-    transitional = true
-    self._arming = assert(self._arming, "a pressed tab counts its ticks") + 1
-    if self._arming >= SummaryController.SWITCH_PRESS_TOTAL_TICKS then
-      armReorder(self)
+  local flash = self._flash
+  if flash ~= nil then
+    flash.elapsed = flash.elapsed + 1
+    if flash.elapsed >= SummaryController.BUTTON_FLASH_TOTAL_TICKS then
+      local pending = flash.pending
+      self._flash = nil
+      pending(self)
     end
+    transitional = true
   end
   local player = self._player
   if playback and player ~= nil then
@@ -1371,7 +1502,7 @@ function SummaryController:updateFixed(uiInput, gates)
     sampleNavigation(self, false)
     return
   end
-  local freshOnly = self._mode == "move_pick" or self._phase ~= "root"
+  local freshOnly = self._mode == "move_pick" or (self._phase ~= "root" and self._phase ~= "ribbon_detail")
   local sampled = sampleNavigation(self, freshOnly)
   local navs = {}
   local hasCancel = false
@@ -1427,13 +1558,25 @@ function SummaryController:updateFixed(uiInput, gates)
     navigate(self, best)
     return
   end
-  if hasCancel then
-    cancel(self)
-    return
-  end
-  if hasConfirm then
-    confirm(self)
-    return
+  local rootSummary = self._mode == "summary" and self._phase == "root"
+  if rootSummary then
+    if hasCancel then
+      cancel(self)
+      return
+    end
+    if hasConfirm then
+      confirm(self)
+      return
+    end
+  else
+    if hasConfirm then
+      confirm(self)
+      return
+    end
+    if hasCancel then
+      cancel(self)
+      return
+    end
   end
   local first = touches[1]
   if type(first) == "table" then
@@ -1512,6 +1655,7 @@ function SummaryController:status()
   if self._ribbonIndex ~= nil then
     ribbonPage = math.floor(self._ribbonIndex / 9)
   end
+  local flash = flashStatus(self)
   return {
     open = true,
     mode = self._mode,
@@ -1528,10 +1672,13 @@ function SummaryController:status()
     picture = picture,
     spriteTick = self._spriteTick,
     slide = slide,
-    tabPressed = self._arming ~= nil and self._arming < SummaryController.SWITCH_PRESS_TICKS,
+    flash = flash,
+    tabPressed = flash ~= nil and flash.kind == "swap" and flash.pressed,
+    pickerCancelRow = hasPickerCancelRow(self._request),
     allowCancel = self._cancellable,
     allowReorder = self._allowReorder,
     showMemberCursor = self._showMemberCursor,
+    showMonButtons = self._showMonButtons,
   }
 end
 
@@ -1563,6 +1710,7 @@ function SummaryController:dispose()
   self._effects = {}
   self._pressId = nil
   self._transition = nil
+  self._flash = nil
   local player = self._player
   if player ~= nil then
     player:dispose()

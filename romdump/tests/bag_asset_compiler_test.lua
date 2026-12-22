@@ -253,6 +253,7 @@ local ITEM_SUBSTITUTION = { 0xFFFE, 0x0108, 2, 0, 0 }
 local QUANTITY_SUBSTITUTION = { 0xFFFE, 0x0134, 2, 1, 0 }
 local SALE_TOTAL_SUBSTITUTION = { 0xFFFE, 0x0137, 2, 1, 0 }
 local PLAYER_SUBSTITUTION = { 0xFFFE, 0x0103, 2, 0, 0 }
+local MOVE_SUBSTITUTION = { 0xFFFE, 0x0106, 2, 0, 0 }
 
 local codeForGlyph = nil
 local function glyphCode(text)
@@ -296,6 +297,9 @@ local function syntheticMessageBanks()
   bank10[6] = messageUnits({ "YES" })
   bank10[9] = messageUnits({ "CANCEL" })
   bank10[19] = messageUnits({ "DESELECT" })
+  bank10[60] = messageUnits({ "Booted up a TM." })
+  bank10[61] = messageUnits({ "Booted up an HM." })
+  bank10[62] = messageUnits({ "It contained ", MOVE_SUBSTITUTION, ". Teach ", MOVE_SUBSTITUTION, " to a Pokemon?" })
   bank10[47] = messageUnits({ "Move ", ITEM_SUBSTITUTION, "." })
   bank10[44] = messageUnits({ "The ", ITEM_SUBSTITUTION, " is selected." })
   bank10[54] = messageUnits({ "Toss ", ITEM_SUBSTITUTION, "?" })
@@ -1117,6 +1121,17 @@ local function syntheticBundle(marker)
         },
         movePrompt = {
           segments = { { kind = "text", value = "Move " }, { kind = "item" }, { kind = "text", value = "." } },
+        },
+        tmBoot = { segments = { { kind = "text", value = "Booted up a TM." } } },
+        hmBoot = { segments = { { kind = "text", value = "Booted up an HM." } } },
+        teachConfirm = {
+          segments = {
+            { kind = "text", value = "It contained\n" },
+            { kind = "move" },
+            { kind = "text", value = ".\nTeach " },
+            { kind = "move" },
+            { kind = "text", value = "\nto a Pokémon?" },
+          },
         },
         tossConfirm = {
           segments = {

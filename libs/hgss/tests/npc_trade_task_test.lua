@@ -23,8 +23,8 @@ end
 local function openService()
   local calls = { exchanges = 0 }
   local catalog = {
-    BELLSPROUT = speciesRecord("BELLSPROUT", 69),
-    ONIX = speciesRecord("ONIX", 95),
+    BELLSPROUT = speciesRecord("Bellsprout", 69),
+    ONIX = speciesRecord("Onix", 95),
   }
   local mons = {
     party = {},

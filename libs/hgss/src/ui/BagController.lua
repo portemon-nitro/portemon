@@ -64,7 +64,7 @@ local pressInsidePane
 ---@field _focusNode string the private semantic browse focus node
 ---@field _lastSlot integer the most recent grid-cell focus, for tab/cancel return
 ---@field _overlay boolean
----@field _state "browsing"|"item_select"|"action_menu"|"toss_quantity"|"toss_confirm"|"toss_ack"|"move_select"|"sale_quantity"|"sale_offer"|"sale_result"|"sale_refusal"|"sale_ack"|"refusal"
+---@field _state "browsing"|"item_select"|"action_menu"|"toss_quantity"|"toss_confirm"|"toss_ack"|"machine_use"|"move_select"|"sale_quantity"|"sale_offer"|"sale_result"|"sale_refusal"|"sale_ack"|"refusal"
 ---@field _playerName string? borrowed profile name for refusal templates that carry it
 ---@field _context "inventory"|"field"|"pick_held"|"sell"|"battle"|"berry_pots" the selection context for intent emission
 ---@field _berryPotsPocket string? the singleton native pocket of the restricted planter context
@@ -97,6 +97,7 @@ local pressInsidePane
 ---@field _message { full: string, glyphs: string[], revealed: integer, delay: integer }? the owned lower-message printer
 ---@field _tossBase "action"|"quantity"? the retained base while toss confirmation owns the screen
 ---@field _tossStage "confirm"|"prompt"|"result"? the confirmation sub-stage gating prompt and acknowledgement
+---@field _machine { moveName: string, isHm: boolean, stage: "boot"|"teach"|"prompt" }? the open TM/HM use confirmation
 ---@field _moveClip { changed: boolean, elapsed: integer, total: integer }? the running move commit clip
 ---@field _moveFromKey string?
 ---@field _moveFromPos integer
@@ -183,6 +184,21 @@ local function defaultTemplates()
         { kind = "text", value = " " },
         { kind = "item" },
         { kind = "text", value = "." },
+      },
+    },
+    tmBoot = {
+      segments = { { kind = "text", value = "Booted up a TM." } },
+    },
+    hmBoot = {
+      segments = { { kind = "text", value = "Booted up an HM." } },
+    },
+    teachConfirm = {
+      segments = {
+        { kind = "text", value = "It contained\n" },
+        { kind = "move" },
+        { kind = "text", value = ".\nTeach " },
+        { kind = "move" },
+        { kind = "text", value = "\nto a Pokémon?" },
       },
     },
     escapeRopeHaveFollower = {
@@ -405,6 +421,9 @@ function BagController.new(opts)
     "movePrompt",
     "tossConfirm",
     "tossResult",
+    "tmBoot",
+    "hmBoot",
+    "teachConfirm",
     "escapeRopeHaveFollower",
     "escapeRopeNotNow",
     "escapeRopeNotHere",
@@ -486,6 +505,7 @@ function BagController.new(opts)
     _message = nil,
     _tossBase = nil,
     _tossStage = nil,
+    _machine = nil,
     _moveClip = nil,
     _moveFromKey = nil,
     _moveFromPos = 0,
@@ -816,6 +836,7 @@ function BagController:_toBrowsing()
   self._message = nil
   self._tossBase = nil
   self._tossStage = nil
+  self._machine = nil
   self._saleQuote = nil
   self._saleToken = nil
   self._saleItem = nil
@@ -873,14 +894,18 @@ end
 ---@param itemName string
 ---@param quantity integer?
 ---@param playerName string?
+---@param moveName string?
 ---@return string
-function BagController:_formatMessage(template, itemName, quantity, playerName)
+function BagController:_formatMessage(template, itemName, quantity, playerName, moveName)
   local bindings = { item = itemName }
   if quantity ~= nil then
     bindings.quantity = quantity
   end
   if playerName ~= nil then
     bindings.player = playerName
+  end
+  if moveName ~= nil then
+    bindings.move = moveName
   end
   if self._saleQuote ~= nil then
     bindings.total = assert(self._saleQuote.total, "a sale quote carries its total")
@@ -1022,8 +1047,25 @@ function BagController:_runContinuation(continuation)
       self:_emitIntent("battle_select", itemKey)
       return
     end
+    local intent = assert(continuation.intent, "intent continuations carry their kind")
+    if intent == "use" and self._context == "field" and self._actionPocket == "tmhm" then
+      local selected = assert(self._view.selected, "a machine use keeps its selected item")
+      local summary = assert(selected.moveSummary, "a machine use keeps its move summary")
+      local moveName = assert(summary.name, "a machine use names its move")
+      local isHm = selected.isHm == true
+      self._machine = { moveName = moveName, isHm = isHm, stage = "boot" }
+      self._tossBase = "action"
+      local intro = isHm and self._templates.hmBoot or self._templates.tmBoot
+      self:_startMessage(
+        self:_formatMessage(intro, assert(selected.name, "lower messages need the selected item name")),
+        false
+      )
+      self._state = "machine_use"
+      self:cancelPointerCapture()
+      return
+    end
     self:_toBrowsing()
-    self:_emitIntent(assert(continuation.intent, "intent continuations carry their kind"), itemKey)
+    self:_emitIntent(intent, itemKey)
   else
     error("unknown bag continuation " .. tostring(kind), 2)
   end
@@ -2368,6 +2410,70 @@ function BagController:_stepTossConfirm(uiInput)
   self:_resolveTossPrompt()
 end
 
+-- Owns the TM/HM use confirmation: the boot line waits for an
+-- acknowledgement, the move-named teach line runs through the printer, then
+-- the shared compact prompt asks whether to teach. No returns to browsing;
+-- Yes hands the unchanged Use intent to the party target flow.
+---@param uiInput table[]
+function BagController:_stepMachineUse(uiInput)
+  if self:_consumeDismiss(uiInput) then
+    return
+  end
+  local machine = assert(self._machine, "machine-use ticks need their machine state")
+  if machine.stage == "boot" then
+    if not self:_messageComplete() then
+      self:_stepMessage(messageAccelerate(uiInput))
+      return
+    end
+    local acknowledge = self:_scanAcknowledgement(uiInput)
+    if not acknowledge then
+      return
+    end
+    local selected = assert(self._view.selected, "a machine use keeps its selected item")
+    local name = assert(selected.name, "lower messages need the selected item name")
+    self:_startMessage(self:_formatMessage(self._templates.teachConfirm, name, nil, nil, machine.moveName), false)
+    machine.stage = "teach"
+    return
+  end
+  if machine.stage == "teach" then
+    if not self:_messageComplete() then
+      self:_stepMessage(messageAccelerate(uiInput))
+      return
+    end
+    local promptStatus = self._prompt:status()
+    if not promptStatus.active then
+      self._prompt:open(assert(self._tossPrompt, "the bag machine prompt carries its placement"))
+      self:cancelPointerCapture()
+      machine.stage = "prompt"
+      return
+    end
+    self._prompt:updateFixed(uiInput)
+    local result = self._prompt:takeResult()
+    if result == "no" then
+      self._prompt:dispose()
+      self:_toBrowsing()
+    elseif result == "yes" then
+      local itemKey = assert(self._actionItemKey, "a confirmed machine use keeps its item")
+      self._prompt:dispose()
+      self:_toBrowsing()
+      self:_emitIntent("use", itemKey)
+    end
+    return
+  end
+  assert(machine.stage == "prompt", "machine-use stages are boot, teach, or prompt")
+  self._prompt:updateFixed(uiInput)
+  local result = self._prompt:takeResult()
+  if result == "no" then
+    self._prompt:dispose()
+    self:_toBrowsing()
+  elseif result == "yes" then
+    local itemKey = assert(self._actionItemKey, "a confirmed machine use keeps its item")
+    self._prompt:dispose()
+    self:_toBrowsing()
+    self:_emitIntent("use", itemKey)
+  end
+end
+
 -- Consumes a terminal dismissal ahead of message work: validates the batch
 -- in order and closes without mutation, reporting whether the tick is
 -- fully handled. Events after dismissal stay unprocessed.
@@ -2476,6 +2582,7 @@ local SUBFLOW_STEPS = {
   refusal = BagController._stepRefusal,
   toss_confirm = BagController._stepTossConfirm,
   toss_ack = BagController._stepTossAck,
+  machine_use = BagController._stepMachineUse,
 }
 
 ---@param uiInput table[]
@@ -2587,6 +2694,16 @@ function BagController:_presentToss(record)
   end
   if self._state == "toss_confirm" or self._state == "toss_ack" then
     record.tossBase = self._tossBase
+    local promptStatus = self._prompt:status()
+    if promptStatus.active then
+      record.yesNoPrompt = promptStatus
+    end
+  end
+end
+
+---@param record table<string, unknown>
+function BagController:_presentMachine(record)
+  if self._state == "machine_use" then
     local promptStatus = self._prompt:status()
     if promptStatus.active then
       record.yesNoPrompt = promptStatus
@@ -2715,6 +2832,8 @@ function BagController:status()
     and not self._overlay
   then
     self:_presentToss(record)
+  elseif self._state == "machine_use" and not self._overlay then
+    self:_presentMachine(record)
   elseif self._state == "sale_quantity" and not self._overlay then
     self:_presentSaleQuantity(record)
   elseif
@@ -2747,6 +2866,7 @@ function BagController:dispose()
   self._message = nil
   self._tossBase = nil
   self._tossStage = nil
+  self._machine = nil
   self._moveClip = nil
   self._result = nil
   self._closed = true
