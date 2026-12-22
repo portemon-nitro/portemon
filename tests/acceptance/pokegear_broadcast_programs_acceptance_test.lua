@@ -50,7 +50,11 @@ local function setup(catalog, opts)
     state = state,
     calendar = calendar,
     eventState = events,
-    encounters = encounters,
+    currentOutbreak = Fixture.outbreakProjection(function()
+      return encounters.swarm == true
+    end, function()
+      return state:readDailyIdentity().outbreakSeed
+    end),
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({ BLUE_CARD = true }),
   })
@@ -177,7 +181,7 @@ function T.tests.daily_broadcast_and_field_answers_share_one_identity_across_sav
     "the field answer agrees with the broadcast password"
   )
   local swarm = first.world:dailySwarm()
-  Assert.isTrue(swarm.active == true, "the broadcast swarm matches the active field outbreak")
+  Assert.isTrue(swarm ~= nil, "the broadcast swarm matches the active field outbreak")
   Assert.equal(
     swarm.seed,
     first.state:readDailyIdentity().outbreakSeed,
@@ -206,7 +210,11 @@ function T.tests.daily_broadcast_and_field_answers_share_one_identity_across_sav
     state = state2,
     calendar = calendar2,
     eventState = events2,
-    encounters = restoredEncounters,
+    currentOutbreak = Fixture.outbreakProjection(function()
+      return restoredEncounters.swarm == true
+    end, function()
+      return state2:readDailyIdentity().outbreakSeed
+    end),
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({ BLUE_CARD = true }),
   })
@@ -244,7 +252,7 @@ function T.tests.daily_broadcast_and_field_answers_share_one_identity_across_sav
     "the field answer still agrees after the round trip"
   )
   local swarm2 = world2:dailySwarm()
-  Assert.isTrue(swarm2.active == true, "the restored broadcast swarm stays active")
+  Assert.isTrue(swarm2 ~= nil, "the restored broadcast swarm stays active")
   Assert.equal(
     swarm2.seed,
     state2:readDailyIdentity().outbreakSeed,

@@ -4,8 +4,6 @@
 -- line-printing shape; semantically different programs are never collapsed
 -- to one line loop.
 
-local RadioWorldContext = require("game.hgss.src.pokegear.RadioWorldContext")
-
 ---@class RadioEpisodeShow
 ---@field key string
 ---@field title string?
@@ -45,6 +43,8 @@ local BUENA_CONTINUE_BANK, BUENA_CONTINUE_ENTRY = 411, 2
 local BUENA_MESSAGE4_BANK, BUENA_MESSAGE4_ENTRY = 411, 3
 local BUENA_TOKEN_BANK, BUENA_TOKEN_BASE = 66, 40
 local BUENA_REPLY_BANK = 411
+Episodes.PASSWORD_LABEL_BANK = BUENA_TOKEN_BANK
+Episodes.PASSWORD_LABEL_ENTRY_BASE = BUENA_TOKEN_BASE
 local BUENA_REPLY_WITH_CARD, BUENA_REPLY_WITHOUT_CARD = 4, 5
 -- The heard flag commits when the third pushed line (the message that
 -- initializes the password answer) prints, never at tune or title time.
@@ -95,6 +95,7 @@ end
 local function openProgram(showKey, services, titleRef, hostRef, lineSpecs, hooks)
   local messages, printer = lineServices(services)
   local titleLine = messages:line(titleRef.bank, titleRef.entry)
+  local titleText = originalText(titleLine)
   local hostText = nil
   if hostRef ~= nil then
     hostText = originalText(messages:line(hostRef.bank, hostRef.entry))
@@ -111,7 +112,7 @@ local function openProgram(showKey, services, titleRef, hostRef, lineSpecs, hook
   end
   local show = {
     key = showKey,
-    title = originalText(titleLine),
+    title = titleText,
     host = hostText,
     printer = printer,
     episodeId = (hooks ~= nil and hooks.episodeId) or 0,
@@ -161,18 +162,21 @@ local function buildTalkLines(services)
     { bank = TALK_INTRO_BANK, entry = TALK_INTRO_ENTRY },
   }
   local swarm = world:dailySwarm()
-  assert(type(swarm) == "table", "the daily swarm reads as a record")
-  if swarm.active == true then
-    local info = RadioWorldContext.swarmInfoFromSeed(assert(swarm.seed, "an active outbreak carries its seed"))
+  if swarm ~= nil then
+    assert(type(swarm) == "table", "the daily swarm reads as a record")
+    assert(type(swarm.methods) == "table" and #swarm.methods > 0, "an active outbreak carries applicable methods")
+    local selected = assert(swarm.methods[1], "the outbreak announcement reads an actual applicable method")
+    local species = assert(selected.species, "the outbreak announcement reads its selected species")
+    local landmark = assert(swarm.sectionEntry, "the outbreak announcement reads its selected map section")
     specs[#specs + 1] = {
       bank = TALK_OUTBREAK_BANK,
       entry = TALK_OUTBREAK_ENTRY,
-      params = { species = info.species, landmark = info.landmark },
+      params = { species = species, landmark = landmark },
     }
     specs[#specs + 1] = {
       bank = TALK_DETAIL_BANK,
       entry = TALK_DETAIL_ENTRY,
-      params = { species = info.species, landmark = info.landmark },
+      params = { species = species, landmark = landmark },
     }
   end
   for pair = 1, TALK_PAIR_COUNT do
@@ -314,7 +318,7 @@ local function newBuena(showKey, services)
     { bank = BUENA_MESSAGE4_BANK, entry = BUENA_MESSAGE4_ENTRY },
     {
       bank = BUENA_TOKEN_BANK,
-      entry = BUENA_TOKEN_BASE + password,
+      entry = Episodes.PASSWORD_LABEL_ENTRY_BASE + password,
       params = { password = password },
     },
     { bank = BUENA_REPLY_BANK, entry = reply, params = { password = password } },

@@ -56,7 +56,7 @@ end
 
 local function customManifest()
   return {
-    schema = "g4-pokegear-assets-v7",
+    schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -83,6 +83,8 @@ local function customManifest()
       },
       radioEffects = {},
       radioAudio = {},
+      outbreakMaps = {},
+      outbreakOrder = {},
       regionMap = PokegearRegionMapFixture.build(),
     },
     text = {},
@@ -94,7 +96,7 @@ function T.valid_custom_records_validate_without_source_identities()
   local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
   local record, err = PokegearAssetSchema.validate(customManifest())
   Assert.notNil(record, "valid custom records must validate: " .. tostring(err and err.message or err))
-  Assert.equal(record.schema, "g4-pokegear-assets-v7", "validation preserves the schema identity")
+  Assert.equal(record.schema, "g4-pokegear-assets-v8", "validation preserves the schema identity")
 end
 
 function T.phone_dim_roles_are_required()
@@ -364,6 +366,106 @@ function T.radio_audio_binding_is_required_and_strict()
   local numericRef = customManifest()
   numericRef.catalog.radioAudio = { ["radio.music.march"] = 42 }
   Assert.isNil(PokegearAssetSchema.validate(numericRef), "a radio audio reference must stay a canonical symbol string")
+end
+
+function T.outbreak_maps_are_required_sorted_unique_and_nonsentinel()
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local empty = customManifest()
+  Assert.notNil(PokegearAssetSchema.validate(empty), "a source-neutral catalog may carry no outbreak maps")
+
+  local valid = customManifest()
+  valid.catalog.outbreakMaps = {
+    { mapId = 9, mapSymbol = "MAP_ROUTE_1", memberId = 111, sectionEntry = 10 },
+    { mapId = 38, mapSymbol = "MAP_ROUTE_34", memberId = 21, sectionEntry = 40 },
+  }
+  Assert.notNil(PokegearAssetSchema.validate(valid), "sorted unique outbreak maps must validate")
+
+  local missing = customManifest()
+  missing.catalog.outbreakMaps = nil
+  Assert.isNil(PokegearAssetSchema.validate(missing), "catalog.outbreakMaps is required")
+
+  local unsorted = customManifest()
+  unsorted.catalog.outbreakMaps = {
+    { mapId = 38, mapSymbol = "MAP_ROUTE_34", memberId = 21, sectionEntry = 40 },
+    { mapId = 9, mapSymbol = "MAP_ROUTE_1", memberId = 111, sectionEntry = 10 },
+  }
+  Assert.isNil(PokegearAssetSchema.validate(unsorted), "outbreak maps must be sorted by map id")
+
+  local duplicate = customManifest()
+  duplicate.catalog.outbreakMaps = {
+    { mapId = 9, mapSymbol = "MAP_ROUTE_1", memberId = 111, sectionEntry = 10 },
+    { mapId = 9, mapSymbol = "MAP_ROUTE_1", memberId = 111, sectionEntry = 10 },
+  }
+  Assert.isNil(PokegearAssetSchema.validate(duplicate), "outbreak map ids must be unique")
+
+  local sentinel = customManifest()
+  sentinel.catalog.outbreakMaps = {
+    { mapId = 9, mapSymbol = "MAP_ROUTE_1", memberId = 255, sectionEntry = 10 },
+  }
+  Assert.isNil(PokegearAssetSchema.validate(sentinel), "the no-encounter sentinel is never an outbreak map")
+
+  local badKey = customManifest()
+  badKey.catalog.outbreakMaps = {
+    { mapId = 9, mapSymbol = "MAP_ROUTE_1", memberId = 111, sectionEntry = 10, method = "land" },
+  }
+  Assert.isNil(PokegearAssetSchema.validate(badKey), "outbreak map records carry only their factual fields")
+
+  local sparse = customManifest()
+  sparse.catalog.outbreakMaps = {
+    [2] = { mapId = 9, mapSymbol = "MAP_ROUTE_1", memberId = 111, sectionEntry = 10 },
+  }
+  Assert.isNil(PokegearAssetSchema.validate(sparse), "outbreak maps must be a dense list")
+end
+
+function T.outbreak_order_is_required_dense_unique_and_bound_to_maps()
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local function withOrder(order)
+    local manifest = customManifest()
+    manifest.catalog.outbreakMaps = {
+      { mapId = 9, mapSymbol = "MAP_ROUTE_1", memberId = 111, sectionEntry = 10 },
+      { mapId = 38, mapSymbol = "MAP_ROUTE_34", memberId = 21, sectionEntry = 40 },
+    }
+    manifest.catalog.outbreakOrder = order
+    return manifest
+  end
+
+  local valid = withOrder({
+    { mapId = 38, method = "fish" },
+    { mapId = 9, method = "land" },
+  })
+  Assert.notNil(
+    PokegearAssetSchema.validate(valid),
+    "source-ordered outbreak records referencing existing maps must validate"
+  )
+
+  local missing = customManifest()
+  missing.catalog.outbreakOrder = nil
+  Assert.isNil(PokegearAssetSchema.validate(missing), "catalog.outbreakOrder is required")
+
+  Assert.isNil(
+    PokegearAssetSchema.validate(withOrder({ [2] = { mapId = 9, method = "land" } })),
+    "outbreak order must be a dense list"
+  )
+  Assert.isNil(
+    PokegearAssetSchema.validate(withOrder({ { mapId = 9, method = "land", mapSymbol = "MAP_ROUTE_1" } })),
+    "outbreak order records carry only mapId and method"
+  )
+  Assert.isNil(
+    PokegearAssetSchema.validate(withOrder({ { mapId = 9, method = "unknown" } })),
+    "outbreak order methods stay in the supplied source categories"
+  )
+  Assert.isNil(
+    PokegearAssetSchema.validate(withOrder({ { mapId = 9, method = "land" }, { mapId = 9, method = "surf" } })),
+    "outbreak order map ids are unique"
+  )
+  Assert.isNil(
+    PokegearAssetSchema.validate(withOrder({ { mapId = 77, method = "land" } })),
+    "outbreak order entries must reference catalog.outbreakMaps"
+  )
+  Assert.isNil(
+    PokegearAssetSchema.validate(withOrder({ { mapId = 9, method = 0 } })),
+    "outbreak order methods must be semantic categories"
+  )
 end
 
 return { tests = T }

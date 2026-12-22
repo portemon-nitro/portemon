@@ -111,7 +111,9 @@ local function freshProgram(seed)
     state = state,
     calendar = calendar,
     eventState = events,
-    encounters = { swarm = false },
+    currentOutbreak = function()
+      return nil
+    end,
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({}),
   })
@@ -201,15 +203,14 @@ local function hold(box, direction, count)
   end
 end
 
--- Advances both tick owners until the program settles on a scheduled show
--- past any one-shot commercial interruption.
+-- Advances the single child tick until the program settles on a
+-- scheduled show past any one-shot commercial interruption.
 ---@param box table
 ---@param budget integer?
 ---@return string settled show key
 local function settleShow(box, budget)
   for _ = 1, budget or 1500 do
     box.controller:updateFixed({})
-    box.program:updateFixed()
     local show = box.program:status().show
     if show ~= nil and show ~= "radio.commercial" then
       return show
@@ -419,7 +420,6 @@ function T.tests.tuning_selects_source_channels_and_resolves_exact_circular_boun
   Assert.equal(live.audio:playCallCount(), 0, "no audio starts before input")
   for _ = 1, 5 do
     live.controller:updateFixed({})
-    live.program:updateFixed()
   end
   station = selectionOf(live)
   Assert.equal(station, 255, "idle ticks tune nothing")

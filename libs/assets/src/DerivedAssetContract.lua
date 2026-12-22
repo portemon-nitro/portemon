@@ -985,11 +985,16 @@ DerivedAssetContract.pokewalker = {
 -- role binding (radioAudio) mapping semantic playback roles to canonical
 -- audio sequence symbols; a stale family without it rebuilds.
 --
+-- cacheFormat v7/schema v8: the catalog carries the compact outbreak
+-- map bindings (outbreakMaps) and their supplied source selection order
+-- (outbreakOrder) the daily bulletin and field encounters select from; a
+-- stale family without them rebuilds.
+--
 -- cacheFormat v5: every contact carries its map's native section for the
 -- caller landmark.
 DerivedAssetContract.pokegear = {
-  cacheFormat = "pokegear-cache-v6",
-  schema = "g4-pokegear-assets-v7",
+  cacheFormat = "pokegear-cache-v7",
+  schema = "g4-pokegear-assets-v8",
 }
 
 -- The Pokedex family carries the semantic data catalog (species orders,

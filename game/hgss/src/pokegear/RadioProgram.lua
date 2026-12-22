@@ -8,6 +8,7 @@
 local Episodes = require("game.hgss.src.pokegear.radio.Episodes")
 local Music = require("game.hgss.src.pokegear.radio.Music")
 local Special = require("game.hgss.src.pokegear.radio.Special")
+local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 
 ---@class RadioProgram
 ---@field private _catalog table<string, unknown>
@@ -68,13 +69,15 @@ local DISPATCH_KEYS = {
 ---@return string
 local function applyStatic(text)
   local parts = {}
-  for index = 1, #text do
-    local byte = text:byte(index)
-    if index == 1 or (((index * STATIC_PARAMETER) % 100) < STATIC_PARAMETER and byte ~= 42) then
-      parts[#parts + 1] = "*"
-    else
-      parts[#parts + 1] = string.char(byte)
-    end
+  local index = 0
+  for glyph in Utf8Glyphs.iter(text) do
+    index = index + 1
+    local corrupt = glyph ~= "*"
+      and glyph ~= "\n"
+      and glyph ~= "\r"
+      and glyph ~= "\f"
+      and (index == 1 or ((index * STATIC_PARAMETER) % 100) < STATIC_PARAMETER)
+    parts[#parts + 1] = corrupt and "*" or glyph
   end
   return table.concat(parts)
 end
@@ -339,6 +342,7 @@ end
 ---@param hour integer
 ---@param allowCommercial boolean
 function RadioProgram:_startStation(station, signal, hour, allowCommercial)
+  self._signal = signal
   local showKey = translateStation(station, hour)
   if allowCommercial == true and COMMERCIAL_STATIONS[station] == true then
     local draw = self._random:lc("commercial-schedule")
@@ -379,7 +383,7 @@ function RadioProgram:updateFixed()
   self:_clearActive()
   if suspended ~= nil then
     assert(type(suspended) == "table", "commercials resume their tuned station")
-    self:_startStation(suspended.station, suspended.signal, suspended.hour, false)
+    self:_startStation(suspended.station, self._signal, suspended.hour, false)
   end
 end
 

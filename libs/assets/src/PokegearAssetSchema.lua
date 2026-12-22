@@ -48,6 +48,8 @@ local CATALOG_FIELDS = {
   radioAudio = true,
   landmarkLabels = true,
   regionMap = true,
+  outbreakMaps = true,
+  outbreakOrder = true,
 }
 
 local PLAY_MODES = {
@@ -461,6 +463,158 @@ local function checkRematches(value)
   return nil
 end
 
+local function checkOutbreakMaps(value)
+  if type(value) ~= "table" then
+    return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.outbreakMaps must be a record list", {})
+  end
+  local count = 0
+  for key in pairs(value) do
+    if not isInteger(key) or key < 1 then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        "catalog.outbreakMaps must be a dense list",
+        { key = tostring(key) }
+      )
+    end
+    count = count + 1
+  end
+  for index = 1, count do
+    if value[index] == nil then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        "catalog.outbreakMaps must be a dense list",
+        { index = index }
+      )
+    end
+  end
+  local previousMapId = nil
+  for index = 1, count do
+    local record = value[index]
+    local label = "catalog.outbreakMaps[" .. index .. "]"
+    if type(record) ~= "table" then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. " must be a record", {})
+    end
+    for key in pairs(record) do
+      if key ~= "mapId" and key ~= "mapSymbol" and key ~= "memberId" and key ~= "sectionEntry" then
+        return fail(
+          PokegearAssetSchema.ERROR.SHAPE_INVALID,
+          label .. " has unexpected key " .. tostring(key),
+          { label = label }
+        )
+      end
+    end
+    for _, key in ipairs({ "mapId", "mapSymbol", "memberId", "sectionEntry" }) do
+      if record[key] == nil then
+        return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. " is missing " .. key, { label = label })
+      end
+    end
+    if not isInteger(record.mapId) or record.mapId < 0 then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".mapId must be a non-negative integer", {})
+    end
+    if type(record.mapSymbol) ~= "string" or record.mapSymbol == "" then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".mapSymbol must be a non-empty string", {})
+    end
+    if not isInteger(record.memberId) or record.memberId < 0 or record.memberId >= 255 then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        label .. ".memberId must name an ordinary encounter member",
+        {}
+      )
+    end
+    if not isInteger(record.sectionEntry) or record.sectionEntry < 0 then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".sectionEntry must be a non-negative integer", {})
+    end
+    if previousMapId ~= nil then
+      if record.mapId == previousMapId then
+        return fail(PokegearAssetSchema.ERROR.DUPLICATE_KEY, label .. " repeats map id " .. tostring(record.mapId), {})
+      end
+      if record.mapId < previousMapId then
+        return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.outbreakMaps must be sorted by mapId", {})
+      end
+    end
+    previousMapId = record.mapId
+  end
+  return nil
+end
+
+local OUTBREAK_METHODS = { land = true, surf = true, fish = true }
+
+local function checkOutbreakOrder(value, outbreakMaps)
+  if type(value) ~= "table" then
+    return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.outbreakOrder must be a record list", {})
+  end
+  local count = 0
+  for key in pairs(value) do
+    if not isInteger(key) or key < 1 then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        "catalog.outbreakOrder must be a dense list",
+        { key = tostring(key) }
+      )
+    end
+    count = count + 1
+  end
+  for index = 1, count do
+    if value[index] == nil then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.outbreakOrder must be a dense list", {
+        index = index,
+      })
+    end
+  end
+  local knownMapIds = {}
+  for _, binding in ipairs(outbreakMaps) do
+    knownMapIds[binding.mapId] = true
+  end
+  local seenMapIds = {}
+  for index = 1, count do
+    local record = value[index]
+    local label = "catalog.outbreakOrder[" .. index .. "]"
+    if type(record) ~= "table" then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. " must be a record", {})
+    end
+    for key in pairs(record) do
+      if key ~= "mapId" and key ~= "method" then
+        return fail(
+          PokegearAssetSchema.ERROR.SHAPE_INVALID,
+          label .. " has unexpected key " .. tostring(key),
+          { label = label }
+        )
+      end
+    end
+    for _, key in ipairs({ "mapId", "method" }) do
+      if record[key] == nil then
+        return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. " is missing " .. key, { label = label })
+      end
+    end
+    if not isInteger(record.mapId) or record.mapId < 0 then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".mapId must be a non-negative integer", {})
+    end
+    if OUTBREAK_METHODS[record.method] ~= true then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        label .. ".method must name an outbreak method category",
+        { label = label }
+      )
+    end
+    if not knownMapIds[record.mapId] then
+      return fail(
+        PokegearAssetSchema.ERROR.DANGLING_REFERENCE,
+        label .. ".mapId must reference catalog.outbreakMaps",
+        { label = label, mapId = record.mapId }
+      )
+    end
+    if seenMapIds[record.mapId] then
+      return fail(
+        PokegearAssetSchema.ERROR.DUPLICATE_KEY,
+        label .. " repeats map id " .. tostring(record.mapId),
+        { label = label }
+      )
+    end
+    seenMapIds[record.mapId] = true
+  end
+  return nil
+end
+
 local function checkCatalog(value)
   if type(value) ~= "table" then
     return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog must be a record", {})
@@ -515,6 +669,14 @@ local function checkCatalog(value)
   local regionMapError = checkRegionMap(value.regionMap)
   if regionMapError then
     return regionMapError
+  end
+  local outbreakMapsError = checkOutbreakMaps(value.outbreakMaps)
+  if outbreakMapsError then
+    return outbreakMapsError
+  end
+  local outbreakOrderError = checkOutbreakOrder(value.outbreakOrder, value.outbreakMaps)
+  if outbreakOrderError then
+    return outbreakOrderError
   end
   if type(value.contacts) ~= "table" then
     return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.contacts must be a record list", {})

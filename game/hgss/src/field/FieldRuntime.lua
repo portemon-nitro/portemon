@@ -670,6 +670,7 @@ end
 ---@field _trainerFactory table<string, unknown>? composed native trainer party materializer (nil before composition)
 ---@field trainerEncounter TrainerEncounterCoordinator? the source trainer engagement owner (nil before composition)
 ---@field _encounterCatalog table<string, unknown>? composed immutable encounter table catalog (nil before composition)
+---@field _outbreakOptions table<integer, table<string, unknown>>?|nil immutable eligible daily outbreak choices (nil before composition/after teardown)
 ---@field _battleHost table<string, unknown>? narrow battle host for script battle tasks
 ---@field roamerState table<string, unknown>? the owned roamer and encounter persistence
 ---@field pendingWarpForm string? the source form of the warp currently starting (nil for an ordinary warp)
@@ -7317,6 +7318,8 @@ function FieldRuntime:composeEncounters(compiled)
     levelOf = currentLevel,
   })
   self._encounterCatalog = catalog
+  self._outbreakOptions = nil
+  self:_ensureOutbreakOptions()
 end
 
 -- Composes the concrete trainer materializer over a compiled trainer
@@ -7511,31 +7514,266 @@ function FieldRuntime:_alphEncounterFacts(mapSymbol)
   return AlphRules.encounterFacts(mapSymbol, flags, dex:caughtVariants("UNOWN"))
 end
 
--- Whether the committed step swarms: the outbreak-active flag stays with
--- the encounter owner while the outbreak identity is the shared companion
--- seed resolved through the same lookup the broadcast announces, so field
--- encounters can never swarm a different outbreak. Per-map applicability
--- stays with the catalog's active-replacement gate. Without owners there
--- is no swarm.
----@return boolean
-function FieldRuntime:_stepSwarmActive()
+-- Builds the immutable daily outbreak choices once over the compiled
+-- catalog, the live world ids, the encounter catalog's factual replacement
+-- options, and the supplied source order. A compiled binding or order
+-- entry that no longer matches the world catalog is corrupt generated data
+-- and fails loudly instead of yielding an unrelated map; missing owners
+-- before normal composition simply expose no event.
+---@return table<integer, table<string, unknown>>? choices
+function FieldRuntime:_ensureOutbreakOptions()
+  if self._outbreakOptions ~= nil then
+    return self._outbreakOptions
+  end
+  local catalog = self.pokegearCatalog
+  local encounters = self._encounterCatalog
+  local loader = self.mapLoader
+  local world = type(loader) == "table" and loader.world or nil
+  if type(catalog) ~= "table" or type(encounters) ~= "table" or type(world) ~= "table" then
+    return nil
+  end
+  local Errors = require("libs.errors.src.Errors")
+  local function invalid(message, context)
+    Errors.raise("OUTBREAK_PROJECTION_INVALID", message, context or {})
+  end
+  local outbreakMaps = catalog.outbreakMaps
+  if type(outbreakMaps) ~= "table" then
+    invalid("the compiled Pokegear catalog carries no outbreak map bindings", {})
+  end
+  assert(type(outbreakMaps) == "table", "outbreak map bindings read above")
+  local outbreakOrder = catalog.outbreakOrder
+  if type(outbreakOrder) ~= "table" then
+    invalid("the compiled Pokegear catalog carries no outbreak order", {})
+  end
+  assert(type(outbreakOrder) == "table", "outbreak order read above")
+  if type(encounters.swarmOptions) ~= "function" then
+    invalid("the encounter catalog answers no factual swarm options", {})
+  end
+  local orderCount = 0
+  for key in pairs(outbreakOrder) do
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 then
+      invalid("outbreak order must be a dense list", { key = tostring(key) })
+    end
+    orderCount = orderCount + 1
+  end
+  for index = 1, orderCount do
+    if outbreakOrder[index] == nil then
+      invalid("outbreak order must be a dense list", { index = index })
+    end
+  end
+  local bindingsById = {}
+  local previousMapId = nil
+  for index, entry in ipairs(outbreakMaps) do
+    if type(entry) ~= "table" then
+      invalid("outbreak map binding " .. tostring(index) .. " must be a record", { index = index })
+    end
+    local mapId, mapSymbol, memberId, sectionEntry = entry.mapId, entry.mapSymbol, entry.memberId, entry.sectionEntry
+    if
+      type(mapId) ~= "number"
+      or mapId % 1 ~= 0
+      or mapId < 0
+      or type(mapSymbol) ~= "string"
+      or mapSymbol == ""
+      or type(memberId) ~= "number"
+      or memberId % 1 ~= 0
+      or memberId < 0
+      or memberId >= 255
+      or type(sectionEntry) ~= "number"
+      or sectionEntry % 1 ~= 0
+      or sectionEntry < 0
+    then
+      invalid("outbreak map binding " .. tostring(index) .. " is malformed", { index = index })
+    end
+    if previousMapId ~= nil and mapId <= previousMapId then
+      invalid("outbreak map bindings must be sorted and unique by map id", { mapId = mapId })
+    end
+    previousMapId = mapId
+    local worldIndex = world.byId[mapId]
+    local worldRecord = type(worldIndex) == "number" and world.maps[worldIndex] or nil
+    if type(worldRecord) ~= "table" then
+      invalid("outbreak map binding names a map missing from the world catalog", { mapId = mapId })
+    end
+    assert(type(worldRecord) == "table", "outbreak map binding resolves a world record")
+    if worldRecord.symbol ~= mapSymbol or worldRecord.mapSectionNativeId ~= sectionEntry then
+      invalid("outbreak map binding disagrees with the world catalog", {
+        mapId = mapId,
+        mapSymbol = mapSymbol,
+        sectionEntry = sectionEntry,
+      })
+    end
+    bindingsById[mapId] = {
+      mapId = mapId,
+      mapSymbol = mapSymbol,
+      memberId = memberId,
+      sectionEntry = sectionEntry,
+    }
+  end
+  local memberOptions = {}
+  local options = {}
+  local seenOrderMapIds = {}
+  for index, entry in ipairs(outbreakOrder) do
+    if type(entry) ~= "table" then
+      invalid("outbreak order record " .. tostring(index) .. " must be a record", { index = index })
+    end
+    for key in pairs(entry) do
+      if key ~= "mapId" and key ~= "method" then
+        invalid("outbreak order record " .. tostring(index) .. " has an unexpected key", { index = index })
+      end
+    end
+    local mapId, family = entry.mapId, entry.method
+    if type(mapId) ~= "number" or mapId % 1 ~= 0 or mapId < 0 then
+      invalid("outbreak order record " .. tostring(index) .. " must name a map id", { index = index })
+    end
+    if family ~= "land" and family ~= "surf" and family ~= "fish" then
+      invalid("outbreak order record " .. tostring(index) .. " must name a method category", {
+        index = index,
+        method = tostring(family),
+      })
+    end
+    if seenOrderMapIds[mapId] then
+      invalid("outbreak order repeats map id " .. tostring(mapId), { mapId = mapId })
+    end
+    seenOrderMapIds[mapId] = true
+    local binding = bindingsById[mapId]
+    if binding == nil then
+      invalid("outbreak order references no outbreak map binding", { mapId = mapId })
+    end
+    assert(type(binding) == "table", "outbreak order reference resolves its map binding")
+    local allMethods = memberOptions[binding.memberId]
+    if allMethods == nil then
+      local methods = encounters:swarmOptions(binding.memberId, self.versionId)
+      if type(methods) ~= "table" then
+        invalid("outbreak map binding returned no method list", { mapId = mapId, memberId = binding.memberId })
+      end
+      allMethods = {}
+      for methodIndex, method in ipairs(methods) do
+        assert(type(method) == "table", "swarm options return method records")
+        if type(method.method) ~= "string" or type(method.species) ~= "string" or method.species == "" then
+          invalid("outbreak map binding returned a malformed method record", {
+            mapId = mapId,
+            memberId = binding.memberId,
+            methodIndex = methodIndex,
+          })
+        end
+        allMethods[#allMethods + 1] = { method = method.method, species = method.species }
+      end
+      memberOptions[binding.memberId] = allMethods
+    end
+    local selectedMethods = {}
+    for _, optionRecord in ipairs(allMethods) do
+      local matches = false
+      if family == "land" then
+        matches = optionRecord.method == "land"
+      elseif family == "surf" then
+        matches = optionRecord.method == "surf"
+      else
+        matches = optionRecord.method == "old_rod"
+          or optionRecord.method == "good_rod"
+          or optionRecord.method == "super_rod"
+      end
+      if matches then
+        selectedMethods[#selectedMethods + 1] = {
+          method = optionRecord.method,
+          species = optionRecord.species,
+        }
+      end
+    end
+    if family == "fish" and #selectedMethods > 1 then
+      local species = selectedMethods[1].species
+      for _, optionRecord in ipairs(selectedMethods) do
+        if optionRecord.species ~= species then
+          invalid("fishing outbreak options disagree on species", { mapId = mapId })
+        end
+      end
+    end
+    if #selectedMethods > 0 then
+      options[#options + 1] = {
+        mapId = binding.mapId,
+        mapSymbol = binding.mapSymbol,
+        memberId = binding.memberId,
+        sectionEntry = binding.sectionEntry,
+        methods = selectedMethods,
+      }
+    end
+  end
+  self._outbreakOptions = options
+  return options
+end
+
+-- The one authoritative daily outbreak projection: nil while the field
+-- owner is inactive or no eligible event exists, otherwise a detached
+-- selection over the shared saved outbreak seed from the current game's
+-- actual eligible replacements. No random source is drawn and no map data
+-- is loaded per step.
+---@return { seed: integer, mapId: integer, mapSymbol: string, sectionEntry: integer, memberId: integer, methods: table<integer, { method: string, species: string }> }?
+function FieldRuntime:currentOutbreak()
   local roamers = self.roamerState
   if type(roamers) ~= "table" or type(roamers.isSwarmActive) ~= "function" then
-    return false
+    return nil
   end
   if roamers:isSwarmActive() ~= true then
-    return false
+    return nil
   end
   local gear = self.pokegearState
   if type(gear) ~= "table" or type(gear.readDailyIdentity) ~= "function" then
-    return false
+    return nil
   end
   local identity = gear:readDailyIdentity()
   if type(identity) ~= "table" or type(identity.outbreakSeed) ~= "number" then
+    return nil
+  end
+  local seed = identity.outbreakSeed
+  assert(type(seed) == "number" and seed % 1 == 0 and seed >= 0, "the shared outbreak seed stays unsigned")
+  local options = self:_ensureOutbreakOptions()
+  if options == nil or #options == 0 then
+    return nil
+  end
+  local selected = options[(seed % #options) + 1]
+  local methods = {}
+  for index, method in ipairs(selected.methods) do
+    methods[index] = { method = method.method, species = method.species }
+  end
+  return {
+    seed = seed,
+    mapId = selected.mapId,
+    mapSymbol = selected.mapSymbol,
+    sectionEntry = selected.sectionEntry,
+    memberId = selected.memberId,
+    methods = methods,
+  }
+end
+
+-- Whether one field method admits the swarm: the outbreak-active flag
+-- stays with the encounter owner while the selected event is the same
+-- shared daily projection the broadcast announces, the current map/member
+-- matches the selected map binding, and the selected method family admits
+-- this caller's replacement (land, surf, or the requested rod). Special
+-- encounter modes stay isolated by their callers.
+---@param method string selected field replacement method (land, surf, or rod key)
+---@return boolean
+function FieldRuntime:_stepSwarmActive(method)
+  local event = self:currentOutbreak()
+  if event == nil then
     return false
   end
-  local RadioWorldContext = require("game.hgss.src.pokegear.RadioWorldContext")
-  return RadioWorldContext.swarmInfoFromSeed(identity.outbreakSeed) ~= nil
+  local session = self.session
+  local currentMap = type(session) == "table" and session.currentMap or self.runtimeMap
+  if type(currentMap) ~= "table" or currentMap.mapId ~= event.mapId then
+    return false
+  end
+  local fieldData = currentMap.fieldData
+  if type(fieldData) ~= "table" or fieldData.wildEncounterMemberId ~= event.memberId then
+    return false
+  end
+  if type(method) ~= "string" then
+    return false
+  end
+  for _, option in ipairs(event.methods) do
+    if option.method == method then
+      return true
+    end
+  end
+  return false
 end
 
 -- The retail field-poison cue message behind one cured mon, resolved
@@ -7837,9 +8075,10 @@ function FieldRuntime:_consumeCommittedStep()
   -- gate; a selected roamer replaces the ordinary table encounter with its
   -- borrowed identity, and a repel-suppressed roamer ends the attempt.
   local rawMapId = map.mapId --[[@as integer]]
+  local swarmMethod = method == "surf" and "surf" or "land"
   local modifiers = {
     radio = self:_currentRadioEffect(),
-    swarm = self:_stepSwarmActive(),
+    swarm = self:_stepSwarmActive(swarmMethod),
     alph = self:_alphEncounterFacts(map.mapSymbol --[[@as string]]),
     locomotion = self:_stepLocomotion(),
     veryTallGrass = arrival ~= nil and MetatileBehavior.isVeryTallGrass(arrival) or false,
@@ -8079,11 +8318,12 @@ function FieldRuntime:attemptSweetScentEncounter(honey)
       bugContest = { slots = contest:encounterSlots() },
     })
   end
+  local swarmMethod = method == "surf" and "surf" or "land"
   return self:attemptFieldMoveEncounter(method, {
     sweetScent = true,
     honey = honey == true,
     radio = self:_currentRadioEffect(),
-    swarm = self:_stepSwarmActive(),
+    swarm = self:_stepSwarmActive(swarmMethod),
     alph = self:_alphEncounterFacts(map.mapSymbol --[[@as string]]),
     roamerMapId = map.mapId,
   })
@@ -8110,7 +8350,7 @@ function FieldRuntime:attemptFishingEncounter(rodKey)
     rod = rodKey,
     radio = "none",
     repel = false,
-    swarm = self:_stepSwarmActive(),
+    swarm = not safariActive and self:_stepSwarmActive(rodKey),
     leadAbility = leadFacts.leadAbility,
     leadNature = leadFacts.leadNature,
     leadGender = leadFacts.leadGender,
@@ -10080,6 +10320,7 @@ function FieldRuntime:_releaseAll()
   self.pokegearApplications = nil
   self.incomingCalls = nil
   self.pokegearManifest, self.pokegearCatalog = nil, nil
+  self._outbreakOptions = nil
   self._radioAudioBindingRecord, self._radioAudioBinding = nil, nil
   self.pokegearState, self.pokegearRandom, self.pokegearCalendar = nil, nil, nil
   self.martStockResolver = nil

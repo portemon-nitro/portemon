@@ -50,7 +50,9 @@ local function freshProgram(seed)
     state = state,
     calendar = calendar,
     eventState = events,
-    encounters = { swarm = false },
+    currentOutbreak = function()
+      return nil
+    end,
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({}),
   })

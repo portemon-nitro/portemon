@@ -21,6 +21,7 @@ PokegearCatalogCompiler.ERROR = {
   DUPLICATE_CONTACT = "POKEGEAR_DUPLICATE_CONTACT",
   REMATCH_INVALID = "POKEGEAR_REMATCH_INVALID",
   RADIO_AUDIO_INVALID = "POKEGEAR_RADIO_AUDIO_INVALID",
+  OUTBREAK_ORDER_INVALID = "POKEGEAR_OUTBREAK_ORDER_INVALID",
   SOURCE_UNAVAILABLE = "POKEGEAR_SOURCE_UNAVAILABLE",
 }
 
@@ -168,6 +169,174 @@ end
 local function sectionEntry(mapId)
   local header = assert(MapReference.byId[mapId], "the region map names a known map header: " .. tostring(mapId))
   return assert(header.mapSectionNativeId, "map headers carry their section identity")
+end
+
+-- Special-only event and contest maps that carry a wild encounter member
+-- in their headers but are not ordinary field maps the daily outbreak can
+-- select. The no-encounter sentinel is already excluded by member id.
+local SPECIAL_ONLY_OUTBREAK_MAPS = {
+  ["MAP_NATIONAL_PARK_BUG_CATCHING_CONTEST"] = true,
+  ["MAP_SAFARI_ZONE_ENTRANCE_EXTERIOR"] = true,
+  ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT"] = true,
+  ["MAP_RUINS_OF_ALPH_HALL_ENTRANCE_SINJOH_EVENT"] = true,
+  ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT_2"] = true,
+  ["MAP_MOUNT_MOON_SQUARE_CLEFAIRY_EVENT"] = true,
+}
+
+-- Compact outbreak map bindings: ordinary field encounter headers from the
+-- frozen map reference, excluding the no-encounter sentinel and special-only
+-- maps. The list stays sorted uniquely by map id so the daily event
+-- projection is deterministic across builds.
+---@return table<integer, { mapId: integer, mapSymbol: string, memberId: integer, sectionEntry: integer }>
+local function compileOutbreakMaps()
+  local seen = {}
+  local maps = {}
+  for id = 0, MapReference.count - 1 do
+    local header = assert(MapReference.byId[id], "the frozen map reference covers header " .. tostring(id))
+    local memberId =
+      assert(header.wildEncounterMemberId, "map header " .. tostring(id) .. " names its encounter member")
+    local symbol = assert(header.symbol, "map header " .. tostring(id) .. " names its symbol")
+    local section = assert(header.mapSectionNativeId, "map header " .. tostring(id) .. " names its section")
+    local specialOnly = header.mapType == "INVALID" or SPECIAL_ONLY_OUTBREAK_MAPS[symbol] == true
+    if type(memberId) == "number" and memberId >= 0 and memberId < 255 and not specialOnly then
+      maps[#maps + 1] = {
+        mapId = id,
+        mapSymbol = symbol,
+        memberId = memberId,
+        sectionEntry = section,
+      }
+    end
+  end
+  table.sort(maps, function(first, second)
+    return first.mapId < second.mapId
+  end)
+  for _, entry in ipairs(maps) do
+    if seen[entry.mapId] then
+      error("duplicate outbreak map binding " .. tostring(entry.mapId), 0)
+    end
+    seen[entry.mapId] = true
+  end
+  return maps
+end
+
+local OUTBREAK_METHODS = { land = true, surf = true, fish = true }
+
+-- Dense source-ordered daily outbreak selection over the supplied retail
+-- table: every entry names an ordinary field encounter map symbol from
+-- the frozen header reference and one source method category, with one
+-- order record per map. Returns detached records in source order.
+---@param outbreakMaps table<integer, { mapId: integer, mapSymbol: string, memberId: integer, sectionEntry: integer }>
+---@return table<integer, { mapId: integer, method: string }>|nil
+---@return Errors.Error|nil
+local function compileOutbreakOrder(outbreakMaps)
+  local order = PokegearSources.outbreakOrder
+  if type(order) ~= "table" then
+    return nil,
+      Errors.new(
+        PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+        "the supplied outbreak order must be a record list",
+        {}
+      )
+  end
+  local count = 0
+  for key in pairs(order) do
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 then
+      return nil,
+        Errors.new(
+          PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+          "the supplied outbreak order must be a dense list",
+          { key = tostring(key) }
+        )
+    end
+    count = count + 1
+  end
+  for index = 1, count do
+    if order[index] == nil then
+      return nil,
+        Errors.new(
+          PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+          "the supplied outbreak order must be a dense list",
+          { index = index }
+        )
+    end
+  end
+  if count == 0 then
+    return nil,
+      Errors.new(PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID, "the supplied outbreak order is empty", {})
+  end
+  local bySymbol = {}
+  for _, binding in ipairs(outbreakMaps) do
+    if bySymbol[binding.mapSymbol] ~= nil then
+      return nil,
+        Errors.new(
+          PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+          "the frozen map reference repeats symbol " .. binding.mapSymbol,
+          { mapSymbol = binding.mapSymbol }
+        )
+    end
+    bySymbol[binding.mapSymbol] = binding
+  end
+  local compiled = {}
+  local seenMapIds = {}
+  for index = 1, count do
+    local entry = order[index]
+    local label = "supplied outbreak order " .. index
+    if type(entry) ~= "table" then
+      return nil,
+        Errors.new(
+          PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+          label .. " must be a record",
+          { index = index }
+        )
+    end
+    for key in pairs(entry) do
+      if key ~= "mapSymbol" and key ~= "method" then
+        return nil,
+          Errors.new(
+            PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+            label .. " has unexpected key " .. tostring(key),
+            { index = index }
+          )
+      end
+    end
+    local symbol, method = entry.mapSymbol, entry.method
+    if type(symbol) ~= "string" or symbol == "" then
+      return nil,
+        Errors.new(
+          PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+          label .. " must name its map symbol",
+          { index = index }
+        )
+    end
+    if OUTBREAK_METHODS[method] ~= true then
+      return nil,
+        Errors.new(
+          PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+          label .. " must name a source method category",
+          { index = index, method = tostring(method) }
+        )
+    end
+    local binding = bySymbol[symbol]
+    if binding == nil then
+      return nil,
+        Errors.new(
+          PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+          label .. " references no ordinary field encounter map: " .. symbol,
+          { index = index, mapSymbol = symbol }
+        )
+    end
+    if seenMapIds[binding.mapId] then
+      return nil,
+        Errors.new(
+          PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID,
+          label .. " repeats map id " .. tostring(binding.mapId),
+          { index = index, mapId = binding.mapId }
+        )
+    end
+    seenMapIds[binding.mapId] = true
+    compiled[#compiled + 1] = { mapId = binding.mapId, method = method }
+  end
+  return compiled
 end
 
 local function compileRegionMap()
@@ -609,6 +778,11 @@ function PokegearCatalogCompiler.compile(romFs, versionId)
         { version = versionId }
       )
   end
+  local outbreakMaps = compileOutbreakMaps()
+  local outbreakOrder, outbreakOrderErr = compileOutbreakOrder(outbreakMaps)
+  if outbreakOrder == nil then
+    return nil, outbreakOrderErr
+  end
   local catalog = {
     contacts = decoded.contacts,
     contactOrder = decoded.contactOrder,
@@ -620,6 +794,8 @@ function PokegearCatalogCompiler.compile(romFs, versionId)
     locations = PokegearSources.mapLocationRecords(versionId),
     flypoints = PokegearSources.mapFlypointRecords(versionId),
     regionMap = compileRegionMap(),
+    outbreakMaps = outbreakMaps,
+    outbreakOrder = outbreakOrder,
     reception = PokegearSources.radioReceptionRecords(versionId),
     shows = PokegearSources.broadcastShowRecords(versionId),
     radioEffects = {},

@@ -246,6 +246,96 @@ function HgssEncounterCatalog:tableFor(memberId, opts)
   return resolved
 end
 
+-- Factual swarm replacement options for one member under the same
+-- replacement predicate and method eligibility the encounter lookup uses:
+-- only land, surf, and rods whose rate and target slots can actually admit
+-- the active swarm replacement appear. The list is detached and ordered by
+-- method so the daily event projection and bulletin stay deterministic.
+---@param memberId integer
+---@param game string?
+---@return { method: string, species: string }[]
+function HgssEncounterCatalog:swarmOptions(memberId, game)
+  local tables = self._compiled.tables
+  assert(type(tables) == "table", "the catalog carries its member tables")
+  local member = tables[memberId]
+  if type(member) ~= "table" then
+    Errors.raise("ENCOUNTER_MISSING_TABLE", "no encounter table for member " .. tostring(memberId), {
+      member = memberId,
+    })
+  end
+  assert(type(member) == "table", "swarm options resolve a present member")
+  if game ~= nil and (type(game) ~= "string" or game == "") then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "swarm options require a known game", { member = memberId, game = game })
+  end
+  local replacements = member.replacements
+  assert(type(replacements) == "table", "the member carries its replacement records")
+  local rates = member.rates
+  assert(type(rates) == "table", "the member carries its encounter rates")
+  local function anySlot(array, indices)
+    if type(array) ~= "table" then
+      return false
+    end
+    for _, index in ipairs(indices) do
+      if type(array[index]) == "table" then
+        return true
+      end
+    end
+    return false
+  end
+  local options = {}
+  local landSwarm = replacements.landSwarm
+  local land = member.land
+  local landAdmits = type(land) == "table"
+    and (anySlot(land.morning, { 1, 2 }) or anySlot(land.day, { 1, 2 }) or anySlot(land.night, { 1, 2 }))
+  if replacementIsActive(landSwarm, game) and type(rates.walking) == "number" and rates.walking > 0 and landAdmits then
+    assert(type(landSwarm) == "table", "the active land swarm carries its species")
+    assert(type(landSwarm.species) == "string", "the active land swarm names its species")
+    options[#options + 1] = { method = "land", species = landSwarm.species }
+  end
+  local surfSwarm = replacements.surfSwarm
+  if
+    replacementIsActive(surfSwarm, game)
+    and type(rates.surfing) == "number"
+    and rates.surfing > 0
+    and anySlot(member.surf, { 1 })
+  then
+    assert(type(surfSwarm) == "table", "the active surf swarm carries its species")
+    assert(type(surfSwarm.species) == "string", "the active surf swarm names its species")
+    options[#options + 1] = { method = "surf", species = surfSwarm.species }
+  end
+  local fishSwarm = replacements.fishSwarm
+  if replacementIsActive(fishSwarm, game) then
+    assert(type(fishSwarm) == "table", "the active fishing swarm carries its species")
+    assert(type(fishSwarm.species) == "string", "the active fishing swarm names its species")
+    for _, rod in ipairs({ "old_rod", "good_rod", "super_rod" }) do
+      local rateKey = rod == "old_rod" and "oldRod" or rod == "good_rod" and "goodRod" or "superRod"
+      local memberKey = rod == "old_rod" and "oldRod" or rod == "good_rod" and "goodRod" or "superRod"
+      local rate = rates[rateKey]
+      local slots = member[memberKey]
+      local indices = nil
+      if type(fishSwarm.rods) == "table" and Validate.isArray(fishSwarm.rods[rod]) then
+        indices = fishSwarm.rods[rod]
+      elseif type(fishSwarm.slot) == "number" then
+        indices = { fishSwarm.slot }
+      end
+      local admits = false
+      if type(indices) == "table" and #indices > 0 and type(slots) == "table" then
+        admits = true
+        for _, nativeSlot in ipairs(indices) do
+          if type(nativeSlot) ~= "number" or nativeSlot < 0 or type(slots[nativeSlot + 1]) ~= "table" then
+            admits = false
+            break
+          end
+        end
+      end
+      if type(rate) == "number" and rate > 0 and admits then
+        options[#options + 1] = { method = rod, species = fishSwarm.species }
+      end
+    end
+  end
+  return options
+end
+
 -- Resolves one special encounter context without inventing slots: safari,
 -- bug contest, unown, and roaming sources travel as records, never as
 -- campaigns.

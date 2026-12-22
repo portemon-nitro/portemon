@@ -156,7 +156,9 @@ local function freshProgram(seed)
     state = state,
     calendar = calendar,
     eventState = events,
-    encounters = { swarm = false },
+    currentOutbreak = function()
+      return nil
+    end,
     dex = BroadcastFixture.newDexReader(false),
     bag = BroadcastFixture.newBagReader({}),
   })
@@ -576,7 +578,6 @@ function T.tests.story_and_signal_changes_recompute_without_new_input()
   checkSelection(box, 1, 2, 152, 76)
   for _ = 1, 60 do
     box.controller:updateFixed({})
-    box.program:updateFixed()
   end
   Assert.equal(box.program:status().show, "radio.talk", "the talk show runs before the story change")
   flags.rocketTakeover = true
@@ -604,7 +605,6 @@ function T.tests.weak_to_weak_moves_keep_the_running_show_and_audio()
   checkSelection(box, 0, 2, 112, 76)
   for _ = 1, 60 do
     box.controller:updateFixed({})
-    box.program:updateFixed()
   end
   Assert.equal(box.program:status().show, "radio.music", "the music show runs before the weak move")
   local playsBefore = box.audio:playCallCount()
@@ -793,13 +793,46 @@ function T.tests.step_swarm_reads_the_encounter_owner_and_shared_seed()
   Assert.notNil(validated, "the synthetic companion catalog must validate through the asset schema")
   local gear = PokegearState.new({ seed = 5 }, BroadcastFixture.catalogRefs(assert(validated, "catalog reads above")))
   local swarming = RoamerState.new({ records = {}, species = refs.species, maps = refs.maps, swarm = true })
-  local runtime = setmetatable({ roamerState = swarming, pokegearState = gear }, FieldRuntime)
-  Assert.isTrue(runtime:_stepSwarmActive(), "an active outbreak with a shared seed swarms the step")
+  local event = {
+    seed = 5,
+    mapId = 60,
+    mapSymbol = "MAP_NEW_BARK",
+    sectionEntry = 126,
+    memberId = 0,
+    methods = { { method = "land", species = "CHIKORITA" } },
+  }
+  local session = { currentMap = { mapId = 60, fieldData = { wildEncounterMemberId = 0 } } }
+  local runtime = setmetatable({
+    roamerState = swarming,
+    pokegearState = gear,
+    session = session,
+    currentOutbreak = function()
+      return event
+    end,
+  }, FieldRuntime)
+  Assert.isTrue(runtime:_stepSwarmActive("land"), "an active outbreak with a shared seed swarms the selected map")
   local calm = RoamerState.new({ records = {}, species = refs.species, maps = refs.maps, swarm = false })
-  local calmRuntime = setmetatable({ roamerState = calm, pokegearState = gear }, FieldRuntime)
-  Assert.isFalse(calmRuntime:_stepSwarmActive(), "an inactive outbreak never swarms the step")
+  local calmRuntime = setmetatable({
+    roamerState = calm,
+    pokegearState = gear,
+    session = session,
+    currentOutbreak = function()
+      return nil
+    end,
+  }, FieldRuntime)
+  Assert.isFalse(calmRuntime:_stepSwarmActive("land"), "an inactive outbreak never swarms the step")
+  local otherMap = { currentMap = { mapId = 61, fieldData = { wildEncounterMemberId = 0 } } }
+  local otherRuntime = setmetatable({
+    roamerState = swarming,
+    pokegearState = gear,
+    session = otherMap,
+    currentOutbreak = function()
+      return event
+    end,
+  }, FieldRuntime)
+  Assert.isFalse(otherRuntime:_stepSwarmActive("land"), "an unselected map never swarms")
   local stateless = setmetatable({ roamerState = swarming }, FieldRuntime)
-  Assert.isFalse(stateless:_stepSwarmActive(), "a missing companion identity never swarms the step")
+  Assert.isFalse(stateless:_stepSwarmActive("land"), "a missing companion identity never swarms the step")
 end
 
 -- The admitted radio identity controls the real field effect: the canonical

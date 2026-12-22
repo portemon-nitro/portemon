@@ -13,7 +13,7 @@ local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 ---@field private _state table<string, unknown>
 ---@field private _calendar table<string, unknown>
 ---@field private _events table<string, unknown>
----@field private _encounters table<string, unknown>
+---@field private _currentOutbreak fun(): table<string, unknown>?
 ---@field private _dex table<string, unknown>
 ---@field private _bag table<string, unknown>
 local RadioWorldContext = {}
@@ -42,8 +42,16 @@ end
 
 -- Projects the facts the broadcast programs read. Every dependency is
 -- required: the companion state and its calendar, the field event store,
--- the validated encounter bucket, and the dex and bag readers.
----@param opts { state: table<string, unknown>, calendar: table<string, unknown>, eventState: table<string, unknown>, encounters: table<string, unknown>, dex: table<string, unknown>, bag: table<string, unknown> }
+-- the live daily outbreak projection, and the dex and bag readers.
+---@class RadioWorldContext.Options
+---@field state table<string, unknown>
+---@field calendar table<string, unknown>
+---@field eventState table<string, unknown>
+---@field currentOutbreak fun(): table<string, unknown>?
+---@field dex table<string, unknown>
+---@field bag table<string, unknown>
+
+---@param opts RadioWorldContext.Options
 ---@return RadioWorldContext
 function RadioWorldContext.new(opts)
   assert(type(opts) == "table", "the broadcast projection needs its fact owners")
@@ -60,8 +68,8 @@ function RadioWorldContext.new(opts)
   then
     failFact("the field event store")
   end
-  if type(opts.encounters) ~= "table" or type(opts.encounters.swarm) ~= "boolean" then
-    failFact("the encounter swarm fact")
+  if type(opts.currentOutbreak) ~= "function" then
+    failFact("the live daily outbreak projection")
   end
   if not hasMethod(opts.dex, "hasNationalDex") then
     failFact("the national-dex fact")
@@ -73,7 +81,7 @@ function RadioWorldContext.new(opts)
     _state = opts.state,
     _calendar = opts.calendar,
     _events = opts.eventState,
-    _encounters = opts.encounters,
+    _currentOutbreak = opts.currentOutbreak,
     _dex = opts.dex,
     _bag = opts.bag,
   }, RadioWorldContext)
@@ -93,32 +101,71 @@ function RadioWorldContext:observeCivilMoment(sample)
   return observe(calendar, sample)
 end
 
--- The shared daily outbreak fact: the active flag stays with the encounter
--- owner while the seed is the one companion outbreak seed, never a
--- private broadcast reroll.
----@return { active: boolean, seed: integer }
+-- The shared daily outbreak selection: reads the live owner at a show
+-- boundary and returns one detached event carrying the current sampled
+-- identity and its actual applicable replacement methods, or nil while
+-- inactive or when no eligible event exists. The broadcast never invents
+-- a species or map outside the supplied projection.
+---@return { seed: integer, mapId: integer, mapSymbol: string, sectionEntry: integer, memberId: integer, methods: table<integer, { method: string, species: string }> }?
 function RadioWorldContext:dailySwarm()
-  local encounters = self._encounters
-  assert(type(encounters) == "table", "the broadcast projection keeps its encounter facts")
-  local state = self._state
-  assert(type(state) == "table", "the broadcast projection keeps its companion state")
-  local read = state.readDailyIdentity
-  assert(type(read) == "function", "the companion state reads its daily identity")
-  local identity = read(state)
-  assert(type(identity) == "table", "the daily identity reads as a record")
-  assert(type(identity.outbreakSeed) == "number", "the shared outbreak seed stays numeric")
-  return { active = encounters.swarm == true, seed = identity.outbreakSeed }
-end
-
--- Pure shared swarm lookup: one outbreak seed resolves to one swarm
--- identity through fixed table arithmetic. Both the broadcast projection
--- and the field encounter composition resolve through this function so the
--- announced outbreak and the actual encounters agree.
----@param seed integer
----@return { species: integer, landmark: integer }
-function RadioWorldContext.swarmInfoFromSeed(seed)
-  assert(type(seed) == "number" and seed % 1 == 0 and seed >= 0, "swarm lookups resolve an unsigned outbreak seed")
-  return { species = (seed % 493) + 1, landmark = (math.floor(seed / 493) % 24) + 1 }
+  local read = self._currentOutbreak
+  assert(type(read) == "function", "the broadcast projection keeps the live outbreak callback")
+  local event = read()
+  if event == nil then
+    return nil
+  end
+  if type(event) ~= "table" then
+    failFact("the detached daily outbreak selection")
+  end
+  local seed, mapId, mapSymbol, sectionEntry, memberId =
+    event.seed, event.mapId, event.mapSymbol, event.sectionEntry, event.memberId
+  if
+    type(seed) ~= "number"
+    or seed % 1 ~= 0
+    or seed < 0
+    or type(mapId) ~= "number"
+    or mapId % 1 ~= 0
+    or mapId < 0
+    or type(mapSymbol) ~= "string"
+    or mapSymbol == ""
+    or type(sectionEntry) ~= "number"
+    or sectionEntry % 1 ~= 0
+    or sectionEntry < 0
+    or type(memberId) ~= "number"
+    or memberId % 1 ~= 0
+    or memberId < 0
+    or memberId >= 255
+  then
+    failFact("the daily outbreak identity")
+  end
+  local sourceMethods = event.methods
+  if type(sourceMethods) ~= "table" then
+    failFact("the daily outbreak method facts")
+  end
+  if #sourceMethods == 0 then
+    return nil
+  end
+  local methods = {}
+  for index, method in ipairs(sourceMethods) do
+    if
+      type(method) ~= "table"
+      or type(method.method) ~= "string"
+      or method.method == ""
+      or type(method.species) ~= "string"
+      or method.species == ""
+    then
+      failFact("the daily outbreak method entry")
+    end
+    methods[index] = { method = method.method, species = method.species }
+  end
+  return {
+    seed = seed,
+    mapId = mapId,
+    mapSymbol = mapSymbol,
+    sectionEntry = sectionEntry,
+    memberId = memberId,
+    methods = methods,
+  }
 end
 
 -- The broadcast password index: the field password-set variable modulo

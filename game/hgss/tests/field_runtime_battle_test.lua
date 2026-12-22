@@ -1340,20 +1340,13 @@ function T.scenarios_carry_the_launch_map_section_for_friendship()
     monCatalog = monCatalog,
     session = { currentMap = { mapId = 16, mapSectionNativeId = 77 } },
   })
-  Assert.equal(
-    runtime:buildBattleScenario(request).location,
-    77,
-    "the live section rides the scenario"
-  )
+  Assert.equal(runtime:buildBattleScenario(request).location, 77, "the live section rides the scenario")
   local sectionless = fakeRuntime({
     monService = party,
     monCatalog = monCatalog,
     session = { currentMap = { mapId = 16 } },
   })
-  Assert.isNil(
-    sectionless:buildBattleScenario(request).location,
-    "a sectionless map stamps no location"
-  )
+  Assert.isNil(sectionless:buildBattleScenario(request).location, "a sectionless map stamps no location")
 end
 
 -- The third raw byte of a trainer launch selects the source's BATTLE_TYPE_11
@@ -1772,6 +1765,16 @@ function T.sweet_scent_carries_the_live_radio_and_swarm_facts()
         return { outbreakSeed = 7 }
       end,
     },
+    currentOutbreak = function()
+      return {
+        seed = 7,
+        mapId = 16,
+        mapSymbol = "MAP_TEST",
+        sectionEntry = 77,
+        memberId = 11,
+        methods = { { method = "land", species = "CHIKORITA" } },
+      }
+    end,
     session = {
       tick = 9,
       currentMap = {
@@ -1797,6 +1800,61 @@ function T.sweet_scent_carries_the_live_radio_and_swarm_facts()
   Assert.equal(context.modifiers.sweetScent, true)
   Assert.equal(context.modifiers.radio, "hoenn", "sweet scent stages the live music replacement")
   Assert.equal(context.modifiers.swarm, true, "sweet scent stages the live swarm")
+end
+
+function T.sweet_scent_and_fishing_admit_only_the_selected_outbreak_method()
+  local seen = {}
+  local service = {
+    attempt = function(_, context, _)
+      seen[#seen + 1] = context
+      return { kind = "miss", reason = "no_opportunity" }
+    end,
+  }
+  local event = {
+    seed = 7,
+    mapId = 16,
+    mapSymbol = "MAP_TEST",
+    sectionEntry = 77,
+    memberId = 11,
+    methods = { { method = "land", species = "CHIKORITA" } },
+  }
+  local runtime = fakeRuntime({
+    _encounters = service,
+    player = { fieldX = 665, fieldZ = 404 },
+    currentOutbreak = function()
+      return event
+    end,
+    session = {
+      tick = 9,
+      currentMap = {
+        mapId = 16,
+        mapSymbol = "MAP_TEST",
+        mapSectionNativeId = 77,
+        coordinateOrigin = { x = 0, z = 0 },
+        collision = {
+          containsLocal = function()
+            return true
+          end,
+          getLocal = function()
+            return { behavior = 2 }
+          end,
+        },
+        fieldData = { wildEncounterMemberId = 11 },
+      },
+    },
+  })
+  runtime:attemptSweetScentEncounter()
+  Assert.equal(seen[1].modifiers.swarm, true, "sweet scent admits the selected land replacement on grass")
+
+  event.methods = { { method = "surf", species = "TOTODILE" } }
+  runtime:attemptSweetScentEncounter()
+  Assert.equal(seen[2].modifiers.swarm, false, "grass sweet scent never admits a selected surf replacement")
+
+  event.methods = { { method = "old_rod", species = "SHEDINJA" } }
+  runtime:attemptFishingEncounter("old_rod")
+  Assert.equal(seen[3].modifiers.swarm, true, "fishing admits the selected applicable rod")
+  runtime:attemptFishingEncounter("good_rod")
+  Assert.equal(seen[4].modifiers.swarm, false, "fishing never admits a rod outside the selected event's options")
 end
 
 local function contestLiveFlagState()
@@ -2146,12 +2204,12 @@ function T.sweet_scent_inside_a_safari_visit_reads_the_visit_slots()
   Assert.equal(context.modifiers.sweetScent, true, "the scent exemption rides the safari attempt")
   Assert.equal(context.modifiers.radio, "none", "no radio replacement stages inside the visit")
   Assert.equal(context.modifiers.swarm, false, "no swarm replacement stages inside the visit")
-  Assert.equal(
-    assert(context.modifiers.safari).slots,
-    safariSlots,
-    "the attempt carries the visit area slots"
+  Assert.equal(assert(context.modifiers.safari).slots, safariSlots, "the attempt carries the visit area slots")
+  Assert.deepEqual(
+    slotArgs,
+    { { areaIndex = 1069, method = "land", time = "day" } },
+    "slots read for the standing area"
   )
-  Assert.deepEqual(slotArgs, { { areaIndex = 1069, method = "land", time = "day" } }, "slots read for the standing area")
 end
 
 function T.committed_steps_read_inactive_repel_without_a_party()
@@ -3966,20 +4024,16 @@ local function presentedContestLaunch(decision, resultWord, session, overrides)
     descriptor = built
     return {}
   end)
-  local launchId = coordinator:launchPresentedBattle(
-    "contest#1",
-    {
-      id = "contest#1",
-      kind = "wild",
-      payload = {
-        species = "EEVEE",
-        level = 7,
-        environment = { weather = "none" },
-        captureContext = { mode = "contest", sessionId = "contest-session-1", ballsRemainingBefore = 20 },
-      },
+  local launchId = coordinator:launchPresentedBattle("contest#1", {
+    id = "contest#1",
+    kind = "wild",
+    payload = {
+      species = "EEVEE",
+      level = 7,
+      environment = { weather = "none" },
+      captureContext = { mode = "contest", sessionId = "contest-session-1", ballsRemainingBefore = 20 },
     },
-    "grass"
-  )
+  }, "grass")
   local launch = assert(coordinator._battleLaunch, "the contest launch owns its record")
   if overrides.audio ~= nil then
     -- The presented envelope suspends the field policy at battle
@@ -4045,7 +4099,12 @@ end
 
 local function contestWarpStaged(fixture)
   for _, record in ipairs(fixture.warps) do
-    if record.map == "MAP_NATIONAL_PARK" and record.fieldX == 46 and record.fieldZ == 50 and record.direction == "north" then
+    if
+      record.map == "MAP_NATIONAL_PARK"
+      and record.fieldX == 46
+      and record.fieldZ == 50
+      and record.direction == "north"
+    then
       return true
     end
   end
@@ -4226,14 +4285,10 @@ function T.contest_defeat_fades_music_clears_the_follower_and_reveals_white()
   )
   local coordinator = fixture.coordinator
   Assert.equal(fixture.healed(), 1, "the reduced party heals exactly once")
-  Assert.deepEqual(
-    followerClears,
-    {
-      { "clearFlag", FieldScriptSymbols.flagsByName.FLAG_HAVE_FOLLOWER },
-      { "setVar", FieldScriptSymbols.variablesByName.VAR_FOLLOWER_TRAINER_NUM, 0 },
-    },
-    "the defeat warp clears the following-trainer state"
-  )
+  Assert.deepEqual(followerClears, {
+    { "clearFlag", FieldScriptSymbols.flagsByName.FLAG_HAVE_FOLLOWER },
+    { "setVar", FieldScriptSymbols.variablesByName.VAR_FOLLOWER_TRAINER_NUM, 0 },
+  }, "the defeat warp clears the following-trainer state")
   Assert.equal(fixture.coveredStarts(), 1, "the judging warp runs as one covered swap")
   Assert.equal(fixture.ordinaryStarts(), 0, "no ordinary transition fade is duplicated under the cover")
   Assert.equal(#fixture.warps, 1, "the native dynamic judging destination is recorded once")
@@ -4454,10 +4509,7 @@ function T.sweet_scent_contest_terminal_settles_its_task_before_the_judging_entr
         fixture.descriptor.host.notify("revealed")
       end
     end
-    Assert.isTrue(
-      blockedAtEntry,
-      "the judging entry waits while the launching script owns the foreground"
-    )
+    Assert.isTrue(blockedAtEntry, "the judging entry waits while the launching script owns the foreground")
     Assert.isNil(scheduler:foregroundEnvironmentId(), "the Sweet Scent foreground retires once its task settles")
     Assert.equal(fixture.launch.phase, "complete", "the covered warp completes through the real entry")
     Assert.isNil(coordinator._battleLaunch, "the reveal publishes and releases the launch")
@@ -4473,7 +4525,8 @@ function T.sweet_scent_contest_terminal_settles_its_task_before_the_judging_entr
 end
 
 return {
-  tests = T,  metadata = {
+  tests = T,
+  metadata = {
     capabilities = { "rom_dump", "derived_assets" },
     derivedAssets = {
       "field-runtime",

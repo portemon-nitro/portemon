@@ -415,6 +415,34 @@ PokegearSources.broadcastText = {
   staticParameter = 70,
 }
 
+-- Daily outbreak map order from the retail source table
+-- src/swarm.c::sSwarmMapLUT[20][2]: map symbols and source method
+-- categories (0 = land, 1 = surf, 2 = fish), in source order. The
+-- symbols use the frozen header reference vocabulary, so the producer
+-- resolves their map identities without raw numeric content here.
+PokegearSources.outbreakOrder = {
+  { mapSymbol = "MAP_ROUTE_1", method = "land" },
+  { mapSymbol = "MAP_ROUTE_3", method = "land" },
+  { mapSymbol = "MAP_ROUTE_9", method = "land" },
+  { mapSymbol = "MAP_ROUTE_12", method = "fish" },
+  { mapSymbol = "MAP_ROUTE_13", method = "land" },
+  { mapSymbol = "MAP_ROUTE_19", method = "surf" },
+  { mapSymbol = "MAP_ROUTE_32", method = "fish" },
+  { mapSymbol = "MAP_ROUTE_25", method = "land" },
+  { mapSymbol = "MAP_ROUTE_27", method = "surf" },
+  { mapSymbol = "MAP_ROUTE_34", method = "land" },
+  { mapSymbol = "MAP_ROUTE_35", method = "land" },
+  { mapSymbol = "MAP_ROUTE_38", method = "land" },
+  { mapSymbol = "MAP_ROUTE_44", method = "fish" },
+  { mapSymbol = "MAP_ROUTE_45", method = "land" },
+  { mapSymbol = "MAP_ROUTE_47", method = "land" },
+  { mapSymbol = "MAP_MOUNT_MORTAR_1F_ENTRANCE", method = "land" },
+  { mapSymbol = "MAP_DARK_CAVE_ROUTE_31_SIDE", method = "land" },
+  { mapSymbol = "MAP_VIRIDIAN_FOREST", method = "land" },
+  { mapSymbol = "MAP_VERMILION", method = "surf" },
+  { mapSymbol = "MAP_VIOLET", method = "fish" },
+}
+
 -- Region-map location and flypoint records for the compiled map catalog.
 -- Each location names its semantic place key, its numeric map-header id
 -- (mapRef, from the frozen map-header reference

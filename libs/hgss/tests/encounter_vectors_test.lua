@@ -389,6 +389,45 @@ function T.table_resolution_exposes_special_contexts_without_inventing_slots()
   end, "ENCOUNTER_MISSING_TABLE")
 end
 
+function T.table_resolution_exposes_swarm_options_with_method_eligibility()
+  local Catalog = Fixture.requirePresent(CATALOG_MODULE, "validated encounter-table lookup owns ordered slots")
+  local catalog = Catalog.new(Fixture.vectorCatalog())
+  local landOnly = catalog:swarmOptions(11, "soulsilver")
+  Assert.deepEqual(landOnly, { { method = "land", species = "EEVEE" } }, "only land has rate and slots on member 11")
+  local foreign = catalog:swarmOptions(11, "heartgold")
+  Assert.deepEqual(foreign, {}, "a foreign-game member exposes no replacement")
+
+  local compiled = Fixture.vectorCatalog()
+  compiled.tables[14].rates.surfing = 10
+  compiled.tables[14].rates.goodRod = 20
+  compiled.tables[14].rates.superRod = 30
+  local fishCatalog = Catalog.new(compiled)
+  local options = fishCatalog:swarmOptions(14, "soulsilver")
+  local methods = {}
+  for index, option in ipairs(options) do
+    methods[index] = option.method
+    Assert.isTrue(
+      option.species == "SHEDINJA" or option.species == "EEVEE" or option.species == "TOTODILE",
+      "options name actual species"
+    )
+  end
+  Assert.deepEqual(
+    methods,
+    { "surf", "old_rod", "good_rod", "super_rod" },
+    "method options follow fixed deterministic order"
+  )
+  options[1].species = "MUTATED"
+  Assert.equal(
+    fishCatalog:swarmOptions(14, "soulsilver")[1].species,
+    "TOTODILE",
+    "swarm options return detached records"
+  )
+  local invalidOk = pcall(function()
+    fishCatalog:swarmOptions(999, "soulsilver")
+  end)
+  Assert.isFalse(invalidOk, "an invalid member fails")
+end
+
 function T.wild_creation_follows_the_four_draw_identity_order()
   local factory = standardFactory()
   local stream = Fixture.spyStream(0)

@@ -306,7 +306,11 @@ local function freshBroadcast(opts)
     state = state,
     calendar = calendar,
     eventState = events,
-    encounters = { swarm = opts.swarm == true },
+    currentOutbreak = BroadcastFixture.outbreakProjection(function()
+      return opts.swarm == true
+    end, function()
+      return state:readDailyIdentity().outbreakSeed
+    end),
     dex = BroadcastFixture.newDexReader(opts.dex == true),
     bag = BroadcastFixture.newBagReader(opts.card == true and { BLUE_CARD = true } or {}),
   })

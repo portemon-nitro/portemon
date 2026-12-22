@@ -62,6 +62,12 @@ local function invalid(message, context)
   return Errors.new(RadioAudioBindings.ERROR.BINDING_INVALID, message, context)
 end
 
+---@param role unknown
+---@return boolean
+function RadioAudioBindings.isFiniteRole(role)
+  return type(role) == "string" and FINITE_ROLES[role] == true
+end
+
 ---@return string[] the complete ordered semantic playback role vocabulary
 function RadioAudioBindings.requiredRoles()
   local roles = {}

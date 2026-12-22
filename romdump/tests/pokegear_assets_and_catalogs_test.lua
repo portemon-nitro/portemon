@@ -64,7 +64,7 @@ end
 -- section is present so validation exercises references, not missing keys.
 local function syntheticManifest()
   return {
-    schema = "g4-pokegear-assets-v7",
+    schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -92,6 +92,8 @@ local function syntheticManifest()
       },
       radioEffects = {},
       radioAudio = {},
+      outbreakMaps = {},
+      outbreakOrder = {},
     },
     text = {},
     sequences = {},
@@ -213,7 +215,7 @@ function T.failed_rebuild_preserves_the_prior_ready_family_and_warm_reads_avoid_
   local warmFs = CacheFs.forVersion("heartgold", backend)
   Assert.isTrue(PokegearCache.isReady(warmFs, newMarker), "the warm read must trust the current receipt")
   local warm = PokegearCache.loadManifest(warmFs)
-  Assert.equal(warm.schema, "g4-pokegear-assets-v7", "the warm read must return the published manifest")
+  Assert.equal(warm.schema, "g4-pokegear-assets-v8", "the warm read must return the published manifest")
 end
 
 local function walkKeys(node, seen)

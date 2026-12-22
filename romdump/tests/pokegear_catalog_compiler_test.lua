@@ -695,6 +695,17 @@ local function withSuppliedRadioAudio(supplied, fn)
   end
 end
 
+local function withSuppliedOutbreakOrder(supplied, fn)
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  local saved = PokegearSources.outbreakOrder
+  PokegearSources.outbreakOrder = supplied
+  local ok, err = pcall(fn)
+  PokegearSources.outbreakOrder = saved
+  if not ok then
+    error(err, 0)
+  end
+end
+
 function T.catalog_compile_publishes_the_supplied_radio_audio_binding_for_the_selected_version()
   local PokegearCatalogCompiler = require("romdump.src.digest.ui.PokegearCatalogCompiler")
   local heartgold = syntheticRadioBinding()
@@ -744,6 +755,99 @@ function T.catalog_compile_publishes_the_supplied_radio_audio_binding_for_the_se
       "the missing role failure names the role: " .. tostring(err)
     )
   end)
+end
+
+function T.catalog_compile_publishes_sorted_ordinary_outbreak_map_bindings()
+  local PokegearCatalogCompiler = require("romdump.src.digest.ui.PokegearCatalogCompiler")
+  local binding = {}
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  for _, role in ipairs(PokegearSources.radioAudioRoles) do
+    binding[role] = "SEQ_TEST_RADIO_" .. role
+  end
+  withSuppliedRadioAudio({ heartgold = binding, soulsilver = binding }, function()
+    local compiled = assert(PokegearCatalogCompiler.compile(catalogSourceRomFs(), "heartgold"))
+    local maps = assert(compiled.catalog.outbreakMaps, "the catalog publishes outbreak map bindings")
+    Assert.isTrue(#maps > 0, "the real map reference contributes ordinary encounter maps")
+    local previous = nil
+    local byId = {}
+    for index, entry in ipairs(maps) do
+      Assert.equal(
+        entry.memberId >= 0 and entry.memberId < 255,
+        true,
+        "outbreak map " .. index .. " keeps an ordinary member"
+      )
+      Assert.isTrue(type(entry.mapSymbol) == "string" and entry.mapSymbol ~= "", "outbreak map names its symbol")
+      Assert.isTrue(type(entry.sectionEntry) == "number", "outbreak map names its section")
+      Assert.isTrue(entry.mapSymbol ~= "MAP_NATIONAL_PARK_BUG_CATCHING_CONTEST", "special-only maps are excluded")
+      Assert.isTrue(entry.mapSymbol ~= "MAP_SAFARI_ZONE_ENTRANCE_EXTERIOR", "special-only safari maps are excluded")
+      Assert.isTrue(
+        entry.mapSymbol ~= "MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT",
+        "special-only event maps are excluded"
+      )
+      Assert.isTrue(
+        entry.mapSymbol ~= "MAP_RUINS_OF_ALPH_HALL_ENTRANCE_SINJOH_EVENT",
+        "special-only event maps are excluded"
+      )
+      Assert.isTrue(
+        entry.mapSymbol ~= "MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT_2",
+        "special-only event maps are excluded"
+      )
+      Assert.isTrue(entry.mapSymbol ~= "MAP_MOUNT_MOON_SQUARE_CLEFAIRY_EVENT", "special-only event maps are excluded")
+      if previous ~= nil then
+        Assert.isTrue(entry.mapId > previous, "outbreak map ids are sorted uniquely")
+      end
+      previous = entry.mapId
+      byId[entry.mapId] = entry
+    end
+
+    local order = assert(compiled.catalog.outbreakOrder, "the catalog publishes the source outbreak order")
+    Assert.equal(#order, #PokegearSources.outbreakOrder, "every supplied source order entry compiles")
+    local seen = {}
+    for index, entry in ipairs(order) do
+      local source = PokegearSources.outbreakOrder[index]
+      local map = assert(byId[entry.mapId], "outbreak order references a compiled map binding")
+      Assert.equal(map.mapSymbol, source.mapSymbol, "outbreak order preserves the source map order")
+      Assert.equal(entry.method, source.method, "outbreak order preserves the source method category")
+      Assert.equal(seen[entry.mapId], nil, "outbreak order references each map id once")
+      seen[entry.mapId] = true
+    end
+    Assert.equal(order[1].method, "land", "the source order opens with its land entry")
+    Assert.equal(byId[order[1].mapId].mapSymbol, "MAP_ROUTE_1", "the source order opens with Route 1")
+    Assert.equal(order[#order].method, "fish", "the source order closes with its fish entry")
+    Assert.equal(byId[order[#order].mapId].mapSymbol, "MAP_VIOLET", "the source order closes with Violet")
+  end)
+end
+
+function T.catalog_compile_rejects_malformed_supplied_outbreak_order()
+  local PokegearCatalogCompiler = require("romdump.src.digest.ui.PokegearCatalogCompiler")
+  local binding = {}
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  for _, role in ipairs(PokegearSources.radioAudioRoles) do
+    binding[role] = "SEQ_TEST_RADIO_" .. role
+  end
+  local function rejects(order, message)
+    withSuppliedRadioAudio({ heartgold = binding, soulsilver = binding }, function()
+      withSuppliedOutbreakOrder(order, function()
+        local compiled, err = PokegearCatalogCompiler.compile(catalogSourceRomFs(), "heartgold")
+        Assert.isNil(compiled, message)
+        Assert.notNil(err, message)
+        Assert.equal(err.code, PokegearCatalogCompiler.ERROR.OUTBREAK_ORDER_INVALID, message)
+      end)
+    end)
+  end
+  rejects(nil, "a missing supplied outbreak order fails the build")
+  rejects({}, "an empty supplied outbreak order fails the build")
+  rejects({ [2] = { mapSymbol = "MAP_ROUTE_1", method = "land" } }, "the supplied order must be dense")
+  rejects(
+    { { mapSymbol = "MAP_ROUTE_1", method = "land", mapId = 9 } },
+    "the supplied order carries only its source fields"
+  )
+  rejects({ { mapSymbol = "MAP_NOT_A_MAP", method = "land" } }, "an unknown map symbol fails the build")
+  rejects({ { mapSymbol = "MAP_ROUTE_1", method = 0 } }, "a raw numeric method fails the build")
+  rejects(
+    { { mapSymbol = "MAP_ROUTE_1", method = "land" }, { mapSymbol = "MAP_ROUTE_1", method = "surf" } },
+    "a repeated source map fails the build"
+  )
 end
 
 return { tests = T }

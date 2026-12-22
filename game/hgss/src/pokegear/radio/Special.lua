@@ -97,6 +97,7 @@ local function openSpecial(showKey, services, titleRef, lineSpecs, sequence)
   assert(type(printer.push) == "function", "the line printer queues originals")
 
   local titleLine = messages:line(titleRef.bank, titleRef.entry)
+  local title = originalText(titleLine)
   for _, spec in ipairs(lineSpecs) do
     printer:push(originalText(messages:line(spec.bank, spec.entry, spec.params)))
   end
@@ -104,7 +105,7 @@ local function openSpecial(showKey, services, titleRef, lineSpecs, sequence)
 
   local show = {
     key = showKey,
-    title = originalText(titleLine),
+    title = title,
     host = nil,
     printer = printer,
     episodeId = 0,

@@ -188,9 +188,9 @@ local function roamerSnapshot(runtime)
 end
 
 -- The broadcast world projection behind the radio card: daily identity,
--- field events, swarm facts, dex, and bag through their live owners.
--- Every dependency is required; a missing owner fails loudly instead of
--- inventing broadcast facts.
+-- field events, the live daily outbreak selection, dex, and bag through
+-- their live owners. Every dependency is required; a missing owner fails
+-- loudly instead of inventing broadcast facts.
 ---@param runtime table<string, unknown>
 ---@param state table<string, unknown>
 ---@param calendar table<string, unknown>
@@ -198,17 +198,22 @@ end
 function PokegearComposition.radioWorld(runtime, state, calendar)
   local RadioWorldContext = require("game.hgss.src.pokegear.RadioWorldContext")
   local scripts = checkOwner(runtime.scripts, "the live field scripts")
-  local roamers = checkOwner(runtime.roamerState, "the live roamer state")
-  local swarm = roamers.isSwarmActive --[[@as fun(self: table<string, unknown>): boolean]]
-  assert(type(swarm) == "function", "broadcast facts read the live swarm fact")
-  return RadioWorldContext.new({
+  local currentOutbreak = runtime.currentOutbreak
+  if type(currentOutbreak) ~= "function" then
+    Errors.raise(ScriptErrors.FEATURE_UNAVAILABLE, "the radio broadcast needs the live daily outbreak projection", {})
+  end
+  local function currentOutbreakProjection()
+    return currentOutbreak(runtime)
+  end
+  local world = RadioWorldContext.new({
     state = state,
     calendar = calendar,
     eventState = checkOwner(scripts.worldState, "the live world event store"),
-    encounters = { swarm = swarm(roamers) == true },
+    currentOutbreak = currentOutbreakProjection,
     dex = checkOwner(runtime.dexKnowledge, "the live dex knowledge"),
     bag = checkOwner(runtime.bagService, "the live bag service"),
   })
+  return world
 end
 
 -- The live radio facts behind channel selection (source
@@ -219,7 +224,7 @@ end
 -- table, never real audio.
 ---@param runtime table<string, unknown>
 ---@param catalog table<string, unknown> the borrowed compiled map catalog
----@return { map: table<string, unknown>, flags: table<string, unknown> }
+---@return { map: table<string, unknown>, flags: table<string, unknown>, readFlags: fun(): table<string, boolean> }
 function PokegearComposition.radioFacts(runtime, catalog)
   local session = checkOwner(runtime.session, "the live field session")
   local currentMap = checkOwner(session.currentMap, "the live field map")
@@ -259,14 +264,18 @@ function PokegearComposition.radioFacts(runtime, catalog)
   local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
   local flagsByName = FieldScriptSymbols.flagsByName
   assert(type(flagsByName) == "table", "channel selection reads its field flag identities")
-  return {
-    map = { key = mapSymbol, region = region, allowsRadio = forbidden ~= true, alph = inAlph, mahogany = inMahogany },
-    flags = {
+  local function readFlags()
+    return {
       powerRestored = isFlagSet(events, flagsByName.FLAG_RESTORED_POWER) == true,
       kantoExpansion = isFlagSet(events, flagsByName.FLAG_GOT_EXPN_CARD) == true,
       hideoutCleared = isFlagSet(events, flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED) == true,
       rocketTakeover = isFlagSet(events, flagsByName.FLAG_ROCKET_TAKEOVER_ACTIVE) == true,
-    },
+    }
+  end
+  return {
+    map = { key = mapSymbol, region = region, allowsRadio = forbidden ~= true, alph = inAlph, mahogany = inMahogany },
+    flags = readFlags(),
+    readFlags = readFlags,
   }
 end
 
@@ -351,6 +360,382 @@ local function regionMapOwners(runtime)
     return isFlagSet(events, firstFlypointFlag + index) == true
   end
   return messages, { flypointVisited = flypointVisited }
+end
+
+-- The radio broadcast line adapter: resolves one supplied message
+-- reference through the real field message provider, constructing its
+-- substitution context from the caller's semantic parameters and the
+-- existing label, species, and player-name owners, then releases the bank
+-- on every path. The returned formatted record is detached and carries
+-- valid provider-produced Unicode text.
+---@param runtime table<string, unknown>
+---@param catalog table<string, unknown>
+---@return { line: fun(_, bank: integer, entry: integer, params: table<string, unknown>?): table<string, unknown> }
+local function radioMessageFormatter(runtime, catalog)
+  local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
+  local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+  local Episodes = require("game.hgss.src.pokegear.radio.Episodes")
+  local provider = checkOwner(runtime.messageProvider, "the live message provider")
+  local acquire = provider.acquireBank --[[@as fun(self: table<string, unknown>, bank: integer): table<string, unknown>?, Errors.Error?]]
+  local release = provider.releaseBank --[[@as fun(self: table<string, unknown>, bank: integer)]]
+  local get = provider.get --[[@as fun(self: table<string, unknown>, bank: integer, entry: integer): table<string, unknown>?, Errors.Error?]]
+  local format = provider.format --[[@as fun(self: table<string, unknown>, template: table<string, unknown>, context: table<string, unknown>, resolvers: table<integer, function>): table<string, unknown>]]
+  assert(
+    type(acquire) == "function"
+      and type(release) == "function"
+      and type(get) == "function"
+      and type(format) == "function",
+    "broadcast lines resolve through the live message provider"
+  )
+  local function fail(message, context)
+    Errors.raise("POKEGEAR_RADIO_MESSAGE_INVALID", message, context or {})
+  end
+  local function fontDef()
+    local font = checkOwner(runtime.fontDef, "the live field font")
+    assert(type(font.charmap) == "table", "the broadcast formatter reads the live field charmap")
+    return font
+  end
+  local function glyphTokens(text, bank, entry, parameter)
+    if type(text) ~= "string" then
+      fail(
+        "broadcast message "
+          .. tostring(bank)
+          .. "."
+          .. tostring(entry)
+          .. " parameter "
+          .. parameter
+          .. " must resolve text",
+        {
+          bankId = bank,
+          messageId = entry,
+          parameter = parameter,
+        }
+      )
+    end
+    local ok, tokens = pcall(FieldMessageProvider.asciiGlyphTokens, text, fontDef())
+    if not ok or type(tokens) ~= "table" then
+      fail(
+        "broadcast message "
+          .. tostring(bank)
+          .. "."
+          .. tostring(entry)
+          .. " parameter "
+          .. parameter
+          .. " is not representable in field glyphs",
+        { bankId = bank, messageId = entry, parameter = parameter, value = text, cause = not ok and tokens or nil }
+      )
+    end
+    return tokens --[[@as table]]
+  end
+  local function readLabelCount(bank, entry)
+    local acquired, acquireErr = acquire(provider, bank)
+    if acquired == nil or acquired == false then
+      fail(
+        "broadcast message "
+          .. tostring(bank)
+          .. "."
+          .. tostring(entry)
+          .. " cannot open its label bank "
+          .. tostring(bank),
+        { bankId = bank, messageId = entry, cause = acquireErr }
+      )
+    end
+    local count = (acquired --[[@as table<string, unknown>]]).messageCount
+    if type(count) ~= "number" then
+      local okRelease, releaseErr = pcall(release, provider, bank)
+      if not okRelease and releaseErr ~= nil then
+        fail("broadcast message " .. tostring(bank) .. "." .. tostring(entry) .. " cannot release its label bank", {
+          bankId = bank,
+          messageId = entry,
+        })
+      end
+      fail(
+        "broadcast message "
+          .. tostring(bank)
+          .. "."
+          .. tostring(entry)
+          .. " label bank "
+          .. tostring(bank)
+          .. " carries no message count",
+        { bankId = bank, messageId = entry }
+      )
+    end
+    release(provider, bank)
+    return count --[[@as integer]]
+  end
+  local function formatLine(bank, entry, params, allowPassword)
+    if type(bank) ~= "number" or bank % 1 ~= 0 or bank < 0 then
+      fail("broadcast message reference has an invalid bank " .. tostring(bank), { bankId = bank, messageId = entry })
+    end
+    if type(entry) ~= "number" or entry % 1 ~= 0 or entry < 0 then
+      fail("broadcast message " .. tostring(bank) .. " has an invalid entry " .. tostring(entry), {
+        bankId = bank,
+        messageId = entry,
+      })
+    end
+    if params ~= nil and type(params) ~= "table" then
+      fail("broadcast message " .. tostring(bank) .. "." .. tostring(entry) .. " carries non-record parameters", {
+        bankId = bank,
+        messageId = entry,
+      })
+    end
+    local context = params or {}
+    local acquired, acquireErr = acquire(provider, bank)
+    if acquired == nil or acquired == false then
+      fail(
+        "broadcast message "
+          .. tostring(bank)
+          .. "."
+          .. tostring(entry)
+          .. " cannot acquire its bank: "
+          .. tostring(acquireErr and acquireErr.message or acquireErr),
+        { bankId = bank, messageId = entry, cause = acquireErr, params = context }
+      )
+    end
+    local ok, result = pcall(function()
+      local template, getErr = get(provider, bank, entry)
+      if type(template) ~= "table" then
+        fail(
+          "broadcast message "
+            .. tostring(bank)
+            .. "."
+            .. tostring(entry)
+            .. " is unavailable: "
+            .. tostring(getErr and getErr.message or getErr),
+          { bankId = bank, messageId = entry, cause = getErr, params = context }
+        )
+      end
+      local templateRecord = template --[[@as table<string, unknown>]]
+      local function playerNameTokens()
+        local playerData = checkOwner(runtime.playerData, "the live player data")
+        local profile = checkOwner(playerData.profile, "the live player profile")
+        return glyphTokens(assert(profile.name, "the live player profile carries its name"), bank, entry, "playerName")
+      end
+      local function speciesTokens(value)
+        local monCatalog = checkOwner(runtime.monCatalog, "the live mon catalog")
+        local okRecord, resolved = pcall(function()
+          if type(value) == "string" and value ~= "" then
+            return monCatalog:species(value)
+          elseif type(value) == "number" and value % 1 == 0 then
+            return monCatalog:speciesByNativeId(value)
+          end
+          return nil
+        end)
+        if not okRecord or type(resolved) ~= "table" or type(resolved.name) ~= "string" or resolved.name == "" then
+          fail(
+            "broadcast message "
+              .. tostring(bank)
+              .. "."
+              .. tostring(entry)
+              .. " parameter species cannot resolve "
+              .. tostring(value),
+            {
+              bankId = bank,
+              messageId = entry,
+              parameter = "species",
+              value = value,
+              cause = not okRecord and resolved or nil,
+            }
+          )
+        end
+        assert(
+          type(resolved) == "table" and type(resolved.name) == "string" and resolved.name ~= "",
+          "the resolved species record carries its name"
+        )
+        return glyphTokens(resolved.name, bank, entry, "species")
+      end
+      local function landmarkTokens(value)
+        if type(value) == "string" and value ~= "" then
+          return glyphTokens(value, bank, entry, "landmark")
+        end
+        if type(value) ~= "number" or value % 1 ~= 0 or value < 0 then
+          fail(
+            "broadcast message "
+              .. tostring(bank)
+              .. "."
+              .. tostring(entry)
+              .. " parameter landmark must name a section",
+            { bankId = bank, messageId = entry, parameter = "landmark", value = value }
+          )
+        end
+        local labels = catalog.landmarkLabels
+        if
+          type(labels) ~= "table"
+          or type(labels.bank) ~= "number"
+          or type(labels.fallbackBank) ~= "number"
+          or type(labels.fallbackEntry) ~= "number"
+        then
+          fail(
+            "broadcast message "
+              .. tostring(bank)
+              .. "."
+              .. tostring(entry)
+              .. " cannot resolve its landmark label owner",
+            { bankId = bank, messageId = entry, parameter = "landmark" }
+          )
+        end
+        local labelBank, labelEntry = labels.bank, value
+        local count = readLabelCount(labelBank, entry)
+        if labelEntry == 0 or labelEntry >= count then
+          labelBank, labelEntry = labels.fallbackBank, labels.fallbackEntry
+        end
+        local formatted = formatLine(labelBank, labelEntry, {}, true)
+        return glyphTokens(formatted.text, bank, entry, "landmark")
+      end
+      local function passwordTokens(value)
+        if type(value) ~= "number" or value % 1 ~= 0 or value < 0 or value >= 30 then
+          fail(
+            "broadcast message "
+              .. tostring(bank)
+              .. "."
+              .. tostring(entry)
+              .. " parameter password must be a thirty-entry index",
+            { bankId = bank, messageId = entry, parameter = "password", value = value }
+          )
+        end
+        local formatted =
+          formatLine(Episodes.PASSWORD_LABEL_BANK, Episodes.PASSWORD_LABEL_ENTRY_BASE + value, {}, false)
+        return glyphTokens(formatted.text, bank, entry, "password")
+      end
+      local function scalarTokens(value, parameter)
+        if type(value) ~= "string" and type(value) ~= "number" then
+          fail(
+            "broadcast message "
+              .. tostring(bank)
+              .. "."
+              .. tostring(entry)
+              .. " parameter "
+              .. parameter
+              .. " has no text form",
+            { bankId = bank, messageId = entry, parameter = parameter, value = value }
+          )
+        end
+        return glyphTokens(tostring(value), bank, entry, parameter)
+      end
+      local function resolveParameter(value, parameter)
+        if parameter == "species" then
+          return speciesTokens(value)
+        elseif parameter == "landmark" then
+          return landmarkTokens(value)
+        elseif parameter == "password" then
+          return passwordTokens(value)
+        end
+        return scalarTokens(value, parameter)
+      end
+      local function selectParameter(args, contextRecord)
+        local slot = type(args) == "table" and args[1] or 0
+        if slot == 1 then
+          if contextRecord.species ~= nil then
+            return contextRecord.species, "species"
+          end
+          return nil, nil
+        elseif slot == 2 then
+          if contextRecord.phrase1 ~= nil then
+            return contextRecord.phrase1, "phrase1"
+          end
+          return nil, nil
+        elseif slot == 3 then
+          if contextRecord.phrase2 ~= nil then
+            return contextRecord.phrase2, "phrase2"
+          end
+          return nil, nil
+        end
+        local order = { "landmark", "password", "species", "phrase1", "phrase2", "episode", "step" }
+        for _, parameter in ipairs(order) do
+          local value = contextRecord[parameter]
+          if value ~= nil then
+            return value, parameter
+          end
+        end
+        return nil, nil
+      end
+      local function resolveStrvar(args, contextRecord)
+        local value, parameter = selectParameter(args, contextRecord)
+        if value == nil or parameter == nil then
+          return nil
+        end
+        if parameter == "password" and not allowPassword then
+          return nil
+        end
+        return resolveParameter(value, parameter)
+      end
+      local function playerNameResolver()
+        return playerNameTokens()
+      end
+      local function strvarResolver(_, args)
+        return resolveStrvar(args, context)
+      end
+      local resolvers = {}
+      local seen = {}
+      local tokens = templateRecord.tokens
+      if type(tokens) ~= "table" then
+        fail("broadcast message " .. tostring(bank) .. "." .. tostring(entry) .. " carries no token stream", {
+          bankId = bank,
+          messageId = entry,
+        })
+      end
+      for _, token in
+        ipairs(tokens --[[@as table<integer, table<string, unknown>>]])
+      do
+        if token.kind == "substitution" then
+          local control = assert(token.control, "a substitution token carries its control code")
+          if seen[control] == nil then
+            seen[control] = true
+            if control == FieldMessageText.TRNAME then
+              resolvers[control] = playerNameResolver
+            elseif FieldMessageText.isStrvarFamily(control) then
+              resolvers[control] = strvarResolver
+            end
+          end
+        end
+      end
+      local formatted = format(provider, templateRecord, context, resolvers)
+      if
+        type(formatted) ~= "table" or type((formatted --[[@as table<string, unknown>]]).text) ~= "string"
+      then
+        fail("broadcast message " .. tostring(bank) .. "." .. tostring(entry) .. " did not format as a text record", {
+          bankId = bank,
+          messageId = entry,
+        })
+      end
+      local record = formatted --[[@as table<string, unknown>]]
+      if record.hadUnresolvedSubstitutions == true then
+        fail(
+          "broadcast message " .. tostring(bank) .. "." .. tostring(entry) .. " has an unresolved substitution",
+          { bankId = bank, messageId = entry, params = context }
+        )
+      end
+      return formatted
+    end)
+    release(provider, bank)
+    if not ok then
+      error(result, 0)
+    end
+    return result
+  end
+  local function line(_, bank, entry, params)
+    local formatted = formatLine(bank, entry, params, true)
+    local record = formatted --[[@as table<string, unknown>]]
+    return {
+      bankId = record.bankId,
+      messageId = record.messageId,
+      text = record.text,
+      tokens = record.tokens,
+      hadUnresolvedSubstitutions = false,
+    }
+  end
+  return { line = line }
+end
+
+-- Narrow radio text interface over the live field message provider: each
+-- call resolves one supplied reference and parameters to a detached
+-- formatted record. Kept as a named seam beside composition for callers
+-- that read only broadcast text.
+---@param runtime table<string, unknown>
+---@param catalog table<string, unknown>
+---@return { line: fun(_, bank: integer, entry: integer, params: table<string, unknown>?): table<string, unknown> }
+function PokegearComposition.radioMessages(runtime, catalog)
+  return radioMessageFormatter(runtime, catalog)
 end
 
 -- Binds the radio programs' semantic playback roles to the canonical audio
@@ -540,17 +925,7 @@ local function cardFactories(runtime, shared)
     end
     local bindings = RadioAudioBindings.new(catalog.radioAudio)
     local radioAudio = bindRadioAudio(audio --[[@as table<string, unknown> ]], bindings)
-    local provider = checkOwner(runtime.messageProvider, "the live message provider")
-    local getMessage = provider.get --[[@as fun(self: table<string, unknown>, bank: integer, id: integer): table<string, unknown>?]]
-    assert(type(getMessage) == "function", "broadcast lines resolve through the message provider")
-    local function readBroadcastLine(_, bank, entry)
-      local template = getMessage(provider, bank, entry)
-      assert(type(template) == "table", "broadcast lines resolve their compiled message")
-      return (template --[[@as table<string, unknown>]]).text
-    end
-    local lineMessages = {
-      line = readBroadcastLine,
-    }
+    local lineMessages = PokegearComposition.radioMessages(runtime, catalog)
     local program = RadioProgram.new({
       catalog = catalog,
       world = PokegearComposition.radioWorld(
@@ -580,7 +955,9 @@ local function cardFactories(runtime, shared)
       reception = RadioReception,
       presentation = PokegearInterface.defaults(),
       map = facts.map,
-      flags = facts.flags,
+      flags = facts.readFlags,
+      audio = radioAudio,
+      fieldAudio = audio --[[@as table<string, unknown> ]],
       effect = radioPlay,
     })
   end

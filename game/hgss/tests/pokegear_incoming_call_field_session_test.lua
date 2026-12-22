@@ -133,7 +133,7 @@ local function fixtureManifest(contacts, triggers)
     order[#order + 1] = contact.key
   end
   return {
-    schema = "g4-pokegear-assets-v7",
+    schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -158,6 +158,8 @@ local function fixtureManifest(contacts, triggers)
       shows = {},
       radioEffects = {},
       radioAudio = {},
+      outbreakMaps = {},
+      outbreakOrder = {},
     },
     text = {},
     sequences = {},

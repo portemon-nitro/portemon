@@ -132,7 +132,7 @@ function Fixture.fixtureManifest()
     shows[#shows + 1] = { key = key }
   end
   return {
-    schema = "g4-pokegear-assets-v7",
+    schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -165,6 +165,8 @@ function Fixture.fixtureManifest()
       shows = shows,
       radioEffects = {},
       radioAudio = {},
+      outbreakMaps = {},
+      outbreakOrder = {},
     },
     text = {},
     sequences = {},
@@ -316,6 +318,14 @@ function Fixture.newAudioStandIn()
   function audio:currentRadioSequence()
     return self.latch
   end
+  ---@return string?
+  function audio:currentRadioSymbol()
+    return type(self.latch) == "string" and self.latch or nil
+  end
+  ---@return string?
+  function audio:currentRadioRole()
+    return type(self.latch) == "string" and self.latch or nil
+  end
   ---@return boolean
   function audio:radioIsPlaying()
     return self.latch ~= nil and self.playing == true and self.paused ~= true
@@ -389,6 +399,26 @@ function Fixture.newBagReader(present)
     return 0
   end
   return bag
+end
+
+---@param active fun(): boolean
+---@param readSeed fun(): integer
+---@param species string?
+---@return fun(): table<string, unknown>?
+function Fixture.outbreakProjection(active, readSeed, species)
+  return function()
+    if not active() then
+      return nil
+    end
+    return {
+      seed = readSeed(),
+      mapId = 60,
+      mapSymbol = "MAP_NEW_BARK",
+      sectionEntry = 126,
+      memberId = 0,
+      methods = { { method = "land", species = species or "CHIKORITA" } },
+    }
+  end
 end
 
 return Fixture

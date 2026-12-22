@@ -1152,24 +1152,63 @@ function FieldAudioController:radioIsPlaying()
   return self._sound:radioIsPlaying()
 end
 
--- Runs the radio interface teardown: closing during ordinary music destroys
--- only the interface state and leaves the surviving radio alive, while an
--- untuned, jingle, or commercial exit fades the recorded BGM handle,
--- clears the radio with its own fade tail, and restores the given field
--- music exactly once through the music service. All three effects land
--- synchronously in source order; the programmed fades keep advancing on
--- the semantic sound timeline, so the transition is complete on return.
----@param args { tuned: boolean?, kind: string?, mapMusic: integer|string }
+-- Runs the radio interface teardown: closing during a continuing
+-- broadcast leaves the surviving radio alive, while an untuned, finite
+-- jingle, commercial, completed transient, or lost station clears the
+-- radio latch at once and restores the effective field music exactly once
+-- (nil means silence). The restore path also handles a caller that already
+-- cleared the station latch through the radio stop; a cleared or already
+-- restored field is never stopped or restarted redundantly, and no fade is
+-- applied to unrelated audible field music. The existing explicit
+-- `{ tuned, kind, mapMusic }` callers keep their behavior.
+---@param args { tuned: boolean?, kind: string?, mapMusic: integer|string|nil, restore: boolean? }
 function FieldAudioController:finishRadioUi(args)
-  assert(args ~= nil, "radio interface teardown requires its exit description")
-  assert(args.mapMusic ~= nil, "radio interface teardown requires the field music to restore")
-  local silent = args.tuned ~= true or args.kind == "jingle" or args.kind == "commercial"
+  assert(type(args) == "table", "radio interface teardown requires its exit description")
+  local effective = args.mapMusic
+  assert(
+    effective == nil or type(effective) == "number" or type(effective) == "string",
+    "radio interface teardown restores an effective music reference or silence"
+  )
+  local silent = args.tuned ~= true or args.kind == "jingle" or args.kind == "commercial" or args.kind == "transient"
   if not silent then
     return
   end
-  self._sound:fadeMusicOut({ target = 0, durationTicks = 4 })
+  if args.restore == true then
+    if effective == nil then
+      if self._sound:currentMusic() ~= nil then
+        self._sound:stopMusic()
+      end
+    else
+      self:playMusic(effective)
+    end
+    return
+  end
+  local latch = self._sound:currentRadioSequence()
+  if latch == nil then
+    local current = self._sound:currentMusic()
+    if effective == nil then
+      if current ~= nil then
+        self._sound:stopMusic()
+      end
+      return
+    end
+    if current == effective then
+      return
+    end
+    self:playMusic(effective)
+    return
+  end
+  if self._sound:radioIsPlaying() then
+    self._sound:fadeMusicOut({ target = 0, durationTicks = 4 })
+  end
   self._sound:stopRadio(4)
-  self:playMusic(args.mapMusic)
+  if effective == nil then
+    if self._sound:currentMusic() ~= nil then
+      self._sound:stopMusic()
+    end
+  else
+    self:playMusic(effective)
+  end
 end
 
 -- True once the interface teardown transition above has landed. Teardown

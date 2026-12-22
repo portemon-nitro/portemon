@@ -92,7 +92,11 @@ local function freshProgram(catalog, opts)
     state = state,
     calendar = calendar,
     eventState = events,
-    encounters = encounters,
+    currentOutbreak = Fixture.outbreakProjection(function()
+      return encounters.swarm == true
+    end, function()
+      return state:readDailyIdentity().outbreakSeed
+    end),
     dex = Fixture.newDexReader(opts.nationalDex == true),
     bag = Fixture.newBagReader(opts.blueCard == true and { BLUE_CARD = true } or {}),
   })

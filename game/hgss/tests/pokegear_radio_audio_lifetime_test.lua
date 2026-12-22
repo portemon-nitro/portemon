@@ -373,4 +373,104 @@ function T.tests.silent_interface_close_orders_fade_stop_and_single_restore()
   Assert.isNil(sound:currentRadioSequence(), "the silent exit clears the radio latch")
 end
 
+function T.tests.finish_radio_ui_accepts_nil_effective_music_and_avoids_redundant_restore()
+  local sound, player, controller = newComposition()
+  startRadio(sound, player)
+  local plays = 0
+  local realPlayMusic = sound.playMusic
+  sound.playMusic = function(self, idOrSymbol)
+    plays = plays + 1
+    return realPlayMusic(self, idOrSymbol)
+  end
+  controller:finishRadioUi({ tuned = true, kind = "jingle", mapMusic = nil })
+  player:render(250)
+  Assert.isNil(sound:currentRadioSequence(), "nil effective music still clears a transient radio latch")
+  Assert.isFalse(sound:radioIsPlaying(), "nil effective music leaves no radio playing")
+  Assert.isNil(sound:currentMusic(), "nil effective music restores explicit silence")
+  Assert.equal(plays, 0, "nil effective music never fabricates a track")
+
+  local settled, _, settledController = newComposition()
+  settledController:enterMap(
+    { fieldData = { music = { day = MAP_MUSIC_ID, night = MAP_MUSIC_ID }, soundplates = {} } },
+    { play = true }
+  )
+  player:render(250)
+  local settledPlays = 0
+  local realSettledPlay = settled.playMusic
+  settled.playMusic = function(self, idOrSymbol)
+    settledPlays = settledPlays + 1
+    return realSettledPlay(self, idOrSymbol)
+  end
+  local settledStops = 0
+  local realSettledStop = settled.stopRadio
+  settled.stopRadio = function(self, fadeFrames)
+    settledStops = settledStops + 1
+    return realSettledStop(self, fadeFrames)
+  end
+  local settledFades = 0
+  local realSettledFade = settled.fadeMusicOut
+  settled.fadeMusicOut = function(self, spec)
+    settledFades = settledFades + 1
+    return realSettledFade(self, spec)
+  end
+  settledController:finishRadioUi({ tuned = true, kind = "jingle", mapMusic = MAP_MUSIC_ID })
+  Assert.equal(settledPlays, 0, "an already restored field music is not replayed")
+  Assert.equal(settledStops, 0, "an already clear latch is not stopped again")
+  Assert.equal(settledFades, 0, "an already restored field music is never faded out")
+  Assert.equal(settled:currentMusic(), MAP_MUSIC_ID, "the settled field keeps its effective music")
+end
+
+function T.tests.finish_radio_ui_restores_after_station_close_and_finished_transients()
+  local sound, player, controller = newComposition()
+  controller:enterMap(
+    { fieldData = { music = { day = MAP_MUSIC_ID, night = MAP_MUSIC_ID }, soundplates = {} } },
+    { play = true }
+  )
+  player:render(250)
+  startRadio(sound, player)
+  local plays = 0
+  local realPlayMusic = sound.playMusic
+  sound.playMusic = function(self, idOrSymbol)
+    plays = plays + 1
+    return realPlayMusic(self, idOrSymbol)
+  end
+  sound:stopRadio()
+  controller:finishRadioUi({
+    tuned = true,
+    kind = "transient",
+    mapMusic = MAP_MUSIC_ID,
+    restore = true,
+  })
+  player:render(250)
+  Assert.equal(plays, 1, "a station close restores field music exactly once")
+  Assert.isNil(sound:currentRadioSequence(), "the closed station latch stays clear")
+  Assert.equal(sound:currentMusic(), MAP_MUSIC_ID, "the effective field music becomes current")
+
+  local paused, pausedPlayer, pausedController = newComposition()
+  pausedController:enterMap(
+    { fieldData = { music = { day = MAP_MUSIC_ID, night = MAP_MUSIC_ID }, soundplates = {} } },
+    { play = true }
+  )
+  pausedPlayer:render(250)
+  startRadio(paused, pausedPlayer)
+  paused:pauseRadio()
+  local pausedPlays = 0
+  local realPausedPlay = paused.playMusic
+  paused.playMusic = function(self, idOrSymbol)
+    pausedPlays = pausedPlays + 1
+    return realPausedPlay(self, idOrSymbol)
+  end
+  local pausedFades = 0
+  local realPausedFade = paused.fadeMusicOut
+  paused.fadeMusicOut = function(self, spec)
+    pausedFades = pausedFades + 1
+    return realPausedFade(self, spec)
+  end
+  pausedController:finishRadioUi({ tuned = true, kind = "jingle", mapMusic = MAP_MUSIC_ID })
+  pausedPlayer:render(250)
+  Assert.isNil(paused:currentRadioSequence(), "a completed or paused finite transient clears its latch")
+  Assert.equal(pausedPlays, 1, "a completed transient restores field music once")
+  Assert.equal(pausedFades, 0, "a non-playing transient never fades unrelated field BGM")
+end
+
 return T

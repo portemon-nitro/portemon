@@ -51,7 +51,11 @@ local function freshProgram(seed, opts)
     state = state,
     calendar = calendar,
     eventState = events,
-    encounters = { swarm = opts.swarmActive == true },
+    currentOutbreak = Fixture.outbreakProjection(function()
+      return opts.swarmActive == true
+    end, function()
+      return state:readDailyIdentity().outbreakSeed
+    end),
     dex = Fixture.newDexReader(opts.nationalDex == true),
     bag = Fixture.newBagReader(opts.blueCard == true and { BLUE_CARD = true } or {}),
   })
@@ -286,7 +290,11 @@ local function talkTune(seed)
     state = state,
     calendar = calendar,
     eventState = events,
-    encounters = { swarm = true },
+    currentOutbreak = Fixture.outbreakProjection(function()
+      return true
+    end, function()
+      return state:readDailyIdentity().outbreakSeed
+    end),
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({}),
   })
@@ -324,7 +332,7 @@ function T.tests.message_parameters_carry_token_references()
   local program, world, _, _, _, messages, _, _ = freshProgram(616, { swarmActive = true, passwordVar = 47 })
   Assert.equal(world:buenaPassword(), 47 % 30, "the password projection voices the field variable modulo thirty")
   local identity = world:dailySwarm()
-  Assert.isTrue(identity.active, "the swarm projection matches the active field outbreak")
+  Assert.isTrue(identity ~= nil, "the swarm projection matches the active field outbreak")
   Assert.isTrue(type(identity.seed) == "number", "the swarm projection carries the shared seed")
 
   program:begin(1, "clear")
@@ -420,11 +428,13 @@ function T.tests.missing_world_facts_fail_with_the_broadcast_identity()
     state = state,
     calendar = calendar,
     eventState = events,
-    encounters = { swarm = false },
+    currentOutbreak = function()
+      return nil
+    end,
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({}),
   }
-  for _, missing in ipairs({ "state", "calendar", "eventState", "encounters", "dex", "bag" }) do
+  for _, missing in ipairs({ "state", "calendar", "eventState", "currentOutbreak", "dex", "bag" }) do
     local opts = {}
     for key, value in pairs(good) do
       opts[key] = value
@@ -442,7 +452,7 @@ function T.tests.missing_world_facts_fail_with_the_broadcast_identity()
   for key, value in pairs(good) do
     malformed[key] = value
   end
-  malformed.encounters = {}
+  malformed.currentOutbreak = {}
   local err = Assert.throws(function()
     RadioWorldContext.new(malformed)
   end, "a malformed swarm fact fails")
