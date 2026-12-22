@@ -2260,6 +2260,7 @@ local FieldHandlers = {
   [505] = FieldServiceHandlers.lotoIdSet,
   [534] = FieldServiceHandlers.getVar4041,
   [506] = FieldServiceHandlers.bufferBoxMonNick,
+  [541] = FieldServiceHandlers.bufferIntEx,
   [447] = FieldServiceHandlers.safariZoneAction,
   [507] = FieldServiceHandlers.countPCEmptySpace,
   [824] = FieldServiceHandlers.safariLinkedCheck,

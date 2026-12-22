@@ -106,6 +106,8 @@ local function host(opts)
       -- the generated floor-label bank.
       ["F"] = 0x011D,
       ["B"] = 0x011E,
+      -- Right-aligned integers pad with the source's narrow space glyph.
+      [" "] = 0x011F,
     },
   }
   local gender = opts.gender or 0
@@ -182,6 +184,41 @@ function T.integer_text_value_renders_the_variable_value()
   local hostObject = h --[[@as { _controller: { request: { message: { text: string } }|nil } }]]
   local text = hostObject._controller.request.message.text
   Assert.equal(text, "42")
+end
+
+-- BufferIntEx's integer text value keeps the source fixed width and padding
+-- mode: leading zeros fill the width on the left, right alignment fills it
+-- with spaces, and the default/no-padding form keeps the number's own digits.
+function T.formatted_integer_text_values_keep_their_width_and_padding()
+  local function rendered(descriptor, value)
+    local world = {
+      getVar = function(_, id)
+        assert(id == "VAR_COINS")
+        return value
+      end,
+    }
+    local h = host({ world = world })
+    h:openMessage({})
+    h:startPrint("msg.hgss.0542.00000", { [0] = descriptor })
+    local hostObject = h --[[@as { _controller: { request: { message: { text: string } }|nil } }]]
+    return assert(hostObject._controller.request, "the formatted message request is open").message.text
+  end
+  local value = { value = "var", id = "VAR_COINS" }
+  Assert.equal(
+    rendered({ text = "integer", value = value, width = 5, pad = "zero" }, 12),
+    "00012",
+    "leading zeros fill the fixed width"
+  )
+  Assert.equal(
+    rendered({ text = "integer", value = value, width = 5, pad = "space" }, 12),
+    "   12",
+    "right alignment pads the fixed width with spaces"
+  )
+  Assert.equal(
+    rendered({ text = "integer", value = value, pad = "none" }, 12),
+    "12",
+    "without a width the number keeps its own digits"
+  )
 end
 
 -- The dialogue request carries the player-selected HGSS user-frame index,

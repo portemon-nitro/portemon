@@ -1201,6 +1201,32 @@ function FieldServiceHandlers.getVar4041(ins)
   return { op = "get_var_4041", result = Operands.varRef(ins.operands[1]) }
 end
 
+-- ScrCmd_BufferIntEx reads its format slot and source printing mode/maxDigits
+-- bytes immediately and the number through ScriptGetVar (src/scrcmd_strbuf.c).
+-- src/scrcmd_strbuf.c::ScrCmd_BufferIntEx gives left align the number's own
+-- digit count and ignores maxDigits, while right align and leading zeros use
+-- maxDigits as the fixed width (src/message_format.c::BufferIntegerAsString,
+-- src/pm_string.c::String16_FormatInteger).
+function FieldServiceHandlers.bufferIntEx(ins)
+  local slot = Operands.operandValue(ins.operands[1])
+  local descriptor = { text = "integer", value = Operands.varRef(ins.operands[2]) }
+  local mode = Operands.operandValue(ins.operands[3])
+  if mode == 1 then
+    descriptor.width = Operands.operandValue(ins.operands[4])
+    descriptor.pad = "space"
+  elseif mode == 2 then
+    descriptor.width = Operands.operandValue(ins.operands[4])
+    descriptor.pad = "zero"
+  elseif mode ~= 0 then
+    Errors.raise("SCRIPT_SCHEMA_INVALID", "unknown integer printing mode", {
+      sourceOffset = ins.offset,
+      opcode = ins.opcode,
+      mode = mode,
+    })
+  end
+  return { op = "buffer_text", slot = slot, value = descriptor }
+end
+
 -- ScrCmd_BufferBoxMonNick reads its format field as a raw byte and the boxed
 -- mon slot through ScriptGetVar (src/scrcmd_strbuf.c).
 function FieldServiceHandlers.bufferBoxMonNick(ins)

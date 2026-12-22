@@ -396,6 +396,26 @@ local function pokeathlonCourseNameGlyphs(descriptor, provider, world, fontDef)
   return scopedNameGlyphs(providerOwner, POKEATHLON_COURSE_NAME_BANK_ID, courseId, fontDef)
 end
 
+-- Integer text formatting from src/pm_string.c::String16_FormatInteger: a
+-- fixed width right-aligns with spaces or pads the left with zeros according
+-- to the source printing mode, while no width keeps the number's own digits.
+---@param number unknown
+---@param descriptor table<string, unknown>
+---@return string
+local function formatIntegerText(number, descriptor)
+  local text = tostring(number)
+  local width = descriptor.width
+  local pad = descriptor.pad
+  if type(width) == "number" and width > #text then
+    if pad == "zero" then
+      return string.rep("0", width - #text) .. text
+    elseif pad == "space" then
+      return string.rep(" ", width - #text) .. text
+    end
+  end
+  return text
+end
+
 local function resolveTextValue(
   descriptor,
   player,
@@ -455,7 +475,7 @@ local function resolveTextValue(
       Errors.raise(ScriptErrors.SCRIPT_SERVICE_MISSING, "integer text values require the world state", context)
     end
     local worldState = world --[[@as { getVar: fun(self: table, id: unknown): unknown }]]
-    return FieldMessageProvider.asciiGlyphTokens(tostring(worldState:getVar(value.id)), fontDef)
+    return FieldMessageProvider.asciiGlyphTokens(formatIntegerText(worldState:getVar(value.id), descriptor), fontDef)
   elseif kind == "trainer_class_name" then
     return trainerClassGlyphs(provider, evaluateTextOperand(value, world), TRAINER_CLASS_BANK_ID, fontDef, false)
   elseif kind == "trainer_class_name_indefinite" then

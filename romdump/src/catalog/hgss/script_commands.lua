@@ -4200,6 +4200,7 @@ return {
     },
     [541] = {
       name = "ScrCmd_BufferIntEx",
+      classification = "continue_same_tick",
       widths = {
         [1] = 1,
         [2] = 2,

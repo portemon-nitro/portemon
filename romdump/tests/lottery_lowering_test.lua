@@ -2,8 +2,9 @@
 -- semantic operations: LotoIDGet writes one result pointer, LotoIDSearch names
 -- its three result pointers before reading its identity, LotoIDSet takes no
 -- operand at all, BufferBoxMonNick reads a format-field byte and a boxed-mon
--- slot, and GetVar4041 writes one result pointer. Source reference: the retail
--- command table (src/data/fieldmap/script_cmd_table.h).
+-- slot, GetVar4041 writes one result pointer, and BufferIntEx names the format
+-- field, numeric value, source printing mode and fixed width. Source reference:
+-- the retail command table (src/data/fieldmap/script_cmd_table.h).
 
 local Assert = require("tests.support.Assert")
 local CommandCatalog = require("romdump.src.digest.script.CommandCatalog")
@@ -21,6 +22,7 @@ local LOTTERY_WIDTHS = {
   [505] = {},
   [506] = { 1, 2 },
   [534] = { 2 },
+  [541] = { 1, 2, 1, 1 },
 }
 
 ---@param opcode integer
@@ -76,10 +78,11 @@ function T.lottery_commands_lower_to_their_source_operands()
     command(505, {}),
     command(506, { 3, 0x8006 }),
     command(534, { 0x8007 }),
+    command(541, { 4, 0x8008, 2, 5 }),
     { op = 2, args = {} },
   })
   Assert.equal(#lowered.unsupported, 0, "no lottery command stays unsupported")
-  Assert.equal(#lowered.items, 6, "five lottery commands and the trailing source end lower")
+  Assert.equal(#lowered.items, 7, "six lottery commands and the trailing source end lower")
 
   local get = lowered.items[1]
   Assert.equal(get.op, "loto_id_get", "LotoIDGet writes the saved identity")
@@ -106,6 +109,44 @@ function T.lottery_commands_lower_to_their_source_operands()
   local daily = lowered.items[5]
   Assert.equal(daily.op, "get_var_4041", "GetVar4041 writes the shared daily variable")
   Assert.deepEqual(daily.result, { value = "var", id = 0x8007 }, "the result pointer stays a variable reference")
+
+  local number = lowered.items[6]
+  Assert.equal(number.op, "buffer_text", "BufferIntEx buffers one format field")
+  Assert.equal(number.slot, 4, "the format field is the raw source byte")
+  Assert.deepEqual(number.value, {
+    text = "integer",
+    value = { value = "var", id = 0x8008 },
+    width = 5,
+    pad = "zero",
+  }, "the source leading-zero mode keeps its fixed width")
+end
+
+-- BufferIntEx carries one source printing mode: 0 prints the number's own
+-- digits while ignoring the width, 1 right-aligns with spaces in the fixed
+-- width, and 2 pads on the left with zeros to the fixed width.
+function T.buffer_int_ex_maps_the_source_printing_modes()
+  local lowered = decodeAndLower({
+    command(541, { 0, 0x8001, 0, 5 }),
+    command(541, { 1, 0x8002, 1, 4 }),
+    command(541, { 2, 0x8003, 2, 5 }),
+    { op = 2, args = {} },
+  })
+  Assert.equal(#lowered.unsupported, 0, "every source BufferIntEx mode lowers")
+  Assert.deepEqual(
+    lowered.items[1].value,
+    { text = "integer", value = { value = "var", id = 0x8001 } },
+    "left align prints the number's own digit count without the source width"
+  )
+  Assert.deepEqual(
+    lowered.items[2].value,
+    { text = "integer", value = { value = "var", id = 0x8002 }, width = 4, pad = "space" },
+    "right align names the source width and space padding"
+  )
+  Assert.deepEqual(
+    lowered.items[3].value,
+    { text = "integer", value = { value = "var", id = 0x8003 }, width = 5, pad = "zero" },
+    "leading zeros names the source width and zero padding"
+  )
 end
 
 return { tests = T }

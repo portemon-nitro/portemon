@@ -67,7 +67,7 @@ function T.the_lottery_get_set_and_daily_variable_answer_in_their_own_tick()
     Runtime.executeNode({ op = "loto_id_get", result = { value = "var", id = "VAR_TEMP_x4001" } }, run),
     Runtime.OUTCOME_CONTINUE
   )
-  Assert.equal(values.VAR_TEMP_x4001, 0x12345678, "the saved identity is written")
+  Assert.equal(values.VAR_TEMP_x4001, 0x5678, "the u16 result variable keeps the saved identity's low halfword")
   Assert.equal(Runtime.executeNode({ op = "loto_id_set" }, run), Runtime.OUTCOME_CONTINUE)
   Assert.equal(lottery.saved, 0x0F0F0000 + 0xABCD, "the set rolls the owner's identity")
   Assert.equal(

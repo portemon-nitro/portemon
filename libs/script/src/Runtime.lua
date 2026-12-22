@@ -5091,7 +5091,9 @@ do
     return requireService(run, "lottery") --[[@as ScriptLotteryService]]
   end
   function HANDLERS.loto_id_get(node, run)
-    semanticsFor(run).writeRef(node.result, lotteryFor(run):lotoId(), run)
+    -- ScrCmd_LotoIDGet assigns the u32 identity into the u16 ScriptGetVarPointer
+    -- result, so only the low halfword reaches the script variable.
+    semanticsFor(run).writeRef(node.result, lotteryFor(run):lotoId() % 0x10000, run)
     return Runtime.OUTCOME_CONTINUE
   end
   function HANDLERS.loto_id_set(_, run)
