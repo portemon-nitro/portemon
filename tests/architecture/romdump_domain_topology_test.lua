@@ -252,6 +252,7 @@ local EXISTING_DOMAINS = {
     "lowering/FieldHandlers",
     "lowering/FieldServiceHandlers",
     "lowering/EasyChatHandlers",
+    "lowering/JuiceStandHandlers",
     "lowering/Operands",
     "lowering/PokedexHandlers",
     "lowering/PokemonCareHandlers",
