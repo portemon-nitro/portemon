@@ -2017,6 +2017,7 @@ local function gatedSessionOptions(input, lifecycles, enterMapActors)
         return 0
       end,
       setFlag = function() end,
+      clearTempFieldEventData = function() end,
     },
   }
 end
@@ -2396,6 +2397,7 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
           return 0
         end,
         setFlag = function() end,
+        clearTempFieldEventData = function() end,
       },
     })
     session:beginMapEntry()

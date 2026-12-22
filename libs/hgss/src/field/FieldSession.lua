@@ -767,6 +767,12 @@ function FieldSession:beginMapEntry(mode)
   end
   if mode ~= "load" then
     self:_markEntryFlypoint()
+    -- Retail FieldSystem_InitMapOnEnter also zeroes the map-temp flags
+    -- and temp variables here, before the destination's transition
+    -- scripts run and its actors are created: a flag a previous map set
+    -- (for its own cut tree, say) must not hide this map's objects,
+    -- which is how the Ilex Forest Cut tree vanished on a first visit.
+    self.eventState:clearTempFieldEventData()
   end
   self:validateSurfSpawn()
   self:_announceEntryMap()
@@ -3428,6 +3434,7 @@ function FieldSession:updateFixed(inputSnapshot)
           self.fieldMoves:clearTransient()
         end
         self:_markEntryFlypoint()
+        self.eventState:clearTempFieldEventData()
         -- The source connection entry records the arrival and the map the
         -- player left, then moves every active roamer along the route graph.
         if self.roamerTransitions ~= nil then

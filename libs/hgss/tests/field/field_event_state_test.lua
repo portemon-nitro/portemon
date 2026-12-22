@@ -36,6 +36,26 @@ function T.flag_zero_is_an_ordinary_key()
   Assert.isTrue(state:isFlagSet(0))
 end
 
+-- Retail ClearTempFieldEventData (src/script_manager.c) zeroes the 64
+-- MAPTEMP flags (ids 1..64) and the 32 temp variables (0x4000..0x401F) on
+-- map entry; durable flags and variables outside those ranges survive.
+function T.clear_temp_field_event_data_clears_only_the_temp_ranges()
+  local state = FieldEventState.new({
+    flags = { [1] = true, [16] = true, [64] = true, [65] = true, [401] = true },
+    vars = { [0x4000] = 7, [0x401F] = 9, [0x4020] = 11, [1234] = 13 },
+  })
+  state:clearTempFieldEventData()
+  Assert.isFalse(state:isFlagSet(1), "the first map-temp flag clears")
+  Assert.isFalse(state:isFlagSet(16), "a middle map-temp flag clears")
+  Assert.isFalse(state:isFlagSet(64), "the last map-temp flag clears")
+  Assert.isTrue(state:isFlagSet(65), "the first durable flag survives")
+  Assert.isTrue(state:isFlagSet(401), "an ordinary durable flag survives")
+  Assert.equal(state:getVar(0x4000), 0, "the first temp variable clears")
+  Assert.equal(state:getVar(0x401F), 0, "the last temp variable clears")
+  Assert.equal(state:getVar(0x4020), 11, "the first variable past the temp range survives")
+  Assert.equal(state:getVar(1234), 13, "an ordinary durable variable survives")
+end
+
 function T.subscribers_receive_old_new_and_tick()
   local state = FieldEventState.new()
   local seen = {}

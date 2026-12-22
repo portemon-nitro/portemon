@@ -16,6 +16,14 @@ local FieldEventState = {}
 FieldEventState.__index = FieldEventState
 
 local U16_MAX = 0xFFFF
+-- Retail temp ranges (pokeheartgold include/constants/flags.h and vars.h,
+-- src/script_manager.c::ClearTempFieldEventData): 64 MAPTEMP flags based
+-- at 1 and 32 temp variables based at 0x4000, zeroed on every map entry
+-- that is not a restored-game load.
+local MAPTEMP_FLAG_BASE = 1
+local NUM_MAPTEMP_FLAGS = 64
+local TEMP_VAR_BASE = 0x4000
+local NUM_TEMP_VARS = 32
 -- Guardrail against a corrupt or hostile save allocating unbounded memory.
 FieldEventState.MAX_ENTRIES = 4096
 
@@ -210,6 +218,18 @@ function FieldEventState:setVar(varId, value)
   end
   self._vars[varId] = value ~= 0 and value or nil
   self:_notify({ kind = "var", id = varId, oldValue = old, newValue = value })
+end
+
+-- Zero the retail map-temp flags and temp variables. Each cleared id
+-- publishes through the ordinary write path, so flag listeners observe
+-- the same changes as individual clears.
+function FieldEventState:clearTempFieldEventData()
+  for flagId = MAPTEMP_FLAG_BASE, MAPTEMP_FLAG_BASE + NUM_MAPTEMP_FLAGS - 1 do
+    self:clearFlag(flagId)
+  end
+  for varId = TEMP_VAR_BASE, TEMP_VAR_BASE + NUM_TEMP_VARS - 1 do
+    self:setVar(varId, 0)
+  end
 end
 
 function FieldEventState:subscribe(listener)

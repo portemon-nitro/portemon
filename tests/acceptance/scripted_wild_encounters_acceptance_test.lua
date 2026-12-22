@@ -90,9 +90,6 @@ local function harnessWithLead(lead)
   return AcceptanceHarness.new({
     gameFactory = function(versionId, map)
       local worldState = FieldEventState.new()
-      worldState:setVar(SENTINEL_VAR, SENTINEL)
-      worldState:setVar(RESULT_VAR, SENTINEL)
-      worldState:setVar(OUTCOME_VAR, SENTINEL)
       local game = baseFactory(versionId, map)
       game.location = {
         mapSymbol = LAKE_OF_RAGE,
@@ -120,6 +117,12 @@ local function bootLakeOfRage(lead)
   })
   local ok, err = xpcall(function()
     game:waitForFieldEntry()
+    -- Seed the sentinels only after map entry: entering the map clears
+    -- the temp variables (one of them is VAR_TEMP_x4002 itself).
+    local worldState = assert(game.runtime.scripts.worldState, "field world state is available")
+    worldState:setVar(SENTINEL_VAR, SENTINEL)
+    worldState:setVar(RESULT_VAR, SENTINEL)
+    worldState:setVar(OUTCOME_VAR, SENTINEL)
     Assert.isTrue(
       game.runtime.monService:giveMon({
         species = lead.species,

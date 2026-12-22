@@ -329,7 +329,7 @@ local function baseOptions(overrides)
         return nil
       end,
     },
-    eventState = { getVar = function() end, setFlag = function() end },
+    eventState = { getVar = function() end, setFlag = function() end, clearTempFieldEventData = function() end },
   }
   for key, value in pairs(overrides) do
     rawset(options, key, value)
@@ -4175,6 +4175,7 @@ local function recordingEventState()
     setFlag = function(_, flag)
       set[#set + 1] = flag
     end,
+    clearTempFieldEventData = function() end,
   }, set
 end
 
@@ -4206,6 +4207,37 @@ function T.warp_entry_marks_the_fly_map_flypoint_but_a_load_does_not()
     }))
     session:beginMapEntry(case.mode)
     Assert.deepEqual(set, case.expected, case.mode .. " entry flypoint marking")
+  end
+end
+
+-- Retail FieldSystem_InitMapOnEnter clears the map-temp flags and temp
+-- variables on warp/connection entry (ClearTempFieldEventData) but a
+-- restored-game load keeps them; durable state always survives.
+function T.warp_entry_clears_map_temp_state_but_a_load_keeps_it()
+  for _, case in ipairs({ { mode = "full", cleared = true }, { mode = "load", cleared = false } }) do
+    local eventState = FieldEventState.new({
+      flags = { [16] = true, [401] = true },
+      vars = { [0x4000] = 7, [1234] = 13 },
+    })
+    local session = FieldSession.new(baseOptions({
+      currentMap = {
+        mapId = 60,
+        fieldData = { events = { warps = {} } },
+        updateAnimated = function() end,
+      },
+      eventState = eventState,
+      initController = {
+        hasLifecycle = function()
+          return false
+        end,
+        startLifecycle = function() end,
+      },
+    }))
+    session:beginMapEntry(case.mode)
+    Assert.equal(eventState:isFlagSet(16), not case.cleared, case.mode .. " entry map-temp flag")
+    Assert.equal(eventState:getVar(0x4000) ~= 0, not case.cleared, case.mode .. " entry temp variable")
+    Assert.isTrue(eventState:isFlagSet(401), case.mode .. " entry keeps the durable flag")
+    Assert.equal(eventState:getVar(1234), 13, case.mode .. " entry keeps the durable variable")
   end
 end
 
@@ -4546,6 +4578,7 @@ function T.navigation_can_deliberately_arrive_on_an_active_coordinate_tile()
     fieldZ = 4,
     facing = "east",
     eventState = {
+      clearTempFieldEventData = function() end,
       getVar = function(_, variableId)
         Assert.equal(variableId, 9)
         return 1

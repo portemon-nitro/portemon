@@ -189,6 +189,7 @@ local function navigationSession(overrides)
         return 0
       end,
       setFlag = function() end,
+      clearTempFieldEventData = function() end,
     },
     mapEntryController = {
       begin = function() end,
