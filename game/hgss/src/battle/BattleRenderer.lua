@@ -4893,13 +4893,23 @@ local function drawBagChild(resources, view, child)
           local infoPalette = sourcePalette(view, "bag", 4, 1, 2, 0)
           local itemName = tostring(row.label or "")
           if itemName ~= "" then
-            drawRoleText(text, "hud", fitLabel(text, itemName, 96), 56, 32 + rowDy, infoPalette)
+            drawRoleText(text, "hud", fitLabel(text, itemName, 96, "hud"), 56, 32 + rowDy, infoPalette)
           end
           if type(row.sub) == "string" and row.sub ~= "" then
-            drawRoleText(text, "hud", fitLabel(text, row.sub, 32), 160, 32 + rowDy, infoPalette)
+            drawRoleText(text, "hud", fitLabel(text, row.sub, 32, "hud"), 160, 32 + rowDy, infoPalette)
           end
           if type(row.detail) == "string" and row.detail ~= "" then
-            drawRoleText(text, "hud", fitLabel(text, row.detail, 220), 20, 72 + rowDy, infoPalette)
+            -- The description printer flows embedded source line breaks
+            -- (GetItemDescIntoString CHAR_LF) to the next 16-pixel row
+            -- inside the 6-tile window; each line fits the 220px text
+            -- width in font 0 (x+4 inside the 28-tile window).
+            local line = 0
+            for content in (row.detail .. "\n"):gmatch("(.-)\n") do
+              if content ~= "" then
+                drawRoleText(text, "hud", fitLabel(text, content, 220, "hud"), 20, 72 + line * 16 + rowDy, infoPalette)
+              end
+              line = line + 1
+            end
           end
         elseif region ~= nil and row.empty ~= true then
           local name = tostring(row.label or "")

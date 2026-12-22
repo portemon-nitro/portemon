@@ -23,10 +23,10 @@ local DELTAS = {
 -- the production planner; this helper keeps only the terminal-tile
 -- predicates its fixture maps need for the shared search context.
 
--- Fixture-only terminal predicates for the shared search context. A warp
--- tile or an active coordinate-event tile is never a pass-through (landing
--- on one starts a transition or a foreground script that owns the field
--- past the step); the planner may still end an intended route on one.
+-- Fixture-only terminal predicate for the shared search context. A warp tile
+-- is never a pass-through (landing on one starts a transition); the planner
+-- may still end an intended route on one. Coordinate scene events are ordinary
+-- traversable terrain.
 
 local function isWarpTile(map, fieldX, fieldZ)
   for _, warp in ipairs(map.fieldData.events.warps) do
@@ -37,37 +37,14 @@ local function isWarpTile(map, fieldX, fieldZ)
   return false
 end
 
--- A coordinate event resolves the moment a step lands inside its rectangle
--- with its variable gate satisfied (`FieldEventResolver.resolveCoordinate`),
--- starting a foreground script that owns player input until it closes -- the
--- same "cannot pass through" contract a warp has, since a planned route
--- driving straight through it would silently stall waiting for a script the
--- route never accounted for. Only enterable as the final target, matching
--- the warp-avoidance contract above. An event whose gate is not currently
--- satisfied never resolves in production either, so it is not an obstacle.
-local function isCoordinateEventTile(map, eventState, fieldX, fieldZ)
-  for _, event in ipairs(map.fieldData.events.coordinates) do
-    if
-      fieldX >= event.x
-      and fieldX < event.x + event.width
-      and fieldZ >= event.z
-      and fieldZ < event.z + event.height
-      and eventState:getVar(event.variableId) == event.requiredValue
-    then
-      return true
-    end
-  end
-  return false
-end
-
 -- Plan a route to `target` through the production search core
 -- (`FieldRoutePlanner`): map collision, terrain/surface crossing, and live
--- actor occupancy, with warp and active coordinate-event tiles enterable
--- only as the final target. A*, not plain breadth-first, is load-bearing
--- here beyond search speed: outdoor maps stream a bounded
--- physical-coverage window around the live player, and an undirected flood
--- fill routinely wanders past its edge into cells the coverage system has
--- no data for at all, long before it would ever reach a nearby target.
+-- actor occupancy, with warp tiles enterable only as the final target. A*,
+-- not plain breadth-first, is load-bearing here beyond search speed: outdoor
+-- maps stream a bounded physical-coverage window around the live player, and
+-- an undirected flood fill routinely wanders past its edge into cells the
+-- coverage system has no data for at all, long before it would ever reach a
+-- nearby target.
 --
 -- When `target` sits beyond the resident physical-coverage region (a
 -- genuinely seamless outdoor crossing production movement handles one real
@@ -90,7 +67,6 @@ end
 function FieldMovement.route(game, target, options)
   local player = assert(game.runtime.player, "acceptance movement requires a live player")
   local map = assert(player.currentMap, "acceptance movement map required")
-  local eventState = assert(game.runtime.eventState, "acceptance movement requires live event state")
   local occupancy = player.occupancy
   local avatar = game.runtime.playerAvatar
   local mode = nil
@@ -114,7 +90,7 @@ function FieldMovement.route(game, target, options)
       facing = player.facing,
     },
     isTerminal = function(fieldX, fieldZ)
-      return isWarpTile(map, fieldX, fieldZ) or isCoordinateEventTile(map, eventState, fieldX, fieldZ)
+      return isWarpTile(map, fieldX, fieldZ)
     end,
   }, {
     kind = "tile",

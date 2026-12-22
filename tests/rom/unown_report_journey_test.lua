@@ -607,14 +607,14 @@ local function driveRouteRounds(game, targetX, targetZ, maxRounds)
   return after.fieldX == targetX and after.fieldZ == targetZ
 end
 
--- The planner never routes *through* an active coordinate-event
--- tile, so a destination past one stalls in the pocket before it
--- (the Route 32 gatehouse man's sight tiles seal the southward
--- funnel). Production passage is to step onto the tile: its
--- script plays through, its gate variable may clear, and the
--- replanned route then crosses. Recovery tries the active event
--- tiles nearest the target, drives onto each as a final target,
--- drains its script, and replans to the real destination.
+-- A coordinate-event script that claims the field mid-route can
+-- stall the drive in the pocket before it (the Route 32 gatehouse
+-- man's sight tiles seal the southward funnel). Production
+-- passage is to step onto the tile: its script plays through, its
+-- gate variable may clear, and the replanned route then crosses.
+-- Recovery tries the active event tiles nearest the stall, drives
+-- onto each as a final target, drains its script, and replans to
+-- the real destination.
 local function driveRouteTo(game, targetX, targetZ, maxRounds)
   if driveRouteRounds(game, targetX, targetZ, maxRounds) then
     return true

@@ -199,6 +199,9 @@ local function openRig(opts)
   function rig.text.measure(content)
     return { width = 8 * #tostring(content), height = 16 }
   end
+  if type(opts.measureForRole) == "function" then
+    rig.text.measureForRole = opts.measureForRole
+  end
   function rig.text.drawText(content, x, y)
     rig.text.draws[#rig.text.draws + 1] = { content = tostring(content), x = x, y = y }
   end
@@ -264,7 +267,8 @@ local function openRig(opts)
     self.draws[#self.draws + 1] = { native = native, layout = layout, icons = icons }
   end
   local party = makePartyOwner(opts.party)
-  local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
+  local itemCatalog = opts.itemCatalog or ItemFixture.makeCatalog()
+  local bag = HgssBagService.new({ catalog = itemCatalog })
   for _, stocked in ipairs(opts.bag or {}) do
     Assert.isTrue(bag:add(stocked.key, stocked.qty), "the child path stocks its " .. stocked.key)
   end
@@ -348,7 +352,7 @@ local function openRig(opts)
     -- and the staged party manifest with a recording native renderer so
     -- party children resolve through the same native geometry as
     -- production instead of an invented fallback.
-    itemCatalog = ItemFixture.makeCatalog(),
+    itemCatalog = itemCatalog,
     monCatalog = CatalogFixture.makeCatalog(),
     battleMenus = {
       party = {
@@ -2163,6 +2167,59 @@ function T.bag_use_page_paints_through_its_retail_windows()
     Assert.isFalse(text:match("^BAG: ") ~= nil, "the bag paints no modal title" .. tag)
     Assert.isFalse(text:match("^Stock:") ~= nil, "the bag paints no Stock caption" .. tag)
   end
+  rig.screen:dispose()
+  rig.battle:dispose()
+end
+
+-- The use-item description prints through font 0 at the window's
+-- 220px text width, so embedded source line breaks flow to the next
+-- 16-pixel row and every full line paints instead of the whole string
+-- being measured and clipped as one continuous line.
+function T.bag_use_description_flows_its_source_lines()
+  local tag = " (paired)"
+  requireChildOwner("battle bag description")
+  local ItemCatalog = require("libs.items.src.ItemCatalog")
+  local root = ItemFixture.buildAssetRoot()
+  local lines = {
+    "First line wraps cleanly.",
+    "Second line stays whole.",
+    "Third line reaches the end.",
+  }
+  root.items.POTION.description = table.concat(lines, "\n")
+  local rig = openRig({
+    layout = "paired",
+    launchId = "launch-local-bag-description-paired",
+    party = {
+      { species = "EEVEE", level = 20, seed = 0x33333333, currentHp = 10 },
+      { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY", currentHp = 10 },
+    },
+    bag = { { key = "POTION", qty = 5 } },
+    itemCatalog = ItemCatalog.new(root),
+    -- Font 4 (menu) is wider than font 0 (hud): measuring description
+    -- lines through the wrong role would clip lines that fit font 0.
+    measureForRole = function(role, content)
+      local advance = role == "menu" and 10 or 8
+      return { width = advance * #tostring(content), height = 16 }
+    end,
+  })
+  driveToMode(rig, "command")
+  openBagFromCommand(rig)
+  walkToMedicineFirstCell(rig)
+  press(rig, { type = "confirm" })
+  rig.pump(8)
+  local opened = rig.screen:view().childView
+  assert(opened ~= nil, "the use page resolved" .. tag)
+  Assert.equal(opened.bagPage, "use_item", "confirming a stocked cell opens the use page" .. tag)
+  renderedContents(rig)
+  local byRow = {}
+  for _, drawn in ipairs(rig.text.draws) do
+    if drawn.role == "hud" and drawn.x == 20 then
+      byRow[drawn.y] = drawn.content
+    end
+  end
+  Assert.equal(byRow[72], lines[1], "the first source line paints whole on its window row" .. tag)
+  Assert.equal(byRow[88], lines[2], "the second source line advances one 16px row" .. tag)
+  Assert.equal(byRow[104], lines[3], "the third source line advances one 16px row" .. tag)
   rig.screen:dispose()
   rig.battle:dispose()
 end

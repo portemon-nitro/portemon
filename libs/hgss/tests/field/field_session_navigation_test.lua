@@ -553,7 +553,7 @@ function T.assisted_warp_request_enters_its_selected_door()
   Assert.equal(warpClass.identity.fieldZ, 1)
   Assert.equal(warpClass.identity.entry, "input", "the door takes the input path")
   local neighborClass = session:inspectNavigationTarget({ kind = "tile", fieldX = 7, fieldZ = 1, surfaceId = 0 })
-  Assert.equal(neighborClass.kind, "terminal", "the adjacent active trigger never becomes a warp")
+  Assert.equal(neighborClass.kind, "none", "an active scene trigger is ordinary traversable terrain")
   Assert.isTrue(
     session:requestNavigation({
       kind = "tile",
@@ -580,9 +580,9 @@ function T.assisted_warp_request_enters_its_selected_door()
   Assert.isFalse(session:takeNavigationFailure(), "the entered warp reports no failure")
 end
 
--- A tap past an active script trigger walks to its stand and steps in:
--- the arrival tile's coordinate script fires through the ordinary
--- completed-step path instead of the walk stopping before the zone.
+-- A tap past an active script trigger walks into its zone rather than
+-- detouring around it: the arrival tile's coordinate script fires through
+-- the ordinary completed-step path and aborts the rest of the walk.
 function T.navigation_steps_into_a_script_trigger_and_fires_it()
   local consumed = {}
   local blocked = {}
@@ -636,10 +636,43 @@ function T.navigation_steps_into_a_script_trigger_and_fires_it()
   })
   Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
   Assert.isTrue(ticksUntil(session, input, {}, 300), "navigation must settle inside its budgets")
-  Assert.equal(session.player.fieldX, 6, "navigation stops after stepping into the trigger zone")
+  Assert.equal(session.player.fieldX, 6, "navigation reaches the trigger zone instead of detouring around it")
   Assert.equal(session.player.fieldZ, 1)
   Assert.equal(#consumed, 1, "the arrival script activates")
+  Assert.isFalse(session._navigation:isActive(), "the trigger scene aborts the remaining movement")
   Assert.isFalse(session:takeNavigationFailure(), "the trigger arrival reports no failure")
+end
+
+-- An active scene trigger never causes a detour: the direct route reaches
+-- the trigger zone, activates the scene, and aborts there.
+function T.navigation_does_not_detour_around_active_scene_triggers()
+  local consumed = {}
+  local map = fixtureMap()
+  map.fieldData.events.coordinates = {
+    { x = 5, z = 0, width = 1, height = 1, variableId = 7, requiredValue = 0 },
+  }
+  local session, input = navigationSession({
+    currentMap = map,
+    eventResolver = {
+      resolveCoordinate = function(_, player)
+        if player.fieldX == 5 and player.fieldZ == 0 then
+          return { kind = "coordinate", mapId = map.mapId }
+        end
+        return nil
+      end,
+      resolvePassiveSign = function()
+        return nil
+      end,
+    },
+    scriptClient = recordingClient(consumed),
+  })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 8, fieldZ = 0, surfaceId = 0 }))
+  Assert.isTrue(ticksUntil(session, input, {}, 300), "the direct route settles inside its budgets")
+  Assert.equal(session.player.fieldX, 5, "the route walks into the trigger zone instead of around it")
+  Assert.equal(session.player.fieldZ, 0)
+  Assert.equal(#consumed, 1, "the scene activates on the way")
+  Assert.isFalse(session._navigation:isActive(), "the trigger scene aborts the remaining movement")
+  Assert.isFalse(session:takeNavigationFailure(), "the scene arrival reports no failure")
 end
 
 function T.reset_and_dispose_clear_the_route()

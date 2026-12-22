@@ -10,8 +10,8 @@
 -- south/west neighbor order, and terminal/boundary exclusions intact; the
 -- helper now delegates here. Production callers bound the search explicitly
 -- (512 expansions, 64 movement edges); fixtures choose their own finite
--- budgets. A warp tile or an active coordinate-event tile is never a
--- pass-through: it ends the search only as an intended goal.
+-- budgets. A warp tile is never a pass-through: it ends the search only as
+-- an intended goal. Coordinate scene events are ordinary terrain.
 --
 -- Heuristic: ceil(manhattan / 2), admissible because the longest ordinary
 -- edge (a ledge jump) travels two tiles. No admitted transition travels
@@ -533,7 +533,7 @@ end
 --   occupancy: live actor occupancy predicate (shared, never owned),
 --   mode: nil | "surfing" (live avatar durable mode),
 --   start: { fieldX, fieldZ, surfaceId?, worldY, facing },
---   isTerminal: fun(fieldX, fieldZ) -> boolean (unrelated active warp/coordinate tiles),
+--   isTerminal: fun(fieldX, fieldZ) -> boolean (unrelated warp tiles),
 --   resolveIntent: fun(fieldX, fieldZ, surfaceId, worldY, facing) -> intent? (interaction goals only),
 -- }
 -- goal = { kind = "tile", fieldX, fieldZ, surfaceId?, uncoveredOnly?, interact? }
@@ -765,9 +765,8 @@ function Search:advance(maxWork)
           self._partial = candidate
         end
       end
-      -- A terminal tile never expands: an unrelated warp or coordinate
-      -- event owns the field past it, and only an exact goal (returned
-      -- above) may end there.
+      -- A terminal tile never expands: an unrelated warp owns the field
+      -- past it, and only an exact goal (returned above) may end there.
       if not node.terminal and entry.g < maxEdges then
         local probe = probeAt(map, context.occupancy, node, context.mode)
         for _, direction in ipairs(DIRECTIONS) do

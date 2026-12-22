@@ -951,9 +951,10 @@ function FieldSession:inspectNavigationTarget(target)
   return FieldNavigation.classifyTarget(self:_navigationQuery(), target)
 end
 
--- Whether a tile carries an unrelated active terminal: a warp tile, or a
--- coordinate event whose variable gate currently resolves. The planner
--- never routes through these; only an intended goal may end on one.
+-- Whether a tile carries an unrelated warp, the only terminal the planner
+-- never routes through; only an intended goal may end on one. Coordinate
+-- scene events are ordinary traversable terrain: crossing one activates its
+-- script through the completed-step path.
 ---@param fieldX integer
 ---@param fieldZ integer
 ---@return boolean
@@ -962,17 +963,6 @@ function FieldSession:_navigationIsTerminal(fieldX, fieldZ)
   if events ~= nil then
     for _, warp in ipairs(events.warps or {}) do
       if warp.x == fieldX and warp.z == fieldZ then
-        return true
-      end
-    end
-    for _, event in ipairs(events.coordinates or {}) do
-      if
-        fieldX >= event.x
-        and fieldX < event.x + event.width
-        and fieldZ >= event.z
-        and fieldZ < event.z + event.height
-        and self.eventState:getVar(event.variableId) == event.requiredValue
-      then
         return true
       end
     end
@@ -1265,17 +1255,6 @@ function FieldSession:_navigationQuery()
     end
     return nil
   end
-  local function queryIsWarpTile(fieldX, fieldZ)
-    local events = self.currentMap.fieldData.events
-    if events ~= nil then
-      for _, warp in ipairs(events.warps or {}) do
-        if warp.x == fieldX and warp.z == fieldZ then
-          return true
-        end
-      end
-    end
-    return false
-  end
   local function queryIsCounterTile(fieldX, fieldZ)
     return self:_navigationIsCounterTile(fieldX, fieldZ)
   end
@@ -1304,7 +1283,6 @@ function FieldSession:_navigationQuery()
     resolveDirection = queryResolveDirection,
     isLiveIntendedEntry = queryLiveIntendedEntry,
     liveWarpTarget = queryLiveWarpTarget,
-    isWarpTile = queryIsWarpTile,
     isCounterTile = queryIsCounterTile,
   }
 end
@@ -3484,6 +3462,9 @@ function FieldSession:updateFixed(inputSnapshot)
       end
       local coordinateIntent = resolveCoordinate(self)
       if coordinateIntent then
+        -- A trigger scene aborts tap-to-walk: the planner routes through
+        -- its zone, but the scene owns the field once the arrival tile fires.
+        self:cancelNavigation()
         consumeCoordinateIntent(self, coordinateIntent)
         self:_advanceTick()
         return

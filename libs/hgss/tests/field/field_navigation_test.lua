@@ -908,38 +908,6 @@ function T.unreachable_adjacent_tap_turns_to_face_the_tapped_tile()
   Assert.isTrue(navigation:takeFailure(), "the unreachable tap still reports failure after facing it")
 end
 
-function T.partial_arrival_steps_into_an_active_script_trigger_then_stops()
-  -- A single-row corridor: the rows above and below are walled off, so
-  -- the only walkable path to the goal crosses the terminal tile.
-  local blocked = {}
-  for x = 0, 31 do
-    blocked[x .. ":0"] = true
-    blocked[x .. ":2"] = true
-  end
-  local map = fakeMap(blocked, nil)
-  local player = playerAt(4, 1, "east")
-  local query = queryFor(map, player, {
-    isTerminal = function(fieldX, fieldZ)
-      return fieldX == 6 and fieldZ == 1
-    end,
-  })
-  local navigation = FieldNavigation.new()
-  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
-  local first = navigation:nextIntent(query)
-  Assert.notNil(first, "the partial plan emits its reachable walk edge")
-  driveEdge(navigation, query, first)
-  Assert.equal(player.fieldX, 5)
-  local trigger = navigation:nextIntent(query)
-  Assert.notNil(trigger, "the arrival tile steps into the script trigger instead of stopping before it")
-  Assert.equal(trigger.direction, "east")
-  Assert.isNil(trigger.heldDirection, "the trigger edge never synthesizes held keys")
-  driveEdge(navigation, query, trigger)
-  Assert.equal(player.fieldX, 6, "navigation stops after stepping into the trigger zone")
-  Assert.isNil(navigation:nextIntent(query), "the trigger step retires the request")
-  Assert.isFalse(navigation:isActive())
-  Assert.isFalse(navigation:takeFailure(), "a completed walk-then-trigger reports no failure")
-end
-
 function T.malformed_requests_are_refused()
   local navigation = FieldNavigation.new()
   Assert.isFalse(navigation:request(nil), "a missing target is refused")
@@ -1169,9 +1137,6 @@ function T.unreachable_tap_beyond_a_standing_warp_steps_on_then_warps()
     isTerminal = function(fieldX, fieldZ)
       return fieldX == 5 and fieldZ == 1
     end,
-    isWarpTile = function(fieldX, fieldZ)
-      return fieldX == 5 and fieldZ == 1
-    end,
     liveWarpTarget = function(direction)
       if player.fieldX == 5 and player.fieldZ == 1 and direction == "east" then
         return { fieldX = 6, fieldZ = 1 }
@@ -1198,36 +1163,6 @@ function T.unreachable_tap_beyond_a_standing_warp_steps_on_then_warps()
   Assert.isTrue(onWarp)
   navigation:cancel()
   Assert.isFalse(navigation:takeFailure(), "the walk-then-warp arrival reports no failure")
-end
-
-function T.script_trigger_arrival_still_retires_after_its_step()
-  -- The warp/step split must not change coordinate arrivals: stepping
-  -- into a script zone still retires the request on the next sighting.
-  local blocked = {}
-  for x = 0, 31 do
-    blocked[x .. ":0"] = true
-    blocked[x .. ":2"] = true
-  end
-  local map = fakeMap(blocked, nil)
-  local player = playerAt(4, 1, "east")
-  local query = queryFor(map, player, {
-    isTerminal = function(fieldX, fieldZ)
-      return fieldX == 6 and fieldZ == 1
-    end,
-    isWarpTile = function()
-      return false
-    end,
-  })
-  local navigation = FieldNavigation.new()
-  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
-  local first = navigation:nextIntent(query)
-  Assert.notNil(first)
-  driveEdge(navigation, query, first)
-  local trigger = navigation:nextIntent(query)
-  Assert.notNil(trigger)
-  driveEdge(navigation, query, trigger)
-  Assert.isNil(navigation:nextIntent(query), "the trigger step retires the request")
-  Assert.isFalse(navigation:isActive())
 end
 
 function T.assisted_interaction_request_acts_only_on_its_confirmed_identity()

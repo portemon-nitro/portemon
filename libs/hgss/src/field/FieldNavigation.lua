@@ -31,7 +31,6 @@ local FieldRoutePlanner = require("libs.hgss.src.field.FieldRoutePlanner")
 ---@field boundaryCrossing string?
 ---@field boundaryEmitted boolean
 ---@field warpCrossing { direction: string }? live arrival warp edge after an unreachable tap settles
----@field triggerCrossing { direction: string }? live arrival script-trigger step after a partial walk settles
 ---@field actionEmitted boolean
 ---@field arrivalTurnEmitted boolean
 ---@field planMapId integer?
@@ -58,7 +57,7 @@ FieldNavigation.__index = FieldNavigation
 ---@field mapId integer?
 ---@field occupancy (fun(candidate: FieldOccupancyCandidate): string|nil)?
 ---@field mode string?
----@field isTerminal fun(fieldX: integer, fieldZ: integer): boolean
+---@field isTerminal fun(fieldX: integer, fieldZ: integer): boolean whether a tile carries a warp the route must not pass through
 ---@field isIntendedEntry (fun(standX: integer, standZ: integer, facing: string, targetX: integer?, targetZ: integer?): boolean)?
 ---@field resolveIntent (fun(fieldX: integer, fieldZ: integer, surfaceId: integer?, worldY: number?, facing: string): InteractionIntent?)?
 ---@field resolveSurface (fun(fieldX: integer, fieldZ: integer, cellKey: string?, sourceSurfaceId: integer?): integer?)?
@@ -70,7 +69,6 @@ FieldNavigation.__index = FieldNavigation
 ---@field resolveDirection fun(direction: string): { kind: "step"|"trigger", fieldX: integer, fieldZ: integer, surfaceId: integer? }? actual live input outcome
 ---@field isLiveIntendedEntry fun(direction: string, targetX: integer?, targetZ: integer?): boolean?
 ---@field liveWarpTarget (fun(direction: string): { fieldX: integer, fieldZ: integer }?)? live input-path warp from the player stand, when available
----@field isWarpTile (fun(fieldX: integer, fieldZ: integer): boolean)? true when the tile carries a warp event (as opposed to a coordinate script trigger)
 ---@field isCounterTile (fun(fieldX: integer, fieldZ: integer): boolean?)? true when the tile carries the counter metatile, false when it positively does not, nil when unknown
 
 ---@class FieldNavigationAssistance optional touch-selected semantic identity carried with a request
@@ -172,7 +170,6 @@ function FieldNavigation:_resetRoute()
   self.boundaryCrossing = nil
   self.boundaryEmitted = false
   self.warpCrossing = nil
-  self.triggerCrossing = nil
   self.actionEmitted = false
   self.arrivalTurnEmitted = false
   self.planSearch = nil
@@ -1001,7 +998,6 @@ function FieldNavigation:_applyPlanResult(query, goal, result)
     self.boundaryCrossing = nil
     self.boundaryEmitted = false
     self.warpCrossing = nil
-    self.triggerCrossing = nil
     self.actionEmitted = false
     self.planMapId = query.mapId
     self.inFlight = true
@@ -1031,7 +1027,6 @@ function FieldNavigation:_applyPlanResult(query, goal, result)
     self.boundaryCrossing = nil
     self.boundaryEmitted = false
     self.warpCrossing = nil
-    self.triggerCrossing = nil
     self.actionEmitted = false
     self.planMapId = query.mapId
     self.inFlight = true
@@ -1157,8 +1152,7 @@ end
 -- directional press from the warp tile itself, so the arrival first walks
 -- onto the tile without retiring the request; the next tick's warp check
 -- then fires the press. Nil without a goal, without directional
--- admission, without a warp-tile query, or when no adjacent warp step
--- makes progress toward the goal.
+-- admission, or when no adjacent warp step makes progress toward the goal.
 ---@param query FieldNavigationQuery live session query context
 ---@return string? warp-step direction
 function FieldNavigation:_arrivalWarpStepDirection(query)
@@ -1168,67 +1162,9 @@ function FieldNavigation:_arrivalWarpStepDirection(query)
   end
   local resolveDirection = query.resolveDirection
   local isTerminal = query.isTerminal
-  local isWarpTile = query.isWarpTile
-  if type(resolveDirection) ~= "function" or type(isTerminal) ~= "function" or type(isWarpTile) ~= "function" then
-    return nil
-  end
-  local targetX, targetZ
-  if goal.kind == "tile" then
-    targetX, targetZ = goal.fieldX, goal.fieldZ
-  elseif goal.targetX ~= nil and goal.targetZ ~= nil then
-    targetX, targetZ = goal.targetX, goal.targetZ
-  else
-    return nil
-  end
-  if type(targetX) ~= "number" or type(targetZ) ~= "number" then
-    return nil
-  end
-  local player = query.player
-  local current = math.abs(player.fieldX - targetX) + math.abs(player.fieldZ - targetZ)
-  local bestDirection = nil
-  local bestDistance = nil
-  for _, direction in ipairs({ "north", "south", "east", "west" }) do
-    local resolved = resolveDirection(direction)
-    if
-      resolved ~= nil
-      and resolved.kind == "step"
-      and isTerminal(resolved.fieldX, resolved.fieldZ) == true
-      and isWarpTile(resolved.fieldX, resolved.fieldZ) == true
-    then
-      local distance = math.abs(resolved.fieldX - targetX) + math.abs(resolved.fieldZ - targetZ)
-      if distance < current and (bestDistance == nil or distance < bestDistance) then
-        bestDirection = direction
-        bestDistance = distance
-      end
-    end
-  end
-  return bestDirection
-end
-
--- The live ordinary step into an active script-trigger tile from the
--- arrival stand, when the step shortens the Manhattan distance to the
--- goal: navigation stops after stepping into the zone so the arrival
--- script activates, instead of stopping before it. Among eligible
--- directions the closest to the goal wins, ties break in fixed
--- north/south/east/west order, so repeated arrivals agree. Nil without a
--- goal, without directional admission, or when no adjacent terminal step
--- makes progress toward the goal. Warp tiles never take this path: an
--- input-path warp needs its directional press after the step, which the
--- warp-step arrival above owns; a step-path warp fires on the step
--- itself through ordinary movement.
----@param query FieldNavigationQuery live session query context
----@return string? trigger direction
-function FieldNavigation:_arrivalTriggerDirection(query)
-  local goal = self.goal
-  if goal == nil then
-    return nil
-  end
-  local resolveDirection = query.resolveDirection
-  local isTerminal = query.isTerminal
   if type(resolveDirection) ~= "function" or type(isTerminal) ~= "function" then
     return nil
   end
-  local isWarpTile = query.isWarpTile
   local targetX, targetZ
   if goal.kind == "tile" then
     targetX, targetZ = goal.fieldX, goal.fieldZ
@@ -1247,14 +1183,10 @@ function FieldNavigation:_arrivalTriggerDirection(query)
   for _, direction in ipairs({ "north", "south", "east", "west" }) do
     local resolved = resolveDirection(direction)
     if resolved ~= nil and resolved.kind == "step" and isTerminal(resolved.fieldX, resolved.fieldZ) == true then
-      if type(isWarpTile) == "function" and isWarpTile(resolved.fieldX, resolved.fieldZ) == true then
-        -- A warp tile needs its own arrival path, never a script-zone stop.
-      else
-        local distance = math.abs(resolved.fieldX - targetX) + math.abs(resolved.fieldZ - targetZ)
-        if distance < current and (bestDistance == nil or distance < bestDistance) then
-          bestDirection = direction
-          bestDistance = distance
-        end
+      local distance = math.abs(resolved.fieldX - targetX) + math.abs(resolved.fieldZ - targetZ)
+      if distance < current and (bestDistance == nil or distance < bestDistance) then
+        bestDirection = direction
+        bestDistance = distance
       end
     end
   end
@@ -1287,10 +1219,8 @@ end
 
 -- Consumed route tail: terminal crossings, the one boundary step, the final
 -- turn/action pair, an arrival warp for a partial approach that settles on a
--- warp-eligible tile, an arrival script-trigger step for a partial approach
--- whose only progress crosses an active terminal tile, a facing turn toward
--- an adjacent unreachable tapped tile, or a quiet end for plain walks and
--- failed partials.
+-- warp-eligible tile, a facing turn toward an adjacent unreachable tapped
+-- tile, or a quiet end for plain walks and failed partials.
 -- The Action edge leaves only after a live resolver recheck confirms the
 -- expected identity; anything else replans (bounded) or ends.
 ---@param query FieldNavigationQuery live session query context
@@ -1298,12 +1228,10 @@ end
 ---@return FieldNavigationIntent?
 function FieldNavigation:_finalIntent(query, budget)
   local player = query.player
-  if self.warpCrossing ~= nil or self.triggerCrossing ~= nil then
-    -- The arrival warp edge rode the ordinary facing-trigger path, and the
-    -- arrival trigger step rode ordinary movement into its script zone:
-    -- the tick owner (transition, modal, movement, or coordinate script)
-    -- retires the request, so a second sighting only ends it quietly with
-    -- no failure to report.
+  if self.warpCrossing ~= nil then
+    -- The arrival warp edge rode the ordinary facing-trigger path: the tick
+    -- owner (transition, modal, or movement) retires the request, so a
+    -- second sighting only ends it quietly with no failure to report.
     self:cancel()
     return nil
   end
@@ -1434,16 +1362,6 @@ function FieldNavigation:_finalIntent(query, budget)
       -- west, and south entrances tapped from beyond.
       self.budgets.edges = self.budgets.edges + 1
       return { direction = warpStepDirection }
-    end
-    local triggerDirection = self:_arrivalTriggerDirection(query)
-    if triggerDirection ~= nil then
-      if self.budgets.edges >= self.limits.maxEdges then
-        self:_fail()
-        return nil
-      end
-      self.triggerCrossing = { direction = triggerDirection }
-      self.budgets.edges = self.budgets.edges + 1
-      return { direction = triggerDirection }
     end
     if not self.arrivalTurnEmitted and self.goal ~= nil and self.goal.kind == "tile" then
       local facing = adjacentFacing(player.fieldX, player.fieldZ, self.goal.fieldX, self.goal.fieldZ)
