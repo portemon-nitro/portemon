@@ -857,7 +857,11 @@ function T.machine_picker_round_trip_preserves_result_semantics_over_the_binding
         acquirePreparation = acquireThroughBinding(runtime, counters),
       })
     end
-    local refusing = openPicker({ context = "replace_machine", protected = { [2] = "hm" } })
+    local refusing = openPicker({
+      context = "replace_machine",
+      prospectiveMove = "RAZOR_LEAF",
+      protected = { [2] = "hm" },
+    })
     settlePicker(refusing, SETTLE_UPDATES)
     Assert.equal(refusing:status().group, "skills", "the teaching picker opens on its move rows")
     refusing:updateFixed({ { type = "navigate", direction = "down" } })
@@ -866,9 +870,8 @@ function T.machine_picker_round_trip_preserves_result_semantics_over_the_binding
     Assert.equal(notice and notice.reason, "hm", "confirming the protected row raises its notice")
     Assert.isNil(refusing:takeResult(), "a protected HM row reports no terminal result")
     Assert.equal(service:partyRevision(), revision, "the notice publishes no revision")
-    refusing:updateFixed({ { type = "cancel" } })
-    Assert.isNil(refusing:status().notice, "acknowledging clears the notice")
     refusing:updateFixed({ { type = "navigate", direction = "up" } })
+    Assert.isNil(refusing:status().notice, "moving the cursor clears the notice")
     refusing:updateFixed({ { type = "confirm" } })
     Assert.isNil(refusing:takeResult(), "the first confirm only opens the forget confirm")
     refusing:updateFixed({ { type = "confirm" } })

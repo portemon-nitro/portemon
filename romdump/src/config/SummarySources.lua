@@ -32,11 +32,14 @@ SummarySources.archives = {
 
 -- Native group background selection, transcribed from the summary
 -- application map tables. Main content renders on the main engine, touch
--- content on the sub engine. The locked and restricted alternatives cover
--- the hidden-performance and egg conditions; they are distinct selections,
--- never synonyms. Members 77 and 78 are the info and skills sub maps
--- without the ribbons tab that the source selects while the Pokéathlon
--- flag is clear; the port keeps the tab visible and never selects them.
+-- content on the sub engine. The locked alternative covers the hidden
+-- performance condition; the restricted alternatives cover eggs and the
+-- sub screen of the forget-move picker (POKEMON_SUMMARY_MODE_FORGET_MOVE,
+-- source column 2 of gPokemonSummaryPageScreens); they are distinct
+-- selections, never synonyms. Members 77 and 78 are the info and skills
+-- sub maps without the ribbons tab that the source selects while the
+-- Pokéathlon flag is clear; the port keeps the tab visible and never
+-- selects them.
 SummarySources.groupMaps = {
   info = { main = 13, sub = 12, restricted = 14 },
   skills = { main = 19, sub = 17, restricted = 18 },

@@ -82,29 +82,36 @@ local function checkRequest(mode, request)
     return
   end
   assert(type(request) == "table", "move_pick mode carries its picker request")
+  for key in pairs(request) do
+    assert(
+      key == "context" or key == "protected" or key == "prospectiveMove",
+      "picker requests carry no unknown field " .. tostring(key)
+    )
+  end
   local context = assert(request.context, "picker requests carry their context")
   assert(
     context == "pp_restore"
       or context == "pp_up"
       or context == "replace_machine"
-      or context == "inspect_reorder"
       or context == "delete_move"
       or context == "replace_tutor",
     "picker contexts stay in the closed set"
   )
-  if request.protected ~= nil then
-    assert(type(request.protected) == "table", "picker protection arrives as a record")
-    for slot, reason in pairs(request.protected) do
-      assert(type(slot) == "number" and slot % 1 == 0 and slot >= 1, "protected move rows use one-based slots")
-      assert(type(reason) == "string" and reason ~= "", "protected rows name their reason")
-    end
-  end
   if request.prospectiveMove ~= nil then
     assert(
       type(request.prospectiveMove) == "string" and request.prospectiveMove ~= "",
       "preview moves arrive as named moves"
     )
     assert(context == "replace_machine" or context == "replace_tutor", "preview rows belong to a replacement picker")
+  end
+  if request.protected ~= nil then
+    assert(context == "replace_machine" or context == "replace_tutor", "protection belongs to a replacement picker")
+    assert(request.prospectiveMove ~= nil, "protected rows accompany a prospective move")
+    assert(type(request.protected) == "table", "picker protection arrives as a record")
+    for slot, reason in pairs(request.protected) do
+      assert(type(slot) == "number" and slot % 1 == 0 and slot >= 1, "protected move rows use one-based slots")
+      assert(type(reason) == "string" and reason ~= "", "protected rows name their reason")
+    end
   end
 end
 
@@ -185,6 +192,7 @@ function SummaryScreenState.new(opts)
   assert(opts.effect == nil or type(opts.effect) == "function", "the summary sound boundary is a function")
   assert(opts.playCry == nil or type(opts.playCry) == "function", "the summary cry boundary is a function")
   assert(opts.textPolicy == nil or type(opts.textPolicy) == "table", "the summary text policy is a record")
+  assert(opts.allowCancel == nil or type(opts.allowCancel) == "boolean", "summary cancel permission is a boolean")
   local self = setmetatable({
     _service = service,
     _subjectPort = subjectPort,
@@ -245,9 +253,11 @@ function SummaryScreenState.new(opts)
     manifest = manifest,
     readNavigation = readNavigation,
     initialSlot = initialSlot,
-    -- Only Party selections address the six root member cursor anchors;
-    -- detached box indexes carry no Party slot identity.
-    showMemberCursor = subjectPort == nil,
+    -- Only party Summary browsing addresses the six root member cursor
+    -- anchors; detached box subjects and move pickers show no Party roster.
+    showMemberCursor = subjectPort == nil and opts.mode == "summary",
+    allowReorder = opts.mode == "summary",
+    allowCancel = opts.allowCancel,
   }
   if opts.mode == "summary" then
     local function reorderThroughCommand(slot, a, b, revision)
@@ -347,14 +357,15 @@ end
 -- native state.
 
 -- Classifies one compiled touch box into the controller target the box
--- drives plus the native group the box belongs to: move rows answer on
--- the skills group and ribbon cells on the performance group because both
--- states share the same pane region, while tabs, members, and exits stay
--- live everywhere. Boxes without a native target kind (panel
--- rows, restricted selector pairs) stay inert: those gestures
--- travel through directional input instead. Blank rows and cells stay
--- separate boxes so the controller qualifies them against its facts;
--- edges are half-open with a zero right edge reading 256.
+-- drives plus the native group the box belongs to: move rows and the
+-- move panel's wide action row answer on the skills group and ribbon
+-- cells on the performance group because both states share the same
+-- pane region, while tabs, members, and exits stay live everywhere.
+-- Boxes without a native target kind (the skills wide row and restricted
+-- selector pairs) stay inert: those gestures travel through directional
+-- input instead. Blank rows and cells stay separate boxes so the
+-- controller qualifies them against its facts; edges are half-open with
+-- a zero right edge reading 256.
 ---@param key string compiled hitbox name
 ---@return table<string, unknown>? the controller target, or nil when the box drives no native target
 ---@return string? the owning native group, or nil when the box answers everywhere
@@ -375,6 +386,12 @@ local function classifyTouchBox(key)
   local move = lower:match("moverow(%d+)$")
   if move ~= nil then
     return { kind = "move", index = tonumber(move) }, "skills"
+  end
+  if lower == "movewiderow" then
+    return { kind = "moveWideRow" }, "skills"
+  end
+  if lower == "skillswiderow" then
+    return { kind = "skillsWideRow" }, "skills"
   end
   local turn = lower:match("ribbonpage(%a+)$")
   if turn == "prev" or turn == "next" then

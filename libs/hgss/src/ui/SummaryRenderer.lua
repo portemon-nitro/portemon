@@ -138,9 +138,9 @@ local function groupVariants(manifest, group)
   return variants
 end
 
--- Selects the compiled backdrop index for one pane: eggs read the
--- restricted sub variant, a performance screen without computed rows
--- reads the locked main variant, every other pane reads its normal map.
+-- Selects the compiled backdrop index for one pane: eggs and move pickers
+-- read the restricted sub variant, a performance screen without computed
+-- rows reads the locked main variant, every other pane reads its normal map.
 -- The sub maps always draw the ribbons tab: the source swaps in a tab-less
 -- map while the Pokéathlon flag is clear but leaves the page reachable, and
 -- this port shows the tab it still honors. Numbers only; missing selections
@@ -148,8 +148,9 @@ end
 ---@param variants table<string, unknown>
 ---@param pane string
 ---@param facts table<string, unknown>
+---@param status table<string, unknown>
 ---@return number backdrop index
-local function backdropIndex(variants, pane, facts)
+local function backdropIndex(variants, pane, facts, status)
   if pane == "main" then
     local main = assert(variants.main, "summary group variants carry their main selection")
     assert(type(main) == "table", "main selections are records")
@@ -167,7 +168,7 @@ local function backdropIndex(variants, pane, facts)
   end
   local sub = assert(variants.sub, "summary group variants carry their sub selection")
   assert(type(sub) == "table", "sub selections are records")
-  if facts.isEgg == true and type(sub.restricted) == "number" then
+  if (facts.isEgg == true or status.mode == "move_pick") and type(sub.restricted) == "number" then
     return sub.restricted
   end
   local normal = assert(sub.normal, "sub selections carry their normal map")
@@ -497,6 +498,38 @@ local function wording(manifest, key, bindings)
     end
   end
   return table.concat(parts), template.alignment or "left"
+end
+
+-- Expands one generated text entry into printable lines. Messages with a
+-- source line break are compiled as templates whose lineBreak segments split
+-- the printed rows; plain labels remain a single line.
+---@param manifest table<string, unknown>
+---@param key string generated label or template key
+---@return string[]
+local function generatedLines(manifest, key)
+  local text = assert(manifest.text, "the summary family carries its text")
+  local templates = assert(text.templates, "the summary family carries its templates")
+  local template = templates[key]
+  if template == nil then
+    return { labelText(manifest, key) }
+  end
+  local lines = {}
+  local current = {}
+  local function flush()
+    lines[#lines + 1] = table.concat(current)
+    current = {}
+  end
+  for _, segment in ipairs(assert(template.segments, key .. " carries segments")) do
+    if segment.kind == "text" then
+      current[#current + 1] = assert(segment.value, key .. " text segments carry a value")
+    elseif segment.kind == "lineBreak" then
+      flush()
+    else
+      error("generated text template " .. tostring(key) .. " carries unsupported segment " .. tostring(segment.kind), 0)
+    end
+  end
+  flush()
+  return lines
 end
 
 -- Draws one persistent label window: generated wording through the
@@ -1047,7 +1080,7 @@ end
 ---@param scope SummaryRenderer.DrawScope
 ---@param status table<string, unknown>
 local function drawMemberIcons(scope, status)
-  if status.showMemberCursor ~= true or isMovePanelPhase(status.phase) then
+  if status.showMemberCursor ~= true or isMovePanelPhase(status.phase) or status.mode == "move_pick" then
     return
   end
   local icons = assert(scope.assets.icons, "the summary bundle carries its roster icon provider")
@@ -1291,7 +1324,7 @@ end
 ---@param scope SummaryRenderer.DrawScope
 ---@param status table<string, unknown>
 local function drawMoveDetailTab(scope, status)
-  if status.allowReorder ~= true or status.phase == "move_reorder" then
+  if status.allowReorder ~= true or status.phase == "move_reorder" or status.mode == "move_pick" then
     return
   end
   local manifest = scope.manifest
@@ -1356,12 +1389,12 @@ local function pointedMoveRow(status, facts, moves)
 end
 
 -- The BATTLE MOVES sub pane: four move rows keep their windows; the
--- picker prints the move being learned in the prospective row. The
--- selected row opens its detail backing with the static labels, power
--- and accuracy values, and the move description; the generated warning
--- replaces the description when an HM move is held. The picker keeps
--- the same readout live behind its cursor, and the forget-confirm
--- state replaces the description with the forget label.
+-- forget-move picker prints the move being learned in the prospective row.
+-- The selected row opens its detail backing with the static labels, power
+-- and accuracy values, and the move description; a held HM replaces the
+-- detail values with its generated warning, and the forget-confirm state
+-- replaces the prospective row with the focused Forget! button while keeping
+-- the point move's readout.
 ---@param scope SummaryRenderer.DrawScope
 ---@param status table<string, unknown>
 ---@param facts table<string, unknown>
@@ -1370,18 +1403,12 @@ local function drawMoves(scope, status, facts, tick)
   local manifest = scope.manifest
   local moves = assert(facts.moves, "facts carry their move rows")
   assert(#moves == SummaryRenderer.MOVE_ROWS, "move facts carry four logical rows")
-  for row = 0, SummaryRenderer.MOVE_ROWS - 1 do
-    local move = assert(moves[row + 1], "move rows stay addressable")
-    drawMoveRow(scope, groupWindow(manifest, "skills", "sub", "moveRow" .. row), move.kind == "move" and move or nil)
-  end
   local picking = status.mode == "move_pick"
   local confirming = picking and status.phase == "picker_confirm"
-  if picking and facts.prospectiveMove ~= nil then
-    drawMoveRow(scope, groupWindow(manifest, "skills", "sub", "prospectiveRow"), facts.prospectiveMove)
-  end
   -- The panel's background scrolls in and out with the slide; its text,
   -- tab, and sprites exist only while it rests open. The picker holds
-  -- the readout open behind its cursor at the terminal offset.
+  -- the readout open behind its cursor at the terminal offset. The backing
+  -- is below the move-row text on the sub screen (SUB_1 under SUB_0).
   local sliding = status.phase == "move_opening" or status.phase == "move_closing"
   local detailOpen = status.phase == "move_detail"
     or status.phase == "move_arming"
@@ -1390,19 +1417,41 @@ local function drawMoves(scope, status, facts, tick)
   if sliding or detailOpen then
     drawDetailBacking(scope, status, "moveDetail")
   end
+  if confirming then
+    -- PokemonSummary_ShowForgetConfirm draws the focused confirmation cell
+    -- (member 69 at tile 0,18) over the prospective row.
+    local visuals = assert(manifest.visuals, "the summary family carries its visuals")
+    if visuals.stamp69 ~= nil then
+      local stamp = assert(visualImage(scope, "stamp69"), "the ready bundle carries the Forget! stamp")
+      drawSampled(scope.graphics, visualHandle(scope, "stamp69"), stamp, nil, 0, 144)
+    end
+  end
+  for row = 0, SummaryRenderer.MOVE_ROWS - 1 do
+    local move = assert(moves[row + 1], "move rows stay addressable")
+    drawMoveRow(scope, groupWindow(manifest, "skills", "sub", "moveRow" .. row), move.kind == "move" and move or nil)
+  end
+  if picking and facts.prospectiveMove ~= nil and not confirming then
+    drawMoveRow(scope, groupWindow(manifest, "skills", "sub", "prospectiveRow"), facts.prospectiveMove)
+  end
+  if confirming then
+    -- PokemonSummary_ShowForgetLabel prints the focus caption in the footer
+    -- (pageWindows[16]) and clears the prospective row.
+    local footer = groupWindow(manifest, "skills", "sub", "moveFooter")
+    drawWindowLine(scope, footer, labelText(manifest, "forgetButton"), "left", inkRole(manifest, "ordinary"))
+  end
   if detailOpen then
     drawMoveDetailTab(scope, status)
     drawFixedLabel(scope, "categoryLabel", "categoryLabel")
     drawFixedLabel(scope, "powerLabel", "powerLabel")
     drawFixedLabel(scope, "accuracyLabel", "accuracyLabel")
+    local notice = status.notice
+    local hmNotice = type(notice) == "table" and notice.reason == "hm"
     local selected = pointedMoveRow(status, facts, moves)
-    if confirming then
-      drawWindowLine(
-        scope,
-        groupWindow(manifest, "skills", "sub", "detailDescription"),
-        labelText(manifest, "forgetButton"),
-        "left"
-      )
+    if hmNotice then
+      -- PokemonSummary_PrintCantForgetHMMessage clears power, accuracy, and
+      -- description and prints the two-line warning in the description window.
+      local warning = generatedLines(manifest, "hmWarning")
+      drawLines(scope, groupWindow(manifest, "skills", "sub", "detailDescription"), table.concat(warning, "\n"))
     elseif selected ~= nil then
       drawDetailValue(
         scope,
@@ -1435,19 +1484,12 @@ local function drawMoves(scope, status, facts, tick)
   end
   if detailOpen then
     local selected = pointedMoveRow(status, facts, moves)
-    if selected ~= nil then
+    local notice = status.notice
+    local hmNotice = type(notice) == "table" and notice.reason == "hm"
+    if selected ~= nil and not hmNotice then
       drawMoveIcon(scope, "categories", assert(selected.category, "moves carry a category"), icons.category)
     end
     drawMoveDetailMon(scope, facts)
-  end
-  local notice = status.notice
-  if type(notice) == "table" and notice.reason == "hm" then
-    drawWindowLine(
-      scope,
-      groupWindow(manifest, "skills", "sub", "detailDescription"),
-      labelText(manifest, "hmWarning"),
-      "left"
-    )
   end
   drawMoveCursors(scope, status, tick)
 end
@@ -1823,7 +1865,8 @@ end
 ---@param group string native group
 ---@param pane string "main" or "sub"
 ---@param facts table<string, unknown>
-local function drawGroupLabels(scope, group, pane, facts)
+---@param status table<string, unknown>
+local function drawGroupLabels(scope, group, pane, facts, status)
   if pane == "main" then
     drawHeader(scope, facts)
     if group == "info" then
@@ -1856,7 +1899,10 @@ local function drawGroupLabels(scope, group, pane, facts)
       end
     end
   elseif group == "skills" then
-    drawFixedLabel(scope, "movesTab", "battleMoves")
+    -- PokemonSummary_PrintMoves skips the tab window in forget mode.
+    if status.mode ~= "move_pick" then
+      drawFixedLabel(scope, "movesTab", "battleMoves")
+    end
   else
     drawFixedLabel(scope, "ribbonsTab", "ribbons")
     drawFixedLabel(scope, "ribbonsCountLabel", "ribbonsCountLabel", "dark")
@@ -1897,8 +1943,8 @@ function SummaryRenderer:drawPane(status, pane, assets)
     graphics.setColor(0, 0, 0, 1)
     graphics.rectangle("fill", 0, 0, SummaryRenderer.PANE_WIDTH, SummaryRenderer.PANE_HEIGHT)
     graphics.setColor(red, green, blue, alpha)
-    drawBackdrop(scope, backdropIndex(variants, pane, facts))
-    drawGroupLabels(scope, group, pane, facts)
+    drawBackdrop(scope, backdropIndex(variants, pane, facts, status))
+    drawGroupLabels(scope, group, pane, facts, status)
     local tick = animationTick(status)
     if pane == "main" then
       drawPicture(scope, status)

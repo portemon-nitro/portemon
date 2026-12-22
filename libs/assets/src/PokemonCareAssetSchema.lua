@@ -914,6 +914,7 @@ local REMINDER_WINDOW_KEYS = {
   returnButton = true,
   list = true,
   knownTitle = true,
+  knownMoves = true,
   monName = true,
   promptYes = true,
   promptNo = true,

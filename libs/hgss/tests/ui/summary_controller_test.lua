@@ -927,10 +927,14 @@ function T.picker_selects_an_existing_slot_with_the_live_revision_and_leaves_sav
   Assert.isNil(controller:takeResult(), "selection reports exactly once")
 end
 
-function T.protected_rows_notice_and_block_until_cancel_acknowledges()
+function T.protected_rows_notice_and_cancel_leaves_the_picker()
   local controller = nativeOpen({
     mode = "move_pick",
-    request = { context = "replace_machine", protected = { [2] = "hm" } },
+    request = {
+      context = "replace_machine",
+      prospectiveMove = "RAZOR_LEAF",
+      protected = { [2] = "hm" },
+    },
     allowReorder = false,
   })
   nativeStep(controller, {})
@@ -941,22 +945,33 @@ function T.protected_rows_notice_and_block_until_cancel_acknowledges()
   Assert.notNil(status.notice, "a protected choice explains itself")
   Assert.equal(status.notice.reason, "hm", "the notice names its protection")
   status = nativeStep(controller, { { type = "navigate", direction = "up" } })
-  Assert.equal(status.moveSlot, 0, "the cursor still travels under the notice")
+  Assert.equal(status.moveSlot, 0, "the cursor travels away from the protected row")
+  Assert.isNil(status.notice, "moving the cursor clears the protected notice")
   status = nativeStep(controller, { { type = "confirm" } })
-  Assert.isNil(controller:takeResult(), "row selection cannot complete under the notice")
-  Assert.isTrue(status.open, "the modal notice holds the picker open")
-  status = nativeStep(controller, { { type = "cancel" } })
-  Assert.isTrue(status.open, "acknowledging keeps the picker open")
-  Assert.isNil(status.notice, "acknowledging clears the notice")
-  Assert.isNil(controller:takeResult(), "acknowledging completes nothing")
-  status = nativeStep(controller, { { type = "confirm" } })
+  Assert.equal(status.phase, "picker_confirm", "another row confirms directly after the notice")
   Assert.isNil(controller:takeResult(), "the first confirm only opens the forget confirm")
-  Assert.equal(status.phase, "picker_confirm", "the acknowledged pick opens the forget confirm")
+  status = nativeStep(controller, { { type = "cancel" } })
+  Assert.equal(status.phase, "root", "cancel backs out of the confirm to the list")
+  Assert.isNil(controller:takeResult(), "backing out of the confirm reports nothing")
+  status = nativeStep(controller, { { type = "confirm" } })
+  Assert.equal(status.phase, "picker_confirm", "the row confirms again")
   status = nativeStep(controller, { { type = "confirm" } })
   local result = controller:takeResult()
-  Assert.notNil(result, "selection completes after acknowledgement and confirmation")
+  Assert.notNil(result, "selection completes after confirmation")
   Assert.equal(result.kind, "move_selected", "the acknowledged pick selects")
-  Assert.equal(result.moveSlot, 0, "the acknowledged pick carries its row")
+  Assert.equal(result.moveSlot, 0, "the pick carries its row")
+
+  local cancelling = nativeOpen({
+    mode = "move_pick",
+    request = { context = "replace_machine", prospectiveMove = "RAZOR_LEAF", protected = { [2] = "hm" } },
+    allowReorder = false,
+  })
+  nativeStep(cancelling, {})
+  nativeStep(cancelling, { { type = "navigate", direction = "down" } })
+  nativeStep(cancelling, { { type = "confirm" } })
+  local cancelled = nativeStep(cancelling, { { type = "cancel" } })
+  Assert.isFalse(cancelled.open, "cancel dismisses the picker directly under an HM notice")
+  Assert.equal(assert(cancelling:takeResult()).kind, "cancelled", "cancel reports the cancellation")
 end
 
 function T.replacement_pick_asks_to_forget_before_reporting()
@@ -1051,11 +1066,66 @@ function T.empty_rows_never_select()
   })
   nativeStep(controller, {})
   local status = nativeStep(controller, { { type = "navigate", direction = "down" } })
-  Assert.equal(status.moveSlot, 1, "the picker cursor visits empty rows")
+  Assert.equal(status.moveSlot, 2, "the picker cursor skips empty rows")
+  status = nativeStep(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(status.moveSlot, 3, "the cursor reaches the last owned row")
+  status = nativeStep(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(status.moveSlot, 0, "the cursor wraps to the first owned row")
+  status = nativeStep(controller, { { type = "navigate", direction = "up" } })
+  Assert.equal(status.moveSlot, 3, "the cursor wraps to the last owned row going up")
+  status = nativeStep(controller, { { type = "navigate", direction = "up" } })
+  Assert.equal(status.moveSlot, 2, "up skips the empty row")
+end
+
+function T.picker_touch_selects_the_preview_and_confirms_or_cancels_forget()
+  local function hitTest(_, y)
+    if y >= 165 then
+      return { kind = "return" }
+    end
+    if y >= 150 then
+      return { kind = "moveWideRow" }
+    end
+    if y >= 8 and y < 40 then
+      return { kind = "move", index = 0 }
+    end
+    return nil
+  end
+  local controller = nativeOpen({
+    mode = "move_pick",
+    hitTest = hitTest,
+    request = { context = "replace_machine", prospectiveMove = "RAZOR_LEAF" },
+  })
+  nativeStep(controller, {})
+  local status = nativeStep(controller, {
+    { type = "pointer_down", pointerId = "touch:1", x = 60, y = 160 },
+  })
+  Assert.equal(status.moveSlot, 4, "the confirm-button touch selects the prospective row")
+  Assert.isTrue(status.open, "selecting the preview does not leave the picker")
+  Assert.isNil(controller:takeResult(), "selecting the preview reports nothing")
   status = nativeStep(controller, { { type = "confirm" } })
-  Assert.isTrue(status.open, "an empty choice stays open")
-  Assert.isNil(controller:takeResult(), "an empty choice reports no result")
-  Assert.notNil(status.notice, "an empty choice explains itself")
+  Assert.isFalse(status.open, "confirming the selected preview completes the picker")
+  local declined = assert(controller:takeResult(), "the preview declines as a result")
+  Assert.equal(declined.kind, "cancelled", "the preview row declines")
+
+  local confirm = nativeOpen({
+    mode = "move_pick",
+    hitTest = hitTest,
+    request = { context = "replace_machine", prospectiveMove = "RAZOR_LEAF" },
+  })
+  nativeStep(confirm, {})
+  status = nativeStep(confirm, { { type = "pointer_down", pointerId = "touch:2", x = 60, y = 20 } })
+  Assert.equal(status.phase, "picker_confirm", "touching an owned row opens the forget confirm")
+  Assert.isNil(confirm:takeResult(), "opening the confirm reports nothing")
+  status = nativeStep(confirm, { { type = "pointer_down", pointerId = "touch:3", x = 200, y = 170 } })
+  Assert.isTrue(status.open, "touching cancel in the confirm stays in the picker")
+  Assert.equal(status.phase, "root", "touching cancel backs out to the move list")
+  Assert.isNil(confirm:takeResult(), "backing out reports nothing")
+  status = nativeStep(confirm, { { type = "pointer_down", pointerId = "touch:4", x = 60, y = 20 } })
+  Assert.equal(status.phase, "picker_confirm", "touching an owned row again opens the confirm")
+  status = nativeStep(confirm, { { type = "pointer_down", pointerId = "touch:5", x = 60, y = 160 } })
+  local selected = assert(confirm:takeResult(), "the confirm box accepts the forget")
+  Assert.equal(selected.kind, "move_selected", "the forget confirm returns the selected row")
+  Assert.equal(selected.moveSlot, 0, "the forget confirm carries its row")
 end
 
 function T.cancellation_honors_allow_cancel_on_every_route()
@@ -1271,7 +1341,7 @@ function T.picker_construction_bars_reorder_commands_and_holds_its_member()
   Assert.equal(status.slot, 0, "the picker holds its member")
   Assert.equal(status.group, "skills", "the picker holds its group")
   status = nativeStep(controller, { { type = "navigate", direction = "up" } })
-  Assert.equal(status.moveSlot, 0, "the picker cursor clamps at the first row")
+  Assert.equal(status.moveSlot, 3, "the picker cursor wraps to the last owned row")
 end
 
 function T.mode_construction_rejects_mismatched_shapes()

@@ -2364,26 +2364,35 @@ function PartyMenuFlow:_resolveMovePick(result)
     return
   end
   local outcome = self._partyActions:commit(request)
-  if outcome.kind ~= "changed" then
+  if operation == "use_move" then
+    -- The move picker consumed its separate Summary child, so a handled PP
+    -- outcome completes on the reopened target with its retail message
+    -- (party_menu_items.c SelectMove: msg 102 on no effect, StatusHealEtc
+    -- on success) before the Bag reopens. Stale results rewind instead.
+    if outcome.kind == "stale" then
+      self:_rewind(continuation)
+      return
+    end
+    local completion = self:_useCompletion(outcome, slot, itemKey)
+    if completion.message ~= nil then
+      self._closingBeats = { completion }
+      self:_replace(PAGE.PARTY_ITEM_TARGET, {
+        root = continuation.root,
+        returnPage = assert(continuation.returnPage, "continuations name their return page"),
+        operation = "use",
+        itemKey = itemKey,
+        partyRevision = self._mons:partyRevision(),
+        bagRevision = self._bag:revision(),
+        resumeSlot = slot,
+      })
+      return
+    end
+    assert(outcome.kind ~= "changed", "a committed PP use names its completion message")
     self:_rewind(continuation)
     return
   end
-  -- The move picker consumed its separate Summary child, so a committed
-  -- PP effect completes on the reopened target with its retail message
-  -- and sound (party_menu_items.c SelectMove success and StatusHealEtc)
-  -- before the Bag reopens.
-  if operation == "use_move" then
-    local completion = self:_useCompletion(outcome, slot, itemKey)
-    self._closingBeats = { completion }
-    self:_replace(PAGE.PARTY_ITEM_TARGET, {
-      root = continuation.root,
-      returnPage = assert(continuation.returnPage, "continuations name their return page"),
-      operation = "use",
-      itemKey = itemKey,
-      partyRevision = self._mons:partyRevision(),
-      bagRevision = self._bag:revision(),
-      resumeSlot = slot,
-    })
+  if outcome.kind ~= "changed" then
+    self:_rewind(continuation)
     return
   end
   error("move picks resolve PP restores after teaching held its commit", 0)
@@ -2581,6 +2590,17 @@ function PartyMenuFlow:_routeSummaryResult(result)
     continuation.operation = "use"
     continuation.pickerRequest = nil
     continuation.resumeSlot = continuation.slot
+    self:_replace(PAGE.PARTY_ITEM_TARGET, continuation)
+    return
+  end
+  if operation == "use_move" then
+    -- Cancelling the PP move list returns to the item's party target pick
+    -- (party_menu_items.c SelectMove cancellation restores USE_ITEM_SELECT_MON).
+    continuation.operation = "use"
+    continuation.pickerRequest = nil
+    continuation.slot = nil
+    continuation.resumeSlot = nil
+    self._closingBeats = nil
     self:_replace(PAGE.PARTY_ITEM_TARGET, continuation)
     return
   end

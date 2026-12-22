@@ -3066,8 +3066,9 @@ function T.compat_stamps_replace_hp_fields_with_the_manifest_labels()
     end
   end
   Assert.notNil(found, "the ABLE stamp draws")
+  Assert.equal(found.x, compatRect.x, "the stamp starts at the source window origin")
   Assert.isTrue(
-    found.x >= compatRect.x and found.x + 8 * #"ABLE!" <= compatRect.x + compatRect.width,
+    found.x + 8 * #"ABLE!" <= compatRect.x + compatRect.width,
     "the stamp stays inside the generated compat rectangle"
   )
 end
@@ -3117,6 +3118,49 @@ function T.stamped_panels_skip_hp_fields_and_keep_the_level_guard()
     for _, draw in ipairs(graphics.draws) do
       Assert.isTrue(draw.image ~= bar or draw.x ~= stampedBar.x, "the stamped panel draws no HP bar")
     end
+  end
+end
+
+function T.stamped_panels_blank_the_baked_hp_row_like_eggs()
+  local graphics = fakeGraphics()
+  local manifest = v5Manifest()
+  local renderer = newRenderer(graphics, stubText({}), manifest)
+  local status = presentation({ cursorNode = 0 })
+  status.view.slots[1] = occupiedSlot(0, { compatStamp = "able", currentHp = 7, maxHp = 20, level = 5 })
+  renderer:draw(status, PartyScreenLayout.resolve({ manifest = manifest, cancellable = true }), icons())
+  local bar = manifest.panels[1].hp.bar
+  local bands = {
+    { y = bar.y, h = 2, background = PartyScreenTheme.PANEL_BACKGROUND_UPPER.selected },
+    { y = bar.y + 2, h = 2, background = PartyScreenTheme.PANEL_BACKGROUND_DIVIDER.selected },
+    { y = bar.y + 4, h = 4, background = PartyScreenTheme.PANEL_BACKGROUND.selected },
+  }
+  for _, band in ipairs(bands) do
+    local found = nil
+    for _, rectangle in ipairs(graphics.rectangles) do
+      if
+        rectangle.mode == "fill"
+        and rectangle.x == bar.x - 16
+        and rectangle.y == band.y
+        and rectangle.w == 72
+        and rectangle.h == band.h
+      then
+        found = rectangle
+      end
+    end
+    Assert.isTrue(found ~= nil, "stamped panels blank the baked HP label and bar area")
+    Assert.deepEqual(
+      assert(found, "stamped blank draws above").color,
+      { band.background.r / 255, band.background.g / 255, band.background.b / 255, 1 },
+      "the blank band uses the selected panel background"
+    )
+  end
+  local hpImages = {}
+  for _, zone in ipairs({ "green", "yellow", "red" }) do
+    hpImages[renderer._images["asset:" .. manifest.visuals.hpBars[zone].image]] = true
+  end
+  hpImages[renderer._images.slash] = true
+  for _, draw in ipairs(graphics.draws) do
+    Assert.isNil(hpImages[draw.image], "stamped panels draw no HP bar or separator")
   end
 end
 

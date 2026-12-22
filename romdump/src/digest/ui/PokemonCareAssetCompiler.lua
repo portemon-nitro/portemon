@@ -46,6 +46,7 @@ local REMINDER_MOVE_MARKER = "{move}"
 -- nickname buffer, 6 a move name buffer.
 local REMINDER_MON_STRVAR = 0x0101
 local REMINDER_MOVE_STRVAR = { [0x0106] = true, [0x0107] = true }
+local REMINDER_NUMBER_STRVAR = { [0x0134] = true }
 local TRADE_SENT_MARKER = "{sent}"
 local TRADE_RECEIVED_MARKER = "{received}"
 local TRADE_PLAYER_MARKER = "{player}"
@@ -889,6 +890,12 @@ local function compileReminderLine(bank, bankId, messageId, role)
         ]
       then
         pieces[#pieces + 1] = REMINDER_MOVE_MARKER
+      elseif
+        typed.name == "STRVAR_1" and REMINDER_NUMBER_STRVAR[
+          control --[[@as integer]]
+        ]
+      then
+        pieces[#pieces + 1] = "{number}"
       else
         sourceError("reminder line carries an unsupported substitution", {
           role = role,

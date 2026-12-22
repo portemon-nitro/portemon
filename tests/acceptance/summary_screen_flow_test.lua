@@ -827,10 +827,10 @@ function T.tests.machine_replace_protects_hm_previews_and_cancels()
     Assert.equal(notice and notice.reason, "hm", "confirming the protected row raises its notice")
     Assert.isNil(flow:takeResult(), "a protected row reports no terminal result")
     Assert.equal(mons:partyRevision(), revisionBefore, "the notice publishes no revision")
-    status = drive(flow, { { type = "cancel" } })
-    Assert.isNil(liveChild(status).notice, "acknowledging clears the notice")
-    Assert.equal(status.page, "move_pick", "acknowledging keeps the picker open")
-    Assert.isNil(flow:takeResult(), "acknowledging reports no terminal result")
+    status = drive(flow, { { type = "navigate", direction = "down" } })
+    Assert.isNil(liveChild(status).notice, "moving the cursor clears the notice")
+    Assert.equal(status.page, "move_pick", "moving the cursor keeps the picker open")
+    Assert.isNil(flow:takeResult(), "moving past the notice reports no terminal result")
 
     -- The prospective preview row never becomes a fifth owned move:
     -- moving past every owned row reaches it and confirming declines.

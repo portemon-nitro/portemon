@@ -17,6 +17,7 @@
 -- (ScrCmd_MoveRelearnerInit, ScrCmd_MoveTutorInit,
 -- ScrCmd_MoveRelearnerGetResult).
 
+local Moves = require("libs.mons.src.gen4.Moves")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 
 local PHASE = PokemonCareInterface.RELEARNER_PHASES
@@ -57,6 +58,8 @@ local SOUND = {
 ---@field private _slot integer canonical party slot
 ---@field private _revision integer party revision the lesson was opened at
 ---@field private _nickname string the subject's display name
+---@field private _speciesName string the subject's generated species identity
+---@field private _level integer the subject's level the main screen prints
 ---@field private _moves PokemonCareRelearnerRow[] ordered eligible moves
 ---@field private _known PokemonCareRelearnerRow[] the subject's known moves
 ---@field private _audio table<string, unknown> source audio host
@@ -115,9 +118,9 @@ function MoveRelearnerState.new(opts)
     moves[#moves + 1] = row(catalog, move, definition.basePp, definition.basePp)
   end
   local known = {}
-  for index, move in ipairs(request.known) do
-    local definition = catalog:move(move)
-    known[index] = row(catalog, move, definition.basePp, definition.basePp)
+  for index, entry in ipairs(request.known) do
+    local definition = catalog:move(entry.move)
+    known[index] = row(catalog, entry.move, entry.pp, Moves.maxPp(definition.basePp, entry.ppUps))
   end
   assert(#known == #request.known, "the known list keeps its source order")
   return setmetatable({
@@ -125,6 +128,8 @@ function MoveRelearnerState.new(opts)
     _slot = request.slot,
     _revision = request.revision,
     _nickname = request.nickname,
+    _speciesName = request.subject.speciesKey,
+    _level = request.level,
     _moves = moves,
     _known = known,
     _audio = audio,
@@ -599,6 +604,8 @@ function MoveRelearnerState:snapshot()
     phase = self._phase,
     frame = self._frame,
     nickname = self._nickname,
+    speciesName = self._speciesName,
+    level = self._level,
     cursor = self._cursor,
     scrollOffset = self._scrollOffset,
     moves = self._moves,

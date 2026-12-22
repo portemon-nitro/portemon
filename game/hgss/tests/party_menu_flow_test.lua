@@ -3085,6 +3085,38 @@ function T.tests.pp_picker_success_reports_then_returns_to_bag(context)
   rig.flow:dispose()
 end
 
+function T.tests.pp_picker_no_effect_reports_then_returns_to_bag(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA" })
+  local fullPp = rig.mons:partyMon(0).moves[1].pp
+  Assert.isTrue(rig.bag:add("ETHER", 1), "the fixture must stock an ether")
+  openMedicineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  driveUntil(rig, "the move picker", 60, function(current)
+    return current.page == "move_pick" and current.transition == nil
+  end)
+  driveUntil(rig, "the active picker", 120, function(current)
+    return current.child ~= nil and current.child.wrapperPhase == "active"
+  end)
+  drive(rig, { { type = "confirm" } })
+  local status = untilChildState(rig, "message")
+  Assert.equal(partyChild(status).message.templateKey, "noEffect", "an unaffected move reports no effect")
+  Assert.equal(rig.mons:partyMon(0).moves[1].pp, fullPp, "no effect changes no power points")
+  Assert.equal(rig.bag:quantity("ETHER"), 1, "no effect consumes no ether")
+  acknowledgeTeachMessage(rig)
+  driveUntil(rig, "the originating bag", 60, function(current)
+    return current.page == "bag_browse"
+  end)
+  Assert.isNil(rig.flow:takeResult(), "the no-effect round trip reports no terminal result")
+  rig.flow:dispose()
+end
+
 function T.tests.pp_picker_cancel_returns_to_target_without_publishing(context)
   local versions = readyVersions()
   if #versions == 0 then

@@ -137,7 +137,8 @@ function PokemonCareScriptHost:_singleSubjectPort(slot0)
     return mons:partyMon(slot0)
   end
   local function publishSubject(index, mon, expectedRevision)
-    local preparation, reason = mons:preparePartyChanges(expectedRevision, { { slot = index, mon = mon } })
+    assert(index == 0, "a one-subject Summary publishes its only subject")
+    local preparation, reason = mons:preparePartyChanges(expectedRevision, { { slot = slot0, mon = mon } })
     if preparation == nil then
       assert(reason == "stale", "preparation refuses stale revisions loudly")
       return { kind = "stale" }
@@ -302,9 +303,12 @@ local function summaryScene(child, request)
       return
     end
     if answer.kind == "move_selected" then
+      -- Pickers present one detached subject at index 0 while the source
+      -- answers the requested party slot (LearnForgetMove_LaunchApp).
+      local partySlot = picker and request.slot or assert(answer.slot, "a picked row answers its party slot")
       result = {
         kind = PokemonCareInterface.KINDS.summary_application,
-        partySlot = assert(answer.slot, "a picked row answers its party slot"),
+        partySlot = partySlot,
         moveSlot = assert(answer.moveSlot, "a picked row answers its move row"),
         cancelled = false,
         done = true,
@@ -482,6 +486,7 @@ function PokemonCareScriptHost:step(handle, input)
   local active = activeFor(self, handle)
   local lease = active.lease
   local isSummary = active.request ~= nil and active.request.kind == PokemonCareInterface.KINDS.summary_application
+  local nestedSummaryActive = type(active.state.activeSummary) == "function" and active.state:activeSummary() ~= nil
   -- The enclosing care lease owns readiness, not the child's renderer
   -- snapshot: pending holds the clock and discards input, ready publishes
   -- the family bundle and advances the child (which owns its independent
@@ -541,7 +546,7 @@ function PokemonCareScriptHost:step(handle, input)
     end
   end
   local effectiveInput = input
-  if isSummary then
+  if isSummary or nestedSummaryActive then
     local merged = {}
     if type(input) == "table" then
       for key, value in pairs(input) do

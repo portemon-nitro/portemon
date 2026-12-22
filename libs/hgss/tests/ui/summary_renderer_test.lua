@@ -245,8 +245,10 @@ local function manifest()
     visuals = {
       ["backdrop1"] = { image = "syn/backdrop1.png", width = 256, height = 192 },
       ["backdrop2"] = { image = "syn/backdrop2.png", width = 256, height = 192 },
+      ["backdrop3"] = { image = "syn/backdrop3.png", width = 256, height = 192 },
       ["backdrop4"] = { image = "syn/backdrop4.png", width = 256, height = 192 },
       ["backdrop5"] = { image = "syn/backdrop5.png", width = 256, height = 192 },
+      ["backdrop6"] = { image = "syn/backdrop6.png", width = 256, height = 192 },
       ["backdrop7"] = { image = "syn/backdrop7.png", width = 256, height = 192 },
       ["backdrop9"] = { image = "syn/backdrop9.png", width = 256, height = 192 },
       levelPrefix = { image = "syn/level-prefix.png", width = 16, height = 8 },
@@ -1086,8 +1088,14 @@ function T.move_reorder_picker_and_footer_keep_native_roles()
   assertRoleValue(textCalls, sub.detailDescription, "SYN-NEW-DESC", family)
   assertRoleValue(textCalls, sub.detailPower, "55", family)
   local confirming = openStatus(record, "skills", { mode = "move_pick", moveSlot = 1, phase = "picker_confirm" })
+  for index = #textCalls, 1, -1 do
+    textCalls[index] = nil
+  end
   renderer:drawPane(confirming, "sub", bundle)
-  assertRoleValue(textCalls, sub.detailDescription, "SYN-FORGET", family)
+  assertRoleValue(textCalls, sub.detailDescription, "SYN-GROWL-DESC", family)
+  assertRoleValue(textCalls, sub.detailAccuracy, "100", family)
+  assertRoleValue(textCalls, sub.moveFooter, "SYN-FORGET", family)
+  Assert.equal(#callsInWindow(textCalls, sub.prospectiveRow), 0, "the forget confirm clears the prospective row")
   for _, call in ipairs(textCalls) do
     if call.value ~= nil then
       Assert.isTrue(call.value ~= "-", "empty rows never print an invented dash")
@@ -1827,6 +1835,67 @@ function T.sub_backdrops_keep_the_ribbons_tab_without_performance()
       end
     end
     Assert.equal(hits, 1, "the " .. group .. " sub pane draws its normal backdrop")
+  end
+end
+
+-- The forget-move picker uses the restricted sub art and suppresses the
+-- party roster, the battle-moves tab, and the Switch tab (the source never
+-- calls DrawSwitchButton or copies window 4 in POKEMON_SUMMARY_MODE_FORGET_MOVE).
+function T.move_pick_uses_the_restricted_sub_chrome_without_roster_or_tabs()
+  local graphics, textCalls, _, portraits, shader, renderer = composition()
+  local family = sourcedFamily()
+  local realized = realizeVisuals(family)
+  local bundle = readyBundle(family, textDouble(textCalls), portraits, shader, realized, {})
+  local record = facts()
+  record.prospectiveMove = {
+    kind = "move",
+    moveSlot = 4,
+    key = "SYN-NEWLEAF",
+    name = "SYN-NEWLEAF",
+    type = "grass",
+    category = "physical",
+    powerText = "55",
+    accuracyText = "95",
+    description = "SYN-NEW-DESC",
+    pp = 25,
+    ppMax = 25,
+    ppUps = 0,
+  }
+  local status = openStatus(record, "skills", {
+    mode = "move_pick",
+    phase = "root",
+    moveSlot = 0,
+    showMemberCursor = true,
+    allowReorder = true,
+  })
+  renderer:drawPane(status, "sub", bundle)
+  local restrictedHits, normalHits, memberIcons = 0, 0, 0
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == realized["backdrop6"] then
+      restrictedHits = restrictedHits + 1
+    elseif draw.image == realized["backdrop5"] then
+      normalHits = normalHits + 1
+    elseif type(draw.image) == "table" and draw.image.id == "icon-image" then
+      memberIcons = memberIcons + 1
+    end
+  end
+  Assert.equal(restrictedHits, 1, "the picker draws the restricted forget-move backdrop")
+  Assert.equal(normalHits, 0, "the picker never draws the normal sub backdrop")
+  Assert.equal(memberIcons, 1, "only the move-detail subject icon draws, never the party roster")
+  local labels = assert(assert(family.text, "the family carries text").labels, "text carries labels")
+  local tab = assert(family.sprites.moveDetail.switchTab, "sprites carry the Switch tab")
+  local tabHits = 0
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == realized[tab.visual] or draw.image == realized[tab.pressedVisual] then
+      tabHits = tabHits + 1
+    end
+  end
+  Assert.equal(tabHits, 0, "the picker never draws the Switch tab stamp")
+  for _, call in ipairs(textCalls) do
+    if call.value ~= nil then
+      Assert.isTrue(call.value ~= labels.battleMoves, "the picker prints no battle-moves tab label")
+      Assert.isTrue(call.value ~= labels.switchMoveButton, "the picker prints no Switch label")
+    end
   end
 end
 

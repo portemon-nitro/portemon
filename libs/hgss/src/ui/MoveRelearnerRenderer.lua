@@ -1,6 +1,7 @@
 -- The move reminder / singleton tutor application's drawing: the source's own
--- two screens -- the main screen's surface with the subject's Pokémon picture
--- and its name window, and the bottom screen's framed windows, list rows,
+-- two screens -- the main screen's surface with the subject's Pokémon picture,
+-- species/level window and learned-moves panel, and the bottom screen's
+-- framed windows, list rows with their PP,
 -- detail pane, description, message window and TEACH/RETURN buttons -- plus
 -- the yes/no prompt the source opens over the message window. Every value
 -- drawn comes from an immutable reminder snapshot and from the generated
@@ -63,13 +64,18 @@ local LABEL = {
   category = 22,
   power = 23,
   accuracy = 24,
+  pp = 25,
   none = 33,
   returnButton = 34,
   teach = 35,
   title = 36,
   monName = 37,
+  level = 38,
   knownMoves = 39,
 }
+-- MoveRelearner_CreatePokepic places the subject's 3D picture at (52, 128)
+-- on the main screen.
+local PORTRAIT_ANCHOR = { x = 52, y = 128 }
 
 local MAIN_NATIVE = { id = "main", width = 256, height = 192 }
 local SUB_NATIVE = { id = "sub", width = 256, height = 192 }
@@ -167,29 +173,55 @@ function MoveRelearnerRenderer:lineText(id, status)
   local function escape(value)
     return (value:gsub("%%", "%%%%"))
   end
-  text = text:gsub("{mon}", escape(status.nickname --[[@as string]]))
+  local monText = status.nickname
+  if id == LABEL.monName and status.speciesName ~= nil then
+    monText = status.speciesName
+  end
+  text = text:gsub("{mon}", escape(assert(monText) --[[@as string]]))
   if moveName ~= nil then
     text = text:gsub("{move}", escape(moveName --[[@as string]]))
+  end
+  if status.level ~= nil then
+    text = text:gsub("{number}", escape(tostring(status.level)))
   end
   return text
 end
 
----@param box { x: integer, y: integer, width: integer, height: integer, framed: boolean }
+-- Measures one source string through the borrowed field font renderer.
 ---@param text string
-local function drawLine(self, box, text)
-  assert(type(text) == "string" and text ~= "", "a drawn source line carries its text")
-  if box.framed and self._window ~= nil then
-    self._window:drawWindow(box, self._frameIndex, self._text:windowBackgroundColor())
-  end
-  self._text:drawTextWithPalette(text, box.x + 4, box.y + 2, TEXT_PALETTE)
+---@return integer
+function MoveRelearnerRenderer:_textWidth(text)
+  local widthOf = self._text.textWidth
+  local width = type(widthOf) == "function" and widthOf(self._text, text) or 0
+  return math.floor(assert(type(width) == "number", "the field text renderer measures widths") and width or 0)
 end
 
--- Prints one source line inside a window the caller already framed.
+-- Prints text at one exact window-relative source position.
 ---@param box { x: integer, y: integer, width: integer, height: integer, framed: boolean }
 ---@param text string
-local function drawTextIn(self, box, text)
+---@param dx integer
+---@param dy integer
+local function drawTextAt(self, box, text, dx, dy)
   assert(type(text) == "string" and text ~= "", "a drawn source line carries its text")
-  self._text:drawTextWithPalette(text, box.x + 4, box.y + 2, TEXT_PALETTE)
+  self._text:drawTextWithPalette(text, box.x + dx, box.y + dy, TEXT_PALETTE)
+end
+
+-- MoveRelearner_PrintString alignment 1: right-aligned inside the window.
+---@param box { x: integer, y: integer, width: integer, height: integer, framed: boolean }
+---@param text string
+---@param dy integer
+local function drawRight(self, box, text, dy)
+  assert(type(text) == "string" and text ~= "", "a drawn source line carries its text")
+  drawTextAt(self, box, text, box.width - self:_textWidth(text), dy)
+end
+
+-- MoveRelearner_PrintString alignment 2: centred inside the window.
+---@param box { x: integer, y: integer, width: integer, height: integer, framed: boolean }
+---@param text string
+---@param dy integer
+local function drawCentre(self, box, text, dy)
+  assert(type(text) == "string" and text ~= "", "a drawn source line carries its text")
+  drawTextAt(self, box, text, math.floor((box.width - self:_textWidth(text)) / 2), dy)
 end
 
 -- The source list: four rows inside the list window, the focused row drawn
@@ -197,18 +229,20 @@ end
 ---@param status table<string, unknown>
 function MoveRelearnerRenderer:_drawList(status)
   local box = self:_box("list")
-  local rowTop = box.y + 4
+  local ppLine = self._lines[LABEL.pp]
+  local ppLabel = ppLine ~= nil and assert(ppLine.text) --[[@as string]] or nil
   for index, rowIndex in ipairs(status.visible) do
     local record = assert(status.moves[rowIndex], "a drawn list row names its move") --[[@as table<string, unknown>]]
-    local y = rowTop + (index - 1) * ROW_HEIGHT
-    if (index - 1) == status.cursor then
-      self._text:drawFocusIndicator(nil, box.x + 4, y + 2)
+    local row = index - 1
+    if row == status.cursor then
+      self._text:drawFocusIndicator(nil, box.x + 4, box.y + row * ROW_HEIGHT + 2)
     end
-    self._text:drawTextWithPalette(assert(record.label) --[[@as string]], box.x + 8, y + 6, TEXT_PALETTE)
-  end
-  local knownTitle = self._lines[LABEL.knownMoves]
-  if knownTitle ~= nil then
-    drawLine(self, self:_box("knownTitle"), assert(knownTitle.text) --[[@as string]])
+    drawTextAt(self, box, assert(record.label) --[[@as string]], 0, row * ROW_HEIGHT)
+    if ppLabel ~= nil then
+      drawTextAt(self, box, ppLabel, 16, row * ROW_HEIGHT + 16)
+    end
+    local ppText = string.format("%2d/%-2d", assert(record.pp), assert(record.maxPp))
+    drawTextAt(self, box, ppText, 45, row * ROW_HEIGHT + 16)
   end
 end
 
@@ -217,26 +251,26 @@ end
 ---@param status table<string, unknown>
 function MoveRelearnerRenderer:_drawDetail(status)
   local selected = status.moves[status.cursor + 1 + (status.scrollOffset or 0)]
+  if selected == nil then
+    return
+  end
   local none = self._lines[LABEL.none]
   local noneText = none ~= nil and assert(none.text) --[[@as string]] or "---"
   local function label(id, key)
     local line = self._lines[id]
     if line ~= nil then
-      drawLine(self, self:_box(key), assert(line.text) --[[@as string]])
+      drawTextAt(self, self:_box(key), assert(line.text) --[[@as string]], 0, 0)
     end
   end
   label(LABEL.category, "categoryLabel")
   label(LABEL.power, "powerLabel")
   label(LABEL.accuracy, "accuracyLabel")
-  if selected == nil then
-    return
-  end
   local value = assert(selected) --[[@as table<string, unknown>]]
-  drawLine(self, self:_box("power"), value.power > 1 and tostring(value.power) or noneText)
-  drawLine(self, self:_box("accuracy"), value.accuracy ~= 0 and tostring(value.accuracy) or noneText)
+  drawRight(self, self:_box("power"), value.power > 1 and tostring(value.power) or noneText, 0)
+  drawRight(self, self:_box("accuracy"), value.accuracy ~= 0 and tostring(value.accuracy) or noneText, 0)
   local description = assert(value.description, "a catalog move carries its description") --[[@as string]]
   if description ~= "" then
-    drawLine(self, self:_box("description"), description)
+    drawTextAt(self, self:_box("description"), description, 0, 0)
   end
 end
 
@@ -252,11 +286,11 @@ function MoveRelearnerRenderer:_drawButtons(status)
   local returnButton = self:_box("returnButton")
   local teachLine = self._lines[LABEL.teach]
   if teachLine ~= nil then
-    drawLine(self, teach, assert(teachLine.text) --[[@as string]])
+    drawCentre(self, teach, assert(teachLine.text) --[[@as string]], 4)
   end
   local returnLine = self._lines[LABEL.returnButton]
   if returnLine ~= nil then
-    drawLine(self, returnButton, assert(returnLine.text) --[[@as string]])
+    drawCentre(self, returnButton, assert(returnLine.text) --[[@as string]], 4)
   end
   if status.flash == "teach" then
     self._text:drawFocusIndicator(nil, teach.x, teach.y)
@@ -281,7 +315,7 @@ function MoveRelearnerRenderer:_drawMessage(status)
     local base = assert(COLUMN_BASE[mode], "a reminder snapshot names the source line column")
     local line = self:lineText(base + message, status)
     if line ~= nil then
-      drawTextIn(self, box, line)
+      drawTextAt(self, box, line, 0, 0)
     end
   end
   local question = status.question
@@ -298,7 +332,7 @@ function MoveRelearnerRenderer:_drawMessage(status)
 end
 
 -- The main screen: the source's own surface, the subject's Pokémon picture at
--- the source centre and the mon-name window.
+-- its source centre, the species/level window, and the learned-moves panel.
 ---@param status table<string, unknown>
 function MoveRelearnerRenderer:_drawMain(status)
   local lg = self._graphics
@@ -310,14 +344,36 @@ function MoveRelearnerRenderer:_drawMain(status)
   local image = self:_image(picture.page)
   local width = assert(frame.width) --[[@as number]]
   local height = assert(frame.height) --[[@as number]]
-  -- The source centres the Pokémon picture over its main screen and stands it on
-  -- the screen's lower edge; the picture's own frame carries the size.
-  local x = (256 - width) / 2
-  local y = 192 - height
+  local x = PORTRAIT_ANCHOR.x - width / 2
+  local y = PORTRAIT_ANCHOR.y - height / 2
   image:draw(lg, x - frame.x, y - frame.y)
+  local monNameBox = self:_box("monName")
   local monName = self:lineText(LABEL.monName, status)
   if monName ~= nil then
-    drawLine(self, self:_box("monName"), monName)
+    drawTextAt(self, monNameBox, monName, 0, 0)
+  end
+  local levelLine = self:lineText(LABEL.level, status)
+  if levelLine ~= nil then
+    drawRight(self, monNameBox, levelLine, 16)
+  end
+  local knownTitle = self._lines[LABEL.knownMoves]
+  if knownTitle ~= nil then
+    drawTextAt(self, self:_box("knownTitle"), assert(knownTitle.text) --[[@as string]], 0, 4)
+  end
+  local knownBox = self:_box("knownMoves")
+  local ppLine = self._lines[LABEL.pp]
+  local ppLabel = ppLine ~= nil and assert(ppLine.text) --[[@as string]] or nil
+  for index = 0, 3 do
+    local known = status.known and status.known[index + 1] or nil
+    if known ~= nil then
+      local y0 = index * 32
+      drawTextAt(self, knownBox, assert(known.label) --[[@as string]], 0, y0)
+      if ppLabel ~= nil then
+        drawTextAt(self, knownBox, ppLabel, 16, y0 + 16)
+      end
+      local ppText = string.format("%2d/%-2d", assert(known.pp), assert(known.maxPp))
+      drawTextAt(self, knownBox, ppText, 45, y0 + 16)
+    end
   end
 end
 
@@ -337,7 +393,7 @@ function MoveRelearnerRenderer:drawPane(status, paneId)
   self:_image(assert(sub.image) --[[@as string]]):draw(lg, 0, 0)
   local title = self._lines[LABEL.title]
   if title ~= nil then
-    drawLine(self, self:_box("title"), assert(title.text) --[[@as string]])
+    drawTextAt(self, self:_box("title"), assert(title.text) --[[@as string]], 0, 4)
   end
   self:_drawList(status)
   self:_drawDetail(status)

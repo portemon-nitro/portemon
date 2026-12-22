@@ -161,7 +161,8 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field revision integer the party revision the request was taken at
 ---@field nickname string the subject's display name
 ---@field moves string[] the ordered eligible moves (one for a tutor lesson)
----@field known string[] the subject's current moves in slot order
+---@field level integer the subject's level the main screen prints
+---@field known { move: string, pp: integer, ppUps: integer }[] the subject's current moves in slot order
 ---@field subject PokemonCareRelearnerSubject the detached subject the main screen draws
 
 -- The detached subject the reminder's main screen draws: the generated species
@@ -742,6 +743,7 @@ function PokemonCareInterface.assertRelearnerRequest(request)
         or key == "nickname"
         or key == "moves"
         or key == "known"
+        or key == "level"
         or key == "subject",
       "care reminder request carries an unknown field " .. tostring(key)
     )
@@ -759,7 +761,27 @@ function PokemonCareInterface.assertRelearnerRequest(request)
   if typed.mode == PokemonCareInterface.RELEARNER_MODES.tutor then
     assert(#typed.moves == 1, "a tutor lesson offers exactly one move")
   end
-  assertMoveKeys(typed.known, "care reminder known moves")
+  assert(
+    type(typed.level) == "number" and typed.level % 1 == 0 and typed.level >= 1 and typed.level <= 100,
+    "care reminder request carries its subject level"
+  )
+  assert(type(typed.known) == "table", "care reminder known moves arrive as a list")
+  for index, entry in ipairs(typed.known) do
+    local where = "care reminder known move " .. tostring(index)
+    assert(type(entry) == "table", where .. " is a record")
+    for key in pairs(entry) do
+      assert(key == "move" or key == "pp" or key == "ppUps", where .. " carries an unknown field " .. tostring(key))
+    end
+    assert(type(entry.move) == "string" and entry.move ~= "", where .. " names its move")
+    assert(
+      type(entry.pp) == "number" and entry.pp % 1 == 0 and entry.pp >= 0 and entry.pp <= 255,
+      where .. " carries current PP"
+    )
+    assert(
+      type(entry.ppUps) == "number" and entry.ppUps % 1 == 0 and entry.ppUps >= 0 and entry.ppUps <= 3,
+      where .. " carries PP Ups"
+    )
+  end
   local subject = assert(typed.subject, "care reminder request carries its subject")
   assert(type(subject) == "table", "a care reminder subject is a record")
   for key in

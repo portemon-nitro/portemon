@@ -61,7 +61,7 @@ local function lessonRequest(request, ctx)
   local mon = mons:partyMon(slot)
   local known = {}
   for _, entry in ipairs(assert(mon.moves, "a stored mon carries its moves")) do
-    known[#known + 1] = entry.move
+    known[#known + 1] = { move = entry.move, pp = entry.pp, ppUps = entry.ppUps }
   end
   local moves
   if request.mode == PokemonCareInterface.RELEARNER_MODES.tutor then
@@ -99,6 +99,7 @@ local function lessonRequest(request, ctx)
     slot = slot,
     revision = mons:partyRevision(),
     nickname = mon.nickname ~= nil and mon.nickname or species.name,
+    level = tutor:levelOf(mon),
     moves = moves,
     known = known,
     subject = subject,

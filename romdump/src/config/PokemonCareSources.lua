@@ -269,8 +269,11 @@ PokemonCareSources.relearnerArt = {
     { key = "teach", x = 15, y = 21, width = 8, height = 3 },
     { key = "returnButton", x = 24, y = 21, width = 8, height = 3 },
     { key = "list", x = 5, y = 4, width = 10, height = 16 },
-    { key = "knownTitle", x = 23, y = 13, width = 7, height = 4, framed = true },
-    { key = "monName", x = 19, y = 5, width = 10, height = 16 },
+    -- The main-screen knowledge panel windows: the title header, the four
+    -- current moves with their PP, and the subject's species and level.
+    { key = "knownTitle", x = 1, y = 0, width = 20, height = 3 },
+    { key = "knownMoves", x = 19, y = 5, width = 10, height = 16 },
+    { key = "monName", x = 2, y = 5, width = 9, height = 8 },
     -- The yes/no prompt the source opens over the message window
     -- (MoveRelearner_ShowYesNo: template x 26, y 10, shapeParam 0 -> 6x4 tiles
     -- per button, stacked). Its first button answers yes.
@@ -301,6 +304,7 @@ PokemonCareSources.relearnerMessages = {
     teach = 35,
     title = 36,
     monName = 37,
+    level = 38,
     knownMoves = 39,
   },
 }

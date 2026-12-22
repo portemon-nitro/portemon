@@ -761,28 +761,29 @@ function PartyScreenRenderer:_drawHeldMarkers(record, panel, dx, tick)
   end
 end
 
--- Overpaints the baked HP label and bar track for egg panels with the
--- state panel background: retail blanks the 9x1 HP tile row for eggs
--- (party_menu.c PartyMenu_DrawMonPanel with hasHpBar=FALSE fills tile
--- 0x4B at panel (x+6, y+3)), while the flattened chrome carries that
--- label and track baked in. The bar rect covers the track, so the blank
--- extends two tiles left over the label to the tile row origin. Tile 0x4B
--- carries the panel's two-tone split, not a flat fill: two dark upper
--- rows, two divider rows, then four light rows. The repaint follows that
--- split so the blank seam matches the surrounding interior. Runs inside
--- the home-panel clip so travelling slots blank with their chrome.
+-- Overpaints the baked HP label and bar track for every panel flavor without
+-- an HP row (eggs, TM/HM and evolution-stone compat targets) with the state
+-- panel background: retail blanks the 9x1 HP tile row whenever
+-- PartyMenu_DrawMonPanel is called with hasHpBar=FALSE
+-- (party_menu.c:1119-1136 fills tile 0x4B at panel (x+6, y+3)), while the
+-- flattened chrome carries that label and track baked in. The bar rect covers
+-- the track, so the blank extends two tiles left over the label to the tile
+-- row origin. Tile 0x4B carries the panel's two-tone split, not a flat fill:
+-- two dark upper rows, two divider rows, then four light rows. The repaint
+-- follows that split so the blank seam matches the surrounding interior. Runs
+-- inside the home-panel clip so travelling slots blank with their chrome.
 ---@param panel table<string, unknown>
 ---@param chromeKey string
 ---@param dx number horizontal swap offset applied to the panel coordinate
-function PartyScreenRenderer:_blankEggHpArea(panel, chromeKey, dx)
+function PartyScreenRenderer:_blankHpRow(panel, chromeKey, dx)
   local upper = PartyScreenTheme.PANEL_BACKGROUND_UPPER[chromeKey]
-  assert(upper ~= nil, "egg panels blank with a known panel background")
+  assert(upper ~= nil, "blanked panels use a known panel background")
   local divider = PartyScreenTheme.PANEL_BACKGROUND_DIVIDER[chromeKey]
-  assert(divider ~= nil, "egg panels blank with a known panel background")
+  assert(divider ~= nil, "blanked panels use a known panel background")
   local lower = PartyScreenTheme.PANEL_BACKGROUND[chromeKey]
-  assert(lower ~= nil, "egg panels blank with a known panel background")
+  assert(lower ~= nil, "blanked panels use a known panel background")
   local bar = assert(panel.hp.bar, "party panels carry the HP bar subrect")
-  assert(bar.height == 8, "egg blank covers the 8-pixel HP tile row")
+  assert(bar.height == 8, "the HP blank covers the 8-pixel HP tile row")
   local graphics = self._graphics
   local x = bar.x + dx - 16
   setColor(graphics, { upper.r / 255, upper.g / 255, upper.b / 255, 1 })
@@ -863,9 +864,10 @@ function PartyScreenRenderer:_drawSlotTextRow(record, panel, dx)
   end
 end
 
--- Draws one compat stamp centered in the generated compat rectangle:
+-- Draws one compat stamp at the generated compat rectangle origin:
 -- machine stamps use the ABLE!/UNABLE!/LEARNED labels, evolution-stone
--- stamps the ABLE!/UNABLE! pair (retail msg_0300_00161/00162).
+-- stamps the ABLE!/UNABLE! pair (retail msg_0300_00161/00162), both printed
+-- at window-local (0, 0) in party_context_menu.c:836-854.
 ---@param compatStamp string the closed stamp marker
 ---@param panel table<string, unknown>
 ---@param dx number horizontal swap offset applied to every panel coordinate
@@ -884,8 +886,7 @@ function PartyScreenRenderer:_drawCompatStamp(compatStamp, panel, dx, ordinary)
   local stamp = assert(labels[key], "party text carries compat labels")
   assert(type(stamp) == "string", "compat stamps render as text")
   local compatRect = assert(panel.compat, "party panels carry the compat subrect")
-  local width = self._text:textWidth(stamp)
-  self:_paletteText(stamp, compatRect.x + dx + math.floor((compatRect.width - width) / 2), compatRect.y, ordinary)
+  self:_paletteText(stamp, compatRect.x + dx, compatRect.y, ordinary)
 end
 
 -- Draws the status sprite at its generated rectangle with the same slide
@@ -1464,11 +1465,11 @@ function PartyScreenRenderer:_drawContent(presentation, layout, icons)
     local panelVisual = facts.occupied and assert(chrome[chromeKey], "party panels carry state chrome")
       or assert(self._manifest.visuals.auxPanel, "party assets carry the empty-slot panel")
     local origin = assert(panel.origin, "party panels carry origins")
-    local isEgg = facts.occupied and facts.isEgg == true
+    local hidesHpRow = facts.occupied and (facts.isEgg == true or facts.compatStamp ~= nil)
     self:_drawClippedPanel(swap, panel, slot0, slideOf[slot0 + 1], function(slide)
       self:_drawChrome(panelVisual, origin.x + slide, origin.y)
-      if isEgg then
-        self:_blankEggHpArea(panel, chromeKey, slide)
+      if hidesHpRow then
+        self:_blankHpRow(panel, chromeKey, slide)
       end
     end)
   end

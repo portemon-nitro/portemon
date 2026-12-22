@@ -1567,6 +1567,8 @@ local function reminderSnapshot(fields)
     phase = "input",
     frame = 0,
     nickname = "PIDGEY",
+    speciesName = "PIDGEY",
+    level = 8,
     cursor = 0,
     scrollOffset = 0,
     moves = { reminderRow("TACKLE", "Tackle"), reminderRow("GUST", "Gust") },
@@ -1641,6 +1643,10 @@ function T.the_reminder_list_and_detail_follow_the_source_windows(scope)
   Assert.isTrue(joined:find("Tackle", 1, true) ~= nil, "the list prints its first row")
   Assert.isTrue(joined:find("Gust", 1, true) ~= nil, "the list prints its second row")
   Assert.isTrue(joined:find("35", 1, true) ~= nil, "the detail pane prints the selected power and PP")
+  Assert.isTrue(joined:find("Sand-Attack", 1, true) ~= nil, "the main screen lists the known move")
+  Assert.isTrue(joined:find("Lv. 8", 1, true) ~= nil, "the main screen prints the species level")
+  Assert.isTrue(joined:find("PP", 1, true) ~= nil, "the known moves print their PP label")
+  Assert.isTrue(joined:find("35/35", 1, true) ~= nil, "the list rows print their source PP column")
   Assert.isTrue(labels[1] ~= nil and labels[2] ~= nil, "the source list prints its rows in order")
   local windows = scene.recorded.windows
   local messageWindow

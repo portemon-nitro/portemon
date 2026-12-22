@@ -132,6 +132,7 @@ function T.tests.a_reminder_lease_resolves_its_subject_picture()
     revision = 0,
     nickname = "PICHU",
     moves = { "THUNDERSHOCK" },
+    level = 10,
     known = {},
     subject = SUBJECT,
   }))
@@ -155,6 +156,7 @@ function T.tests.the_subject_picture_follows_the_shiny_selector()
     revision = 0,
     nickname = "PICHU",
     moves = { "THUNDERSHOCK" },
+    level = 10,
     known = {},
     subject = shiny,
   }))

@@ -266,6 +266,7 @@ local function contextKey(context)
     tostring(assert(context.dayOfMonth, "the context carries the day")),
     tostring(assert(context.dexMode, "the context carries the dex mode")),
     tostring(context.performanceEnabled),
+    tostring(context.prospectiveMove),
   }
   local aprijuiceBySlot = assert(context.aprijuiceBySlot, "the context carries aprijuice modifiers")
   assert(type(aprijuiceBySlot) == "table", "aprijuice modifiers are an array")
@@ -311,6 +312,7 @@ local function snapshotContext(context)
     dayOfMonth = context.dayOfMonth,
     dexMode = context.dexMode,
     performanceEnabled = context.performanceEnabled,
+    prospectiveMove = context.prospectiveMove,
     aprijuice = rows,
     specials = descriptions,
   }
@@ -327,6 +329,7 @@ local function sameContext(current, kept)
     or current.dayOfMonth ~= kept.dayOfMonth
     or current.dexMode ~= kept.dexMode
     or current.performanceEnabled ~= kept.performanceEnabled
+    or current.prospectiveMove ~= kept.prospectiveMove
   then
     return false
   end

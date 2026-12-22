@@ -102,16 +102,19 @@ function T.machine_picker_shows_hm_rejects_it_and_returns_an_ordinary_slot()
   service:setMove(0, 1, "CUT")
   local revision = service:partyRevision()
   local state = SummaryScreenState.new(composition(service, {
-    request = { context = "replace_machine", protected = { [2] = "hm" } },
+    request = {
+      context = "replace_machine",
+      prospectiveMove = "RAZOR_LEAF",
+      protected = { [2] = "hm" },
+    },
   }))
   settle(state)
   Assert.equal(state:status().group, "skills", "the teaching picker opens on its move rows")
   state:updateFixed({ { type = "navigate", direction = "down" } })
   state:updateFixed({ { type = "confirm" } })
   Assert.isNil(state:takeResult(), "a protected HM row reports no terminal result")
-  state:updateFixed({ { type = "cancel" } })
-  Assert.isNil(state:takeResult(), "clearing the notice reports no terminal result")
   state:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.isNil(state:status().notice, "moving the cursor clears the notice")
   state:updateFixed({ { type = "confirm" } })
   Assert.isNil(state:takeResult(), "the first confirm only opens the forget-move confirm")
   state:updateFixed({ { type = "confirm" } })
@@ -222,7 +225,10 @@ function T.machine_prospective_row_stays_unowned_and_declines_explicitly()
   })
   local status = state:status()
   Assert.equal(#status.facts.moves, 4, "the preview never inserts a fifth owned move")
-  for _ = 1, 4 do
+  for _ = 1, 6 do
+    if state:status().moveSlot == 4 then
+      break
+    end
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
   Assert.equal(state:status().moveSlot, 4, "the prospective row is reachable past the owned rows")
@@ -323,7 +329,11 @@ function T.machine_picker_through_the_production_owner_preserves_result_semantic
       end,
     })
   end
-  local refusing = openOwnedPicker({ context = "replace_machine", protected = { [2] = "hm" } })
+  local refusing = openOwnedPicker({
+    context = "replace_machine",
+    prospectiveMove = "RAZOR_LEAF",
+    protected = { [2] = "hm" },
+  })
   settleOwnerPicker(refusing)
   Assert.equal(refusing:status().group, "skills", "the owned picker opens on its move rows")
   refusing:updateFixed({ { type = "navigate", direction = "down" } })
@@ -332,9 +342,8 @@ function T.machine_picker_through_the_production_owner_preserves_result_semantic
   Assert.equal(notice and notice.reason, "hm", "confirming the protected row raises its notice")
   Assert.isNil(refusing:takeResult(), "a protected HM row reports no terminal result")
   Assert.equal(service:partyRevision(), revision, "the notice publishes no revision")
-  refusing:updateFixed({ { type = "cancel" } })
-  Assert.isNil(refusing:status().notice, "acknowledging clears the notice")
   refusing:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.isNil(refusing:status().notice, "moving the cursor clears the notice")
   refusing:updateFixed({ { type = "confirm" } })
   Assert.isNil(refusing:takeResult(), "the first confirm only opens the forget-move confirm")
   refusing:updateFixed({ { type = "confirm" } })

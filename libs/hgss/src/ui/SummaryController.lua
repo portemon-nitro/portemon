@@ -143,7 +143,7 @@ function SummaryController.new(opts)
   end
   local allowReorder = opts.allowReorder
   if allowReorder == nil then
-    allowReorder = true
+    allowReorder = opts.mode == "summary"
   end
   assert(type(allowReorder) == "boolean", "reorder permission must be a boolean")
   local cancellable = opts.allowCancel
@@ -647,6 +647,22 @@ end
 
 ---@param self SummaryController
 local function cancel(self)
+  if self._mode == "move_pick" then
+    -- Retail B always leaves the forget input: it restores the row list
+    -- from the confirmation state or cancels the picker outright, even
+    -- while an HM warning is displayed.
+    if not self._cancellable then
+      return
+    end
+    play(self, EFFECT.cancel)
+    self._notice = nil
+    if self._phase == "picker_confirm" then
+      self._phase = "root"
+      return
+    end
+    terminate(self, { kind = "cancelled" })
+    return
+  end
   if self._notice ~= nil then
     self._notice = nil
     return
@@ -670,14 +686,6 @@ local function cancel(self)
   if self._phase == "ribbon_detail" then
     self._group = "performance"
     beginTransition(self, "ribbonDetail", "close", "ribbon_closing")
-    return
-  end
-  if self._phase == "picker_confirm" then
-    self._phase = "root"
-    return
-  end
-  if self._mode == "move_pick" then
-    terminate(self, { kind = "cancelled" })
     return
   end
   terminate(self, { kind = "return", slot = self._slot })
@@ -807,12 +815,10 @@ end
 
 ---@param self SummaryController
 local function confirmPickerRow(self)
-  if self._notice ~= nil then
-    return
-  end
   local cursor = assert(self._moveSlot, "the picker carries its cursor")
   local request = assert(self._request, "move_pick mode carries its request")
   if self._phase == "picker_confirm" then
+    self._notice = nil
     play(self, EFFECT.decide)
     terminate(self, {
       kind = "move_selected",
@@ -823,6 +829,7 @@ local function confirmPickerRow(self)
     return
   end
   if request.prospectiveMove ~= nil and cursor == 4 then
+    self._notice = nil
     play(self, EFFECT.cancel)
     terminate(self, { kind = "cancelled" })
     return
@@ -833,6 +840,8 @@ local function confirmPickerRow(self)
     self._notice = { reason = "empty", moveSlot = cursor }
     return
   end
+  self._notice = nil
+  play(self, EFFECT.decide)
   local protected = request.protected
   if type(protected) == "table" then
     local reason = protected[cursor + 1]
@@ -841,7 +850,6 @@ local function confirmPickerRow(self)
       return
     end
   end
-  play(self, EFFECT.decide)
   if asksToForget(self) then
     self._phase = "picker_confirm"
     return
@@ -977,6 +985,9 @@ local function turnRibbonPage(self, direction)
   moveRibbonCursor(self, math.min(page * 9 + cursor % 9, count - 1))
 end
 
+-- Retail PokemonSummary_MoveMoveCursor wraps in the movement direction and
+-- skips empty learned slots; the prospective row is always reachable when
+-- the picker previews a move.
 ---@param self SummaryController
 ---@param direction string
 local function navigatePicker(self, direction)
@@ -984,12 +995,35 @@ local function navigatePicker(self, direction)
     return
   end
   local cursor = assert(self._moveSlot, "the picker carries its cursor")
+  local request = assert(self._request, "move_pick mode carries its request")
   local maxRow = pickerMaxRow(self)
-  local next = direction == "down" and math.min(cursor + 1, maxRow) or math.max(cursor - 1, 0)
-  self._moveSlot = next
-  if next ~= cursor then
-    play(self, EFFECT.cursor)
+  local moves = viewMoves(assert(self._view, "picker navigation needs current facts"))
+  local step = direction == "down" and 1 or -1
+  local next = cursor
+  for _ = 1, maxRow + 1 do
+    next = next + step
+    if next < 0 then
+      next = maxRow
+    elseif next > maxRow then
+      next = 0
+    end
+    if next == maxRow and request.prospectiveMove ~= nil then
+      break
+    end
+    local row = moves[next + 1]
+    if row ~= nil and isOccupied(row) then
+      break
+    end
+    if next == cursor then
+      return
+    end
   end
+  if next == cursor then
+    return
+  end
+  self._notice = nil
+  self._moveSlot = next
+  play(self, EFFECT.cursor)
 end
 
 ---@param self SummaryController
@@ -1072,6 +1106,23 @@ local function activateRoot(self, target)
     reconcile(self)
     return
   end
+  if kind == "moveWideRow" then
+    -- The source's confirm-button box: in the forget-move list it selects
+    -- the prospective row and refreshes the readout without leaving the
+    -- screen; the confirm state handles the same box before root input.
+    if self._mode == "move_pick" and self._phase == "root" then
+      local request = assert(self._request, "move_pick mode carries its request")
+      if request.prospectiveMove ~= nil then
+        self._notice = nil
+        self._moveSlot = 4
+        play(self, EFFECT.decide)
+      end
+    end
+    return
+  end
+  if kind == "skillsWideRow" then
+    return
+  end
   if kind == "move" then
     local index = target.index
     if type(index) ~= "number" or index % 1 ~= 0 then
@@ -1083,6 +1134,7 @@ local function activateRoot(self, target)
       return
     end
     if self._mode == "move_pick" then
+      local request = assert(self._request, "move_pick mode carries its request")
       if self._phase == "picker_confirm" then
         if index == self._moveSlot then
           confirmPickerRow(self)
@@ -1091,6 +1143,15 @@ local function activateRoot(self, target)
       end
       local maxRow = pickerMaxRow(self)
       if index > maxRow then
+        return
+      end
+      if request.prospectiveMove ~= nil and index == 4 then
+        self._notice = nil
+        self._moveSlot = 4
+        play(self, EFFECT.decide)
+        return
+      end
+      if not isOccupied(moves[index + 1]) then
         return
       end
       self._moveSlot = index
@@ -1131,7 +1192,13 @@ local function pointerDown(self, event)
     return
   end
   local phase = self._phase
-  if phase ~= "root" and phase ~= "move_detail" and phase ~= "move_reorder" and phase ~= "ribbon_detail" then
+  if
+    phase ~= "root"
+    and phase ~= "picker_confirm"
+    and phase ~= "move_detail"
+    and phase ~= "move_reorder"
+    and phase ~= "ribbon_detail"
+  then
     return
   end
   local layout = assert(self._resolveLayout(), "the summary layout is required for pointer input")
@@ -1142,6 +1209,16 @@ local function pointerDown(self, event)
     return
   end
   self._pressId = event.pointerId
+  if self._phase == "picker_confirm" then
+    -- GetForgetConfirmTouch answers the confirm button (yes) and cancel
+    -- box (back to the forget-move list).
+    if target.kind == "moveWideRow" then
+      confirmPickerRow(self)
+    elseif target.kind == "return" then
+      cancel(self)
+    end
+    return
+  end
   if self._phase ~= "root" then
     -- Nested states answer their Cancel box and, in ribbon detail, the
     -- grid cells and page arrows; other gestures travel through
