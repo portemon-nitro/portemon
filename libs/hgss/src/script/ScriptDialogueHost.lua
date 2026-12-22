@@ -86,6 +86,14 @@ end
 -- lease, never as an unexpanded marker.
 local TRAINER_CLASS_BANK_ID = 730
 local TRAINER_CLASS_INDEFINITE_BANK_ID = 731
+-- Fashion Case name banks: src/message_format.c::BufferFashionName reads
+-- bank 216, BufferFashionNameWithArticle reads bank 217, and
+-- BufferContestBackgroundName reads bank 218, all keyed by source identity.
+local FASHION_NAME_BANK_ID = 216
+local FASHION_NAME_INDEFINITE_BANK_ID = 217
+local FASHION_NAME_MAX_ID = 99
+local BACKGROUND_NAME_BANK_ID = 218
+local BACKGROUND_NAME_MAX_ID = 17
 
 ---@param provider FieldMessageProvider? scoped message bank provider
 ---@param classId unknown evaluated class identity
@@ -124,6 +132,37 @@ local function evaluateTextOperand(operand, world)
     return worldState:getVar(operand.id)
   end
   return operand
+end
+
+-- Fashion Case accessory and contest-background names: the generated bank
+-- message id is the native source identity, so invalid ids are attributed
+-- faults instead of unrelated message reads.
+---@param descriptor table<string, unknown>
+---@param provider FieldMessageProvider? scoped message bank provider
+---@param world table<string, unknown>|nil
+---@param fontDef table<string, unknown>
+---@param bankId integer source message bank
+---@param maximumId integer inclusive source identity bound
+---@param label string diagnostic label
+---@return table<string, unknown> replacementTokens
+local function fashionNameGlyphs(descriptor, provider, world, fontDef, bankId, maximumId, label)
+  local identity = evaluateTextOperand(descriptor.value, world)
+  if type(identity) ~= "number" or identity % 1 ~= 0 or identity < 0 or identity > maximumId then
+    local context = { kind = label, value = identity }
+    ---@cast context Errors.Context
+    Errors.raise(
+      ScriptErrors.SCRIPT_INVALID_REFERENCE,
+      label .. " reads a source identity in 0.." .. maximumId,
+      context
+    )
+  end
+  if provider == nil then
+    local context = { kind = label, value = identity }
+    ---@cast context Errors.Context
+    Errors.raise(ScriptErrors.SCRIPT_SERVICE_MISSING, label .. " requires the message provider", context)
+  end
+  local providerOwner = provider --[[@as FieldMessageProvider]]
+  return scopedNameGlyphs(providerOwner, bankId, identity --[[@as integer]], fontDef)
 end
 
 -- Mon/party text identities. Returns the display string, or nil when the
@@ -443,6 +482,39 @@ local function resolveTextValue(
   end
   if kind == "pokeathlon_course_name" then
     return pokeathlonCourseNameGlyphs(descriptor, provider, world, fontDef)
+  end
+  if kind == "fashion_name" then
+    return fashionNameGlyphs(
+      descriptor,
+      provider,
+      world,
+      fontDef,
+      FASHION_NAME_BANK_ID,
+      FASHION_NAME_MAX_ID,
+      "fashion name"
+    )
+  end
+  if kind == "fashion_name_indefinite" then
+    return fashionNameGlyphs(
+      descriptor,
+      provider,
+      world,
+      fontDef,
+      FASHION_NAME_INDEFINITE_BANK_ID,
+      FASHION_NAME_MAX_ID,
+      "indefinite fashion name"
+    )
+  end
+  if kind == "background_name" then
+    return fashionNameGlyphs(
+      descriptor,
+      provider,
+      world,
+      fontDef,
+      BACKGROUND_NAME_BANK_ID,
+      BACKGROUND_NAME_MAX_ID,
+      "contest background name"
+    )
   end
   if kind == "player_name" then
     return FieldMessageProvider.asciiGlyphTokens(player:name(), fontDef)

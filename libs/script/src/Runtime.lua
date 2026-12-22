@@ -3645,6 +3645,106 @@ HANDLERS.heal_party = handleHealParty
 function HANDLERS.pokemon_center_heal(node, run)
   return blockOnTask(run, "pokemon_center_heal", { count = evalField(node, run, "count") })
 end
+-- Fashion Case inventory and gift operations: operands evaluate before the
+-- injected Fashion Case owner applies its source caps and receipt order;
+-- boolean queries write 1 or 0 and every operation continues in the same tick.
+-- The main chunk sits at LuaJIT's 200-local budget, so these handlers are
+-- declared directly on HANDLERS without main-chunk locals.
+---@class ScriptFashionCaseService
+---@field giveAccessory fun(self: ScriptFashionCaseService, accessory: integer, quantity: integer)
+---@field canGiveAccessory fun(self: ScriptFashionCaseService, accessory: integer, quantity: integer): boolean
+---@field hasAccessoryCount fun(self: ScriptFashionCaseService, accessory: integer, quantity: integer): boolean
+---@field giveContestBackground fun(self: ScriptFashionCaseService, background: integer)
+---@field hasWallpaper fun(self: ScriptFashionCaseService, background: integer): boolean
+---@field takeAccessory fun(self: ScriptFashionCaseService, accessory: integer, quantity: integer)
+---@field getRandomGivableAccessory fun(self: ScriptFashionCaseService, rng: table<string, unknown>): integer
+---@field giftAccessoriesFull fun(self: ScriptFashionCaseService): boolean
+---@field getRandomGiftAccessory fun(self: ScriptFashionCaseService, rng: table<string, unknown>): integer
+---@field hasAllBackdrops fun(self: ScriptFashionCaseService): boolean
+---@field getRandomMissingBackdrop fun(self: ScriptFashionCaseService, rng: table<string, unknown>): integer
+
+function HANDLERS.give_accessory(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  fashion:giveAccessory(evalField(node, run, "accessory"), evalField(node, run, "quantity"))
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.can_give_accessory(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  local allowed = fashion:canGiveAccessory(evalField(node, run, "accessory"), evalField(node, run, "quantity"))
+  semanticsFor(run).writeRef(node.result, allowed and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.has_accessory_count(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  local has = fashion:hasAccessoryCount(evalField(node, run, "accessory"), evalField(node, run, "quantity"))
+  semanticsFor(run).writeRef(node.result, has and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.give_contest_background(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  fashion:giveContestBackground(evalField(node, run, "background"))
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.has_wallpaper(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  local has = fashion:hasWallpaper(evalField(node, run, "background"))
+  semanticsFor(run).writeRef(node.result, has and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.take_fashion_accessory(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  fashion:takeAccessory(evalField(node, run, "accessory"), evalField(node, run, "quantity"))
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.get_random_givable_accessory(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  local rng = assert(requireService(run, "world").rng, "script world requires its RNG")
+  local accessory = fashion:getRandomGivableAccessory(
+    rng --[[@as { nextInt: fun(self: table<string, unknown>, maxExclusive: integer): integer }]]
+  )
+  semanticsFor(run).writeRef(node.result, accessory, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.check_gift_accessories_full(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  local full = fashion:giftAccessoriesFull()
+  semanticsFor(run).writeRef(node.result, full and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.get_random_gift_accessory(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  local rng = assert(requireService(run, "world").rng, "script world requires its RNG")
+  local accessory = fashion:getRandomGiftAccessory(
+    rng --[[@as { nextInt: fun(self: table<string, unknown>, maxExclusive: integer): integer }]]
+  )
+  semanticsFor(run).writeRef(node.result, accessory, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.check_has_all_backdrops(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  local all = fashion:hasAllBackdrops()
+  semanticsFor(run).writeRef(node.result, all and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.get_random_missing_backdrop(node, run)
+  local fashion = requireService(run, "fashionCase") --[[@as ScriptFashionCaseService]]
+  local rng = assert(requireService(run, "world").rng, "script world requires its RNG")
+  local background = fashion:getRandomMissingBackdrop(
+    rng --[[@as { nextInt: fun(self: table<string, unknown>, maxExclusive: integer): integer }]]
+  )
+  semanticsFor(run).writeRef(node.result, background, run)
+  return Runtime.OUTCOME_CONTINUE
+end
 HANDLERS.bag_add_item = handleBagAddItem
 HANDLERS.bag_take_item = handleBagTakeItem
 HANDLERS.bag_has_space = handleBagHasSpace

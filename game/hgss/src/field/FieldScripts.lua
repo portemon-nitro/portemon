@@ -1130,6 +1130,7 @@ function FieldScripts.new(opts)
       followingMon = opts.followingMon,
       celebiCinematic = opts.celebiCinematic,
       legendCutscene = opts.legendCutscene,
+      fashionCase = opts.fashionCase,
       followerInteraction = followerInteractionEngine,
       followerTransition = opts.followerTransition,
       pokemonCenterHeal = opts.pokemonCenterHeal,

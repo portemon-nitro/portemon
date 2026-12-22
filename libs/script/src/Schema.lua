@@ -250,6 +250,9 @@ Schema.TEXT_VALUES = {
   -- floor 0 is the basement, floors 1..6 are 1F..6F.
   dept_store_floor_no = { fields = { floor = { type = "integer", required = true } } },
   pokeathlon_course_name = { fields = { value = { type = "scalar_or_value", required = true } } },
+  fashion_name = { fields = { value = { type = "scalar_or_value", required = true } } },
+  fashion_name_indefinite = { fields = { value = { type = "scalar_or_value", required = true } } },
+  background_name = { fields = { value = { type = "scalar_or_value", required = true } } },
   map_name = { fields = { value = { type = "scalar_or_value", required = true } } },
   easy_chat_word = {
     fields = {
@@ -2058,6 +2061,72 @@ Schema.OPERATIONS = {
       result = { type = "value", required = true },
     },
   },
+  -- Fashion Case inventory operations. Accessory ids 0..99 and contest
+  -- background ids 0..17 are native source identities; the injected Fashion
+  -- Case owner validates them and the source quantity caps. Boolean queries
+  -- write 1 or 0 in the same tick.
+  give_accessory = {
+    fields = {
+      accessory = { type = "scalar_or_value", required = true },
+      quantity = { type = "scalar_or_value", required = true },
+    },
+  },
+  can_give_accessory = {
+    fields = {
+      accessory = { type = "scalar_or_value", required = true },
+      quantity = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  has_accessory_count = {
+    fields = {
+      accessory = { type = "scalar_or_value", required = true },
+      quantity = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  take_fashion_accessory = {
+    fields = {
+      accessory = { type = "scalar_or_value", required = true },
+      quantity = { type = "scalar_or_value", required = true },
+    },
+  },
+  get_random_givable_accessory = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  check_gift_accessories_full = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  get_random_gift_accessory = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  check_has_all_backdrops = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  get_random_missing_backdrop = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  give_contest_background = {
+    fields = {
+      background = { type = "scalar_or_value", required = true },
+    },
+  },
+  has_wallpaper = {
+    fields = {
+      background = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
   apricorn_tree_anim = { fields = { result = { type = "value", required = true } } },
   apricorn_tree_color = { fields = { result = { type = "value", required = true } } },
   apricorn_give = {
@@ -2904,6 +2973,21 @@ Schema.CONSTRUCTORS = {
         signature = "S.pokeathlonCourseName(value)",
         canonical = "text=pokeathlon_course_name",
         notes = "Course-name message for the source course id.",
+      },
+      {
+        signature = "S.fashionName(value)",
+        canonical = "text=fashion_name",
+        notes = "Plain accessory name for source accessory id 0..99.",
+      },
+      {
+        signature = "S.fashionNameIndefinite(value)",
+        canonical = "text=fashion_name_indefinite",
+        notes = "Article-bearing accessory name for source accessory id 0..99.",
+      },
+      {
+        signature = "S.backgroundName(value)",
+        canonical = "text=background_name",
+        notes = "Contest background name for source background id 0..17.",
       },
       {
         signature = "S.gendered(maleMessage, femaleMessage)",
@@ -3971,6 +4055,67 @@ Schema.CONSTRUCTORS = {
         signature = "S.bagGetQuantity(spec)",
         canonical = "op=bag_get_quantity",
         notes = "spec={item,result}.",
+      },
+    },
+  },
+  {
+    section = "Fashion Case constructors",
+    notes = "Fashion Case inventory operations executed through the injected Fashion Case service. Accessory and contest-background operands hold native source identities; boolean results write 1 or 0.",
+    rows = {
+      {
+        signature = "S.giveAccessory(spec)",
+        canonical = "op=give_accessory",
+        notes = "spec={accessory,quantity}; adds up to the source accessory cap.",
+      },
+      {
+        signature = "S.canGiveAccessory(spec)",
+        canonical = "op=can_give_accessory",
+        notes = "spec={accessory,quantity,result}; writes 1 when the addition fits.",
+      },
+      {
+        signature = "S.hasAccessoryCount(spec)",
+        canonical = "op=has_accessory_count",
+        notes = "spec={accessory,quantity,result}; writes 1 when the owned count reaches the threshold.",
+      },
+      {
+        signature = "S.giveContestBackground(spec)",
+        canonical = "op=give_contest_background",
+        notes = "spec={background}; records an unowned contest background's receipt order.",
+      },
+      {
+        signature = "S.hasWallpaper(spec)",
+        canonical = "op=has_wallpaper",
+        notes = "spec={background,result}; writes 1 when the contest background is owned.",
+      },
+      {
+        signature = "S.takeFashionAccessory(spec)",
+        canonical = "op=take_fashion_accessory",
+        notes = "spec={accessory,quantity}; subtracts up to the owned quantity and clears uniques.",
+      },
+      {
+        signature = "S.getRandomGivableAccessory(spec)",
+        canonical = "op=get_random_givable_accessory",
+        notes = "spec={result}; writes a givable accessory 34..49 or 0xFFFF when exhausted.",
+      },
+      {
+        signature = "S.checkGiftAccessoriesFull(spec)",
+        canonical = "op=check_gift_accessories_full",
+        notes = "spec={result}; writes 1 when every source gift accessory is at its cap.",
+      },
+      {
+        signature = "S.getRandomGiftAccessory(spec)",
+        canonical = "op=get_random_gift_accessory",
+        notes = "spec={result}; writes one source gift accessory id.",
+      },
+      {
+        signature = "S.checkHasAllBackdrops(spec)",
+        canonical = "op=check_has_all_backdrops",
+        notes = "spec={result}; writes 1 when backgrounds 0..13 are owned.",
+      },
+      {
+        signature = "S.getRandomMissingBackdrop(spec)",
+        canonical = "op=get_random_missing_backdrop",
+        notes = "spec={result}; writes one missing gift background id 0..13.",
       },
     },
   },

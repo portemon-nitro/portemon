@@ -420,6 +420,18 @@ function M.pokeathlonCourseName(v)
   return text("pokeathlon_course_name", { value = v })
 end
 
+function M.fashionName(v)
+  return text("fashion_name", { value = v })
+end
+
+function M.fashionNameIndefinite(v)
+  return text("fashion_name_indefinite", { value = v })
+end
+
+function M.backgroundName(v)
+  return text("background_name", { value = v })
+end
+
 function M.phoneSetCall(spec)
   assert(type(spec) == "table", "phone call setup spec must be a table")
   return op("phone_set_call", spec)
@@ -1230,6 +1242,42 @@ function M.apricornGive(spec)
 end
 function M.apricornName(spec)
   return op("apricorn_name", spec)
+end
+-- Fashion Case inventory constructors. Each takes the single canonical spec
+-- table named by the schema fields; accessory and background ids are native
+-- source identities.
+function M.giveAccessory(spec)
+  return op("give_accessory", spec)
+end
+function M.canGiveAccessory(spec)
+  return op("can_give_accessory", spec)
+end
+function M.hasAccessoryCount(spec)
+  return op("has_accessory_count", spec)
+end
+function M.giveContestBackground(spec)
+  return op("give_contest_background", spec)
+end
+function M.hasWallpaper(spec)
+  return op("has_wallpaper", spec)
+end
+function M.takeFashionAccessory(spec)
+  return op("take_fashion_accessory", spec)
+end
+function M.getRandomGivableAccessory(spec)
+  return op("get_random_givable_accessory", spec)
+end
+function M.checkGiftAccessoriesFull(spec)
+  return op("check_gift_accessories_full", spec)
+end
+function M.getRandomGiftAccessory(spec)
+  return op("get_random_gift_accessory", spec)
+end
+function M.checkHasAllBackdrops(spec)
+  return op("check_has_all_backdrops", spec)
+end
+function M.getRandomMissingBackdrop(spec)
+  return op("get_random_missing_backdrop", spec)
 end
 function M.unsupported(spec)
   return op("unsupported", spec)

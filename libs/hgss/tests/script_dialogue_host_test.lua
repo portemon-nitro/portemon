@@ -901,6 +901,53 @@ function T.trainer_class_text_releases_its_bank_on_success_and_failure()
   Assert.equal(provider:stats().references, before, "an invalid identity acquires no bank")
 end
 
+function T.fashion_and_background_names_resolve_their_source_banks()
+  local world = {
+    getVar = function(_, id)
+      assert(id == "VAR_FASHION" or id == "VAR_BACKGROUND")
+      return 1
+    end,
+  }
+  local h, provider = trainerTextHost({
+    [542] = substitutionBankMessages(),
+    [216] = nameBankMessages("Red Cap", "Blue Cap"),
+    [217] = nameBankMessages("a Red Cap", "a Blue Cap"),
+    [218] = nameBankMessages("Contest Hall", "Cool Stage"),
+  }, world)
+  local before = provider:stats().references
+  Assert.equal(textAt(h, { text = "fashion_name", value = 0 }), "Red Cap", "accessory 0 reads its plain name")
+  Assert.equal(
+    textAt(h, { text = "fashion_name", value = { value = "var", id = "VAR_FASHION" } }),
+    "Blue Cap",
+    "a variable accessory id resolves through the world"
+  )
+  Assert.equal(
+    textAt(h, { text = "fashion_name_indefinite", value = { value = "var", id = "VAR_FASHION" } }),
+    "a Blue Cap",
+    "the indefinite accessory form reads the article bank"
+  )
+  Assert.equal(textAt(h, { text = "background_name", value = 0 }), "Contest Hall", "background 0 reads its name")
+  Assert.equal(
+    textAt(h, { text = "background_name", value = { value = "var", id = "VAR_BACKGROUND" } }),
+    "Cool Stage",
+    "a variable background id resolves through the world"
+  )
+  Assert.equal(provider:stats().references, before, "resolved fashion names release their bank")
+
+  for _, invalid in ipairs({
+    { text = "fashion_name", value = 100 },
+    { text = "fashion_name_indefinite", value = -1 },
+    { text = "background_name", value = 18 },
+  }) do
+    local err = Assert.throws(function()
+      textAt(h, invalid)
+    end)
+    Assert.isTrue(Errors.is(err), "an invalid fashion identity is an attributed fault")
+    Assert.equal(err.code, "SCRIPT_INVALID_REFERENCE")
+  end
+  Assert.equal(provider:stats().references, before, "invalid fashion identities acquire no bank")
+end
+
 function T.item_text_with_an_unknown_native_identity_faults()
   local withItems = itemTextHost()
   local err = Assert.throws(function()

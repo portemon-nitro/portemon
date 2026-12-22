@@ -3065,6 +3065,9 @@ return {
       },
     },
     [403] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_GiveAccessory",
       widths = {
         [1] = 2,
@@ -3072,6 +3075,9 @@ return {
       },
     },
     [404] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_CanGiveAccessory",
       widths = {
         [1] = 2,
@@ -3080,6 +3086,9 @@ return {
       },
     },
     [405] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_HasAccessoryCount",
       widths = {
         [1] = 2,
@@ -3088,12 +3097,18 @@ return {
       },
     },
     [406] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_GiveContestBackground",
       widths = {
         [1] = 2,
       },
     },
     [407] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_HasWallpaper",
       widths = {
         [1] = 2,
@@ -4009,6 +4024,9 @@ return {
       },
     },
     [516] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_BufferFashionName",
       widths = {
         [1] = 1,
@@ -4085,6 +4103,9 @@ return {
       },
     },
     [526] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_GetRandomGivableAccessory",
       widths = {
         [1] = 2,
@@ -4121,6 +4142,8 @@ return {
       },
     },
     [531] = {
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_BufferBackgroundName",
       widths = {
         [1] = 1,
@@ -4165,6 +4188,9 @@ return {
       },
     },
     [536] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_TakeFashionAccessory",
       widths = {
         [1] = 2,
@@ -6460,24 +6486,36 @@ return {
       },
     },
     [830] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_CheckGiftAccessoriesFull",
       widths = {
         [1] = 2,
       },
     },
     [831] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_GetRandomGiftAccessory",
       widths = {
         [1] = 2,
       },
     },
     [832] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_CheckHasAllBackdrops",
       widths = {
         [1] = 2,
       },
     },
     [833] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_GetRandomMissingBackdrop",
       widths = {
         [1] = 2,
@@ -6598,6 +6636,9 @@ return {
       },
     },
     [848] = {
+      classification = "continue_same_tick",
+      feature = "fashion",
+      disposition = "supported",
       name = "ScrCmd_BufferFashionNameIndef",
       widths = {
         [1] = 1,

@@ -50,8 +50,9 @@ function T.unpublished_candidate_carries_empty_validated_mons_state()
     MonsSave.validate(bucket, CatalogFixture.domainContext(catalog)),
     "the unpublished bucket validates before any save"
   )
-  Assert.equal(fresh.fashionCase.schema, "hgss-fashion-case-v1")
+  Assert.equal(fresh.fashionCase.schema, "hgss-fashion-case-v2")
   Assert.equal(#fresh.fashionCase.counts, 100)
+  Assert.equal(#fresh.fashionCase.wallpapers, 18)
   Assert.deepEqual(
     fresh.sysInfo,
     require("libs.hgss.src.save.SysInfoState").empty(),

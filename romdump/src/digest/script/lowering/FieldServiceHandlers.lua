@@ -1023,6 +1023,107 @@ function FieldServiceHandlers.bugContestRegistered(ins)
   }
 end
 
+-- The Fashion Case inventory family (src/scrcmd_c.c::ScrCmd_GiveAccessory,
+-- ScrCmd_CanGiveAccessory, ScrCmd_HasAccessoryCount,
+-- ScrCmd_GiveContestBackground, ScrCmd_HasWallpaper): accessory ids,
+-- quantities and contest-background ids are read through ScriptGetVar,
+-- and the three query commands write their evaluated result pointer in the
+-- same tick.
+function FieldServiceHandlers.giveAccessory(ins)
+  return {
+    op = "give_accessory",
+    accessory = Operands.varRef(ins.operands[1]),
+    quantity = Operands.varRef(ins.operands[2]),
+  }
+end
+
+function FieldServiceHandlers.canGiveAccessory(ins)
+  return {
+    op = "can_give_accessory",
+    accessory = Operands.varRef(ins.operands[1]),
+    quantity = Operands.varRef(ins.operands[2]),
+    result = Operands.varRef(ins.operands[3]),
+  }
+end
+
+function FieldServiceHandlers.hasAccessoryCount(ins)
+  return {
+    op = "has_accessory_count",
+    accessory = Operands.varRef(ins.operands[1]),
+    quantity = Operands.varRef(ins.operands[2]),
+    result = Operands.varRef(ins.operands[3]),
+  }
+end
+
+function FieldServiceHandlers.giveContestBackground(ins)
+  return { op = "give_contest_background", background = Operands.varRef(ins.operands[1]) }
+end
+
+function FieldServiceHandlers.hasWallpaper(ins)
+  return {
+    op = "has_wallpaper",
+    background = Operands.varRef(ins.operands[1]),
+    result = Operands.varRef(ins.operands[2]),
+  }
+end
+
+function FieldServiceHandlers.bufferFashionName(ins)
+  return {
+    op = "buffer_text",
+    slot = Operands.operandValue(ins.operands[1]),
+    value = { text = "fashion_name", value = Operands.varRef(ins.operands[2]) },
+  }
+end
+
+function FieldServiceHandlers.bufferFashionNameIndef(ins)
+  return {
+    op = "buffer_text",
+    slot = Operands.operandValue(ins.operands[1]),
+    value = { text = "fashion_name_indefinite", value = Operands.varRef(ins.operands[2]) },
+  }
+end
+
+function FieldServiceHandlers.bufferBackgroundName(ins)
+  return {
+    steps = {
+      {
+        op = "buffer_text",
+        slot = Operands.operandValue(ins.operands[1]),
+        value = { text = "background_name", value = Operands.varRef(ins.operands[2]) },
+      },
+      { op = "yield_tick" },
+    },
+  }
+end
+
+function FieldServiceHandlers.takeFashionAccessory(ins)
+  return {
+    op = "take_fashion_accessory",
+    accessory = Operands.varRef(ins.operands[1]),
+    quantity = Operands.varRef(ins.operands[2]),
+  }
+end
+
+function FieldServiceHandlers.getRandomGivableAccessory(ins)
+  return { op = "get_random_givable_accessory", result = Operands.varRef(ins.operands[1]) }
+end
+
+function FieldServiceHandlers.checkGiftAccessoriesFull(ins)
+  return { op = "check_gift_accessories_full", result = Operands.varRef(ins.operands[1]) }
+end
+
+function FieldServiceHandlers.getRandomGiftAccessory(ins)
+  return { op = "get_random_gift_accessory", result = Operands.varRef(ins.operands[1]) }
+end
+
+function FieldServiceHandlers.checkHasAllBackdrops(ins)
+  return { op = "check_has_all_backdrops", result = Operands.varRef(ins.operands[1]) }
+end
+
+function FieldServiceHandlers.getRandomMissingBackdrop(ins)
+  return { op = "get_random_missing_backdrop", result = Operands.varRef(ins.operands[1]) }
+end
+
 function FieldServiceHandlers.bankOrWalletIsFull(ins)
   return {
     op = "bank_overflow_check",
