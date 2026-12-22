@@ -187,6 +187,45 @@ function T.the_cancel_row_prints_as_a_list_row_without_its_own_outline()
   )
 end
 
+function T.draws_right_aligned_values_after_their_labels()
+  local resolved = MenuLayout.resolve({
+    topology = ScreenTopology.oneDisplay({
+      id = "main",
+      rect = { x = 0, y = 0, width = 256, height = 192 },
+      role = "world",
+      touch = false,
+    }),
+    menu = {
+      items = {
+        { text = "FLAMETHROWER\n10,000 Coins", value = 0 },
+        { text = "SILK SCARF\n1,000 Coins", value = 1 },
+      },
+      selectedIndex = 0,
+    },
+    measureText = function(text)
+      return #text * 6
+    end,
+  })
+  local graphics = fakeGraphics()
+  renderer(graphics):draw({ status = { selectedIndex = 0 }, layout = resolved }, FRAME_INDEX)
+  local textCalls = callsOfKind(graphics, "text")
+  Assert.equal(#textCalls, 4, "each valued row paints its label and its right-aligned value")
+  local byText = {}
+  for _, call in ipairs(textCalls) do
+    byText[call.text] = call
+  end
+  Assert.equal(byText["FLAMETHROWER"].x, resolved.rows[1].labelRect.x)
+  Assert.equal(byText["SILK SCARF"].x, resolved.rows[2].labelRect.x)
+  local firstValue, secondValue = byText["10,000 Coins"], byText["1,000 Coins"]
+  Assert.notNil(firstValue)
+  Assert.notNil(secondValue)
+  Assert.equal(firstValue.x + #firstValue.text * 6, secondValue.x + #secondValue.text * 6, "values share one right edge")
+  Assert.equal(firstValue.x, resolved.rows[1].valueX)
+  Assert.equal(firstValue.y, resolved.rows[1].valueRect.y)
+  Assert.equal(secondValue.x, resolved.rows[2].valueX)
+  Assert.equal(secondValue.y, resolved.rows[2].valueRect.y)
+end
+
 function T.rejects_a_presentation_selection_outside_the_resolved_layout()
   local resolved = layout(2, false)
   local graphics = fakeGraphics()

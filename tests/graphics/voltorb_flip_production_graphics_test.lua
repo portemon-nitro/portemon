@@ -873,6 +873,51 @@ local function verifyJourney(scope, versionId)
     local backSource = sourceImage(cacheFs, manifest.cards.shared.back.path)
     assertSourceRegionMatches(boardFrame, boardPlacement, 8, 8, backSource, 0, 0, 24, 24, "the first card back")
     backSource:release()
+    local memoFrame = assert(manifest.animations.main[5].frames[1], "the memo plate frame exists")
+    local quitFrame = assert(manifest.animations.main[2].frames[1], "the quit plate frame exists")
+    local cursorFrame = assert(manifest.animations.cursor[2][18].frames[1], "the board cursor frame exists")
+    local memoPlateSource = sourceImage(cacheFs, memoFrame.path)
+    local quitPlateSource = sourceImage(cacheFs, quitFrame.path)
+    local cursorSource = sourceImage(cacheFs, cursorFrame.path)
+    assertSourceRegionMatches(
+      boardFrame,
+      boardPlacement,
+      192,
+      8,
+      memoPlateSource,
+      0,
+      0,
+      64,
+      24,
+      "the memo button plate top at 192,8"
+    )
+    assertSourceRegionMatches(
+      boardFrame,
+      boardPlacement,
+      192,
+      160,
+      quitPlateSource,
+      0,
+      0,
+      64,
+      8,
+      "the quit button plate top at 192,160"
+    )
+    assertSourceRegionMatches(
+      boardFrame,
+      boardPlacement,
+      0,
+      0,
+      cursorSource,
+      0,
+      0,
+      cursorFrame.width,
+      cursorFrame.height,
+      "the board cursor around card 0"
+    )
+    memoPlateSource:release()
+    quitPlateSource:release()
+    cursorSource:release()
 
     -- Memo: open the panel, mark the first card, and close it again,
     -- entirely through board input.
@@ -945,6 +990,22 @@ local function verifyJourney(scope, versionId)
             lost = true
             break
           end
+          advanceUntil(state, "the flip effect finishes before the card front is compared", function()
+            local sprites = type(viewOf(state).sprites) == "table" and viewOf(state).sprites or nil
+            local effect = sprites ~= nil and sprites.flipEffect or nil
+            if type(effect) ~= "table" then
+              return true
+            end
+            local sequence = manifest.animations.main[effect.seq]
+            if type(sequence) ~= "table" then
+              return true
+            end
+            local total = 0
+            for _, frame in ipairs(sequence.frames) do
+              total = total + (frame.duration or 1)
+            end
+            return (effect.ticks or 0) >= total
+          end, 480)
           local settled = viewOf(state)
           local frontSource = sourceImage(cacheFs, manifest.cards.faces[outcome.face].front.path)
           assertSourceRegionMatches(

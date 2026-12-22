@@ -168,6 +168,7 @@ end
 ---@field menus integer[] zero-based menu rows in the order the script opens them
 ---@field answers integer[]? Yes/No answers in order: 0 yes, 1 no
 ---@field onFirstMenu fun(game: table)? observed before the first menu row is clicked
+---@field onMenu fun(game: table, menuIndex: integer)? observed before each menu row is clicked
 ---@field maxTicks integer?
 
 -- Drives one prize-counter script the way a player does: dismiss printed
@@ -177,6 +178,36 @@ end
 ---@param scriptId string
 ---@param plan PrizeDrivePlan
 ---@return integer[] the printed message ids in order
+-- Resolves one visible menu row by its zero-based source index.
+---@param layout table
+---@param itemIndex integer
+---@return table
+local function menuRow(layout, itemIndex)
+  for _, row in ipairs(layout.rows) do
+    if row.itemIndex == itemIndex then
+      return row
+    end
+  end
+  error("the menu layout has no visible row " .. tostring(itemIndex), 0)
+end
+
+-- The production prize rows split each name from its right-aligned coin
+-- price column; every valued row shares the same value cell and right edge.
+---@param game table
+---@param itemIndex integer
+---@return table layout
+local function assertValuedMenuRow(game, itemIndex)
+  local layout = assert(game:snapshot().menu.layout, "the prize rows expose their production layout")
+  local row = menuRow(layout, itemIndex)
+  Assert.notNil(row.valueRect, "prize row " .. tostring(itemIndex) .. " reserves a value cell")
+  Assert.equal(
+    row.labelRect.x + row.labelRect.width,
+    row.valueRect.x - 8,
+    "prize row " .. tostring(itemIndex) .. " keeps a tile gap after the label cell"
+  )
+  return layout
+end
+
 local function drivePrize(game, scriptId, plan)
   local printed = {}
   local lastPrinted = nil
@@ -207,6 +238,9 @@ local function drivePrize(game, scriptId, plan)
       local row = assert(plan.menus[menuIndex], "the prize script opens an unplanned menu")
       if menuIndex == 1 and plan.onFirstMenu ~= nil then
         plan.onFirstMenu(game)
+      end
+      if plan.onMenu ~= nil then
+        plan.onMenu(game, menuIndex)
       end
       clickMenuRow(game, row)
     elseif snapshot.dialogue.modal then
@@ -338,6 +372,28 @@ function T.tests.goldenrod_sells_a_tm_at_its_exact_price()
           Assert.isTrue(shown.visible, "the prize script opens the points window")
           Assert.equal(shown.displayedValue, 2000, "the points window shows the seeded balance")
         end,
+        onMenu = function(inner, menuIndex)
+          if menuIndex ~= 2 then
+            return
+          end
+          local layout = assertValuedMenuRow(inner, 0)
+          local first = menuRow(layout, 0)
+          for itemIndex = 0, 5 do
+            local row = menuRow(layout, itemIndex)
+            local value = assert(layout.itemValues[itemIndex], "the prize row carries its display value")
+            Assert.equal(row.valueRect.x, first.valueRect.x, "the prize rows share one value column")
+            Assert.equal(
+              row.valueRect.x + row.valueRect.width,
+              first.valueRect.x + first.valueRect.width,
+              "the prize values share one right edge"
+            )
+            Assert.isTrue(row.valueX >= row.valueRect.x, "the price fits its value cell")
+            Assert.isTrue(row.valueX < row.valueRect.x + row.valueRect.width, "the right-aligned price starts inside its cell")
+            Assert.isNil(value:find("[\r\n\f]"), "the price column carries no raw line break")
+            Assert.isNil(value:find("{CURSOR_X", 1, true), "the price column carries no source cursor marker")
+            Assert.isNil(layout.itemTexts[itemIndex]:find("{CURSOR_X", 1, true), "the name column carries no source cursor marker")
+          end
+        end,
       })
       Assert.equal(coins(game), 0, "the exact-price TM spend leaves no coins")
       Assert.equal(game.runtime.bagService:quantity("TM90"), 1, "the TM reaches the Bag exactly once")
@@ -396,7 +452,23 @@ function T.tests.goldenrod_sells_its_edition_species_at_level_fifteen()
         GOLDENROD_MONS_SCRIPT,
         "the mon clerk's script answers, got " .. tostring(game:interaction().scriptId)
       )
-      drivePrize(game, GOLDENROD_MONS_SCRIPT, { menus = { 1, 3 }, answers = { 0 } })
+      drivePrize(game, GOLDENROD_MONS_SCRIPT, {
+        menus = { 1, 3 },
+        answers = { 0 },
+        onMenu = function(inner, menuIndex)
+          if menuIndex ~= 1 then
+            return
+          end
+          local layout = assertValuedMenuRow(inner, 0)
+          local first = menuRow(layout, 0)
+          local label, value = layout.itemTexts[0], assert(layout.itemValues[0], "the prize mon row carries its display value")
+          Assert.isTrue(#label > 0 and #value > 0, "the source cursor column splits name and price")
+          Assert.isNil(label:find("{CURSOR_X", 1, true), "the name column carries no source cursor marker")
+          Assert.isNil(value:find("{CURSOR_X", 1, true), "the price column carries no source cursor marker")
+          Assert.isTrue(first.valueX >= first.valueRect.x, "the prize mon value fits its cell")
+          Assert.isTrue(first.valueX < first.valueRect.x + first.valueRect.width, "the shorter price is right-aligned")
+        end,
+      })
       Assert.equal(coins(game), 0, "the mon spend leaves no coins")
       local mons = assert(game.runtime.monService, "the field runtime owns its mon service")
       Assert.equal(mons:partyCount(), partyBefore + 1, "the prize mon joins the party once")

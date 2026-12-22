@@ -310,10 +310,13 @@ local function drawRecord(graphics, images, record, frame, scale, nativeX, nativ
     "a card game paint record carries its borrowed lease"
   )
   local origin = type(record.origin) == "table" and record.origin or { x = 0, y = 0 }
+  -- A raster image is cropped to the cell bounding box; origin is the
+  -- box's signed top-left in cell-local coordinates, so the image lands
+  -- at anchor + origin.
   lease:draw(
     graphics,
-    frame.x + (nativeX - (origin.x or 0)) * scale,
-    frame.y + (nativeY - (origin.y or 0)) * scale,
+    frame.x + (nativeX + (origin.x or 0)) * scale,
+    frame.y + (nativeY + (origin.y or 0)) * scale,
     0,
     scale,
     scale
@@ -1257,8 +1260,6 @@ function VoltorbFlipInterface.paint(graphics, assets, view, plan)
           )
         end)
       end
-      sideLabel(WINDOW_TEMPLATES[2], inner.memoOpen == true and 7 or 6, "memoSide", 192, 8)
-      sideLabel(WINDOW_TEMPLATES[3], 8, "quitSide", 192, 160)
       -- The hint totals ride the board screen outside the card grid: two
       -- points digits and one voltorb digit per row and column, at the
       -- source tile anchors. They draw whenever the view carries hint
@@ -1377,6 +1378,10 @@ function VoltorbFlipInterface.paint(graphics, assets, view, plan)
       if type(sprites.quitIcon) == "table" then
         drawAnchoredSprite(sprites.quitIcon, mainSequence(manifest, sprites.quitIcon.seq), true, 0, 0, false)
       end
+      -- The button labels are BG text over the OBJ button plates; paint
+      -- them after the plates so the opaque plate art never hides them.
+      sideLabel(WINDOW_TEMPLATES[2], inner.memoOpen == true and 7 or 6, "memoSide", 192, 8)
+      sideLabel(WINDOW_TEMPLATES[3], 8, "quitSide", 192, 160)
       if type(sprites.flipEffect) == "table" then
         local effect = sprites.flipEffect
         local effectSequence = mainSequence(manifest, effect.seq)

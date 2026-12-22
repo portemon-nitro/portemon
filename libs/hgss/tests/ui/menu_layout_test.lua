@@ -437,6 +437,78 @@ function T.list_labels_fold_line_breaks_to_spaces()
   Assert.equal(layout.itemTexts[2], "WITHDRAW POKEMON")
 end
 
+function T.valued_rows_split_name_and_right_aligned_value_columns()
+  local items = {
+    { text = "FLAMETHROWER\n10,000 Coins" },
+    {
+      text = {
+        text = "ABRA200 Coins",
+        tokens = {
+          { kind = "glyph", code = 1, text = "A" },
+          { kind = "glyph", code = 2, text = "B" },
+          { kind = "glyph", code = 3, text = "R" },
+          { kind = "glyph", code = 4, text = "A" },
+          { kind = "unsupported_control", control = 0x0203, args = { 103 } },
+          { kind = "glyph", code = 5, text = "2" },
+          { kind = "glyph", code = 6, text = "0" },
+          { kind = "glyph", code = 7, text = "0" },
+          { kind = "glyph", code = 8, text = " " },
+          { kind = "glyph", code = 9, text = "C" },
+          { kind = "glyph", code = 10, text = "o" },
+          { kind = "glyph", code = 11, text = "i" },
+          { kind = "glyph", code = 12, text = "n" },
+          { kind = "glyph", code = 13, text = "s" },
+        },
+      },
+    },
+    { text = "POKéMON\nDEFEATED" },
+  }
+  local measured = {}
+  local function measure(text)
+    Assert.isNil(text:find("[\r\n\f]"), "measurement never sees a raw break: " .. string.format("%q", text))
+    measured[#measured + 1] = text
+    return #text * 6
+  end
+  local layout = resolve({
+    topology = topology(256, 192),
+    menu = { items = items, selectedIndex = 0 },
+    measureText = measure,
+  })
+  Assert.equal(layout.itemTexts[0], "FLAMETHROWER")
+  Assert.equal(layout.itemValues[0], "10,000 Coins")
+  Assert.equal(layout.itemTexts[1], "ABRA")
+  Assert.equal(layout.itemValues[1], "200 Coins")
+  Assert.equal(layout.itemTexts[2], "POKéMON DEFEATED", "non-value continuations stay one folded label")
+  Assert.isNil(layout.itemValues[2])
+  local byIndex = {}
+  for _, row in ipairs(layout.rows) do
+    byIndex[row.itemIndex] = row
+  end
+  local first, second, plain = byIndex[0], byIndex[1], byIndex[2]
+  Assert.notNil(first.valueRect, "line-break valued rows reserve a value cell")
+  Assert.notNil(second.valueRect, "cursor-column valued rows reserve a value cell")
+  Assert.isNil(plain.valueRect, "unvalued rows keep the single label cell")
+  local rightEdge = first.valueRect.x + first.valueRect.width
+  Assert.equal(second.valueRect.x, first.valueRect.x, "valued rows share one value column")
+  Assert.equal(second.valueRect.x + second.valueRect.width, rightEdge)
+  Assert.equal(first.valueX + #layout.itemValues[0] * 6, rightEdge, "the line-break value is right-aligned")
+  Assert.equal(second.valueX + #layout.itemValues[1] * 6, rightEdge, "the cursor-column value is right-aligned")
+  Assert.isTrue(
+    first.valueX >= first.labelRect.x + #layout.itemTexts[0] * 6 + 8,
+    "the longest name keeps a tile of padding before the right-aligned value"
+  )
+  Assert.isTrue(
+    second.valueX >= second.labelRect.x + #layout.itemTexts[1] * 6 + 8,
+    "every valued row keeps at least the tile padding between name and value"
+  )
+  Assert.equal(first.valueRect.x - (first.labelRect.x + first.labelRect.width), 8, "the value cell reserves the tile gap")
+  local multichoice = resolve({
+    topology = topology(256, 192),
+    menu = { kind = "multichoice", tileX = 4, tileY = 4, items = { { text = "Yes" } } },
+  })
+  Assert.deepEqual(multichoice.itemValues, {}, "multichoice windows carry no trailing value column")
+end
+
 function T.rejects_malformed_menu_input()
   Assert.throws(function()
     resolve({ topology = topology(256, 192), menu = menu(0) })

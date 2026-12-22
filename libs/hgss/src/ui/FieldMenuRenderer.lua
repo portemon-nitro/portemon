@@ -34,8 +34,9 @@ local function assertPresentation(presentation, frameIndex)
       and layout.itemCount % 1 == 0
       and layout.itemCount >= 0
       and type(layout.rows) == "table"
-      and type(layout.itemTexts) == "table",
-    "resolved layout requires item geometry and text"
+      and type(layout.itemTexts) == "table"
+      and type(layout.itemValues) == "table",
+    "resolved layout requires item geometry, text, and values"
   )
   assert(
     status.selectedIndex % 1 == 0 and status.selectedIndex >= 0 and status.selectedIndex < layout.itemCount,
@@ -85,6 +86,14 @@ function FieldMenuRenderer:_drawList(status, layout, frameIndex)
         row.labelRect.y,
         palette
       )
+      if row.valueRect ~= nil then
+        self._text:drawTextWithPalette(
+          assert(layout.itemValues[row.itemIndex], "resolved layout item value is missing"),
+          row.valueX,
+          row.valueRect.y,
+          palette
+        )
+      end
     end
   end)
   -- The cancel target is the list's trailing row, printed like any other

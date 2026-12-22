@@ -2321,10 +2321,12 @@ function FieldState:_drawMoneyBox(resources)
   end)
 end
 
--- The source points window paints its own 10x2-tile frame at the source tile
--- position on the main display; its one row is the expanded message the last
--- show/update captured, right-aligned inside the frame
--- (PointsBox_Update draws `80 - width`).
+-- The points window paints its 10x2-tile content row inside the shared
+-- symmetric application/menu frame at the native top-left corner: the frame
+-- reserves its exterior insets outside the content box, so anchoring the
+-- framed box at (0, 0) places the content at those insets. The one row is the
+-- expanded message the last show/update captured, right-aligned inside the
+-- frame (PointsBox_Update draws `80 - width`).
 ---@param resources FieldPresentationResources
 function FieldState:_drawPointsBox(resources)
   local runtime = assert(self.runtime, "field presentation needs its runtime")
@@ -2341,12 +2343,8 @@ function FieldState:_drawPointsBox(resources)
   if windowRenderer == nil or textRenderer == nil then
     return
   end
-  local tileX = assert(snapshot.tileX, "an open points window carries its source column")
-  local tileY = assert(snapshot.tileY, "an open points window carries its source row")
   local text = assert(snapshot.text, "an open points window carries its value row")
   local viewport = assert(runtime.viewport, "field presentation needs its viewport")
-  -- The points window shares the floor window's main-display placement, so its
-  -- source tile coordinates land on the source field tiles at any scale.
   local placement = assert(
     runtime:fieldUiPlacement(
       assert(viewport.referenceFrame, "the points window draws in the canonical field frame"),
@@ -2356,12 +2354,20 @@ function FieldState:_drawPointsBox(resources)
     "the points window needs its resolved interface placement"
   )
   local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
-  local box = { x = tileX * 8, y = tileY * 8, width = FieldPointsBox.WIDTH, height = FieldPointsBox.HEIGHT }
+  local insets = ApplicationLayout.applicationFrameInsets()
+  local box = {
+    x = insets.left,
+    y = insets.top,
+    width = FieldPointsBox.WIDTH,
+    height = FieldPointsBox.HEIGHT,
+  }
   local textWidth = textRenderer:textWidth(text) or 0
   local background = textRenderer:windowBackgroundColor()
   local lg = love.graphics
   LogicalSurface.draw(lg, placement, function()
-    windowRenderer:drawWindow(box, frameIndex, background)
+    lg.setColor(background[1], background[2], background[3], background[4] or 1)
+    lg.rectangle("fill", box.x, box.y, box.width, box.height)
+    windowRenderer:drawApplicationFrame(box, frameIndex)
     textRenderer:drawText(text, box.x + FieldPointsBox.WIDTH - textWidth, box.y)
   end)
 end

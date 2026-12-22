@@ -232,6 +232,11 @@ local function controlLabel(token)
   return token.name or (token.control and string.format("0x%04X", token.control) or tostring(token.kind))
 end
 
+local function isInlineCursorControl(token)
+  return token.kind == "unsupported_control"
+    and (token.control == FieldMessageText.CURSOR_X or token.control == FieldMessageText.CURSOR_Y)
+end
+
 -- Prepares printer-control state on an expanded runtime token stream: a pure
 -- left-to-right pass that annotates every glyph with the effective colorIndex
 -- (default 0; COLOR 0..6 selects a variant, 100..106 saves one for later, and
@@ -360,16 +365,12 @@ local function prepareControls(template, tokens)
         token,
         controlLabel(token) .. " has no playback semantics in this build"
       )
-    elseif
-      token.kind == "unsupported_control"
-      and (token.control == FieldMessageText.CURSOR_X or token.control == FieldMessageText.CURSOR_Y)
-    then
-      -- The source's inline cursor offsets place later glyphs inside a shared
-      -- multi-column row (the standard bank's parent rows put the level after
-      -- the nickname). This port's line printer draws one left-aligned line
-      -- per message, so the offset carries no playback meaning here: the
-      -- control is consumed instead of faulting, and the glyphs it precedes
-      -- keep their source order.
+    elseif isInlineCursorControl(token) then
+      -- The source's inline cursor offsets pin a second column inside one row
+      -- (the standard bank's parent rows and the Game Corner prize rows). The
+      -- line printer draws non-glyph tokens zero-width, so keep the marker in
+      -- the prepared stream for column layout instead of faulting.
+      out[#out + 1] = token
     elseif token.kind == "unsupported_control" then
       controlFault(
         FieldMessageProvider.MESSAGE_CONTROL_UNSUPPORTED,
@@ -413,10 +414,16 @@ function FieldMessageProvider:format(template, context, resolvers)
     end
   end
   local prepared = prepareControls(template, expanded)
+  local textTokens = {}
+  for _, token in ipairs(prepared) do
+    if not isInlineCursorControl(token) then
+      textTokens[#textTokens + 1] = token
+    end
+  end
   return {
     bankId = template.bankId,
     messageId = template.messageId,
-    text = FieldMessageText.tokensToText(prepared),
+    text = FieldMessageText.tokensToText(textTokens),
     tokens = prepared,
     hadUnresolvedSubstitutions = hadUnresolved,
   }

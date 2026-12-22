@@ -505,9 +505,9 @@ function T.unsupported_printer_controls_are_typed_rejections()
       raw = { 0xFFFE, 0xFF02, 2, 1, 0 },
       label = "UNK_FF02",
     },
-    -- The inline cursor offsets (CURSOR_X/CURSOR_Y) are the one consumed
-    -- family: this port's line printer has no mid-line offset, so it drops the
-    -- control instead of faulting (see the dedicated row-rendering case).
+    -- The inline cursor offsets (CURSOR_X/CURSOR_Y) are the one zero-width
+    -- marker family: the printer keeps them in the prepared stream for column
+    -- layout instead of faulting (see the dedicated cursor case).
     {
       kind = "unsupported_control",
       control = 0x0707,
@@ -606,27 +606,33 @@ function T.formatting_is_immutable_across_reuse()
   end
 end
 
--- The standard menu bank's parent rows place their level text with an inline
--- cursor offset ({CURSOR_X 90}); this port's line printer draws one
--- left-aligned line per message, so the control is consumed instead of
--- faulting and every glyph keeps its source order.
-function T.inline_cursor_offsets_are_consumed_by_the_line_printer()
+-- The standard menu bank's parent rows and the Game Corner prize rows place
+-- a second column with inline cursor offsets ({CURSOR_X 90}); the line printer
+-- keeps the markers in the prepared token stream for column layout while the
+-- flat display text stays glyph-only.
+function T.inline_cursor_offsets_are_kept_for_column_layout_without_faulting()
   local tokens = {
     { kind = "glyph", code = 0x012B, raw = { 0x012B }, text = "A" },
     { kind = "unsupported_control", control = 0x0203, args = { 90 }, raw = { 0x0203, 90 } },
     { kind = "glyph", code = 0x012C, raw = { 0x012C }, text = "B" },
+    { kind = "unsupported_control", control = 0x0204, args = { 40 }, raw = { 0x0204, 40 } },
+    { kind = "glyph", code = 0x012D, raw = { 0x012D }, text = "C" },
     { kind = "eos", raw = { 0xFFFF } },
   }
   local provider = providerWith(cacheWith({}))
   local formatted = provider:format({ bankId = 191, messageId = 136, tokens = tokens }, {})
   Assert.isFalse(formatted.hadUnresolvedSubstitutions)
-  local texts = {}
+  Assert.equal(formatted.text, "ABC", "the display text omits cursor markers")
+  local texts, cursors = {}, {}
   for _, token in ipairs(formatted.tokens) do
     if token.kind == "glyph" then
       texts[#texts + 1] = token.text
+    elseif token.kind == "unsupported_control" then
+      cursors[#cursors + 1] = token.control
     end
   end
-  Assert.deepEqual(texts, { "A", "B" }, "the offset leaves no fault and keeps the glyph order")
+  Assert.deepEqual(texts, { "A", "B", "C" }, "the offsets leave no fault and keep the glyph order")
+  Assert.deepEqual(cursors, { FieldMessageText.CURSOR_X, FieldMessageText.CURSOR_Y }, "cursor markers stay in the prepared stream")
 end
 
 return { tests = T }

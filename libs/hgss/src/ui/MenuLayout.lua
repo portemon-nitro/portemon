@@ -3,6 +3,7 @@
 -- of the central 4:3 region of the selected surface. It is deliberately pure:
 -- text measurement, rendering, and input dispatch remain outside this module.
 
+local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local ListSurface = require("libs.ui.src.ListSurface")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
@@ -20,6 +21,7 @@ local ROW_HEIGHT = 16
 local ROW_EXTENT = ROW_HEIGHT + 6
 local TILE = 8
 local EDGE_PADDING = 4
+local VALUE_COLUMN_GAP = TILE
 local MIN_SURFACE_WIDTH = 64
 
 local function isFiniteNumber(value)
@@ -86,17 +88,55 @@ local function foldLineBreaks(text)
   return text:gsub("\r\n", " "):gsub("[\r\n\f]", " ")
 end
 
-local function itemText(item)
+local function plainItemText(item)
   if type(item.label) == "string" then
-    return foldLineBreaks(item.label)
+    return item.label
   end
   if type(item.text) == "string" then
-    return foldLineBreaks(item.text)
+    return item.text
   end
   if type(item.text) == "table" and type(item.text.text) == "string" then
-    return foldLineBreaks(item.text.text)
+    return item.text.text
   end
   return ""
+end
+
+local function itemText(item)
+  return foldLineBreaks(plainItemText(item))
+end
+
+-- A source list row may carry a display value in a second column. The prize
+-- item messages separate name and price with a line break, and the prize-mon
+-- messages pin the price with CURSOR_X. Keep that trailing value as its own
+-- right-aligned column; a wrapped label whose continuation does not begin
+-- with a digit (POKéMON\nDEFEATED) remains one folded label.
+local function itemContent(item)
+  local tokens = type(item.text) == "table" and item.text.tokens or nil
+  if type(tokens) == "table" then
+    for index, token in ipairs(tokens) do
+      if token.kind == "unsupported_control" and token.control == FieldMessageText.CURSOR_X then
+        local before, after = {}, {}
+        for cursor = 1, index - 1 do
+          before[#before + 1] = tokens[cursor]
+        end
+        for cursor = index + 1, #tokens do
+          after[#after + 1] = tokens[cursor]
+        end
+        local label = FieldMessageText.tokensToText(before)
+        local value = FieldMessageText.tokensToText(after)
+        if label ~= "" and value ~= "" then
+          return foldLineBreaks(label), foldLineBreaks(value)
+        end
+        break
+      end
+    end
+  end
+  local text = plainItemText(item)
+  local head, tail = text:match("^(.-)[\r\n\f]+([0-9].*)$")
+  if head ~= nil then
+    return foldLineBreaks(head), foldLineBreaks(tail)
+  end
+  return foldLineBreaks(text), nil
 end
 
 -- Places the 256x192 reference space anchored top-right in the host
@@ -277,6 +317,7 @@ local function resolveMultichoice(spec, surface, selectedIndex, items, itemTexts
     -- Source multichoice cancellation is the script's own B result; the
     -- touchscreen list family keeps its cancel target.
     cancelRect = nil,
+    itemValues = {},
     selectedIndex = selectedIndex,
     scrollOffset = 0,
     maxScrollOffset = 0,
@@ -368,9 +409,19 @@ function MenuLayout.resolve(spec)
   local multichoice = spec.menu.kind == "multichoice"
   local surface = selectSurface(spec.topology, multichoice)
   local items = spec.menu.items
-  local itemTexts = {}
+  local itemTexts, itemValues = {}, {}
+  local hasValues = false
   for luaIndex = 1, #items do
-    itemTexts[luaIndex - 1] = itemText(items[luaIndex])
+    if multichoice then
+      itemTexts[luaIndex - 1] = itemText(items[luaIndex])
+    else
+      local label, value = itemContent(items[luaIndex])
+      itemTexts[luaIndex - 1] = label
+      if value ~= nil then
+        itemValues[luaIndex - 1] = value
+        hasValues = true
+      end
+    end
   end
   if multichoice then
     return resolveMultichoice(spec, surface, selectedIndex, items, itemTexts)
@@ -394,21 +445,23 @@ function MenuLayout.resolve(spec)
   local maxWidth = alignDown(NativeDisplay.WIDTH - marginX - insets.left - EDGE_PADDING)
   local availableHeight = NativeDisplay.HEIGHT - marginY * 2
   local font = { lineHeight = ROW_HEIGHT, measure = spec.measureText }
-  local function labelAt(index)
-    return { label = itemTexts[index - 1] }
+  local function rowAt(index)
+    return { label = itemTexts[index - 1], value = itemValues[index - 1] }
   end
 
   -- The measured width is one entry row including its marker and text
   -- gutters; with no interior padding the surface adds nothing back
   -- before it becomes the framed box.
-  local preferredWidth = ListSurface.preferredWidth({
+  local preferredWidth, trailingValueWidth = ListSurface.preferredWidth({
     bounds = rect(0, 0, maxWidth - padding * 2, availableHeight),
     rowCount = #items,
     rowHeight = ROW_EXTENT,
     gap = 0,
     padding = padding,
+    hasTrailingValue = hasValues,
+    trailingValueGap = VALUE_COLUMN_GAP,
     font = font,
-    rowAt = labelAt,
+    rowAt = rowAt,
   })
   local width = math.min(maxWidth, math.max(MIN_SURFACE_WIDTH, alignUp(preferredWidth + padding * 2)))
   local naturalHeight = alignUp((#items + cancelRows) * ROW_EXTENT + padding * 2)
@@ -429,6 +482,9 @@ function MenuLayout.resolve(spec)
     padding = padding,
     maxWidth = width,
     scrollOffset = scrollOffset,
+    hasTrailingValue = hasValues,
+    trailingValueWidth = trailingValueWidth,
+    trailingValueGap = VALUE_COLUMN_GAP,
     font = font,
   })
 
@@ -443,12 +499,21 @@ function MenuLayout.resolve(spec)
     -- grow the shared marker 1px into the blank band above and below its
     -- row, where it overlaps only the neighbouring entries' blank space.
     local markerY = row.markerRect.y - scrollOffset
+    local valueText = itemValues[row.index - 1]
+    local valueRect, valueX
+    if valueText ~= nil then
+      local rawRect = assert(row.valueRect, "a valued row reserves its value cell")
+      valueRect = rect(rawRect.x, rawRect.y - scrollOffset, rawRect.width, rawRect.height)
+      valueX = valueRect.x + valueRect.width - spec.measureText(valueText)
+    end
     rows[position] = {
       itemIndex = row.index - 1,
       rect = itemRects[row.index - 1],
       marker = rect(row.markerRect.x, markerY - 1, row.markerRect.width, row.markerRect.height + 2),
       markerRadius = row.markerRadius,
       labelRect = rect(row.labelRect.x, row.labelRect.y - scrollOffset, row.labelRect.width, row.labelRect.height),
+      valueRect = valueRect,
+      valueX = valueX,
     }
   end
   local frameBox = rect(list.surface.x, list.surface.y, list.surface.width, itemAreaHeight + cancelRows * ROW_EXTENT)
@@ -484,6 +549,7 @@ function MenuLayout.resolve(spec)
     itemCount = #items,
     itemRects = itemRects,
     itemTexts = itemTexts,
+    itemValues = itemValues,
     scrollViewport = list.content,
     cancelRect = cancelRect,
     cancelLabelRect = cancelLabelRect,

@@ -130,6 +130,66 @@ function T.tests.preferred_width_measures_a_bounded_stable_sample()
   Assert.deepEqual(measuredRows, { 1, 2, 3, 4, 5, 6, 7, 8 }, "the intrinsic sample is stable from the projection head")
 end
 
+function T.tests.trailing_value_gap_moves_the_label_inset_without_moving_the_value_edge()
+  local function resolve(gap, valueWidth)
+    return List.resolve({
+      bounds = { x = 0, y = 0, width = 120, height = 80 },
+      rowCount = 1,
+      rowHeight = 24,
+      gap = 0,
+      maxWidth = 120,
+      padding = 0,
+      hasTrailingValue = true,
+      trailingValueWidth = valueWidth or 24,
+      trailingValueGap = gap,
+      font = {
+        lineHeight = 16,
+        measure = function(text)
+          return #text * 6
+        end,
+      },
+    })
+  end
+  local defaultRow = assert(resolve(nil).rows[1])
+  local wideRow = assert(resolve(8).rows[1])
+  local rightEdge = defaultRow.valueRect.x + defaultRow.valueRect.width
+  Assert.equal(defaultRow.valueRect.x, wideRow.valueRect.x, "the value cell keeps its right edge")
+  Assert.equal(wideRow.valueRect.x + wideRow.valueRect.width, rightEdge, "the value cell keeps its right edge")
+  Assert.equal(defaultRow.labelRect.width - wideRow.labelRect.width, 4, "the explicit gap shrinks the label cell by the extra padding")
+  Assert.equal(defaultRow.valueRect.x - (defaultRow.labelRect.x + defaultRow.labelRect.width), 4, "the default gap stays one 4px gutter")
+  Assert.equal(wideRow.valueRect.x - (wideRow.labelRect.x + wideRow.labelRect.width), 8, "the explicit gap separates label and value cells")
+
+  local oversized = assert(resolve(8, 90).rows[1])
+  Assert.equal(oversized.valueRect.width, math.min(90, oversized.valueRect.x + oversized.valueRect.width - oversized.labelRect.x - 8))
+  Assert.isTrue(oversized.labelRect.width >= 0)
+
+  local function preferred(gap)
+    return (List.preferredWidth({
+      bounds = { x = 0, y = 0, width = 240, height = 80 },
+      rowCount = 1,
+      rowHeight = 24,
+      gap = 0,
+      padding = 0,
+      hasTrailingValue = true,
+      trailingValueWidth = 36,
+      trailingValueGap = gap,
+      font = {
+        lineHeight = 16,
+        measure = function(text)
+          return #text * 6
+        end,
+      },
+      rowAt = function()
+        return { label = "HELLO", value = "VALUE!" }
+      end,
+    }))
+  end
+  Assert.equal(preferred(8) - preferred(nil), 4, "preferred width includes the extra trailing value gap")
+  Assert.throws(function()
+    resolve(-1)
+  end, "negative trailing value gaps fail loudly")
+end
+
 function T.tests.marker_outline_restores_line_width_and_leaves_the_requested_color()
   local state = { lineWidth = 3 }
   local calls = {}

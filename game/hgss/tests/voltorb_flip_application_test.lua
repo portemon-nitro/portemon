@@ -4072,6 +4072,74 @@ function T.tests.paint_draws_manifest_sprites_in_their_phases()
   Assert.isTrue(drewImageAt(calls, "main-1-0", 84, 52), "the bomb flip effect draws sequence 1 at the center")
 end
 
+-- Paint adds each frame's signed bounding-box origin to its source
+-- anchor (raster crops start at the box's cell-local origin) and paints
+-- the side labels above their opaque button plates.
+function T.tests.paint_places_signed_sprite_origins_and_labels_over_plates()
+  local Interface = requireFeature(
+    "game.hgss.src.voltorbflip.VoltorbFlipInterface",
+    "the card game interface paints the committed preparation"
+  )
+  local fixture = paintFixture()
+  fixture.manifest.animations.main[5].frames[1].origin = { x = -32, y = -32 }
+  fixture.manifest.animations.main[2].frames[1].origin = { x = -32, y = -16 }
+  fixture.manifest.animations.main[20].frames[1].origin = { x = 112, y = -24 }
+  fixture.manifest.animations.main[0].frames[1].origin = { x = -20, y = -20 }
+  for _, bank in ipairs({ 2, 4 }) do
+    fixture.manifest.animations.cursor[bank][18].frames[1].origin = { x = -8, y = -8 }
+  end
+  local inner = {
+    screenRole = "coins",
+    boardVisible = true,
+    boardActive = true,
+    cards = blankPaintCards(),
+    memoOpen = true,
+    memoFocused = true,
+    focus = "memo",
+    lastRow = 0,
+    levelDisplay = 7,
+    playerName = "GOLD",
+    sprites = {
+      panel = { seq = 20, x = 128, y = 96, ticks = 0 },
+      memoIcon = { seq = 5, x = 224, y = 40, ticks = 0, target = "memoSide" },
+      quitIcon = { seq = 2, x = 224, y = 176, ticks = 0, target = "quitSide" },
+      cursor = { seq = 18, bank = 2, x = 8, y = 8, ticks = 0, target = "card:0" },
+      memoCursor = { seq = 18, bank = 4, x = 200, y = 80, ticks = 0, target = "flag:0" },
+      flipEffect = { seq = 0, x = 20, y = 20, ticks = 0, target = "card:0" },
+    },
+  }
+  Interface.paint(fixture.graphics, fixture.assets, { view = inner }, planFor(fixture, inner))
+  local calls = fixture.calls
+  Assert.isTrue(drewImageAt(calls, "main-5-0", 192, 8), "the memo button plate lands at its 192,8 rect")
+  Assert.isTrue(drewImageAt(calls, "main-2-0", 192, 160), "the quit button plate lands at its 192,160 rect")
+  Assert.isTrue(drewImageAt(calls, "cursor-2-18-0", 0, 0), "the card cursor centers on card 0 at 0,0")
+  Assert.isTrue(drewImageAt(calls, "cursor-4-18-0", 192, 72), "the selector cursor centers on flag 0")
+  Assert.isTrue(drewImageAt(calls, "main-20-0", 240, 72), "the panel frame keeps its source slide offset")
+  Assert.isTrue(drewImageAt(calls, "main-0-0", 0, 0), "the flip effect centers on its card anchor")
+  local function firstIndex(predicate)
+    for index, call in ipairs(calls) do
+      if predicate(call) then
+        return index
+      end
+    end
+    return nil
+  end
+  local memoPlate = assert(firstIndex(function(call)
+    return call.kind == "draw" and call.image == "main-5-0"
+  end))
+  local quitPlate = assert(firstIndex(function(call)
+    return call.kind == "draw" and call.image == "main-2-0"
+  end))
+  local memoLabel = assert(firstIndex(function(call)
+    return call.kind == "text" and call.font == "text4" and joinedGlyphText(call.tokens) == "Close Memo"
+  end))
+  local quitLabel = assert(firstIndex(function(call)
+    return call.kind == "text" and call.font == "text4" and joinedGlyphText(call.tokens) == "Quit"
+  end))
+  Assert.isTrue(memoPlate < memoLabel, "the memo label paints over its button plate")
+  Assert.isTrue(quitPlate < quitLabel, "the quit label paints over its button plate")
+end
+
 -- Paint witnesses the source brightness layers: the selector dim
 -- covers the board backdrop before sprites and text, and the menu
 -- dim covers board layers and sprites while the message window
