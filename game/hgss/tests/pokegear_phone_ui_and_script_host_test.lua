@@ -138,7 +138,7 @@ end
 ---@return table
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v6",
+    schema = "g4-pokegear-assets-v7",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -181,6 +181,7 @@ local function fixtureManifest()
       reception = {},
       shows = {},
       radioEffects = {},
+      radioAudio = {},
     },
     text = {},
     sequences = {},
@@ -1088,7 +1089,10 @@ function T.tests.phone_script_operations_validate_route_and_fail_with_context()
   )
   Assert.equal(variables.staged_tier, 7, "the staged invitation answers its own unbeaten tier")
   Assert.equal(
-    Runtime.executeNode({ op = "pokegear_update", kind = "clear_rematch_seeking", contact = "custom.leader-falkner" }, run),
+    Runtime.executeNode(
+      { op = "pokegear_update", kind = "clear_rematch_seeking", contact = "custom.leader-falkner" },
+      run
+    ),
     Runtime.OUTCOME_CONTINUE,
     "seeking clears commit synchronously"
   )
@@ -2355,16 +2359,19 @@ function T.tests.menu_surface_phone_scope_matches_the_real_menu_bands()
   for rowIndex = 0, 2 do
     bands[rowIndex + 1] = { x = 104, y = 80 + rowIndex * 24, width = 128, height = 16 }
   end
-  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
-    children = MenuSurface.each(bands, function(band, rowIndex)
-      return MenuSurface.control({
-        id = "menu:" .. (rowIndex - 1),
-        layer = "rows",
-        hitRect = band,
-        action = { kind = "chooseMain", row = rowIndex - 1 },
-      })
-    end),
-  }))
+  local plan = MenuSurface.build(
+    { "rows" },
+    MenuSurface.group({
+      children = MenuSurface.each(bands, function(band, rowIndex)
+        return MenuSurface.control({
+          id = "menu:" .. (rowIndex - 1),
+          layer = "rows",
+          hitRect = band,
+          action = { kind = "chooseMain", row = rowIndex - 1 },
+        })
+      end),
+    })
+  )
   local function hitAt(x, y)
     return MenuSurface.hitTest(plan, x, y)
   end

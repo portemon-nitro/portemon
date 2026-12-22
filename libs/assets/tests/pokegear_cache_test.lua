@@ -56,7 +56,7 @@ end
 
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v6",
+    schema = "g4-pokegear-assets-v7",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -78,6 +78,7 @@ local function fixtureManifest()
       reception = {},
       shows = {},
       radioEffects = {},
+      radioAudio = {},
     },
     text = {},
     sequences = {},
@@ -103,7 +104,7 @@ function T.complete_publication_reads_ready_and_loads_its_manifest()
   local cache = stagedCache(nil, marker)
   Assert.isTrue(PokegearCache.isReady(cache, marker), "a complete publication must read ready")
   local manifest = PokegearCache.loadManifest(cache)
-  Assert.equal(manifest.schema, "g4-pokegear-assets-v6", "the loaded manifest keeps its schema identity")
+  Assert.equal(manifest.schema, "g4-pokegear-assets-v7", "the loaded manifest keeps its schema identity")
 end
 
 function T.stale_markers_and_missing_assets_refuse_without_raising()

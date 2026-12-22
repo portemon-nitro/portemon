@@ -3,6 +3,7 @@
 -- whole-file phonebook. Member ranges are HeartGold evidence anchors kept
 -- beside the producer; runtime records never carry them.
 
+local Errors = require("libs.errors.src.Errors")
 local PokegearSources = {}
 
 PokegearSources.provenance = {
@@ -2137,6 +2138,159 @@ function PokegearSources.radioReceptionRecords(versionId)
     "radio reception records cover the source sets for " .. versionId
   )
   return records
+end
+
+-- Supplied radio audio role bindings: the semantic playback roles the
+-- broadcast programs request, mapped to the canonical sound sequence
+-- symbols of the HGSS source. The production record transcribes the source
+-- show-to-sequence uses; canonical sequence data stays in the normalized
+-- audio catalog. A version-selected record, selector function, or equivalent
+-- callable record may replace it through this same seam.
+PokegearSources.ERROR = {
+  RADIO_AUDIO_INVALID = "POKEGEAR_RADIO_AUDIO_INVALID",
+}
+
+-- Production supplied role binding, transcribed from the HGSS radio show
+-- uses in src/application/pokegear/radio/: pokemon_music.c starts the
+-- default music tracks (march, lullaby, Hoenn's Route 101, Sinnoh's Route
+-- 201) and draws its twenty-five bounded Game Boy Sounds tracks from
+-- sMusicIDS_GBSounds in source order; radio_show.c plays the radio jingle
+-- on jingle transitions; poke_flute.c starts SEQ_GS_HUE; unown.c starts
+-- SEQ_GS_RADIO_UNKNOWN; team_rocket.c starts SEQ_GS_SENKYO_R; and
+-- mahogany_signal.c starts SEQ_GS_KAIDENPA. commercials.c starts no
+-- sequence of its own: the bounded commercial cue reuses the finite radio
+-- jingle preceding the commercial break, so it shares the jingle roles'
+-- canonical symbol, no-effect class, and finite playback classification.
+-- Every value is a canonical sequence symbol from include/constants/sndseq.h,
+-- never a numeric id or asset bytes.
+---@type table<string, unknown>|fun(versionId: string): table<string, unknown>?|nil
+PokegearSources.radioAudio = {
+  ["radio.music.jingle"] = "SEQ_GS_RADIO_JINGLE",
+  ["radio.music.march"] = "SEQ_GS_RADIO_MARCH",
+  ["radio.music.lullaby"] = "SEQ_GS_RADIO_KOMORIUTA",
+  ["radio.music.hoenn"] = "SEQ_GS_RADIO_R_101",
+  ["radio.music.sinnoh"] = "SEQ_GS_RADIO_R_201",
+  ["radio.talk.jingle"] = "SEQ_GS_RADIO_JINGLE",
+  ["radio.flute"] = "SEQ_GS_HUE",
+  ["radio.unown"] = "SEQ_GS_RADIO_UNKNOWN",
+  ["radio.rocket"] = "SEQ_GS_SENKYO_R",
+  ["radio.mahogany"] = "SEQ_GS_KAIDENPA",
+  ["radio.commercial"] = "SEQ_GS_RADIO_JINGLE",
+  ["radio.music.card.01"] = "SEQ_GS_P_TITLE",
+  ["radio.music.card.02"] = "SEQ_GS_P_OPENING_TITLE_G",
+  ["radio.music.card.03"] = "SEQ_GS_P_ENDING",
+  ["radio.music.card.04"] = "SEQ_GS_P_ENDING2",
+  ["radio.music.card.05"] = "SEQ_GS_P_SENKYO",
+  ["radio.music.card.06"] = "SEQ_GS_P_E_MINAKI",
+  ["radio.music.card.07"] = "SEQ_GS_P_IBUKI",
+  ["radio.music.card.08"] = "SEQ_GS_P_EYE_J_SHOUJO",
+  ["radio.music.card.09"] = "SEQ_GS_P_EYE_J_SHOUNEN",
+  ["radio.music.card.10"] = "SEQ_GS_P_EYE_J_AYASHII",
+  ["radio.music.card.11"] = "SEQ_GS_P_EYE_BOUZU",
+  ["radio.music.card.12"] = "SEQ_GS_P_EYE_MAIKO",
+  ["radio.music.card.13"] = "SEQ_GS_P_EYE_ROCKET",
+  ["radio.music.card.14"] = "SEQ_GS_P_EYE_K_SHOUJO",
+  ["radio.music.card.15"] = "SEQ_GS_P_EYE_K_SHOUNEN",
+  ["radio.music.card.16"] = "SEQ_GS_P_EYE_K_AYASHII",
+  ["radio.music.card.17"] = "SEQ_GS_P_VS_ROCKET",
+  ["radio.music.card.18"] = "SEQ_GS_P_AIKOTOBA",
+  ["radio.music.card.19"] = "SEQ_GS_P_RADIO_JINGLE",
+  ["radio.music.card.20"] = "SEQ_GS_P_OHKIDO_RABO",
+  ["radio.music.card.21"] = "SEQ_GS_P_RADIO_MARCH",
+  ["radio.music.card.22"] = "SEQ_GS_P_RADIO_KOMORIUTA",
+  ["radio.music.card.23"] = "SEQ_GS_P_HUE",
+  ["radio.music.card.24"] = "SEQ_GS_P_POKEMON_THEME",
+  ["radio.music.card.25"] = "SEQ_GS_P_OHKIDO",
+}
+
+PokegearSources.radioAudioRoles = {
+  "radio.music.jingle",
+  "radio.music.march",
+  "radio.music.lullaby",
+  "radio.music.hoenn",
+  "radio.music.sinnoh",
+  "radio.talk.jingle",
+  "radio.flute",
+  "radio.unown",
+  "radio.rocket",
+  "radio.mahogany",
+  "radio.commercial",
+}
+for index = 1, 25 do
+  PokegearSources.radioAudioRoles[#PokegearSources.radioAudioRoles + 1] = string.format("radio.music.card.%02d", index)
+end
+
+local RADIO_AUDIO_ROLE_SET = {}
+for _, role in ipairs(PokegearSources.radioAudioRoles) do
+  RADIO_AUDIO_ROLE_SET[role] = true
+end
+
+---@param message string
+---@param context Errors.Context?
+---@return table<string, string>? records
+---@return Errors.Error? err
+local function radioAudioInvalid(message, context)
+  return nil, Errors.new(PokegearSources.ERROR.RADIO_AUDIO_INVALID, message, context or {})
+end
+
+-- Version-qualified supplied radio audio role binding. Absent configuration
+-- returns nil so preparation reports the missing content prerequisite; a
+-- present but malformed or incomplete record returns an attributed error.
+-- Returns a detached copy; mutating it never touches the supplied record.
+---@param versionId string
+---@return table<string, string>? records
+---@return Errors.Error? err
+function PokegearSources.radioAudioRecords(versionId)
+  assert(type(versionId) == "string" and versionId ~= "", "radio audio records need a game version")
+  assert(
+    PokegearSources.mapVersions[versionId] == true,
+    "radio audio records name a supported game version, got " .. versionId
+  )
+  local supplied = PokegearSources.radioAudio
+  if supplied == nil then
+    return nil, nil
+  end
+  local record
+  if type(supplied) == "function" then
+    record = supplied(versionId)
+  else
+    if type(supplied) ~= "table" then
+      return radioAudioInvalid("the supplied radio audio binding must be a version record or selector", {
+        version = versionId,
+      })
+    end
+    record = supplied[versionId]
+    if record == nil and supplied.heartgold == nil and supplied.soulsilver == nil then
+      record = supplied
+    end
+  end
+  if record == nil then
+    return radioAudioInvalid("the supplied radio audio binding has no records for " .. versionId, {
+      version = versionId,
+    })
+  end
+  if type(record) ~= "table" then
+    return radioAudioInvalid("the supplied radio audio binding must be a role record for " .. versionId, {
+      version = versionId,
+    })
+  end
+  for role in pairs(record) do
+    if type(role) ~= "string" or role == "" then
+      return radioAudioInvalid("radio audio binding roles must be nonempty strings", { role = tostring(role) })
+    end
+    if not RADIO_AUDIO_ROLE_SET[role] then
+      return radioAudioInvalid("radio audio binding names an unexpected role " .. role, { role = role })
+    end
+  end
+  local detached = {}
+  for _, role in ipairs(PokegearSources.radioAudioRoles) do
+    local canonical = record[role]
+    if type(canonical) ~= "string" or canonical == "" then
+      return radioAudioInvalid("radio audio role " .. role .. " has no canonical audio symbol", { role = role })
+    end
+    detached[role] = canonical
+  end
+  return detached, nil
 end
 
 return PokegearSources

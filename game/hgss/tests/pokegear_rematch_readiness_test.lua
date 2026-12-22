@@ -66,7 +66,7 @@ end
 ---@return table
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v6",
+    schema = "g4-pokegear-assets-v7",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -126,6 +126,7 @@ local function fixtureManifest()
       reception = {},
       shows = {},
       radioEffects = {},
+      radioAudio = {},
     },
     text = {},
     sequences = {},
@@ -330,11 +331,7 @@ function T.tests.kenji_invitation_waits_for_the_source_daytime()
   dayWorld.setRematch(dayWorld, KENJI, { stage = 1, wins = 0 })
   dayWorld.setRematch(dayWorld, DAYCARE_MAN, { stage = 1, wins = 0 })
   Assert.equal(day:queryRematch(KENJI).trainerId, 17, "Kenji's invitation answers his own tier by day")
-  Assert.equal(
-    day:queryRematch(DAYCARE_MAN).trainerId,
-    0,
-    "a contact without a rematch set never offers a trainer"
-  )
+  Assert.equal(day:queryRematch(DAYCARE_MAN).trainerId, 0, "a contact without a rematch set never offers a trainer")
 end
 
 return T

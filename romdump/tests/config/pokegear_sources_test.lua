@@ -78,13 +78,127 @@ function T.tests.mom_purchase_records_preserve_source_order_and_costs()
     local record = records[index]
     Assert.equal(record.kind, "berry", "record " .. index .. " is a berry fallback choice")
     Assert.equal(record.sourceIndex, index - 10, "berry order follows the source table")
-    Assert.equal(
-      record.nativeItemId,
-      EXPECTED_BERRY_IDS[index - 9],
-      "berry keeps its source resistance-berry identity"
-    )
+    Assert.equal(record.nativeItemId, EXPECTED_BERRY_IDS[index - 9], "berry keeps its source resistance-berry identity")
     Assert.equal(record.threshold, 0, "berries carry no purchase threshold")
     Assert.equal(record.cost, 100, "berries keep their source cost")
+  end
+end
+
+local function withSuppliedRadioAudio(supplied, fn)
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  local saved = PokegearSources.radioAudio
+  PokegearSources.radioAudio = supplied
+  local ok, err = pcall(fn)
+  PokegearSources.radioAudio = saved
+  if not ok then
+    error(err, 0)
+  end
+end
+
+local function syntheticRadioBinding()
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  local roles = assert(PokegearSources.radioAudioRoles, "the producer declares its radio role vocabulary")
+  local binding = {}
+  for index, role in ipairs(roles) do
+    binding[role] = string.format("SEQ_TEST_RADIO_%03d", index)
+  end
+  return binding
+end
+
+function T.tests.radio_audio_records_select_validate_and_detach_the_supplied_binding()
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  Assert.isNil(
+    withSuppliedRadioAudio(nil, function()
+      return PokegearSources.radioAudioRecords("heartgold")
+    end),
+    "an absent supplied binding reads nil so preparation can report the missing input"
+  )
+
+  local heartgold = syntheticRadioBinding()
+  local soulsilver = {}
+  for role, symbol in pairs(heartgold) do
+    soulsilver[role] = symbol .. "_SOULSILVER"
+  end
+  withSuppliedRadioAudio({ heartgold = heartgold, soulsilver = soulsilver }, function()
+    local selected = assert(PokegearSources.radioAudioRecords("heartgold"))
+    Assert.equal(selected["radio.music.march"], heartgold["radio.music.march"], "heartgold selects its own binding")
+    Assert.equal(
+      assert(PokegearSources.radioAudioRecords("soulsilver"))["radio.music.march"],
+      soulsilver["radio.music.march"],
+      "soulsilver selects its own binding"
+    )
+    selected["radio.music.march"] = "SEQ_MUTATED"
+    Assert.equal(
+      PokegearSources.radioAudioRecords("heartgold")["radio.music.march"],
+      heartgold["radio.music.march"],
+      "each read returns a detached copy of the supplied content metadata"
+    )
+  end)
+
+  local missing = syntheticRadioBinding()
+  missing["radio.music.march"] = nil
+  withSuppliedRadioAudio({ heartgold = missing, soulsilver = missing }, function()
+    local record, err = PokegearSources.radioAudioRecords("heartgold")
+    Assert.isNil(record, "a binding missing a required role must not compile")
+    Assert.notNil(err, "the missing role carries an attributed error")
+    Assert.isTrue(
+      tostring(err):find("radio.music.march", 1, true) ~= nil,
+      "the missing role error names the role: " .. tostring(err)
+    )
+  end)
+
+  local extra = syntheticRadioBinding()
+  extra["radio.music.extra"] = "SEQ_TEST_EXTRA"
+  withSuppliedRadioAudio({ heartgold = extra, soulsilver = extra }, function()
+    local record, err = PokegearSources.radioAudioRecords("heartgold")
+    Assert.isNil(record, "an extraneous role must not enter the catalog binding")
+    Assert.notNil(err, "the extraneous role carries an attributed error")
+    Assert.isTrue(
+      tostring(err):find("radio.music.extra", 1, true) ~= nil,
+      "the extraneous role error names the role: " .. tostring(err)
+    )
+  end)
+
+  local malformed = syntheticRadioBinding()
+  malformed["radio.music.march"] = 42
+  withSuppliedRadioAudio({ heartgold = malformed, soulsilver = malformed }, function()
+    local record, err = PokegearSources.radioAudioRecords("heartgold")
+    Assert.isNil(record, "a non-string canonical reference must not enter the catalog binding")
+    Assert.notNil(err, "the malformed reference carries an attributed error")
+  end)
+end
+
+function T.tests.production_radio_audio_binding_names_catalog_sequences_for_every_role()
+  local PokegearSources = sources()
+  local sndseq = require("romdump.src.catalog.hgss.sndseq")
+  local sequenceNames = {}
+  for _, name in pairs(sndseq.byId) do
+    sequenceNames[name] = true
+  end
+  local roles = assert(PokegearSources.radioAudioRoles, "the producer declares its radio role vocabulary")
+  local roleSet = {}
+  for _, role in ipairs(roles) do
+    Assert.isNil(roleSet[role], "the producer role vocabulary repeats " .. tostring(role))
+    roleSet[role] = true
+  end
+  for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+    local record, err = PokegearSources.radioAudioRecords(versionId)
+    Assert.isNil(err, versionId .. " production radio binding validates: " .. tostring(err))
+    record = assert(record, versionId .. " publishes its supplied radio audio binding")
+    local count = 0
+    for role, symbol in pairs(record) do
+      count = count + 1
+      Assert.isTrue(roleSet[role] == true, versionId .. " binding role is declared: " .. tostring(role))
+      Assert.isTrue(
+        type(symbol) == "string" and symbol ~= "",
+        versionId .. " binding role " .. tostring(role) .. " names a canonical sequence symbol"
+      )
+      Assert.isTrue(
+        sequenceNames[symbol] == true,
+        versionId .. " binding role " .. tostring(role) .. " names catalog sequence " .. tostring(symbol)
+      )
+    end
+    Assert.equal(count, #roles, versionId .. " binding covers exactly the declared radio audio roles")
   end
 end
 

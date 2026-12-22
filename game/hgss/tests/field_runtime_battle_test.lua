@@ -1742,6 +1742,7 @@ end
 
 function T.sweet_scent_carries_the_live_radio_and_swarm_facts()
   local Music = require("game.hgss.src.pokegear.radio.Music")
+  local RadioAudioFixture = require("tests.support.RadioAudioFixture")
   local seen = {}
   local service = {
     attempt = function(_, context, _)
@@ -1751,10 +1752,14 @@ function T.sweet_scent_carries_the_live_radio_and_swarm_facts()
   }
   local runtime = fakeRuntime({
     _encounters = service,
+    pokegearCatalog = { radioAudio = RadioAudioFixture.binding() },
     player = { fieldX = 665, fieldZ = 404 },
     audio = {
       currentRadioSequence = function()
-        return Music.HOENN_SEQUENCE
+        return RadioAudioFixture.sequenceIdFor(Music.HOENN_SEQUENCE)
+      end,
+      currentRadioSymbol = function()
+        return RadioAudioFixture.canonicalFor(Music.HOENN_SEQUENCE)
       end,
     },
     roamerState = {

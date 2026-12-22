@@ -111,7 +111,7 @@ local function fixtureManifest()
     mapUpper[skin] = visualRef("assets/generated/pokegear/map-upper-skin-" .. skin .. ".g4im", 256, 192)
   end
   return {
-    schema = "g4-pokegear-assets-v6",
+    schema = "g4-pokegear-assets-v7",
     skins = skins,
     shell = { foreground = shellForeground, information = shellInformation },
     configure = { foreground = configureForeground, patch = configurePatch },
@@ -151,6 +151,7 @@ local function fixtureManifest()
       reception = {},
       shows = {},
       radioEffects = {},
+      radioAudio = {},
     },
     text = {},
     sequences = {},

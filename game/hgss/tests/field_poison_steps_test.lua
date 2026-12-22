@@ -161,6 +161,9 @@ local function poisonRuntime(overrides)
       play = function(self, symbol)
         self.played[#self.played + 1] = symbol
       end,
+      currentRadioSymbol = function()
+        return nil
+      end,
     },
     camera = {
       shakes = {},

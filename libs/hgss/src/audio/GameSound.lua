@@ -57,6 +57,7 @@ local PlayerFaderTimeline = require("libs.hgss.src.audio.PlayerFaderTimeline")
 ---@field private _fanfare table<string, unknown>|nil
 ---@field private _faders table<integer, GameSoundPlayerFader>
 ---@field private _radioSequenceId integer?
+---@field private _radioSymbol string?
 ---@field private _radioPaused boolean
 ---@field private _radioHandle table<string, unknown>?
 ---@field private _handles table<integer, table<string, unknown>>
@@ -85,6 +86,7 @@ local PlayerFaderTimeline = require("libs.hgss.src.audio.PlayerFaderTimeline")
 ---@field pauseRadio fun(self: GameSound)
 ---@field resumeRadio fun(self: GameSound)
 ---@field currentRadioSequence fun(self: GameSound): integer?
+---@field currentRadioSymbol fun(self: GameSound): string?
 ---@field radioIsPlaying fun(self: GameSound): boolean
 ---@field fadeMusicOut fun(self: GameSound, spec: { target: integer, durationTicks: integer })
 ---@field fadeMusicIn fun(self: GameSound, spec: { durationTicks: integer })
@@ -203,6 +205,7 @@ function GameSound.new(opts)
     _faders = {},
     _faderTimeline = PlayerFaderTimeline.new(),
     _radioSequenceId = nil,
+    _radioSymbol = nil,
     _radioPaused = false,
     _radioHandle = nil,
     _handles = {},
@@ -880,6 +883,7 @@ function GameSound:playRadio(sequenceKey)
     self._radioHandle = self._player:createHandle()
   end
   if self._radioSequenceId == sequence.id and self._player:isHandlePlaying(self._radioHandle) then
+    self._radioSymbol = sequence.symbol
     return true
   end
   self._faderTimeline:cancel(RADIO_PLAYER_ID)
@@ -900,9 +904,11 @@ function GameSound:playRadio(sequenceKey)
   local accepted = self._player:play(self._radioHandle, detached, bank)
   if accepted then
     self._radioSequenceId = sequence.id
+    self._radioSymbol = sequence.symbol
     self._radioPaused = false
   else
     self._radioSequenceId = nil
+    self._radioSymbol = nil
     self._radioPaused = false
   end
   return accepted
@@ -922,6 +928,7 @@ function GameSound:stopRadio(fadeFrames)
     )
   end
   self._radioSequenceId = nil
+  self._radioSymbol = nil
   self._radioPaused = false
   self._faderTimeline:cancel(RADIO_PLAYER_ID)
   if self._radioHandle ~= nil and self._player:isHandlePlaying(self._radioHandle) then
@@ -966,6 +973,18 @@ end
 ---@return integer?
 function GameSound:currentRadioSequence()
   return self._radioSequenceId
+end
+
+-- The canonical symbol of the latched radio sequence, or nil once stopped.
+-- It is stored atomically with the numeric latch when playback is admitted,
+-- so reading it never resolves or loads an asset, and pause or natural
+-- completion keeps it until the latch is cleared.
+---@return string?
+function GameSound:currentRadioSymbol()
+  if self._radioSequenceId == nil then
+    return nil
+  end
+  return self._radioSymbol
 end
 
 -- True while the latched radio handle is actually producing playback:

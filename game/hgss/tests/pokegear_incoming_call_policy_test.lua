@@ -95,7 +95,7 @@ local function fixtureManifest(contacts, triggers)
     order[#order + 1] = contact.key
   end
   return assertManifest({
-    schema = "g4-pokegear-assets-v6",
+    schema = "g4-pokegear-assets-v7",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -119,6 +119,7 @@ local function fixtureManifest(contacts, triggers)
       reception = {},
       shows = {},
       radioEffects = {},
+      radioAudio = {},
     },
     text = {},
     sequences = {},
@@ -1235,11 +1236,7 @@ function T.tests.publishing_the_safari_arrangement_survives_trigger_consumption(
   local request = rig.calls:takePendingCall()
   assert(type(request) == "table", "the launch consumes the ringing caller")
   Assert.isNil(rig.state:readPhone().triggers["gear.trigger.6"], "the launch clears the trigger flag")
-  Assert.deepEqual(
-    rig.state:readPhone().safariAreas,
-    { 5, 2 },
-    "the launch leaves the payload stored for the dialogue"
-  )
+  Assert.deepEqual(rig.state:readPhone().safariAreas, { 5, 2 }, "the launch leaves the payload stored for the dialogue")
   rig.calls:dispose()
 end
 

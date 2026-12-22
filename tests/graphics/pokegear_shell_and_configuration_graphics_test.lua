@@ -150,7 +150,7 @@ local function fixtureManifest()
     mapUpper[skin] = visualRef("assets/generated/pokegear/map-upper-skin-" .. skin .. ".g4im", 256, 192)
   end
   return {
-    schema = "g4-pokegear-assets-v6",
+    schema = "g4-pokegear-assets-v7",
     skins = skins,
     shell = { foreground = shellForeground, information = shellInformation },
     configure = { foreground = configureForeground, patch = configurePatch, sprites = fixtureSprites() },
@@ -198,6 +198,7 @@ local function fixtureManifest()
       reception = {},
       shows = {},
       radioEffects = {},
+      radioAudio = {},
     },
     text = {},
     sequences = {
@@ -768,8 +769,7 @@ function T.setup_skin_selection_commits_and_spotlights(scope)
   local dimX, dimY = toHost(controlsPlacement, openSpot.x + openSpot.width / 2, openSpot.y + openSpot.height / 2)
   local thumbX, thumbY =
     toHost(controlsPlacement, openThumb.x + openThumb.width / 2, openThumb.y + openThumb.height / 2)
-  local menuX, menuY =
-    toHost(controlsPlacement, openMenu.x + openMenu.width - 12, openMenu.y + 20)
+  local menuX, menuY = toHost(controlsPlacement, openMenu.x + openMenu.width - 12, openMenu.y + 20)
   local dimR1, dimG1, dimB1, _ = pixel(lit, math.floor(dimX), math.floor(dimY))
   local dimR2, dimG2, dimB2, _ = pixel(unlit, math.floor(dimX), math.floor(dimY))
   Assert.isTrue(

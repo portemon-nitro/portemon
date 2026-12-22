@@ -56,7 +56,7 @@ end
 
 local function customManifest()
   return {
-    schema = "g4-pokegear-assets-v6",
+    schema = "g4-pokegear-assets-v7",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -82,6 +82,7 @@ local function customManifest()
         { key = "custom.morning-show", title = "Custom Morning" },
       },
       radioEffects = {},
+      radioAudio = {},
       regionMap = PokegearRegionMapFixture.build(),
     },
     text = {},
@@ -93,7 +94,7 @@ function T.valid_custom_records_validate_without_source_identities()
   local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
   local record, err = PokegearAssetSchema.validate(customManifest())
   Assert.notNil(record, "valid custom records must validate: " .. tostring(err and err.message or err))
-  Assert.equal(record.schema, "g4-pokegear-assets-v6", "validation preserves the schema identity")
+  Assert.equal(record.schema, "g4-pokegear-assets-v7", "validation preserves the schema identity")
 end
 
 function T.phone_dim_roles_are_required()
@@ -148,10 +149,7 @@ function T.rematch_sets_stay_ordered_six_entry_rows()
   end
   local empty = customManifest()
   empty.catalog.rematches = {}
-  Assert.notNil(
-    PokegearAssetSchema.validate(empty),
-    "a source-neutral custom catalog may carry no rematch sets"
-  )
+  Assert.notNil(PokegearAssetSchema.validate(empty), "a source-neutral custom catalog may carry no rematch sets")
   rejects(function(rematches)
     rematches[7] = { 7, 7, 8, 9, 10 }
   end, "a five-entry rematch row must not validate")
@@ -336,6 +334,36 @@ function T.contact_keys_require_a_namespace()
   local record, err = PokegearAssetSchema.validate(manifest)
   Assert.isNil(record, "an unnamespaced contact key must not validate")
   Assert.notNil(err, "an unnamespaced contact key must carry an error")
+end
+
+function T.radio_audio_binding_is_required_and_strict()
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local valid = customManifest()
+  valid.catalog.radioAudio = {
+    ["radio.music.march"] = "SEQ_CUSTOM_MARCH",
+    ["radio.music.lullaby"] = "SEQ_CUSTOM_LULLABY",
+  }
+  Assert.notNil(PokegearAssetSchema.validate(valid), "a typed radio audio role binding must validate")
+
+  local missing = customManifest()
+  missing.catalog.radioAudio = nil
+  Assert.isNil(PokegearAssetSchema.validate(missing), "a catalog without its radio audio binding must not validate")
+
+  local notTable = customManifest()
+  notTable.catalog.radioAudio = "SEQ_CUSTOM_MARCH"
+  Assert.isNil(PokegearAssetSchema.validate(notTable), "a non-record radio audio binding must not validate")
+
+  local emptyRole = customManifest()
+  emptyRole.catalog.radioAudio = { [""] = "SEQ_CUSTOM_MARCH" }
+  Assert.isNil(PokegearAssetSchema.validate(emptyRole), "a radio audio role must be a nonempty string")
+
+  local emptyRef = customManifest()
+  emptyRef.catalog.radioAudio = { ["radio.music.march"] = "" }
+  Assert.isNil(PokegearAssetSchema.validate(emptyRef), "a radio audio reference must be a nonempty string")
+
+  local numericRef = customManifest()
+  numericRef.catalog.radioAudio = { ["radio.music.march"] = 42 }
+  Assert.isNil(PokegearAssetSchema.validate(numericRef), "a radio audio reference must stay a canonical symbol string")
 end
 
 return { tests = T }

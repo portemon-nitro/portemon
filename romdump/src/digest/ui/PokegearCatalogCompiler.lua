@@ -20,6 +20,7 @@ PokegearCatalogCompiler.ERROR = {
   RESDAT_INVALID = "POKEGEAR_RESDAT_INVALID",
   DUPLICATE_CONTACT = "POKEGEAR_DUPLICATE_CONTACT",
   REMATCH_INVALID = "POKEGEAR_REMATCH_INVALID",
+  RADIO_AUDIO_INVALID = "POKEGEAR_RADIO_AUDIO_INVALID",
   SOURCE_UNAVAILABLE = "POKEGEAR_SOURCE_UNAVAILABLE",
 }
 
@@ -596,6 +597,18 @@ function PokegearCatalogCompiler.compile(romFs, versionId)
   if rematchSets == nil then
     return nil, rematchErr
   end
+  local radioAudio, radioAudioErr = PokegearSources.radioAudioRecords(versionId)
+  if radioAudio == nil then
+    if radioAudioErr ~= nil then
+      return nil, radioAudioErr
+    end
+    return nil,
+      Errors.new(
+        PokegearCatalogCompiler.ERROR.RADIO_AUDIO_INVALID,
+        "the Pokegear catalog requires the supplied radio audio role binding for " .. versionId,
+        { version = versionId }
+      )
+  end
   local catalog = {
     contacts = decoded.contacts,
     contactOrder = decoded.contactOrder,
@@ -610,6 +623,7 @@ function PokegearCatalogCompiler.compile(romFs, versionId)
     reception = PokegearSources.radioReceptionRecords(versionId),
     shows = PokegearSources.broadcastShowRecords(versionId),
     radioEffects = {},
+    radioAudio = radioAudio,
     landmarkLabels = {
       bank = PokegearSources.phoneClassLabels.landmarkBank,
       fallbackBank = PokegearSources.phoneClassLabels.landmarkFallbackBank,

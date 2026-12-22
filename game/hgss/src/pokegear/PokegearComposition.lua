@@ -353,6 +353,68 @@ local function regionMapOwners(runtime)
   return messages, { flypointVisited = flypointVisited }
 end
 
+-- Binds the radio programs' semantic playback roles to the canonical audio
+-- symbols supplied by the adopted catalog while every other audio caller
+-- keeps its canonical references. The facade borrows the field audio owner
+-- and keeps no latch of its own.
+---@param audio table<string, unknown>
+---@param bindings RadioAudioBindings
+---@return table<string, unknown> facade
+local function bindRadioAudio(audio, bindings)
+  assert(type(audio) == "table", "the radio programs need the field audio facade")
+  local requiredMethods = {
+    "playRadio",
+    "stopRadio",
+    "pauseRadio",
+    "resumeRadio",
+    "currentRadioSequence",
+    "currentRadioSymbol",
+    "radioIsPlaying",
+  }
+  for _, method in ipairs(requiredMethods) do
+    assert(type(audio[method]) == "function", "the field audio facade answers " .. method .. " for the radio programs")
+  end
+  local facade = {}
+  ---@param role string
+  ---@return boolean
+  function facade:playRadio(role)
+    local canonical = bindings:symbolForRole(role)
+    assert(canonical ~= nil, "radio shows request a bound semantic role, got " .. tostring(role))
+    return audio:playRadio(canonical)
+  end
+  ---@param fadeFrames integer?
+  function facade:stopRadio(fadeFrames)
+    audio:stopRadio(fadeFrames)
+  end
+  function facade:pauseRadio()
+    audio:pauseRadio()
+  end
+  function facade:resumeRadio()
+    audio:resumeRadio()
+  end
+  ---@return integer?
+  function facade:currentRadioSequence()
+    return audio:currentRadioSequence()
+  end
+  ---@return string?
+  function facade:currentRadioSymbol()
+    return audio:currentRadioSymbol()
+  end
+  ---@return string?
+  function facade:currentRadioRole()
+    local symbol = audio:currentRadioSymbol()
+    if symbol == nil then
+      return nil
+    end
+    return bindings:roleForSymbol(symbol)
+  end
+  ---@return boolean
+  function facade:radioIsPlaying()
+    return audio:radioIsPlaying()
+  end
+  return facade
+end
+
 -- Builds the closed card-factory set over the shared owners. Factories
 -- stay lazy: controllers construct at open, never at composition, so an
 -- unopened tab costs nothing. Bodies assert their live owners at open
@@ -470,6 +532,14 @@ local function cardFactories(runtime, shared)
     local RadioController = require("game.hgss.src.pokegear.RadioController")
     local RadioProgram = require("game.hgss.src.pokegear.RadioProgram")
     local RadioReception = require("game.hgss.src.pokegear.RadioReception")
+    local RadioAudioBindings = require("game.hgss.src.pokegear.RadioAudioBindings")
+    if type(audio) ~= "table" then
+      Errors.raise(ScriptErrors.FEATURE_UNAVAILABLE, "the radio card requires the field audio owner", {
+        application = FieldApplicationIds.POKEGEAR,
+      })
+    end
+    local bindings = RadioAudioBindings.new(catalog.radioAudio)
+    local radioAudio = bindRadioAudio(audio --[[@as table<string, unknown> ]], bindings)
     local provider = checkOwner(runtime.messageProvider, "the live message provider")
     local getMessage = provider.get --[[@as fun(self: table<string, unknown>, bank: integer, id: integer): table<string, unknown>?]]
     assert(type(getMessage) == "function", "broadcast lines resolve through the message provider")
@@ -490,7 +560,7 @@ local function cardFactories(runtime, shared)
       ),
       clock = clock,
       random = random,
-      audio = audio,
+      audio = radioAudio,
       messages = lineMessages,
     })
     local facts = PokegearComposition.radioFacts(runtime, catalog)

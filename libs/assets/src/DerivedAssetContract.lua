@@ -981,11 +981,15 @@ DerivedAssetContract.pokewalker = {
 -- phone invitation resolves through, so a stale family whose rematch
 -- catalog was always empty must not pass readiness.
 --
+-- cacheFormat v6/schema v7: the catalog carries the supplied radio audio
+-- role binding (radioAudio) mapping semantic playback roles to canonical
+-- audio sequence symbols; a stale family without it rebuilds.
+--
 -- cacheFormat v5: every contact carries its map's native section for the
 -- caller landmark.
 DerivedAssetContract.pokegear = {
-  cacheFormat = "pokegear-cache-v5",
-  schema = "g4-pokegear-assets-v6",
+  cacheFormat = "pokegear-cache-v6",
+  schema = "g4-pokegear-assets-v7",
 }
 
 -- The Pokedex family carries the semantic data catalog (species orders,

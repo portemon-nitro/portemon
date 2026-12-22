@@ -45,6 +45,7 @@ local CATALOG_FIELDS = {
   reception = true,
   shows = true,
   radioEffects = true,
+  radioAudio = true,
   landmarkLabels = true,
   regionMap = true,
 }
@@ -472,6 +473,29 @@ local function checkCatalog(value)
   for key in pairs(CATALOG_FIELDS) do
     if value[key] == nil and key ~= "landmarkLabels" then
       return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog is missing " .. key, {})
+    end
+  end
+  if type(value.radioAudio) ~= "table" then
+    return fail(
+      PokegearAssetSchema.ERROR.SHAPE_INVALID,
+      "catalog.radioAudio must map semantic playback roles to canonical audio symbols",
+      {}
+    )
+  end
+  for role, canonical in pairs(value.radioAudio) do
+    if type(role) ~= "string" or role == "" then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        "catalog.radioAudio roles must be nonempty strings",
+        { role = tostring(role) }
+      )
+    end
+    if type(canonical) ~= "string" or canonical == "" then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        "catalog.radioAudio[" .. role .. "] must name a canonical audio symbol",
+        { role = role }
+      )
     end
   end
   if type(value.callDefinitions) == "table" and #value.callDefinitions > 0 then

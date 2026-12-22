@@ -101,6 +101,39 @@ local function vectorService()
   })
 end
 
+---@param host table
+---@param mapId integer
+---@param method string
+---@param modifiers table<string, unknown>
+---@param seed integer
+---@return table<string, unknown> result, integer draws
+local function attempt(host, mapId, method, modifiers, seed)
+  local context = EncounterFixture.context({ mapId = mapId, method = method })
+  context.modifiers = modifiers
+  local stream = EncounterFixture.spyStream(seed)
+  return host:attempt(context, stream), stream:calls()
+end
+
+---@param result table<string, unknown>
+---@param draws integer
+---@return string outcome signature without map identity
+local function signature(result, draws)
+  local parts = { result.kind, tostring(result.reason) }
+  if result.encounter ~= nil then
+    local mon = result.encounter.mons[1].mon
+    parts[#parts + 1] = tostring(mon.species)
+    parts[#parts + 1] = "lv" .. tostring(mon.met.level)
+  end
+  parts[#parts + 1] = "draws" .. draws
+  return table.concat(parts, "/")
+end
+
+---@param overrides table<string, unknown>?
+---@return table<string, unknown> attempt modifiers with neutral defaults
+local function modifiers(overrides)
+  return EncounterFixture.modifiers(overrides)
+end
+
 ---@param seed integer
 ---@return table program, table audio, table state, table record
 local function freshProgram(seed)
@@ -720,19 +753,18 @@ function T.tests.runtime_music_query_reads_the_audio_latch()
     "game.hgss.src.field.FieldRuntime",
     "the field runtime has no radio music query yet: scripts cannot read the latch"
   )
-  local function runtimeWith(latch)
+  local RadioAudioFixture = require("tests.support.RadioAudioFixture")
+  local binding = RadioAudioFixture.binding()
+  local function runtimeWith(symbol)
     local audio = {
-      latch = latch,
-      currentRadioSequence = function(self)
-        return self.latch
-      end,
-      radioIsPlaying = function(self)
-        return self.latch ~= nil
+      symbol = symbol,
+      currentRadioSymbol = function(self)
+        return self.symbol
       end,
     }
-    return setmetatable({ audio = audio }, FieldRuntime)
+    return setmetatable({ audio = audio, pokegearCatalog = { radioAudio = binding } }, FieldRuntime)
   end
-  local live = runtimeWith(Music.MARCH_SEQUENCE)
+  local live = runtimeWith(RadioAudioFixture.canonicalFor(Music.MARCH_SEQUENCE))
   Assert.isTrue(live:radioMusicIs("march"), "the query answers true while march is latched")
   Assert.isFalse(live:radioMusicIs("lullaby"), "the comparison is exact: other music answers false")
   local quiet = runtimeWith(nil)
@@ -768,6 +800,238 @@ function T.tests.step_swarm_reads_the_encounter_owner_and_shared_seed()
   Assert.isFalse(calmRuntime:_stepSwarmActive(), "an inactive outbreak never swarms the step")
   local stateless = setmetatable({ roamerState = swarming }, FieldRuntime)
   Assert.isFalse(stateless:_stepSwarmActive(), "a missing companion identity never swarms the step")
+end
+
+-- The admitted radio identity controls the real field effect: the canonical
+-- symbol latched by the actual audio owner projects through the supplied role
+-- binding into the existing script query and encounter facts, survives pause
+-- with the existing latch semantics, clears on stop/fade and nonradio music
+-- replacement, and never lets a non-effect cue or rejected playback fabricate
+-- field modifiers.
+function T.tests.admitted_radio_identity_drives_the_actual_field_effect()
+  local AudioFixture = require("tests.support.AudioFixture")
+  local AudioRuntime = require("libs.hgss.src.audio.AudioRuntime")
+  local RadioAudioFixture = require("tests.support.RadioAudioFixture")
+  local FieldRuntime = requireFeature(
+    "game.hgss.src.field.FieldRuntime",
+    "the field runtime has no radio music query yet: scripts cannot read the latch"
+  )
+  local PokegearComposition = require("game.hgss.src.pokegear.PokegearComposition")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local PokegearCalendar = require("game.hgss.src.pokegear.PokegearCalendar")
+  local FieldEventState = require("libs.hgss.src.field.FieldEventState")
+  local LocalClock = require("game.src.LocalClock")
+  local Rate = require("libs.hgss.src.encounters.HgssEncounterRate")
+
+  local binding = RadioAudioFixture.binding()
+  local index = RadioAudioFixture.index()
+  local catalog = {
+    contacts = {},
+    contactOrder = {},
+    callTriggers = {},
+    rematches = {},
+    gifts = {},
+    momPurchases = {},
+    locations = {},
+    flypoints = {},
+    reception = {},
+    shows = {},
+    radioEffects = {},
+    radioAudio = binding,
+  }
+  local state = PokegearState.new({ seed = 1 }, { catalog = catalog })
+  local random = PokegearRandom.new(1)
+  local calendar = PokegearCalendar.new(state)
+  local events = FieldEventState.new()
+  local clock = LocalClock.new(function()
+    return { year = 2024, month = 1, day = 1, hour = 10, minute = 0, second = 0 }
+  end)
+  local cache = AudioFixture.residentCache(RadioAudioFixture.bundle())
+  local audioRuntime = AudioRuntime.compose({
+    cacheFs = cache,
+    outputRate = 48000,
+    acquireSource = AudioFixture.acquireSource(),
+    field = {
+      eventState = events,
+      fieldPosition = function()
+        return 0, 0
+      end,
+      dayNight = function()
+        return "day"
+      end,
+      fieldDataForMap = function()
+        return nil
+      end,
+    },
+  })
+  local sound, player, controller = audioRuntime.sound, audioRuntime.renderer, audioRuntime.fieldService
+  local runtime = setmetatable({
+    audio = controller,
+    pokegearCatalog = catalog,
+    pokegearManifest = { catalog = catalog },
+    pokegearRandom = random,
+    pokegearCalendar = calendar,
+    eventState = events,
+    presentationDisplay = { width = 256, height = 192 },
+    messageProvider = {
+      acquireBank = function()
+        return {}
+      end,
+      releaseBank = function() end,
+      get = function(_, bank, entry)
+        return { text = "text " .. bank .. ":" .. entry }
+      end,
+    },
+  }, FieldRuntime)
+  runtime.pokegear = PokegearComposition.compose(runtime, {
+    state = state,
+    catalog = catalog,
+    assets = {
+      radio = {
+        dial = {
+          image = "assets/generated/pokegear/radio-dial.g4im",
+          width = 32,
+          height = 32,
+          anchorX = 0,
+          anchorY = 0,
+        },
+      },
+    },
+    clock = clock,
+    audio = controller,
+    messages = { greeting = "test.greeting" },
+    world = {
+      phoneSignal = function()
+        return false
+      end,
+    },
+  })
+
+  local function currentEffect()
+    return runtime:_currentRadioEffect()
+  end
+  local function movementRate()
+    return Rate.movementRate({ locomotion = "walk", veryTallGrass = false, radio = currentEffect() })
+  end
+  local function assertNoEffect(label)
+    Assert.equal(currentEffect(), "none", label .. " carries no field effect")
+    Assert.isTrue(runtime:radioMusicIs("none"), label .. " answers the no-effect script query")
+    Assert.equal(movementRate(), 20, label .. " leaves the encounter movement rate silent")
+  end
+  local function finishFinite(label)
+    local frames = 0
+    while controller:radioIsPlaying() do
+      Assert.isTrue(frames < 900, label .. " completes within its frame budget")
+      sound:updateSoundFrame()
+      player:render(4)
+      frames = frames + 4
+    end
+    Assert.isFalse(controller:radioIsPlaying(), label .. " stops naturally")
+  end
+
+  assertNoEffect("silence before any radio admission")
+
+  local canonicalMarch = binding[Music.MARCH_SEQUENCE]
+  local marchId = assert(index.sequenceBySymbol[canonicalMarch], "the march role names an indexed canonical sequence")
+  Assert.isTrue(controller:playRadio(canonicalMarch), "the march role's canonical sequence is admitted")
+  player:render(120)
+  Assert.equal(controller:currentRadioSequence(), marchId, "the admitted march sequence latches its numeric id")
+  Assert.equal(currentEffect(), "march", "the admitted march identity drives the field's march effect")
+  Assert.isTrue(runtime:radioMusicIs("march"), "the script music query reads the admitted march effect")
+  Assert.isFalse(runtime:radioMusicIs("lullaby"), "the script music query stays exact for another effect")
+  Assert.equal(movementRate(), 45, "the admitted march effect raises the encounter movement rate")
+  Assert.equal(
+    controller:currentRadioSymbol(),
+    canonicalMarch,
+    "the canonical symbol describes the same accepted latch"
+  )
+  local host = vectorService()
+  host:noteStep()
+  host:noteStep()
+  host:noteStep()
+  local result, draws = attempt(host, 13, "grass", modifiers({ radio = currentEffect() }), 28)
+  Assert.equal(
+    signature(result, draws),
+    "prepared/triggered/CHIKORITA/lv4/draws8",
+    "the live march effect flips the encounter opportunity"
+  )
+
+  controller:pauseRadio()
+  player:render(60)
+  Assert.isFalse(controller:radioIsPlaying(), "pausing silences playback")
+  Assert.equal(controller:currentRadioSequence(), marchId, "pausing keeps the numeric latch")
+  Assert.equal(controller:currentRadioSymbol(), canonicalMarch, "pausing keeps the canonical symbol")
+  Assert.equal(currentEffect(), "march", "pausing keeps the admitted march effect")
+  Assert.equal(movementRate(), 45, "pausing keeps the encounter modifier")
+  controller:resumeRadio()
+  player:render(120)
+  Assert.isTrue(controller:radioIsPlaying(), "resuming restores playback")
+  Assert.equal(controller:currentRadioSequence(), marchId, "resuming keeps the numeric latch")
+  Assert.equal(currentEffect(), "march", "resuming keeps the admitted march effect")
+
+  local canonicalJingle = binding[Music.JINGLE_SEQUENCE]
+  local jingleId =
+    assert(index.sequenceBySymbol[canonicalJingle], "the jingle role names an indexed canonical sequence")
+  Assert.isTrue(controller:playRadio(canonicalJingle), "the finite jingle is admitted")
+  finishFinite("the finite jingle")
+  Assert.equal(controller:currentRadioSequence(), jingleId, "natural completion keeps the numeric latch")
+  Assert.equal(controller:currentRadioSymbol(), canonicalJingle, "natural completion keeps the canonical symbol")
+  Assert.equal(currentEffect(), "none", "a non-effect jingle latch never fabricates field modifiers")
+  Assert.isTrue(runtime:radioMusicIs("none"), "the non-effect jingle answers no script effect")
+  Assert.equal(movementRate(), 20, "the non-effect jingle leaves the encounter rate silent")
+  controller:stopRadio()
+  assertNoEffect("stopping after the jingle")
+
+  local canonicalLullaby = binding[Music.LULLABY_SEQUENCE]
+  local lullabyId =
+    assert(index.sequenceBySymbol[canonicalLullaby], "the lullaby role names an indexed canonical sequence")
+  Assert.isTrue(controller:playRadio(canonicalLullaby), "the lullaby sequence is admitted")
+  player:render(120)
+  Assert.equal(controller:currentRadioSequence(), lullabyId, "the lullaby latches its numeric id")
+  Assert.equal(currentEffect(), "lullaby", "the admitted lullaby identity drives its field effect")
+  Assert.equal(movementRate(), 100, "the lullaby effect wraps the walking movement rate onto the cap")
+  controller:stopRadio(4)
+  Assert.isNil(controller:currentRadioSequence(), "a fade stop clears the numeric latch at once")
+  Assert.isNil(controller:currentRadioSymbol(), "a fade stop clears the canonical symbol at once")
+  assertNoEffect("a fade stop")
+  for _ = 1, 4 do
+    sound:updateSoundFrame()
+  end
+  Assert.isFalse(controller:radioIsPlaying(), "the fade tail finishes silently")
+  assertNoEffect("the finished fade tail")
+
+  Assert.isTrue(controller:playRadio(canonicalMarch), "the march sequence is admitted again")
+  player:render(120)
+  Assert.equal(currentEffect(), "march", "the march effect returns before replacement")
+  controller:playMusic(RadioAudioFixture.FIELD_MUSIC_SYMBOL)
+  player:render(120)
+  Assert.isNil(controller:currentRadioSequence(), "nonradio music replacement clears the numeric latch")
+  Assert.isNil(controller:currentRadioSymbol(), "nonradio music replacement clears the canonical symbol")
+  Assert.equal(controller:currentMusic(), RadioAudioFixture.FIELD_MUSIC_ID, "the nonradio music is current")
+  assertNoEffect("nonradio music replacement")
+
+  Assert.isTrue(controller:playRadio(marchId), "the canonical numeric reference is admitted")
+  player:render(120)
+  Assert.equal(controller:currentRadioSequence(), marchId, "the numeric reference latches the same id")
+  Assert.equal(
+    controller:currentRadioSymbol(),
+    canonicalMarch,
+    "the numeric reference yields the same canonical symbol"
+  )
+  Assert.equal(currentEffect(), "march", "the numeric reference yields the same field effect")
+  controller:stopRadio()
+  assertNoEffect("stopping the numeric reference")
+
+  Assert.throws(function()
+    controller:playRadio("SEQ_TEST_RADIO_UNKNOWN")
+  end, "an unknown canonical reference is rejected by the real audio owner")
+  assertNoEffect("a rejected playback request")
+
+  if type(runtime.pokegear) == "table" and type(runtime.pokegear.dispose) == "function" then
+    runtime.pokegear:dispose()
+  end
+  audioRuntime:dispose()
 end
 
 return T

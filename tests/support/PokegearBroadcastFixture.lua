@@ -132,7 +132,7 @@ function Fixture.fixtureManifest()
     shows[#shows + 1] = { key = key }
   end
   return {
-    schema = "g4-pokegear-assets-v6",
+    schema = "g4-pokegear-assets-v7",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -164,6 +164,7 @@ function Fixture.fixtureManifest()
       reception = {},
       shows = shows,
       radioEffects = {},
+      radioAudio = {},
     },
     text = {},
     sequences = {},

@@ -204,11 +204,7 @@ function T.compiled_contacts_carry_their_maps_wild_encounter_member()
   assert(decoded ~= nil, "trainer phonebook decoded above")
   local contact = decoded.contacts[1]
   Assert.equal(contact.mapId, 34, "the phonebook halfword names the map header")
-  Assert.equal(
-    contact.wildEncounterMemberId,
-    3,
-    "the contact carries its header wild encounter member (Route 30)"
-  )
+  Assert.equal(contact.wildEncounterMemberId, 3, "the contact carries its header wild encounter member (Route 30)")
 end
 
 -- Trainer contacts carry their own generic header tables: every row
@@ -624,11 +620,7 @@ function T.rematch_sets_project_native_rows_and_validate_their_trainers()
   for _ in pairs(compiled.rows) do
     projected = projected + 1
   end
-  Assert.equal(
-    projected,
-    #PokegearSources.trainerRematchSets,
-    "every source rematch row projects exactly once"
-  )
+  Assert.equal(projected, #PokegearSources.trainerRematchSets, "every source rematch row projects exactly once")
 
   local missing, missingErr = PokegearCatalogCompiler.compileRematchSets(romFsWithTrainers(nil))
   Assert.isNil(missing, "an unavailable trainer archive fails the projection")
@@ -644,6 +636,114 @@ function T.rematch_sets_project_native_rows_and_validate_their_trainers()
     PokegearCatalogCompiler.ERROR.REMATCH_INVALID,
     "the missing trainer is attributed to the rematch data"
   )
+end
+
+local function syntheticRadioBinding()
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  local roles = assert(PokegearSources.radioAudioRoles, "the producer declares its radio role vocabulary")
+  local binding = {}
+  for index, role in ipairs(roles) do
+    binding[role] = string.format("SEQ_TEST_RADIO_%03d", index)
+  end
+  return binding
+end
+
+local function catalogSourceRomFs()
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  local NarcBuilder = require("tests.support.NarcBuilder")
+  local members = {}
+  for index = 1, PokegearSources.spriteArchive.memberCount do
+    members[index] = ""
+  end
+  for _, binding in pairs(PokegearSources.spriteBindings) do
+    for _, role in ipairs({ "char", "palette", "cell", "anim" }) do
+      members[binding[role] + 1] = resdatList(3, { { 143, 5, 1, 9, 0, 0 } })
+    end
+    members[binding.header + 1] = resdatHeaders({ { 34, 35, 33, 32, 0, 0, 1, 7 } })
+  end
+  local archiveBytes = NarcBuilder.build(members)
+  local phonebook = packU32(0)
+  return {
+    readSourcePath = function(_, path)
+      if path == PokegearSources.phonebook.path then
+        return phonebook
+      end
+      if path == PokegearSources.spriteArchive.path then
+        return archiveBytes
+      end
+      return nil, "unavailable source"
+    end,
+    openNarc = function(_, name)
+      Assert.equal(name, "trainer_data", "rematch validation reads the trainer archive")
+      return {
+        memberCount = function()
+          return 1024
+        end,
+      }
+    end,
+  }
+end
+
+local function withSuppliedRadioAudio(supplied, fn)
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  local saved = PokegearSources.radioAudio
+  PokegearSources.radioAudio = supplied
+  local ok, err = pcall(fn)
+  PokegearSources.radioAudio = saved
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.catalog_compile_publishes_the_supplied_radio_audio_binding_for_the_selected_version()
+  local PokegearCatalogCompiler = require("romdump.src.digest.ui.PokegearCatalogCompiler")
+  local heartgold = syntheticRadioBinding()
+  local soulsilver = {}
+  for role, symbol in pairs(heartgold) do
+    soulsilver[role] = symbol .. "_SOULSILVER"
+  end
+  withSuppliedRadioAudio({ heartgold = heartgold, soulsilver = soulsilver }, function()
+    local compiled = assert(PokegearCatalogCompiler.compile(catalogSourceRomFs(), "heartgold"))
+    local catalog = assert(compiled.catalog, "the compile publishes its catalog")
+    Assert.equal(
+      catalog.radioAudio["radio.music.march"],
+      heartgold["radio.music.march"],
+      "the catalog carries the version-selected supplied role binding"
+    )
+    catalog.radioAudio["radio.music.march"] = "SEQ_MUTATED"
+    Assert.equal(
+      heartgold["radio.music.march"],
+      syntheticRadioBinding()["radio.music.march"],
+      "publication never mutates the supplied producer binding"
+    )
+    local compiledSoulsilver = assert(PokegearCatalogCompiler.compile(catalogSourceRomFs(), "soulsilver"))
+    Assert.equal(
+      compiledSoulsilver.catalog.radioAudio["radio.music.march"],
+      soulsilver["radio.music.march"],
+      "another version carries its own selected binding"
+    )
+  end)
+
+  withSuppliedRadioAudio(nil, function()
+    local compiled, err = PokegearCatalogCompiler.compile(catalogSourceRomFs(), "heartgold")
+    Assert.isNil(compiled, "the catalog cannot compile without the supplied radio role binding")
+    Assert.notNil(err, "the missing supplied binding carries an attributed error")
+    Assert.isTrue(
+      tostring(err):find("radio", 1, true) ~= nil,
+      "the missing binding failure names its radio content input: " .. tostring(err)
+    )
+  end)
+
+  local incomplete = syntheticRadioBinding()
+  incomplete["radio.music.march"] = nil
+  withSuppliedRadioAudio({ heartgold = incomplete, soulsilver = incomplete }, function()
+    local compiled, err = PokegearCatalogCompiler.compile(catalogSourceRomFs(), "heartgold")
+    Assert.isNil(compiled, "the catalog rejects an incomplete supplied radio binding")
+    Assert.isTrue(
+      tostring(err):find("radio.music.march", 1, true) ~= nil,
+      "the missing role failure names the role: " .. tostring(err)
+    )
+  end)
 end
 
 return { tests = T }

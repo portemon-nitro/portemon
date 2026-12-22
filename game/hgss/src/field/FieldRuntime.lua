@@ -3,6 +3,7 @@
 -- exposes the field warp transition lifecycle.
 
 local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
+local RadioAudioBindings = require("game.hgss.src.pokegear.RadioAudioBindings")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local PixelScale = require("libs.ui.src.PixelScale")
 local FieldActorDefinitionProvider = require("libs.hgss.src.actors.FieldActorDefinitionProvider")
@@ -681,6 +682,8 @@ end
 ---@field pokegearCalendar table<string, unknown>? the companion-local civil calendar adapter (nil after teardown)
 ---@field pokegearManifest table<string, unknown>? the compiled companion family (nil after teardown)
 ---@field pokegearCatalog table<string, unknown>? the borrowed compiled contact catalog (nil after teardown)
+---@field private _radioAudioBindingRecord table<string, unknown>|nil the supplied binding the projection was built from
+---@field private _radioAudioBinding RadioAudioBindings|nil the validated semantic radio role projection
 ---@field pokegear table<string, unknown>? the composed companion feature bundle (nil after teardown)
 ---@field pokegearApplications table<string, unknown>? the companion script host the feature composes (nil after teardown)
 ---@field incomingCalls table<string, unknown>? the owned ambient incoming-call coordinator (nil after teardown)
@@ -7425,19 +7428,54 @@ function FieldRuntime:attemptEncounter(context)
   return result
 end
 
+-- The validated semantic radio role projection for the adopted companion
+-- catalog, built once per immutable supplied binding record. A catalog
+-- without a binding projects nothing; a malformed or incomplete binding
+-- fails through the binding owner instead of yielding a silent no-effect
+-- answer.
+---@return RadioAudioBindings|nil
+function FieldRuntime:_radioAudioBindings()
+  local catalog = self.pokegearCatalog
+  local record = type(catalog) == "table" and catalog.radioAudio or nil
+  if record == nil then
+    return nil
+  end
+  if self._radioAudioBindingRecord ~= record then
+    ---@cast record table<string, unknown>
+    self._radioAudioBinding = RadioAudioBindings.new(record)
+    self._radioAudioBindingRecord = record
+  end
+  return self._radioAudioBinding
+end
+
 -- The current semantic radio music effect behind live encounters and the
--- script music query: the audio latch through the one shared
+-- script music query: the canonical radio symbol latched by the audio owner
+-- projected through the supplied role binding into the one shared
 -- sequence-to-effect mapping. Frame-read-only; never restarts, resumes,
 -- or polls audio. Without audio there is no effect.
 ---@return string the semantic music effect
 function FieldRuntime:_currentRadioEffect()
   local audio = self.audio
-  local latch = nil
-  if type(audio) == "table" and type(audio.currentRadioSequence) == "function" then
-    latch = audio:currentRadioSequence()
-  end
   local PokegearRadioEffects = require("game.hgss.src.pokegear.PokegearRadioEffects")
-  return PokegearRadioEffects.fromSequence(latch)
+  if type(audio) ~= "table" then
+    return PokegearRadioEffects.fromSequence(nil)
+  end
+  assert(type(audio.currentRadioSymbol) == "function", "field audio exposes its canonical radio symbol")
+  local symbol = audio:currentRadioSymbol()
+  if symbol == nil then
+    return PokegearRadioEffects.fromSequence(nil)
+  end
+  local binding = self:_radioAudioBindings()
+  if binding == nil then
+    local Errors = require("libs.errors.src.Errors")
+    Errors.raise(
+      "POKEGEAR_RADIO_AUDIO_BINDING_MISSING",
+      "the current radio symbol requires the supplied radio audio role binding",
+      { symbol = symbol }
+    )
+  end
+  local resolvedBinding = assert(binding, "the current radio symbol requires the supplied radio audio role binding")
+  return PokegearRadioEffects.fromSequence(resolvedBinding:roleForSymbol(symbol))
 end
 
 -- Answers the source radio script query for one semantic effect: exact
@@ -10042,6 +10080,7 @@ function FieldRuntime:_releaseAll()
   self.pokegearApplications = nil
   self.incomingCalls = nil
   self.pokegearManifest, self.pokegearCatalog = nil, nil
+  self._radioAudioBindingRecord, self._radioAudioBinding = nil, nil
   self.pokegearState, self.pokegearRandom, self.pokegearCalendar = nil, nil, nil
   self.martStockResolver = nil
   self.itemCatalog = nil

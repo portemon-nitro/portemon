@@ -10,7 +10,11 @@
 local Assert = require("tests.support.Assert")
 local Narc = require("libs.nds.src.nitro.Narc")
 local RomSuite = require("tests.rom.support.RomSuite")
+local ArtifactJobs = require("romdump.src.build.ArtifactJobs")
+local AudioCompiler = require("romdump.src.digest.audio.AudioCompiler")
 local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+local PokegearCatalogCompiler = require("romdump.src.digest.ui.PokegearCatalogCompiler")
+local PokegearSources = require("romdump.src.config.PokegearSources")
 
 local T = {}
 
@@ -239,6 +243,63 @@ function T.phone_and_setup_compile_their_source_sprite_sets(romFs, versionId, co
     CONFIGURE_SPRITE_FRAMES,
     versionId .. " setup sprites"
   )
+end
+
+-- The production radio role binding names canonical sequences that resolve
+-- through the real derived audio catalog: the compiled Pokegear catalog
+-- publishes the supplied binding, every role resolves a real indexed
+-- sequence and bank, and the Pokegear dependency closure enrolls the shared
+-- audio catalog plus exactly those deduplicated banks, never an unrelated
+-- bank or the full audio summary, without polluting the canonical sequence
+-- index with semantic role aliases.
+function T.production_radio_audio_binding_resolves_through_the_real_audio_catalog(romFs, versionId, context)
+  void(context)
+  local record =
+    assert(PokegearSources.radioAudioRecords(versionId), versionId .. " supplies its production radio role binding")
+  local compiled, compileErr = PokegearCatalogCompiler.compile(romFs, versionId)
+  Assert.notNil(compiled, versionId .. " compiles its catalog: " .. tostring(compileErr))
+  compiled = assert(compiled)
+  Assert.deepEqual(compiled.catalog.radioAudio, record, versionId .. " publishes the production radio role binding")
+  local plan = assert(AudioCompiler.plan(romFs), versionId .. " derives the real audio catalog plan")
+  local requiredBanks = {}
+  for _, role in ipairs(PokegearSources.radioAudioRoles) do
+    local symbol = assert(record[role], versionId .. " binding names radio role " .. role)
+    Assert.isNil(
+      plan.index.sequenceBySymbol[role],
+      versionId .. " canonical audio index carries no semantic role alias " .. role
+    )
+    local sequenceId = assert(plan.index.sequenceBySymbol[symbol], versionId .. " resolves sequence " .. symbol)
+    local sequence = assert(plan.index.sequences[sequenceId], versionId .. " carries sequence " .. symbol)
+    local bank = assert(
+      plan.index.banks[sequence.bankId],
+      versionId .. " carries bank " .. tostring(sequence.bankId) .. " behind " .. symbol
+    )
+    Assert.equal(bank.id, sequence.bankId, versionId .. " bank behind " .. symbol .. " keeps its index identity")
+    requiredBanks[sequence.bankId] = true
+  end
+  local dependencies, complete = ArtifactJobs.dependencies("pokegear", "global", { audioPlan = plan })
+  Assert.isTrue(complete, versionId .. " pokegear radio audio dependencies are complete against the real plan")
+  local seen, bankEdges = {}, 0
+  for _, job in ipairs(assert(dependencies, versionId .. " pokegear dependencies resolve")) do
+    local jobKey = job.kind .. ":" .. job.key
+    Assert.isNil(seen[jobKey], versionId .. " pokegear dependencies carry no duplicate " .. jobKey)
+    seen[jobKey] = true
+    if job.kind == "audio-bank" then
+      bankEdges = bankEdges + 1
+    end
+  end
+  Assert.isTrue(seen["audio-catalog:global"] == true, versionId .. " carries the shared audio catalog")
+  Assert.isNil(seen["audio-summary:global"], versionId .. " never enrolls the full audio summary")
+  local bankCount = 0
+  for bankId in pairs(requiredBanks) do
+    bankCount = bankCount + 1
+    Assert.isTrue(
+      seen["audio-bank:" .. tostring(bankId)] == true,
+      versionId .. " carries the required radio bank " .. tostring(bankId)
+    )
+  end
+  Assert.equal(bankEdges, bankCount, versionId .. " radio banks deduplicate exactly")
+  Assert.equal(#dependencies, 1 + bankCount, versionId .. " carries no dependency beyond catalog and radio banks")
 end
 
 -- Cross-version parity is covered by running the shared-vector legs above

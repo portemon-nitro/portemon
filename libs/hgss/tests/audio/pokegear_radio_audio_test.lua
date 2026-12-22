@@ -266,4 +266,176 @@ function T.radio_stop_tail_completes_on_the_semantic_timeline_without_output()
   Assert.isFalse(sound:radioIsPlaying(), "radio is silent once the tail finishes")
 end
 
+-- The supplied radio role binding resolves every current broadcast role
+-- against normalized content compiled and staged through the ordinary audio
+-- writer: the Pokegear closure demands exactly the required deduplicated
+-- banks, the real provider resolves each canonical sequence and bank, and the
+-- real player admits every role with its finite or continuing behavior while
+-- leaving the canonical audio index free of role aliases.
+function T.supplied_radio_role_bindings_play_every_required_role_through_staged_content()
+  local AudioCache = require("libs.assets.src.audio.AudioCache")
+  local AudioRuntime = require("libs.hgss.src.audio.AudioRuntime")
+  local ArtifactJobs = require("romdump.src.build.ArtifactJobs")
+  local RadioAudioFixture = require("tests.support.RadioAudioFixture")
+  local Music = require("game.hgss.src.pokegear.radio.Music")
+
+  local binding = RadioAudioFixture.binding()
+  local planIndex = RadioAudioFixture.index()
+  local fieldOptions = {
+    eventState = {
+      isFlagSet = function()
+        return false
+      end,
+    },
+    fieldPosition = function()
+      return 0, 0
+    end,
+    dayNight = function()
+      return "day"
+    end,
+    fieldDataForMap = function()
+      return nil
+    end,
+  }
+  local function compose(cache)
+    return AudioRuntime.compose({
+      cacheFs = cache,
+      outputRate = SAMPLE_RATE,
+      acquireSource = AudioFixture.acquireSource(),
+      field = fieldOptions,
+    })
+  end
+
+  RadioAudioFixture.withBinding(binding, function()
+    local dependencies, complete =
+      ArtifactJobs.dependencies("pokegear", "global", { audioPlan = { index = planIndex } })
+    Assert.isTrue(complete, "the pokegear audio closure is complete against the supplied binding and adopted index")
+    local requiredBanks = {}
+    for _, job in ipairs(dependencies) do
+      if job.kind == "audio-bank" then
+        requiredBanks[#requiredBanks + 1] = tonumber(job.key)
+      end
+    end
+    table.sort(requiredBanks)
+    Assert.isTrue(#requiredBanks > 0, "the pokegear closure demands the radio content banks before playback")
+    for _, bankId in ipairs(requiredBanks) do
+      Assert.isTrue(
+        bankId ~= RadioAudioFixture.FIELD_MUSIC_BANK_ID,
+        "the radio closure never demands the unrelated field-music bank"
+      )
+    end
+
+    -- Cold cache: the catalog is staged but no bank closure is ready, so a
+    -- required role's canonical sequence cannot play and latches nothing.
+    local cold = RadioAudioFixture.stageContent({ catalogOnly = true })
+    local coldRuntime = compose(cold.reader)
+    local coldOk, coldErr =
+      pcall(coldRuntime.fieldService.playRadio, coldRuntime.fieldService, binding[Music.MARCH_SEQUENCE])
+    Assert.isFalse(coldOk, "a required radio sequence cannot play before its bank is staged: " .. tostring(coldErr))
+    Assert.isNil(coldRuntime.fieldService:currentRadioSequence(), "a missing bank leaves the radio latch clear")
+    coldRuntime:dispose()
+
+    -- Warm cache: the catalog plus exactly the closure banks are staged and
+    -- every required role resolves and plays through the real provider/player.
+    local warm = RadioAudioFixture.stageContent({ bankIds = requiredBanks })
+    local stagedIndex = assert(warm.reader:loadLua(AudioCache.indexPath()), "the staged catalog publishes its index")
+    for _, role in ipairs(RadioAudioFixture.roleKeys()) do
+      Assert.isNil(stagedIndex.sequenceBySymbol[role], "the staged canonical index carries no role alias: " .. role)
+    end
+    local provider = AudioAssetProvider.new(warm.reader, { acquireSource = AudioFixture.acquireSource() })
+    local warmRuntime = compose(warm.reader)
+    local sound, player, controller = warmRuntime.sound, warmRuntime.renderer, warmRuntime.fieldService
+    Assert.isTrue(
+      type(controller.currentRadioSymbol) == "function",
+      "the field audio facade exposes the canonical radio symbol behind its numeric latch"
+    )
+
+    for _, role in ipairs(RadioAudioFixture.roleKeys()) do
+      local canonical = binding[role]
+      local expectedId = assert(
+        planIndex.sequenceBySymbol[canonical],
+        "the supplied binding names an indexed canonical sequence for " .. role
+      )
+      local expectedBankId =
+        assert(planIndex.sequences[expectedId].bankId, "the canonical sequence for " .. role .. " names its bank")
+      local sequence = provider:sequence(canonical)
+      Assert.equal(sequence.id, expectedId, role .. " resolves its canonical sequence id")
+      Assert.equal(sequence.bankId, expectedBankId, role .. " resolves its canonical sequence bank")
+      Assert.equal(provider:bank(expectedBankId).id, expectedBankId, role .. " resolves its real bank")
+
+      Assert.isTrue(controller:playRadio(canonical), role .. " is admitted by the real player")
+      if RadioAudioFixture.isFinite(role) then
+        local frames = 0
+        while controller:radioIsPlaying() do
+          Assert.isTrue(frames < 900, "finite role " .. role .. " completes within its frame budget")
+          sound:updateSoundFrame()
+          player:render(4)
+          frames = frames + 4
+        end
+        Assert.isFalse(controller:radioIsPlaying(), "finite role " .. role .. " stops naturally")
+      else
+        player:render(120)
+        Assert.isTrue(controller:radioIsPlaying(), "continuing role " .. role .. " keeps playing")
+      end
+      Assert.equal(controller:currentRadioSequence(), expectedId, role .. " latches its numeric sequence")
+      Assert.equal(controller:currentRadioSymbol(), canonical, role .. " latches its canonical symbol")
+      controller:stopRadio()
+      Assert.isNil(controller:currentRadioSequence(), role .. " stop clears the numeric latch")
+      Assert.isNil(controller:currentRadioSymbol(), role .. " stop clears the canonical symbol")
+    end
+
+    local marchCanonical = binding[Music.MARCH_SEQUENCE]
+    local marchId = planIndex.sequenceBySymbol[marchCanonical]
+    Assert.isTrue(controller:playRadio(marchId), "a canonical numeric reference still plays")
+    player:render(120)
+    Assert.isTrue(controller:radioIsPlaying(), "the canonical numeric reference is playing")
+    Assert.equal(controller:currentRadioSequence(), marchId, "the canonical numeric reference latches its id")
+    Assert.equal(
+      controller:currentRadioSymbol(),
+      marchCanonical,
+      "the canonical numeric reference resolves the same canonical symbol"
+    )
+    controller:stopRadio()
+    warmRuntime:dispose()
+  end)
+end
+
+function T.radio_symbol_latch_follows_admission_pause_and_stop_without_provider_io()
+  local sound, player, provider = newComposition()
+  Assert.isNil(sound:currentRadioSymbol(), "no symbol exists before a radio start")
+  local sequenceCalls = 0
+  local realSequence = provider.sequence
+  provider.sequence = function(self, reference)
+    sequenceCalls = sequenceCalls + 1
+    return realSequence(self, reference)
+  end
+
+  Assert.isTrue(sound:playRadio(RADIO_SEQUENCE_SYMBOL), "the radio sequence is admitted")
+  player:render(120)
+  Assert.equal(sound:currentRadioSymbol(), RADIO_SEQUENCE_SYMBOL, "admission latches the canonical symbol")
+  local callsAfterAdmission = sequenceCalls
+  Assert.equal(sound:currentRadioSymbol(), RADIO_SEQUENCE_SYMBOL, "repeated symbol reads keep the canonical identity")
+  Assert.equal(sequenceCalls, callsAfterAdmission, "reading the symbol never resolves or loads the sequence asset")
+
+  sound:pauseRadio()
+  Assert.equal(sound:currentRadioSymbol(), RADIO_SEQUENCE_SYMBOL, "pausing keeps the canonical symbol")
+  sound:resumeRadio()
+  Assert.equal(sound:currentRadioSymbol(), RADIO_SEQUENCE_SYMBOL, "resuming keeps the canonical symbol")
+
+  sound:playRadio(RADIO_SEQUENCE_SYMBOL)
+  Assert.equal(sound:currentRadioSymbol(), RADIO_SEQUENCE_SYMBOL, "same-id admission keeps the canonical symbol")
+  Assert.equal(sequenceCalls, callsAfterAdmission + 1, "same-id admission resolves the requested sequence once")
+
+  sound:stopRadio(4)
+  Assert.isNil(sound:currentRadioSymbol(), "a fade stop clears the canonical symbol at once")
+  Assert.isNil(sound:currentRadioSequence(), "a fade stop clears the numeric latch at once")
+  sound:stopRadio()
+  Assert.isNil(sound:currentRadioSymbol(), "repeated stops stay clear")
+
+  Assert.throws(function()
+    sound:playRadio("SEQ_RADIO_MISSING_TEST")
+  end, "an unknown radio sequence is rejected")
+  Assert.isNil(sound:currentRadioSymbol(), "a rejected request never yields a new semantic identity")
+end
+
 return { tests = T }

@@ -58,6 +58,7 @@ local POKEWALKER_DUCK_FRAMES = 20
 ---@field isEffectPlaying fun(self: FieldAudioController, idOrSymbol: integer|string): boolean
 ---@field isAnyEffectPlaying fun(self: FieldAudioController): boolean
 ---@field isEffectWaitComplete fun(self: FieldAudioController, idOrSymbol: integer|string): boolean
+---@field currentRadioSymbol fun(self: FieldAudioController): string?
 ---@field beginSurfMusic fun(self: FieldAudioController)
 ---@field cancelSurfMusic fun(self: FieldAudioController)
 local FieldAudioController = {}
@@ -1141,6 +1142,10 @@ end
 
 function FieldAudioController:currentRadioSequence()
   return self._sound:currentRadioSequence()
+end
+
+function FieldAudioController:currentRadioSymbol()
+  return self._sound:currentRadioSymbol()
 end
 
 function FieldAudioController:radioIsPlaying()

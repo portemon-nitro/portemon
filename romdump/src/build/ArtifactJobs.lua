@@ -820,6 +820,87 @@ local function executePokegear(artifact, context)
   return PokegearCacheWriter.stage(artifact, bundle)
 end
 
+-- Resolves one declared effect sequence set against the adopted audio index
+-- and appends one deduplicated bank job per distinct bank behind them.
+-- Returns false while no audio plan is adopted, so the closure reads
+-- incomplete instead of ready.
+---@param jobs { kind: string, key: string }[]
+---@param sequences string[]
+---@param plans ArtifactJobs.Plans
+---@param label string
+---@return boolean
+local function addSafariAudioBanks(jobs, sequences, plans, label)
+  local audioPlan = plans.audioPlan
+  if audioPlan == nil then
+    return false
+  end
+  local index = assert(audioPlan.index, label .. " audio closure requires the adopted audio index")
+  local seen = {}
+  for _, reference in ipairs(sequences) do
+    local sequenceId = index.sequenceBySymbol[reference]
+    assert(sequenceId ~= nil, label .. " audio reference has no adopted sequence: " .. reference)
+    local sequence = assert(index.sequences[sequenceId], label .. " audio reference has no sequence record")
+    local bankId = assert(sequence.bankId, label .. " audio sequence has no bank")
+    if not seen[bankId] then
+      seen[bankId] = true
+      jobs[#jobs + 1] = { kind = "audio-bank", key = tostring(bankId) }
+    end
+  end
+  return true
+end
+
+-- The Pokegear closure resolves the supplied radio role binding against the
+-- adopted audio index: every current broadcast role contributes its canonical
+-- sequence's bank exactly once, and no bank is demanded before adoption.
+---@param key string
+---@param plans ArtifactJobs.Plans
+---@return { kind: string, key: string }[], boolean
+local function dependenciesPokegear(key, plans)
+  assert(key == "global", "pokegear family only has the global job")
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  if PokegearSources.radioAudio == nil then
+    return {}, true
+  end
+  local jobs = { { kind = "audio-catalog", key = "global" } }
+  local audioPlan = plans.audioPlan
+  if audioPlan == nil then
+    return sortedJobs(jobs), false
+  end
+  local index = assert(audioPlan.index, "pokegear radio audio closure requires the adopted audio index")
+  local versionId = assert(index.version, "pokegear radio audio closure requires the adopted audio version")
+  local binding, bindingErr = PokegearSources.radioAudioRecords(versionId)
+  if binding == nil then
+    if bindingErr ~= nil then
+      error(bindingErr, 0)
+    end
+    error("the supplied pokegear radio audio binding is unavailable for " .. tostring(versionId), 0)
+  end
+  local sequences = {}
+  for _, role in ipairs(PokegearSources.radioAudioRoles) do
+    local canonical = binding[role]
+    local sequenceId = index.sequenceBySymbol[canonical]
+    if sequenceId == nil then
+      error("pokegear radio role " .. role .. " references unknown audio sequence " .. tostring(canonical), 0)
+    end
+    local sequence = index.sequences[sequenceId]
+    if type(sequence) ~= "table" then
+      error("pokegear radio sequence has no adopted record: " .. tostring(canonical), 0)
+    end
+    local bankId = sequence.bankId
+    if type(bankId) ~= "number" or bankId % 1 ~= 0 or bankId < 0 then
+      error("pokegear radio sequence has no adopted bank: " .. tostring(canonical), 0)
+    end
+    if type(index.banks) ~= "table" or index.banks[bankId] == nil then
+      error("pokegear radio sequence " .. tostring(canonical) .. " names unknown audio bank " .. tostring(bankId), 0)
+    end
+    sequences[#sequences + 1] = canonical
+  end
+  if not addSafariAudioBanks(jobs, sequences, plans, "pokegear") then
+    return sortedJobs(jobs), false
+  end
+  return sortedJobs(jobs), true
+end
+
 -- The semantic Pokedex data scope is a small field-runtime prerequisite:
 -- knowledge and scripts consume its immutable catalog before any browser
 -- opens, so it waits only for the resolved mon catalog behind it.
@@ -1722,35 +1803,6 @@ local function validateSafariAreaCustomizer(check)
   return SafariAreaCustomizerCache.isReady(check.cacheFs, check.marker)
 end
 
--- Resolves one Safari application's declared effect sequences
--- against the adopted audio index and appends one deduplicated bank
--- job per distinct bank behind them. Returns false while no audio
--- plan is adopted, so the closure reads incomplete instead of ready.
----@param jobs { kind: string, key: string }[]
----@param sequences string[]
----@param plans ArtifactJobs.Plans
----@param label string
----@return boolean
-local function addSafariAudioBanks(jobs, sequences, plans, label)
-  local audioPlan = plans.audioPlan
-  if audioPlan == nil then
-    return false
-  end
-  local index = assert(audioPlan.index, label .. " audio closure requires the adopted audio index")
-  local seen = {}
-  for _, reference in ipairs(sequences) do
-    local sequenceId = index.sequenceBySymbol[reference]
-    assert(sequenceId ~= nil, label .. " audio reference has no adopted sequence: " .. reference)
-    local sequence = assert(index.sequences[sequenceId], label .. " audio reference has no sequence record")
-    local bankId = assert(sequence.bankId, label .. " audio sequence has no bank")
-    if not seen[bankId] then
-      seen[bankId] = true
-      jobs[#jobs + 1] = { kind = "audio-bank", key = tostring(bankId) }
-    end
-  end
-  return true
-end
-
 ---@param key string
 ---@param plans ArtifactJobs.Plans
 ---@return { kind: string, key: string }[], boolean
@@ -2646,6 +2698,7 @@ DESCRIPTORS = {
   },
   pokegear = {
     size = "normal",
+    dependencies = dependenciesPokegear,
     execute = executePokegear,
     validate = validatePokegear,
   },
