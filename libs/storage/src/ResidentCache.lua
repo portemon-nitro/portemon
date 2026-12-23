@@ -191,6 +191,7 @@ function ResidentCache.readBlob(reference)
       ---@cast logical love.Data
       return logical
     end
+    ---@cast body love.Data
     return body
   end
   Errors.raise(READ_CODES.READ_FAILED, "resident member carries no native body to materialize", {

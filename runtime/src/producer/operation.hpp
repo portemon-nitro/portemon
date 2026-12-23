@@ -138,7 +138,12 @@ using OperationSelector =
                  AudioBankSelector, MonIconPageSelector, MonIconVisualSelector,
                  MonPortraitVisualSelector, ScriptMemberSelector, BattleTrainerPictureSelector,
                  BattleBallSelector, OpeningSceneSelector, BattleSceneSelector,
-                 BattleEffectSelector>;
+                 BattleEffectSelector, BundleSelector>;
+
+// The single authority resolving an emit.bundle id-bound output path:
+// admission validation and execution both derive the stem here, so the
+// validated path and the published path can never diverge.
+[[nodiscard]] Result<std::string> bundle_id_stem(const OperationSelector& selector);
 
 using OperationResult = std::variant<
     std::monostate, SourceInventory, FieldCellResult, AudioCatalogResult, MonCatalogResult,

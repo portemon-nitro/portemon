@@ -518,6 +518,17 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
       size = "normal",
     }
     families[#families + 1] = {
+      name = "zz-witness.keyed",
+      operation = "emit.bundle",
+      sources = {},
+      parameters = {},
+      outputs = {
+        record = { kind = "id", directory = "data/generated/zz-witness/zones/", suffix = ".lua" },
+        complete = { kind = "id", directory = "data/generated/zz-witness/zones/", suffix = ".complete" },
+      },
+      size = "normal",
+    }
+    families[#families + 1] = {
       name = "zz-witness.manifest",
       operation = "emit.lua_data",
       sources = {},
@@ -571,6 +582,33 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
     if present["zz-witness.screen-b"] then
       depends[#depends + 1] = reference("zz-witness.screen-b")
     end
+    -- Selector-bearing generic finalizer: an arbitrary {zoneId} record
+    -- rides the framed canonical encoding and publishes under the
+    -- generically derived stem, with no native per-app selector case.
+    awaitReady(
+      session,
+      session:request({
+        roots = { { family = "zz-witness.keyed", selector = { zoneId = 7 } } },
+        jobs = {
+          {
+            family = "zz-witness.keyed",
+            selector = { zoneId = 7 },
+            depends = { reference("zz-witness.screen-a") },
+            finalize = {
+              records = {
+                {
+                  role = "record",
+                  kind = "lua",
+                  value = literal({ zone = 7, schema = schema }),
+                },
+                { role = "complete", kind = "bytes", value = "zz-keyed-complete" },
+              },
+              references = { "data/generated/zz-witness/a.g4im" },
+            },
+          },
+        },
+      }, "required")
+    )
     awaitReady(
       session,
       session:request({
@@ -635,7 +673,16 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
     screens = 2,
   }, "the emit.bundle root composes the witness leaves")
   Assert.equal(cacheA:readData("data/generated/zz-witness/bundle-complete"):getString(), "zz-witness-complete")
+  Assert.deepEqual(assert(cacheA:loadLua("data/generated/zz-witness/zones/7.lua")), {
+    zone = 7,
+    schema = "zz-witness-manifest-v1",
+  }, "the selector-bearing root publishes under its generic stem")
+  Assert.equal(
+    cacheA:readData("data/generated/zz-witness/zones/7.complete"):getString(),
+    "zz-keyed-complete"
+  )
   Assert.equal(runtime.info().inputDigest, buildIdentity, "arbitrary app selection leaves the binary identity unchanged")
+  local generationA = sessionA:status().identity.generationId
   local familiesB = witnessFamilies("zz-witness-manifest-v2", false)
   local sessionB =
     producer:select(profile(runtime, "d" .. string.rep("b", 64), familiesB, sha1), nil, "interactive")
@@ -655,7 +702,15 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
   }, "the bundle root recomposes without the removed screen role")
   Assert.isTrue(cacheB:readData("data/generated/zz-witness/bundle-complete") ~= nil, "the recomposed bundle completes")
   Assert.isNil(cacheB:readData("data/generated/zz-witness/b.g4im"), "removed screen role stays absent")
+  Assert.deepEqual(assert(cacheB:loadLua("data/generated/zz-witness/zones/7.lua")), {
+    zone = 7,
+    schema = "zz-witness-manifest-v2",
+  }, "the selector-bearing root recomposes under the changed schema")
   Assert.equal(runtime.info().inputDigest, buildIdentity, "Lua-only schema change leaves the binary identity unchanged")
+  Assert.isTrue(
+    generationA ~= nil and generationA ~= sessionB:status().identity.generationId,
+    "the two selections carry distinct actual generation identities"
+  )
   producer:shutdown()
 end
 
@@ -1186,14 +1241,15 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
   end
 
   local firstSweep, firstState = plan:nextSweep()
-  Assert.isTrue(type(firstSweep) == "table", "complete sweep emits one bounded request")
+  Assert.isTrue(type(firstSweep) == "table", "complete sweep emits one bounded root")
+  Assert.isTrue(type(firstSweep.family) == "string", "the sweep yields the root reference itself")
   Assert.equal(firstState, "pending", "sweep remains pending while roots remain")
   plan:adopt("source-plan", sourceInventory)
   local secondSweep, secondState = plan:nextSweep()
   Assert.isTrue(type(secondSweep) == "table", "equal adoption does not exhaust the sweep")
   Assert.equal(secondState, "pending")
   Assert.isFalse(
-    planRefKey(secondSweep.roots[1]) == planRefKey(firstSweep.roots[1]),
+    planRefKey(secondSweep) == planRefKey(firstSweep),
     "equal adoption preserves the current bounded sweep position"
   )
   local swept = 2

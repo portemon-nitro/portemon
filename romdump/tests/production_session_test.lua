@@ -229,29 +229,50 @@ end
 local function fakeCoordinator(planOverrides)
   local ProductionSession = requireCoordinator()
   local submitted = {}
-  local session = { submitted = submitted, lookupState = "missing", lookupMetadata = nil, failedFamilies = {} }
+  local session = {
+    submitted = submitted,
+    lookupState = "missing",
+    lookupMetadata = nil,
+    failedFamilies = {},
+    readyFamilies = {},
+  }
   function session:status()
     return { state = "active", source = { state = "not_needed" }, identity = { generationId = "g:fake" } }
   end
   function session:store()
     return nil
   end
-  function session:lookup(_)
-    local result = { state = self.lookupState }
-    if self.lookupState == "ready" then
+  function session:lookup(ref)
+    local state = self.lookupState
+    if self.lookupReadyFamilies ~= nil then
+      state = self.lookupReadyFamilies[ref.family] and "ready" or "missing"
+    end
+    local result = { state = state }
+    if state == "ready" then
       result.metadata = self.lookupMetadata
     end
     return result
   end
   function session:request(plan, urgency)
     submitted[#submitted + 1] = { plan = plan, urgency = urgency }
-    return { family = plan.roots[1].family }
+    local families = {}
+    for _, root in ipairs(plan.roots) do
+      families[#families + 1] = root.family
+    end
+    return { families = families, family = families[1] }
   end
   function session:observe(ticket)
-    if self.failedFamilies[ticket.family] then
-      return { state = "failed", error = { code = "PREREQUISITE_FAILED", message = "prerequisite boom" } }
+    for _, family in ipairs(ticket.families or { ticket.family }) do
+      if self.failedFamilies[family] then
+        return { state = "failed", error = { code = "PREREQUISITE_FAILED", message = "prerequisite boom" } }
+      end
     end
-    return { state = "pending" }
+    for _, family in ipairs(ticket.families or { ticket.family }) do
+      if not self.readyFamilies[family] then
+        return { state = "pending" }
+      end
+    end
+    return { state = "ready" }
   end
   local plan = { adopted = { ["source-plan"] = {}, ["mon-layout"] = {} } }
   function plan:reference(family, selector)
@@ -268,12 +289,22 @@ local function fakeCoordinator(planOverrides)
   function plan:hasAdoptedResult(ref)
     return self._committed[ref.family] == true
   end
+  function plan:pruneAdoptedResult(_)
+    return false
+  end
+  function plan:releaseFinalizeConsumers(...)
+  end
+  function plan:dropFinalizeCache(_)
+  end
   function plan:request(family, selector)
     if self.requestImpl ~= nil then
       return self.requestImpl(family, selector)
     end
     local ref = { family = family, selector = selector or {} }
     return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
+  end
+  function plan:scopes()
+    return nil, { { family = "source-plan", selector = {} }, { family = "mon-layout", selector = {} } }
   end
   for key, value in pairs(planOverrides or {}) do
     plan[key] = value
@@ -285,7 +316,10 @@ local function fakeCoordinator(planOverrides)
     _readOnly = false,
     _requests = {},
     _pending = {},
-    _prerequisiteTickets = {},
+    _roots = {},
+    _settledCount = 0,
+    _sweepFailure = nil,
+    _now = nil,
     _scopesSealed = true,
     _scopes = { milestones = {}, complete = {} },
     _sweepEnabled = false,
@@ -308,7 +342,7 @@ function T.sweep_submits_roots_beyond_the_reorder_window_once_each_until_exhaust
       if cursor > rootCount then
         return nil, "done"
       end
-      return { roots = { { family = "sweepfam", selector = { n = cursor } } }, jobs = {} }
+      return { family = "sweepfam", selector = { n = cursor } }, "pending"
     end,
   })
   coordinator:enableSweep()
@@ -422,6 +456,143 @@ function T.request_before_discovery_settles_stays_pending_then_fails_with_its_ca
   if not ok then
     error(err, 0)
   end
+end
+
+function T.nested_marker_root_settles_through_its_own_continuation()
+  local coordinator, session, plan = fakeCoordinator()
+  plan.requestImpl = function(family, selector)
+    local ref = { family = family, selector = selector or {} }
+    if family == "outer" then
+      local innerJob = plan._committed.inner
+          and { family = "inner", selector = {}, depends = { { family = "leaf", selector = {} } }, finalize = { marker = true } }
+        or { family = "inner", selector = {}, depends = { { family = "leaf", selector = {} } }, bundleMarker = true }
+      return {
+        roots = { ref },
+        jobs = {
+          innerJob,
+          {
+            family = "outer",
+            selector = {},
+            depends = { { family = "inner", selector = {} } },
+            finalize = { marker = true },
+          },
+        },
+      }
+    end
+    if family == "inner" and not plan._committed.leaf then
+      return nil, { { family = "leaf", selector = {} } }
+    end
+    local depends = family == "inner" and { { family = "leaf", selector = {} } } or {}
+    local job = { family = family, selector = selector or {}, depends = depends }
+    if family == "inner" then
+      job.finalize = { marker = true }
+    end
+    return { roots = { ref }, jobs = { job } }
+  end
+  session.lookupReadyFamilies = {}
+  local handle = coordinator:request("outer", {}, "required")
+  coordinator:update(1000, false)
+  Assert.equal(coordinator:observe(handle).state, "pending", "the outer root waits while its nested bundle is unresolved")
+  local leafSubmitted = false
+  for _, submission in ipairs(session.submitted) do
+    for _, job in ipairs(submission.plan.jobs) do
+      if job.family == "leaf" then
+        leafSubmitted = true
+      end
+      Assert.isNil(job.bundleMarker, "a marker pseudo-job never reaches the native session")
+    end
+  end
+  Assert.isTrue(leafSubmitted, "the nested bundle's leaf enrolls as its own prerequisite")
+  session.readyFamilies.leaf = true
+  session.lookupReadyFamilies.leaf = true
+  coordinator:update(1001, false)
+  local innerSubmitted = false
+  for _, submission in ipairs(session.submitted) do
+    for _, job in ipairs(submission.plan.jobs) do
+      if job.family == "inner" and job.finalize ~= nil then
+        innerSubmitted = true
+      end
+    end
+  end
+  Assert.isTrue(innerSubmitted, "the nested finalizer submits once its leaf commits")
+  session.readyFamilies.inner = true
+  session.lookupReadyFamilies.inner = true
+  coordinator:update(1002, false)
+  Assert.isTrue(handle.admitted, "the outer root submits after its nested bundle commits")
+  session.readyFamilies.outer = true
+  coordinator:update(1003, false)
+  Assert.equal(coordinator:observe(handle).state, "ready", "the outer root settles ready through the nested continuation")
+end
+
+function T.sweep_root_with_prerequisites_settles_its_finalizer()
+  local coordinator, session, plan = fakeCoordinator()
+  local swept = false
+  plan.nextSweep = function(_)
+    if swept then
+      return nil, "done"
+    end
+    swept = true
+    return { family = "sweepfam", selector = {} }, "pending"
+  end
+  plan.requestImpl = function(family, selector)
+    local ref = { family = family, selector = selector or {} }
+    if family == "sweepfam" and not plan._committed.leaf then
+      return nil, { { family = "leaf", selector = {} } }
+    end
+    local depends = family == "sweepfam" and { { family = "leaf", selector = {} } } or {}
+    return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = depends } } }
+  end
+  session.lookupReadyFamilies = {}
+  coordinator:enableSweep()
+  coordinator:update(1000, false)
+  Assert.equal(#coordinator._sweepBuffer, 1, "the unsubmitted sweep root stays buffered while its leaf is in flight")
+  session.readyFamilies.leaf = true
+  session.lookupReadyFamilies.leaf = true
+  coordinator:update(1001, false)
+  local rootSubmitted = false
+  for _, submission in ipairs(session.submitted) do
+    for _, job in ipairs(submission.plan.jobs) do
+      if job.family == "sweepfam" then
+        rootSubmitted = true
+      end
+    end
+  end
+  Assert.isTrue(rootSubmitted, "the sweep submits the root job itself once its leaf commits")
+  Assert.equal(#coordinator._sweepBuffer, 0, "the submitted sweep root leaves the buffer")
+  session.readyFamilies.sweepfam = true
+  session.lookupReadyFamilies.sweepfam = true
+  coordinator:update(1002, false)
+  local state
+  for _, rootState in pairs(coordinator._roots) do
+    if rootState.ref.family == "sweepfam" then
+      state = rootState
+    end
+  end
+  Assert.isTrue(state ~= nil and state.done == true, "the sweep root settles done instead of being consumed unobserved")
+end
+
+function T.complete_only_sweep_enrolls_discovery_and_settles_its_failure()
+  local coordinator, session = fakeCoordinator()
+  coordinator.plan.adopted = {}
+  coordinator._scopesSealed = false
+  coordinator:enableSweep()
+  coordinator:update(1000, false)
+  local enrolled = {}
+  for _, submission in ipairs(session.submitted) do
+    enrolled[submission.plan.roots[1].family] = submission.urgency
+  end
+  Assert.equal(enrolled["source-plan"], "sweep", "a complete-only sweep enrolls source-plan discovery")
+  Assert.equal(enrolled["mon-layout"], "sweep", "a complete-only sweep enrolls mon-layout discovery")
+  Assert.isNil(coordinator:sweepFailure(), "discovery in flight is not a sweep failure")
+
+  local failing, failingSession = fakeCoordinator()
+  failing.plan.adopted = {}
+  failing._scopesSealed = false
+  failingSession.failedFamilies["source-plan"] = true
+  failing:enableSweep()
+  failing:update(1000, false)
+  failing:update(1001, false)
+  Assert.notNil(failing:sweepFailure(), "a discovery failure settles the complete sweep with its cause")
 end
 
 return { tests = T }

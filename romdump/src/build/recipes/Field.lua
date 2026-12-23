@@ -824,35 +824,6 @@ function Field.families(version, catalog)
       size = "normal",
     },
     {
-      name = "field-ui-trainer-card",
-      operation = "nitro.g2d.screen",
-      sources = {
-        character = {
-          kind = "narc_member",
-          path = HgssArchives.resolve(FieldUiAssets.trainerCard.alias, version.id).path,
-          memberId = FieldUiAssets.trainerCard.frontCharMember,
-          lz10 = "auto",
-        },
-        palette = {
-          kind = "narc_member",
-          path = HgssArchives.resolve(FieldUiAssets.trainerCard.alias, version.id).path,
-          memberId = FieldUiAssets.trainerCard.frontPaletteMember,
-          lz10 = "auto",
-        },
-        screen = {
-          kind = "narc_member",
-          path = HgssArchives.resolve(FieldUiAssets.trainerCard.alias, version.id).path,
-          memberId = FieldUiAssets.trainerCard.frontScreenMember,
-          lz10 = "auto",
-        },
-      },
-      parameters = { transparentZero = true, backdrop = false },
-      outputs = {
-        image = { kind = "file", path = FieldUiAssetCache.assetDir() .. "/trainer-card.g4im" },
-      },
-      size = "normal",
-    },
-    {
       name = "field-ui-yes-no-yes-normal",
       operation = "nitro.g2d.screen",
       sources = {
@@ -1082,6 +1053,67 @@ function Field.families(version, catalog)
   end
   for _, family in ipairs(actorsRecipe) do
     families[#families + 1] = family
+  end
+  -- Trainer card atlas: the background screen under every star-count
+  -- palette (plus the no-dex look) and both gender portraits under the
+  -- shared first palette, stacked as 256x192 rows in source order
+  -- (overlay_trainer_card_main.c TrainerCardMain_LoadBgGraphics /
+  -- LoadCardColorPalette). Later rows replace earlier overflow, which
+  -- crops each screen to the card surface exactly as the retail loader
+  -- presents it.
+  do
+    local cfg = FieldUiAssets.trainerCard
+    local path = HgssArchives.resolve(cfg.alias, version.id).path
+    local function member(memberId)
+      return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
+    end
+    local layers = {}
+    local function addRow(character, palette, screen, row)
+      layers[#layers + 1] = {
+        kind = "screen",
+        character = member(character),
+        palette = member(palette),
+        screen = member(screen),
+        transparentZero = true,
+        backdrop = false,
+        composition = "replace",
+        offset = { x = 0, y = row * FieldUiAssetCache.GEOMETRY.TRAINER_CARD_HEIGHT },
+      }
+    end
+    for star = 0, FieldUiAssetCache.GEOMETRY.TRAINER_CARD_STAR_STATES - 1 do
+      addRow(cfg.backgroundCharMember, cfg.backgroundPaletteMembers.stars[star + 1], cfg.backgroundScreenMember, star)
+    end
+    addRow(
+      cfg.backgroundCharMember,
+      cfg.backgroundPaletteMembers.noDex,
+      cfg.backgroundScreenMember,
+      FieldUiAssetCache.GEOMETRY.TRAINER_CARD_STAR_STATES
+    )
+    local portraitRow = FieldUiAssetCache.GEOMETRY.TRAINER_CARD_STAR_STATES + 1
+    for _, gender in ipairs({ "male", "female" }) do
+      addRow(
+        cfg.portraitCharMember,
+        cfg.backgroundPaletteMembers.stars[1],
+        cfg.portraitScreenMembers[gender],
+        portraitRow
+      )
+      portraitRow = portraitRow + 1
+    end
+    families[#families + 1] = {
+      name = "field-ui-trainer-card",
+      operation = "raster.compose",
+      sources = {},
+      parameters = {
+        width = FieldUiAssetCache.GEOMETRY.TRAINER_CARD_WIDTH,
+        height = FieldUiAssetCache.GEOMETRY.TRAINER_CARD_HEIGHT
+          * (FieldUiAssetCache.GEOMETRY.TRAINER_CARD_STAR_STATES + 3),
+        layers = layers,
+      },
+      outputs = {
+        image = { kind = "file", path = FieldUiAssetCache.assetDir() .. "/trainer-card.g4im" },
+      },
+      size = "normal",
+    }
   end
   return families
 end

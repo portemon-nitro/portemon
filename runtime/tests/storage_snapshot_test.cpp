@@ -1027,7 +1027,7 @@ void extended_result_snapshot_tests() {
                            producer::OperationResult{std::move(result)}, "mon_footprint_atlas");
     }
     variant_round_trip(producer::JobRef{"fixture.mon-icon-visual", ""}, {},
-                       producer::OperationResult{producer::MonIconVisualResult{1U, 0U}},
+                       producer::OperationResult{producer::MonIconVisualResult{1U, 0U, {}}},
                        "mon_icon_visual");
     {
         producer::MonIndexedPortraitResult result;

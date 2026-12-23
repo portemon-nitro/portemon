@@ -156,9 +156,11 @@ void source_plan_uses_centroid_representative_for_world_exclusions() {
         const auto* inventory = std::get_if<producer::SourceInventory>(&artifact.value().result);
         PORTEMON_CHECK(inventory != nullptr);
         if (inventory != nullptr) {
-            PORTEMON_CHECK(inventory->map_ids.empty());
-            PORTEMON_CHECK((inventory->excluded_maps ==
-                            std::vector<producer::SourceExcludedMap>{{7, "no_land_data"}}));
+            // The header matches map 7 in three cells; two carry usable
+            // land data, so the map is inventoried (exclusion is only
+            // for the filler header and maps with no matching cell).
+            PORTEMON_CHECK((inventory->map_ids == std::vector<std::uint32_t>{7}));
+            PORTEMON_CHECK(inventory->excluded_maps.empty());
         }
     }
 }
@@ -402,7 +404,7 @@ void source_plan_reads_map_cells_from_verified_narc() {
             PORTEMON_CHECK(
                 (inventory->map_cells == std::vector<producer::SourceMapCells>{{7, {{1, 0}}}}));
             PORTEMON_CHECK((inventory->cell_index == std::vector<producer::SourceCellMatrix>{
-                                                         {1, 1, 1, {{{1, 0}, 0, 0, 7, 0, 9, 0}}}}));
+                                                         {1, 1, 1, {{{1, 0}, 0, 0, 7, 0, 9, 0, false, std::nullopt}}, {}}}));
         }
     }
 }

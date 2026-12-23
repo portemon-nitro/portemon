@@ -207,6 +207,12 @@ local function driveRequirements(coordinator, parsed, exhaustive)
       end
     end
     if completeRequested then
+      -- A sweep failure settles the complete request with its cause
+      -- even when the native scope never leaves pending (its root
+      -- definition may never have submitted).
+      if coordinator:sweepFailure() ~= nil then
+        return true
+      end
       local status = coordinator.session:status()
       local complete = status ~= nil and status.scopes ~= nil and status.scopes.complete or nil
       if complete == nil or complete.state == "pending" then
@@ -225,12 +231,13 @@ local function driveRequirements(coordinator, parsed, exhaustive)
     if slot.completeScope then
       local status = coordinator.session:status()
       local complete = status ~= nil and status.scopes ~= nil and status.scopes.complete or nil
-      if complete ~= nil and complete.state == "ready" then
+      local sweepFailure = coordinator:sweepFailure()
+      if complete ~= nil and complete.state == "ready" and sweepFailure == nil then
         successful = successful + 1
         slot.ready = true
       else
         failed = failed + 1
-        local cause = complete ~= nil and complete.error or nil
+        local cause = sweepFailure or (complete ~= nil and complete.error or nil)
         failures[#failures + 1] = "complete: " .. failureText(cause or "complete scope did not become ready")
       end
     elseif slot.handle ~= nil then

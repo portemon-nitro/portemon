@@ -1501,7 +1501,15 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
         const auto family =
             std::find_if(profile.families.begin(), profile.families.end(),
                          [&ref](const Family& candidate) { return candidate.name == ref.family; });
-        if (family == profile.families.end() || !ref.selector.empty())
+        // Omissions validate exactly like admission: canonical decode
+        // plus the operation's selector validation, so a scoped forced
+        // rebuild of a selector-bearing root and its own leaves works
+        // while malformed selectors stay rejected.
+        auto selector_input = family != profile.families.end() ? selector_input_value(ref)
+                                                               : Result<InputValue>::failure(
+                                                                     Error{ErrorCode::invalid_input, "restore omission references an unknown family"});
+        if (family == profile.families.end() || !selector_input ||
+            !validate_selector(family->operation, selector_input.value()))
             return Result<std::shared_ptr<Session>>::failure(
                 Error{ErrorCode::invalid_input, "restore omission references an invalid job"});
     }
@@ -1535,6 +1543,7 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
                 Error{ErrorCode::overflow, "profile byte accounting overflow"});
         }
     }
+    reap_settled_retired_sessions();
     const std::uint64_t epoch = next_session_epoch_++;
     auto next = std::make_shared<Session>(host_, std::move(profile), std::move(identity).value(),
                                           std::move(binding), accounting, executor_, mode,
@@ -1561,6 +1570,12 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
     return Result<std::shared_ptr<Session>>::success(active_);
 }
 
+void Producer::reap_settled_retired_sessions() {
+    std::erase_if(retired_sessions_, [](const RetiredSession& retired) {
+        return retired.session->barrier_status(retired.barrier).state == "ready";
+    });
+}
+
 void Producer::invalidate_import_permits() noexcept {
     std::uint64_t current = permit_revision_->value.load(std::memory_order_acquire);
     while (current != std::numeric_limits<std::uint64_t>::max() &&
@@ -1581,6 +1596,7 @@ Result<std::shared_ptr<Session>> Producer::select_for_test(rom::SourceOwner sour
         return Result<std::shared_ptr<Session>>::failure(
             Error{ErrorCode::invalid_input, "producer selection requires a source"});
     }
+    reap_settled_retired_sessions();
     if (active_ != nullptr) {
         auto retired = active_->retire();
         if (!retired)

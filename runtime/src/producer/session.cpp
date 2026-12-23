@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <new>
@@ -27,9 +28,124 @@ Error copy_error_or_allocation_failure(const Error& error) noexcept {
     }
 }
 
+// Inverse of the bridge's generic canonical selector encoding
+// (length-framed, typed: t{ s<len>:key=value... }, i<digits>;, s<len>:bytes;,
+// b0;/b1;, d<bits>;). Selector shapes no operation-specific legacy key
+// enumerates travel in this form, so committed facts round-trip exactly.
+Result<InputValue> parse_framed_value(std::string_view text, std::size_t& pos, unsigned depth) {
+    const auto failure = []() {
+        return Result<InputValue>::failure(
+            Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+    };
+    if (depth > 16U || pos >= text.size())
+        return failure();
+    const char kind = text[pos++];
+    if (kind == 'b') {
+        if (pos + 1 >= text.size() || (text[pos] != '0' && text[pos] != '1') || text[pos + 1] != ';')
+            return failure();
+        const bool value = text[pos] == '1';
+        pos += 2;
+        return Result<InputValue>::success(InputValue::boolean(value));
+    }
+    if (kind == 'i') {
+        const std::size_t end = text.find(';', pos);
+        if (end == std::string_view::npos)
+            return failure();
+        std::int64_t value = 0;
+        const auto [last, error] =
+            std::from_chars(text.data() + pos, text.data() + end, value);
+        if (error != std::errc{} || last != text.data() + end)
+            return failure();
+        pos = end + 1;
+        return InputValue::number(static_cast<double>(value));
+    }
+    if (kind == 'd') {
+        const std::size_t end = text.find(';', pos);
+        if (end == std::string_view::npos)
+            return failure();
+        std::uint64_t bits = 0;
+        const auto [last, error] =
+            std::from_chars(text.data() + pos, text.data() + end, bits);
+        if (error != std::errc{} || last != text.data() + end)
+            return failure();
+        pos = end + 1;
+        double value = 0;
+        std::memcpy(&value, &bits, sizeof(value));
+        return InputValue::number(value);
+    }
+    if (kind == 's') {
+        const std::size_t colon = text.find(':', pos);
+        if (colon == std::string_view::npos)
+            return failure();
+        std::size_t length = 0;
+        const auto [last, error] =
+            std::from_chars(text.data() + pos, text.data() + colon, length);
+        if (error != std::errc{} || last != text.data() + colon || colon + 1 + length >= text.size() ||
+            text[colon + 1 + length] != ';')
+            return failure();
+        std::string value(text.substr(colon + 1, length));
+        pos = colon + 1 + length + 1;
+        return Result<InputValue>::success(InputValue::string(std::move(value)));
+    }
+    if (kind == 't') {
+        if (pos >= text.size() || text[pos++] != '{')
+            return failure();
+        std::vector<InputKey> keys;
+        std::vector<InputValue> values;
+        while (pos < text.size() && text[pos] != '}') {
+            const char key_kind = text[pos++];
+            InputKey key;
+            if (key_kind == 's') {
+                const std::size_t colon = text.find(':', pos);
+                if (colon == std::string_view::npos)
+                    return failure();
+                std::size_t length = 0;
+                const auto [last, error] =
+                    std::from_chars(text.data() + pos, text.data() + colon, length);
+                if (error != std::errc{} || last != text.data() + colon ||
+                    colon + 1 + length >= text.size() || text[colon + 1 + length] != '=')
+                    return failure();
+                key = InputKey{std::string(text.substr(colon + 1, length))};
+                pos = colon + 1 + length + 1;
+            } else if (key_kind == 'i') {
+                const std::size_t equal = text.find('=', pos);
+                if (equal == std::string_view::npos)
+                    return failure();
+                std::int64_t int_key = 0;
+                const auto [last, error] =
+                    std::from_chars(text.data() + pos, text.data() + equal, int_key);
+                if (error != std::errc{} || last != text.data() + equal)
+                    return failure();
+                key = InputKey{int_key};
+                pos = equal + 1;
+            } else {
+                return failure();
+            }
+            auto value = parse_framed_value(text, pos, depth + 1U);
+            if (!value)
+                return failure();
+            keys.push_back(std::move(key));
+            values.push_back(std::move(value).value());
+        }
+        if (pos >= text.size() || text[pos++] != '}')
+            return failure();
+        return InputValue::table(std::move(keys), std::move(values));
+    }
+    return failure();
+}
+
 Result<InputValue> selector_value(std::string_view canonical) {
     if (canonical.empty())
         return InputValue::table({}, {});
+    if (canonical.starts_with("generic:t{")) {
+        const std::string_view framed = canonical.substr(8);
+        std::size_t pos = 0;
+        auto value = parse_framed_value(framed, pos, 0U);
+        if (!value || pos != framed.size())
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        return value;
+    }
     const auto parse_u32 = [](std::string_view value, std::uint32_t& output) {
         const auto [end, error] =
             std::from_chars(value.data(), value.data() + value.size(), output);
@@ -442,54 +558,21 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
     std::set<std::string> resolvable;
     for (const BundleOutput& output : bundle.outputs) {
         if (output.id_binding) {
-            const std::string& canonical = definition.ref.selector;
-            if (canonical.starts_with("battle-trainer-picture:")) {
-                const std::string_view rest = std::string_view(canonical).substr(23);
-                const std::size_t separator = rest.find(':');
-                if (separator == std::string_view::npos ||
-                    rest.find(':', separator + 1) != std::string_view::npos ||
-                    (rest.substr(0, separator) != "front" && rest.substr(0, separator) != "back"))
-                    return invalid("finalize id output requires a trainer picture selector");
-                resolvable.insert(
-                    output.id_binding->directory + std::string(rest.substr(0, separator)) + "-" +
-                    std::string(rest.substr(separator + 1)) + output.id_binding->suffix);
-            } else if (canonical.starts_with("battle-ball:")) {
-                const std::string_view rest = std::string_view(canonical).substr(12);
-                if (rest.empty() || rest.find(':') != std::string_view::npos)
-                    return invalid("finalize id output requires a battle ball selector");
-                resolvable.insert(output.id_binding->directory + std::string(rest) +
-                                  output.id_binding->suffix);
-            } else if (canonical.starts_with("battle-effect:")) {
-                const std::string key = canonical.substr(14);
-                resolvable.insert(output.id_binding->directory + key + output.id_binding->suffix);
-            } else if (canonical.starts_with("battle-scene:")) {
-                const std::string key = canonical.substr(13);
-                std::string stem = key;
-                std::replace(stem.begin(), stem.end(), '/', '-');
-                resolvable.insert(output.id_binding->directory + stem + output.id_binding->suffix);
-            } else if (canonical.starts_with("opening-scene:")) {
-                const std::string_view rest = std::string_view(canonical).substr(14);
-                std::uint32_t scene_number = 0;
-                const auto [end, error] =
-                    std::from_chars(rest.data(), rest.data() + rest.size(), scene_number);
-                if (error != std::errc{} || end != rest.data() + rest.size() || scene_number < 1U ||
-                    scene_number > 5U)
-                    return invalid("finalize id output requires an opening scene selector");
-                resolvable.insert(output.id_binding->directory + std::to_string(scene_number) +
-                                  output.id_binding->suffix);
-            } else {
-                const std::size_t separator = canonical.rfind(':');
-                std::uint32_t page_id = 0;
-                const auto* begin =
-                    separator == std::string::npos ? "" : canonical.data() + separator + 1;
-                const auto [end, error] =
-                    std::from_chars(begin, canonical.data() + canonical.size(), page_id);
-                if (separator == std::string::npos || error != std::errc{} ||
-                    end != canonical.data() + canonical.size())
-                    return invalid("finalize id output requires a page selector");
-                resolvable.insert(output.id_binding->directory + std::to_string(page_id) +
-                                  output.id_binding->suffix);
-            }
+            // Admission resolves id-bound paths through the same
+            // authority execution uses (bundle_id_stem over the
+            // validated selector), never a second parse of canonical
+            // selector text.
+            auto selector_input = selector_value(definition.ref.selector);
+            if (!selector_input)
+                return invalid("finalize id output requires a valid selector");
+            auto selected = validate_selector(Operation{bundle}, selector_input.value());
+            if (!selected)
+                return invalid("finalize id output requires a valid selector");
+            auto stem = bundle_id_stem(selected.value());
+            if (!stem)
+                return Result<std::monostate>::failure(stem.error());
+            resolvable.insert(output.id_binding->directory + std::move(stem).value() +
+                              output.id_binding->suffix);
         } else {
             resolvable.insert(output.path);
         }
@@ -515,6 +598,10 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
 }
 
 } // namespace
+
+Result<InputValue> selector_input_value(const JobRef& ref) {
+    return selector_value(ref.selector);
+}
 
 Session::Session(rom::SourceOwner source)
     : source_(std::move(source)), accounting_(std::make_shared<storage::ByteAccounting>()) {
@@ -1382,11 +1469,11 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                     Error{ErrorCode::invalid_input, "request dependency graph contains a cycle"});
         }
 
-        auto staged_definitions = definitions_;
         std::vector<ScheduledJob> scheduled;
         scheduled.reserve(request_definitions.size());
+        std::vector<JobRef> scheduled_refs;
         for (const auto& [ref, definition] : request_definitions) {
-            if (store_.lookup(ref) != nullptr || staged_definitions.contains(ref))
+            if (store_.lookup(ref) != nullptr || definitions_.contains(ref))
                 continue;
             JobDefinition scheduler_definition = definition;
             scheduler_definition.depends.erase(std::remove_if(scheduler_definition.depends.begin(),
@@ -1400,12 +1487,20 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                 std::find_if(families_.begin(), families_.end(),
                              [&ref](const Family& value) { return value.name == ref.family; });
             assert(family != families_.end());
+            scheduled_refs.push_back(ref);
             scheduled.push_back(ScheduledJob{std::move(scheduler_definition), epoch_, urgency,
                                              family->size, nullptr});
-            staged_definitions.emplace(ref, definition);
         }
         std::sort(plan.roots.begin(), plan.roots.end());
         plan.roots.erase(std::unique(plan.roots.begin(), plan.roots.end()), plan.roots.end());
+        const auto find_definition = [&](const JobRef& ref) -> const JobDefinition* {
+            if (const auto found = request_definitions.find(ref);
+                found != request_definitions.end())
+                return &found->second;
+            if (const auto found = definitions_.find(ref); found != definitions_.end())
+                return &found->second;
+            return nullptr;
+        };
         std::vector<JobRef> promotion;
         std::vector<JobRef> pending_roots = plan.roots;
         while (!pending_roots.empty()) {
@@ -1415,16 +1510,11 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                 std::find(promotion.begin(), promotion.end(), ref) != promotion.end())
                 continue;
             promotion.push_back(ref);
-            const auto definition = staged_definitions.find(ref);
-            if (definition != staged_definitions.end())
-                pending_roots.insert(pending_roots.end(), definition->second.depends.begin(),
-                                     definition->second.depends.end());
+            if (const auto* definition = find_definition(ref); definition != nullptr)
+                pending_roots.insert(pending_roots.end(), definition->depends.begin(),
+                                     definition->depends.end());
         }
-        auto staged_ticket_roots = ticket_roots_;
         const std::uint64_t id = next_ticket_;
-        staged_ticket_roots.emplace(id, std::move(plan.roots));
-        auto staged_observations = observations_;
-        staged_observations.emplace_back(id, Observation{"pending", std::nullopt, nullptr});
 
         const auto closure_error = [&](const auto& self, const JobRef& root) -> const Error* {
             if (store_.lookup(root) != nullptr)
@@ -1432,17 +1522,17 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             const auto failure = job_failures_.find(root);
             if (failure != job_failures_.end())
                 return &failure->second;
-            const auto definition = staged_definitions.find(root);
-            if (definition == staged_definitions.end())
+            const auto* definition = find_definition(root);
+            if (definition == nullptr)
                 return nullptr;
-            for (const JobRef& dependency : definition->second.depends) {
+            for (const JobRef& dependency : definition->depends) {
                 if (const Error* error = self(self, dependency); error != nullptr)
                     return error;
             }
             return nullptr;
         };
-        Observation& new_observation = staged_observations.back().second;
-        const std::vector<JobRef>& new_roots = staged_ticket_roots.at(id);
+        Observation new_observation{"pending", std::nullopt, nullptr};
+        const std::vector<JobRef>& new_roots = plan.roots;
         for (const JobRef& root : new_roots) {
             if (const Error* error = closure_error(closure_error, root); error != nullptr) {
                 new_observation = Observation{"failed", *error, nullptr};
@@ -1465,13 +1555,6 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             }
         }
 
-        Scheduler staged_scheduler = scheduler_;
-        auto admitted = staged_scheduler.enqueue(std::move(scheduled));
-        if (!admitted)
-            return Result<Ticket>::failure(admitted.error());
-        auto promoted = staged_scheduler.promote(promotion, urgency);
-        if (!promoted)
-            return Result<Ticket>::failure(promoted.error());
         Error publish_closed{ErrorCode::closed, "session is retired"};
         Error publish_hydration{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
         Error publish_conflict{ErrorCode::conflict, "request authority changed during preparation"};
@@ -1483,15 +1566,45 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                 return Result<Ticket>::failure(std::move(publish_hydration));
             if (next_ticket_ != id)
                 return Result<Ticket>::failure(std::move(publish_conflict));
-            definitions_.swap(staged_definitions);
-            ticket_roots_.swap(staged_ticket_roots);
-            observations_.swap(staged_observations);
-            scheduler_.swap(staged_scheduler);
+        }
+        // Publish by live mutation with a rollback log: the scheduler
+        // admits atomically on its own, then the touched map entries
+        // insert under mutex_; any allocation failure retracts the
+        // scheduled jobs and erases the inserted entries, preserving
+        // the copy-and-swap atomicity contract without cloning the
+        // whole definitions/ticket/observation state per request.
+        std::vector<JobRef> inserted_definitions;
+        try {
+            auto admitted = scheduler_.enqueue(std::move(scheduled));
+            if (!admitted)
+                return Result<Ticket>::failure(admitted.error());
+            auto promoted = scheduler_.promote(promotion, urgency);
+            if (!promoted) {
+                scheduler_.retract(scheduled_refs);
+                return Result<Ticket>::failure(promoted.error());
+            }
+            const bool terminal = new_observation.state != "pending";
+            std::lock_guard lock(mutex_);
+            for (const JobRef& ref : scheduled_refs) {
+                if (definitions_.emplace(ref, request_definitions.at(ref)).second)
+                    inserted_definitions.push_back(ref);
+            }
+            if (!terminal)
+                ticket_roots_.emplace(id, plan.roots);
+            observations_.emplace(id, std::move(new_observation));
             ++next_ticket_;
+        } catch (const std::bad_alloc&) {
+            scheduler_.retract(scheduled_refs);
+            std::lock_guard lock(mutex_);
+            for (const JobRef& ref : inserted_definitions)
+                definitions_.erase(ref);
+            ticket_roots_.erase(id);
+            observations_.erase(id);
+            throw;
         }
         control_lock.unlock();
         schedule_jobs();
-        return Result<Ticket>::success(Ticket{id});
+        return Result<Ticket>::success(Ticket{id, barrier_owner_});
     } catch (const std::bad_alloc&) {
         return Result<Ticket>::failure(
             Error{ErrorCode::allocation_failed, "could not admit production request"});
@@ -1524,6 +1637,7 @@ void Session::schedule_jobs() {
             update_ticket_states(lock);
             continue;
         }
+        bool reserved = false;
         try {
             const JobRef ref = started->ref;
             Operation operation = family->operation;
@@ -1546,7 +1660,16 @@ void Session::schedule_jobs() {
                 continue;
             }
             OperationSelector selector = std::move(selected).value();
+            // Own the entire dispatch bundle while synchronized: after
+            // the control lock releases, request()/retire() may swap
+            // definitions_ and replace source_, so nothing may read
+            // session-owned containers or members from here on.
             std::vector<JobRef> depends = definition->second.depends;
+            std::optional<BundleFinalize> finalize = definition->second.finalize;
+            rom::SourceOwner source = source_;
+            std::shared_ptr<storage::ByteAccounting> accounting = accounting_;
+            std::shared_ptr<const std::string> producer_fingerprint = producer_fingerprint_;
+            std::shared_ptr<const std::string> version_id = version_id_;
             std::vector<DependencyArtifact> dependency_artifacts;
             std::optional<Error> dependency_error;
             for (;;) {
@@ -1572,6 +1695,7 @@ void Session::schedule_jobs() {
                     continue;
                 dependency_artifacts = std::move(resolved).value();
                 ++active_job_tasks_;
+                reserved = true;
                 break;
             }
             if (dependency_error)
@@ -1579,14 +1703,14 @@ void Session::schedule_jobs() {
             std::weak_ptr<Session> weak = weak_from_this();
             control_lock.unlock();
             auto queued = executor_->submit(
-                ref, std::move(operation), std::move(depends), source_,
-                std::move(dependency_artifacts), accounting_,
+                ref, std::move(operation), std::move(depends), std::move(source),
+                std::move(dependency_artifacts), std::move(accounting),
                 [weak](JobRef completed_ref, Result<PreparedArtifact> result) mutable {
                     if (auto session = weak.lock())
                         session->complete_job(std::move(completed_ref), std::move(result));
                 },
-                std::move(selector), producer_fingerprint_, version_id_,
-                definition->second.finalize);
+                std::move(selector), std::move(producer_fingerprint), std::move(version_id),
+                std::move(finalize));
             control_lock.lock();
             if (!queued) {
                 Error terminal_error = queued.error();
@@ -1606,6 +1730,10 @@ void Session::schedule_jobs() {
             auto scheduler_result = Result<PreparedArtifact>::failure(error);
             Error terminal_error = error;
             std::unique_lock lock(mutex_);
+            // Roll the admission reservation back on every failure path
+            // past the increment, or capacity leaks for the session.
+            if (reserved && active_job_tasks_ != 0)
+                --active_job_tasks_;
             static_cast<void>(scheduler_.finish(started->ref, std::move(scheduler_result)));
             terminal_error_ = std::move(terminal_error);
             update_ticket_states(lock);
@@ -1773,6 +1901,20 @@ void Session::update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept 
         }
         lock.lock();
         observations_.swap(staged);
+        // Terminal tickets retire their root lists immediately, and
+        // the observation map itself is capped: oldest terminal
+        // entries drop first (ids are issued monotonically, so map
+        // order is age order). Pending roots are never pruned.
+        for (auto it = observations_.begin(); it != observations_.end();) {
+            if (it->second.state != "pending") {
+                ticket_roots_.erase(it->first);
+                if (observations_.size() > 16384U) {
+                    it = observations_.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
     } catch (const std::bad_alloc&) {
         lock.lock();
     }
@@ -1834,9 +1976,12 @@ Observation Session::observe(const Ticket& ticket) const {
     const Observation* observation = nullptr;
     {
         std::lock_guard lock(mutex_);
-        const auto found =
-            std::find_if(observations_.begin(), observations_.end(),
-                         [&](const auto& entry) { return entry.first == ticket.value(); });
+        // Tickets are bound to their issuing session: a foreign ticket
+        // with a coincidentally equal counter never observes this
+        // session's unrelated job.
+        if (!ticket.belongs_to(barrier_owner_))
+            return Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"}, nullptr};
+        const auto found = observations_.find(ticket.value());
         if (found != observations_.end())
             observation = &found->second;
     }
@@ -2182,7 +2327,7 @@ Result<std::monostate> Session::request_for_test() const {
 Result<Barrier> Session::retire() {
     std::unique_lock control_lock(control_mutex_);
     Error barrier_error{ErrorCode::overflow, "session barrier identity exhausted"};
-    std::vector<std::pair<std::uint64_t, Observation>> cancelled_observations;
+    std::map<std::uint64_t, Observation> cancelled_observations;
     try {
         cancelled_observations = observations_;
         for (auto& [_, observation] : cancelled_observations) {
@@ -2224,6 +2369,7 @@ Result<Barrier> Session::retire() {
         pending_source = std::move(pending_offered_source_);
         snapshot_permit_.revoke();
         observations_.swap(cancelled_observations);
+        ticket_roots_.clear();
         snapshot_.state = SnapshotState::closed;
     }
     scheduler_.cancel_epoch(epoch_.value);

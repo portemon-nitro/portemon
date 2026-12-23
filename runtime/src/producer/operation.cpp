@@ -485,6 +485,83 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
     return Result<Operation>::failure(invalid("operation name is unknown"));
 }
 
+// Derive the output stem for a generic finalizer selector record: its
+// scalar values in record order, slash-folded and confined to a single
+// safe path component. The recipe owns which fields its selector
+// carries; the native owner only joins and confines them.
+Result<std::string> generic_bundle_stem(const InputValue& selector) {
+    if (!selector.is_table())
+        return Result<std::string>::failure(invalid("bundle selector must be a record"));
+    const auto& table = selector.as_table();
+    if (table.keys.size() > 8U)
+        return Result<std::string>::failure(invalid("bundle selector has too many fields"));
+    std::string stem;
+    for (std::size_t index = 0; index < table.keys.size(); ++index) {
+        if (const auto* key = std::get_if<std::string>(&table.keys[index]);
+            key == nullptr ? false : key->empty() || key->size() > 32U)
+            return Result<std::string>::failure(invalid("bundle selector field name is invalid"));
+        const InputValue& value = table.values[index];
+        std::string part;
+        if (value.is_string()) {
+            part = value.as_string();
+            if (part.empty() || part.size() > 128U)
+                return Result<std::string>::failure(invalid("bundle selector value is invalid"));
+            std::replace(part.begin(), part.end(), '/', '-');
+        } else if (value.is_number()) {
+            const double number = value.as_number();
+            if (!std::isfinite(number) || std::trunc(number) != number ||
+                number < -9007199254740991.0 || number > 9007199254740991.0)
+                return Result<std::string>::failure(invalid("bundle selector value is invalid"));
+            part = std::to_string(static_cast<std::int64_t>(number));
+        } else if (value.is_boolean()) {
+            part = value.as_boolean() ? "true" : "false";
+        } else {
+            return Result<std::string>::failure(invalid("bundle selector values must be scalar"));
+        }
+        if (!stem.empty())
+            stem += '-';
+        stem += part;
+    }
+    const bool confined =
+        !stem.empty() && stem.size() <= 160U && stem.front() != '.' &&
+        stem.find("..") == std::string::npos &&
+        std::all_of(stem.begin(), stem.end(), [](char character) {
+            return (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
+                   (character >= '0' && character <= '9') || character == '.' || character == '_' ||
+                   character == '-';
+        });
+    if (!confined)
+        return Result<std::string>::failure(invalid("bundle selector stem is not confined"));
+    return Result<std::string>::success(std::move(stem));
+}
+
+Result<std::string> bundle_id_stem(const OperationSelector& selector) {
+    if (const auto* page = std::get_if<MonIconPageSelector>(&selector))
+        return Result<std::string>::success(std::to_string(page->page_id));
+    if (const auto* picture = std::get_if<BattleTrainerPictureSelector>(&selector))
+        return Result<std::string>::success(std::string(picture->front ? "front-" : "back-") +
+                                            picture->class_key);
+    if (const auto* ball = std::get_if<BattleBallSelector>(&selector))
+        return Result<std::string>::success(ball->item_key);
+    if (const auto* effect = std::get_if<BattleEffectSelector>(&selector))
+        return Result<std::string>::success(effect->effect_key);
+    if (const auto* scene = std::get_if<BattleSceneSelector>(&selector)) {
+        std::string stem = scene->scene_key;
+        std::replace(stem.begin(), stem.end(), '/', '-');
+        return Result<std::string>::success(std::move(stem));
+    }
+    if (const auto* opening = std::get_if<OpeningSceneSelector>(&selector))
+        return Result<std::string>::success(std::to_string(opening->scene_number));
+    if (const auto* generic = std::get_if<BundleSelector>(&selector)) {
+        if (generic->stem.empty())
+            return Result<std::string>::failure(
+                invalid("emit.bundle id output requires a selector-bearing job"));
+        return Result<std::string>::success(generic->stem);
+    }
+    return Result<std::string>::failure(
+        invalid("emit.bundle id output requires a selector-bearing job"));
+}
+
 Result<OperationSelector> validate_selector(const Operation& operation,
                                             const InputValue& selector) {
     if (std::holds_alternative<ScriptMemberOperation>(operation)) {
@@ -565,6 +642,24 @@ Result<OperationSelector> validate_selector(const Operation& operation,
             selected.scene_number < 1U || selected.scene_number > 5U)
             return Result<OperationSelector>::failure(invalid("opening scene selector is invalid"));
         return Result<OperationSelector>::success(OperationSelector{selected});
+    }
+    if (std::holds_alternative<EmitBundle>(operation)) {
+        // Generic finalizer selector: an id-bound bundle accepts any
+        // finite scalar record without a native per-application case,
+        // deriving its output stem generically. File-only bundles keep
+        // the empty-selector contract (typed shapes above excepted).
+        const auto& bundle = std::get<EmitBundle>(operation);
+        const bool needs_stem = std::any_of(bundle.outputs.begin(), bundle.outputs.end(),
+                                            [](const BundleOutput& output) {
+                                                return output.id_binding.has_value();
+                                            });
+        if (needs_stem) {
+            auto stem = generic_bundle_stem(selector);
+            if (!stem)
+                return Result<OperationSelector>::failure(stem.error());
+            return Result<OperationSelector>::success(
+                OperationSelector{BundleSelector{std::move(stem).value()}});
+        }
     }
     if (!empty_record(selector)) {
         return Result<OperationSelector>::failure(invalid("emission selector must be empty"));
@@ -818,6 +913,10 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     }
     if (std::holds_alternative<EmitBundle>(operation) &&
         std::get_if<MonIconPageSelector>(&selector) != nullptr) {
+        return validate_operation_result(operation, result);
+    }
+    if (std::holds_alternative<EmitBundle>(operation) &&
+        std::get_if<BundleSelector>(&selector) != nullptr) {
         return validate_operation_result(operation, result);
     }
     if (std::holds_alternative<FieldMessageBankOperation>(operation)) {
@@ -1258,41 +1357,12 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
         std::map<std::string, std::string> path_by_role;
         for (const BundleOutput& output : bundle->outputs) {
             if (output.id_binding) {
-                if (const auto* selected_page = std::get_if<MonIconPageSelector>(&selector)) {
-                    path_by_role.emplace(output.role, output.id_binding->directory +
-                                                          std::to_string(selected_page->page_id) +
-                                                          output.id_binding->suffix);
-                } else if (const auto* selected_picture =
-                               std::get_if<BattleTrainerPictureSelector>(&selector)) {
-                    path_by_role.emplace(
-                        output.role, output.id_binding->directory +
-                                         (selected_picture->front ? "front-" : "back-") +
-                                         selected_picture->class_key + output.id_binding->suffix);
-                } else if (const auto* selected_ball = std::get_if<BattleBallSelector>(&selector)) {
-                    path_by_role.emplace(output.role, output.id_binding->directory +
-                                                          selected_ball->item_key +
-                                                          output.id_binding->suffix);
-                } else if (const auto* selected_battle_effect =
-                               std::get_if<BattleEffectSelector>(&selector)) {
-                    path_by_role.emplace(output.role, output.id_binding->directory +
-                                                          selected_battle_effect->effect_key +
-                                                          output.id_binding->suffix);
-                } else if (const auto* selected_battle_scene =
-                               std::get_if<BattleSceneSelector>(&selector)) {
-                    std::string stem = selected_battle_scene->scene_key;
-                    std::replace(stem.begin(), stem.end(), '/', '-');
-                    path_by_role.emplace(output.role, output.id_binding->directory + stem +
-                                                          output.id_binding->suffix);
-                } else if (const auto* selected_scene =
-                               std::get_if<OpeningSceneSelector>(&selector)) {
-                    path_by_role.emplace(output.role,
-                                         output.id_binding->directory +
-                                             std::to_string(selected_scene->scene_number) +
-                                             output.id_binding->suffix);
-                } else {
-                    return Result<PreparedArtifact>::failure(
-                        invalid("emit.bundle id output requires a page selector"));
-                }
+                auto stem = bundle_id_stem(selector);
+                if (!stem)
+                    return Result<PreparedArtifact>::failure(stem.error());
+                path_by_role.emplace(output.role, output.id_binding->directory +
+                                                      std::move(stem).value() +
+                                                      output.id_binding->suffix);
             } else {
                 path_by_role.emplace(output.role, output.path);
             }

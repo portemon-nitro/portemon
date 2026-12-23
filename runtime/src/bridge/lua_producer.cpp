@@ -1335,14 +1335,90 @@ int session_status(lua_State* state) {
     return 1;
 }
 
+// Raise a Lua error after every owning C++ temporary has unwound:
+// the message copies into a Lua string first, then the owning
+// std::string destroys before lua_error longjmps.
+int raise_message(lua_State* state, std::string message) {
+    lua_pushlstring(state, message.data(), message.size());
+    std::optional<std::string> holder = std::move(message);
+    holder.reset();
+    return lua_error(state);
+}
+
+// Protected Lua emission: serialization runs under lua_pcall so an
+// allocation failure longjmp lands inside Lua, never across the
+// owning C++ holder in the caller frame. The caller destroys its
+// holder before raising any failure.
+struct EmitContext final {
+    int (*emit)(lua_State*, void*) = nullptr;
+    void* data = nullptr;
+    std::string failure;
+    bool failed = false;
+};
+
+int emit_adapter(lua_State* state) {
+    auto* context = static_cast<EmitContext*>(lua_touserdata(state, 1));
+    try {
+        return context->emit(state, context->data);
+    } catch (const std::exception& error) {
+        context->failure = error.what();
+    } catch (...) {
+        context->failure = "native exception in producer bridge call";
+    }
+    context->failed = true;
+    return 0;
+}
+
+bool call_protected_emit(lua_State* state, EmitContext& context) {
+    lua_pushcfunction(state, emit_adapter);
+    lua_pushlightuserdata(state, &context);
+    const int status = lua_pcall(state, 1, 1, 0);
+    if (status == 0 && !context.failed)
+        return true;
+    if (status != 0) {
+        const char* message = lua_tostring(state, -1);
+        context.failure = message != nullptr ? message : "producer bridge emission failed";
+        context.failed = true;
+        lua_pop(state, 1);
+    }
+    return false;
+}
+
+// Generic selector-record emission for committed lookup facts: the
+// exact native dependency reference, never a family-only placeholder.
+void push_input_value(lua_State* state, const producer::InputValue& value) {
+    if (value.is_boolean()) {
+        lua_pushboolean(state, value.as_boolean());
+        return;
+    }
+    if (value.is_number()) {
+        lua_pushnumber(state, value.as_number());
+        return;
+    }
+    if (value.is_string()) {
+        const std::string& text = value.as_string();
+        lua_pushlstring(state, text.data(), text.size());
+        return;
+    }
+    if (!value.is_table()) {
+        lua_pushnil(state);
+        return;
+    }
+    const auto& table = value.as_table();
+    lua_createtable(state, static_cast<int>(table.keys.size()), 0);
+    for (std::size_t index = 0; index < table.keys.size(); ++index) {
+        if (const auto* key = std::get_if<std::string>(&table.keys[index]))
+            lua_pushlstring(state, key->data(), key->size());
+        else
+            lua_pushinteger(state, static_cast<lua_Integer>(std::get<std::int64_t>(table.keys[index])));
+        push_input_value(state, table.values[index]);
+        lua_settable(state, -3);
+    }
+}
+
 int session_request(lua_State* state) {
     SessionUserdata* userdata = check_session(state, 1);
-    auto value = LuaReader::read(state, 2);
-    if (!value)
-        return luaL_error(state, "%s", value.error().context.c_str());
-    auto plan = decode_request_plan(value.value());
-    if (!plan)
-        return luaL_error(state, "%s", plan.error().context.c_str());
+    // Validate urgency before any owning temporaries exist.
     const char* urgency_text = luaL_checkstring(state, 3);
     producer::Urgency urgency = producer::Urgency::required;
     if (std::string_view(urgency_text) == "required")
@@ -1353,18 +1429,38 @@ int session_request(lua_State* state) {
         urgency = producer::Urgency::sweep;
     else
         return luaL_error(state, "request urgency is invalid");
-    auto ticket = userdata->value->request(std::move(plan).value(), urgency);
-    if (!ticket)
-        return luaL_error(state, "%s", ticket.error().context.c_str());
+    // Stage the ticket userdata before admission: an allocation
+    // failure here refuses the request instead of losing an already
+    // admitted ticket the caller could never observe or release.
     auto* memory = lua_newuserdata(state, sizeof(TicketUserdata));
-    new (memory) TicketUserdata{std::move(ticket).value()};
+    new (memory) TicketUserdata{};
     luaL_getmetatable(state, ticket_metatable);
     lua_setmetatable(state, -2);
+    std::optional<std::string> failure;
+    {
+        auto value = LuaReader::read(state, 2);
+        if (!value) {
+            failure = value.error().context;
+        } else {
+            auto plan = decode_request_plan(value.value());
+            if (!plan) {
+                failure = plan.error().context;
+            } else {
+                auto ticket = userdata->value->request(std::move(plan).value(), urgency);
+                if (!ticket)
+                    failure = ticket.error().context;
+                else
+                    static_cast<TicketUserdata*>(memory)->value = std::move(ticket).value();
+            }
+        }
+    }
+    if (failure)
+        return raise_message(state, std::move(*failure));
     return 1;
 }
 
-int session_observe(lua_State* state) {
-    const auto observation = check_session(state, 1)->value->observe(check_ticket(state, 2)->value);
+int observe_emit(lua_State* state, void* data) {
+    const auto& observation = *static_cast<const producer::Observation*>(data);
     lua_createtable(state, 0, 2);
     push_string_field(state, -1, "state", observation.state);
     push_error_field(state, -1, "error", observation.error);
@@ -1373,17 +1469,25 @@ int session_observe(lua_State* state) {
     return 1;
 }
 
-int session_lookup(lua_State* state) {
-    auto ref_value = LuaReader::read(state, 2);
-    if (!ref_value)
-        return luaL_error(state, "%s", ref_value.error().context.c_str());
-    auto ref = decode_job_ref(ref_value.value());
-    if (!ref)
-        return luaL_error(state, "%s", ref.error().context.c_str());
-    auto result = check_session(state, 1)->value->lookup(ref.value());
-    if (!result)
-        return luaL_error(state, "%s", result.error().context.c_str());
-    const auto& current = result.value();
+int session_observe(lua_State* state) {
+    auto holder = std::make_unique<producer::Observation>(
+        check_session(state, 1)->value->observe(check_ticket(state, 2)->value));
+    EmitContext context{&observe_emit, holder.get(), {}, false};
+    if (!call_protected_emit(state, context)) {
+        holder.reset();
+        return raise_message(state, std::move(context.failure));
+    }
+    return 1;
+}
+
+struct LookupEmitData final {
+    const producer::LookupResult* result = nullptr;
+    EmitContext* context = nullptr;
+};
+
+int lookup_emit(lua_State* state, void* data) {
+    auto* emit = static_cast<LookupEmitData*>(data);
+    const producer::LookupResult& current = *emit->result;
     lua_createtable(state, 0, 3);
     push_string_field(state, -1, "state", current.state);
     if (current.fact) {
@@ -1393,7 +1497,13 @@ int session_lookup(lua_State* state) {
             const auto& dependency = current.fact->depends[index];
             lua_createtable(state, 0, 2);
             push_string_field(state, -1, "family", dependency.family);
-            lua_createtable(state, 0, 0);
+            auto selector = producer::selector_input_value(dependency);
+            if (!selector) {
+                emit->context->failure = selector.error().context;
+                emit->context->failed = true;
+                return 0;
+            }
+            push_input_value(state, selector.value());
             lua_setfield(state, -2, "selector");
             lua_rawseti(state, -2, static_cast<int>(index + 1));
         }
@@ -1412,6 +1522,38 @@ int session_lookup(lua_State* state) {
     }
     push_operation_metadata(state, current.metadata);
     lua_setfield(state, -2, "metadata");
+    return 1;
+}
+
+int session_lookup(lua_State* state) {
+    std::optional<std::string> failure;
+    std::unique_ptr<producer::LookupResult> holder;
+    {
+        auto ref_value = LuaReader::read(state, 2);
+        if (!ref_value) {
+            failure = ref_value.error().context;
+        } else {
+            auto ref = decode_job_ref(ref_value.value());
+            if (!ref) {
+                failure = ref.error().context;
+            } else {
+                auto result = check_session(state, 1)->value->lookup(ref.value());
+                if (!result)
+                    failure = result.error().context;
+                else
+                    holder = std::make_unique<producer::LookupResult>(std::move(result).value());
+            }
+        }
+    }
+    if (failure)
+        return raise_message(state, std::move(*failure));
+    LookupEmitData emit_data{holder.get(), nullptr};
+    EmitContext context{&lookup_emit, &emit_data, {}, false};
+    emit_data.context = &context;
+    if (!call_protected_emit(state, context)) {
+        holder.reset();
+        return raise_message(state, std::move(context.failure));
+    }
     return 1;
 }
 
@@ -1458,22 +1600,37 @@ int session_statistics(lua_State* state) {
 }
 
 int session_seal_scopes(lua_State* state) {
-    auto value = LuaReader::read(state, 2);
-    if (!value)
-        return luaL_error(state, "%s", value.error().context.c_str());
-    auto scopes = decode_scope_plan(value.value());
-    if (!scopes)
-        return luaL_error(state, "%s", scopes.error().context.c_str());
-    auto sealed = check_session(state, 1)->value->seal_scopes(std::move(scopes).value());
-    if (!sealed)
-        return luaL_error(state, "%s", sealed.error().context.c_str());
+    std::optional<std::string> failure;
+    {
+        auto value = LuaReader::read(state, 2);
+        if (!value) {
+            failure = value.error().context;
+        } else {
+            auto scopes = decode_scope_plan(value.value());
+            if (!scopes) {
+                failure = scopes.error().context;
+            } else {
+                auto sealed = check_session(state, 1)->value->seal_scopes(std::move(scopes).value());
+                if (!sealed)
+                    failure = sealed.error().context;
+            }
+        }
+    }
+    if (failure)
+        return raise_message(state, std::move(*failure));
     return 0;
 }
 
 int session_record_first_play(lua_State* state) {
-    auto recorded = check_session(state, 1)->value->record_first_play(luaL_checkstring(state, 2));
-    if (!recorded)
-        return luaL_error(state, "%s", recorded.error().context.c_str());
+    const char* scope_name = luaL_checkstring(state, 2);
+    std::optional<std::string> failure;
+    {
+        auto recorded = check_session(state, 1)->value->record_first_play(scope_name);
+        if (!recorded)
+            failure = recorded.error().context;
+    }
+    if (failure)
+        return raise_message(state, std::move(*failure));
     return 0;
 }
 
@@ -1503,13 +1660,23 @@ int session_set_loading(lua_State* state) {
 }
 
 int session_flush(lua_State* state) {
-    auto result = check_session(state, 1)->value->flush();
-    if (!result)
-        return luaL_error(state, "%s", result.error().context.c_str());
-    auto converted = checked_lua_counter(result.value());
-    if (!converted)
-        return luaL_error(state, "%s", converted.error().context.c_str());
-    lua_pushnumber(state, converted.value());
+    std::optional<std::string> failure;
+    std::optional<double> revision;
+    {
+        auto result = check_session(state, 1)->value->flush();
+        if (!result) {
+            failure = result.error().context;
+        } else {
+            auto converted = checked_lua_counter(result.value());
+            if (!converted)
+                failure = converted.error().context;
+            else
+                revision = converted.value();
+        }
+    }
+    if (failure)
+        return raise_message(state, std::move(*failure));
+    lua_pushnumber(state, *revision);
     return 1;
 }
 
@@ -1539,25 +1706,41 @@ int session_snapshot_status(lua_State* state) {
     return 1;
 }
 
+// Shared barrier-returning tail: the userdata stages before the
+// (idempotent) native call so its allocation cannot lose the barrier.
 int session_retire(lua_State* state) {
-    auto result = check_session(state, 1)->value->retire();
-    if (!result)
-        return luaL_error(state, "%s", result.error().context.c_str());
     auto* memory = lua_newuserdata(state, sizeof(BarrierUserdata));
-    new (memory) BarrierUserdata{std::move(result).value()};
+    new (memory) BarrierUserdata{};
     luaL_getmetatable(state, barrier_metatable);
     lua_setmetatable(state, -2);
+    std::optional<std::string> failure;
+    {
+        auto result = check_session(state, 1)->value->retire();
+        if (!result)
+            failure = result.error().context;
+        else
+            static_cast<BarrierUserdata*>(memory)->value = std::move(result).value();
+    }
+    if (failure)
+        return raise_message(state, std::move(*failure));
     return 1;
 }
 
 int session_quiesce(lua_State* state) {
-    auto result = check_session(state, 1)->value->quiesce();
-    if (!result)
-        return luaL_error(state, "%s", result.error().context.c_str());
     auto* memory = lua_newuserdata(state, sizeof(BarrierUserdata));
-    new (memory) BarrierUserdata{std::move(result).value()};
+    new (memory) BarrierUserdata{};
     luaL_getmetatable(state, barrier_metatable);
     lua_setmetatable(state, -2);
+    std::optional<std::string> failure;
+    {
+        auto result = check_session(state, 1)->value->quiesce();
+        if (!result)
+            failure = result.error().context;
+        else
+            static_cast<BarrierUserdata*>(memory)->value = std::move(result).value();
+    }
+    if (failure)
+        return raise_message(state, std::move(*failure));
     return 1;
 }
 
@@ -3016,6 +3199,30 @@ const luaL_Reg store_methods[] = {
 
 } // namespace
 
+// Central guarded dispatch: every registered producer/session/store
+// method runs through this trampoline so a C++ exception escaping a
+// method body is contained and converted to a Lua error after the
+// method frame has unwound, never crossing the Lua boundary live.
+int guarded_dispatch(lua_State* state) {
+    using MethodFunction = int (*)(lua_State*);
+    auto* function = reinterpret_cast<MethodFunction>(lua_touserdata(state, lua_upvalueindex(1)));
+    try {
+        return function(state);
+    } catch (const std::exception& error) {
+        return luaL_error(state, "%s", error.what());
+    } catch (...) {
+        return luaL_error(state, "%s", "native producer call failed");
+    }
+}
+
+void register_guarded_methods(lua_State* state, const luaL_Reg* methods) {
+    for (const luaL_Reg* method = methods; method->name != nullptr; ++method) {
+        lua_pushlightuserdata(state, reinterpret_cast<void*>(method->func));
+        lua_pushcclosure(state, guarded_dispatch, 1);
+        lua_setfield(state, -2, method->name);
+    }
+}
+
 void register_producer_binding(lua_State* state, int runtime_table_index) {
     luaL_checktype(state, runtime_table_index, LUA_TTABLE);
     const int absolute_runtime_table_index =
@@ -3023,7 +3230,7 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
     luaL_newmetatable(state, session_metatable);
     lua_pushcfunction(state, session_gc);
     lua_setfield(state, -2, "__gc");
-    luaL_register(state, nullptr, session_methods);
+    register_guarded_methods(state, session_methods);
     lua_pushvalue(state, -1);
     lua_setfield(state, -2, "__index");
     lua_pop(state, 1);
@@ -3046,7 +3253,7 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
     luaL_newmetatable(state, source_ticket_metatable);
     lua_pushcfunction(state, source_ticket_gc);
     lua_setfield(state, -2, "__gc");
-    luaL_register(state, nullptr, source_ticket_methods);
+    register_guarded_methods(state, source_ticket_methods);
     lua_pushvalue(state, -1);
     lua_setfield(state, -2, "__index");
     lua_pop(state, 1);
@@ -3059,7 +3266,7 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
     luaL_newmetatable(state, inspection_ticket_metatable);
     lua_pushcfunction(state, inspection_ticket_gc);
     lua_setfield(state, -2, "__gc");
-    luaL_register(state, nullptr, inspection_ticket_methods);
+    register_guarded_methods(state, inspection_ticket_methods);
     lua_pushvalue(state, -1);
     lua_setfield(state, -2, "__index");
     lua_pop(state, 1);
@@ -3067,7 +3274,7 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
     luaL_newmetatable(state, store_metatable);
     lua_pushcfunction(state, store_gc);
     lua_setfield(state, -2, "__gc");
-    luaL_register(state, nullptr, store_methods);
+    register_guarded_methods(state, store_methods);
     lua_pushvalue(state, -1);
     lua_setfield(state, -2, "__index");
     lua_pop(state, 1);
@@ -3075,12 +3282,13 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
     luaL_newmetatable(state, producer_metatable);
     lua_pushcfunction(state, producer_gc);
     lua_setfield(state, -2, "__gc");
-    luaL_register(state, nullptr, producer_methods);
+    register_guarded_methods(state, producer_methods);
     lua_pushvalue(state, -1);
     lua_setfield(state, -2, "__index");
     lua_pop(state, 1);
 
-    lua_pushcfunction(state, new_producer);
+    lua_pushlightuserdata(state, reinterpret_cast<void*>(new_producer));
+    lua_pushcclosure(state, guarded_dispatch, 1);
     lua_setfield(state, absolute_runtime_table_index, "newProducer");
 }
 

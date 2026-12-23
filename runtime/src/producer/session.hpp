@@ -3,6 +3,7 @@
 
 #include "runtime/src/error.hpp"
 #include "runtime/src/producer/host.hpp"
+#include "runtime/src/producer/input_value.hpp"
 #include "runtime/src/producer/job.hpp"
 #include "runtime/src/producer/profile.hpp"
 #include "runtime/src/producer/scheduler.hpp"
@@ -70,11 +71,16 @@ struct SessionStatus final {
 class Ticket final {
   public:
     Ticket() = default;
-    explicit Ticket(std::uint64_t value) : value_(value) {}
+    Ticket(std::uint64_t value, std::shared_ptr<const void> owner)
+        : value_(value), owner_(std::move(owner)) {}
     [[nodiscard]] std::uint64_t value() const noexcept { return value_; }
+    [[nodiscard]] bool belongs_to(const std::shared_ptr<const void>& owner) const noexcept {
+        return owner_ == owner;
+    }
 
   private:
     std::uint64_t value_ = 0;
+    std::shared_ptr<const void> owner_;
 };
 
 class Barrier final {
@@ -154,6 +160,12 @@ struct SnapshotStatus final {
     std::optional<std::uint64_t> writing_revision;
     std::optional<Error> error;
 };
+
+// Decode a job's canonical selector identity back to its selector record
+// (the inverse of the bridge's canonical encoding owner). Committed
+// lookup facts expose dependencies through this so Lua never sees a
+// family-only placeholder reference.
+[[nodiscard]] Result<InputValue> selector_input_value(const JobRef& ref);
 
 struct SessionTestAccess;
 
@@ -240,7 +252,7 @@ class Session final : public std::enable_shared_from_this<Session> {
     std::map<JobRef, Error> job_failures_;
     std::map<std::uint64_t, std::vector<JobRef>> ticket_roots_;
     std::uint64_t next_ticket_ = 1;
-    std::vector<std::pair<std::uint64_t, Observation>> observations_;
+    std::map<std::uint64_t, Observation> observations_;
     std::shared_ptr<const ScopePlan> scopes_owner_;
     ScopeStatus scope_status_;
     std::shared_ptr<const std::string> first_play_owner_;

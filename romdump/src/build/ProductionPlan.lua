@@ -404,7 +404,6 @@ function Plan:adopt(kind, metadata)
   assert(current == nil or equal(current, snapshot), "conflicting " .. kind .. " inventory")
   if current == nil then
     self.adopted[kind] = snapshot
-    self.sweep, self.sweepIndex = nil, nil
   end
   return true
 end
@@ -431,7 +430,6 @@ function Plan:adoptResult(jobRef, metadata)
   assert(current == nil or equal(current, snapshot), "conflicting typed result for " .. key)
   if current == nil then
     self.adoptedResults[key] = snapshot
-    self.sweep, self.sweepIndex = nil, nil
   end
   return true
 end
@@ -484,7 +482,6 @@ function Plan:adoptCommitted(jobRef)
     return false
   end
   self.adoptedResults[key] = { committed = true }
-  self.sweep, self.sweepIndex = nil, nil
   return true
 end
 
@@ -530,71 +527,11 @@ end
 ---@param rootRef table<string, unknown>
 ---@param dependencies table<string, unknown>[]
 function Plan:releaseFinalizeConsumers(rootRef, dependencies)
-  if not self._finalizeConsumersPrecomputed then
-    self._finalizeConsumersPrecomputed = true
-    if self._finalizeConsumers == nil then
-      self._finalizeConsumers = {}
-    end
-    -- Register every selectorless bundle root as a consumer of its leaf
-    -- dependencies up front: shared leaves (field-font serves field-ui)
-    -- must not prune when their own bundle settles first.
-    for _, family in ipairs({
-      "mart",
-      "field-entry",
-      "field-move-cut-in-banner",
-      "field-font",
-      "field-effects",
-      "follower-interactions",
-      "actors",
-      "new-game-init",
-      "startup-loader",
-      "intro",
-      "ending",
-      "starter-choice",
-      "startup-title",
-      "field-ui",
-      "move-icons",
-      "bank",
-      "alph-inscription",
-      "alph-puzzle",
-      "berry-pots",
-      "bug-contest-swap",
-      "unown-report",
-      "voltorb-flip",
-      "safari-object-models",
-      "pokewalker",
-      "apricorn-box",
-      "party",
-      "pc",
-      "easy-chat",
-      "pokedex",
-      "pokegear",
-      "bag",
-      "pokemon-care",
-      "battle-presentation",
-      "summary",
-      "mon-summary",
-    }) do
-      local root = self:reference(family)
-      local rootKey = refKey(root)
-      local request, prerequisites = self:request(family, {})
-      local deps = prerequisites or {}
-      if request ~= nil then
-        for _, job in ipairs(request.jobs) do
-          for _, dependency in ipairs(job.depends or {}) do
-            deps[#deps + 1] = dependency
-          end
-        end
-      end
-      for _, dependency in ipairs(deps) do
-        local depKey = refKey(dependency)
-        if self._finalizeConsumers[depKey] == nil then
-          self._finalizeConsumers[depKey] = {}
-        end
-        self._finalizeConsumers[depKey][rootKey] = true
-      end
-    end
-  end
+  -- Consumers register incrementally when a finalize job is built (see
+  -- request()); there is no up-front bundle census. A leaf whose last
+  -- registered consumer releases prunes to its hash marker, and any
+  -- later finalize re-fetches the payload from the native store, so an
+  -- unregistered future consumer stays correct.
   if self._finalizeConsumers == nil then
     return
   end
@@ -636,7 +573,7 @@ end
 -- Alph-inscription leaf refs when any required leaf is unadopted.
 function Plan:alphInscriptionMissingRefs()
   for _, name in ipairs(ALPH_INSCRIPTION_REQUIRED_NAMES) do
-    if self:adoptedResult(self:reference(name)) == nil then
+    if not self:hasAdoptedResult(self:reference(name)) then
       return alphInscriptionLeafRefs(self)
     end
   end
@@ -649,7 +586,7 @@ end
 
 function Plan:alphPuzzleMissingRefs()
   for _, name in ipairs(ALPH_PUZZLE_REQUIRED_NAMES) do
-    if self:adoptedResult(self:reference(name)) == nil then
+    if not self:hasAdoptedResult(self:reference(name)) then
       return alphPuzzleLeafRefs(self)
     end
   end
@@ -662,7 +599,7 @@ end
 
 function Plan:berryPotsMissingRefs()
   for _, name in ipairs(BERRY_POTS_REQUIRED_NAMES) do
-    if self:adoptedResult(self:reference(name)) == nil then
+    if not self:hasAdoptedResult(self:reference(name)) then
       return berryPotsLeafRefs(self)
     end
   end
@@ -676,14 +613,14 @@ end
 function Plan:pokewalkerMissingRefs()
   local missing = {}
   for _, name in ipairs(POKEWALKER_REQUIRED_NAMES) do
-    if self:adoptedResult(self:reference(name)) == nil then
+    if not self:hasAdoptedResult(self:reference(name)) then
       missing[#missing + 1] = self:reference(name)
     end
   end
   local Menus = require("romdump.src.build.recipes.Menus")
   for _, combo in ipairs(Menus.pokewalkerFingerprintSelections()) do
     local ref = self:reference("pokewalker.icon-fingerprint", { naix = combo.naix, palette = combo.palette })
-    if self:adoptedResult(ref) == nil then
+    if not self:hasAdoptedResult(ref) then
       missing[#missing + 1] = ref
     end
   end
@@ -699,7 +636,7 @@ end
 
 function Plan:safariObjectModelMissingRefs()
   for _, name in ipairs(SAFARI_OBJECT_MODEL_REQUIRED_NAMES) do
-    if self:adoptedResult(self:reference(name)) == nil then
+    if not self:hasAdoptedResult(self:reference(name)) then
       return safariObjectModelLeafRefs(self)
     end
   end
@@ -712,7 +649,7 @@ end
 
 function Plan:bugContestSwapMissingRefs()
   for _, name in ipairs(BUG_CONTEST_SWAP_REQUIRED_NAMES) do
-    if self:adoptedResult(self:reference(name)) == nil then
+    if not self:hasAdoptedResult(self:reference(name)) then
       return bugContestSwapLeafRefs(self)
     end
   end
@@ -725,7 +662,7 @@ end
 
 function Plan:unownReportMissingRefs()
   for _, name in ipairs(UNOWN_REPORT_REQUIRED_NAMES) do
-    if self:adoptedResult(self:reference(name)) == nil then
+    if not self:hasAdoptedResult(self:reference(name)) then
       return unownReportLeafRefs(self)
     end
   end
@@ -738,7 +675,7 @@ end
 
 function Plan:voltorbFlipMissingRefs()
   for _, name in ipairs(VOLTORB_FLIP_REQUIRED_NAMES) do
-    if self:adoptedResult(self:reference(name)) == nil then
+    if not self:hasAdoptedResult(self:reference(name)) then
       return voltorbFlipLeafRefs(self)
     end
   end
@@ -882,7 +819,7 @@ function Plan:request(kind, selector)
     -- Two-phase root: the pack leaf must commit (and its result be
     -- adopted) before the emit.bundle marker finalizer is admitted.
     local packRef = self:reference(kind .. ".pack", { pageId = selector.pageId })
-    if self:adoptedResult(packRef) == nil then
+    if not self:hasAdoptedResult(packRef) then
       return nil, { packRef }
     end
   end
@@ -892,7 +829,7 @@ function Plan:request(kind, selector)
   if kind == "summary" then
     local missing = false
     for _, name in ipairs(SUMMARY_LEAF_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -900,11 +837,11 @@ function Plan:request(kind, selector)
     if missing then
       return nil, summaryLeafRefs(self)
     end
-    if self:adoptedResult(self:reference("mon-catalog")) == nil then
+    if not self:hasAdoptedResult(self:reference("mon-catalog")) then
       return nil, { self:reference("mon-catalog") }
     end
   end
-  if kind == "mon-summary" and self:adoptedResult(self:reference("mon-catalog")) == nil then
+  if kind == "mon-summary" and not self:hasAdoptedResult(self:reference("mon-catalog")) then
     -- Two-phase root: page roots and the catalog fact (for its digest)
     -- must commit before the emit.bundle finalizer is admitted.
     local prerequisites = {}
@@ -922,7 +859,7 @@ function Plan:request(kind, selector)
   if kind == "mart" then
     local missing = false
     for _, name in ipairs(MART_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -938,7 +875,7 @@ function Plan:request(kind, selector)
   if kind == "field-entry" then
     local missing = false
     for _, name in ipairs(FIELD_ENTRY_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -950,7 +887,7 @@ function Plan:request(kind, selector)
   if kind == "field-move-cut-in-banner" then
     local missing = false
     for _, name in ipairs(CUT_IN_BANNER_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -962,7 +899,7 @@ function Plan:request(kind, selector)
   if kind == "field-font" then
     local missing = false
     for _, name in ipairs(FIELD_FONT_LEAF_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -974,7 +911,7 @@ function Plan:request(kind, selector)
   if kind == "field-effects" then
     local missing = false
     for _, name in ipairs(fieldEffectsLeafNamesFor(self.version.id)) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -986,7 +923,7 @@ function Plan:request(kind, selector)
   if kind == "field-ui" then
     local missing = false
     for _, name in ipairs(FIELD_UI_REQUIRED_NAMES) do
-      if self:adoptedResult(fieldUiRequiredRef(self, name)) == nil then
+      if not self:hasAdoptedResult(fieldUiRequiredRef(self, name)) then
         missing = true
         break
       end
@@ -998,7 +935,7 @@ function Plan:request(kind, selector)
   if kind == "move-icons" then
     local missing = false
     for _, name in ipairs(MOVE_ICON_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1010,7 +947,7 @@ function Plan:request(kind, selector)
   if kind == "bank" then
     local missing = false
     for _, name in ipairs(BANK_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1070,7 +1007,7 @@ function Plan:request(kind, selector)
   if kind == "apricorn-box" then
     local missing = false
     for _, name in ipairs(APRICORN_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1086,7 +1023,7 @@ function Plan:request(kind, selector)
   if kind == "party" then
     local missing = false
     for _, name in ipairs(PARTY_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1102,7 +1039,7 @@ function Plan:request(kind, selector)
   if kind == "pc" then
     local missing = false
     for _, name in ipairs(PC_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1118,7 +1055,7 @@ function Plan:request(kind, selector)
   if kind == "easy-chat" then
     local missing = false
     for _, name in ipairs(EASY_CHAT_LEAF_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1132,10 +1069,10 @@ function Plan:request(kind, selector)
     end
   end
   if kind == "pokedex" then
-    local missing = self:adoptedResult(self:reference("pokedex-data")) == nil
+    local missing = not self:hasAdoptedResult(self:reference("pokedex-data"))
     if not missing then
       for _, ref in ipairs(pokedexLeafRefs(self)) do
-        if self:adoptedResult(ref) == nil then
+        if not self:hasAdoptedResult(ref) then
           missing = true
           break
         end
@@ -1152,7 +1089,7 @@ function Plan:request(kind, selector)
   if kind == "pokegear" then
     local missingRefs = {}
     for _, name in ipairs(POKEGEAR_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missingRefs[#missingRefs + 1] = self:reference(name)
       end
     end
@@ -1185,7 +1122,7 @@ function Plan:request(kind, selector)
         table.sort(bankIds)
         for _, bankId in ipairs(bankIds) do
           local ref = self:reference("audio-bank", { bankId = bankId })
-          if self:adoptedResult(ref) == nil then
+          if not self:hasAdoptedResult(ref) then
             missingRefs[#missingRefs + 1] = ref
           end
         end
@@ -1198,7 +1135,7 @@ function Plan:request(kind, selector)
   if kind == "bag" then
     local missing = false
     for _, name in ipairs(BAG_REQUIRED_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1210,7 +1147,7 @@ function Plan:request(kind, selector)
   if kind == "pokemon-care" then
     local missing = false
     for _, name in ipairs(careLeafNamesFor(self.version.id)) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1223,7 +1160,7 @@ function Plan:request(kind, selector)
     -- Two-phase root: the catalog leaf must commit (and its result be
     -- adopted) before the emit.bundle finalizer is admitted. No
     -- source-plan gate, matching the retired baseline job.
-    if self:adoptedResult(self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME)) == nil then
+    if not self:hasAdoptedResult(self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME)) then
       return nil, { self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME) }
     end
   end
@@ -1231,7 +1168,7 @@ function Plan:request(kind, selector)
     -- Two-phase root: the visuals leaf must commit (and its result be
     -- adopted) before the emit.bundle finalizer is admitted. No
     -- source-plan gate, matching the retired baseline job.
-    if self:adoptedResult(self:reference(ACTORS_LEAF_NAME)) == nil then
+    if not self:hasAdoptedResult(self:reference(ACTORS_LEAF_NAME)) then
       return nil, { self:reference(ACTORS_LEAF_NAME) }
     end
   end
@@ -1239,7 +1176,7 @@ function Plan:request(kind, selector)
     -- Two-phase root: the standard-init source leaf must commit (and
     -- its fact be adopted) before the emit.bundle finalizer is admitted.
     -- No source-plan gate, matching the retired baseline job.
-    if self:adoptedResult(self:reference(NEW_GAME_INIT_LEAF_NAME)) == nil then
+    if not self:hasAdoptedResult(self:reference(NEW_GAME_INIT_LEAF_NAME)) then
       return nil, { self:reference(NEW_GAME_INIT_LEAF_NAME) }
     end
   end
@@ -1247,7 +1184,7 @@ function Plan:request(kind, selector)
     -- Two-phase root: the visuals leaf must commit (and its result be
     -- adopted) before the emit.bundle finalizer is admitted. No
     -- source-plan gate, matching the retired baseline job.
-    if self:adoptedResult(self:reference(STARTUP_LOADER_LEAF_NAME)) == nil then
+    if not self:hasAdoptedResult(self:reference(STARTUP_LOADER_LEAF_NAME)) then
       return nil, { self:reference(STARTUP_LOADER_LEAF_NAME) }
     end
   end
@@ -1257,7 +1194,7 @@ function Plan:request(kind, selector)
     -- source-plan gate, matching the retired baseline job.
     local missing = false
     for _, name in ipairs(INTRO_LEAF_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1274,7 +1211,7 @@ function Plan:request(kind, selector)
     -- matching the retired baseline job.
     local missing = false
     for _, name in ipairs(ENDING_LEAF_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1289,7 +1226,7 @@ function Plan:request(kind, selector)
     -- No source-plan gate, matching the retired baseline job.
     local missing = false
     for _, name in ipairs(STARTER_CHOICE_LEAF_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1305,7 +1242,7 @@ function Plan:request(kind, selector)
     -- milestone sibling only), matching the retired baseline job.
     local missing = false
     for _, name in ipairs(STARTUP_TITLE_LEAF_NAMES) do
-      if self:adoptedResult(self:reference(name)) == nil then
+      if not self:hasAdoptedResult(self:reference(name)) then
         missing = true
         break
       end
@@ -1321,28 +1258,28 @@ function Plan:request(kind, selector)
     -- baseline job (scenes decode straight from the dump).
     local refs = self:openingSceneLeafRefs(selector)
     for _, ref in ipairs(refs) do
-      if self:adoptedResult(ref) == nil then
+      if not self:hasAdoptedResult(ref) then
         return nil, refs
       end
     end
   end
   if kind == "battle-trainer-picture" then
     local framesRef, paletteRef = trainerPictureLeafRefs(self, selector)
-    if self:adoptedResult(framesRef) == nil or self:adoptedResult(paletteRef) == nil then
+    if not self:hasAdoptedResult(framesRef) or not self:hasAdoptedResult(paletteRef) then
       return nil, { framesRef, paletteRef }
     end
   end
   if kind == "battle-ball" then
     local refs = ballLeafRefs(self, selector)
     for _, ref in ipairs(refs) do
-      if self:adoptedResult(ref) == nil then
+      if not self:hasAdoptedResult(ref) then
         return nil, refs
       end
     end
   end
   if kind == "battle-effect" then
     local refs = self:battleEffectLeafRefs(selector)
-    if self:adoptedResult(refs[2]) == nil or self:adoptedResult(refs[1]) == nil then
+    if not self:hasAdoptedResult(refs[2]) or not self:hasAdoptedResult(refs[1]) then
       return nil, refs
     end
   end
@@ -1353,14 +1290,14 @@ function Plan:request(kind, selector)
     -- this root builds the global finalizer, which reads every adopted
     -- leaf result, so the presentation result must exist first.
     local refs = self:battleSceneLeafRefs(selector)
-    if self:adoptedResult(refs[2]) == nil or self:adoptedResult(refs[1]) == nil then
+    if not self:hasAdoptedResult(refs[2]) or not self:hasAdoptedResult(refs[1]) then
       return nil, refs
     end
   end
   if kind == "battle-evolution" then
     local refs = evolutionLeafRefs(self)
     for _, ref in ipairs(refs) do
-      if self:adoptedResult(ref) == nil then
+      if not self:hasAdoptedResult(ref) then
         return nil, refs
       end
     end
@@ -1373,7 +1310,7 @@ function Plan:request(kind, selector)
     -- audio-bank prerequisite: finalizer deps are the leaves only.
     local refs = self:battleGlobalLeafRefs()
     for _, ref in ipairs(refs) do
-      if ref.family ~= "battle-global.wild-cell-orders" and self:adoptedResult(ref) == nil then
+      if ref.family ~= "battle-global.wild-cell-orders" and not self:hasAdoptedResult(ref) then
         return nil, refs
       end
     end
@@ -2013,11 +1950,10 @@ function Plan:request(kind, selector)
         local results = {}
         local adoptedAll = true
         for _, name in ipairs(FIELD_FONT_LEAF_NAMES) do
-          local adopted = self:adoptedResult(self:reference(name))
-          if adopted == nil then
+          if not self:hasAdoptedResult(self:reference(name)) then
             adoptedAll = false
           else
-            results[name] = adopted
+            results[name] = self:adoptedResult(self:reference(name))
           end
         end
         if adoptedAll then
@@ -2034,11 +1970,10 @@ function Plan:request(kind, selector)
         local results = {}
         local adoptedAll = true
         for _, name in ipairs(fieldEffectsLeafNamesFor(self.version.id)) do
-          local adopted = self:adoptedResult(self:reference(name))
-          if adopted == nil then
+          if not self:hasAdoptedResult(self:reference(name)) then
             adoptedAll = false
           else
-            results[name] = adopted
+            results[name] = self:adoptedResult(self:reference(name))
           end
         end
         if adoptedAll then
@@ -2154,11 +2089,10 @@ function Plan:request(kind, selector)
         local results = {}
         local adoptedAll = true
         for _, name in ipairs(FIELD_UI_REQUIRED_NAMES) do
-          local adopted = self:adoptedResult(fieldUiRequiredRef(self, name))
-          if adopted == nil then
+          if not self:hasAdoptedResult(fieldUiRequiredRef(self, name)) then
             adoptedAll = false
           else
-            results[name] = adopted
+            results[name] = self:adoptedResult(fieldUiRequiredRef(self, name))
           end
         end
         if adoptedAll then
@@ -2361,9 +2295,8 @@ function Plan:request(kind, selector)
         local BattleGlobal = require("romdump.src.build.recipes.BattleGlobal")
         local results = {}
         for _, leafName in ipairs(BattleGlobal.leafNames()) do
-          local adopted = self:adoptedResult(self:reference(leafName))
-          if adopted ~= nil then
-            results[leafName] = adopted
+          if self:hasAdoptedResult(self:reference(leafName)) then
+            results[leafName] = self:adoptedResult(self:reference(leafName))
           end
         end
         job.finalize = Battle.buildBattleGlobalFinalize(results, self.version.sha1, self.version.id)
@@ -2528,8 +2461,12 @@ function Plan:scopes()
       end
     end
   end
-  self.sweep = complete
-  self.sweepIndex = 1
+  -- The sweep cursor initializes once: adoption never rewinds it, or a
+  -- complete build would restart its thousands of roots on every adopt.
+  if self.sweep == nil then
+    self.sweep = complete
+    self.sweepIndex = 1
+  end
   return {
     milestones = {
       { name = "bootstrap", roots = { self:reference("field-font") } },
@@ -2557,40 +2494,10 @@ function Plan:nextSweep()
     return nil, "done"
   end
   self.sweepIndex = self.sweepIndex + 1
-  local request, prerequisites = self:request(ref.family, ref.selector)
-  if request == nil then
-    assert(prerequisites ~= nil and #prerequisites > 0, "complete sweep has an unresolved inventory prerequisite")
-    local merged = { roots = {}, jobs = {} }
-    local seenRoots, seenJobs = {}, {}
-    local function collect(refs)
-      for _, prerequisite in ipairs(refs) do
-        local sub, subPrerequisites = self:request(prerequisite.family, prerequisite.selector)
-        if sub == nil then
-          assert(
-            subPrerequisites ~= nil and #subPrerequisites > 0,
-            "sweep prerequisite request is unresolved: " .. prerequisite.family
-          )
-          collect(subPrerequisites)
-        else
-          local rootKey = refKey(prerequisite)
-          if not seenRoots[rootKey] then
-            seenRoots[rootKey] = true
-            merged.roots[#merged.roots + 1] = copy(prerequisite)
-          end
-          for _, job in ipairs(sub.jobs) do
-            local jobKey = refKey(job)
-            if not seenJobs[jobKey] then
-              seenJobs[jobKey] = true
-              merged.jobs[#merged.jobs + 1] = job
-            end
-          end
-        end
-      end
-    end
-    collect(prerequisites)
-    return merged, "pending"
-  end
-  return request, "pending"
+  -- The sweep yields the root reference alone: expansion, prerequisite
+  -- enrollment, and root completion all belong to the coordinator's one
+  -- admission path, so a root is never consumed before it settles.
+  return ref, "pending"
 end
 
 -- Explicit audit: reconstruct the expected script-member bundle list

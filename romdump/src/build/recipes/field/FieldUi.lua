@@ -735,9 +735,38 @@ local function buildFieldUiFinalize(results, romSha1)
     types = signpostTypes,
   }
 
-  -- Trainer card and yes/no prompt sections.
+  -- Trainer card and yes/no prompt sections. The atlas stacks the six
+  -- star-count backgrounds, the no-dex background, and the male/female
+  -- portraits as 256x192 rows in that order.
   local trainerScreen = screenAsset(FieldUiAssetCache.ASSET.TRAINER_CARD_FRONT, "field-ui-trainer-card")
-  local trainerSection = { front = { x = 0, y = 0, width = trainerScreen.width, height = trainerScreen.height } }
+  local cardGeometry = FieldUiAssetCache.GEOMETRY
+  assert(
+    trainerScreen.width == cardGeometry.TRAINER_CARD_WIDTH
+      and trainerScreen.height == cardGeometry.TRAINER_CARD_HEIGHT * (cardGeometry.TRAINER_CARD_STAR_STATES + 3),
+    "trainer card atlas must stack every background and portrait variant"
+  )
+  local function cardRect(row)
+    return {
+      x = 0,
+      y = row * cardGeometry.TRAINER_CARD_HEIGHT,
+      width = cardGeometry.TRAINER_CARD_WIDTH,
+      height = cardGeometry.TRAINER_CARD_HEIGHT,
+    }
+  end
+  local starRects = {}
+  for star = 0, cardGeometry.TRAINER_CARD_STAR_STATES - 1 do
+    starRects[star] = cardRect(star)
+  end
+  local trainerSection = {
+    background = {
+      stars = starRects,
+      noDex = cardRect(cardGeometry.TRAINER_CARD_STAR_STATES),
+    },
+    portrait = {
+      male = cardRect(cardGeometry.TRAINER_CARD_STAR_STATES + 1),
+      female = cardRect(cardGeometry.TRAINER_CARD_STAR_STATES + 2),
+    },
+  }
   local yesNoStates = {
     {
       key = "yesNormal",

@@ -3024,7 +3024,7 @@ void producer_session_tests() {
             inventory.map_data_ids = {2, 7};
             inventory.cells = {{11, 0}, {11, 3}};
             inventory.cell_index = {
-                {11, 2, 2, {{{11, 0}, 0, 0, 2, 0, 5, 4}, {{11, 3}, 1, 1, 7, 0, 9, 4}}}};
+                {11, 2, 2, {{{11, 0}, 0, 0, 2, 0, 5, 4, false, std::nullopt}, {{11, 3}, 1, 1, 7, 0, 9, 4, false, std::nullopt}}, {}}};
             inventory.map_cells = {{2, {{11, 0}}}, {7, {{11, 3}}}};
             inventory.script_member_ids = {4, 9};
             inventory.script_members = {{4, {{0, "vanilla.hgss.scr_seq.0004.script_000"}}},

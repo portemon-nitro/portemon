@@ -200,6 +200,10 @@ class Producer final {
     bool stopped_ = false;
 
     void invalidate_import_permits() noexcept;
+    // Release retired sessions whose barriers have settled,
+    // independently of any later import-permit request: once the
+    // barrier reports ready no owner needs the generation store.
+    void reap_settled_retired_sessions();
 };
 
 } // namespace portemon::runtime::producer

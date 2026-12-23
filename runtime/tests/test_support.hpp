@@ -39,7 +39,7 @@ inline producer::LiteralValue native_definitions() {
     domain("map", {field("cacheFormat", "map-cache-v8"), field("sceneSchema", "g4-map-scene-v14"),
                    field("terrainSchema", "g4-terrain-surfaces-v1")});
     domain("model", {field("schema", "g4-model-v7")});
-    domain("world", {field("schema", "g4-world-v1")});
+    domain("world", {field("schema", "g4-world-v2")});
     domain("fieldCells", {field("cacheFormat", "field-cell-cache-v4"),
                           field("indexSchema", "g4-field-cell-index-v3"),
                           field("cellSchema", "g4-field-cell-v5")});
@@ -62,8 +62,8 @@ inline producer::LiteralValue native_definitions() {
            {field("cacheFormat", "battle-data-cache-v5"), field("schema", "g4-battle-data-v5")});
     domain("trainerCatalog", {field("cacheFormat", "trainer-catalog-cache-v3"),
                               field("schema", "g4-trainer-catalog-v3")});
-    domain("encounterCatalog", {field("cacheFormat", "encounter-catalog-cache-v1"),
-                                field("schema", "g4-encounter-catalog-v1")});
+    domain("encounterCatalog", {field("cacheFormat", "encounter-catalog-cache-v5"),
+                                field("schema", "g4-encounter-catalog-v5")});
     domain("items", {field("catalogSchema", "g4-item-catalog-v6")});
     domain("pokemonCare", {field("catalogSchema", "g4-pokemon-care-catalog-v2")});
     domain("audio",

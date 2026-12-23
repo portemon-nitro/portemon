@@ -13,6 +13,11 @@ local FieldMessages = {
     -- Bank 1 prints the Unown Report book; banks 430/428 carry Safari
     -- Zone object and area names read by native object/area identity.
     1, 430, 428,
+    -- Banks 216-218 print the dress-up fashion messages (fashion names,
+    -- article form, contest background names) from the common
+    -- receive-accessory / receive-background std scripts, which no map
+    -- header or script-member association names.
+    216, 217, 218,
   },
   provenance = {
     repo = "retail ROM",

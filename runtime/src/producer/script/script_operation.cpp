@@ -2227,6 +2227,24 @@ compile_script_member_single(const SourceInventory& inventory,
                       std::to_string(instruction.offset) +
                       " }, opcodes = { [1] = " + std::to_string(instruction.opcode) + " } } },\n";
             bundle += "        { op = \"yield_tick\" },\n";
+        } else if (!force_unsupported &&
+                   (spec->name == "ScrCmd_SetFlagUnk975" || spec->name == "ScrCmd_ClearFlagUnk975") &&
+                   instruction.operands.empty()) {
+            bundle += std::string("        { op = \"") +
+                      (spec->name == "ScrCmd_SetFlagUnk975" ? "set_flag" : "clear_flag") +
+                      "\", flag = \"FLAG_UNK_975\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported &&
+                   (spec->name == "ScrCmd_BattleTowerClaimRecordMilestone" ||
+                    spec->name == "ScrCmd_BattleTowerGetRecordMilestone") &&
+                   instruction.operands.size() == 2U) {
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(result_ref.error());
+            bundle += std::string("        { op = \"") +
+                      (spec->name == "ScrCmd_BattleTowerClaimRecordMilestone"
+                           ? "battle_tower_milestone_claim"
+                           : "battle_tower_milestone_read") +
+                      "\", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_GetPartyLeadAlive" &&
                    instruction.operands.size() == 1U) {
             auto lead_result = variable_reference(instruction.operands.front());
@@ -2258,6 +2276,105 @@ compile_script_member_single(const SourceInventory& inventory,
                       ", maxExclusive = " + max_exclusive.value() +
                       ", provenance = { offsets = { [1] = " + std::to_string(instruction.offset) +
                       " }, opcodes = { [1] = " + std::to_string(instruction.opcode) + " } } },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_RandomChance" &&
+                   instruction.operands.size() == 2U) {
+            // Byte limit first, then the result pointer (ScrCmd_RandomChance
+            // reads the limit first); the limit is a literal operand.
+            auto chance_result = variable_reference(instruction.operands[1]);
+            if (!chance_result)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    chance_result.error());
+            bundle += "        { op = \"random_chance\", chance = " +
+                      std::to_string(instruction.operands[0]) +
+                      ", result = " + chance_result.value() + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported &&
+                   (spec->name == "ScrCmd_GiveAccessory" || spec->name == "ScrCmd_TakeFashionAccessory") &&
+                   instruction.operands.size() == 2U) {
+            auto accessory = variable_reference(instruction.operands[0]);
+            auto quantity = variable_reference(instruction.operands[1]);
+            if (!accessory || !quantity)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !accessory ? accessory.error() : quantity.error());
+            bundle += std::string("        { op = \"") +
+                      (spec->name == "ScrCmd_GiveAccessory" ? "give_accessory"
+                                                             : "take_fashion_accessory") +
+                      "\", accessory = " + accessory.value() + ", quantity = " + quantity.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported &&
+                   (spec->name == "ScrCmd_CanGiveAccessory" ||
+                    spec->name == "ScrCmd_HasAccessoryCount") &&
+                   instruction.operands.size() == 3U) {
+            auto accessory = variable_reference(instruction.operands[0]);
+            auto quantity = variable_reference(instruction.operands[1]);
+            auto result_ref = variable_reference(instruction.operands[2]);
+            if (!accessory || !quantity || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !accessory ? accessory.error() : !quantity ? quantity.error() : result_ref.error());
+            bundle += std::string("        { op = \"") +
+                      (spec->name == "ScrCmd_CanGiveAccessory" ? "can_give_accessory"
+                                                                : "has_accessory_count") +
+                      "\", accessory = " + accessory.value() + ", quantity = " + quantity.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GiveContestBackground" &&
+                   instruction.operands.size() == 1U) {
+            auto background = variable_reference(instruction.operands[0]);
+            if (!background)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(background.error());
+            bundle += "        { op = \"give_contest_background\", background = " + background.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_HasWallpaper" &&
+                   instruction.operands.size() == 2U) {
+            auto background = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!background || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !background ? background.error() : result_ref.error());
+            bundle += "        { op = \"has_wallpaper\", background = " + background.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported &&
+                   (spec->name == "ScrCmd_GetRandomGivableAccessory" ||
+                    spec->name == "ScrCmd_CheckGiftAccessoriesFull" ||
+                    spec->name == "ScrCmd_GetRandomGiftAccessory" ||
+                    spec->name == "ScrCmd_CheckHasAllBackdrops" ||
+                    spec->name == "ScrCmd_GetRandomMissingBackdrop") &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(result_ref.error());
+            const std::string_view op = spec->name == "ScrCmd_GetRandomGivableAccessory"
+                                            ? "get_random_givable_accessory"
+                                        : spec->name == "ScrCmd_CheckGiftAccessoriesFull"
+                                            ? "check_gift_accessories_full"
+                                        : spec->name == "ScrCmd_GetRandomGiftAccessory"
+                                            ? "get_random_gift_accessory"
+                                        : spec->name == "ScrCmd_CheckHasAllBackdrops"
+                                            ? "check_has_all_backdrops"
+                                            : "get_random_missing_backdrop";
+            bundle += std::string("        { op = \"") + std::string(op) +
+                      "\", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported &&
+                   (spec->name == "ScrCmd_BufferFashionName" ||
+                    spec->name == "ScrCmd_BufferFashionNameIndef") &&
+                   instruction.operands.size() == 2U) {
+            auto value = variable_reference(instruction.operands[1]);
+            if (!value)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(value.error());
+            bundle += std::string("        { op = \"buffer_text\", slot = ") +
+                      std::to_string(instruction.operands[0]) + ", value = { text = \"" +
+                      (spec->name == "ScrCmd_BufferFashionName" ? "fashion_name"
+                                                                    : "fashion_name_indefinite") +
+                      "\", value = " + value.value() + " }" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferBackgroundName" &&
+                   instruction.operands.size() == 2U) {
+            auto value = variable_reference(instruction.operands[1]);
+            if (!value)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(value.error());
+            bundle += "        { op = \"buffer_text\", slot = " +
+                      std::to_string(instruction.operands[0]) +
+                      ", value = { text = \"background_name\", value = " + value.value() + " }" +
+                      provenance_suffix(instruction) + " },\n";
+            bundle += "        { op = \"yield_tick\" },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_CopyVar" &&
                    instruction.operands.size() == 2U) {
             auto destination = variable_reference(instruction.operands[0]);

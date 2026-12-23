@@ -87,6 +87,16 @@ struct EmitBundle final {
     friend bool operator==(const EmitBundle&, const EmitBundle&) = default;
 };
 
+// Application-independent finalizer selector: any finite selector record
+// reduces to the output stem its id-bound outputs publish under (the
+// selector's scalar values in record order, joined and confined). Typed
+// computational selectors keep their own variants; bundle finalizers
+// never need a native case per application shape.
+struct BundleSelector final {
+    std::string stem;
+    friend bool operator==(const BundleSelector&, const BundleSelector&) = default;
+};
+
 // How stored G2D source bytes that may be LZ10-wrapped are treated at
 // resolution: raw as stored, strictly LZ10-decoded, or auto-detected
 // by the 0x10 lead byte (the retail loader/oracle unwrap rule).

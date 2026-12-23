@@ -22,7 +22,8 @@ local URGENCY_ORDER = { required = 0, near = 10, sweep = 100 }
 ---@field _nextEpoch integer
 ---@field _liveEpoch integer?
 ---@field _retiringEpoch integer?
----@field _coordinators table<integer, ProductionSession> live and retired coordinators by epoch
+---@field _coordinators table<integer, ProductionSession> live coordinator by epoch (at most one)
+---@field _retired table<integer, table<string, unknown>> retired epoch -> { session, barrier } minimal settlement refs
 ---@field _barrierEpoch table<userdata, integer> native barrier token -> owning epoch
 ---@field _failure string? terminal native failure, never restarted
 ---@field _records table<integer, table<string, table<string, unknown>>> epoch -> semantic key -> record
@@ -70,6 +71,7 @@ function CacheService.new(options)
     _liveEpoch = nil,
     _retiringEpoch = nil,
     _coordinators = {},
+    _retired = {},
     _barrierEpoch = {},
     _failure = nil,
     _records = {},
@@ -264,7 +266,9 @@ function CacheService:request(epoch, selector)
     return true
   end
   record = { kind = selector.requestKind, urgency = selector.urgency, handles = {} }
-  records[key] = record
+  -- The record registers only after the demand enrolls successfully:
+  -- an unknown or refused kind throws without leaving a handle-less
+  -- record that later calls would mistake for a live request.
   local kind = selector.requestKind
   if kind == "milestone" then
     record.scopeName = selector.name
@@ -312,6 +316,17 @@ function CacheService:request(epoch, selector)
     record.handle = coordinator:request("startup-loader", {}, selector.urgency)
   elseif kind == "opening-scene" then
     record.handle = coordinator:request("opening-scene", { sceneNumber = selector.sceneNumber }, selector.urgency)
+  elseif
+    kind == "pokewalker"
+    or kind == "alph-inscription"
+    or kind == "alph-puzzle"
+    or kind == "unown-report"
+    or kind == "berry-pots"
+    or kind == "safari-object-models"
+    or kind == "voltorb-flip"
+    or kind == "bug-contest-swap"
+  then
+    record.handle = coordinator:request(kind, {}, selector.urgency)
   else
     error("unknown cache request kind: " .. tostring(kind), 0)
   end
@@ -319,6 +334,7 @@ function CacheService:request(epoch, selector)
     record.family = record.handle.kind
     record.selector = record.handle.selector
   end
+  records[key] = record
   return true
 end
 
@@ -393,6 +409,19 @@ function CacheService:retire(epoch)
     return nil
   end
   local barrier = coordinator:close()
+  -- Drop the closed coordinator and its records now: only the native
+  -- session and barrier refs survive for settlement queries, so a
+  -- retired generation's plan and request state become garbage while
+  -- the producer still owns the physical session natively.
+  -- At most one retired epoch retains settlement refs: a later
+  -- retirement supersedes any earlier unobserved one (the producer
+  -- still owns that physical session natively until it settles).
+  self._retired = { [epoch] = { session = coordinator.session, barrier = barrier } }
+  self._coordinators[epoch] = nil
+  self._records[epoch] = nil
+  self._loading[epoch] = nil
+  self._bootRequested[epoch] = nil
+  self._firstPlayRequested[epoch] = nil
   if barrier ~= nil then
     self._barrierEpoch[barrier] = epoch
   end
@@ -484,11 +513,13 @@ function CacheService:quiesce(epoch)
   if self._failure ~= nil then
     return nil
   end
-  local coordinator = self._coordinators[epoch]
-  if coordinator == nil then
+  local retired = self._retired[epoch]
+  local session = retired ~= nil and retired.session
+    or (self._coordinators[epoch] ~= nil and self._coordinators[epoch].session or nil)
+  if session == nil then
     return nil
   end
-  local barrier = coordinator.session:quiesce()
+  local barrier = session:quiesce()
   if barrier ~= nil then
     self._barrierEpoch[barrier] = epoch
   end
@@ -505,13 +536,20 @@ function CacheService:barrierStatus(epoch, barrier)
   if self._failure ~= nil then
     return "failed"
   end
-  local coordinator = self._coordinators[epoch]
-  if coordinator == nil then
+  local retired = self._retired[epoch]
+  local session = retired ~= nil and retired.session
+    or (self._coordinators[epoch] ~= nil and self._coordinators[epoch].session or nil)
+  if session == nil then
     return nil
   end
-  local status = coordinator.session:barrierStatus(barrier)
+  local status = session:barrierStatus(barrier)
   if status == nil then
     return nil
+  end
+  if status.state == "ready" then
+    -- Settlement observed: the retired refs are no longer needed.
+    self._retired[epoch] = nil
+    self._barrierEpoch[barrier] = nil
   end
   return status.state
 end
@@ -592,6 +630,10 @@ end
 -- than _liveCoordinator: diagnostics for a retired epoch stay readable
 -- after the live selection moves on, unlike reader/request verbs.
 function CacheService:statistics(epoch)
+  local retired = self._retired[epoch]
+  if retired ~= nil and retired.session ~= nil then
+    return retired.session:statistics()
+  end
   local coordinator = self._coordinators[epoch]
   if coordinator == nil then
     return nil
@@ -672,6 +714,8 @@ function CacheService:shutdown()
     coordinator:close()
   end
   self._coordinators = {}
+  self._retired = {}
+  self._barrierEpoch = {}
   self._liveEpoch = nil
   self._retiringEpoch = nil
 end

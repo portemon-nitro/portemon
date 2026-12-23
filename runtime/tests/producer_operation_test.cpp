@@ -1904,10 +1904,14 @@ void operation_decode_tests() {
     index_map_values.push_back(InputValue::string("TEST"));
     index_map_values.push_back(number(1));
     index_map_values.push_back(InputValue::string("ALLOW"));
+    index_map_values.push_back(number(0));
+    index_map_values.push_back(InputValue::boolean(false));
+    index_map_values.push_back(InputValue::boolean(false));
     auto index_map = table({std::string("id"), std::string("symbol"), std::string("mapCode"),
                             std::string("matrixMemberId"), std::string("areaDataMemberId"),
                             std::string("mapSection"), std::string("mapSectionNativeId"),
-                            std::string("followMode")},
+                            std::string("followMode"), std::string("momCallIntroParam"),
+                            std::string("outgoingCalls"), std::string("incomingCalls")},
                            std::move(index_map_values));
     std::vector<InputValue> index_map_records;
     index_map_records.push_back(std::move(index_map));
@@ -1932,10 +1936,14 @@ void operation_decode_tests() {
     world_map_values.push_back(InputValue::string("TEST"));
     world_map_values.push_back(number(1));
     world_map_values.push_back(InputValue::string("ALLOW"));
+    world_map_values.push_back(number(0));
+    world_map_values.push_back(InputValue::boolean(false));
+    world_map_values.push_back(InputValue::boolean(false));
     auto world_map = table({std::string("id"), std::string("symbol"), std::string("mapCode"),
                             std::string("matrixMemberId"), std::string("areaDataMemberId"),
                             std::string("mapSection"), std::string("mapSectionNativeId"),
-                            std::string("followMode")},
+                            std::string("followMode"), std::string("momCallIntroParam"),
+                            std::string("outgoingCalls"), std::string("incomingCalls")},
                            std::move(world_map_values));
     std::vector<InputValue> world_map_records;
     world_map_records.push_back(std::move(world_map));
@@ -2965,10 +2973,13 @@ void script_operation_schemas_are_strict_and_keep_cache_paths() {
                source("map_matrices.narc"), source("scripts.narc"), source("sound.sdat"));
     auto map = record(
         {std::string("id"), std::string("symbol"), std::string("mapCode"),
-         std::string("matrixMemberId"), std::string("areaDataMemberId"), std::string("mapSection"),
-         std::string("mapSectionNativeId"), std::string("followMode")},
-        number(1), InputValue::string("MAP_TEST"), InputValue::string("TEST"), number(1), number(1),
-        InputValue::string("TEST"), number(1), InputValue::string("NORMAL"));
+                            std::string("matrixMemberId"), std::string("areaDataMemberId"),
+                            std::string("mapSection"), std::string("mapSectionNativeId"),
+                            std::string("followMode"), std::string("momCallIntroParam"),
+                            std::string("outgoingCalls"), std::string("incomingCalls")},
+        number(1), InputValue::string("MAP_TEST"), InputValue::string("TEST"), number(1),
+        number(1), InputValue::string("TEST"), number(1), InputValue::string("NORMAL"), number(0),
+        InputValue::boolean(false), InputValue::boolean(false));
     const auto empty_array = [] { return table({}, {}); };
     auto std_catalog =
         record({std::string("names"), std::string("groups")}, empty_array(), empty_array());
@@ -3247,7 +3258,7 @@ void source_inventory_validation_tests() {
     inventory.message_bank_ids = {13, 219};
     inventory.map_data_ids = {2, 7};
     inventory.cells = {{11, 0}, {11, 3}};
-    inventory.cell_index = {{11, 2, 2, {{{11, 0}, 0, 0, 2, 0, 5, 4}, {{11, 3}, 1, 1, 7, 0, 9, 4}}}};
+    inventory.cell_index = {{11, 2, 2, {{{11, 0}, 0, 0, 2, 0, 5, 4, false, std::nullopt}, {{11, 3}, 1, 1, 7, 0, 9, 4, false, std::nullopt}}, {}}};
     inventory.map_cells = {{2, {{11, 0}}}, {7, {{11, 3}}}};
     inventory.script_member_ids = {4, 9};
     inventory.script_members = {{4, {{0, "vanilla.hgss.scr_seq.0004.script_000"}}},
@@ -3298,7 +3309,7 @@ void dependency_artifact_contract_tests() {
     producer::SourceInventory inventory;
     inventory.map_ids = {7};
     inventory.cells = {{11, 3}};
-    inventory.cell_index = {{11, 2, 2, {{{11, 3}, 1, 1, 7, 0, 9, 4}}}};
+    inventory.cell_index = {{11, 2, 2, {{{11, 3}, 1, 1, 7, 0, 9, 4, false, std::nullopt}}, {}}};
     inventory.map_cells = {{7, {{11, 3}}}};
     auto result = std::make_shared<const producer::OperationResult>(std::move(inventory));
     producer::DependencyArtifact dependency{
@@ -3612,11 +3623,11 @@ void canonical_map_scene_topology_uses_source_plan_and_centroid_cell() {
     record.matrix_member_id = 100;
     operation.map_catalog.push_back(record);
     const producer::SourceCellSelector selector{100, 0};
-    const producer::SourceCellDescriptor descriptor{selector, 0, 0, 61, 0, 7, 3};
+    const producer::SourceCellDescriptor descriptor{selector, 0, 0, 61, 0, 7, 3, false, std::nullopt};
     producer::SourceInventory inventory{};
     inventory.map_ids.push_back(61);
     inventory.cells.push_back(selector);
-    inventory.cell_index.push_back(producer::SourceCellMatrix{100, 1, 1, {descriptor}});
+    inventory.cell_index.push_back(producer::SourceCellMatrix{100, 1, 1, {descriptor}, {}});
     inventory.map_cells.push_back(producer::SourceMapCells{61, {selector}});
 
     auto topology = producer::map::select_scene_topology(inventory, operation, 61);
@@ -8034,8 +8045,8 @@ void battle_scene_effect_decode_and_selector_tests() {
              std::string("particleArchive"), std::string("sceneSchema"), std::string("backgrounds"),
              std::string("outdoorBackgrounds"), std::string("times"), std::string("terrains"),
              std::string("roles"), std::string("terrainPaletteBase"), std::string("hudPaletteBase"),
-             std::string("hudAuxiliaryPaletteBase"), std::string("encounterParticles"),
-             std::string("encounterStartTicks")},
+             std::string("hudAuxiliaryPaletteBase"), std::string("safariHudPaletteBase"),
+             std::string("encounterParticles"), std::string("encounterStartTicks")},
             InputValue::string("NARC_a_0_0_7"), InputValue::string("NARC_a_0_0_8"),
             InputValue::string("NARC_a_0_2_9"), InputValue::string("test-scene-schema"),
             arr(std::move(backgrounds)), num(6), arr(times_values()), arr(std::move(terrains)),
@@ -8046,7 +8057,7 @@ void battle_scene_effect_decode_and_selector_tests() {
                     std::string("terrainAnim1")},
                    num(246), num(72), num(80), num(71), num(2), num(128), num(129), num(131),
                    num(132)),
-            num(32), num(0), num(16), arr(std::move(encounter)), arr(start_ticks()));
+            num(32), num(0), num(16), num(48), arr(std::move(encounter)), arr(start_ticks()));
     };
     auto scene_decoded = producer::decode_operation("hgss.battle_scene", scene_sources(),
                                                     scene_parameters(true), scene_outputs(".g4im"));

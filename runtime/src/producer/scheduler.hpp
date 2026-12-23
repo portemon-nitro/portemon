@@ -49,6 +49,10 @@ class Scheduler final {
 
     [[nodiscard]] Result<std::monostate> enqueue(std::vector<ScheduledJob> jobs);
     [[nodiscard]] Result<std::monostate> promote(const std::vector<JobRef>& roots, Urgency urgency);
+    // Remove still-queued jobs admitted by a request that later failed
+    // to publish: the session's request rollback path retracts exactly
+    // the scheduled refs it added. Running jobs are untouched.
+    void retract(const std::vector<JobRef>& refs) noexcept;
     [[nodiscard]] std::optional<StartedJob> admit(std::size_t capacity);
     [[nodiscard]] Result<std::monostate> finish(const JobRef& ref, Result<PreparedArtifact> result);
     void set_loading(bool loading) noexcept;
@@ -62,8 +66,14 @@ class Scheduler final {
         ScheduledJob job;
         std::uint64_t sequence = 0;
         State state = State::queued;
+        // Dependencies not yet succeeded; the job is admitted only at
+        // zero, pushed onto its urgency deque exactly when it hits
+        // zero (enqueue or the last dependency finish), so admission
+        // never scans queued jobs waiting on dependencies.
+        std::size_t pending_deps = 0;
     };
     std::map<JobRef, Record> jobs_;
+    std::map<JobRef, std::vector<JobRef>> dependents_;
     std::deque<JobRef> required_;
     std::deque<JobRef> near_;
     std::deque<JobRef> sweep_;
@@ -71,6 +81,10 @@ class Scheduler final {
     std::uint64_t next_attempt_ = 1;
     bool loading_ = false;
     bool stopped_ = false;
+    // Set only when a readiness wake-up allocation failed mid-finish;
+    // admission then rescans once for stranded ready jobs instead of
+    // dropping them forever. Never set on the ordinary path.
+    bool wake_failed_ = false;
 };
 
 } // namespace portemon::runtime::producer

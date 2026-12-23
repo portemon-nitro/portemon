@@ -160,6 +160,8 @@ function FieldEffectsRomFixture.build(soundArchive)
     hoOhCinematic = "NARC_a_2_4_3",
     lugiaCinematic = "NARC_a_2_4_4",
     arceusMontage = "NARC_a_2_4_5",
+    fuchsiaWalls = "NARC_a_2_4_6",
+    viridianArrows = "NARC_a_2_5_5",
     cutInSprites = FieldEffects.lanceDeparture.spriteArchive,
     buildingTextures = "building_textures",
     interiorBuildModels = "interior_build_models",
@@ -176,7 +178,7 @@ function FieldEffectsRomFixture.build(soundArchive)
   end
   local static_overrides = {
     [12] = texture, [13] = texture, [14] = texture, [15] = texture, [28] = texture,
-    [140] = pattern, [146] = pattern, [148] = once_pattern, [150] = pattern, [151] = pattern,
+    [140] = pattern, [146] = pattern, [148] = once_pattern, [149] = pattern, [150] = pattern, [151] = pattern,
     [152] = pattern, [153] = pattern, [154] = pattern, [155] = pattern, [156] = pattern,
     [157] = pattern, [158] = pattern, [159] = pattern, [160] = pattern, [161] = pattern,
     [162] = pattern, [163] = pattern, [164] = srt, [165] = joint, [167] = color,
@@ -217,7 +219,7 @@ function FieldEffectsRomFixture.build(soundArchive)
   add(aliases.landData, archiveBytes(245, land, { [244] = land }))
   local legend_overrides = {
     [12] = palette, [13] = char, [14] = screen,
-    [4] = joint, [5] = color, [7] = joint, [8] = color, [9] = srt, [11] = joint,
+    [1] = joint, [2] = nitro_pattern, [4] = joint, [5] = color, [7] = joint, [8] = color, [9] = srt, [11] = joint,
     [19] = joint, [20] = nitro_pattern, [21] = srt, [22] = joint,
     [23] = nitro_pattern, [24] = srt, [26] = joint, [27] = srt, [29] = color,
     [30] = nitro_pattern, [31] = joint, [33] = srt, [35] = joint, [36] = color,
@@ -281,6 +283,15 @@ function FieldEffectsRomFixture.build(soundArchive)
     montage_overrides[file_id + 136] = palette
   end
   add(aliases.arceusMontage, archiveBytes(256, model, montage_overrides))
+  local fuchsia_overrides = {}
+  for wall = 0, 11 do
+    fuchsia_overrides[12 + wall] = joint
+    fuchsia_overrides[24 + wall] = color
+    fuchsia_overrides[36 + wall] = srt
+    fuchsia_overrides[48 + wall] = nitro_pattern
+  end
+  add(aliases.fuchsiaWalls, archiveBytes(60, model, fuchsia_overrides))
+  add(aliases.viridianArrows, archiveBytes(8, model, { [0] = srt, [1] = srt, [2] = srt, [3] = srt }))
   add(aliases.cutInSprites, archiveBytes(26, char, {
     [6] = palette, [7] = palette, [8] = palette, [17] = char, [18] = cell,
     [11] = char, [12] = cell, [19] = cut_in_animation, [20] = char, [21] = cell, [22] = cut_in_animation,
@@ -306,7 +317,24 @@ function FieldEffectsRomFixture.build(soundArchive)
   add(aliases.areaBuildConfig, archiveBytes(8, u16(0), { [7] = table.concat(build_config) }))
   local matrixOverrides = {}
   for matrixId, mapIds in pairs(matrixMapIds) do
-    matrixOverrides[matrixId] = matrixMember(mapIds, 244)
+    if matrixId == 212 then
+      -- The safari matrix publishes alternate descriptors per slot, so
+      -- its member must carry a headed grid at least 4x3 whose slot
+      -- headers are catalog maps.
+      local headers = {}
+      for cell = 1, 12 do
+        headers[#headers + 1] = u16(mapIds[((cell - 1) % #mapIds) + 1])
+      end
+      local lands = {}
+      for _ = 1, 12 do
+        lands[#lands + 1] = u16(244)
+      end
+      local safariName = "mat1"
+      matrixOverrides[matrixId] =
+        string.char(4, 3, 1, 0, #safariName) .. safariName .. table.concat(headers) .. table.concat(lands)
+    else
+      matrixOverrides[matrixId] = matrixMember(mapIds, 244)
+    end
   end
   add(aliases.mapMatrices, archiveBytes(maxMatrixMember + 1, matrixMember({ 0 }, 244), matrixOverrides))
   soundArchive = soundArchive or require("tests.support.SdatFixture").build()
