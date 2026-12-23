@@ -1,0 +1,56 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "portemon-nitro/portemon",
+  "inputs": [
+    {
+      "id": "heartgold",
+      "label": "Your US copy of Pokémon HeartGold (.nds, or a .zip with it)",
+      "help": "Only the unmodified US version (IPKE) works. The game keeps its own compressed copy, so you can move the file after setup.",
+      "formats": [{ "type": "file", "extensions": ["nds", "zip"] }],
+      "check": { "ids": ["IPKE"] },
+      "dumps": [{ "name": "USA", "size": 134217728, "crc32": "c180a0e9" }]
+    },
+    {
+      "id": "soulsilver",
+      "label": "Your US copy of Pokémon SoulSilver (.nds, or a .zip with it)",
+      "help": "Only the unmodified US version (IPGE) works. The game keeps its own compressed copy, so you can move the file after setup.",
+      "formats": [{ "type": "file", "extensions": ["nds", "zip"] }],
+      "check": { "ids": ["IPGE"] },
+      "dumps": [{ "name": "USA, Australia", "size": 134217728, "crc32": "d8ea6090" }]
+    }
+  ],
+  "prepare": {
+    "program": ["Portemon Nitro.exe", "portemon-nitro-linux-x86_64.AppImage", "Portemon Nitro.app"],
+    "args": ["--prepare", "--heartgold={input:heartgold}", "--soulsilver={input:soulsilver}"],
+    "label": "Importing your game"
+  },
+  "start": {
+    "program": ["Portemon Nitro.exe", "portemon-nitro-linux-x86_64.AppImage", "Portemon Nitro.app"]
+  },
+  "games": [
+    {
+      "id": "heartgold",
+      "name": "Pokémon HeartGold",
+      "console": "ds",
+      "args": ["--play=heartgold"],
+      "inputs": ["heartgold"]
+    },
+    {
+      "id": "soulsilver",
+      "name": "Pokémon SoulSilver",
+      "console": "ds",
+      "args": ["--play=soulsilver"],
+      "inputs": ["soulsilver"]
+    }
+  ],
+  "saves": ["{data}/portemon/saves", "{data}/Library/Application Support/portemon/saves"],
+  "folders": {
+    "saves": [
+      { "path": "{data}/portemon/saves", "if": "{data}/portemon" },
+      { "path": "{data}/Library/Application Support/portemon/saves" }
+    ]
+  },
+  "actions": [{ "id": "saves", "label": "Saves", "help": "The saves of both games.", "open": "saves" }],
+  "system": { "macos": { "version": "12.0" }, "linux": { "glibc": "2.35" } }
+}
