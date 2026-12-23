@@ -5,7 +5,8 @@
 -- the suite neither steals the desktop nor paces itself against a monitor; the
 -- host modules no test needs (audio, sound, joystick, touch) stay off. An
 -- ordinary boot gets a normal resizable window. Test detection is a plain scan
--- of `arg` because LÖVE modules are not up yet.
+-- of `arg` because LÖVE modules are not up yet; --prepare, which imports ROMs
+-- without a window, is detected the same way.
 
 -- Requires the shared window reference. love.conf runs before main.lua, so the
 -- repo-root package.path it installs is not available yet; the module resolves
@@ -13,9 +14,9 @@
 local DataRoot = require("app.src.DataRoot")
 local WindowConfig = require("game.src.WindowConfig")
 
-local function isTest()
+local function hasFlag(flag)
   for _, a in ipairs(arg or {}) do
-    if a == "--test" then
+    if a == flag then
       return true
     end
   end
@@ -42,7 +43,17 @@ function love.conf(t)
     return
   end
 
-  if isTest() then
+  if hasFlag("--prepare") then
+    t.modules.audio = false
+    t.modules.sound = false
+    t.modules.joystick = false
+    t.modules.touch = false
+    t.modules.graphics = false
+    t.modules.window = false
+    return
+  end
+
+  if hasFlag("--test") then
     t.modules.audio = false
     t.modules.sound = false
     t.modules.joystick = false

@@ -4,8 +4,9 @@
 -- game.src.*, data.*) independent of the working directory. Flags: --test runs
 -- the recursively discovered, layer-selectable test suite and exits; --dev enables
 -- the playtest HUD and the F1/F2 developer binds; --play=<game> boots into that
--- game instead of the most recently saved one. Without it App drives the normal
--- product boot/import/Main Menu flow. Options.parse owns strictness: unknown options and
+-- game instead of the most recently saved one; --prepare imports the named ROMs
+-- without a window and exits. Without them App drives the normal product
+-- boot/import/Main Menu flow. Options.parse owns strictness: unknown options and
 -- stray arguments are rejected with a message on
 -- stderr and exit status 2, and everything after the exact --test token is
 -- left to the test command.
@@ -30,6 +31,11 @@ function love.load(argv)
   if opts.test then
     -- The test command owns its own argument parsing and exit status.
     love.event.quit(require("tests.run").main(argv))
+    return
+  end
+
+  if opts.prepare then
+    love.event.quit(require("app.src.launcher.RomPrepare").run(opts.prepare))
     return
   end
 

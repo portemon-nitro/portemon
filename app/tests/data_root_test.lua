@@ -60,4 +60,13 @@ function T.an_ordinary_boot_keeps_its_window_and_main_loop()
   end)
 end
 
+function T.prepare_opens_no_window()
+  withConf(never, { "--prepare" }, function(t)
+    Assert.isFalse(t.modules.window)
+    Assert.isFalse(t.modules.graphics)
+    Assert.isFalse(t.modules.audio)
+    Assert.isNil(t.modules.thread, "the importer runs on a thread")
+  end)
+end
+
 return { tests = T }

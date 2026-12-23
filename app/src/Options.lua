@@ -13,12 +13,14 @@ local Options = {}
 -- Cli.EXIT_USAGE so scripts/test.sh and the game agree on "bad invocation".
 Options.EXIT_USAGE = 2
 
-Options.USAGE = "usage: love app/ [--test ...] [--dev] [--play=<game>]"
+Options.USAGE = "usage: love app/ [--test ...] [--dev] [--play=<game>]\n"
+  .. "       love app/ --prepare [--heartgold=<rom>] [--soulsilver=<rom>]"
 
 ---@class LaunchOptions
 ---@field test boolean
 ---@field dev boolean
 ---@field play string? version id to boot into
+---@field prepare table<string, string>? ROM path by version id to import without a window
 
 -- argv: the array LÖVE passes to love.load.
 ---@param argv string[]|nil
@@ -38,17 +40,22 @@ function Options.parse(argv)
 
   local opts = { test = false, dev = false }
 
+  local roms = {}
   local i = 1
   while i <= #argv do
     local option = argv[i]
     local name, value = option:match("^--(%w+)=(.+)$")
     if option == "--dev" then
       opts.dev = true
+    elseif option == "--prepare" then
+      opts.prepare = roms
     elseif name == "play" then
       if GameVersion.VERSIONS[value] == nil then
         return nil, "unknown game '" .. value .. "'\n" .. Options.USAGE
       end
       opts.play = value
+    elseif name ~= nil and GameVersion.VERSIONS[name] ~= nil then
+      roms[name] = value
     elseif option:sub(1, 2) == "--" then
       return nil, "unknown option '" .. option .. "'\n" .. Options.USAGE
     else
@@ -57,6 +64,9 @@ function Options.parse(argv)
     i = i + 1
   end
 
+  if next(roms) ~= nil and opts.prepare == nil then
+    return nil, "a ROM can only be named with --prepare\n" .. Options.USAGE
+  end
   return opts
 end
 
