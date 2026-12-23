@@ -31,6 +31,10 @@ function T.evolution_scene_creates_requested_emitters_in_one_live_system()
   particles:createEmitter(1)
   local systems = particles:systems()
   Assert.equal(#systems, 1, "the retail ParticleScene owns one SPL system")
+  -- ParticleScene_New selects the orthographic camera type (1), like the
+  -- battle encounter and ball systems: particle size never depends on
+  -- perspective depth on this path.
+  Assert.equal(systems[1].simulation.camera.perspective, 1, "the evolution system selects the orthographic camera")
   Assert.equal(#systems[1].simulation.emitters, 2, "created emitters share that system")
   local placed = systems[1].simulation.emitters[1]
   Assert.deepEqual(
@@ -50,6 +54,12 @@ function T.evolution_scene_creates_requested_emitters_in_one_live_system()
   particles:clear()
   Assert.isFalse(particles:isActive(), "clearing the scene retires its active state")
   Assert.equal(#particles:systems(), 0, "clearing removes the draw system")
+  particles:createEmitter(0)
+  Assert.equal(
+    particles:systems()[1].simulation.camera.perspective,
+    1,
+    "a cleared evolution system re-creates with the orthographic camera"
+  )
 end
 
 function T.staged_coverage_rides_the_draw_system_for_the_shared_classifier()

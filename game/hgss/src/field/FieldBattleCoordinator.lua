@@ -35,23 +35,27 @@ local function fieldRuntime(self)
   return assert(self.runtime, "field battle coordinator is disposed")
 end
 
--- Samples the evolution world facts the field owns: the encounter clock
--- band the gameplay already uses, with morning folded into day for the
--- source morning/day check, plus the standing map identity. Battles
--- freeze one sample at composition; out-of-battle item evolutions sample
--- at use. Without a readable field clock the context stays absent and no
--- evolution stages.
+-- Samples the evolution world facts the field owns: the frozen battle
+-- clock band (the retail BattleSetup capture from Field_GetTimeOfDay),
+-- with morning folded into day for the source morning/day check, plus
+-- the standing map identity. Battles freeze one sample at composition;
+-- out-of-battle item evolutions sample at use. Without a readable field
+-- clock the context stays absent and no evolution stages.
 ---@param runtime FieldRuntime?
 ---@return table<string, unknown>? evolution world facts
 function FieldBattleCoordinator.evolutionWorld(runtime)
   if type(runtime) ~= "table" then
     return nil
   end
-  if type(runtime.encounterTimeOfDay) ~= "function" then
+  local readBand = runtime.battleTimeOfDay
+  if type(readBand) ~= "function" then
+    readBand = runtime.encounterTimeOfDay
+  end
+  if type(readBand) ~= "function" then
     return nil
   end
   local okClock, band = pcall(function()
-    return runtime:encounterTimeOfDay()
+    return readBand(runtime)
   end)
   if not okClock or type(band) ~= "string" or band == "" then
     return nil
@@ -1689,7 +1693,16 @@ end
 local function sampledBattleClock(self)
   local hour = 12
   local runtime = self.runtime
-  if type(runtime) == "table" and runtime.localClock ~= nil then
+  -- The battle scene clock is the frozen BattleSetup capture, never the
+  -- live host hour wild slot selection reads.
+  if type(runtime) == "table" and type(runtime.fieldCivilTime) == "function" then
+    local okClock, now = pcall(function()
+      return runtime:fieldCivilTime()
+    end)
+    if okClock and type(now) == "table" and type(now.hour) == "number" then
+      hour = now.hour
+    end
+  elseif type(runtime) == "table" and runtime.localClock ~= nil then
     local clock = runtime.localClock
     local okClock, now = pcall(function()
       return clock:nowLocal()

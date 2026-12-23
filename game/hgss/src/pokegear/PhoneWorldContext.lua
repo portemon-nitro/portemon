@@ -785,16 +785,30 @@ function PhoneWorldContext:read(key)
   end
   if domain == "clock" then
     if fact == "hour" then
-      -- The live civil hour behind the random-call Buena password-hour
-      -- exclusion, read at decision time like the source RTC sample.
+      -- The frozen checkpoint hour behind the random-call Buena
+      -- password-hour exclusion: the source reads the SysInfo RTC hour
+      -- there, which advances only through the gated field observation.
+      -- (The call-entry facts above stay live, like the source call
+      -- context copying the live RTC at call init.)
       local runtime = self._owners.runtime
-      local clock = type(runtime) == "table" and runtime.localClock or nil
-      if type(clock) ~= "table" or type(clock.nowLocal) ~= "function" then
-        missingOwner("clock", "no live civil clock is available")
+      local sample = nil
+      if type(runtime) == "table" and type(runtime.fieldCivilTime) == "function" then
+        local okFrozen, frozen = pcall(function()
+          return runtime:fieldCivilTime()
+        end)
+        if okFrozen then
+          sample = frozen
+        end
       end
-      assert(type(clock) == "table", "phone clock reads borrow the live civil clock")
-      local nowLocal = clock.nowLocal --[[@as fun(self: table<string, unknown>): table<string, integer>]]
-      local sample = nowLocal(clock)
+      if sample == nil then
+        local clock = type(runtime) == "table" and runtime.localClock or nil
+        if type(clock) ~= "table" or type(clock.nowLocal) ~= "function" then
+          missingOwner("clock", "no civil clock is available")
+        end
+        assert(type(clock) == "table", "phone clock reads borrow the civil clock")
+        local nowLocal = clock.nowLocal --[[@as fun(self: table<string, unknown>): table<string, integer>]]
+        sample = nowLocal(clock)
+      end
       assert(type(sample) == "table" and type(sample.hour) == "number", "clock reads a civil clock sample")
       local hour = math.floor(sample.hour)
       assert(hour >= 0 and hour < 24, "clock reads a civil hour")

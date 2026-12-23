@@ -136,6 +136,7 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 ---@field width integer
 ---@field height integer
 ---@field image string cache-relative staged G4IM path
+---@field sampler? { wrapX: string, wrapY: string, minFilter: string, magFilter: string } staged SPL sampler state (wrap values clamp, repeat, or mirroredrepeat)
 
 ---@class BattlePresentationCache.EncounterParticleSet
 ---@field startTick integer encounter animation tick the set starts on

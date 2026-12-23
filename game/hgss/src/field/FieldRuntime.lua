@@ -947,11 +947,11 @@ local function composePhysicalMap(logicalMap, coverage)
   return runtimeMap
 end
 
----@param localClock LocalClock
+---@param fieldNow fun(): { month: integer, day: integer } the frozen field-clock reader
 ---@return table<string, unknown>
-local function defaultWeatherClock(localClock)
+local function defaultWeatherClock(fieldNow)
   local function today()
-    local now = localClock:nowLocal()
+    local now = fieldNow()
     return { month = now.month, day = now.day }
   end
   local function hasPenalty()
@@ -2564,6 +2564,9 @@ function FieldRuntime:_composeFieldServices(boot)
   -- The League ending's transaction owner composes before the script platform:
   -- the platform forwards it as the injected service behind 163.
   self:_composeGameClear()
+  local function frozenNow()
+    return self:fieldCivilTime()
+  end
   local scriptComposition = require("game.hgss.src.field.FieldScriptComposition").compose(self, {
     cacheFs = boot.cacheFs,
     layoutMessage = boot.layoutMessage,
@@ -2588,7 +2591,10 @@ function FieldRuntime:_composeFieldServices(boot)
     followingMon = self.followingMon,
     followerInteractionCatalog = self.followerInteractionCatalog,
     followerReactionTicks = self.followerReactionTicks,
-    clock = self.localClock,
+    -- Scripts and the follower interaction read the frozen field clock
+    -- (Field_GetTimeOfDay/Hour in the source), never the live host clock
+    -- this runtime keeps for lighting, encounters, and the calendar pump.
+    clock = { nowLocal = frozenNow },
     followerTransition = self.followingMonTransition,
     starterBalls = self.starterBalls,
     battle = self._battleHost,
@@ -3224,7 +3230,10 @@ function FieldRuntime.new(game, options)
   self.saveCoordinator = FieldSaveCoordinator.new(self)
   self.worldSwapCoordinator = FieldWorldSwapCoordinator.new(self)
   self.menuComposer = FieldMenuCompositionCoordinator.new(self)
-  self.weatherClock = self.weatherClock or defaultWeatherClock(self.localClock)
+  local function frozenFieldNow()
+    return self:fieldCivilTime()
+  end
+  self.weatherClock = self.weatherClock or defaultWeatherClock(frozenFieldNow)
   self:_load(options)
   return self
 end
@@ -3860,6 +3869,56 @@ function FieldRuntime:_pumpIncomingClock()
     self:_detectBaobaCalls()
     self:_advanceContestClock(report.minuteAdvance)
   end
+  -- The Shaymin form reset closes the source minute handlers
+  -- (Party_TryResetShaymin in HandleMinutesPassed): unlike the ring
+  -- cooldown above, the first discarded report still resets, because
+  -- the source guard lives inside the ring manager only.
+  if report.minuteAdvance ~= nil and report.minuteAdvance > 0 and report.backward ~= true then
+    self:_resetSkyShayminAtBoundary(sample, report.minuteAdvance)
+  end
+end
+
+-- Resets every Sky-form Shaymin in the party to Land form when a form
+-- boundary (20:00 or 04:00) fell inside the elapsed whole minutes
+-- before this live sample, exactly like Party_TryResetShaymin: the
+-- minutes since the boundary compare against the elapsed window, with
+-- the night boundary minute itself counting as crossed. A gated or
+-- suspended span (device sleep) therefore catches up on the first
+-- ungated observation, and a same-window repeat is a no-op once no Sky
+-- Shaymin remains.
+---@param sample LocalCivilTime the live civil sample this update took
+---@param minutes integer positive elapsed whole minutes
+function FieldRuntime:_resetSkyShayminAtBoundary(sample, minutes)
+  local hour = sample.hour
+  local boundaryMinute
+  if hour >= 20 or hour < 4 then
+    local nightHour = hour < 4 and hour + 24 or hour
+    boundaryMinute = sample.minute + 60 * (nightHour - 20)
+    if boundaryMinute >= minutes + 1 then
+      return
+    end
+  else
+    boundaryMinute = sample.minute + 60 * (hour - 4)
+    if boundaryMinute >= minutes then
+      return
+    end
+  end
+  local mons = assert(self.monService, "the Shaymin reset needs the party service")
+  local updates = {}
+  for slot0 = 0, mons:partyCount() - 1 do
+    local mon = mons:partyMon(slot0)
+    if mon.species == "SHAYMIN" and mon.form == 1 then
+      updates[#updates + 1] = { slot = slot0, mon = mons:ordinaryFormMon(mon) }
+    end
+  end
+  if #updates == 0 then
+    return
+  end
+  local preparation, reason = mons:preparePartyChanges(mons:partyRevision(), updates)
+  if preparation == nil then
+    error("the Shaymin form reset party staging went stale: " .. tostring(reason), 0)
+  end
+  preparation.publish()
 end
 
 -- Forwards one positive whole-minute report to the live contest
@@ -7440,14 +7499,15 @@ function FieldRuntime:attemptEncounter(context)
     end
     assert(admitted.mapId == context.mapId)
     -- The launch environment carries the encounter facts the conditional
-    -- balls read: the time of day (the Dusk Ball) and a hooked encounter
-    -- (the Lure Ball).
+    -- balls read: the frozen battle time of day (the Dusk Ball, behind
+    -- the retail BattleSetup capture) and a hooked encounter (the Lure
+    -- Ball). Slot selection keeps the live encounter band above.
     if type(context.environment) == "table" then
       local environment = {}
       for key, value in pairs(context.environment) do
         environment[key] = value
       end
-      environment.timeOfDay = context.timeOfDay
+      environment.timeOfDay = self:battleTimeOfDay()
       environment.fished = context.method == "fish" or context.movement == "fish"
       admitted.environment = environment
     end
@@ -8569,15 +8629,61 @@ function FieldRuntime:_roamerBattleSpec(roamerKey)
   }
 end
 
+-- The frozen field civil time: the persisted PokegearCalendar
+-- checkpoint, copied, or the live sample while no checkpoint exists
+-- yet (the retail SysInfo RTC initialization copies the live RTC,
+-- and the first field observation commits the same sample). This is
+-- the clock behind Field_GetTimeOfDay/Hour/Day/Month in the source:
+-- it advances only through the gated field observation, so after a
+-- device sleep/wake jump it keeps the pre-sleep time until that
+-- observation runs, exactly like the retail checkpoint. Live readers
+-- (lighting, banded props, wild encounter slots, berry pots, phone
+-- call facts) keep sampling the host clock directly.
+---@return LocalCivilTime
+function FieldRuntime:fieldCivilTime()
+  local state = self.pokegearState
+  if type(state) == "table" and type(state.readCalendar) == "function" then
+    local ok, calendar = pcall(function()
+      return state:readCalendar()
+    end)
+    if ok and type(calendar) == "table" and type(calendar.checkpoint) == "table" then
+      local checkpoint = calendar.checkpoint
+      return {
+        year = checkpoint.year,
+        month = checkpoint.month,
+        day = checkpoint.day,
+        hour = checkpoint.hour,
+        minute = checkpoint.minute,
+        second = checkpoint.second,
+      }
+    end
+  end
+  return self.localClock:nowLocal()
+end
+
 -- The encounter time of day behind step attempts and evolution gating:
 -- the encounter tables carry morning, day, and night slots, so the
 -- source band folds evening into day beside morning and day. Noon
 -- acceptance clocks read day. The result is one of the strings morning,
 -- day, or night. Battle composition reads this public operation frozen
--- at launch; it never polls the live clock after return.
+-- at launch; it never polls the live clock after return. Battle
+-- composition instead reads battleTimeOfDay, the frozen field band.
 ---@return string
 function FieldRuntime:encounterTimeOfDay()
   return self:_encounterTimeOfDay()
+end
+
+---@param hour number
+---@return string
+local function encounterBandForHour(hour)
+  local hourInt = math.floor(hour)
+  if hourInt >= 4 and hourInt < 10 then
+    return "morning"
+  end
+  if hourInt >= 20 or hourInt < 4 then
+    return "night"
+  end
+  return "day"
 end
 
 -- The encounter time of day behind step attempts: the encounter tables
@@ -8595,14 +8701,23 @@ function FieldRuntime:_encounterTimeOfDay()
       hour = now.hour
     end
   end
-  local hourInt = math.floor(hour)
-  if hourInt >= 4 and hourInt < 10 then
-    return "morning"
+  return encounterBandForHour(hour)
+end
+
+-- The frozen battle-launch time of day (the retail BattleSetup capture
+-- from Field_GetTimeOfDay): the encounter band folded from the frozen
+-- field hour, sampled once at launch by its consumers and never
+-- re-polled. Noon is the unreadable-clock default, as for encounters.
+---@return string
+function FieldRuntime:battleTimeOfDay()
+  local hour = 12
+  local okClock, now = pcall(function()
+    return self:fieldCivilTime()
+  end)
+  if okClock and type(now) == "table" and type(now.hour) == "number" then
+    hour = now.hour
   end
-  if hourInt >= 20 or hourInt < 4 then
-    return "night"
-  end
-  return "day"
+  return encounterBandForHour(hour)
 end
 
 ---@param map table<string, unknown>?

@@ -548,7 +548,7 @@ end
 ---@field starterBalls table<string, unknown>|nil the Elm starter-ball runtime-prop controller (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field followerInteractionCatalog table<string, unknown> validated generated follower-interaction catalog
 ---@field followerReactionTicks table<string, integer>|nil follower reaction emote kind -> emote action duration (required with the catalog)
----@field clock table<string, unknown> live local clock
+---@field clock table<string, unknown> frozen field clock (script hour and follower situation)
 ---@field fashionCase table<string, unknown> live fashion accessory inventory
 ---@field pcApplications table<string, unknown> the script-owned PC application host
 ---@field pcTerminal table<string, unknown> source PC terminal effects

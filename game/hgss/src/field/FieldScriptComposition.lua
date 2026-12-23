@@ -43,7 +43,7 @@ local FieldMoveAftermath = require("game.hgss.src.field.FieldMoveAftermath")
 ---@field starterBalls table<string, unknown>? the Elm starter-ball runtime-prop controller
 ---@field followerInteractionCatalog table<string, unknown> validated generated interaction catalog
 ---@field followerReactionTicks table<string, integer> follower reaction emote kind -> emote action duration
----@field clock table<string, unknown> live local clock
+---@field clock table<string, unknown> frozen field clock (script hour and follower situation)
 ---@field pcApplications table<string, unknown> script-owned PC application host
 ---@field pcTerminal table<string, unknown> PC terminal effect service
 ---@field battle table<string, unknown>? the battle host for script battle tasks (absent until the application wires it)
@@ -343,8 +343,20 @@ function FieldScriptComposition.phoneContactQueries(state, catalog, random, item
   return adapter
 end
 
+-- The script time-of-day code reads the frozen field clock behind
+-- Field_GetTimeOfDay (the SysInfo checkpoint), advancing only through
+-- the gated field observation. The weekday stays live: the source
+-- ScrCmd_GetWeekday copies the live RTC date instead.
 local function currentTimeOfDayCode(runtime)
-  return TimeOfDayProps.rtcCodeForHour(runtime.localClock:nowLocal().hour)
+  local hour
+  if type(runtime.fieldCivilTime) == "function" then
+    local now = runtime:fieldCivilTime()
+    assert(type(now) == "table" and type(now.hour) == "number", "the frozen field clock reports an hour")
+    hour = now.hour
+  else
+    hour = runtime.localClock:nowLocal().hour
+  end
+  return TimeOfDayProps.rtcCodeForHour(math.floor(hour))
 end
 
 local function timeOfDayService(runtime)

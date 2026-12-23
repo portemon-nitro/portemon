@@ -54,6 +54,10 @@ function BattleEvolutionParticles.new(opts)
   end
   local randomState = assert(opts.splRandomState, "evolution particles borrow their boot stream record")
   local simulation = SplParticleSimulation.new(randomState, 0, set.emitters)
+  -- ParticleScene_New selects the orthographic camera (type 1), like the
+  -- battle encounter and ball systems: particle size never depends on
+  -- perspective depth on this path.
+  simulation.camera.perspective = 1
   for expectedId, record in ipairs(set.emitters) do
     assert(type(record) == "table" and record.id == expectedId - 1, "EvolutionScene emitter ids stay contiguous")
   end
@@ -113,6 +117,7 @@ end
 function BattleEvolutionParticles:clear()
   local randomState = assert(self._splRandomState, "evolution particles borrow their boot stream record")
   self._simulation = SplParticleSimulation.new(randomState, 0, self._records)
+  self._simulation.camera.perspective = 1
   self._emitters = {}
 end
 

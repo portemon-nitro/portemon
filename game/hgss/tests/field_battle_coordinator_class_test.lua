@@ -124,6 +124,11 @@ local function predictionRuntime(requests, state)
       end,
     }
   end
+  if state.frozenHour ~= nil then
+    runtime.fieldCivilTime = function()
+      return { hour = state.frozenHour }
+    end
+  end
   if state.movementMode ~= nil then
     runtime.playerAvatar = {
       status = function()
@@ -577,6 +582,29 @@ function T.presented_trainer_doubles_admission_preseeds_every_foe_side_opener()
   Assert.equal(single.foeMon.species, "PIDGEY", "a singles launch keeps its foe opener")
   Assert.isNil(single.foeMon2, "a singles launch stages no second foe")
   Assert.isNil(single.allyMon, "a singles launch stages no ally")
+end
+
+-- The battle scene clock reads the frozen field time (the retail
+-- BattleSetup timeOfDay capture from Field_GetTimeOfDay), never the
+-- live host hour: a wake jump advances wild encounter slots live, but
+-- the launched battle keeps the checkpoint band until the gated field
+-- observation advances it.
+function T.battle_scene_clock_reads_the_frozen_field_time()
+  local requests = {}
+  local runtime = predictionRuntime(requests, { clockHour = 23, frozenHour = 12 })
+  local coordinator = FieldBattleCoordinator.new(runtime)
+  coordinator:bindBattlePresentation(function(_)
+    error("no launch is admitted by a prediction read", 0)
+  end)
+  coordinator:prefetchEncounterScene()
+  Assert.equal(
+    coordinator:predictedSceneKey(),
+    "general/plain/day",
+    "the predicted scene follows the frozen midday band, not the live night hour"
+  )
+  local launch = coordinator:_captureLaunchEnvironment({ kind = "wild", payload = {} }, "grass")
+  Assert.equal(launch.time, "day", "the live launch agrees with the frozen prediction")
+  Assert.equal(launch.hour, 12, "the launch carries the frozen hour")
 end
 
 return { tests = T }

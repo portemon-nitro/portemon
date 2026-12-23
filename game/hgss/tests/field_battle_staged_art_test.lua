@@ -130,9 +130,10 @@ end
 
 ---@return table<string, unknown> shared image owner double recording requested paths by key
 local function recordingPool()
-  local pool = { paths = {}, acquired = {} }
-  function pool:request(path, _, _)
+  local pool = { paths = {}, acquired = {}, samplers = {} }
+  function pool:request(path, sampler, _)
     self.paths[#self.paths + 1] = path
+    self.samplers[path] = sampler
     return path
   end
   function pool:poll(_)
@@ -430,6 +431,16 @@ function T.evolution_particle_drawable_resolves_without_core_sections_and_throug
   -- Once the committed evolution stages its leaf, the same key resolves
   -- the staged leaf texture through the pool-backed drawables.
   local record = ManifestFixture.evolutionRecord()
+  -- The retail SPL textures tile by mirrored repeat (the emitters'
+  -- texRepeat spans two tiles per quad): the drawable borrow must carry
+  -- the staged sampler, not the shared clamped borrow, or the tiled
+  -- half of every quad smears its edge texels into a square.
+  record.particles.textures[1].sampler = {
+    minFilter = "nearest",
+    magFilter = "nearest",
+    wrapX = "mirroredrepeat",
+    wrapY = "mirroredrepeat",
+  }
   local cacheFs = { versionId = "staged-art-evolution-probe" }
   function cacheFs:resolveAsset()
     return nil
@@ -475,6 +486,11 @@ function T.evolution_particle_drawable_resolves_without_core_sections_and_throug
     resolvedPath(leafEnvelope, leafPool, "battle:evolution-particle:0"),
     record.particles.textures[1].image,
     "a staged evolution particle resolves its leaf texture"
+  )
+  Assert.deepEqual(
+    leafPool.samplers[record.particles.textures[1].image],
+    record.particles.textures[1].sampler,
+    "an evolution particle borrows its staged sampler so texRepeat tiling mirrors instead of clamping"
   )
   leafEnvelope:dispose()
 end
