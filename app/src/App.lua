@@ -1549,12 +1549,12 @@ function App._updaterAllowed()
   if os == nil or type(os.getenv) ~= "function" then
     return true
   end
-  local ok, flag = pcall(os.getenv, "PORTEMON_DISABLE_UPDATE_CHECK")
-  if not ok then
-    return true
-  end
-  if flag == "1" then
-    return false
+  -- RecompLauncher installs updates itself, so its games never offer one.
+  for _, name in ipairs({ "PORTEMON_DISABLE_UPDATE_CHECK", "RECOMPLAUNCHER" }) do
+    local ok, flag = pcall(os.getenv, name)
+    if ok and flag == "1" then
+      return false
+    end
   end
   return true
 end
