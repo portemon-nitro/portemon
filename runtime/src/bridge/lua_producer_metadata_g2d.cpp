@@ -105,6 +105,10 @@ void push_g2d_animation_metadata(lua_State* state, const producer::G2dAnimationR
         lua_setfield(state, -2, "emptyCell");
         if (!frame.bytes_sha1.empty())
             push_string_field(state, -1, "bytesSha1", frame.bytes_sha1);
+        if (!frame.mask_path.empty())
+            push_string_field(state, -1, "maskPath", frame.mask_path);
+        if (!frame.pixels.empty())
+            push_string_field(state, -1, "pixels", frame.pixels);
         if (!frame.pixels_sha1.empty()) {
             push_string_field(state, -1, "pixelsSha1", frame.pixels_sha1);
             lua_createtable(state, lua_array_length(frame.source_indices.size()), 0);

@@ -5,7 +5,7 @@
 local NarcBuilder = require("tests.support.NarcBuilder")
 local NdsBuilder = require("tests.support.NdsBuilder")
 local G2dBankFixture = require("tests.support.G2dBankFixture")
-local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
+local FieldMessageBank = require("romdump.src.build.recipes.support.FieldMessageBank")
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldUiAssets = require("romdump.src.config.FieldUiAssets")
 local OptionsSources = require("romdump.src.config.OptionsSources")
@@ -73,7 +73,7 @@ end
 
 local function narc(members)
   local bytes = NarcBuilder.build(members)
-  return bytes:sub(1, 4) .. string.char(0xFF, 0xFE) .. bytes:sub(7)
+  return bytes:sub(1, 4) .. string.char(0xFE, 0xFF) .. bytes:sub(7)
 end
 
 local function blankMembers(count)

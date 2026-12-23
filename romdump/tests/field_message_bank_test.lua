@@ -3,7 +3,7 @@
 
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
-local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
+local FieldMessageBank = require("romdump.src.build.recipes.support.FieldMessageBank")
 
 local T = {}
 

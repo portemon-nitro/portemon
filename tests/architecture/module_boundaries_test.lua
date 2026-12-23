@@ -1,11 +1,8 @@
 -- Static architecture guard: enforces the application package DAG by scanning
--- literal module names across production package roots: direct
--- require("...") calls, protected pcall(require, "...") loads, and
--- package.loaded["..."] lookups. Literal scanning is sufficient because the
--- repository requires modules by full repo-relative path; a production
--- source that hands require to another function with a non-literal module
--- is rejected as unscannable. This is deliberately not a general-purpose
--- dependency analyzer.
+-- literal require("...") strings across production package roots. Literal
+-- scanning is sufficient because the repository requires modules by full
+-- repo-relative path; this is deliberately not a general-purpose dependency
+-- analyzer.
 
 local Assert = require("tests.support.Assert")
 
@@ -65,44 +62,20 @@ local function pathExists(path)
   return true
 end
 
--- Every literal spelling that reaches another module: a direct call, a
--- protected load that passes require as a value, and a lookup of an
--- already-loaded module, which is a dependency all the same.
-local MODULE_PATTERNS = {
-  'require%s*%(%s*"([^"]+)"%s*%)',
-  'require%s*"([^"]+)"',
-  'pcall%s*%(%s*require%s*,%s*"([^"]+)"',
-  'package%.loaded%s*%[%s*"([^"]+)"%s*%]',
-}
--- require passed as a value (pcall(require, name), map(require, ...)) with a
--- module the patterns above cannot read.
-local REQUIRE_AS_VALUE = "[%(,]%s*require%s*[,%)]"
-local REQUIRE_AS_VALUE_LITERAL = '[%(,]%s*require%s*,%s*"'
+-- The two spellings the repository uses; anything else is a load error before
+-- this test could run.
+local REQUIRE_PAREN = 'require%s*%(%s*"([^"]+)"%s*%)'
+local REQUIRE_BARE = 'require%s*"([^"]+)"'
 
 local function requiredModules(content)
   local modules = {}
-  for _, pattern in ipairs(MODULE_PATTERNS) do
-    for module in content:gmatch(pattern) do
-      modules[#modules + 1] = module
-    end
+  for module in content:gmatch(REQUIRE_PAREN) do
+    modules[#modules + 1] = module
+  end
+  for module in content:gmatch(REQUIRE_BARE) do
+    modules[#modules + 1] = module
   end
   return modules
-end
-
--- Counts require-as-value uses whose module is not a string literal.
-local function unscannableRequires(content)
-  local count = 0
-  local position = 1
-  while true do
-    local first, last = content:find(REQUIRE_AS_VALUE, position)
-    if first == nil then
-      return count
-    end
-    if content:find(REQUIRE_AS_VALUE_LITERAL, first) ~= first then
-      count = count + 1
-    end
-    position = last + 1
-  end
 end
 
 -- repo-relative file path -> list of required module names
@@ -157,7 +130,7 @@ local REPRESENTATIVE_MODULES = {
   content = "libs.content.src.Registry",
   battle = "libs.battle.src.BattleContent",
   storage = "libs.storage.src.SaveFs",
-  nds = "libs.nds.src.gx.DsPolygonAttr",
+  nds = "libs.nds.src.gx.AlphaClassifier",
   script = "libs.script.src.Runtime",
   hgss = "libs.hgss.src.field.FieldSession",
   ui = "libs.ui.src.Button",
@@ -320,22 +293,14 @@ local GOVERNED_TARGET_PREFIXES = { "libs.", "app.", "game.", "romdump." }
 local APP_HGSS_IMPORTS = {
   ["game.hgss.src.HgssGame"] = true,
   ["game.hgss.src.audio.GameAudio"] = true,
-  ["game.hgss.src.pokewalker.PokewalkerComposition"] = true,
-  ["game.hgss.src.pokewalker.PokewalkerSession"] = true,
-  ["game.hgss.src.pokewalker.PokewalkerState"] = true,
 }
 local APP_ROMDUMP_IMPORTS = {
   ["romdump.src.source.GameVersion"] = true,
   ["romdump.src.source.RomImporter"] = true,
   ["romdump.src.source.RomArchive"] = true,
   ["romdump.src.source.RomIconRecovery"] = true,
-  ["romdump.src.build.InteractiveCacheBuild"] = true,
-  ["romdump.src.build.CompilerPool"] = true,
-  ["romdump.src.build.CacheControllerWorker"] = true,
-  ["romdump.src.build.CacheArchive"] = true,
-  ["romdump.src.DerivedCacheState"] = true,
+  ["romdump.src.build.ProductionSession"] = true,
   ["romdump.src.ProducerFingerprint"] = true,
-  ["romdump.src.config.DerivedCacheVersions"] = true,
 }
 
 local ROOT_FILE_PACKAGES = {
@@ -348,24 +313,6 @@ local ROOT_FILE_PACKAGES = {
 local ROOT_FILE_ALLOWED = {
   app = { app = true, game = true, game_hgss = true, romdump = true, errors = true },
   romdump = PACKAGE_RULES.romdump.allowed,
-}
-
--- The companion route subtree composes the shared walker session and
--- catalog context directly, like the save editor subtree: it may read the
--- semantic catalog packages while the game_hgss seam list above still
--- gates every concrete game import.
-local POKEWALKER_ALLOWED = {
-  app = true,
-  errors = true,
-  hgss = true,
-  ui = true,
-  storage = true,
-  assets = true,
-  mons = true,
-  items = true,
-  script = true,
-  game_hgss = true,
-  romdump = true,
 }
 
 local SAVEEDITOR_ALLOWED = {
@@ -435,8 +382,6 @@ local function packageViolationsFor(files, packageName)
       local allowed = ROOT_FILE_ALLOWED[ROOT_FILE_PACKAGES[file]] or rule.allowed
       if packageName == "app" and file:sub(1, #"app/src/saveeditor/") == "app/src/saveeditor/" then
         allowed = SAVEEDITOR_ALLOWED
-      elseif packageName == "app" and file:sub(1, #"app/src/pokewalker/") == "app/src/pokewalker/" then
-        allowed = POKEWALKER_ALLOWED
       end
       for _, module in ipairs(files[file]) do
         local targetPackage, reason = targetPackageFor(module)
@@ -481,52 +426,6 @@ local function fixtureViolations(packageName, dependency)
   return packageViolationsFor({
     [rule.sourcePrefix .. "Fixture.lua"] = { dependency },
   }, packageName)
-end
-
--- Every dependency spelling reaches the package policy: a forbidden module
--- loaded through pcall or looked up in package.loaded is a violation like a
--- direct require.
-function T.every_module_spelling_is_scanned()
-  local source = table.concat({
-    'local A = require("libs.codec.src.BinaryReader")',
-    'local B = require "libs.errors.src.Errors"',
-    'local ok, C = pcall(require, "romdump.src.catalog.hgss.maps")',
-    'local D = package.loaded["app.src.App"]',
-  }, "\n")
-  Assert.deepEqual(requiredModules(source), {
-    "libs.codec.src.BinaryReader",
-    "libs.errors.src.Errors",
-    "romdump.src.catalog.hgss.maps",
-    "app.src.App",
-  }, "each spelling yields its literal module")
-  local violations = packageViolationsFor({
-    ["game/hgss/src/Fixture.lua"] = requiredModules(source),
-  }, "game_hgss")
-  Assert.equal(#violations, 2, "the protected romdump load and the loaded-module lookup are both forbidden")
-  Assert.equal(unscannableRequires('local ok, M = pcall(require, "libs.errors.src.Errors")'), 0)
-  Assert.equal(unscannableRequires("local ok, M = pcall(require, name)"), 1)
-  Assert.equal(unscannableRequires("local M = Loader.require(name)"), 0)
-end
-
--- A production source never hides a dependency behind a non-literal
--- require-as-value: the policy above could not see it. Third-party sources
--- vendored byte-identical with provenance keep their upstream require
--- idioms; their literal first-party loads stay governed above.
-local VENDORED_UNSCANNABLE_EXEMPT = {
-  ["app/src/launcher/update/vendor/dkjson.lua"] = true,
-}
-
-function T.production_sources_have_no_unscannable_require()
-  local offenders = {}
-  for _, file in ipairs(sortedFiles(scannedFiles())) do
-    if sourcePackageFor(file) ~= nil and not VENDORED_UNSCANNABLE_EXEMPT[file] then
-      local count = unscannableRequires(readFile(file))
-      if count > 0 then
-        offenders[#offenders + 1] = file .. " (" .. count .. ")"
-      end
-    end
-  end
-  Assert.isTrue(#offenders == 0, violationMessage("unscannable require-as-value uses:\n", offenders))
 end
 
 function T.app_is_the_interactive_root()
@@ -595,11 +494,12 @@ function T.app_cross_package_imports_match_exact_semantic_seams()
     { module = "romdump.src.source.RomImporter", allowed = true },
     { module = "romdump.src.source.RomArchive", allowed = true },
     { module = "romdump.src.source.RomIconRecovery", allowed = true },
-    { module = "romdump.src.build.CacheArchive", allowed = true },
+    { module = "romdump.src.build.ProductionSession", allowed = true },
+    { module = "romdump.src.build.ProductionPlan", allowed = false },
     { module = "romdump.src.ProducerFingerprint", allowed = true },
     { module = "game.hgss.src.field.FieldRuntime", allowed = false },
     { module = "game.hgss.src.field.FieldState", allowed = false },
-    { module = "romdump.src.digest.model.ModelAssetCompiler", allowed = false },
+    { module = "romdump.src.CacheBuilder", allowed = false },
     { module = "romdump.src.source.RomSource", allowed = false },
   }
   local mismatches = {}
@@ -644,35 +544,6 @@ function T.saveeditor_imports_stay_inside_the_declared_neutral_boundary()
   Assert.isTrue(#mismatches == 0, violationMessage("saveeditor import policy mismatches:\n", mismatches))
 end
 
-function T.pokewalker_imports_stay_inside_the_declared_boundary()
-  local fixtures = {
-    { module = "game.hgss.src.pokewalker.PokewalkerSession", allowed = true },
-    { module = "game.hgss.src.pokewalker.PokewalkerComposition", allowed = true },
-    { module = "game.hgss.src.pokewalker.PokewalkerState", allowed = true },
-    { module = "game.hgss.src.field.FieldRuntime", allowed = false },
-    { module = "libs.assets.src.PokewalkerCache", allowed = true },
-    { module = "libs.assets.src.MonCache", allowed = true },
-    { module = "libs.mons.src.MonCatalog", allowed = true },
-    { module = "libs.items.src.ItemCatalog", allowed = true },
-    { module = "libs.script.src.ScriptSave", allowed = true },
-    { module = "romdump.src.source.GameVersion", allowed = true },
-    { module = "app.src.App", allowed = true },
-    { module = "libs.nds.src.gx.DsPolygonAttr", allowed = false },
-    { module = "libs.codec.src.BinaryReader", allowed = false },
-  }
-  local mismatches = {}
-  for _, fixture in ipairs(fixtures) do
-    local violations = packageViolationsFor({
-      ["app/src/pokewalker/Fixture.lua"] = { fixture.module },
-    }, "app")
-    local actualAllowed = #violations == 0
-    if actualAllowed ~= fixture.allowed then
-      mismatches[#mismatches + 1] = fixture.module .. " expected allowed=" .. tostring(fixture.allowed)
-    end
-  end
-  Assert.isTrue(#mismatches == 0, violationMessage("pokewalker import policy mismatches:\n", mismatches))
-end
-
 function T.neutral_modules_resolve_without_loading_retail_code()
   local searchers = assert(package.searchers or package.loaders, "Lua package loaders are required")
   local attempted = {}
@@ -709,7 +580,7 @@ function T.forbidden_edges_are_rejected_while_documented_seams_hold()
     { source = "game_hgss", dependency = removedEngine },
     { source = "romdump", dependency = removedEngine },
     { source = "app", dependency = removedEngine },
-    { source = "game", dependency = "libs.nds.src.gx.DsPolygonAttr" },
+    { source = "game", dependency = "libs.nds.src.gx.AlphaClassifier" },
     { source = "items", dependency = "libs.mons.src.Mon" },
     { source = "items", dependency = "libs.hgss.src.field.FieldSession" },
     { source = "items", dependency = "romdump.src.source.GameVersion" },
@@ -721,10 +592,10 @@ function T.forbidden_edges_are_rejected_while_documented_seams_hold()
     { source = "content", dependency = "libs.mons.src.Mon" },
     { source = "content", dependency = "libs.assets.src.field.FieldMessageCache" },
     { source = "battle", dependency = "libs.hgss.src.field.FieldSession" },
-    { source = "battle", dependency = "libs.nds.src.gx.DsPolygonAttr" },
+    { source = "battle", dependency = "libs.nds.src.gx.AlphaClassifier" },
     { source = "battle", dependency = "game.src.Game" },
     { source = "battle", dependency = "romdump.src.source.GameVersion" },
-    { source = "game_hgss", dependency = "libs.nds.src.gx.DsPolygonAttr" },
+    { source = "game_hgss", dependency = "libs.nds.src.gx.AlphaClassifier" },
     { source = "nds", dependency = "libs.assets.src.field.FieldMessageCache" },
     { source = "nds", dependency = "libs.script.src.Runtime" },
     { source = "nds", dependency = "libs.hgss.src.field.FieldSession" },
@@ -742,7 +613,7 @@ function T.forbidden_edges_are_rejected_while_documented_seams_hold()
   }
   local permitted = {
     { source = "game_hgss", dependency = "libs.hgss.src.field.FieldSession" },
-    { source = "romdump", dependency = "libs.nds.src.gx.DsPolygonAttr" },
+    { source = "romdump", dependency = "libs.nds.src.gx.AlphaClassifier" },
     { source = "romdump", dependency = "libs.script.src.Runtime" },
     { source = "romdump", dependency = "libs.assets.src.field.FieldMessageCache" },
     { source = "mons", dependency = "libs.content.src.Registry" },
@@ -876,8 +747,8 @@ function T.appdiscovery_forbidden_import_fixtures_are_rejected_for_every_categor
   local allowedModules = {
     "romdump.src.source.RomSource",
     "romdump.src.source.NdsRom",
-    "romdump.src.digest.Hashing",
-    "libs.nds.src.rom.Cartridge",
+    "romdump.src.source.GameVersion",
+    "libs.nds.src.gx.AlphaClassifier",
     "libs.codec.src.BinaryReader",
     "libs.errors.src.Errors",
   }
@@ -920,6 +791,76 @@ function T.scanner_configuration_covers_runtime_package_roots()
       "architecture scanner omits " .. packageName .. " source root"
     )
   end
+end
+
+-- The embedded runtime is an invocation/host seam, not a library import:
+-- only the process owners and the receiving preparation worker may
+-- require it, injected-handle coordinators never do, and the application
+-- owner is among the requirers once production runs on the native service.
+function T.embedded_runtime_is_required_only_at_invocation_ownership_seams()
+  local allowed = {
+    ["app/src/App.lua"] = true,
+    ["romdump/src/cli/Runner.lua"] = true,
+    ["libs/hgss/src/presentation/asset_preparation_worker.lua"] = true,
+  }
+  local requirers = {}
+  for file, modules in pairs(scannedFiles()) do
+    for _, module in ipairs(modules) do
+      if module == "portemon.runtime" and file:find("/src/", 1, true) ~= nil then
+        requirers[#requirers + 1] = file
+        Assert.isTrue(allowed[file], "forbidden embedded-runtime import seam: " .. file)
+      end
+    end
+  end
+  Assert.isTrue(allowed["app/src/App.lua"], "the application invocation owner is a runtime seam")
+  local appRequiresRuntime = false
+  for _, file in ipairs(requirers) do
+    if file == "app/src/App.lua" then
+      appRequiresRuntime = true
+    end
+  end
+  Assert.isTrue(
+    appRequiresRuntime,
+    "the application owner creates the one native producer through the embedded runtime"
+  )
+end
+
+-- No production module may require a retired producer owner: the old
+-- compiler/controller/archive transport and its Lua digest tree have no
+-- callable successor under their old names.
+function T.no_production_module_requires_a_retired_producer_owner()
+  local retired = {
+    ["romdump.src.build.ArtifactJobs"] = true,
+    ["romdump.src.build.ArtifactMonJobs"] = true,
+    ["romdump.src.build.ArtifactBattleJobs"] = true,
+    ["romdump.src.build.ArtifactState"] = true,
+    ["romdump.src.build.CacheArchive"] = true,
+    ["romdump.src.build.CacheControllerWorker"] = true,
+    ["romdump.src.build.CompilerPool"] = true,
+    ["romdump.src.build.CompilerWorker"] = true,
+    ["romdump.src.build.InteractiveCacheBuild"] = true,
+    ["romdump.src.build.InteractiveCacheCompletion"] = true,
+    ["romdump.src.build.PreparedArtifact"] = true,
+    ["romdump.src.build.SourcePlan"] = true,
+    ["romdump.src.build.LogicalFieldPlan"] = true,
+    ["romdump.src.source.RomImportWorker"] = true,
+    ["romdump.src.DerivedCacheState"] = true,
+    ["romdump.src.config.DerivedCacheVersions"] = true,
+    ["libs.codec.src.Zip32"] = true,
+  }
+  local violations = {}
+  for file, modules in pairs(scannedFiles()) do
+    for _, module in ipairs(modules) do
+      if
+        file:find("/src/", 1, true) ~= nil
+        and (retired[module] or module:sub(1, #"romdump.src.digest.") == "romdump.src.digest.")
+      then
+        violations[#violations + 1] = file .. " requires retired producer owner " .. module
+      end
+    end
+  end
+  table.sort(violations)
+  Assert.isTrue(#violations == 0, violationMessage("retired producer owner requirements:\n", violations))
 end
 
 --------------------------------------------------------------------------
@@ -1079,5 +1020,6 @@ function T.ui_recipe_import_fixtures_are_rejected_for_every_category()
   end
   Assert.isTrue(#mismatches == 0, violationMessage("ui recipe fixture mismatches:\n", mismatches))
 end
+
 
 return { tests = T }

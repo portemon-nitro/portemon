@@ -201,10 +201,8 @@ void push_source_inventory_metadata(lua_State* state, const producer::SourceInve
         lua_setfield(state, -2, "width");
         lua_pushinteger(state, static_cast<lua_Integer>(matrix.height));
         lua_setfield(state, -2, "height");
-        lua_createtable(state, lua_array_length(matrix.cells.size()), 0);
-        for (std::size_t cell_index = 0; cell_index < matrix.cells.size(); ++cell_index) {
-            const auto& cell = matrix.cells[cell_index];
-            lua_createtable(state, 0, 7);
+        const auto push_descriptor = [&state](const producer::SourceCellDescriptor& cell) {
+            lua_createtable(state, 0, 9);
             lua_pushinteger(state, static_cast<lua_Integer>(cell.selector.index));
             lua_setfield(state, -2, "index");
             lua_pushinteger(state, static_cast<lua_Integer>(cell.x));
@@ -219,9 +217,30 @@ void push_source_inventory_metadata(lua_State* state, const producer::SourceInve
             lua_setfield(state, -2, "landDataMemberId");
             lua_pushinteger(state, static_cast<lua_Integer>(cell.area_data_member_id));
             lua_setfield(state, -2, "areaDataMemberId");
+            if (cell.headerless) {
+                lua_pushboolean(state, 1);
+                lua_setfield(state, -2, "headerless");
+            }
+            if (cell.area_type) {
+                lua_pushinteger(state, static_cast<lua_Integer>(*cell.area_type));
+                lua_setfield(state, -2, "areaType");
+            }
+        };
+        lua_createtable(state, lua_array_length(matrix.cells.size()), 0);
+        for (std::size_t cell_index = 0; cell_index < matrix.cells.size(); ++cell_index) {
+            push_descriptor(matrix.cells[cell_index]);
             lua_rawseti(state, -2, lua_array_index(cell_index));
         }
         lua_setfield(state, -2, "cells");
+        if (!matrix.safari_variants.empty()) {
+            lua_createtable(state, lua_array_length(matrix.safari_variants.size()), 0);
+            for (std::size_t variant_index = 0; variant_index < matrix.safari_variants.size();
+                 ++variant_index) {
+                push_descriptor(matrix.safari_variants[variant_index]);
+                lua_rawseti(state, -2, lua_array_index(variant_index));
+            }
+            lua_setfield(state, -2, "safariVariants");
+        }
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "cellIndex");

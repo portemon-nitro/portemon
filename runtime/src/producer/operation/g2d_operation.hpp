@@ -364,6 +364,9 @@ struct G2dTilesOperation final {
     // at palette_bank; width/height/entries stay empty.
     bool all_tiles = false;
     std::uint32_t palette_bank = 0;
+    // When true, the canvas fills with palette color 0 (opaque)
+    // behind the placements instead of staying transparent.
+    bool backdrop = false;
     // When set, the shadow-unscan form replaces the tile arrangement:
     // width/height/entries/appends stay empty and no sidecar publishes.
     std::optional<G2dTilesShadowUnscan> shadow_unscan;
@@ -396,6 +399,34 @@ struct G2dAnimationSourceIndex final {
                            const G2dAnimationSourceIndex&) = default;
 };
 
+// Byte span inside one loaded overlay image, optionally reached
+// through a u32 pointer table entry (the route-motif pointer table):
+// the generic source form for overlay-resident payloads.
+struct OverlaySpanSource final {
+    std::string cpu;
+    std::uint32_t overlay_id = 0;
+    std::uint32_t address = 0;
+    std::uint32_t length = 0;
+    std::optional<std::uint32_t> pointer_table_address;
+    std::optional<std::uint32_t> pointer_index;
+    friend bool operator==(const OverlaySpanSource&, const OverlaySpanSource&) = default;
+};
+
+// Column-major 2bpp frame extraction: bytes are stored per 8-pixel row
+// band, two bytes per column (high plane ahead of low plane, LSB top).
+// Each frame shades its 0..3 indices through the caller's gray ramp;
+// index 0 is transparent exactly when its shade is 0.
+struct G2dColumnFramesOperation final {
+    RasterSourceInput character;
+    std::optional<OverlaySpanSource> overlay_span;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t frame_bytes = 0;
+    std::uint32_t frame_count = 0;
+    std::array<std::uint8_t, 4> shades{};
+    IdOutput frames_output;
+};
+
 struct G2dAnimationOperation final {
     RasterSourceInput character;
     RasterSourceInput palette;
@@ -408,6 +439,10 @@ struct G2dAnimationOperation final {
     std::optional<std::uint32_t> mapping;
     G2dEmptyCellPolicy empty_cell = G2dEmptyCellPolicy::error;
     IdOutput frames_output;
+    // Optional alpha-mask sidecar per frame (white where the rendered
+    // frame is opaque), published beside frames in the single-sequence
+    // id-binding form only.
+    std::optional<IdOutput> mask_frames_output;
     std::optional<PaletteDim> palette_dim;
     // Whole-bank rendering: every source sequence renders in order and
     // the result carries each sequence's frames. Frame paths gain a
@@ -430,6 +465,9 @@ struct G2dAnimationOperation final {
     // When true (and no source-index plane is published), each frame
     // result projects the SHA-1 of its decoded RGBA pixels.
     bool project_pixels_sha1 = false;
+    // When true, each frame result carries its decoded RGBA pixels for
+    // a Lua finalizer hashing them into a semantic appearance digest.
+    bool pixels = false;
     // Optional tight-row atlas packing of the selected frames: the
     // frames are packed left to right into one G4IM at atlas_output
     // (mutually exclusive with the frames id/file binding; result
@@ -669,6 +707,11 @@ struct G2dAnimationFrameResult final {
     // SHA-1 of the encoded frame bytes; populated only for the
     // content-keyed (sha1_file) frames form, empty otherwise.
     std::string bytes_sha1{};
+    // Alpha-mask sidecar path when the operation declared frame masks.
+    std::string mask_path{};
+    // Decoded RGBA pixels when the operation projected them for a Lua
+    // finalizer (hash consumers), empty otherwise.
+    std::string pixels{};
     std::vector<G2dAnimationSourceIndexResult> source_indices{};
     friend bool operator==(const G2dAnimationFrameResult&,
                            const G2dAnimationFrameResult&) = default;

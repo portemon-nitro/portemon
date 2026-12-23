@@ -34,22 +34,24 @@ derived data belongs.
   ordinary runtime demand does not replay source display lists, decode Nintendo
   texture formats, or transcode generated PNGs.
 - The user's original ROM file is the sole durable source of truth and is
-  never copied, moved, repackaged, or deleted by the project. Managed
-  storage keeps only a small per-version binding (location, canonical
-  identity, selected archive member) plus validated identity, never source
-  bytes. Sources that cannot be reopened later are usable in memory for the
-  current session and block the next incomplete-cache boot until the
-  matching ROM is supplied again; a current complete cache boots offline
-  without the file.
+  never moved or deleted by the project. Direct external binding keeps only a
+  small per-version binding (location, canonical identity, selected archive
+  member) plus validated identity. The queued managed-import path is the one
+  deliberate exception: native staging verifies the supplied file and writes
+  a managed archive copy into managed storage before publication; the user's
+  original file is read-only throughout and remains untouched. Sources that
+  cannot be reopened later are usable in memory for the current session and
+  block the next incomplete-cache boot until the matching ROM is supplied
+  again; a current complete cache boots offline without the file.
 - A compiled asset becomes usable when its immutable member body is installed in
-  the selected generation's resident store, not when it reaches disk. One
-  background writer periodically saves a standard ZIP snapshot by streaming
-  those exact bodies and the completion facts; gameplay never waits for it,
-  and it is never read back during play. The next boot validates the snapshot's
-  manifest, ZIP spans, and body hashes, copies only the compressed member bodies,
-  and releases the archive backing before anything is ready. Logical bytes are
-  materialized on demand, so a complete matching snapshot boots offline and a
-  partial one is reused while the rest is compiled.
+  the selected generation's resident store, not when it reaches disk. The
+  native snapshot periodically persists those exact bodies and the completion
+  facts (atomic stage/validate/commit, replaced whole); gameplay never waits
+  for it, and it is never read back during play. The next boot hydrates the
+  matching snapshot by producer/generation identity, retaining only the
+  compressed member bodies. Logical bytes are materialized on demand, so a
+  complete matching snapshot boots offline and a partial one is reused while
+  the rest is compiled.
 - A snapshot is a rebuildable convenience, not a durable record: a failed
   write, a failed rotation, or a damaged archive falls back to rebuild from
   the verified source. Nothing in normal play re-reads, re-hashes, or

@@ -438,10 +438,15 @@ Result<Operation> decode_mon_layout(const InputValue& sources, const InputValue&
 
 Result<Operation> decode_mon_icon_visual(const InputValue& sources, const InputValue& parameters,
                                          const InputValue& outputs) {
-    if (!exact_fields(sources, {"pokemonIcons"}) || !empty_record(parameters) ||
+    if (!exact_fields(sources, {"pokemonIcons"}) || !optional_fields(parameters, {"pixels"}, {}) ||
         !exact_fields(outputs, {"frames"}))
         return Result<Operation>::failure(invalid("mon icon-visual profile is invalid"));
     MonIconVisualOperation operation{};
+    if (const InputValue* pixels_value = field(parameters.as_table(), "pixels")) {
+        if (!input_boolean(pixels_value, operation.pixels) || !operation.pixels)
+            return Result<Operation>::failure(
+                invalid("mon icon-visual pixels must be true when present"));
+    }
     if (!input_source_path(field(sources.as_table(), "pokemonIcons"), operation.icon_archive_path))
         return Result<Operation>::failure(invalid("mon icon-visual source is invalid"));
     const InputValue* binding = field(outputs.as_table(), "frames");
@@ -449,7 +454,8 @@ Result<Operation> decode_mon_icon_visual(const InputValue& sources, const InputV
     if (binding == nullptr || !exact_fields(*binding, {"kind", "directory", "suffix"}) ||
         !input_string(field(binding->as_table(), "kind"), kind) || kind != "id" ||
         !input_string(field(binding->as_table(), "directory"), operation.frames.directory) ||
-        operation.frames.directory != "assets/generated/mon/icon-visuals/" ||
+        !valid_generated_file_path(operation.frames.directory + "0" +
+                                   operation.frames.suffix) ||
         !input_string(field(binding->as_table(), "suffix"), operation.frames.suffix) ||
         operation.frames.suffix != ".g4im")
         return Result<Operation>::failure(invalid("mon icon-visual outputs are invalid"));
@@ -1823,6 +1829,7 @@ Result<PreparedArtifact> execute_mon_icon_visual(const MonIconVisualOperation& v
         return Result<PreparedArtifact>::failure(
             invalid("mon icon character is not an exact two-frame 4bpp image"));
     std::vector<std::pair<std::string, std::string>> generated;
+    std::vector<std::string> frame_pixels;
     for (std::size_t frame = 0; frame < 2U; ++frame) {
         raster::Image image{32U, 32U, std::vector<std::uint8_t>(32U * 32U * 4U, 0U)};
         for (std::size_t y = 0; y < 32U; ++y) {
@@ -1847,12 +1854,16 @@ Result<PreparedArtifact> execute_mon_icon_visual(const MonIconVisualOperation& v
         auto encoded = raster::encode_g4im(image);
         if (!encoded)
             return Result<PreparedArtifact>::failure(encoded.error());
+        if (visual_operation.pixels)
+            frame_pixels.push_back(
+                std::string(static_cast<const char*>(static_cast<const void*>(image.pixels.data())),
+                            image.pixels.size()));
         generated.emplace_back(visual_operation.frames.directory + std::to_string(selected->naix) +
                                    "-" + std::to_string(selected->palette) + "-" +
                                    std::to_string(frame) + visual_operation.frames.suffix,
                                std::move(encoded).value());
     }
-    MonIconVisualResult result{selected->naix, selected->palette};
+    MonIconVisualResult result{selected->naix, selected->palette, std::move(frame_pixels)};
     auto valid_result =
         validate_operation_result(context.operation, context.selector, OperationResult{result});
     if (!valid_result)

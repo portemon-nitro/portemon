@@ -2,7 +2,7 @@
 -- independence of hashLua (via LuaWriter's sorted-key serialization).
 
 local Assert = require("tests.support.Assert")
-local Hashing = require("romdump.src.digest.Hashing")
+local Hashing = require("romdump.src.build.Hashing")
 
 local T = {}
 

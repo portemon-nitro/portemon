@@ -23,3 +23,23 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
 - Run `python3 scripts/runtime.py setup`, `build --target <id>`, `check`, and `test` through the
   shared command owner. A missing exact tool, SDK, configured host, or sanitizer is a blocked
   gate, never a pass.
+- The native producer session is the sole authority for job admission, dependency closure,
+  committed facts, snapshot identity, and physical source/store lifetime. Lua planning mirrors
+  demand policy only; never copy native facts, readiness, or dependency edges into Lua. Job
+  publication is atomic: stage, validate the complete result, then commit; readers observe the
+  previous committed state until the commit lands.
+- Job identity is the family name plus the canonical selector encoding produced by the one
+  bridge encoder (`decode_job_ref_fields`); request, lookup, restore, and snapshot restore all
+  decode through it. Never fork a second encoding for any path. Legacy per-family selector
+  encodings (`map:`, `cell:`, `script-member:`, `battle-ball:`, `audio-bank:`,
+  `mon-icon-visual:`, and the other enumerated prefixes in the bridge decoder and
+  `selector_value`) are persisted snapshot identity: do not rename or reshape them without a
+  snapshot-identity migration. New families and shapes use the generic canonical encoding;
+  operation-level `validate_selector` remains the admission authority either way.
+- Treat every input as untrusted bytes: bound lengths, offsets, counts, and indices with
+  checked arithmetic before use, and keep allocation-failure paths exception-free after
+  ownership transfer. Do not add suppressions for whole warning classes; a named, justified
+  single-check suppression is the widest exception.
+- Native operations receive the evaluated asset-contract/source-digest handshake from the
+  frozen launch receipt. Outputs must not embed source paths, physical IDs, or producer
+  provenance unless the asset contract itself requires the fact.

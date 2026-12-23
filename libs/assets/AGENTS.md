@@ -34,7 +34,11 @@ contracts, not the Nintendo/HGSS source formats that produce them.
 - Generated artifacts have no compatibility guarantee unless the project explicitly declares
   one. Prefer cleaning the contract and rebuilding derived data over permanent shims.
 - Change `DerivedAssetContract` when the shared persisted/generated contract changes. Do not
-  bump it for compiler implementation changes; `romdump` producer fingerprinting owns those.
+  bump it for compiler implementation changes; the native producer identity (frozen launch
+  receipt: native input digest, Lua producer digest, and this contract's source digest)
+  owns implementation-change invalidation. The native producer receives the evaluated
+  contract digest handshake at launch; asset readers never import the runtime or any
+  ROM/source package.
 - Public/mod-facing fields must have a current semantic consumer. Do not preserve source
   trivia or add optional extension slots "for mods later".
 - Keep encoders/decoders and validators authoritative for producers and explicit audit.

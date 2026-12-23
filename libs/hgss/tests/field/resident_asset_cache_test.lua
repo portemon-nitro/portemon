@@ -222,31 +222,18 @@ end
 -- The resident message banks a selected session would have installed, plus the
 -- base source branch the provider borrows them through.
 local function messageCacheWith(ids)
-  local sourceId = "base:resident-cache-test"
-  local store = ResidentCache.new("heartgold", sourceId)
-  local entries = {}
+  local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
+  local assets = {}
   for _, bankId in ipairs(ids) do
     local path = FieldMessageCache.bankPath(bankId)
     local data = FieldMessageFixture.encode(FieldMessageFixture.bank(bankId, {
       { FieldMessageFixture.glyph(0x0141, "A"), FieldMessageFixture.eos() },
     }))
-    local packed = require("libs.storage.src.ResidentCache").pack(data, path)
-    if packed.body ~= data then
-      data:release()
-    end
-    entries[#entries + 1] = {
-      path = path,
-      size = packed.size,
-      method = packed.method,
-      body = packed.body,
-      unsignedCrc32 = packed.unsignedCrc32,
-      compressedSha256 = packed.compressedSha256,
-      sourceId = sourceId,
-      contentId = "heartgold\0" .. path,
-    }
+    assets[path] = data:getString()
+    data:release()
   end
-  store:commit(store:prepare(entries))
-  return CacheFs.fromStore(store)
+  local reader = CompressedCacheFixture.resident("heartgold", assets)
+  return reader
 end
 
 -- The provider's required source acquirer in its base form: root the store's own

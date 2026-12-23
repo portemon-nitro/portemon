@@ -10,7 +10,7 @@
 
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
-local Hashing = require("romdump.src.digest.Hashing")
+local Hashing = require("romdump.src.build.Hashing")
 local EvidenceBundle = require("romdump.src.appdiscovery.EvidenceBundle")
 
 local T = {}

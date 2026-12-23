@@ -1,0 +1,427 @@
+-- One Lua coordinator joins the application selectors to the native
+-- production service for both interactive and batch use: the two modes
+-- share one generation identity and store, demand that cannot run without
+-- a source fails with its causal source error instead of reading ready,
+-- and a read-only coordinator hydrates the same snapshot while refusing
+-- demand. Targeted-flush durability is proven against a private root by
+-- cache_builder_test: flushing this suite's source-less heartgold session
+-- in-process would overwrite the runner-prepared shared snapshot.
+
+local Assert = require("tests.support.Assert")
+
+local T = {}
+
+local function requireCoordinator()
+  local ok, session = pcall(require, "romdump.src.build.ProductionSession")
+  Assert.isTrue(
+    ok and session ~= nil and type(session.new) == "function",
+    "one shared production coordinator joins Lua planning to the native session: " .. tostring(session)
+  )
+  return session
+end
+
+local function receipt(runtime)
+  return {
+    luaDigest = "d" .. string.rep("e", 64),
+    assetContractSourceDigest = runtime.info().assetContractSourceDigest,
+  }
+end
+
+local function failureText(observation)
+  if type(observation) ~= "table" then
+    return tostring(observation)
+  end
+  local cause = observation.error or observation.cause or observation.failure
+  if type(cause) == "table" then
+    cause = cause.message or cause.code or tostring(cause)
+  end
+  return tostring(cause)
+end
+
+local function awaitIdentity(coordinator)
+  local deadline = love.timer.getTime() + 30
+  while true do
+    coordinator:update(love.timer.getTime(), false)
+    local identity = coordinator:identity()
+    if identity ~= nil and identity.generationId ~= nil then
+      return identity
+    end
+    local status = coordinator.session:status()
+    Assert.isTrue(status.failed ~= true, "profile activation must not fail terminally")
+    Assert.isTrue(love.timer.getTime() < deadline, "native profile activation must settle")
+    love.timer.sleep(0.001)
+  end
+end
+
+local function awaitReader(coordinator)
+  local deadline = love.timer.getTime() + 30
+  while true do
+    coordinator:update(love.timer.getTime(), false)
+    local reader = coordinator:reader()
+    if reader ~= nil then
+      return reader
+    end
+    Assert.isTrue(love.timer.getTime() < deadline, "the native store must become readable")
+    love.timer.sleep(0.001)
+  end
+end
+
+local function awaitTerminal(coordinator, handle)
+  local deadline = love.timer.getTime() + 60
+  while true do
+    coordinator:update(love.timer.getTime(), false)
+    local observation = coordinator:observe(handle)
+    if observation ~= nil and observation.state ~= "pending" then
+      return observation
+    end
+    Assert.isTrue(love.timer.getTime() < deadline, "coordinator demand must settle")
+    love.timer.sleep(0.001)
+  end
+end
+
+function T.interactive_and_batch_sessions_share_identity_and_fail_demand_without_a_source()
+  local ProductionSession = requireCoordinator()
+  local runtime = require("portemon.runtime")
+  local producer = runtime.newProducer()
+  local ok, err = pcall(function()
+    local frozen = receipt(runtime)
+
+    local interactive = assert(ProductionSession.new({
+      producer = producer,
+      receipt = frozen,
+      versionId = "heartgold",
+      mode = "interactive",
+      binding = nil,
+    }))
+    Assert.notNil(interactive.session, "the coordinator exposes its owned native session")
+    Assert.notNil(interactive.plan, "the coordinator exposes its owned Lua plan")
+    local interactiveIdentity = awaitIdentity(interactive)
+    Assert.isTrue(
+      tostring(interactiveIdentity.producerId):match("^p:[0-9a-f]+$") ~= nil,
+      "interactive identity carries the native producer id"
+    )
+    Assert.isTrue(
+      tostring(interactiveIdentity.generationId):match("^g:[0-9a-f]+$") ~= nil,
+      "interactive identity carries the native generation id"
+    )
+    local reader = awaitReader(interactive)
+    Assert.isFalse(reader:exists("missing/generated.bin"), "the empty native store answers honestly")
+
+    local near = interactive:request("milestone", "bootstrap", "near")
+    Assert.notNil(near, "the first demand registers a semantic handle")
+    local required = interactive:request("milestone", "bootstrap", "required")
+    Assert.equal(required, near, "stronger urgency promotes the same demand instead of duplicating it")
+    local observation = awaitTerminal(interactive, near)
+    Assert.equal(observation.state, "failed", "demand without a source never reads ready")
+    Assert.isTrue(
+      failureText(observation):lower():find("source", 1, true) ~= nil,
+      "the failure carries its causal source error: " .. failureText(observation)
+    )
+    local statistics = interactive.session:statistics()
+    for _, field in ipairs({ "sourceBytes", "residentPackedBytes", "committedJobs", "queuedJobs" }) do
+      Assert.equal(type(statistics[field]), "number", "native statistics carry " .. field)
+    end
+    Assert.equal(
+      interactive.session:statistics().residentPackedBytes,
+      statistics.residentPackedBytes,
+      "querying statistics copies and reattributes nothing"
+    )
+    interactive:close()
+
+    local batch = assert(ProductionSession.new({
+      producer = producer,
+      receipt = frozen,
+      versionId = "heartgold",
+      mode = "batch",
+      binding = nil,
+    }))
+    local batchIdentity = awaitIdentity(batch)
+    Assert.equal(batchIdentity.producerId, interactiveIdentity.producerId, "batch and interactive share one producer identity")
+    Assert.equal(
+      batchIdentity.generationId,
+      interactiveIdentity.generationId,
+      "batch and interactive share one generation identity"
+    )
+    batch:close()
+
+    -- The same identity reopens with no source bound and exposes its
+    -- store, with no reopened source required. (No flush here: see the
+    -- header — durability against a private root lives in
+    -- cache_builder_test.)
+    local warm = assert(ProductionSession.new({
+      producer = producer,
+      receipt = frozen,
+      versionId = "heartgold",
+      mode = "batch",
+      binding = nil,
+    }))
+    Assert.equal(awaitIdentity(warm).generationId, interactiveIdentity.generationId, "warm reopen keeps the generation")
+    Assert.notNil(awaitReader(warm), "warm reopen exposes the native store without a source")
+    warm:close()
+  end)
+  producer:shutdown()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.readonly_session_refuses_demand_and_persists_nothing()
+  local ProductionSession = requireCoordinator()
+  local runtime = require("portemon.runtime")
+  local producer = runtime.newProducer()
+  local ok, err = pcall(function()
+    local frozen = receipt(runtime)
+    local normal = assert(ProductionSession.new({
+      producer = producer,
+      receipt = frozen,
+      versionId = "heartgold",
+      mode = "batch",
+      binding = nil,
+    }))
+    local identity = awaitIdentity(normal)
+    normal:close()
+
+    local readOnly = assert(ProductionSession.new({
+      producer = producer,
+      receipt = frozen,
+      versionId = "heartgold",
+      mode = "batch",
+      binding = nil,
+      readOnly = true,
+    }))
+    Assert.equal(awaitIdentity(readOnly).generationId, identity.generationId, "read-only hydration sees the same generation")
+    Assert.notNil(awaitReader(readOnly), "read-only hydration exposes the native store")
+    local before = readOnly.session:snapshotStatus()
+    local admitted, handle = pcall(function()
+      return readOnly:request("milestone", "bootstrap", "required")
+    end)
+    Assert.isTrue(not admitted or handle == nil, "a read-only coordinator refuses demand instead of admitting it")
+    readOnly:update(love.timer.getTime(), false)
+    local after = readOnly.session:snapshotStatus()
+    Assert.equal(after.revision, before.revision, "read-only use advances no snapshot revision")
+    Assert.equal(after.durableRevision, before.durableRevision, "read-only use persists nothing")
+    readOnly:close()
+  end)
+  producer:shutdown()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.coordinator_requires_the_injected_producer_and_receipt()
+  local ProductionSession = requireCoordinator()
+  local admitted, coordinator, failure = pcall(function()
+    return ProductionSession.new({ versionId = "heartgold", mode = "interactive", binding = nil })
+  end)
+  Assert.isTrue(
+    not admitted or coordinator == nil,
+    "a coordinator without its producer and receipt is refused, never given a fallback owner"
+  )
+  if admitted and coordinator == nil then
+    Assert.notNil(failure, "the refusal carries its cause")
+  end
+end
+
+-- Coordinator bounds below use a recording fake native session and plan:
+-- they unit-test this module's own admission/sweep bookkeeping (bounded
+-- budgets, buffer retention, causal prerequisite propagation), while the
+-- tests above prove the same coordinator against the real native session.
+local function fakeCoordinator(planOverrides)
+  local ProductionSession = requireCoordinator()
+  local submitted = {}
+  local session = { submitted = submitted, lookupState = "missing", lookupMetadata = nil, failedFamilies = {} }
+  function session:status()
+    return { state = "active", source = { state = "not_needed" }, identity = { generationId = "g:fake" } }
+  end
+  function session:store()
+    return nil
+  end
+  function session:lookup(_)
+    local result = { state = self.lookupState }
+    if self.lookupState == "ready" then
+      result.metadata = self.lookupMetadata
+    end
+    return result
+  end
+  function session:request(plan, urgency)
+    submitted[#submitted + 1] = { plan = plan, urgency = urgency }
+    return { family = plan.roots[1].family }
+  end
+  function session:observe(ticket)
+    if self.failedFamilies[ticket.family] then
+      return { state = "failed", error = { code = "PREREQUISITE_FAILED", message = "prerequisite boom" } }
+    end
+    return { state = "pending" }
+  end
+  local plan = { adopted = { ["source-plan"] = {}, ["mon-layout"] = {} } }
+  function plan:reference(family, selector)
+    return { family = family, selector = selector or {} }
+  end
+  plan._committed = {}
+  function plan:hasCommittedResult(ref)
+    return self._committed[ref.family] == true
+  end
+  function plan:adoptCommitted(ref)
+    self._committed[ref.family] = true
+    return true
+  end
+  function plan:hasAdoptedResult(ref)
+    return self._committed[ref.family] == true
+  end
+  function plan:request(family, selector)
+    if self.requestImpl ~= nil then
+      return self.requestImpl(family, selector)
+    end
+    local ref = { family = family, selector = selector or {} }
+    return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
+  end
+  for key, value in pairs(planOverrides or {}) do
+    plan[key] = value
+  end
+  local coordinator = setmetatable({
+    session = session,
+    plan = plan,
+    _closed = false,
+    _readOnly = false,
+    _requests = {},
+    _pending = {},
+    _prerequisiteTickets = {},
+    _scopesSealed = true,
+    _scopes = { milestones = {}, complete = {} },
+    _sweepEnabled = false,
+    _composites = {},
+    _sweepBuffer = {},
+    _sweepExhausted = false,
+    _lastForegroundAt = 0,
+    _reader = nil,
+    _resident = nil,
+  }, ProductionSession)
+  return coordinator, session, plan
+end
+
+function T.sweep_submits_roots_beyond_the_reorder_window_once_each_until_exhaustion()
+  local rootCount = 20
+  local cursor = 0
+  local coordinator, session = fakeCoordinator({
+    nextSweep = function(_)
+      cursor = cursor + 1
+      if cursor > rootCount then
+        return nil, "done"
+      end
+      return { roots = { { family = "sweepfam", selector = { n = cursor } } }, jobs = {} }
+    end,
+  })
+  coordinator:enableSweep()
+  for _ = 1, 10 do
+    coordinator:update(1000, false)
+  end
+  Assert.isTrue(coordinator._sweepExhausted, "the sweep terminates when the plan cursor is exhausted")
+  Assert.equal(#coordinator._sweepBuffer, 0, "no sweep lookahead remains after exhaustion")
+  Assert.equal(#session.submitted, rootCount, "every sweep root beyond the first window was eventually submitted")
+  for index, submission in ipairs(session.submitted) do
+    Assert.equal(submission.plan.roots[1].selector.n, index, "sweep roots submit once each in plan order")
+    Assert.equal(submission.urgency, "sweep", "sweep roots submit at sweep urgency")
+  end
+end
+
+function T.ordinary_admission_is_bounded_per_update_and_loading_raises_the_bound()
+  local coordinator, session = fakeCoordinator()
+  local handles = {}
+  for n = 1, 12 do
+    handles[n] = coordinator:request("fam", { n = n }, "required")
+  end
+  coordinator:update(1000, false)
+  local admitted = 0
+  for _, handle in ipairs(handles) do
+    if handle.admitted then
+      admitted = admitted + 1
+    end
+  end
+  Assert.equal(admitted, 8, "ordinary admission admits at most the bounded budget per update")
+  Assert.equal(#session.submitted, 8, "only the admitted handles reached the native session")
+  coordinator:update(1001, true)
+  admitted = 0
+  for _, handle in ipairs(handles) do
+    if handle.admitted then
+      admitted = admitted + 1
+    end
+  end
+  Assert.equal(admitted, 12, "the remaining demand admits on the next bounded pass")
+  Assert.equal(#session.submitted, 12, "every admitted handle submitted exactly its own job")
+end
+
+function T.prerequisite_failure_fails_the_dependent_handle_with_its_cause()
+  local coordinator, session = fakeCoordinator({
+    requestImpl = function(family, selector)
+      if family == "mainfam" then
+        return nil, { { family = "prereq", selector = {} } }
+      end
+      local ref = { family = family, selector = selector or {} }
+      return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
+    end,
+  })
+  session.failedFamilies.prereq = true
+  local handle = coordinator:request("mainfam", { n = 1 }, "required")
+  coordinator:update(1000, false)
+  coordinator:update(1001, false)
+  local observation = coordinator:observe(handle)
+  Assert.equal(observation.state, "failed", "a failed prerequisite fails its dependent instead of pending forever")
+  Assert.isTrue(
+    failureText(observation):find("prerequisite boom", 1, true) ~= nil,
+    "the dependent carries the causal prerequisite failure: " .. failureText(observation)
+  )
+end
+
+function T.equal_adoption_is_idempotent_and_conflicting_adoption_fails()
+  local ProductionPlan = require("romdump.src.build.ProductionPlan")
+  local coordinator, session = fakeCoordinator()
+  coordinator.plan = ProductionPlan.create("heartgold")
+  local ref = coordinator.plan:reference("script-summary", {})
+  session.lookupState = "ready"
+  session.lookupMetadata = { coverage = 1 }
+  Assert.isTrue(coordinator:_adopt(ref), "the first adoption folds the committed metadata into the plan")
+  Assert.isTrue(coordinator:_adopt(ref), "equal re-adoption is idempotent")
+  session.lookupMetadata = { coverage = 2 }
+  local adopted, failure = pcall(function()
+    return coordinator:_adopt(ref)
+  end)
+  Assert.isTrue(not adopted, "conflicting metadata must fail instead of silently replacing the adoption")
+  Assert.isTrue(
+    tostring(failure):find("conflicting", 1, true) ~= nil,
+    "the conflict names its cause: " .. tostring(failure)
+  )
+end
+
+function T.request_before_discovery_settles_stays_pending_then_fails_with_its_cause()
+  local ProductionSession = requireCoordinator()
+  local runtime = require("portemon.runtime")
+  local producer = runtime.newProducer()
+  local ok, err = pcall(function()
+    local coordinator = assert(ProductionSession.new({
+      producer = producer,
+      receipt = receipt(runtime),
+      versionId = "heartgold",
+      mode = "interactive",
+      binding = nil,
+    }))
+    local handle = coordinator:request("milestone", "bootstrap", "required")
+    Assert.equal(
+      coordinator:observe(handle).state,
+      "pending",
+      "demand registered before discovery settles reads pending, never ready"
+    )
+    local observation = awaitTerminal(coordinator, handle)
+    Assert.equal(observation.state, "failed", "missing discovery plus no source settles as a causal failure")
+    Assert.isTrue(
+      failureText(observation):lower():find("source", 1, true) ~= nil,
+      "the delayed failure carries its source cause: " .. failureText(observation)
+    )
+    coordinator:close()
+  end)
+  producer:shutdown()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+return { tests = T }

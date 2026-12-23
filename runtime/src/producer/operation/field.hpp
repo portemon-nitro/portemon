@@ -290,6 +290,7 @@ struct FieldCellMaterial final {
     FieldCellWrap wrap;
     FieldCellFlip flip;
     FieldCellColor diffuse;
+    std::optional<std::array<std::array<std::uint8_t, 3>, 4>> colors;
     std::optional<std::uint32_t> texture_format;
     std::optional<FieldCellAlphaUsage> alpha_usage;
     std::uint32_t tex_width;
@@ -319,6 +320,7 @@ struct FieldCellBuildingInstance final {
     std::uint32_t placement_index;
     std::string model_key;
     std::vector<double> transform;
+    std::optional<std::string> semantic_role;
     friend bool operator==(const FieldCellBuildingInstance&,
                            const FieldCellBuildingInstance&) = default;
 };
@@ -403,6 +405,7 @@ struct FieldCellResult final {
     std::uint32_t x;
     std::uint32_t z;
     std::uint32_t map_header_id;
+    bool headerless = false;
     FieldCellOrigin origin;
     std::uint32_t altitude;
     std::uint32_t land_data_member_id;

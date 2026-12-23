@@ -475,6 +475,8 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
     if (form_change_keys.size() != operation.form_change_keys.size())
         return Result<LiteralValue>::failure(invalid("item form-change keys are invalid"));
     std::set<std::uint32_t> ball_ids(operation.ball_ids.begin(), operation.ball_ids.end());
+    std::set<std::uint32_t> johto_ball_ids(operation.johto_ball_ids.begin(),
+                                           operation.johto_ball_ids.end());
     if (ball_ids.size() != operation.ball_ids.size() ||
         !std::is_sorted(operation.ball_ids.begin(), operation.ball_ids.end()))
         return Result<LiteralValue>::failure(invalid("item ball identities are invalid"));
@@ -628,6 +630,7 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
             {"preventToss", literal_boolean(decoded.prevent_toss)},
             {"selectable", literal_boolean(decoded.selectable)},
             {"isBall", literal_boolean(ball_ids.contains(native_id))},
+            {"isJohtoBall", literal_boolean(johto_ball_ids.contains(native_id))},
             {"friendshipBoost",
              literal_boolean(decoded.hold_effect == operation.hold_friendship_up)},
             {"icon", literal_string(key)},

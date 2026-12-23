@@ -4,7 +4,7 @@
 -- tags or that silently absorbs adjacent gameplay systems.
 
 local Assert = require("tests.support.Assert")
-local CommandCatalog = require("romdump.src.digest.script.CommandCatalog")
+local CommandCatalog = require("romdump.src.build.recipes.support.CommandCatalog")
 local ItemScriptCommands = require("romdump.src.catalog.hgss.item_script_commands")
 local ScriptCommands = require("romdump.src.catalog.hgss.script_commands")
 

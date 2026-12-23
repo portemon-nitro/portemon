@@ -125,7 +125,7 @@ local function writeOutput(path, bytes)
   end
 end
 
----@param request { romPath: string, target: ApplicationAnalyzer.DiscoveryTarget, outputPath: string|nil, resourceDetails: { fileId: integer, memberId: integer }[]|nil, inspectNative: AppDiscovery.SourceInspector|nil }
+---@param request { romPath: string, target: ApplicationAnalyzer.DiscoveryTarget, outputPath: string|nil, resourceDetails: { fileId: integer, memberId: integer }[]|nil, producer: PortemonRuntimeProducer, inspectNative: AppDiscovery.SourceInspector|nil }
 ---@return { outputPath: string, summary: AppDiscovery.Summary }|nil, Errors.Error|nil
 function AppDiscovery.runPath(request)
   assert(type(request) == "table", "AppDiscovery.runPath requires a request table")
@@ -133,9 +133,17 @@ function AppDiscovery.runPath(request)
   local resourceDetails = request.resourceDetails or {}
   local inspectNative = request.inspectNative
 
-  local source, sourceErr = RomSource.fromPath(romPath)
+  local producer = request.producer
+  assert(producer ~= nil, "app discovery requires the invocation producer")
+  local source, sourceErr = RomSource.fromPath(romPath, producer)
   if not source then
     return nil, sourceErr
+  end
+  if inspectNative == nil then
+    local function nativeInspect(query)
+      return source:inspect(query)
+    end
+    inspectNative = nativeInspect
   end
 
   local rom

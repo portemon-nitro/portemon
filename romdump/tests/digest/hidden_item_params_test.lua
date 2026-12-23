@@ -39,7 +39,7 @@ local function source(bytes)
 end
 
 function T.decodes_all_rows_by_their_explicit_index()
-  local HiddenItemParams = require("romdump.src.digest.field.HiddenItemParams")
+  local HiddenItemParams = require("tests.support.HiddenItemParams")
   local byIndex = assert(HiddenItemParams.load(source("prefix" .. tableBytes() .. "suffix")))
   local count = 0
   for _ in pairs(byIndex) do
@@ -53,7 +53,7 @@ function T.decodes_all_rows_by_their_explicit_index()
 end
 
 function T.rejects_missing_ambiguous_truncated_and_corrupt_tables()
-  local HiddenItemParams = require("romdump.src.digest.field.HiddenItemParams")
+  local HiddenItemParams = require("tests.support.HiddenItemParams")
   local bytes = tableBytes()
   local _, missing = HiddenItemParams.load(source("not the source table"))
   Assert.equal(assert(missing).code, "HIDDEN_ITEM_TABLE_NOT_FOUND")

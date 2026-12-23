@@ -992,22 +992,13 @@ function T.tests.headless_compact_acquisition_borrows_resident_bytes_without_a_w
     parts[#parts + 1] = string.char(value % 256, math.floor(value / 256))
   end
   local pcmBytes = table.concat(parts)
-  local packed = ResidentCache.pack(assert(love.data.newByteData(pcmBytes)), pcmPath)
-  Assert.equal(packed.method, 0, "the headless fast path uses an incompressible STORE sample")
-  local store = ResidentCache.new(version, sourceId)
-  store:commit(store:prepare({
-    {
-      path = pcmPath,
-      body = packed.body,
-      size = packed.size,
-      method = packed.method,
-      unsignedCrc32 = packed.unsignedCrc32,
-      compressedSha256 = packed.compressedSha256,
-      sourceId = sourceId,
-      contentId = version .. "\0" .. pcmPath,
-    },
-  }))
-  local cache = CacheFs.fromStore(store)
+  local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
+  local cache, store = CompressedCacheFixture.resident(version, { [pcmPath] = pcmBytes }, { [pcmPath] = 0 })
+  Assert.equal(
+    store:resolveAsset(pcmPath).method,
+    0,
+    "the headless fast path uses an incompressible STORE sample"
+  )
 
   local threadConstructions = 0
   local threadHost = {

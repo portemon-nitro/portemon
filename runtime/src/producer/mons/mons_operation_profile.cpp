@@ -43,7 +43,8 @@ bool valid_mon_layout_configuration(const MonLayoutOperation& configuration) {
 
 bool valid_mon_icon_visual_configuration(const MonIconVisualOperation& configuration) {
     return valid_rom_file_path(configuration.icon_archive_path) &&
-           configuration.frames.directory == "assets/generated/mon/icon-visuals/" &&
+           valid_generated_file_path(configuration.frames.directory + "0" +
+                                     configuration.frames.suffix) &&
            configuration.frames.suffix == ".g4im";
 }
 
@@ -206,6 +207,7 @@ void hash_mon_icon_visual_configuration(codec::Sha256& producer_context,
     producer_context.update_string(configuration.icon_archive_path);
     producer_context.update_string(configuration.frames.directory);
     producer_context.update_string(configuration.frames.suffix);
+    producer_context.update_u64(configuration.pixels ? 1U : 0U);
 }
 
 void hash_mon_portrait_visual_configuration(codec::Sha256& producer_context,

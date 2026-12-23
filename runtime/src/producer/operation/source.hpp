@@ -26,6 +26,9 @@ struct SourceMapRecord final {
     std::string map_section;
     std::uint16_t map_section_native_id;
     std::string follow_mode;
+    std::uint32_t mom_call_intro_param = 0;
+    bool outgoing_calls = false;
+    bool incoming_calls = false;
 };
 
 struct SourceScriptName final {
@@ -208,6 +211,10 @@ struct OverlayWordsOperation final {
     std::uint32_t overlay_id = 0;
     std::uint32_t address = 0;
     std::uint32_t count = 0;
+    // Optional u32 pointer-table entry resolving the read address (the
+    // score/route payload tables): address is then ignored.
+    std::optional<std::uint32_t> pointer_table_address;
+    std::optional<std::uint32_t> pointer_index;
 };
 
 struct OverlayWordsResult final {

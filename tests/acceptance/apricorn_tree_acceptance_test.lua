@@ -8,7 +8,7 @@ local BagSave = require("libs.hgss.src.save.BagSave")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local MartSave = require("libs.hgss.src.save.MartSave")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local LocalClock = require("game.src.LocalClock")
 

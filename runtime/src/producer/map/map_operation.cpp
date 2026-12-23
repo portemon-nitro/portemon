@@ -164,7 +164,8 @@ Result<Operation> decode_field_cell_index(const InputValue& sources, const Input
         return Result<Operation>::failure(invalid("field-cell index map catalog is invalid"));
     for (const InputValue* value : records) {
         if (!exact_fields(*value, {"id", "symbol", "mapCode", "matrixMemberId", "areaDataMemberId",
-                                   "mapSection", "mapSectionNativeId", "followMode"}))
+                                   "mapSection", "mapSectionNativeId", "followMode",
+                                   "momCallIntroParam", "outgoingCalls", "incomingCalls"}))
             return Result<Operation>::failure(invalid("field-cell index map record is invalid"));
         const auto& entry = value->as_table();
         SourceMapRecord map{};
@@ -177,6 +178,9 @@ Result<Operation> decode_field_cell_index(const InputValue& sources, const Input
             !input_string(field(entry, "mapSection"), map.map_section) ||
             !input_u32(field(entry, "mapSectionNativeId"), section_id) || section_id > 65535 ||
             !input_string(field(entry, "followMode"), map.follow_mode) ||
+            !input_u32(field(entry, "momCallIntroParam"), map.mom_call_intro_param) ||
+            !input_boolean(field(entry, "outgoingCalls"), map.outgoing_calls) ||
+            !input_boolean(field(entry, "incomingCalls"), map.incoming_calls) ||
             (!operation.map_catalog.empty() && operation.map_catalog.back().id >= map.id))
             return Result<Operation>::failure(
                 invalid("field-cell index map catalog is not canonical"));
@@ -205,7 +209,8 @@ Result<Operation> decode_world_catalog(const InputValue& sources, const InputVal
     std::set<std::string> symbols;
     for (const InputValue* value : records) {
         if (!exact_fields(*value, {"id", "symbol", "mapCode", "matrixMemberId", "areaDataMemberId",
-                                   "mapSection", "mapSectionNativeId", "followMode"}))
+                                   "mapSection", "mapSectionNativeId", "followMode",
+                                   "momCallIntroParam", "outgoingCalls", "incomingCalls"}))
             return Result<Operation>::failure(invalid("world catalog map record is invalid"));
         const auto& entry = value->as_table();
         SourceMapRecord map{};
@@ -218,6 +223,9 @@ Result<Operation> decode_world_catalog(const InputValue& sources, const InputVal
             !input_string(field(entry, "mapSection"), map.map_section) || map.map_section.empty() ||
             !input_u32(field(entry, "mapSectionNativeId"), section_id) || section_id > 65535 ||
             !input_string(field(entry, "followMode"), map.follow_mode) ||
+            !input_u32(field(entry, "momCallIntroParam"), map.mom_call_intro_param) ||
+            !input_boolean(field(entry, "outgoingCalls"), map.outgoing_calls) ||
+            !input_boolean(field(entry, "incomingCalls"), map.incoming_calls) ||
             (map.follow_mode != "ALLOW" && map.follow_mode != "HEIGHT_RESTRICT" &&
              map.follow_mode != "PREVENT") ||
             !symbols.insert(map.symbol).second ||
@@ -787,7 +795,9 @@ Result<Operation> decode_field_cell(const InputValue& sources, const InputValue&
                                 source_names[8], source_names[9], source_names[10],
                                 source_names[11], source_names[12]}) ||
         !(exact_fields(parameters, {"mapCatalog"}) ||
-          exact_fields(parameters, {"mapCatalog", "starterLab"})) ||
+          exact_fields(parameters, {"mapCatalog", "starterLab"}) ||
+          exact_fields(parameters, {"mapCatalog", "terminalModels"}) ||
+          exact_fields(parameters, {"mapCatalog", "starterLab", "terminalModels"})) ||
         !exact_fields(outputs, {"cell", "collision", "terrain", "dependencies", "marker",
                                 "modelBank", "textureBank", "model"}))
         return Result<Operation>::failure(invalid("field-cell profile bindings are invalid"));
@@ -867,6 +877,27 @@ Result<Operation> decode_field_cell(const InputValue& sources, const InputValue&
     }
     if (!decode_starter_lab(field(parameters.as_table(), "starterLab"), operation.starter_lab))
         return Result<Operation>::failure(invalid("field-cell starterLab selection is invalid"));
+    if (const InputValue* terminal_value = field(parameters.as_table(), "terminalModels")) {
+        std::vector<const InputValue*> terminal_values;
+        if (!input_array(terminal_value, terminal_values) || terminal_values.empty() ||
+            terminal_values.size() > 64U)
+            return Result<Operation>::failure(invalid("field-cell terminal models are invalid"));
+        for (const InputValue* row : terminal_values) {
+            std::string archive_alias;
+            std::uint32_t member_id = 0;
+            if (row == nullptr || !exact_fields(*row, {"archiveAlias", "memberId"}) ||
+                !input_string(field(row->as_table(), "archiveAlias"), archive_alias) ||
+                !input_u32(field(row->as_table(), "memberId"), member_id))
+                return Result<Operation>::failure(
+                    invalid("field-cell terminal models are invalid"));
+            // Only interior terminal models stamp field cells; other
+            // archives keep their own producer seams.
+            if (archive_alias == "interior_build_models")
+                operation.terminal_model_members.push_back(member_id);
+        }
+        if (operation.terminal_model_members.empty())
+            return Result<Operation>::failure(invalid("field-cell terminal models are invalid"));
+    }
     std::string cell_output_directory;
     const auto read_cell_output = [&](std::string_view role, std::string_view suffix,
                                       SelectorIdOutput& output) {
@@ -1056,25 +1087,40 @@ Result<std::string> encode_field_cell_index(const SourceInventory& inventory) {
     for (const SourceCellMatrix& matrix : inventory.cell_index) {
         std::vector<LiteralValue> cells;
         cells.reserve(matrix.cells.size());
-        for (const SourceCellDescriptor& cell : matrix.cells) {
-            cells.push_back(literal_record(
-                {{"matrixMemberId", literal_number(cell.selector.matrix_member_id)},
-                 {"index", literal_number(cell.selector.index)},
-                 {"x", literal_number(cell.x)},
-                 {"z", literal_number(cell.z)},
-                 {"mapHeaderId", literal_number(cell.map_header_id)},
-                 {"altitude", literal_number(cell.altitude)},
-                 {"landDataMemberId", literal_number(cell.land_data_member_id)},
-                 {"areaDataMemberId", literal_number(cell.area_data_member_id)},
-                 {"file", literal_string("data/generated/field/cells/" +
-                                         std::to_string(cell.selector.matrix_member_id) + "/" +
-                                         std::to_string(cell.selector.index) + "/cell.lua")}}));
+        const auto cell_record = [](const SourceCellDescriptor& cell) {
+            std::vector<std::pair<std::string, LiteralValue>> fields{
+                {"matrixMemberId", literal_number(cell.selector.matrix_member_id)},
+                {"index", literal_number(cell.selector.index)},
+                {"x", literal_number(cell.x)},
+                {"z", literal_number(cell.z)},
+                {"mapHeaderId", literal_number(cell.map_header_id)},
+                {"altitude", literal_number(cell.altitude)},
+                {"landDataMemberId", literal_number(cell.land_data_member_id)},
+                {"areaDataMemberId", literal_number(cell.area_data_member_id)},
+                {"file", literal_string("data/generated/field/cells/" +
+                                        std::to_string(cell.selector.matrix_member_id) + "/" +
+                                        std::to_string(cell.selector.index) + "/cell.lua")}};
+            if (cell.headerless)
+                fields.emplace_back("headerless", literal_boolean(true));
+            if (cell.area_type)
+                fields.emplace_back("areaType", literal_number(*cell.area_type));
+            return literal_record(std::move(fields));
+        };
+        for (const SourceCellDescriptor& cell : matrix.cells)
+            cells.push_back(cell_record(cell));
+        std::vector<std::pair<std::string, LiteralValue>> matrix_fields{
+            {"matrixMemberId", literal_number(matrix.matrix_member_id)},
+            {"width", literal_number(matrix.width)},
+            {"height", literal_number(matrix.height)},
+            {"cells", literal_array(std::move(cells))}};
+        if (!matrix.safari_variants.empty()) {
+            std::vector<LiteralValue> variants;
+            variants.reserve(matrix.safari_variants.size());
+            for (const SourceCellDescriptor& variant : matrix.safari_variants)
+                variants.push_back(cell_record(variant));
+            matrix_fields.emplace_back("safariVariants", literal_array(std::move(variants)));
         }
-        matrices.push_back(
-            literal_record({{"matrixMemberId", literal_number(matrix.matrix_member_id)},
-                            {"width", literal_number(matrix.width)},
-                            {"height", literal_number(matrix.height)},
-                            {"cells", literal_array(std::move(cells))}}));
+        matrices.push_back(literal_record(std::move(matrix_fields)));
     }
     auto literal = literal_record({{"schema", literal_string("g4-field-cell-index-v3")},
                                    {"matrices", literal_array(std::move(matrices))}});
@@ -1165,18 +1211,23 @@ encode_world_catalog(const WorldCatalogOperation& operation, const rom::SourceOw
         } else if (matching.empty()) {
             reason = "no_matching_cell";
         } else {
+            std::vector<std::size_t> usable;
+            for (const std::size_t index : matching)
+                if (matrix.land_data[index] != 0xffffU)
+                    usable.push_back(index);
+            const std::vector<std::size_t>& pool = usable.empty() ? matching : usable;
             double center_x = 0.0;
             double center_z = 0.0;
-            for (const std::size_t index : matching) {
+            for (const std::size_t index : pool) {
                 const std::size_t col = index % matrix.width;
                 const std::size_t row = index / matrix.width;
                 center_x += static_cast<double>(col);
                 center_z += static_cast<double>(row);
             }
-            center_x /= static_cast<double>(matching.size());
-            center_z /= static_cast<double>(matching.size());
+            center_x /= static_cast<double>(pool.size());
+            center_z /= static_cast<double>(pool.size());
             double distance = std::numeric_limits<double>::infinity();
-            for (const std::size_t index : matching) {
+            for (const std::size_t index : pool) {
                 const std::size_t col = index % matrix.width;
                 const std::size_t row = index / matrix.width;
                 const double dx = static_cast<double>(col) - center_x;
@@ -1187,8 +1238,6 @@ encode_world_catalog(const WorldCatalogOperation& operation, const rom::SourceOw
                     distance = candidate;
                 }
             }
-            if (matrix.land_data[chosen] == 0xffffU)
-                reason = "no_land_data";
         }
         if (reason != nullptr) {
             excluded.push_back(literal_record(
@@ -1209,6 +1258,9 @@ encode_world_catalog(const WorldCatalogOperation& operation, const rom::SourceOw
              {"mapSectionNativeId",
               literal_number(static_cast<std::uint32_t>(record.map_section_native_id))},
              {"followMode", literal_string(record.follow_mode)},
+             {"outgoingCalls", literal_boolean(record.outgoing_calls)},
+             {"incomingCalls", literal_boolean(record.incoming_calls)},
+             {"momCallIntroParam", literal_number(record.mom_call_intro_param)},
              {"width", literal_number(matrix.width)},
              {"height", literal_number(matrix.height)},
              {"matrix",
@@ -1228,7 +1280,7 @@ encode_world_catalog(const WorldCatalogOperation& operation, const rom::SourceOw
         by_symbol.emplace_back(record.symbol, literal_number(record.id));
     }
     auto manifest = literal_record(
-        {{"schema", literal_string("g4-world-v1")},
+        {{"schema", literal_string("g4-world-v2")},
          {"maps", literal_array(std::move(maps))},
          {"byId", literal_numeric_record(std::move(by_id))},
          {"bySymbol", literal_record(std::move(by_symbol))},
@@ -1538,10 +1590,13 @@ LiteralValue literal_field_cell_result(const FieldCellResult& cell) {
         transform.reserve(building.transform.size());
         for (double value : building.transform)
             transform.push_back(literal_number(value));
-        buildings.push_back(
-            literal_record({{"placementIndex", literal_number(building.placement_index)},
-                            {"modelKey", literal_string(building.model_key)},
-                            {"transform", literal_array(std::move(transform))}}));
+        std::vector<std::pair<std::string, LiteralValue>> building_fields{
+            {"placementIndex", literal_number(building.placement_index)},
+            {"modelKey", literal_string(building.model_key)},
+            {"transform", literal_array(std::move(transform))}};
+        if (building.semantic_role)
+            building_fields.emplace_back("semanticRole", literal_string(*building.semantic_role));
+        buildings.push_back(literal_record(std::move(building_fields)));
     }
     std::vector<std::pair<std::uint32_t, LiteralValue>> model_keys;
     model_keys.reserve(cell.model_key_of.size());
@@ -1552,14 +1607,18 @@ LiteralValue literal_field_cell_result(const FieldCellResult& cell) {
             std::get_if<FieldCellTextureSrtClip>(&cell.terrain_animations.texture_srt))
         texture_srt = literal_field_cell_animation_clip(*clip);
     auto terrain_animation = literal_record({{"textureSrt", std::move(texture_srt)}});
-    return literal_record(
-        {{"schema", literal_string(cell.schema)},
-         {"matrixMemberId", literal_number(cell.matrix_member_id)},
-         {"index", literal_number(cell.index)},
-         {"x", literal_number(cell.x)},
-         {"z", literal_number(cell.z)},
-         {"mapHeaderId", literal_number(cell.map_header_id)},
-         {"origin", literal_record({{"x", literal_number(cell.origin.x)},
+    std::vector<std::pair<std::string, LiteralValue>> fields{
+        {"schema", literal_string(cell.schema)},
+        {"matrixMemberId", literal_number(cell.matrix_member_id)},
+        {"index", literal_number(cell.index)},
+        {"x", literal_number(cell.x)},
+        {"z", literal_number(cell.z)},
+        {"mapHeaderId", literal_number(cell.map_header_id)}};
+    if (cell.headerless)
+        fields.emplace_back("headerless", literal_boolean(true));
+    fields.insert(
+        fields.end(),
+        {{"origin", literal_record({{"x", literal_number(cell.origin.x)},
                                     {"y", literal_number(cell.origin.y)},
                                     {"z", literal_number(cell.origin.z)}})},
          {"altitude", literal_number(cell.altitude)},
@@ -1580,6 +1639,7 @@ LiteralValue literal_field_cell_result(const FieldCellResult& cell) {
                {"modelExtentTilesZ", literal_number(cell.calibration.model_extent_tiles_z)},
                {"posScale", literal_number(cell.calibration.pos_scale)}})},
          {"modelKeyOf", literal_numeric_record(std::move(model_keys))}});
+    return literal_record(std::move(fields));
 }
 
 LiteralValue literal_bdhc_terrain(const FieldCellSource& source) {
@@ -1776,9 +1836,18 @@ read_field_cell_source(const FieldCellOperation& operation, const rom::SourceOwn
                                          [&selector](const SourceCellDescriptor& candidate) {
                                              return candidate.selector == selector;
                                          });
-    if (descriptor == matrix->cells.end())
+    const auto variant_descriptor =
+        descriptor == matrix->cells.end()
+            ? std::find_if(matrix->safari_variants.begin(), matrix->safari_variants.end(),
+                           [&selector](const SourceCellDescriptor& candidate) {
+                               return candidate.selector == selector;
+                           })
+            : matrix->safari_variants.end();
+    if (descriptor == matrix->cells.end() && variant_descriptor == matrix->safari_variants.end())
         return Result<FieldCellSource>::failure(
             invalid("field-cell selector is absent from source plan"));
+    const bool is_variant = variant_descriptor != matrix->safari_variants.end();
+    const SourceCellDescriptor& active_descriptor = is_variant ? *variant_descriptor : *descriptor;
     const auto first_map =
         std::find_if(operation.map_catalog.begin(), operation.map_catalog.end(),
                      [&selector](const SourceMapRecord& candidate) {
@@ -1793,33 +1862,37 @@ read_field_cell_source(const FieldCellOperation& operation, const rom::SourceOwn
     auto decoded_matrix = map::decode_map_matrix(matrix_member.value()->bytes(), first_map->id);
     if (!decoded_matrix)
         return Result<FieldCellSource>::failure(decoded_matrix.error());
-    if (selector.index >= decoded_matrix.value().cells.size())
+    const std::uint32_t slot_index =
+        is_variant ? active_descriptor.z * decoded_matrix.value().width + active_descriptor.x
+                   : selector.index;
+    if (slot_index >= decoded_matrix.value().cells.size())
         return Result<FieldCellSource>::failure(
             invalid("field-cell selector is outside the source matrix"));
-    const map::MatrixCell& cell = decoded_matrix.value().cells[selector.index];
-    if (cell.index != descriptor->selector.index || cell.x != descriptor->x ||
-        cell.z != descriptor->z || cell.map_header_id != descriptor->map_header_id ||
-        cell.altitude != descriptor->altitude ||
-        cell.land_data_member_id != descriptor->land_data_member_id)
+    const map::MatrixCell& cell = decoded_matrix.value().cells[slot_index];
+    if (cell.x != active_descriptor.x || cell.z != active_descriptor.z ||
+        cell.map_header_id != active_descriptor.map_header_id ||
+        cell.altitude != active_descriptor.altitude ||
+        (!is_variant && cell.land_data_member_id != active_descriptor.land_data_member_id) ||
+        (!is_variant && cell.index != active_descriptor.selector.index))
         return Result<FieldCellSource>::failure(
             invalid("field-cell source matrix disagrees with the source-plan descriptor"));
     const auto header = std::find_if(operation.map_catalog.begin(), operation.map_catalog.end(),
-                                     [&descriptor](const SourceMapRecord& candidate) {
-                                         return candidate.id == descriptor->map_header_id;
+                                     [&active_descriptor](const SourceMapRecord& candidate) {
+                                         return candidate.id == active_descriptor.map_header_id;
                                      });
     if (header == operation.map_catalog.end() ||
-        header->area_data_member_id != descriptor->area_data_member_id)
+        header->area_data_member_id != active_descriptor.area_data_member_id)
         return Result<FieldCellSource>::failure(
             invalid("field-cell source-plan area-data identity disagrees with the profile"));
     auto area_member = rom::read_narc_member(source, operation.source_paths[1],
-                                             descriptor->area_data_member_id, accounting);
+                                             active_descriptor.area_data_member_id, accounting);
     if (!area_member)
         return Result<FieldCellSource>::failure(area_member.error());
     auto area = map::decode_area_data(area_member.value()->bytes());
     if (!area)
         return Result<FieldCellSource>::failure(area.error());
     auto land_member = rom::read_narc_member(source, operation.source_paths[3],
-                                             descriptor->land_data_member_id, accounting);
+                                             active_descriptor.land_data_member_id, accounting);
     if (!land_member)
         return Result<FieldCellSource>::failure(land_member.error());
     auto land = map::decode_land_data(land_member.value()->bytes());
@@ -1837,8 +1910,8 @@ read_field_cell_source(const FieldCellOperation& operation, const rom::SourceOwn
     if (!textures)
         return Result<FieldCellSource>::failure(textures.error());
     return Result<FieldCellSource>::success(FieldCellSource{
-        *descriptor, std::move(area).value(), std::move(land).value(), std::move(terrain).value(),
-        std::move(texture_source), std::move(textures).value()});
+        active_descriptor, std::move(area).value(), std::move(land).value(),
+        std::move(terrain).value(), std::move(texture_source), std::move(textures).value()});
 }
 
 } // namespace
@@ -1870,8 +1943,10 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
         field_cell_operation.texture_bank_directory, field_cell_operation.texture_bank_suffix);
     if (!central_model)
         return Result<PreparedArtifact>::failure(central_model.error());
+    const bool is_variant = source_cell.value().descriptor.area_type.has_value();
     std::map<std::uint32_t, BuiltBuildingModel> building_models;
-    for (const map::BuildingPlacement& placement : source_cell.value().land.buildings) {
+    for (const map::BuildingPlacement& placement :
+         is_variant ? std::vector<map::BuildingPlacement>{} : source_cell.value().land.buildings) {
         if (building_models.contains(placement.model_member_id))
             continue;
         auto building =
@@ -1966,6 +2041,7 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
         source_cell.value().descriptor.x,
         source_cell.value().descriptor.z,
         source_cell.value().descriptor.map_header_id,
+        source_cell.value().descriptor.headerless,
         FieldCellOrigin{source_cell.value().descriptor.x * 32U,
                         static_cast<double>(source_cell.value().descriptor.altitude) / 2.0,
                         source_cell.value().descriptor.z * 32U},
@@ -2006,9 +2082,16 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
     for (auto& [member_id, building] : building_models) {
         cell.model_key_of.emplace(member_id, building.key);
         for (const map::BuildingPlacement& placement : source_cell.value().land.buildings) {
-            if (placement.model_member_id == member_id)
+            if (placement.model_member_id == member_id) {
+                const bool is_terminal =
+                    source_cell.value().area.area_type_raw == 0U &&
+                    std::find(field_cell_operation.terminal_model_members.begin(),
+                              field_cell_operation.terminal_model_members.end(),
+                              member_id) != field_cell_operation.terminal_model_members.end();
                 cell.building_instances.push_back(FieldCellBuildingInstance{
-                    placement.index, building.key, building_transform(placement)});
+                    placement.index, building.key, building_transform(placement),
+                    is_terminal ? std::optional<std::string>("pc_terminal") : std::nullopt});
+            }
         }
         model_shas.push_back(literal_record({{"memberId", literal_number(member_id)},
                                              {"sha1", literal_string(building.source_sha1)}}));
@@ -2242,10 +2325,13 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
         transform.reserve(building.transform.size());
         for (double value : building.transform)
             transform.push_back(literal_number(value));
-        building_values.push_back(
-            literal_record({{"placementIndex", literal_number(building.placement_index)},
-                            {"modelKey", literal_string(building.model_key)},
-                            {"transform", literal_array(std::move(transform))}}));
+        std::vector<std::pair<std::string, LiteralValue>> building_fields{
+            {"placementIndex", literal_number(building.placement_index)},
+            {"modelKey", literal_string(building.model_key)},
+            {"transform", literal_array(std::move(transform))}};
+        if (building.semantic_role)
+            building_fields.emplace_back("semanticRole", literal_string(*building.semantic_role));
+        building_values.push_back(literal_record(std::move(building_fields)));
     }
     std::vector<LiteralValue> neighbor_values;
     for (std::size_t i = 1; i < topology.value().cells.size(); ++i) {

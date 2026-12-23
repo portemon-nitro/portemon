@@ -18,7 +18,6 @@
 
 local NB = require("tests.support.NitroBuilder")
 local TF = require("tests.support.TextureFixtures")
-local Nsbtx = require("libs.nds.src.nitro.g3d.Nsbtx")
 
 local Tex0Fixture = {}
 
@@ -154,11 +153,6 @@ end
 function Tex0Fixture.btx0(opts)
   -- NitroBuilder.file re-emits the 8-byte block header the block already has.
   return NB.file("BTX0", { { magic = "TEX0", body = Tex0Fixture.block(opts):sub(9) } })
-end
-
--- The bare fixture already decoded, ready to hand to MaterialCompiler.
-function Tex0Fixture.pack(opts)
-  return assert(Nsbtx.decodeTex0(Tex0Fixture.block(opts)))
 end
 
 return Tex0Fixture

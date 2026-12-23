@@ -114,7 +114,7 @@ end
 -- native cartridge parser): the Lua oracle ignores the byte-order field, so
 -- the same patched bytes serve both paths.
 local function nativeNarc(bytes)
-  return bytes:sub(1, 4) .. string.char(0xFF, 0xFE) .. bytes:sub(7)
+  return bytes:sub(1, 4) .. string.char(0xFE, 0xFF) .. bytes:sub(7)
 end
 
 -- Dense member list of `count` members with sparse overrides. Unlisted
@@ -176,7 +176,7 @@ end
 -- zero-based message id to code-unit array). Encoded through the shared
 -- test encoder so both bank decoders and tokenizers agree.
 local function messageBank(count, special)
-  local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
+  local FieldMessageBank = require("romdump.src.build.recipes.support.FieldMessageBank")
   local messages = {}
   for index = 1, count do
     messages[index] = special and special[index - 1] or { 0xFFFF }

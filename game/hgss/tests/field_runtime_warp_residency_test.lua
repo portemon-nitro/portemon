@@ -14,7 +14,6 @@ local MapSceneLoader = require("libs.hgss.src.presentation.MapSceneLoader")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
 local CollisionFixture = require("tests.support.CollisionFixture")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
-local ResidentCache = require("libs.storage.src.ResidentCache")
 local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
@@ -483,7 +482,11 @@ local function warpSceneCache()
   }
   local references = {}
   for path, bytes in pairs(blob) do
-    local packed = ResidentCache.pack(love.data.newByteData(bytes), path)
+    local packed = require("tests.support.CompressedCacheFixture").blob(
+      { generationId = "warp-rollback-fixture" },
+      path,
+      bytes
+    )
     references[path] = {
       path = path,
       sourceId = "base:warp-rollback-fixture",

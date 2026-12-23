@@ -45,7 +45,7 @@ local function archiveBytes(count, defaultMember, overrides)
     members[memberId + 1] = overrides[memberId] or defaultMember
   end
   local archive = require("tests.support.NarcBuilder").build(members)
-  return archive:sub(1, 4) .. string.char(0xFF, 0xFE) .. archive:sub(7)
+  return archive:sub(1, 4) .. string.char(0xFE, 0xFF) .. archive:sub(7)
 end
 
 local function lz11Literal(bytes)
@@ -123,7 +123,7 @@ function FieldEffectsRomFixture.build(soundArchive)
   local G2dBankFixture = require("tests.support.G2dBankFixture")
   local AnimationFixture = require("tests.support.AnimationFixture")
   local LandDataBuilder = require("tests.support.LandDataBuilder")
-  local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+  local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
   local HgssArchives = require("romdump.src.config.HgssArchives")
   local FieldEffects = require("romdump.src.config.FieldEffects")
 

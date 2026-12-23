@@ -289,8 +289,12 @@ Result<Operation> decode_building_model(const InputValue& sources, const InputVa
     {
         const InputValue* record = field(parameter_table, "mapRecord");
         std::uint32_t section_id = 0;
-        if (!exact_fields(*record, {"id", "symbol", "mapCode", "matrixMemberId", "areaDataMemberId",
-                                    "mapSection", "mapSectionNativeId", "followMode"}) ||
+        if (!optional_fields(*record,
+                             {"id", "symbol", "mapCode", "matrixMemberId", "areaDataMemberId",
+                              "mapSection", "mapSectionNativeId", "followMode", "momCallIntroParam",
+                              "outgoingCalls", "incomingCalls"},
+                             {"id", "symbol", "mapCode", "matrixMemberId", "areaDataMemberId",
+                              "mapSection", "mapSectionNativeId", "followMode"}) ||
             !input_u32(field(record->as_table(), "id"), operation.map_record.id) ||
             !input_string(field(record->as_table(), "symbol"), operation.map_record.symbol) ||
             operation.map_record.symbol.empty() ||

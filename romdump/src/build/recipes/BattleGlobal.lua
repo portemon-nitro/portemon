@@ -133,7 +133,7 @@ function BattleGlobal.families(version)
     return HgssArchives.resolve(symbol, version.id).path
   end
   local function member(archiveSymbol, memberId)
-    return { kind = "narc_member", path = archivePath(archiveSymbol), memberId = memberId }
+    return { kind = "narc_member", path = archivePath(archiveSymbol), memberId = memberId, lz10 = "auto" }
   end
   local function romFile(symbol)
     return { kind = "rom_file", path = archivePath(symbol) }
@@ -236,6 +236,27 @@ function BattleGlobal.families(version)
     size = "normal",
   })
 
+  -- The frame screen stages cleared over every target button; each
+  -- hit button draws its own frame back over the cleared rectangle.
+  local function targetClearEdits()
+    local edits = {}
+    local buttonSource = Sources.TARGET_BUTTONS
+    for _, button in ipairs(buttonSource.empty) do
+      for tileY = button.top, button.bottom do
+        for tileX = button.left, button.right do
+          edits[#edits + 1] = {
+            index = tileY * 32 + tileX,
+            tile = buttonSource.clearTile,
+            palette = 0,
+            flipH = false,
+            flipV = false,
+          }
+        end
+      end
+    end
+    return edits
+  end
+
   -- Menus: one grouped multi-render job over every composition screen
   -- and feedback patch, each with its identity source-index sidecar.
   do
@@ -253,7 +274,13 @@ function BattleGlobal.families(version)
         local screenMember = group.members[feedback.screenIndex]
         local screenName = group.names[feedback.screenIndex]
         for _, button in ipairs(feedback.buttons) do
-          for state, offset in pairs(feedback.states) do
+          local stateKeys = {}
+          for state in pairs(feedback.states) do
+            stateKeys[#stateKeys + 1] = state
+          end
+          table.sort(stateKeys)
+          for _, state in ipairs(stateKeys) do
+            local offset = feedback.states[state]
             renders[#renders + 1] = {
               key = screenName .. "-" .. button.id:gsub("[^%w]+", "-"):gsub("%-+$", "") .. "-" .. state,
               screen = member(LOWER, screenMember),
@@ -262,6 +289,44 @@ function BattleGlobal.families(version)
               sourceIndex = { paletteBase = 0 },
             }
           end
+        end
+      end
+      if group.groupKey == "target" then
+        local buttonSource = Sources.TARGET_BUTTONS
+        local frameName = group.names[buttonSource.frameScreenIndex]
+        renders[#renders + 1] = {
+          key = frameName .. "-cleared",
+          screen = member(LOWER, group.members[buttonSource.frameScreenIndex]),
+          edits = targetClearEdits(),
+          sourceIndex = { paletteBase = 0 },
+        }
+        for _, button in ipairs(buttonSource.empty) do
+          local slug = button.id:gsub("[^%w]+", "-")
+          renders[#renders + 1] = {
+            key = "menu-target-empty-" .. slug,
+            screen = member(LOWER, group.members[buttonSource.buttonScreenIndex]),
+            region = rectRegion(button),
+            paletteOverlay = member(LOWER, ROLES.lowerPalette),
+            paletteLoads = {
+              { source = buttonSource.emptyBank * 16, colors = 16, dest = button.bank * 16 },
+            },
+            sourceIndex = { paletteBase = 0 },
+          }
+          renders[#renders + 1] = {
+            key = "menu-target-frame-" .. slug,
+            screen = member(LOWER, group.members[buttonSource.frameScreenIndex]),
+            region = rectRegion(button),
+            sourceIndex = { paletteBase = 0 },
+          }
+        end
+        for _, link in ipairs(buttonSource.links) do
+          renders[#renders + 1] = {
+            key = "menu-target-link-" .. link.id:gsub("[^%w]+", "-"),
+            screen = member(LOWER, group.members[buttonSource.frameScreenIndex]),
+            edits = rectOffsetEdits(link, buttonSource.linkTile, 32),
+            region = rectRegion(link),
+            sourceIndex = { paletteBase = 0 },
+          }
         end
       end
     end
@@ -293,15 +358,21 @@ function BattleGlobal.families(version)
         for backgroundId = 0, 17 do
           local background = Sources.BACKGROUNDS[backgroundId + 1]
           local dashed = background:gsub("_", "-")
+          local clearedEdits = group.groupKey == "target"
+              and index == Sources.TARGET_BUTTONS.frameScreenIndex
+              and targetClearEdits()
+            or nil
           renders[#renders + 1] = {
             key = name .. "-" .. dashed,
             screen = member(LOWER, memberId),
+            edits = clearedEdits,
             paletteOverlay = member(LOWER, Sources.lowerBasePaletteMember(backgroundId)),
             paletteLoads = { { source = 0, colors = 16, dest = 0, fromAlternate = true } },
           }
           renders[#renders + 1] = {
             key = name .. "-touch-" .. dashed,
             screen = member(LOWER, memberId),
+            edits = clearedEdits,
             paletteOverlay = member(LOWER, Sources.lowerTouchPaletteMember(backgroundId)),
             paletteLoads = { { source = 8, colors = 8, dest = 8, fromAlternate = true } },
           }
@@ -343,7 +414,8 @@ function BattleGlobal.families(version)
       local button = feedback.buttons[slot + 1]
       local bank = buttonSource.firstBank + slot
       for _, typeRow in ipairs(typeOrder) do
-        for state, offset in pairs({ normal = 0, pressed = feedback.states.pressed }) do
+        for _, stateRow in ipairs({ { "normal", 0 }, { "pressed", feedback.states.pressed } }) do
+          local state, offset = stateRow[1], stateRow[2]
           renders[#renders + 1] = {
             key = "menu-fight-move-" .. slot .. "-" .. typeRow.typeKey .. "-" .. state,
             edits = rectOffsetEdits(button, offset, 32),
@@ -450,6 +522,14 @@ function BattleGlobal.families(version)
       mainObj = true,
     },
     {
+      name = "hud-safari",
+      role = ROLES.safariHud,
+      paletteMember = ROLES.safariHudPalette,
+      image = "hud-safari-chars",
+      sourceBase = Sources.MAIN_OBJ_PALETTE_BASE.safariHud,
+      mainObj = true,
+    },
+    {
       name = "arrow",
       role = ROLES.arrow,
       paletteMember = ROLES.lowerObjPalette,
@@ -550,6 +630,46 @@ function BattleGlobal.families(version)
     outputs = {},
     size = "normal",
   })
+  -- Safari projectile flight/landed cell sets (staged color rasters
+  -- only; no palette banks or source indices ride these roles).
+  for _, projectileKey in ipairs({ "bait", "mud" }) do
+    local projectile = Sources.SAFARI_PROJECTILES[projectileKey]
+    for _, clip in ipairs({ { name = "flight", sequenceId = 0 }, { name = "landed", sequenceId = 1 } }) do
+      addLeaf({
+        name = "battle-global.safari-projectile-" .. projectileKey .. "-" .. clip.name,
+        operation = "nitro.g2d.animation",
+        sources = {
+          character = member(SCENE, projectile.characterMember),
+          palette = member(SCENE, projectile.paletteMember),
+          cells = member(SCENE, projectile.cellMember),
+          animation = member(SCENE, projectile.animationMember),
+        },
+        parameters = { sequenceId = clip.sequenceId, pixelsSha1 = true },
+        outputs = {
+          frames = {
+            kind = "id",
+            directory = BattlePresentationCache.assetDir()
+              .. "/safari-projectile-"
+              .. projectileKey
+              .. "-"
+              .. clip.name
+              .. "-",
+            suffix = ".g4im",
+            minDigits = 1,
+          },
+        },
+        size = "normal",
+      })
+    end
+  end
+  addLeaf({
+    name = "battle-global.palette-safari-hud",
+    operation = "nitro.g2d.palette",
+    sources = { palette = member(SCENE, ROLES.safariHudPalette) },
+    parameters = { banks = { 0 }, allEntries = true },
+    outputs = {},
+    size = "normal",
+  })
   addLeaf({
     name = "battle-global.palette-lower-obj",
     operation = "nitro.g2d.palette",
@@ -606,7 +726,7 @@ function BattleGlobal.families(version)
     addLeaf({
       name = name,
       operation = "nitro.g2d.catalog_resource",
-      sources = { archive = romFile(archiveSymbol) },
+      sources = { archive = { kind = "rom_file", path = archivePath(archiveSymbol), lz10 = "auto" } },
       parameters = { selections = selections },
       outputs = {
         resources = {
@@ -665,6 +785,28 @@ function BattleGlobal.families(version)
       SCENE,
       layoutSelections("bug-contest", Sources.MENU_LAYOUT_RESOURCES.bugContest)
     )
+    -- Bug-contest net/sport-ball sprite frames: each source sequence
+    -- is a single cell frame staged beside the decoded catalog
+    -- records; the renderer paints it at the sprite anchor plus the
+    -- cell offset (oracle BattleInput_CreateBugContestGraphics).
+    local bugContest = Sources.MENU_LAYOUT_RESOURCES.bugContest
+    for _, role in ipairs({ "bugNet", "sportBall" }) do
+      local sprite = Sources.BUG_CONTEST_SPRITES[role]
+      local slice = role == "bugNet" and "menu-bug-contest-bug-net" or "menu-bug-contest-sport-ball"
+      addLeaf({
+        name = "battle-global.bug-contest-sprite-" .. role,
+        operation = "nitro.g2d.animation",
+        sources = {
+          character = member(bugContest.character.archive, bugContest.character.memberId),
+          palette = member(bugContest.palette.archive, bugContest.palette.memberId),
+          cells = member(bugContest.cell.archive, bugContest.cell.memberId),
+          animation = member(bugContest.animation.archive, bugContest.animation.memberId),
+        },
+        parameters = { sequenceId = sprite.animation, frameIds = { 0 }, pixelsSha1 = true },
+        outputs = { atlas = imageFile(slice) },
+        size = "normal",
+      })
+    end
   end
   -- HUD cell banks (normalized like decodeTriple) in one grouped job.
   do
@@ -682,7 +824,7 @@ function BattleGlobal.families(version)
     addLeaf({
       name = "battle-global.catalog-hud-cells",
       operation = "nitro.g2d.catalog_resource",
-      sources = { archive = romFile(SCENE) },
+      sources = { archive = { kind = "rom_file", path = archivePath(SCENE), lz10 = "auto" } },
       parameters = { selections = selections },
       outputs = {},
       size = "normal",
@@ -796,7 +938,7 @@ function BattleGlobal.families(version)
   -- Wild cell grid orders: a pure config payload at its
   -- content-addressed path.
   do
-    local Hashing = require("romdump.src.digest.Hashing")
+    local Hashing = require("romdump.src.build.Hashing")
     local orders = Sources.WILD_CELL_GRID_ORDERS
     local ordersKey = "transition/data/wild-cell-grid-orders/" .. Hashing.sha1hex(Hashing.hashLua(orders))
     addLeaf({
@@ -1099,17 +1241,32 @@ function BattleGlobal.families(version)
         size = "normal",
       })
     end
+    local bagWindowKeys = {}
     for entryKey in pairs(Sources.BAG_WINDOWS) do
+      bagWindowKeys[#bagWindowKeys + 1] = entryKey
+    end
+    table.sort(bagWindowKeys)
+    for _, entryKey in ipairs(bagWindowKeys) do
       if type(Sources.BAG_WINDOWS[entryKey]) == "table" then
         overlayLeaf("battle-global.bag-window-" .. entryKey, Sources.BAG_WINDOWS, entryKey)
       end
     end
+    local bagHitboxKeys = {}
     for entryKey in pairs(Sources.BAG_HITBOXES) do
+      bagHitboxKeys[#bagHitboxKeys + 1] = entryKey
+    end
+    table.sort(bagHitboxKeys)
+    for _, entryKey in ipairs(bagHitboxKeys) do
       if type(Sources.BAG_HITBOXES[entryKey]) == "table" then
         overlayLeaf("battle-global.bag-hitbox-" .. entryKey, Sources.BAG_HITBOXES, entryKey)
       end
     end
+    local bagEntryKeys = {}
     for entryKey in pairs(Sources.BAG_ITEM_ENTRY_IDS) do
+      bagEntryKeys[#bagEntryKeys + 1] = entryKey
+    end
+    table.sort(bagEntryKeys)
+    for _, entryKey in ipairs(bagEntryKeys) do
       if type(Sources.BAG_ITEM_ENTRY_IDS[entryKey]) == "table" then
         overlayLeaf("battle-global.bag-entry-" .. entryKey, Sources.BAG_ITEM_ENTRY_IDS, entryKey)
       end
@@ -1233,7 +1390,7 @@ function BattleGlobal.families(version)
     addLeaf({
       name = "battle-global.catalog-variant-palettes",
       operation = "nitro.g2d.catalog_resource",
-      sources = { archive = romFile(LOWER) },
+      sources = { archive = { kind = "rom_file", path = archivePath(LOWER), lz10 = "auto" } },
       parameters = { selections = selections },
       outputs = {},
       size = "normal",
@@ -1248,9 +1405,9 @@ end
 -- transition route normalization, semantic coverage closure, intro
 -- music selection, provenance roles).
 local Errors = require("libs.errors.src.Errors")
-local Hashing = require("romdump.src.digest.Hashing")
+local Hashing = require("romdump.src.build.Hashing")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
-local TrainerCatalogCompiler = require("romdump.src.digest.battle.TrainerCatalogCompiler")
+local TrainerCatalogCompiler = require("romdump.src.build.recipes.support.TrainerCatalogCompiler")
 
 local TRANSITION_ROUTE_GROUPS = Sources.TRANSITION_ROUTE_GROUPS
 local TRANSITION_FAMILY_CONTEXT = Sources.TRANSITION_FAMILY_CONTEXT
@@ -1304,7 +1461,8 @@ local function normalizeMenuRoute(route, textSet, menuLayouts, resourceCatalog)
     resources = {},
   }
   local function addLayoutResources(layout)
-    for _, resource in pairs(layout) do
+    for _, key in ipairs(sortedKeys(layout)) do
+      local resource = layout[key]
       if type(resource) == "string" and resourceCatalog[resource] ~= nil then
         normalized.resources[#normalized.resources + 1] = resource
       end
@@ -1649,7 +1807,13 @@ end
 
 local function compileTransitionRoutes(sourceResources)
   local routes = {}
-  for selector, sourceRoute in pairs(Sources.TRANSITION_SELECTOR_ROUTES) do
+  local selectors = {}
+  for selector in pairs(Sources.TRANSITION_SELECTOR_ROUTES) do
+    selectors[#selectors + 1] = selector
+  end
+  table.sort(selectors)
+  for _, selector in ipairs(selectors) do
+    local sourceRoute = Sources.TRANSITION_SELECTOR_ROUTES[selector]
     local route, resourceSet, contextSet = normalizeTransitionRoute(sourceRoute, selector, sourceResources)
     local prior = routes[sourceRoute.key]
     if prior ~= nil then
@@ -1863,6 +2027,11 @@ local function collectMessageClosure(sources, closure, value, visited)
     end
   end
 end
+
+---@class BattleSemanticClosure
+---@field resources table<string, boolean>
+---@field messages table<string, boolean>
+---@field routes table<string, boolean>
 
 local function semanticRootClosure(sources, root)
   ---@type BattleSemanticClosure
@@ -2142,7 +2311,7 @@ end
 
 local Rgb555 = require("libs.codec.src.Rgb555")
 local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
-local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokenizer")
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
 
 local function bundleLiteral(value)
   local valueType = type(value)
@@ -2390,6 +2559,43 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   local command = compileMenu(MENU_GROUPS[1])
   local moves = compileMenu(MENU_GROUPS[2])
   local target = compileMenu(MENU_GROUPS[3])
+  do
+    local buttonSource = Sources.TARGET_BUTTONS
+    local function patchRecord(key, rect)
+      local patch = assert(menusByKey[key], "menu target patch carries " .. key)
+      registerImage(patch.path, patch.width, patch.height, patch.pixelsSha1)
+      return {
+        image = patch.path,
+        x = rect.left * 8,
+        y = rect.top * 8,
+        width = patch.width,
+        height = patch.height,
+        sourceIndices = sourceIndexRecord(patch, "subBg"),
+      }
+    end
+    local cleared = assert(
+      menusByKey[MENU_GROUPS[3].names[buttonSource.frameScreenIndex] .. "-cleared"],
+      "menu target frame screen stages cleared"
+    )
+    registerImage(cleared.path, cleared.width, cleared.height, cleared.pixelsSha1)
+    local frameEntry = target.screens[buttonSource.frameScreenIndex]
+    frameEntry.image = cleared.path
+    frameEntry.sourceIndices = sourceIndexRecord(cleared, "subBg")
+    local empty = {}
+    for _, button in ipairs(buttonSource.empty) do
+      empty[button.id] = patchRecord("menu-target-empty-" .. button.id:gsub("[^%w]+", "-"), button)
+    end
+    target.screens[buttonSource.buttonScreenIndex].targetButtons = { empty = empty }
+    local frames = {}
+    for _, button in ipairs(buttonSource.empty) do
+      frames[button.id] = patchRecord("menu-target-frame-" .. button.id:gsub("[^%w]+", "-"), button)
+    end
+    local links = {}
+    for _, link in ipairs(buttonSource.links) do
+      links[link.id] = patchRecord("menu-target-link-" .. link.id:gsub("[^%w]+", "-"), link)
+    end
+    target.screens[buttonSource.frameScreenIndex].targetButtons = { frames = frames, links = links }
+  end
   local twoOption = compileMenu(MENU_GROUPS[4])
 
   -- Move-type buttons from the scan-backed grouped job.
@@ -2572,6 +2778,13 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       plane = "mainObj",
       mainObj = true,
     },
+    {
+      name = "hud-safari",
+      paletteLeaf = "safari-hud",
+      sourceBase = Sources.MAIN_OBJ_PALETTE_BASE.safariHud,
+      plane = "mainObj",
+      mainObj = true,
+    },
     { name = "arrow", paletteLeaf = "lower-obj" },
     {
       name = "cursor",
@@ -2614,6 +2827,30 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       for animIndex, sequence in ipairs(metaSequences("battle-global.gauge-" .. index .. "-meta")) do
         section.animations[animIndex] = summarizeMeta(sequence)
       end
+    end
+  end
+  local safariProjectiles = {}
+  for _, projectileKey in ipairs({ "bait", "mud" }) do
+    safariProjectiles[projectileKey] = {}
+    for _, clipName in ipairs({ "flight", "landed" }) do
+      local leafResult = result("battle-global.safari-projectile-" .. projectileKey .. "-" .. clipName)
+      local frames = {}
+      for index, frame in ipairs(leafResult.frames) do
+        registerImage(frame.path, frame.width, frame.height, frame.pixelsSha1)
+        frames[index] = {
+          drawableKey = "safari-projectile:" .. projectileKey .. ":" .. clipName .. ":" .. frame.frameId,
+          image = frame.path,
+          width = frame.width,
+          height = frame.height,
+          durationTicks = frame.duration,
+        }
+      end
+      assert(#frames >= 1, "safari projectile " .. projectileKey .. " " .. clipName .. " exposes cells")
+      safariProjectiles[projectileKey][clipName] = {
+        playMode = leafResult.playMode,
+        loopStartFrameIdx = leafResult.loopStartFrameIdx,
+        frames = frames,
+      }
     end
   end
   local doublesHud = {
@@ -2992,12 +3229,30 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       Sources.MENU_LAYOUT_RESOURCES.bugContest,
       catalogByKey("battle-global.catalog-layouts-scene")
     )
+    local bugContestSprites = {}
+    for _, role in ipairs({ "bugNet", "sportBall" }) do
+      local spriteSource = Sources.BUG_CONTEST_SPRITES[role]
+      local spriteResult = result("battle-global.bug-contest-sprite-" .. role)
+      assert(#spriteResult.frames == 1, "bug contest " .. role .. " sequence carries its single source frame")
+      local frame = spriteResult.frames[1]
+      registerImage(frame.path, frame.width, frame.height, frame.pixelsSha1)
+      bugContestSprites[role] = {
+        x = spriteSource.x,
+        y = spriteSource.y,
+        palette = spriteSource.palette,
+        animation = spriteSource.animation,
+        image = frame.path,
+        width = frame.width,
+        height = frame.height,
+        offset = { x = frame.originX, y = frame.originY },
+      }
+    end
     menuLayouts.bugContest = {
       character = bugKeys.character,
       palette = bugKeys.palette,
       cell = bugKeys.cell,
       animation = bugKeys.animation,
-      sprites = Sources.BUG_CONTEST_SPRITES,
+      sprites = bugContestSprites,
     }
   end
 
@@ -3575,8 +3830,10 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
         layers = menuLayers,
       },
     },
+    safariProjectiles = safariProjectiles,
     hud = {
       player = hudSections["hud-player"],
+      safari = hudSections["hud-safari"],
       enemy = hudSections["hud-enemy"],
       doubles = doublesHud,
       arrow = hudSections.arrow,
@@ -3586,6 +3843,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       terrain = terrainHud,
       roles = {
         player = "hud/player",
+        safari = "hud/safari",
         enemy = "hud/enemy",
         playerLeft = "hud/doubles/player-left",
         playerRight = "hud/doubles/player-right",

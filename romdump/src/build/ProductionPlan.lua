@@ -16,6 +16,8 @@ local ProductionPlan = {}
 ---@field adopted table<string, unknown>
 ---@field adoptedResults table<string, unknown>
 ---@field summaryBankIds integer[]?
+---@field _payloadFetcher (fun(jobRef: table<string, unknown>): table<string, unknown>?))?
+---@field _generationId string?
 ---@field scopes fun(self: ProductionPlanInstance): PortemonRuntimeScopes?, table<string, unknown>[]?
 ---@field validate fun(self: ProductionPlanInstance, cacheFs: CacheFs, jobRef: table<string, unknown>): boolean, string?
 local Plan = {}
@@ -25,6 +27,14 @@ local FAMILIES = PlanRegistries.FAMILIES
 local MART_REQUIRED_NAMES = PlanRegistries.MART_REQUIRED_NAMES
 local PARTY_REQUIRED_NAMES = PlanRegistries.PARTY_REQUIRED_NAMES
 local BANK_REQUIRED_NAMES = PlanRegistries.BANK_REQUIRED_NAMES
+local ALPH_INSCRIPTION_REQUIRED_NAMES = PlanRegistries.ALPH_INSCRIPTION_REQUIRED_NAMES
+local ALPH_PUZZLE_REQUIRED_NAMES = PlanRegistries.ALPH_PUZZLE_REQUIRED_NAMES
+local BERRY_POTS_REQUIRED_NAMES = PlanRegistries.BERRY_POTS_REQUIRED_NAMES
+local BUG_CONTEST_SWAP_REQUIRED_NAMES = PlanRegistries.BUG_CONTEST_SWAP_REQUIRED_NAMES
+local UNOWN_REPORT_REQUIRED_NAMES = PlanRegistries.UNOWN_REPORT_REQUIRED_NAMES
+local VOLTORB_FLIP_REQUIRED_NAMES = PlanRegistries.VOLTORB_FLIP_REQUIRED_NAMES
+local SAFARI_OBJECT_MODEL_REQUIRED_NAMES = PlanRegistries.SAFARI_OBJECT_MODEL_REQUIRED_NAMES
+local POKEWALKER_REQUIRED_NAMES = PlanRegistries.POKEWALKER_REQUIRED_NAMES
 local SUMMARY_LEAF_NAMES = PlanRegistries.SUMMARY_LEAF_NAMES
 local summaryLeafRefs = PlanRegistries.summaryLeafRefs
 local EASY_CHAT_LEAF_NAMES = PlanRegistries.EASY_CHAT_LEAF_NAMES
@@ -78,6 +88,14 @@ local pokegearLeafRefs = PlanRegistries.pokegearLeafRefs
 local martLeafRefs = PlanRegistries.martLeafRefs
 local partyLeafRefs = PlanRegistries.partyLeafRefs
 local bankLeafRefs = PlanRegistries.bankLeafRefs
+local alphInscriptionLeafRefs = PlanRegistries.alphInscriptionLeafRefs
+local alphPuzzleLeafRefs = PlanRegistries.alphPuzzleLeafRefs
+local berryPotsLeafRefs = PlanRegistries.berryPotsLeafRefs
+local bugContestSwapLeafRefs = PlanRegistries.bugContestSwapLeafRefs
+local unownReportLeafRefs = PlanRegistries.unownReportLeafRefs
+local voltorbFlipLeafRefs = PlanRegistries.voltorbFlipLeafRefs
+local safariObjectModelLeafRefs = PlanRegistries.safariObjectModelLeafRefs
+local pokewalkerLeafRefs = PlanRegistries.pokewalkerLeafRefs
 local bankSpriteRefs = PlanRegistries.bankSpriteRefs
 local fieldEntryLeafRefs = PlanRegistries.fieldEntryLeafRefs
 local cutInBannerLeafRefs = PlanRegistries.cutInBannerLeafRefs
@@ -175,6 +193,9 @@ function Plan:profile(luaDigest, assetContract)
       mapSection = record.mapSection,
       mapSectionNativeId = record.mapSectionNativeId,
       followMode = record.followMode,
+      momCallIntroParam = record.momCallIntroParam,
+      outgoingCalls = record.outgoingCalls,
+      incomingCalls = record.incomingCalls,
     }
   end
   local scriptNames = {}
@@ -496,8 +517,6 @@ end
 
 -- Drop this settled root's finalize-consumer claim on each dependency;
 -- a leaf payload prunes only when its last consumer finalize submitted.
----@param rootRef table<string, unknown>
----@param dependencies table<string, unknown>[]
 -- Finalize tables memoize per ref only until their job submits; after
 -- submission the native owner holds the payload and re-expansions fetch
 -- leaf results on demand again.
@@ -508,6 +527,8 @@ function Plan:dropFinalizeCache(jobRef)
   end
 end
 
+---@param rootRef table<string, unknown>
+---@param dependencies table<string, unknown>[]
 function Plan:releaseFinalizeConsumers(rootRef, dependencies)
   if not self._finalizeConsumersPrecomputed then
     self._finalizeConsumersPrecomputed = true
@@ -534,6 +555,14 @@ function Plan:releaseFinalizeConsumers(rootRef, dependencies)
       "field-ui",
       "move-icons",
       "bank",
+      "alph-inscription",
+      "alph-puzzle",
+      "berry-pots",
+      "bug-contest-swap",
+      "unown-report",
+      "voltorb-flip",
+      "safari-object-models",
+      "pokewalker",
       "apricorn-box",
       "party",
       "pc",
@@ -577,7 +606,7 @@ function Plan:releaseFinalizeConsumers(rootRef, dependencies)
       consumers[rootKey] = nil
       if next(consumers) == nil then
         self._finalizeConsumers[depKey] = nil
-        self:pruneAdoptedResult(dependency, true)
+        self:pruneAdoptedResult(dependency)
       end
     end
   end
@@ -602,6 +631,205 @@ end
 -- Battle-global leaf refs ride a method like opening scenes.
 function Plan:battleGlobalLeafRefs()
   return battleGlobalLeafRefs(self)
+end
+
+-- Alph-inscription leaf refs when any required leaf is unadopted.
+function Plan:alphInscriptionMissingRefs()
+  for _, name in ipairs(ALPH_INSCRIPTION_REQUIRED_NAMES) do
+    if self:adoptedResult(self:reference(name)) == nil then
+      return alphInscriptionLeafRefs(self)
+    end
+  end
+  return nil
+end
+
+function Plan:alphInscriptionLeafRefs()
+  return alphInscriptionLeafRefs(self)
+end
+
+function Plan:alphPuzzleMissingRefs()
+  for _, name in ipairs(ALPH_PUZZLE_REQUIRED_NAMES) do
+    if self:adoptedResult(self:reference(name)) == nil then
+      return alphPuzzleLeafRefs(self)
+    end
+  end
+  return nil
+end
+
+function Plan:alphPuzzleLeafRefs()
+  return alphPuzzleLeafRefs(self)
+end
+
+function Plan:berryPotsMissingRefs()
+  for _, name in ipairs(BERRY_POTS_REQUIRED_NAMES) do
+    if self:adoptedResult(self:reference(name)) == nil then
+      return berryPotsLeafRefs(self)
+    end
+  end
+  return nil
+end
+
+function Plan:berryPotsLeafRefs()
+  return berryPotsLeafRefs(self)
+end
+
+function Plan:pokewalkerMissingRefs()
+  local missing = {}
+  for _, name in ipairs(POKEWALKER_REQUIRED_NAMES) do
+    if self:adoptedResult(self:reference(name)) == nil then
+      missing[#missing + 1] = self:reference(name)
+    end
+  end
+  local Menus = require("romdump.src.build.recipes.Menus")
+  for _, combo in ipairs(Menus.pokewalkerFingerprintSelections()) do
+    local ref = self:reference("pokewalker.icon-fingerprint", { naix = combo.naix, palette = combo.palette })
+    if self:adoptedResult(ref) == nil then
+      missing[#missing + 1] = ref
+    end
+  end
+  if #missing > 0 then
+    return missing
+  end
+  return nil
+end
+
+function Plan:pokewalkerLeafRefs()
+  return pokewalkerLeafRefs(self)
+end
+
+function Plan:safariObjectModelMissingRefs()
+  for _, name in ipairs(SAFARI_OBJECT_MODEL_REQUIRED_NAMES) do
+    if self:adoptedResult(self:reference(name)) == nil then
+      return safariObjectModelLeafRefs(self)
+    end
+  end
+  return nil
+end
+
+function Plan:safariObjectModelLeafRefs()
+  return safariObjectModelLeafRefs(self)
+end
+
+function Plan:bugContestSwapMissingRefs()
+  for _, name in ipairs(BUG_CONTEST_SWAP_REQUIRED_NAMES) do
+    if self:adoptedResult(self:reference(name)) == nil then
+      return bugContestSwapLeafRefs(self)
+    end
+  end
+  return nil
+end
+
+function Plan:bugContestSwapLeafRefs()
+  return bugContestSwapLeafRefs(self)
+end
+
+function Plan:unownReportMissingRefs()
+  for _, name in ipairs(UNOWN_REPORT_REQUIRED_NAMES) do
+    if self:adoptedResult(self:reference(name)) == nil then
+      return unownReportLeafRefs(self)
+    end
+  end
+  return nil
+end
+
+function Plan:unownReportLeafRefs()
+  return unownReportLeafRefs(self)
+end
+
+function Plan:voltorbFlipMissingRefs()
+  for _, name in ipairs(VOLTORB_FLIP_REQUIRED_NAMES) do
+    if self:adoptedResult(self:reference(name)) == nil then
+      return voltorbFlipLeafRefs(self)
+    end
+  end
+  return nil
+end
+
+function Plan:voltorbFlipLeafRefs()
+  return voltorbFlipLeafRefs(self)
+end
+
+function Plan:voltorbFlipFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(VOLTORB_FLIP_REQUIRED_NAMES) do
+    results[name] =
+      assert(self:adoptedResult(self:reference(name)), "voltorb-flip leaf result is not adopted: " .. name)
+  end
+  return Menus.buildVoltorbFlipFinalize(results, self.version.sha1, self.version.id)
+end
+
+function Plan:unownReportFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(UNOWN_REPORT_REQUIRED_NAMES) do
+    results[name] =
+      assert(self:adoptedResult(self:reference(name)), "unown-report leaf result is not adopted: " .. name)
+  end
+  return Menus.buildUnownReportFinalize(results, self.version.sha1)
+end
+
+function Plan:pokewalkerFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(POKEWALKER_REQUIRED_NAMES) do
+    results[name] = assert(self:adoptedResult(self:reference(name)), "pokewalker leaf result is not adopted: " .. name)
+  end
+  local fingerprints = {}
+  for _, combo in ipairs(Menus.pokewalkerFingerprintSelections()) do
+    local ref = self:reference("pokewalker.icon-fingerprint", { naix = combo.naix, palette = combo.palette })
+    local visual = assert(self:adoptedResult(ref), "pokewalker icon fingerprint is not adopted")
+    fingerprints[combo.naix .. ":" .. combo.palette] = visual.framePixels
+  end
+  return Menus.buildPokewalkerFinalize(results, self.version.sha1, self.version.id, fingerprints)
+end
+
+function Plan:safariObjectModelsFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(SAFARI_OBJECT_MODEL_REQUIRED_NAMES) do
+    results[name] =
+      assert(self:adoptedResult(self:reference(name)), "safari-object-model leaf result is not adopted: " .. name)
+  end
+  return Menus.buildSafariObjectModelsFinalize(results, self.version.sha1)
+end
+
+function Plan:bugContestSwapFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(BUG_CONTEST_SWAP_REQUIRED_NAMES) do
+    results[name] =
+      assert(self:adoptedResult(self:reference(name)), "bug-contest-swap leaf result is not adopted: " .. name)
+  end
+  return Menus.buildBugContestSwapFinalize(results, self.version.sha1, self.version.id)
+end
+
+function Plan:berryPotsFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(BERRY_POTS_REQUIRED_NAMES) do
+    results[name] = assert(self:adoptedResult(self:reference(name)), "berry-pots leaf result is not adopted: " .. name)
+  end
+  return Menus.buildBerryPotsFinalize(results, self.version.sha1, self.version.id)
+end
+
+function Plan:alphPuzzleFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(ALPH_PUZZLE_REQUIRED_NAMES) do
+    results[name] = assert(self:adoptedResult(self:reference(name)), "alph-puzzle leaf result is not adopted: " .. name)
+  end
+  return Menus.buildAlphPuzzleFinalize(results, self.version.sha1)
+end
+
+function Plan:alphInscriptionFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(ALPH_INSCRIPTION_REQUIRED_NAMES) do
+    results[name] =
+      assert(self:adoptedResult(self:reference(name)), "alph-inscription leaf result is not adopted: " .. name)
+  end
+  return Menus.buildAlphInscriptionFinalize(results, self.version.sha1)
 end
 
 -- Forced-rebuild omit refs for one root: root plus own leaves.
@@ -631,6 +859,7 @@ function Plan:request(kind, selector)
       or kind == "audio-catalog"
       or kind == "audio-summary"
       or kind == "apricorn-box"
+      or kind == "pc"
       or kind == "mart"
       or kind == "party"
       or kind == "easy-chat"
@@ -790,6 +1019,54 @@ function Plan:request(kind, selector)
       return nil, bankLeafRefs(self)
     end
   end
+  if kind == "alph-inscription" then
+    local missingRefs = self:alphInscriptionMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
+  if kind == "alph-puzzle" then
+    local missingRefs = self:alphPuzzleMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
+  if kind == "berry-pots" then
+    local missingRefs = self:berryPotsMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
+  if kind == "bug-contest-swap" then
+    local missingRefs = self:bugContestSwapMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
+  if kind == "unown-report" then
+    local missingRefs = self:unownReportMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
+  if kind == "pokewalker" then
+    local missingRefs = self:pokewalkerMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
+  if kind == "safari-object-models" then
+    local missingRefs = self:safariObjectModelMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
+  if kind == "voltorb-flip" then
+    local missingRefs = self:voltorbFlipMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
   if kind == "apricorn-box" then
     local missing = false
     for _, name in ipairs(APRICORN_REQUIRED_NAMES) do
@@ -873,15 +1150,49 @@ function Plan:request(kind, selector)
     end
   end
   if kind == "pokegear" then
-    local missing = false
+    local missingRefs = {}
     for _, name in ipairs(POKEGEAR_REQUIRED_NAMES) do
       if self:adoptedResult(self:reference(name)) == nil then
-        missing = true
-        break
+        missingRefs[#missingRefs + 1] = self:reference(name)
       end
     end
-    if missing then
-      return nil, pokegearLeafRefs(self)
+    local PokegearSources = require("romdump.src.config.PokegearSources")
+    if PokegearSources.radioAudio ~= nil then
+      local binding, bindingErr = PokegearSources.radioAudioRecords(self.version.id)
+      assert(binding ~= nil, "pokegear radio audio binding is unavailable: " .. tostring(bindingErr))
+      local sourcePlan = self.adopted["source-plan"]
+      if sourcePlan == nil then
+        missingRefs[#missingRefs + 1] = self:reference("source-plan")
+      else
+        local bankBySymbol = {}
+        for _, sequence in ipairs(sourcePlan.audioSequences or {}) do
+          if sequence.symbol ~= nil then
+            bankBySymbol[sequence.symbol] = sequence.bankId
+          end
+        end
+        local bankSeen, bankIds = {}, {}
+        for _, role in ipairs(PokegearSources.radioAudioRoles) do
+          local canonical = binding[role]
+          local bankId = assert(
+            bankBySymbol[canonical],
+            "pokegear radio role " .. role .. " references unknown audio sequence " .. tostring(canonical)
+          )
+          if not bankSeen[bankId] then
+            bankSeen[bankId] = true
+            bankIds[#bankIds + 1] = bankId
+          end
+        end
+        table.sort(bankIds)
+        for _, bankId in ipairs(bankIds) do
+          local ref = self:reference("audio-bank", { bankId = bankId })
+          if self:adoptedResult(ref) == nil then
+            missingRefs[#missingRefs + 1] = ref
+          end
+        end
+      end
+    end
+    if #missingRefs > 0 then
+      return nil, missingRefs
     end
   end
   if kind == "bag" then
@@ -1105,10 +1416,17 @@ function Plan:request(kind, selector)
       if not found then
         -- Scene-topology neighbors may be matrix cells outside the flat
         -- supported-cell list; they are still valid field-cell selectors
-        -- via the adopted cell index.
+        -- via the adopted cell index. Safari alternate descriptors
+        -- reserve indices past the canonical cells on the safari
+        -- matrix and are equally valid selectors.
         for _, matrix in ipairs(source.cellIndex or {}) do
           if matrix.matrixMemberId == selection.matrixMemberId then
             for _, cell in ipairs(matrix.cells) do
+              if cell.index == selection.index then
+                found = true
+              end
+            end
+            for _, cell in ipairs(matrix.safariVariants or {}) do
               if cell.index == selection.index then
                 found = true
               end
@@ -1415,6 +1733,33 @@ function Plan:request(kind, selector)
       -- prerequisites and no source-plan gate.
       return bankLeafRefs(self)
     end
+    if refKind == "alph-inscription" then
+      -- Two-phase root: every leaf must commit before the emit.bundle
+      -- finalizer is admitted (see request()). Alph-inscription has no
+      -- other prerequisites and no source-plan gate.
+      return self:alphInscriptionLeafRefs()
+    end
+    if refKind == "alph-puzzle" then
+      return self:alphPuzzleLeafRefs()
+    end
+    if refKind == "berry-pots" then
+      return self:berryPotsLeafRefs()
+    end
+    if refKind == "bug-contest-swap" then
+      return self:bugContestSwapLeafRefs()
+    end
+    if refKind == "unown-report" then
+      return self:unownReportLeafRefs()
+    end
+    if refKind == "voltorb-flip" then
+      return self:voltorbFlipLeafRefs()
+    end
+    if refKind == "safari-object-models" then
+      return self:safariObjectModelLeafRefs()
+    end
+    if refKind == "pokewalker" then
+      return self:pokewalkerLeafRefs()
+    end
     if refKind == "bank.pack-atlas" then
       return bankSpriteRefs(self)
     end
@@ -1633,402 +1978,428 @@ function Plan:request(kind, selector)
     if cachedFinalize ~= nil then
       job.finalize = cachedFinalize
     else
-    if ref.family == "mart" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      for _, name in ipairs(MART_REQUIRED_NAMES) do
-        results[name] = assert(self:adoptedResult(self:reference(name)), "mart leaf result is not adopted: " .. name)
+      if ref.family == "mart" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        for _, name in ipairs(MART_REQUIRED_NAMES) do
+          results[name] = assert(self:adoptedResult(self:reference(name)), "mart leaf result is not adopted: " .. name)
+        end
+        job.finalize = Menus.buildMartFinalize(results, self.version.sha1)
       end
-      job.finalize = Menus.buildMartFinalize(results, self.version.sha1)
-    end
-    if ref.family == "field-entry" then
-      local Field = require("romdump.src.build.recipes.Field")
-      local results = {}
-      for _, name in ipairs(FIELD_ENTRY_REQUIRED_NAMES) do
-        results[name] =
-          assert(self:adoptedResult(self:reference(name)), "field-entry leaf result is not adopted: " .. name)
+      if ref.family == "field-entry" then
+        local Field = require("romdump.src.build.recipes.Field")
+        local results = {}
+        for _, name in ipairs(FIELD_ENTRY_REQUIRED_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "field-entry leaf result is not adopted: " .. name)
+        end
+        job.finalize = Field.buildFieldEntryFinalize(results, self.version.sha1)
       end
-      job.finalize = Field.buildFieldEntryFinalize(results, self.version.sha1)
-    end
-    if ref.family == "field-move-cut-in-banner" then
-      local Field = require("romdump.src.build.recipes.Field")
-      local results = {}
-      for _, name in ipairs(CUT_IN_BANNER_REQUIRED_NAMES) do
-        results[name] =
-          assert(self:adoptedResult(self:reference(name)), "cut-in banner leaf result is not adopted: " .. name)
+      if ref.family == "field-move-cut-in-banner" then
+        local Field = require("romdump.src.build.recipes.Field")
+        local results = {}
+        for _, name in ipairs(CUT_IN_BANNER_REQUIRED_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "cut-in banner leaf result is not adopted: " .. name)
+        end
+        job.finalize = Field.buildFieldMoveCutInBannerFinalize(results, self.version.sha1, self.version.id)
       end
-      job.finalize = Field.buildFieldMoveCutInBannerFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "field-font" then
-      -- Field-font is also a baseline prerequisite of other roots (pc):
-      -- reached as a nested dependency before its leaves are adopted it
-      -- emits a plain job and its own root request drives the leaves;
-      -- as the root, request() already gated on adoption above.
-      local Field = require("romdump.src.build.recipes.Field")
-      local results = {}
-      local adoptedAll = true
-      for _, name in ipairs(FIELD_FONT_LEAF_NAMES) do
-        local adopted = self:adoptedResult(self:reference(name))
-        if adopted == nil then
-          adoptedAll = false
+      if ref.family == "field-font" then
+        -- Field-font is also a baseline prerequisite of other roots (pc):
+        -- reached as a nested dependency before its leaves are adopted it
+        -- emits a plain job and its own root request drives the leaves;
+        -- as the root, request() already gated on adoption above.
+        local Field = require("romdump.src.build.recipes.Field")
+        local results = {}
+        local adoptedAll = true
+        for _, name in ipairs(FIELD_FONT_LEAF_NAMES) do
+          local adopted = self:adoptedResult(self:reference(name))
+          if adopted == nil then
+            adoptedAll = false
+          else
+            results[name] = adopted
+          end
+        end
+        if adoptedAll then
+          job.finalize = Field.buildFieldFontFinalize(results, self.version.sha1)
         else
-          results[name] = adopted
+          job.bundleMarker = true
         end
       end
-      if adoptedAll then
-        job.finalize = Field.buildFieldFontFinalize(results, self.version.sha1)
-      else
-        job.bundleMarker = true
-      end
-    end
-    if ref.family == "field-effects" then
-      -- As with field-font, attach the finalize only once every leaf is
-      -- adopted; reached unadopted as a nested dependency the plain job
-      -- is emitted and the root request drives the leaves.
-      local Field = require("romdump.src.build.recipes.Field")
-      local results = {}
-      local adoptedAll = true
-      for _, name in ipairs(fieldEffectsLeafNamesFor(self.version.id)) do
-        local adopted = self:adoptedResult(self:reference(name))
-        if adopted == nil then
-          adoptedAll = false
+      if ref.family == "field-effects" then
+        -- As with field-font, attach the finalize only once every leaf is
+        -- adopted; reached unadopted as a nested dependency the plain job
+        -- is emitted and the root request drives the leaves.
+        local Field = require("romdump.src.build.recipes.Field")
+        local results = {}
+        local adoptedAll = true
+        for _, name in ipairs(fieldEffectsLeafNamesFor(self.version.id)) do
+          local adopted = self:adoptedResult(self:reference(name))
+          if adopted == nil then
+            adoptedAll = false
+          else
+            results[name] = adopted
+          end
+        end
+        if adoptedAll then
+          job.finalize = Field.buildFieldEffectsFinalize(results, self.version.sha1, self.version.id)
         else
-          results[name] = adopted
+          job.bundleMarker = true
         end
       end
-      if adoptedAll then
-        job.finalize = Field.buildFieldEffectsFinalize(results, self.version.sha1, self.version.id)
-      else
-        job.bundleMarker = true
+      if ref.family == "follower-interactions" then
+        local Field = require("romdump.src.build.recipes.Field")
+        local results = {
+          [FOLLOWER_INTERACTIONS_LEAF_NAME] = assert(
+            self:adoptedResult(self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME)),
+            "follower-interactions leaf result is not adopted"
+          ),
+        }
+        job.finalize = Field.buildFollowerInteractionsFinalize(results, self.version.sha1, self.version.id)
       end
-    end
-    if ref.family == "follower-interactions" then
-      local Field = require("romdump.src.build.recipes.Field")
-      local results = {
-        [FOLLOWER_INTERACTIONS_LEAF_NAME] = assert(
-          self:adoptedResult(self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME)),
-          "follower-interactions leaf result is not adopted"
-        ),
-      }
-      job.finalize = Field.buildFollowerInteractionsFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "actors" then
-      local Field = require("romdump.src.build.recipes.Field")
-      local results = {
-        [ACTORS_LEAF_NAME] = assert(
-          self:adoptedResult(self:reference(ACTORS_LEAF_NAME)),
-          "actors visuals leaf result is not adopted"
-        ),
-      }
-      job.finalize = Field.buildActorsFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "new-game-init" then
-      local Startup = require("romdump.src.build.recipes.Startup")
-      local results = {
-        [NEW_GAME_INIT_LEAF_NAME] = assert(
-          self:adoptedResult(self:reference(NEW_GAME_INIT_LEAF_NAME)),
-          "new-game-init source leaf result is not adopted"
-        ),
-      }
-      job.finalize = Startup.buildNewGameInitFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "startup-loader" then
-      local Startup = require("romdump.src.build.recipes.Startup")
-      local results = {
-        [STARTUP_LOADER_LEAF_NAME] = assert(
-          self:adoptedResult(self:reference(STARTUP_LOADER_LEAF_NAME)),
-          "startup-loader visuals leaf result is not adopted"
-        ),
-      }
-      job.finalize = Startup.buildStartupLoaderFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "intro" then
-      local Startup = require("romdump.src.build.recipes.Startup")
-      local results = {}
-      for _, name in ipairs(INTRO_LEAF_NAMES) do
-        results[name] = assert(self:adoptedResult(self:reference(name)), "intro leaf result is not adopted: " .. name)
+      if ref.family == "actors" then
+        local Field = require("romdump.src.build.recipes.Field")
+        local results = {
+          [ACTORS_LEAF_NAME] = assert(
+            self:adoptedResult(self:reference(ACTORS_LEAF_NAME)),
+            "actors visuals leaf result is not adopted"
+          ),
+        }
+        job.finalize = Field.buildActorsFinalize(results, self.version.sha1, self.version.id)
       end
-      job.finalize = Startup.buildIntroFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "ending" then
-      local Startup = require("romdump.src.build.recipes.Startup")
-      local results = {}
-      for _, name in ipairs(ENDING_LEAF_NAMES) do
-        results[name] = assert(self:adoptedResult(self:reference(name)), "ending leaf result is not adopted: " .. name)
+      if ref.family == "new-game-init" then
+        local Startup = require("romdump.src.build.recipes.Startup")
+        local results = {
+          [NEW_GAME_INIT_LEAF_NAME] = assert(
+            self:adoptedResult(self:reference(NEW_GAME_INIT_LEAF_NAME)),
+            "new-game-init source leaf result is not adopted"
+          ),
+        }
+        job.finalize = Startup.buildNewGameInitFinalize(results, self.version.sha1, self.version.id)
       end
-      job.finalize = Startup.buildEndingFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "starter-choice" then
-      local Startup = require("romdump.src.build.recipes.Startup")
-      local results = {}
-      for _, name in ipairs(STARTER_CHOICE_LEAF_NAMES) do
-        results[name] =
-          assert(self:adoptedResult(self:reference(name)), "starter-choice leaf result is not adopted: " .. name)
+      if ref.family == "startup-loader" then
+        local Startup = require("romdump.src.build.recipes.Startup")
+        local results = {
+          [STARTUP_LOADER_LEAF_NAME] = assert(
+            self:adoptedResult(self:reference(STARTUP_LOADER_LEAF_NAME)),
+            "startup-loader visuals leaf result is not adopted"
+          ),
+        }
+        job.finalize = Startup.buildStartupLoaderFinalize(results, self.version.sha1, self.version.id)
       end
-      job.finalize = Startup.buildStarterChoiceFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "startup-title" then
-      local Startup = require("romdump.src.build.recipes.Startup")
-      local results = {}
-      for _, name in ipairs(STARTUP_TITLE_LEAF_NAMES) do
-        results[name] =
-          assert(self:adoptedResult(self:reference(name)), "startup-title leaf result is not adopted: " .. name)
+      if ref.family == "intro" then
+        local Startup = require("romdump.src.build.recipes.Startup")
+        local results = {}
+        for _, name in ipairs(INTRO_LEAF_NAMES) do
+          results[name] = assert(self:adoptedResult(self:reference(name)), "intro leaf result is not adopted: " .. name)
+        end
+        job.finalize = Startup.buildIntroFinalize(results, self.version.sha1, self.version.id)
       end
-      job.finalize = Startup.buildStartupTitleFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "opening-scene" then
-      local Startup = require("romdump.src.build.recipes.Startup")
-      local results = {}
-      for _, leafRef in ipairs(self:openingSceneLeafRefs(ref.selector)) do
-        results[leafRef.family] =
-          assert(self:adoptedResult(leafRef), "opening-scene leaf result is not adopted: " .. leafRef.family)
+      if ref.family == "ending" then
+        local Startup = require("romdump.src.build.recipes.Startup")
+        local results = {}
+        for _, name in ipairs(ENDING_LEAF_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "ending leaf result is not adopted: " .. name)
+        end
+        job.finalize = Startup.buildEndingFinalize(results, self.version.sha1, self.version.id)
       end
-      job.finalize = Startup.buildOpeningSceneFinalize(
-        results,
-        self.version.sha1,
-        self.version.id,
-        ref.selector.sceneNumber,
-        self._generationId
-      )
-    end
-    if ref.family == "spawns" then
-      -- Leafless root: the index is a pure projection of frozen config,
-      -- so the payload is built here at request time; there are no
-      -- leaves to gate on and no dependencies to declare.
-      local Field = require("romdump.src.build.recipes.Field")
-      job.finalize = Field.buildSpawnsFinalize(self.version.sha1)
-    end
-    if ref.family == "field-ui" then
-      -- Field-ui is also a baseline prerequisite of other roots
-      -- (easy-chat): reached as a nested dependency before its leaves
-      -- are adopted it emits a plain job and its own root request
-      -- drives the leaves; as the root, request() already gated on
-      -- adoption above.
-      local Field = require("romdump.src.build.recipes.Field")
-      local results = {}
-      local adoptedAll = true
-      for _, name in ipairs(FIELD_UI_REQUIRED_NAMES) do
-        local adopted = self:adoptedResult(fieldUiRequiredRef(self, name))
-        if adopted == nil then
-          adoptedAll = false
-        else
-          results[name] = adopted
+      if ref.family == "starter-choice" then
+        local Startup = require("romdump.src.build.recipes.Startup")
+        local results = {}
+        for _, name in ipairs(STARTER_CHOICE_LEAF_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "starter-choice leaf result is not adopted: " .. name)
+        end
+        job.finalize = Startup.buildStarterChoiceFinalize(results, self.version.sha1, self.version.id)
+      end
+      if ref.family == "startup-title" then
+        local Startup = require("romdump.src.build.recipes.Startup")
+        local results = {}
+        for _, name in ipairs(STARTUP_TITLE_LEAF_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "startup-title leaf result is not adopted: " .. name)
+        end
+        job.finalize = Startup.buildStartupTitleFinalize(results, self.version.sha1, self.version.id)
+      end
+      if ref.family == "opening-scene" then
+        local Startup = require("romdump.src.build.recipes.Startup")
+        local results = {}
+        for _, leafRef in ipairs(self:openingSceneLeafRefs(ref.selector)) do
+          results[leafRef.family] =
+            assert(self:adoptedResult(leafRef), "opening-scene leaf result is not adopted: " .. leafRef.family)
+        end
+        job.finalize = Startup.buildOpeningSceneFinalize(
+          results,
+          self.version.sha1,
+          self.version.id,
+          ref.selector.sceneNumber,
+          self._generationId
+        )
+      end
+      if ref.family == "spawns" then
+        -- Leafless root: the index is a pure projection of frozen config,
+        -- so the payload is built here at request time; there are no
+        -- leaves to gate on and no dependencies to declare.
+        local Field = require("romdump.src.build.recipes.Field")
+        job.finalize = Field.buildSpawnsFinalize(self.version.sha1)
+      end
+      if ref.family == "field-ui" then
+        -- Field-ui is also a baseline prerequisite of other roots
+        -- (easy-chat): reached as a nested dependency before its leaves
+        -- are adopted it emits a plain job and its own root request
+        -- drives the leaves; as the root, request() already gated on
+        -- adoption above.
+        local Field = require("romdump.src.build.recipes.Field")
+        local results = {}
+        local adoptedAll = true
+        for _, name in ipairs(FIELD_UI_REQUIRED_NAMES) do
+          local adopted = self:adoptedResult(fieldUiRequiredRef(self, name))
+          if adopted == nil then
+            adoptedAll = false
+          else
+            results[name] = adopted
+          end
+        end
+        if adoptedAll then
+          job.finalize = Field.buildFieldUiFinalize(results, self.version.sha1)
         end
       end
-      if adoptedAll then
-        job.finalize = Field.buildFieldUiFinalize(results, self.version.sha1)
-      end
-    end
-    if ref.family == "move-icons" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      for _, name in ipairs(MOVE_ICON_REQUIRED_NAMES) do
-        results[name] =
-          assert(self:adoptedResult(self:reference(name)), "move-icons leaf result is not adopted: " .. name)
-      end
-      job.finalize = Menus.buildMoveIconsFinalize(results, self.version.sha1)
-    end
-    if ref.family == "bank" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      for _, name in ipairs(BANK_REQUIRED_NAMES) do
-        results[name] = assert(self:adoptedResult(self:reference(name)), "bank leaf result is not adopted: " .. name)
-      end
-      job.finalize = Menus.buildBankFinalize(results, self.version.sha1)
-    end
-    if ref.family == "apricorn-box" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      for _, name in ipairs(APRICORN_REQUIRED_NAMES) do
-        results[name] =
-          assert(self:adoptedResult(self:reference(name)), "apricorn leaf result is not adopted: " .. name)
-      end
-      job.finalize = Menus.buildApricornFinalize(results, self.version.sha1)
-    end
-    if ref.family == "party" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      for _, name in ipairs(PARTY_REQUIRED_NAMES) do
-        results[name] = assert(self:adoptedResult(self:reference(name)), "party leaf result is not adopted: " .. name)
-      end
-      job.finalize = Menus.buildPartyFinalize(results, self.version.sha1)
-    end
-    if ref.family == "pc" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      for _, name in ipairs(PC_REQUIRED_NAMES) do
-        results[name] = assert(self:adoptedResult(self:reference(name)), "pc leaf result is not adopted: " .. name)
-      end
-      job.finalize = Menus.buildPcFinalize(results, self.version.sha1)
-    end
-    if ref.family == "easy-chat" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      for _, name in ipairs(EASY_CHAT_LEAF_NAMES) do
-        results[name] =
-          assert(self:adoptedResult(self:reference(name)), "easy-chat leaf result is not adopted: " .. name)
-      end
-      job.finalize = Menus.buildEasyChatFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "pokedex" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      results["pokedex-data"] =
-        assert(self:adoptedResult(self:reference("pokedex-data")), "pokedex leaf result is not adopted: pokedex-data")
-      for _, pokedexRef in ipairs(pokedexLeafRefs(self)) do
-        results[pokedexRef.family] =
-          assert(self:adoptedResult(pokedexRef), "pokedex leaf result is not adopted: " .. pokedexRef.family)
-      end
-      job.finalize = Menus.buildPokedexFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "pokegear" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      for _, name in ipairs(POKEGEAR_REQUIRED_NAMES) do
-        results[name] =
-          assert(self:adoptedResult(self:reference(name)), "pokegear leaf result is not adopted: " .. name)
-      end
-      job.finalize = Menus.buildPokegearFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "bag" then
-      local Menus = require("romdump.src.build.recipes.Menus")
-      local results = {}
-      for _, name in ipairs(BAG_REQUIRED_NAMES) do
-        results[name] = assert(self:adoptedResult(self:reference(name)), "bag leaf result is not adopted: " .. name)
-      end
-      job.finalize = Menus.buildBagFinalize(results, self.version.sha1)
-    end
-    if ref.family == "pokemon-care" then
-      local Items = require("romdump.src.build.recipes.Items")
-      local results = {}
-      for _, name in ipairs(careLeafNamesFor(self.version.id)) do
-        results[name] =
-          assert(self:adoptedResult(self:reference(name)), "pokemon-care leaf result is not adopted: " .. name)
-      end
-      job.finalize = Items.buildPokemonCareFinalize(results, self.version.sha1, self.version)
-    end
-    if ref.family == "battle-trainer-picture" then
-      local Battle = require("romdump.src.build.recipes.Battle")
-      local framesRef, paletteRef = trainerPictureLeafRefs(self, ref.selector)
-      job.finalize = Battle.buildBattleTrainerPictureFinalize(
-        ref.selector,
-        assert(self:adoptedResult(framesRef), "trainer picture frames result is not adopted: " .. framesRef.family),
-        assert(self:adoptedResult(paletteRef), "trainer picture palette result is not adopted: " .. paletteRef.family),
-        self.version.sha1,
-        self.version.id
-      )
-    end
-    if ref.family == "battle-ball" then
-      local Battle = require("romdump.src.build.recipes.Battle")
-      local refs = ballLeafRefs(self, ref.selector)
-      local results = {}
-      for _, leafRef in ipairs(refs) do
-        results[leafRef.family] =
-          assert(self:adoptedResult(leafRef), "battle-ball leaf result is not adopted: " .. leafRef.family)
-      end
-      local row
-      for _, candidate in ipairs(ballRows()) do
-        if candidate.itemKey == ref.selector.itemKey then
-          row = candidate
-          break
+      if ref.family == "move-icons" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        for _, name in ipairs(MOVE_ICON_REQUIRED_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "move-icons leaf result is not adopted: " .. name)
         end
+        job.finalize = Menus.buildMoveIconsFinalize(results, self.version.sha1)
       end
-      assert(row ~= nil, "unknown battle-ball item")
-      job.finalize = Battle.buildBattleBallFinalize(
-        ref.selector,
-        results[row.throwFamily],
-        results[row.openingFamily],
-        results[row.paletteFamily],
-        results["battle-ball.fade-colors"],
-        results[row.sealFamily],
-        results[row.burstFamily],
-        results[row.genericFamily],
-        self.version.sha1,
-        self.version.id
-      )
-    end
-    if ref.family == "battle-effect" then
-      local Battle = require("romdump.src.build.recipes.Battle")
-      local leafRef = self:reference("battle-effect.program", { effectKey = ref.selector.effectKey })
-      job.finalize = Battle.buildBattleEffectFinalize(
-        ref.selector,
-        assert(self:adoptedResult(leafRef), "battle-effect leaf result is not adopted: " .. leafRef.family),
-        self.version.sha1,
-        self.version.id
-      )
-    end
-    if ref.family == "battle-scene" then
-      local Battle = require("romdump.src.build.recipes.Battle")
-      local leafRef = self:reference("battle-scene.program", { sceneKey = ref.selector.sceneKey })
-      job.finalize = Battle.buildBattleSceneFinalize(
-        ref.selector,
-        assert(self:adoptedResult(leafRef), "battle-scene leaf result is not adopted: " .. leafRef.family),
-        self.version.sha1,
-        self.version.id
-      )
-    end
-    if ref.family == "battle-evolution" then
-      local Battle = require("romdump.src.build.recipes.Battle")
-      local results = {}
-      for _, leafRef in ipairs(evolutionLeafRefs(self)) do
-        results[leafRef.family] =
-          assert(self:adoptedResult(leafRef), "battle-evolution leaf result is not adopted: " .. leafRef.family)
-      end
-      job.finalize = Battle.buildBattleEvolutionFinalize(
-        results["battle-evolution.main"],
-        results["battle-evolution.sub"],
-        results["battle-evolution.menu"],
-        results["battle-evolution.cursor-idle"],
-        results["battle-evolution.cursor-select"],
-        results["battle-evolution.text-palette"],
-        results["battle-evolution.particles"],
-        self.version.sha1,
-        self.version.id
-      )
-    end
-    if ref.family == "battle-presentation" then
-      local Battle = require("romdump.src.build.recipes.Battle")
-      local BattleGlobal = require("romdump.src.build.recipes.BattleGlobal")
-      local results = {}
-      for _, leafName in ipairs(BattleGlobal.leafNames()) do
-        local adopted = self:adoptedResult(self:reference(leafName))
-        if adopted ~= nil then
-          results[leafName] = adopted
+      if ref.family == "bank" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        for _, name in ipairs(BANK_REQUIRED_NAMES) do
+          results[name] = assert(self:adoptedResult(self:reference(name)), "bank leaf result is not adopted: " .. name)
         end
+        job.finalize = Menus.buildBankFinalize(results, self.version.sha1)
       end
-      job.finalize = Battle.buildBattleGlobalFinalize(results, self.version.sha1, self.version.id)
-    end
-    if ref.family == "mon-icon-page" then
-      local Mons = require("romdump.src.build.recipes.Mons")
-      job.finalize = Mons.buildMonIconPageFinalize(self.adopted["mon-layout"], ref.selector.pageId)
-    end
-    if ref.family == "mon-portrait-page" then
-      local Mons = require("romdump.src.build.recipes.Mons")
-      job.finalize = Mons.buildMonPortraitPageFinalize(self.adopted["mon-layout"], ref.selector.pageId)
-    end
-    if ref.family == "mon-summary" then
-      local Mons = require("romdump.src.build.recipes.Mons")
-      local catalog =
-        assert(self:adoptedResult(self:reference("mon-catalog")), "mon-summary catalog digest is not adopted")
-      job.finalize = Mons.buildMonSummaryFinalize(catalog.catalogHash, self.adopted["mon-layout"], self.version.id)
-    end
-    if ref.family == "summary" then
-      local Mons = require("romdump.src.build.recipes.Mons")
-      local results = {}
-      for _, name in ipairs(SUMMARY_LEAF_NAMES) do
-        results[name] = assert(self:adoptedResult(self:reference(name)), "summary leaf result is not adopted: " .. name)
+      if ref.family == "alph-inscription" then
+        job.finalize = self:alphInscriptionFinalize()
       end
-      local catalog =
-        assert(self:adoptedResult(self:reference("mon-catalog")), "summary catalog projection is not adopted")
-      job.finalize =
-        Mons.buildSummaryFinalize(results, catalog, self.adopted["mon-layout"], self.version.sha1, self.version.id)
-    end
-    if job.finalize ~= nil then
-      if self._finalizeCache == nil then
-        self._finalizeCache = {}
+      if ref.family == "alph-puzzle" then
+        job.finalize = self:alphPuzzleFinalize()
       end
-      self._finalizeCache[key] = job.finalize
-    end
+      if ref.family == "berry-pots" then
+        job.finalize = self:berryPotsFinalize()
+      end
+      if ref.family == "bug-contest-swap" then
+        job.finalize = self:bugContestSwapFinalize()
+      end
+      if ref.family == "unown-report" then
+        job.finalize = self:unownReportFinalize()
+      end
+      if ref.family == "voltorb-flip" then
+        job.finalize = self:voltorbFlipFinalize()
+      end
+      if ref.family == "safari-object-models" then
+        job.finalize = self:safariObjectModelsFinalize()
+      end
+      if ref.family == "pokewalker" then
+        job.finalize = self:pokewalkerFinalize()
+      end
+      if ref.family == "apricorn-box" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        for _, name in ipairs(APRICORN_REQUIRED_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "apricorn leaf result is not adopted: " .. name)
+        end
+        job.finalize = Menus.buildApricornFinalize(results, self.version.sha1)
+      end
+      if ref.family == "party" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        for _, name in ipairs(PARTY_REQUIRED_NAMES) do
+          results[name] = assert(self:adoptedResult(self:reference(name)), "party leaf result is not adopted: " .. name)
+        end
+        job.finalize = Menus.buildPartyFinalize(results, self.version.sha1)
+      end
+      if ref.family == "pc" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        for _, name in ipairs(PC_REQUIRED_NAMES) do
+          results[name] = assert(self:adoptedResult(self:reference(name)), "pc leaf result is not adopted: " .. name)
+        end
+        job.finalize = Menus.buildPcFinalize(results, self.version.sha1, self.adopted["source-plan"])
+      end
+      if ref.family == "easy-chat" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        for _, name in ipairs(EASY_CHAT_LEAF_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "easy-chat leaf result is not adopted: " .. name)
+        end
+        job.finalize = Menus.buildEasyChatFinalize(results, self.version.sha1, self.version.id)
+      end
+      if ref.family == "pokedex" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        results["pokedex-data"] =
+          assert(self:adoptedResult(self:reference("pokedex-data")), "pokedex leaf result is not adopted: pokedex-data")
+        for _, pokedexRef in ipairs(pokedexLeafRefs(self)) do
+          results[pokedexRef.family] =
+            assert(self:adoptedResult(pokedexRef), "pokedex leaf result is not adopted: " .. pokedexRef.family)
+        end
+        job.finalize = Menus.buildPokedexFinalize(results, self.version.sha1, self.version.id)
+      end
+      if ref.family == "pokegear" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        for _, name in ipairs(POKEGEAR_REQUIRED_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "pokegear leaf result is not adopted: " .. name)
+        end
+        job.finalize = Menus.buildPokegearFinalize(results, self.version.sha1, self.version.id)
+      end
+      if ref.family == "bag" then
+        local Menus = require("romdump.src.build.recipes.Menus")
+        local results = {}
+        for _, name in ipairs(BAG_REQUIRED_NAMES) do
+          results[name] = assert(self:adoptedResult(self:reference(name)), "bag leaf result is not adopted: " .. name)
+        end
+        job.finalize = Menus.buildBagFinalize(results, self.version.sha1)
+      end
+      if ref.family == "pokemon-care" then
+        local Items = require("romdump.src.build.recipes.Items")
+        local results = {}
+        for _, name in ipairs(careLeafNamesFor(self.version.id)) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "pokemon-care leaf result is not adopted: " .. name)
+        end
+        job.finalize = Items.buildPokemonCareFinalize(results, self.version.sha1, self.version)
+      end
+      if ref.family == "battle-trainer-picture" then
+        local Battle = require("romdump.src.build.recipes.Battle")
+        local framesRef, paletteRef = trainerPictureLeafRefs(self, ref.selector)
+        job.finalize = Battle.buildBattleTrainerPictureFinalize(
+          ref.selector,
+          assert(self:adoptedResult(framesRef), "trainer picture frames result is not adopted: " .. framesRef.family),
+          assert(self:adoptedResult(paletteRef), "trainer picture palette result is not adopted: " .. paletteRef.family),
+          self.version.sha1,
+          self.version.id
+        )
+      end
+      if ref.family == "battle-ball" then
+        local Battle = require("romdump.src.build.recipes.Battle")
+        local refs = ballLeafRefs(self, ref.selector)
+        local results = {}
+        for _, leafRef in ipairs(refs) do
+          results[leafRef.family] =
+            assert(self:adoptedResult(leafRef), "battle-ball leaf result is not adopted: " .. leafRef.family)
+        end
+        local row
+        for _, candidate in ipairs(ballRows()) do
+          if candidate.itemKey == ref.selector.itemKey then
+            row = candidate
+            break
+          end
+        end
+        assert(row ~= nil, "unknown battle-ball item")
+        job.finalize = Battle.buildBattleBallFinalize(
+          ref.selector,
+          results[row.throwFamily],
+          results[row.openingFamily],
+          results[row.paletteFamily],
+          results["battle-ball.fade-colors"],
+          results[row.sealFamily],
+          results[row.burstFamily],
+          results[row.genericFamily],
+          self.version.sha1,
+          self.version.id
+        )
+      end
+      if ref.family == "battle-effect" then
+        local Battle = require("romdump.src.build.recipes.Battle")
+        local leafRef = self:reference("battle-effect.program", { effectKey = ref.selector.effectKey })
+        job.finalize = Battle.buildBattleEffectFinalize(
+          ref.selector,
+          assert(self:adoptedResult(leafRef), "battle-effect leaf result is not adopted: " .. leafRef.family),
+          self.version.sha1,
+          self.version.id
+        )
+      end
+      if ref.family == "battle-scene" then
+        local Battle = require("romdump.src.build.recipes.Battle")
+        local leafRef = self:reference("battle-scene.program", { sceneKey = ref.selector.sceneKey })
+        job.finalize = Battle.buildBattleSceneFinalize(
+          ref.selector,
+          assert(self:adoptedResult(leafRef), "battle-scene leaf result is not adopted: " .. leafRef.family),
+          self.version.sha1,
+          self.version.id
+        )
+      end
+      if ref.family == "battle-evolution" then
+        local Battle = require("romdump.src.build.recipes.Battle")
+        local results = {}
+        for _, leafRef in ipairs(evolutionLeafRefs(self)) do
+          results[leafRef.family] =
+            assert(self:adoptedResult(leafRef), "battle-evolution leaf result is not adopted: " .. leafRef.family)
+        end
+        job.finalize = Battle.buildBattleEvolutionFinalize(
+          results["battle-evolution.main"],
+          results["battle-evolution.sub"],
+          results["battle-evolution.menu"],
+          results["battle-evolution.cursor-idle"],
+          results["battle-evolution.cursor-select"],
+          results["battle-evolution.text-palette"],
+          results["battle-evolution.particles"],
+          self.version.sha1,
+          self.version.id
+        )
+      end
+      if ref.family == "battle-presentation" then
+        local Battle = require("romdump.src.build.recipes.Battle")
+        local BattleGlobal = require("romdump.src.build.recipes.BattleGlobal")
+        local results = {}
+        for _, leafName in ipairs(BattleGlobal.leafNames()) do
+          local adopted = self:adoptedResult(self:reference(leafName))
+          if adopted ~= nil then
+            results[leafName] = adopted
+          end
+        end
+        job.finalize = Battle.buildBattleGlobalFinalize(results, self.version.sha1, self.version.id)
+      end
+      if ref.family == "mon-icon-page" then
+        local Mons = require("romdump.src.build.recipes.Mons")
+        job.finalize = Mons.buildMonIconPageFinalize(self.adopted["mon-layout"], ref.selector.pageId)
+      end
+      if ref.family == "mon-portrait-page" then
+        local Mons = require("romdump.src.build.recipes.Mons")
+        job.finalize = Mons.buildMonPortraitPageFinalize(self.adopted["mon-layout"], ref.selector.pageId)
+      end
+      if ref.family == "mon-summary" then
+        local Mons = require("romdump.src.build.recipes.Mons")
+        local catalog =
+          assert(self:adoptedResult(self:reference("mon-catalog")), "mon-summary catalog digest is not adopted")
+        job.finalize = Mons.buildMonSummaryFinalize(catalog.catalogHash, self.adopted["mon-layout"], self.version.id)
+      end
+      if ref.family == "summary" then
+        local Mons = require("romdump.src.build.recipes.Mons")
+        local results = {}
+        for _, name in ipairs(SUMMARY_LEAF_NAMES) do
+          results[name] =
+            assert(self:adoptedResult(self:reference(name)), "summary leaf result is not adopted: " .. name)
+        end
+        local catalog =
+          assert(self:adoptedResult(self:reference("mon-catalog")), "summary catalog projection is not adopted")
+        job.finalize =
+          Mons.buildSummaryFinalize(results, catalog, self.adopted["mon-layout"], self.version.sha1, self.version.id)
+      end
+      if job.finalize ~= nil then
+        if self._finalizeCache == nil then
+          self._finalizeCache = {}
+        end
+        self._finalizeCache[key] = job.finalize
+      end
     end
     jobs[#jobs + 1] = job
     if job.finalize ~= nil then

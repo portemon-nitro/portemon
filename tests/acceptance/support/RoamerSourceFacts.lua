@@ -5,7 +5,7 @@
 -- a detached world-stream copy and predict the route indexes the source
 -- algorithms select; they never decide what the production owner does.
 
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 
 local RoamerSourceFacts = {}
 

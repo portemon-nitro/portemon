@@ -49,7 +49,7 @@ end
 
 local function narc(members)
   local bytes = NarcBuilder.build(members)
-  return bytes:sub(1, 4) .. string.char(0xFF, 0xFE) .. bytes:sub(7)
+  return bytes:sub(1, 4) .. string.char(0xFE, 0xFF) .. bytes:sub(7)
 end
 
 local function addPath(tree, path, content)

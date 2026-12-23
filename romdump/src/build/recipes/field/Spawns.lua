@@ -11,7 +11,7 @@ local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
 -- so the payload is built at request time from `romSha1` (the verified
 -- source identity from the frozen profile) with no adopted results.
 local function buildSpawnsFinalize(romSha1)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local spawns = {}
   for key, entry in pairs(FieldMoveSources.SPAWN_DESTINATIONS) do
     assert(type(key) == "string" and key ~= "", "spawn destinations key on spawn names")

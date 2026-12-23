@@ -385,8 +385,8 @@ DerivedAssetContract.map = {
 -- field-effect, field-emote, bag, starter-choice, title, and opening families.
 DerivedAssetContract.model = NativeAssetContract.model
 
-  -- v2 adds each map header's phone coverage (outgoingCalls,
-  -- incomingCalls) and Mother's call intro parameter.
+-- v2 adds each map header's phone coverage (outgoingCalls,
+-- incomingCalls) and Mother's call intro parameter.
 DerivedAssetContract.world = NativeAssetContract.world
 
 DerivedAssetContract.fieldCells = NativeAssetContract.fieldCells
@@ -490,38 +490,38 @@ DerivedAssetContract.font = {
   schema = "g4-field-font-v6",
 }
 
-  -- v9 splits the immediate facing refresh (344, MovePersonFacing) from the
-  -- event-default facing writer (341) into distinct operations, so stale
-  -- script data rebuilds instead of reading an immediate refresh as a
-  -- future default.
-  -- v8 adds the per-member transitive script asset-need closure
-  -- (memberAssetNeeds, sorted `kind:id` keys keyed by decimal member id,
-  -- possibly empty) and per-resource direct needs in the member attestation
-  -- sidecar (v3); older generated script data rebuilds.
-  -- v7 carries the deterministic per-member transitive script-audio closure
-  -- (memberAudioSequences, keyed by decimal member id, possibly empty) and
-  -- the v2 member attestation sidecar with per-resource direct audio and
-  -- cross-script targets, so a sparse field can demand exactly the audio
-  -- its scripts reach; older generated script data rebuilds.
-  -- v6 keeps the v5 layout and requires every complete-index resource
-  -- entry to carry its canonical decoded-resource hash (published per
-  -- member beside the bodies, joined into the index by the summary), so a
-  -- hashless older index rebuilds instead of reading as ready.
-  -- v5 moves the generation summary (index, provenance, coverage, marker)
-  -- under a `metadata/` child of the generation directory, disjoint from
-  -- the `members/` payload roots, so one summary publication can own the
-  -- metadata directory plus the active selector without replacing members.
-  -- v4 shards the generated corpus into immutable generations and member
-  -- roots. The active selector is separate from the generation contents.
-  -- v7 publishes one flat readable Lua bundle per nonempty script member
-  -- (scripts in source order plus their compact direct dependency facts and
-  -- the member coverage record), drops the per-resource hashes/provenance
-  -- sidecars, and selects the generation with one active index carrying the
-  -- logical resource mapping and per-member closures; v6 of the index keys
-  -- each resource by member and source script slot and carries no hashes.
-  -- Member v2 lowers the photographer command (615) to its blocking
-  -- capture operation, so a member bundle generated while 615 was
-  -- unsupported rebuilds instead of serving the stale node.
+-- v9 splits the immediate facing refresh (344, MovePersonFacing) from the
+-- event-default facing writer (341) into distinct operations, so stale
+-- script data rebuilds instead of reading an immediate refresh as a
+-- future default.
+-- v8 adds the per-member transitive script asset-need closure
+-- (memberAssetNeeds, sorted `kind:id` keys keyed by decimal member id,
+-- possibly empty) and per-resource direct needs in the member attestation
+-- sidecar (v3); older generated script data rebuilds.
+-- v7 carries the deterministic per-member transitive script-audio closure
+-- (memberAudioSequences, keyed by decimal member id, possibly empty) and
+-- the v2 member attestation sidecar with per-resource direct audio and
+-- cross-script targets, so a sparse field can demand exactly the audio
+-- its scripts reach; older generated script data rebuilds.
+-- v6 keeps the v5 layout and requires every complete-index resource
+-- entry to carry its canonical decoded-resource hash (published per
+-- member beside the bodies, joined into the index by the summary), so a
+-- hashless older index rebuilds instead of reading as ready.
+-- v5 moves the generation summary (index, provenance, coverage, marker)
+-- under a `metadata/` child of the generation directory, disjoint from
+-- the `members/` payload roots, so one summary publication can own the
+-- metadata directory plus the active selector without replacing members.
+-- v4 shards the generated corpus into immutable generations and member
+-- roots. The active selector is separate from the generation contents.
+-- v7 publishes one flat readable Lua bundle per nonempty script member
+-- (scripts in source order plus their compact direct dependency facts and
+-- the member coverage record), drops the per-resource hashes/provenance
+-- sidecars, and selects the generation with one active index carrying the
+-- logical resource mapping and per-member closures; v6 of the index keys
+-- each resource by member and source script slot and carries no hashes.
+-- Member v2 lowers the photographer command (615) to its blocking
+-- capture operation, so a member bundle generated while 615 was
+-- unsupported rebuilds instead of serving the stale node.
 DerivedAssetContract.scripts = NativeAssetContract.scripts
 
 DerivedAssetContract.fieldWeather = NativeAssetContract.fieldWeather

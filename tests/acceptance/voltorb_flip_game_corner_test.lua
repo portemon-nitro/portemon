@@ -31,6 +31,7 @@ local T = {
       "map:537",
       "map-data:537",
       "message-bank:511",
+      "message-bank:191",
       "script-member:806",
     },
     tags = { "field", "voltorb-flip", "game-corner" },

@@ -21,7 +21,7 @@ local function moveIconsFamilies(version)
     families[#families + 1] = family
   end
   local function member(memberId)
-    return { kind = "narc_member", path = archive.path, memberId = memberId }
+    return { kind = "narc_member", path = archive.path, memberId = memberId, lz10 = "auto" }
   end
   local function iconFamily(name, charMember, paletteOverride, imageName)
     add({
@@ -105,7 +105,7 @@ end
 -- leaf family names to their typed metadata; `romSha1` is the verified
 -- source identity from the frozen profile.
 local function buildMoveIconsFinalize(results, romSha1)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local function result(name)
     return assert(results[name], "move-icons finalize needs adopted results for " .. name)
   end

@@ -134,6 +134,7 @@ class JobExecutor final {
         std::shared_ptr<rom::SourceAdmissionState> state, storage::ImmutableBuffer bytes,
         std::vector<rom::CartridgeVersion> catalog, std::optional<std::string> expected_version_id,
         std::string display_name, std::string format, std::optional<std::string> zip_entry,
+        std::optional<std::string> descriptor_path,
         std::shared_ptr<storage::ByteAccounting> accounting);
     [[nodiscard]] Result<std::monostate>
     submit_source_inspection(std::shared_ptr<rom::SourceInspectionState> state,
@@ -168,6 +169,7 @@ class JobExecutor final {
         std::string display_name;
         std::string format;
         std::optional<std::string> zip_entry;
+        std::optional<std::string> descriptor_path;
         std::shared_ptr<storage::ByteAccounting> accounting;
     };
     struct SourceInspectionTask final {

@@ -12,7 +12,7 @@ local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FieldEntryFixture = require("tests.support.FieldEntryFixture")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 
 local T = {}
 

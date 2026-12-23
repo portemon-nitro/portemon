@@ -55,7 +55,7 @@ local function martLiteral(value)
 end
 
 local function martNarcMember(path, memberId)
-  return { kind = "narc_member", path = path, memberId = memberId }
+  return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
 end
 
 local function martScreenLayer(character, palette, screen)
@@ -688,7 +688,7 @@ end
 -- projections. `results` maps leaf family names to their typed metadata;
 -- `romSha1` is the verified source identity from the frozen profile.
 local function buildMartFinalize(results, romSha1)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local function factSha1(role)
     local metadata = assert(results["mart.source-facts"], "mart finalize needs source facts")
     for _, fact in ipairs(metadata.facts) do

@@ -7,10 +7,10 @@ local HgssArchives = require("romdump.src.config.HgssArchives")
 local MonCache = require("libs.assets.src.MonCache")
 local MonSources = require("romdump.src.config.MonSources")
 local ItemSources = require("romdump.src.config.ItemSources")
-local MonPresentationCompiler = require("romdump.src.digest.mons.MonPresentationCompiler")
+local MonLayoutPolicy = require("romdump.src.build.recipes.support.MonLayoutPolicy")
 local SummarySources = require("romdump.src.config.SummarySources")
 local SummaryCache = require("libs.assets.src.SummaryCache")
-local Hashing = require("romdump.src.digest.Hashing")
+local Hashing = require("romdump.src.build.Hashing")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 
 local Mons = {}
@@ -136,7 +136,7 @@ local function catalogConfig(version)
 end
 
 local function layoutConfig(version)
-  local policy = MonPresentationCompiler.layoutPolicy()
+  local policy = MonLayoutPolicy.layoutPolicy()
   local icons, portraits = {}, {}
   for speciesId = 0, MonSources.BAD_EGG_SPECIES do
     local speciesKey = MonSources.speciesKeys[speciesId]
@@ -205,7 +205,7 @@ end
 local SUMMARY_ASSET_DIR = SummaryCache.assetDir()
 
 local function summaryMember(path, memberId)
-  return { kind = "narc_member", path = path, memberId = memberId }
+  return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
 end
 
 local function summaryKebab(name)
@@ -390,10 +390,19 @@ local function summaryLeafNames()
   for _, rule in ipairs({ "hp", "exp" }) do
     add("summary.bar-" .. rule .. "-empty")
     add("summary.bar-" .. rule .. "-full")
+    add("summary.bar-" .. rule .. "-partials")
     add("summary.bar-" .. rule .. "-track-empty")
     add("summary.bar-" .. rule .. "-track-full")
   end
-  for _, roleKey in ipairs({ "primaryCursor", "performance", "leaves", "ribbonControls" }) do
+  for _, roleKey in ipairs({
+    "primaryCursor",
+    "performance",
+    "leaves",
+    "ribbonControls",
+    "statusIcons",
+    "pokerusInfected",
+    "shinyCured",
+  }) do
     add("summary.chrome-" .. roleKey)
   end
   local ballFacts = SummarySources.ballIcons
@@ -411,6 +420,7 @@ local function summaryLeafNames()
     SummarySources.textBanks.landmarks,
     SummarySources.textBanks.giftLandmarks,
     SummarySources.textBanks.externalLandmarks,
+    SummarySources.textBanks.moveNames,
   }) do
     add("summary.messages-" .. bankId)
   end
@@ -569,13 +579,41 @@ local function summaryFamilies(version)
     end
     strip("empty", 1, base)
     strip("full", 1, base + 8)
+    do
+      local entries = {}
+      for column = 0, 6 do
+        entries[#entries + 1] = {
+          sourceIndex = base + 1 + column,
+          destX = column,
+          destY = 0,
+          bank = spec.paletteBank,
+        }
+      end
+      tilesFamily(
+        "summary.bar-" .. rule .. "-partials",
+        summaryMember(uiPath, charMemberId),
+        summaryMember(uiPath, backgrounds.palette),
+        7,
+        1,
+        entries,
+        rule .. "-partials"
+      )
+    end
     strip("track-empty", spec.columns, base)
     strip("track-full", spec.columns, base + 8)
   end
 
   local uiNarcId = HgssArchives.resolve(SummarySources.archives.ui.symbol, version.id).narcId
   local sharedNarcId = HgssArchives.resolve(SummarySources.archives.shared.symbol, version.id).narcId
-  for _, roleKey in ipairs({ "primaryCursor", "performance", "leaves", "ribbonControls" }) do
+  for _, roleKey in ipairs({
+    "primaryCursor",
+    "performance",
+    "leaves",
+    "ribbonControls",
+    "statusIcons",
+    "pokerusInfected",
+    "shinyCured",
+  }) do
     local inventory = SummarySources.chromeResources[roleKey]
     local names = {}
     for name in pairs(inventory.sequences) do
@@ -701,6 +739,7 @@ local function summaryFamilies(version)
     SummarySources.textBanks.landmarks,
     SummarySources.textBanks.giftLandmarks,
     SummarySources.textBanks.externalLandmarks,
+    SummarySources.textBanks.moveNames,
   }) do
     add({
       name = "summary.messages-" .. bankId,
@@ -1088,7 +1127,7 @@ function Mons.buildMonPortraitPageFinalize(layout, pageId)
 end
 
 function Mons.buildMonSummaryFinalize(catalogHash, layout, versionId)
-  local MonCacheWriter = require("romdump.src.digest.mons.MonCacheWriter")
+  local MonCacheWriter = require("romdump.src.build.recipes.support.MonCacheWriter")
   local version = {
     id = versionId,
     language = assert(MonSources.versionLanguages[versionId], "mon summary version is unknown"),
@@ -1491,6 +1530,7 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
     local spec = SummarySources.bars[rule]
     visuals[rule .. "-empty"] = visualOf("summary.bar-" .. rule .. "-empty")
     visuals[rule .. "-full"] = visualOf("summary.bar-" .. rule .. "-full")
+    visuals[rule .. "-partials"] = visualOf("summary.bar-" .. rule .. "-partials")
     local colors
     if rule == "hp" then
       local function ink(slot)
@@ -1517,6 +1557,7 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
       colors = colors,
       empty = visualOf("summary.bar-" .. rule .. "-track-empty"),
       full = visualOf("summary.bar-" .. rule .. "-track-full"),
+      partials = visuals[rule .. "-partials"],
     }
   end
 
@@ -1530,10 +1571,21 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
     performance = "performance",
     leaves = "leaves",
     ribbonControls = "ribbon controls",
+    statusIcons = "status icons",
+    pokerusInfected = "pokerus",
+    shinyCured = "shiny markers",
   }
   local chromeDependencies = {}
   local animations = {}
-  for _, roleKey in ipairs({ "primaryCursor", "performance", "leaves", "ribbonControls" }) do
+  for _, roleKey in ipairs({
+    "primaryCursor",
+    "performance",
+    "leaves",
+    "ribbonControls",
+    "statusIcons",
+    "pokerusInfected",
+    "shinyCured",
+  }) do
     local result = resultOf("summary.chrome-" .. roleKey)
     local roleLabel = chromeRoleLabels[roleKey]
     for _, kind in ipairs({ "character", "palette", "cell", "animation" }) do
@@ -1634,6 +1686,23 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
       restrictedSpecialAnchor = anchor(move.restrictedSpecialAnchor),
     },
     performance = { rows = performanceRows },
+    status = {
+      anchor = anchor(geometry.status.anchor),
+      animations = {
+        paralysis = "paralysis",
+        freeze = "freeze",
+        sleep = "sleep",
+        poison = "poison",
+        burn = "burn",
+        faint = "faint",
+      },
+    },
+    pokerus = { anchor = anchor(geometry.pokerus.anchor), animation = "pokerusInfected" },
+    shiny = { anchor = anchor(geometry.shiny.anchor), animation = "shiny" },
+    pokerusCured = {
+      anchor = anchor(geometry.pokerusCured.anchor),
+      animation = "pokerusCured",
+    },
     leaves = {
       anchors = leafAnchors,
       crownAnchor = anchor(geometry.leaves.crownAnchor),
@@ -1811,6 +1880,12 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
   for name, value in pairs(summaryText.labels) do
     labels[name] = value
   end
+  labels.moveNone = displayText(
+    bankTokenStreams(SummarySources.textBanks.moveNames)[1],
+    SummarySources.textBanks.moveNames,
+    0,
+    "the move-name MOVE_NONE label"
+  )
   for name, value in pairs(ribbonLabels) do
     labels[name] = value
   end
@@ -1971,15 +2046,24 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
   local performanceForms = {}
   local performanceNames = {}
   local performanceDependencies = {}
-  -- Dependency order mirrors the oracle's pairs iteration over the
-  -- compiler-built catalog: rebuild the keyed tables in catalog order
-  -- (ascending native id, forms ascending) and iterate them the same way.
-  local speciesByKey = {}
+  -- Dependency order is catalog order (ascending native id, forms
+  -- ascending): the bundle digest must not depend on process-local
+  -- pairs() iteration order, so iterate the sorted catalog directly.
+  local orderedSpecies = {}
   for _, species in ipairs(catalog.species) do
-    speciesByKey[species.key] = species
+    if species.key ~= "EGG" and species.key ~= "BAD_EGG" and species.key ~= "NONE" then
+      orderedSpecies[#orderedSpecies + 1] = species
+    end
   end
-  for speciesKey, species in pairs(speciesByKey) do
-    if speciesKey ~= "EGG" and speciesKey ~= "BAD_EGG" and speciesKey ~= "NONE" then
+  table.sort(orderedSpecies, function(left, right)
+    if left.nativeId ~= right.nativeId then
+      return left.nativeId < right.nativeId
+    end
+    return left.key < right.key
+  end)
+  for _, species in ipairs(orderedSpecies) do
+    local speciesKey = species.key
+    do
       local speciesId = species.nativeId
       local baseMember = SummarySources.performanceArcIdxs[speciesId + 1]
       assert(baseMember ~= nil, "performance covers no species")
@@ -1988,11 +2072,7 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
         formIds[#formIds + 1] = formId
       end
       table.sort(formIds)
-      local formsById = {}
       for _, formId in ipairs(formIds) do
-        formsById[formId] = formId
-      end
-      for formId in pairs(formsById) do
         local memberId = baseMember + formId
         local fact = assert(performanceFacts["member-" .. memberId], "performance fact is missing")
         performanceDependencies[#performanceDependencies + 1] = {
@@ -2108,7 +2188,7 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
     end
     local giftByLocation = {}
     for offset, name in ipairs(gift.names) do
-      giftByLocation[4000 + offset - 1] = name
+      giftByLocation[bases.gift + offset - 1] = name
       wildByLocation[bases.gift + offset - 1] = name
     end
     for offset, name in ipairs(external.names) do

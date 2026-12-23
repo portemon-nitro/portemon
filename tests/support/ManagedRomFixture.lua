@@ -13,6 +13,15 @@ local SnapshotArchive = require("tests.support.SnapshotArchive")
 
 local Fixture = {}
 
+local fixtureProducerInstance
+
+local function fixtureProducer()
+  if fixtureProducerInstance == nil then
+    fixtureProducerInstance = require("portemon.runtime").newProducer()
+  end
+  return fixtureProducerInstance
+end
+
 local nextFixture = 0
 
 local function shellQuote(value)
@@ -43,7 +52,7 @@ local function cartridge(label, options)
   spec.banner = options.banner
   spec.overlays9 = { "MANAGED-" .. label }
   local data = NdsBuilder.build(spec)
-  local sha1 = RomSource.fromString(data):sha1()
+  local sha1 = assert(RomSource.fromString(data, "managed-fixture.nds", fixtureProducer())):sha1()
   local info = {
     id = "managed" .. label,
     label = "Synthetic " .. label,

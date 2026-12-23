@@ -541,19 +541,16 @@ end
 -- control unprepared.
 function T.generated_cache_consumers_declare_scoped_requirements()
   local targets = {
-    "field_message_cache_test",
     "field_dialogue_test",
     "following_mon_visual_resolution_test",
-    "mon_version_coverage_test",
-    "neighbor_traversal_test",
-    "new_bark_filler_zone_identity_test",
+    "following_mon_permission_source_test",
+    "standard_cry_acceptance_test",
   }
   local files = {}
   for _, name in ipairs(targets) do
     files["fake/rom/" .. name .. ".lua"] = require("tests.rom." .. name)
   end
-  files["fake/rom/field_warps_test.lua"] = require("tests.rom.field_warps_test")
-  files["fake/rom/field_messages_test.lua"] = require("tests.rom.field_messages_test")
+  files["fake/rom/native_source_contract_test.lua"] = require("tests.rom.native_source_contract_test")
   local corpus = FakeCorpus.new(files)
   local roots = { corpus:root("fake/rom", "rom") }
 
@@ -575,12 +572,13 @@ function T.generated_cache_consumers_declare_scoped_requirements()
   Assert.equal(#missing, 0, "suites missing derived_assets: " .. table.concat(missing, ", "))
   Assert.equal(#unprepared, 0, "suites whose selection skips preparation: " .. table.concat(unprepared, ", "))
 
-  local control = TestRunner.list({ roots = roots, fs = corpus.fs, load = corpus.load, filter = "field_messages_test" })
+  local control =
+    TestRunner.list({ roots = roots, fs = corpus.fs, load = corpus.load, filter = "native_source_contract_test" })
 
   Assert.equal(#control, 1, "the control filter selects exactly its suite")
   local controlCaps = selectedCapabilities(control)
   Assert.isFalse(controlCaps.derived_assets == true, "a raw-dump-only control omits derived_assets")
-  local controlPlan = parse({ "--filter", "field_messages_test" })
+  local controlPlan = parse({ "--filter", "native_source_contract_test" })
   Assert.equal(
     prepareOf(Cli.renderPlan(controlPlan, controlCaps, 1, TestRunner.selectedRequirements(control))),
     "none",
@@ -647,25 +645,24 @@ function T.unfiltered_strict_run_with_no_executed_graphics_test_still_fails()
   contains(outcome.failure, "no graphics test was executed", "the failure names the missing execution")
 end
 
--- Raw field-message/font facts need no prepared cache, while the
--- cache-backed message sibling and the dialogue suite prepare exactly
--- their declared bounded closures.
-function T.raw_message_focus_skips_cache_preparation_while_cache_backed_message_facts_prepare_it()
+-- A raw-dump-only focus needs no prepared cache, while cache-backed
+-- suites prepare exactly their declared bounded closures.
+function T.raw_focus_skips_cache_preparation_while_cache_backed_facts_prepare_it()
   local files = {
-    ["fake/rom/field_messages_test.lua"] = require("tests.rom.field_messages_test"),
+    ["fake/rom/native_source_contract_test.lua"] = require("tests.rom.native_source_contract_test"),
     ["fake/rom/field_dialogue_test.lua"] = require("tests.rom.field_dialogue_test"),
   }
   local corpus = FakeCorpus.new(files)
   local roots = { corpus:root("fake/rom", "rom") }
 
-  local rawPlan = parse({ "--filter", "field_messages_test" })
+  local rawPlan = parse({ "--filter", "native_source_contract_test" })
   local rawListing = TestRunner.list({ roots = roots, fs = corpus.fs, load = corpus.load, filter = rawPlan.filter })
-  Assert.equal(#rawListing, 1, "the raw message filter selects exactly its suite")
+  Assert.equal(#rawListing, 1, "the raw focus filter selects exactly its suite")
   local rawCaps = selectedCapabilities(rawListing)
   Assert.equal(
     prepareOf(Cli.renderPlan(rawPlan, rawCaps, 1, TestRunner.selectedRequirements(rawListing))),
     "none",
-    "a raw message focus skips cache preparation"
+    "a raw focus skips cache preparation"
   )
 
   local dialoguePlan = parse({ "--filter", "field_dialogue_test" })
@@ -685,52 +682,24 @@ function T.raw_message_focus_skips_cache_preparation_while_cache_backed_message_
     "a cache-backed dialogue focus prepares its declared bounded closure"
   )
 
-  files["fake/rom/field_message_cache_test.lua"] = require("tests.rom.field_message_cache_test")
+  files["fake/rom/following_mon_visual_resolution_test.lua"] =
+    require("tests.rom.following_mon_visual_resolution_test")
   local cacheCorpus = FakeCorpus.new(files)
   local cacheRoots = { cacheCorpus:root("fake/rom", "rom") }
-  local cachePlan = parse({ "--filter", "field_message_cache_test" })
+  local cachePlan = parse({ "--filter", "following_mon_visual_resolution_test" })
   local cacheListing = TestRunner.list({
     roots = cacheRoots,
     fs = cacheCorpus.fs,
     load = cacheCorpus.load,
     filter = cachePlan.filter,
   })
-  Assert.equal(#cacheListing, 1, "the cache message filter selects exactly its suite")
+  Assert.equal(#cacheListing, 1, "the cache-backed filter selects exactly its suite")
   Assert.equal(
     prepareOf(
       Cli.renderPlan(cachePlan, selectedCapabilities(cacheListing), 1, TestRunner.selectedRequirements(cacheListing))
     ),
     "assets",
-    "a cache-backed message focus prepares its declared family closure"
-  )
-end
-
--- The follower producer corpus needs only the raw dump: its selection
--- carries rom_dump without derived_cache and skips cache preparation.
--- It is a full-corpus suite, so the selection needs the corpus flag.
-function T.follower_producer_focus_needs_no_derived_cache()
-  local corpus = FakeCorpus.new({
-    ["fake/rom/following_mon_visual_corpus_test.lua"] = require("tests.rom.following_mon_visual_corpus_test"),
-  })
-  local roots = { corpus:root("fake/rom", "rom") }
-
-  local plan = parse({ "--full-corpus-census", "--filter", "following_mon_visual_corpus_test" })
-  local listing = TestRunner.list({
-    roots = roots,
-    fs = corpus.fs,
-    load = corpus.load,
-    fullCorpus = plan.fullCorpus,
-    filter = plan.filter,
-  })
-
-  Assert.equal(#listing, 1, "the producer filter selects exactly its suite")
-  local caps = selectedCapabilities(listing)
-  Assert.isTrue(caps.rom_dump == true, "the selection keeps rom_dump")
-  Assert.isFalse(caps.derived_cache == true, "a raw producer selection omits derived_cache")
-  Assert.equal(
-    prepareOf(Cli.renderPlan(plan, caps, 1, TestRunner.selectedRequirements(listing))),
-    "none",
-    "a raw producer selection skips preparation"
+    "a cache-backed focus prepares its declared family closure"
   )
 end
 

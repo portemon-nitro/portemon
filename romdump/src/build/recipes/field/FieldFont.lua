@@ -5,7 +5,7 @@ local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 
 local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
-local FieldFontDecoder = require("romdump.src.digest.ui.FieldFontDecoder")
+local FieldFontDecoder = require("romdump.src.build.recipes.support.FieldFontDecoder")
 
 -- Builds the field-font emit.bundle finalize payload from adopted leaf
 -- projections: per-font definitions, the provenance dependency record in
@@ -13,7 +13,7 @@ local FieldFontDecoder = require("romdump.src.digest.ui.FieldFontDecoder")
 -- `results` maps leaf family names to their typed projections;
 -- `romSha1` is the verified source identity from the frozen profile.
 local function buildFieldFontFinalize(results, romSha1)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local function result(name)
     return assert(results[name], "field-font finalize needs adopted results for " .. name)
   end

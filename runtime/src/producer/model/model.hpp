@@ -122,7 +122,8 @@ compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
     std::span<const std::byte> model_bytes, std::string_view key, std::uint32_t member_id,
     const nitro::g3d::TexturePack& texture_pack, std::string_view geometry_directory,
     std::string_view texture_directory, std::string_view geometry_suffix,
-    std::string_view texture_suffix, std::span<const LiteralValue> animations = {});
+    std::string_view texture_suffix, std::span<const LiteralValue> animations = {},
+    bool drop_unbindable_clips = false);
 
 [[nodiscard]] LiteralValue static_model_batch(const FieldCellBatch& batch);
 [[nodiscard]] LiteralValue static_model_material(const FieldCellMaterial& material, bool terrain);

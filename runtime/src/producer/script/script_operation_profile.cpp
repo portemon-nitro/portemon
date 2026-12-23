@@ -250,6 +250,9 @@ void hash_source_plan_configuration(codec::Sha256& producer_context,
         producer_context.update_string(map.map_section);
         producer_context.update_u64(map.map_section_native_id);
         producer_context.update_string(map.follow_mode);
+        producer_context.update_u64(map.mom_call_intro_param);
+        producer_context.update_u64(map.outgoing_calls ? 1U : 0U);
+        producer_context.update_u64(map.incoming_calls ? 1U : 0U);
     }
     const auto hash_ids = [&producer_context](const auto& ids) {
         producer_context.update_u64(ids.size());

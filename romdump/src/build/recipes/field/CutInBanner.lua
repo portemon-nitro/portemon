@@ -14,7 +14,7 @@ local HgssArchives = require("romdump.src.config.HgssArchives")
 -- identity from the frozen profile. The banner screen leaf publishes
 -- no projection; its dimensions are the cache contract geometry.
 local function buildFieldMoveCutInBannerFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local function result(name)
     return assert(results[name], "cut-in banner finalize needs adopted results for " .. name)
   end
@@ -144,7 +144,7 @@ local function families(version, _)
   end
   local cutInBannerPath = HgssArchives.resolve(FieldMoveCutInBannerSources.ARCHIVE_ALIAS, version.id).path
   local function cutInBannerMember(memberId)
-    return { kind = "narc_member", path = cutInBannerPath, memberId = memberId }
+    return { kind = "narc_member", path = cutInBannerPath, memberId = memberId, lz10 = "auto" }
   end
   local cutInBannerMembers = FieldMoveCutInBannerSources.bannerMembers(version.id)
   local cutInSpriteMembers = FieldMoveCutInBannerSources.SCROLL_SPRITE_MEMBERS

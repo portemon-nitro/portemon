@@ -117,9 +117,11 @@ Result<producer::G2dAnimationResult> decode_g2d_animation(const Json& value) {
             malformed("snapshot g2d-animation frames are invalid"));
     std::set<std::uint32_t> frame_ids;
     for (const Json& item : value.at("frames")) {
-        if (!exact_fields(item,
-                          {"path", "frameId", "width", "height", "originX", "originY", "duration",
-                           "emptyCell", "pixelsSha1", "bytesSha1", "sourceIndices"}) ||
+        if (!allowed_fields(item,
+                            {"path", "frameId", "width", "height", "originX", "originY", "duration",
+                             "emptyCell", "pixelsSha1", "bytesSha1", "sourceIndices"},
+                            {"maskPath", "pixels"}) ||
+            (item.contains("pixels") && !item.at("pixels").is_string()) ||
             !item.at("emptyCell").is_boolean() || !item.at("path").is_string() ||
             !item.at("pixelsSha1").is_string() || !item.at("bytesSha1").is_string() ||
             !item.at("sourceIndices").is_array())
@@ -130,6 +132,14 @@ Result<producer::G2dAnimationResult> decode_g2d_animation(const Json& value) {
         frame.empty_cell = item.at("emptyCell").get<bool>();
         frame.pixels_sha1 = item.at("pixelsSha1").get<std::string>();
         frame.bytes_sha1 = item.at("bytesSha1").get<std::string>();
+        if (item.contains("pixels"))
+            frame.pixels = item.at("pixels").get<std::string>();
+        if (item.contains("maskPath")) {
+            if (!item.at("maskPath").is_string() || item.at("maskPath").get<std::string>().empty())
+                return Result<producer::G2dAnimationResult>::failure(
+                    malformed("snapshot g2d-animation frame is invalid"));
+            frame.mask_path = item.at("maskPath").get<std::string>();
+        }
         for (const Json& variant : item.at("sourceIndices")) {
             if (!exact_fields(variant, {"firstSlot", "path", "sha1"}) ||
                 !variant.at("path").is_string() || variant.at("path").get<std::string>().empty() ||
@@ -197,9 +207,12 @@ Result<producer::G2dAnimationBankResult> decode_g2d_animation_bank(const Json& v
                 malformed("snapshot g2d-animation-bank sequence is invalid"));
         std::set<std::uint32_t> frame_ids;
         for (const Json& frame_item : item.at("frames")) {
-            if (!exact_fields(frame_item, {"path", "frameId", "width", "height", "originX",
-                                           "originY", "duration", "emptyCell", "pixelsSha1",
-                                           "bytesSha1", "sourceIndices"}) ||
+            if (!allowed_fields(frame_item,
+                                {"path", "frameId", "width", "height", "originX", "originY",
+                                 "duration", "emptyCell", "pixelsSha1", "bytesSha1",
+                                 "sourceIndices"},
+                                {"maskPath", "pixels"}) ||
+                (frame_item.contains("pixels") && !frame_item.at("pixels").is_string()) ||
                 !frame_item.at("emptyCell").is_boolean() || !frame_item.at("path").is_string() ||
                 frame_item.at("path").get<std::string>().empty() ||
                 !frame_item.at("pixelsSha1").is_string() ||
@@ -212,6 +225,15 @@ Result<producer::G2dAnimationBankResult> decode_g2d_animation_bank(const Json& v
             frame.empty_cell = frame_item.at("emptyCell").get<bool>();
             frame.pixels_sha1 = frame_item.at("pixelsSha1").get<std::string>();
             frame.bytes_sha1 = frame_item.at("bytesSha1").get<std::string>();
+            if (frame_item.contains("pixels"))
+                frame.pixels = frame_item.at("pixels").get<std::string>();
+            if (frame_item.contains("maskPath")) {
+                if (!frame_item.at("maskPath").is_string() ||
+                    frame_item.at("maskPath").get<std::string>().empty())
+                    return Result<producer::G2dAnimationBankResult>::failure(
+                        malformed("snapshot g2d-animation-bank frame is invalid"));
+                frame.mask_path = frame_item.at("maskPath").get<std::string>();
+            }
             for (const Json& variant : frame_item.at("sourceIndices")) {
                 if (!exact_fields(variant, {"firstSlot", "path", "sha1"}) ||
                     !variant.at("path").is_string() ||
@@ -845,17 +867,22 @@ Json json_g2d_animation(const producer::G2dAnimationResult& animation_image) {
         for (const producer::G2dAnimationSourceIndexResult& variant : frame.source_indices)
             indices.push_back(Json{
                 {"firstSlot", variant.first_slot}, {"path", variant.path}, {"sha1", variant.sha1}});
-        frames.push_back(Json{{"path", frame.path},
-                              {"frameId", frame.frame_id},
-                              {"width", frame.width},
-                              {"height", frame.height},
-                              {"originX", frame.origin_x},
-                              {"originY", frame.origin_y},
-                              {"duration", frame.duration},
-                              {"emptyCell", frame.empty_cell},
-                              {"pixelsSha1", frame.pixels_sha1},
-                              {"bytesSha1", frame.bytes_sha1},
-                              {"sourceIndices", std::move(indices)}});
+        Json frame_json{{"path", frame.path},
+                        {"frameId", frame.frame_id},
+                        {"width", frame.width},
+                        {"height", frame.height},
+                        {"originX", frame.origin_x},
+                        {"originY", frame.origin_y},
+                        {"duration", frame.duration},
+                        {"emptyCell", frame.empty_cell},
+                        {"pixelsSha1", frame.pixels_sha1},
+                        {"bytesSha1", frame.bytes_sha1},
+                        {"sourceIndices", std::move(indices)}};
+        if (!frame.mask_path.empty())
+            frame_json["maskPath"] = frame.mask_path;
+        if (!frame.pixels.empty())
+            frame_json["pixels"] = frame.pixels;
+        frames.push_back(std::move(frame_json));
     }
     return Json{{"type", "g2d_animation"},
                 {"playMode", animation_image.play_mode},
@@ -872,17 +899,22 @@ Json json_g2d_animation_bank(const producer::G2dAnimationBankResult& bank) {
                 indices.push_back(Json{{"firstSlot", variant.first_slot},
                                        {"path", variant.path},
                                        {"sha1", variant.sha1}});
-            frames.push_back(Json{{"path", frame.path},
-                                  {"frameId", frame.frame_id},
-                                  {"width", frame.width},
-                                  {"height", frame.height},
-                                  {"originX", frame.origin_x},
-                                  {"originY", frame.origin_y},
-                                  {"duration", frame.duration},
-                                  {"emptyCell", frame.empty_cell},
-                                  {"pixelsSha1", frame.pixels_sha1},
-                                  {"bytesSha1", frame.bytes_sha1},
-                                  {"sourceIndices", std::move(indices)}});
+            Json frame_json{{"path", frame.path},
+                            {"frameId", frame.frame_id},
+                            {"width", frame.width},
+                            {"height", frame.height},
+                            {"originX", frame.origin_x},
+                            {"originY", frame.origin_y},
+                            {"duration", frame.duration},
+                            {"emptyCell", frame.empty_cell},
+                            {"pixelsSha1", frame.pixels_sha1},
+                            {"bytesSha1", frame.bytes_sha1},
+                            {"sourceIndices", std::move(indices)}};
+            if (!frame.mask_path.empty())
+                frame_json["maskPath"] = frame.mask_path;
+            if (!frame.pixels.empty())
+                frame_json["pixels"] = frame.pixels;
+            frames.push_back(std::move(frame_json));
         }
         sequences.push_back(Json{{"sequenceId", sequence.sequence_id},
                                  {"playMode", sequence.play_mode},

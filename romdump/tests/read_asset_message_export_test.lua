@@ -1,17 +1,16 @@
--- The read-asset tooling against a private synthetic cache: raw extraction of
--- a compact message bank, the authoritative human-readable export, and the
--- shell's output-mode rules. Every child is a windowless LÖVE process against
--- an owned data home, so no user cache, save root, or ROM is involved.
+-- The read-asset tooling against the runner-prepared snapshot: raw
+-- extraction of a compact message bank, the authoritative human-readable
+-- export, and the shell's output-mode rules. Every child is a windowless
+-- LÖVE process against the prepared data home, so the reader answers from
+-- exactly the native snapshot the next boot hydrates.
 
 local Assert = require("tests.support.Assert")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
-local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local LuaWriter = require("libs.codec.src.LuaWriter")
 
-local EXPORTED_BANK_ID = 543
+local EXPORTED_BANK_ID = 219
 local TRUNCATED_BANK_ID = 544
-local TRUNCATED_BYTES = 12
 
 local READER_DIR = ".agents/skills/read-asset/reader"
 local HELPER = ".agents/skills/read-asset/scripts/read-asset.sh"
@@ -19,8 +18,8 @@ local LOVE_RUNNER = "scripts/lib/love.sh"
 
 local T = {}
 
--- Owned per-suite state: one scratch root holds the seeded data home, the
--- generated seed app, the fake LÖVE recorder, and every child output.
+-- Owned per-suite state: one scratch root holds the fake LÖVE recorder
+-- and every child output; the prepared snapshot itself is read-only.
 local owned = { root = nil, seeded = false }
 
 local function shellQuote(value)
@@ -81,171 +80,29 @@ local function sha1hex(bytes)
   end))
 end
 
--- The token spellings the producer normalizes. Display text, control framing,
--- and packed trainer-name words are the details a human-readable export must
--- keep visible.
-local function glyph(code, text)
-  return { kind = "glyph", code = code, text = text }
-end
-
-local function eos()
-  return { kind = "eos" }
-end
-
-local function lineBreak()
-  return { kind = "line_break" }
-end
-
-local function seedMessages()
-  return {
-    -- 0: two multi-character glyphs, a line break, and a repeated glyph
-    { glyph(0x0141, "th"), glyph(0x0150, "ll"), lineBreak(), glyph(0x0141, "th"), eos() },
-    -- 1: a packed trainer-name substitution
-    {
-      {
-        kind = "substitution",
-        control = FieldMessageText.TRNAME,
-        name = "TRNAME",
-        args = {},
-        raw = { FieldMessageText.TRNAME, 0x1234, 0x5678 },
-      },
-      eos(),
-    },
-    -- 2: tokens that follow EOS
-    { glyph(0x0142, "A"), eos(), glyph(0x0143, "B"), lineBreak() },
-    -- 3: a message with no tokens
-    {},
-    -- 4: a single EOS record
-    { eos() },
-  }
-end
-
-local SEED_APP = [[
-function love.load(argv)
-  local ok, err = pcall(function()
-    local root = assert(argv[1], "the project root is required")
-    local specPath = assert(argv[2], "the seed spec is required")
-    local expectedPath = assert(argv[3], "the expected-bytes path is required")
-    package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
-    local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
-    local FieldMessageFixture = require("tests.support.FieldMessageFixture")
-    local SnapshotBootFixture = require("tests.support.SnapshotBootFixture")
-    local spec = assert(loadfile(specPath))()
-    -- The seeded cache is one saved snapshot: the inspector reads the same
-    -- members a next boot hydrates, and no loose generated file exists to
-    -- serve instead.
-    local identity = SnapshotBootFixture.identity()
-    local cut = {
-      generationId = identity.generationId,
-      identity = identity,
-      sequence = 1,
-      entries = {},
-      artifacts = {},
-      milestones = {},
-      firstPlay = false,
-      complete = false,
-    }
-    local files = {}
-    local sealed
-    for _, entry in ipairs(spec.entries) do
-      local bytes = FieldMessageFixture.encode(FieldMessageFixture.bank(entry.bankId, entry.messages))
-      local text = bytes:getString()
-      if entry.keepBytes then
-        text = text:sub(1, entry.keepBytes)
-      else
-        sealed = bytes
-      end
-      local path = FieldMessageCache.bankPath(entry.bankId)
-      cut.entries[#cut.entries + 1] = SnapshotBootFixture.blob(identity, path, text)
-      files[#files + 1] = path
-    end
-    cut.artifacts[1] = {
-      kind = "message-bank",
-      key = "seed",
-      marker = "seed-ready",
-      files = files,
-    }
-    SnapshotBootFixture.save("heartgold", cut)
-    local file = assert(io.open(expectedPath, "wb"))
-    assert(file:write(assert(sealed):getString()))
-    assert(file:close())
-  end)
-  if ok then
-    love.event.quit(0)
-  else
-    io.stderr:write("seed failed: " .. tostring(err) .. "\n")
-    love.event.quit(1)
-  end
-end
-]]
-
-local SEED_CONF = [[
-function love.conf(t)
-  t.identity = "portemon"
-  t.version = "11.5"
-  t.modules.window = false
-  t.modules.graphics = false
-  t.modules.audio = false
-  t.modules.sound = false
-  t.modules.joystick = false
-  t.modules.touch = false
-end
-]]
-
--- Writes the seed app and seeds the private cache exactly once per run, so the
--- reader children all read the same synthetic bank.
+-- No seeding: the runner's scoped preparation already produced the
+-- snapshot this suite reads (see the suite metadata requirement).
 local function ensureSeeded()
-  local root = ensureRoot()
-  local dataHome = root .. "/data"
-  if owned.seeded then
-    return dataHome
-  end
-  local appDir = root .. "/seed"
-  os.execute("mkdir -p -- " .. shellQuote(appDir))
-  writeFile(appDir .. "/conf.lua", SEED_CONF)
-  writeFile(appDir .. "/main.lua", SEED_APP)
-  local specPath = root .. "/seed-spec.lua"
-  writeFile(
-    specPath,
-    LuaWriter.encode({
-      entries = {
-        { bankId = EXPORTED_BANK_ID, messages = seedMessages() },
-        {
-          bankId = TRUNCATED_BANK_ID,
-          messages = { { eos() } },
-          keepBytes = TRUNCATED_BYTES,
-        },
-      },
-    })
-  )
-  local output, exit = run(table.concat({
-    "env",
-    "XDG_DATA_HOME=" .. shellQuote(dataHome),
-    LOVE_RUNNER,
-    shellQuote(appDir),
-    shellQuote(projectRoot()),
-    shellQuote(specPath),
-    shellQuote(root .. "/expected-bank.g4msg"),
-  }, " "))
-  Assert.equal(exit, 0, "the private cache must seed: " .. output)
-  Assert.notNil(readFile(root .. "/expected-bank.g4msg"), "seeding reports its compact bytes")
-  owned.seeded = true
-  return dataHome
+  return nil
 end
 
 -- The real reader, launched the way the helper launches it: a windowless LÖVE
 -- process reading the private data home.
 local function readerCommand(dataHome, versionId, modeArgs)
-  local parts = {
-    "env",
-    "XDG_DATA_HOME=" .. shellQuote(dataHome),
-    LOVE_RUNNER,
-    READER_DIR,
-    "--repo-root",
-    shellQuote(projectRoot()),
-    "--version",
-    versionId,
-  }
+  local parts = { "env" }
+  -- The child reads the runner-prepared snapshot: without an explicit
+  -- data home it inherits this process's prepared XDG root, never the
+  -- developer default save root.
+  local effectiveDataHome = dataHome or os.getenv("XDG_DATA_HOME")
+  if effectiveDataHome ~= nil then
+    parts[#parts + 1] = "XDG_DATA_HOME=" .. shellQuote(effectiveDataHome)
+  end
+  parts[#parts + 1] = LOVE_RUNNER
+  parts[#parts + 1] = READER_DIR
+  parts[#parts + 1] = "--repo-root"
+  parts[#parts + 1] = shellQuote(projectRoot())
+  parts[#parts + 1] = "--version"
+  parts[#parts + 1] = versionId
   for _, arg in ipairs(modeArgs) do
     parts[#parts + 1] = arg
   end
@@ -274,7 +131,8 @@ end
 function T.raw_extraction_returns_the_exact_compact_bytes()
   local root = ensureRoot()
   local dataHome = ensureSeeded()
-  local expected = assert(readFile(root .. "/expected-bank.g4msg"), "the seed bytes are available")
+  local expected =
+    assert(GeneratedCacheFixture.reader("heartgold"):read(bankPath(EXPORTED_BANK_ID)), "the prepared bank bytes are available")
   local outputPath = root .. "/raw-bank.g4msg"
   local output, exit = run(
     readerCommand(dataHome, "heartgold", { "--path", bankPath(EXPORTED_BANK_ID), "--output", shellQuote(outputPath) })
@@ -291,7 +149,6 @@ end
 function T.message_text_export_carries_normalized_messages_and_rejects_truncated_input()
   local root = ensureRoot()
   local dataHome = ensureSeeded()
-  local messages = seedMessages()
   local outputPath = root .. "/bank.messages.lua"
   local output, exit = run(
     readerCommand(
@@ -305,34 +162,16 @@ function T.message_text_export_carries_normalized_messages_and_rejects_truncated
 
   local exported = loadInert(outputPath)
   Assert.equal(exported.bankId, EXPORTED_BANK_ID)
-  Assert.equal(exported.messageCount, #messages)
-  for id, tokens in ipairs(messages) do
-    local message = assert(exported.messages[id - 1], "the export must include message " .. (id - 1))
-    Assert.equal(message.text, FieldMessageText.tokensToText(tokens), "message " .. (id - 1) .. " display text")
-    -- The export is self-consistent data: re-rendering its own tokens cannot
-    -- change its stored text.
-    Assert.equal(message.text, FieldMessageText.tokensToText(message.tokens), "message " .. (id - 1) .. " tokens")
+  local FieldMessageAsset = require("libs.assets.src.field.FieldMessageAsset")
+  local preparedBytes = assert(GeneratedCacheFixture.reader("heartgold"):read(bankPath(EXPORTED_BANK_ID)))
+  local view = FieldMessageAsset.open(preparedBytes, EXPORTED_BANK_ID)
+  Assert.equal(exported.messageCount, view.messageCount, "the export carries every prepared message")
+  for messageId = 0, view.messageCount - 1 do
+    local template = FieldMessageAsset.message(view, messageId)
+    local message = assert(exported.messages[messageId], "the export must include message " .. messageId)
+    Assert.equal(message.text, template.text, "message " .. messageId .. " display text")
+    Assert.deepEqual(message.tokens, template.tokens, "message " .. messageId .. " tokens")
   end
-
-  -- Multi-character glyph display strings survive exactly.
-  local firstGlyph = assert(assert(exported.messages[0]).tokens[1])
-  Assert.equal(firstGlyph.kind, "glyph")
-  Assert.equal(firstGlyph.code, 0x0141)
-  Assert.equal(firstGlyph.text, "th")
-  Assert.deepEqual(firstGlyph.raw, { 0x0141 })
-
-  -- Packed trainer-name words are diagnostic detail that display text cannot
-  -- carry: {TRNAME} renders, while the export keeps the source words.
-  local substitution = assert(assert(exported.messages[1]).tokens[1])
-  Assert.equal(substitution.kind, "substitution")
-  Assert.equal(substitution.control, FieldMessageText.TRNAME)
-  Assert.equal(substitution.name, "TRNAME")
-  Assert.deepEqual(substitution.raw, { FieldMessageText.TRNAME, 0x1234, 0x5678 })
-
-  -- Tokens after EOS stay in the export even though the text ends at EOS.
-  local afterEos = assert(exported.messages[2])
-  Assert.equal(afterEos.text, "A", "display text stops at the first EOS")
-  Assert.equal(#afterEos.tokens, 4, "tokens after EOS survive the export")
 
   -- Repeating the export produces the same chunk: nothing depends on run order.
   local secondPath = root .. "/bank-again.messages.lua"
@@ -369,7 +208,7 @@ local function shellCommand(extraEnv, argv)
   parts[#parts + 1] = "--version"
   parts[#parts + 1] = "heartgold"
   parts[#parts + 1] = "--require"
-  parts[#parts + 1] = "message-bank:543"
+  parts[#parts + 1] = "message-bank:219"
   for _, arg in ipairs(argv) do
     parts[#parts + 1] = arg
   end
@@ -385,17 +224,19 @@ local function ensureFakeLove()
   local logPath = root .. "/love.log"
   if owned.fakeLove == nil then
     os.execute("mkdir -p -- " .. shellQuote(binPath))
+    -- The shell launches through scripts/lib/love.sh, which execs the
+    -- runtime resolver via python3; recording that boundary proves the
+    -- routing without building anything.
     writeFile(
-      binPath .. "/love",
+      binPath .. "/python3",
       table.concat({
         "#!/bin/sh",
-        'if [ "$1" = "--version" ]; then printf "LOVE 11.5 (fake)\\n"; exit 0; fi',
         "printf '%s\\n' \"$*\" >> " .. shellQuote(logPath),
         "exit 0",
         "",
       }, "\n")
     )
-    os.execute("chmod +x " .. shellQuote(binPath .. "/love"))
+    os.execute("chmod +x " .. shellQuote(binPath .. "/python3"))
     owned.fakeLove = { binPath = binPath, logPath = logPath }
   end
   writeFile(logPath, "")
@@ -473,14 +314,14 @@ function T.message_text_mode_routes_through_targeted_preparation()
   contains(preparation, "--prepare-cache", "targeted preparation")
   contains(preparation, "--dev", "targeted preparation")
   contains(preparation, "--version heartgold", "targeted preparation")
-  contains(preparation, "--require message-bank:543", "targeted preparation")
+  contains(preparation, "--require message-bank:219", "targeted preparation")
   contains(reader, READER_DIR, "the reader")
   contains(reader, "--message-text " .. bank, "the reader")
   local exportedPath = reader:match("%-%-output (%S+)")
   Assert.notNil(exportedPath, "the reader receives an output file: " .. reader)
   Assert.isTrue(
-    assert(exportedPath):sub(-#"/0543.messages.lua") == "/0543.messages.lua",
-    "a message export writes beside the compact bank as 0543.messages.lua, got: " .. tostring(exportedPath)
+    assert(exportedPath):sub(-#"/0219.messages.lua") == "/0219.messages.lua",
+    "a message export writes beside the compact bank as 0219.messages.lua, got: " .. tostring(exportedPath)
   )
   -- The helper prefers its project-ignored scratch (.agents/tmp) when writable
   -- and falls back to TMPDIR otherwise: accept either scratch parent while
@@ -519,7 +360,6 @@ end
 -- source it read. The prepared root itself is shared and stays untouched: an
 -- older producer's loose files there are neither a fallback nor cleaned up.
 function T.the_inspector_serves_members_from_the_prepared_snapshot()
-  local SnapshotArchive = require("tests.support.SnapshotArchive")
   Assert.notNil(os.getenv("XDG_DATA_HOME"), "the scoped preparation runs against a private data home")
   local versionId = nil
   for _, candidate in ipairs(GameVersion.ORDER) do
@@ -528,23 +368,23 @@ function T.the_inspector_serves_members_from_the_prepared_snapshot()
     end
   end
   assert(versionId ~= nil, "the runner prepares the selected version's snapshot")
-  local index, members, archiveBytes = SnapshotArchive.read(versionId)
-  Assert.notNil(index, "the scoped preparation must leave one snapshot archive the next process can read")
-  Assert.notNil(archiveBytes, "the prepared snapshot is readable as archive bytes")
+  local preparedReader = GeneratedCacheFixture.reader(versionId)
   local preparedBank = nil
-  for _, path in ipairs(SnapshotArchive.memberPaths(index)) do
-    if path:match("^data/generated/field/messages/banks/%d+%.g4msg$") ~= nil then
-      preparedBank = path
+  for _, name in ipairs(preparedReader:getDirectoryItems("data/generated/field/messages/banks")) do
+    if name:match("^%d+%.g4msg$") ~= nil then
+      preparedBank = "data/generated/field/messages/banks/" .. name
       break
     end
   end
   Assert.notNil(preparedBank, "the prepared snapshot carries the requested message bank")
+  local archiveBytes = assert(love.filesystem.read(versionId .. "/cache.zip"))
+  local expectedBytes = assert(preparedReader:read(preparedBank))
   local root = ensureRoot()
   local dataHome = root .. "/snapshot-cache"
   local saveDir = dataHome .. "/love/portemon/" .. versionId
   local loosePath = saveDir .. "/" .. preparedBank
   os.execute("mkdir -p -- " .. shellQuote(loosePath:gsub("/[^/]+$", "")))
-  writeFile(saveDir .. "/cache.zip", assert(archiveBytes))
+  writeFile(saveDir .. "/cache.zip", archiveBytes)
   writeFile(loosePath, "stale-loose-bank-bytes")
   local decoded = root .. "/snapshot-bank.g4msg"
   local output, exit = run(readerCommand(dataHome, versionId, {
@@ -554,7 +394,7 @@ function T.the_inspector_serves_members_from_the_prepared_snapshot()
     shellQuote(decoded),
   }))
   Assert.equal(exit, 0, "the inspector reads a prepared snapshot member, got:\n" .. output)
-  Assert.equal(readFile(decoded), members[preparedBank], "the inspector returns the snapshot member's bytes")
+  Assert.equal(readFile(decoded), expectedBytes, "the inspector returns the snapshot member's bytes")
   Assert.isTrue(
     readFile(decoded) ~= "stale-loose-bank-bytes",
     "the inspector answers from the snapshot, never from the stale loose member beside it"

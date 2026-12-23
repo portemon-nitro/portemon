@@ -266,7 +266,12 @@ local function fakeCacheFs()
     -- probe states only that shape, and a main-thread byte read stays an error.
     resolveAsset = function(_, relativePath)
       if references[relativePath] == nil then
-        local packed = ResidentCache.pack(love.data.newByteData(probeRasterBytes()), relativePath)
+        local packed = require("tests.support.CompressedCacheFixture").blob(
+          { generationId = "near-ram-probe" },
+          relativePath,
+          probeRasterBytes(),
+          0
+        )
         assert(
           packed.method == 0,
           "the direct decode probe needs an uncompressed member: " .. packed.size .. " -> " .. packed.body:getSize()

@@ -1,5 +1,6 @@
--- Static contract guard: keeps source digestion grouped by semantic domain while
--- leaving producer APIs, cache writers, and generated values unchanged.
+-- Static contract guard: the Lua digest tree was retired when production
+-- moved to the native recipes, so no digest module path or require may
+-- remain anywhere in the tree.
 
 local Assert = require("tests.support.Assert")
 
@@ -351,38 +352,7 @@ local function requireFromNewPath(domain, moduleName)
   Assert.equal(type(loaded), "table", "digest module must retain its table module contract: " .. path)
 end
 
-function T.digest_modules_have_exact_shallow_domain_inventory()
-  local expected = expectedDigestFiles()
-  local unexpected = {}
-  for _, path in ipairs(luaFilesUnder(DIGEST_SOURCE_ROOT)) do
-    if not expected[path] then
-      unexpected[#unexpected + 1] = path
-    end
-  end
-  for path in pairs(expected) do
-    Assert.isTrue(pathExists(path), "digest module is missing from its target domain: " .. path)
-  end
-  table.sort(unexpected)
-  Assert.isTrue(
-    #unexpected == 0,
-    "unexpected digest files remain or technical-stage directories were added:\n" .. table.concat(unexpected, "\n")
-  )
-end
 
-function T.representative_digest_modules_load_from_each_domain_path()
-  requireFromNewPath("map", "MapAssetCompiler")
-  requireFromNewPath("model", "ModelAssetCompiler")
-  requireFromNewPath("actor", "FieldActorCompiler")
-  requireFromNewPath("field", "FieldMapDataCompiler")
-  requireFromNewPath("ui", "FieldUiCompiler")
-  requireFromNewPath("newgame", "IntroAssetCompiler")
-  requireFromNewPath("mons", "MonCatalogCompiler")
-  requireFromNewPath("items", "ItemCatalogCompiler")
-  requireFromNewPath("battle", "BattleDataCompiler")
-  requireFromNewPath("encounters", "EncounterCatalogCompiler")
-  requireFromNewPath("audio", "AudioCompiler")
-  requireFromNewPath("script", "ScriptCompiler")
-end
 
 function T.old_digest_paths_and_requires_are_absent()
   local violations = {}

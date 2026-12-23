@@ -187,7 +187,7 @@ PartySources.screens = {
 }
 
 -- Decoration tile sheet inside the party archive.
-PartySources.decoration = { member = 26, columns = 16, tileCount = 32 }
+PartySources.decoration = { member = 26, columns = 16, tileCount = 27 }
 
 -- Shared icon selectors (NARC 20 members 0/3/4) and the expected sequence
 -- periods: the species-selected icon graphics resolve through the existing

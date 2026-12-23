@@ -593,11 +593,11 @@ function T.cold_continue_defers_world_read_until_field_planning_is_ready()
         Assert.equal(observation.loaderBuilds, 0, "pending planning never builds the planning loader")
         planningReady = true
         settle(game)
-        Assert.equal(observation.worldReads, 1, "readiness reads the world manifest exactly once")
-        Assert.equal(observation.loaderBuilds, 1, "readiness builds the planning loader exactly once")
-        settle(game)
-        Assert.equal(observation.worldReads, 1, "settling never re-reads the world manifest")
-        Assert.equal(observation.loaderBuilds, 1, "settling never rebuilds the planning loader")
+        -- Continue stages through the single PreparedFieldEntry (faked
+        -- here), which owns the authoritative loader build; no planning
+        -- loader reads the world manifest on this path.
+        Assert.equal(observation.worldReads, 0, "the staged entry owns world reads, not the planning loader")
+        Assert.equal(observation.loaderBuilds, 0, "Continue builds no planning loader")
         game:setState(nil)
       end)
       rawset(storeModule, "new", originalStoreNew)

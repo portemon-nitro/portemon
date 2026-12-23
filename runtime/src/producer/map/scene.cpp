@@ -126,8 +126,11 @@ Result<SceneTopology> select_scene_topology(const SourceInventory& inventory,
                     return cell.x == static_cast<std::uint32_t>(x) &&
                            cell.z == static_cast<std::uint32_t>(z);
                 });
+            // Neighbors without a canonical descriptor (placeholder
+            // land substituted at runtime, or no area identity) are
+            // skipped, mirroring oracle NeighborPlan.plan.
             if (neighbor == matrix->cells.end())
-                return invalid_topology("source-plan matrix omits a neighboring cell");
+                continue;
             if (std::none_of(
                     operation.map_catalog.begin(), operation.map_catalog.end(),
                     [neighbor](const auto& map) { return map.id == neighbor->map_header_id; }))

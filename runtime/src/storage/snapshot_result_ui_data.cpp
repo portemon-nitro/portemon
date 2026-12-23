@@ -135,7 +135,7 @@ Result<producer::SourceFactsResult> decode_source_facts(const Json& value) {
         }
         if (!item.at("values").is_null()) {
             if (!item.at("values").is_array() || item.at("values").size() != fact.size ||
-                item.at("values").size() > 4096U)
+                item.at("values").size() > 65536U)
                 return Result<producer::SourceFactsResult>::failure(
                     malformed("snapshot source-facts entry is invalid"));
             std::vector<std::uint8_t> values;

@@ -2,8 +2,6 @@
 -- included in the product archive.
 
 local App
-local pool
-local service
 local frames = 0
 local complete = false
 
@@ -24,14 +22,6 @@ local function shutdown()
   if App then
     App.quit()
     App = nil
-  end
-  if pool and not pool.closed then
-    pool:shutdown()
-  end
-  pool = nil
-  if service then
-    service:shutdown()
-    service = nil
   end
 end
 
@@ -56,32 +46,90 @@ local function verifySelection()
 end
 
 local function verifyWorkers()
-  local CacheService = require("app.src.CacheService")
-  service = CacheService.new()
-  assert(service:select({ versionId = "heartgold" }), "controller worker did not start")
-  service:update()
-  service:shutdown()
-  service = nil
+  -- The packaged build exercises the one invocation producer through
+  -- the App ownership seam: App creates it lazily and owns its single
+  -- shutdown at quit. No second producer is created here.
+  App._ensureService()
+  assert(App._producer ~= nil, "the App seam did not create the invocation producer")
+  local service = assert(App.service, "the App seam did not create the cache service")
+  local epoch = assert(service:select({ versionId = "heartgold" }), "native selection did not start")
+  local deadline = love.timer.getTime() + 30
+  while service:generationId(epoch) == nil do
+    service:update()
+    assert(love.timer.getTime() < deadline, "native selection did not publish its generation")
+    love.timer.sleep(0.001)
+  end
+  assert(
+    tostring(service:generationId(epoch)):match("^g:[0-9a-f]+$") ~= nil,
+    "selection did not publish the native generation identity"
+  )
+  local statistics = assert(service:statistics(epoch), "native statistics are unavailable")
+  assert(type(statistics.committedJobs) == "number", "native statistics carry no job counters")
 
-  local CompilerPool = require("romdump.src.build.CompilerPool")
-  pool = CompilerPool.new({ mode = "interactive" })
-  pool:selectGeneration({ versionId = "heartgold", generationId = "archive-smoke" }, 1)
-  pool:request({
+  local ProductionSession = require("romdump.src.build.ProductionSession")
+  local coordinator = assert(ProductionSession.new({
+    producer = App._producer,
+    receipt = App._producerReceipt,
     versionId = "heartgold",
-    generationId = "archive-smoke",
-    epoch = 1,
-    kind = "map",
-    key = "60",
-    jobKey = "map:60",
-    priority = 10,
-    sizeClass = "normal",
-    dependencies = {},
-    payload = { mapId = 60 },
-  })
-  pool:update()
-  assert(#pool.workers > 0, "compiler workers did not start")
-  assert(pool:shutdown(), "compiler workers did not retire")
-  pool = nil
+    mode = "batch",
+    binding = nil,
+  }))
+  local flushDeadline = love.timer.getTime() + 30
+  while coordinator:identity() == nil do
+    coordinator:update(love.timer.getTime(), false)
+    assert(love.timer.getTime() < flushDeadline, "disposable session did not activate")
+    love.timer.sleep(0.001)
+  end
+  local identity = assert(coordinator:identity(), "disposable session exposed no identity")
+  assert(
+    tostring(identity.generationId):match("^g:[0-9a-f]+$") ~= nil,
+    "disposable session identity carries no native generation"
+  )
+  assert(
+    tostring(identity.producerId):match("^p:[0-9a-f]+$") ~= nil,
+    "disposable session identity carries no native producer id"
+  )
+  -- Emit through the disposable session: flush publishes the session's
+  -- snapshot into the native store and durability is part of success.
+  local revision = coordinator.session:flush()
+  while true do
+    local status = coordinator.session:snapshotStatus()
+    if status.durableRevision ~= nil and status.durableRevision >= revision then
+      break
+    end
+    assert(status.state ~= "failed", "disposable session flush did not persist")
+    assert(love.timer.getTime() < flushDeadline, "disposable session flush did not settle")
+    love.timer.sleep(0.001)
+  end
+  local reader = assert(coordinator:reader(), "disposable session exposed no native store")
+  assert(reader:exists("missing/generated.bin") == false, "the empty native store must answer honestly")
+  -- Release the disposable session before App's producer shutdown (the
+  -- quit path below): a warm reopen must read the flushed snapshot back
+  -- through the native store under the identical recorded identity.
+  coordinator:close()
+  local warm = assert(ProductionSession.new({
+    producer = App._producer,
+    receipt = App._producerReceipt,
+    versionId = "heartgold",
+    mode = "batch",
+    binding = nil,
+  }))
+  local warmDeadline = love.timer.getTime() + 30
+  while warm:identity() == nil do
+    warm:update(love.timer.getTime(), false)
+    assert(love.timer.getTime() < warmDeadline, "warm reopen did not activate")
+    love.timer.sleep(0.001)
+  end
+  assert(
+    warm:identity().generationId == identity.generationId,
+    "warm reopen did not preserve the flushed generation identity"
+  )
+  assert(warm:reader() ~= nil, "warm reopen exposed no native store")
+  assert(
+    warm:reader():exists("missing/generated.bin") == false,
+    "warm native store must answer honestly after reopen"
+  )
+  warm:close()
 end
 
 local function verifyIosBuildOnly()

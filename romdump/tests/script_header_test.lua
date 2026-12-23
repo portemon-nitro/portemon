@@ -1,6 +1,6 @@
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
-local ScriptHeader = require("romdump.src.digest.script.ScriptHeader")
+local ScriptHeader = require("tests.support.ScriptHeader")
 
 local T = {}
 

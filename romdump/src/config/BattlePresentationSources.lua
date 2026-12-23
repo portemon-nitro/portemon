@@ -4920,7 +4920,7 @@ function BattlePresentationSources.MENU_TEXT_SETS()
     main = { entries = { "label/cancel", "label/run" }, routes = {}, fonts = { "menu" } },
     ["pal-park"] = { entries = {}, routes = {}, fonts = { "menu" } },
     fight = {
-      entries = { "label/pp", "label/pp-max", "label/target-cancel" },
+      entries = { "label/pp", "label/pp-max", "label/move-cancel" },
       routes = { "menu/give-up-move" },
       fonts = { "menu" },
     },

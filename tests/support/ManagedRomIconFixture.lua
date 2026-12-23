@@ -12,10 +12,43 @@ local RomSource = require("romdump.src.source.RomSource")
 
 local Fixture = {}
 
+local fixtureProducerInstance
+
+local function fixtureProducer()
+  if fixtureProducerInstance == nil then
+    fixtureProducerInstance = require("portemon.runtime").newProducer()
+  end
+  return fixtureProducerInstance
+end
+
 local function writeHostFile(path, bytes)
   local file = assert(io.open(path, "wb"))
   file:write(bytes)
   Assert.isTrue(file:close(), "fixture file did not close: " .. path)
+end
+
+-- Installs one managed archive (and optional icon sidecar) directly in
+-- canonical form, replacing the retired RomArchive.prepare/publish path:
+-- the on-disk managed ZIP and PNG sidecar are the same formats the native
+-- importer publishes.
+---@param edition table
+---@param pngBytes string?
+function Fixture.installManaged(edition, pngBytes)
+  local canonical = RomArchive.path(edition.cart.sha1)
+  love.filesystem.createDirectory("roms")
+  Assert.isTrue(
+    love.filesystem.write(
+      canonical,
+      require("tests.support.ZipBuilder").build({ { name = "game.nds", data = edition.cart.data } })
+    ),
+    "managed archive fixture setup failed"
+  )
+  if pngBytes ~= nil then
+    local png = love.data.newByteData(pngBytes)
+    Assert.isTrue(RomArchive.publishIcon(edition.cart.sha1, png), "managed icon fixture setup failed")
+    png:release()
+  end
+  return canonical
 end
 
 function Fixture.with(fn)
@@ -67,7 +100,7 @@ function Fixture.with(fn)
     soulSilverSpec.overlays9 = { "OVERLAY0-SOULSILVER-" .. heartGold.label }
     soulSilverSpec.unmapped = { "UNMAPPED-SOULSILVER-" .. heartGold.label }
     local soulSilverData = NdsBuilder.build(soulSilverSpec)
-    local soulSilverSha1 = RomSource.fromString(soulSilverData):sha1()
+    local soulSilverSha1 = assert(RomSource.fromString(soulSilverData, "managed-fixture.nds", fixtureProducer())):sha1()
     local soulSilverInfo = {
       id = "soulsilver",
       label = "Synthetic SoulSilver",

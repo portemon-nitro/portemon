@@ -606,6 +606,8 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             fields = {{"op", str("submit-sound-action")},
                       {"sound", str(sound.value())},
                       {"taskKind", str("positioned-sound-motion")},
+                      {"panConversion", str(opcode == 24U ? "converted-step"
+                                                          : (opcode == 35U ? "raw" : "converted"))},
                       {"values",
                        literal_array(
                            {num_signed(signed8_of(v1.value())), num_signed(signed8_of(v2.value())),
@@ -1001,7 +1003,7 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
                     lit_get(resolved.value, "pictureSets") != nullptr &&
                     lit_is_table(*lit_get(resolved.value, "pictureSets")) &&
                     std::holds_alternative<bool>(lit_get(resolved.value, "vanished")->value);
-                const bool palette_op = op_name == "copy-main-background-palette-to-fade-buffer" ||
+                const bool palette_op = op_name == "restore-main-background-from-grayscale" ||
                                         op_name == "grayscale-main-background-fade-buffer";
                 const bool noop = op_name == "noop";
                 if (!vanished && !palette_op && !noop)

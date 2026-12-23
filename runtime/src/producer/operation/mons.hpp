@@ -141,6 +141,9 @@ struct MonLayoutOperation final {
 struct MonIconVisualOperation final {
     std::string icon_archive_path;
     SelectorIdOutput frames;
+    // When true, the result carries each frame's decoded RGBA pixels
+    // for a Lua finalizer hashing them into an appearance digest.
+    bool pixels = false;
 };
 
 // One portrait visual decoded from a pokemon_graphics archive: the
@@ -248,6 +251,7 @@ struct MonLayoutResult final {
 struct MonIconVisualResult final {
     std::uint32_t naix;
     std::uint32_t palette;
+    std::vector<std::string> frame_pixels;
     friend bool operator==(const MonIconVisualResult&, const MonIconVisualResult&) = default;
 };
 

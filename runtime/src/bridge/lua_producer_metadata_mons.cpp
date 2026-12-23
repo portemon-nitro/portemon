@@ -120,6 +120,22 @@ void push_mon_page_pack_metadata(lua_State* state, const producer::MonPagePackRe
     return;
 }
 
+void push_mon_icon_visual_metadata(lua_State* state, const producer::MonIconVisualResult& visual) {
+    lua_createtable(state, 0, 3);
+    const int result = lua_gettop(state);
+    lua_pushinteger(state, static_cast<lua_Integer>(visual.naix));
+    lua_setfield(state, result, "naix");
+    lua_pushinteger(state, static_cast<lua_Integer>(visual.palette));
+    lua_setfield(state, result, "palette");
+    lua_createtable(state, lua_array_length(visual.frame_pixels.size()), 0);
+    for (std::size_t index = 0; index < visual.frame_pixels.size(); ++index) {
+        lua_pushlstring(state, visual.frame_pixels[index].data(),
+                        visual.frame_pixels[index].size());
+        lua_rawseti(state, -2, lua_array_index(index));
+    }
+    lua_setfield(state, result, "framePixels");
+}
+
 void push_mon_catalog_metadata(lua_State* state, const producer::MonCatalogResult& catalog) {
     lua_createtable(state, 0, 2);
     const int result = lua_gettop(state);

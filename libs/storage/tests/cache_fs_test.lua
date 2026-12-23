@@ -10,6 +10,7 @@ local Errors = require("libs.errors.src.Errors")
 local StorageErrors = require("libs.storage.src.errors")
 local FakeCache = require("tests.support.FakeCache")
 local ResidentCache = require("libs.storage.src.ResidentCache")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 
 local function cache(versionId, backend)
   return CacheFs.forVersion(versionId, backend or FakeCache.new())
@@ -358,33 +359,18 @@ end
 -- script modules through the shared confined loader, and refuses every
 -- mutation because the resident corpus is immutable.
 function T.resident_reader_serves_committed_bytes_and_refuses_mutation()
-  local store = ResidentCache.new("heartgold", "base:probe")
   local text = "assets/generated/field/30/atlas.g4im"
   local lua = "data/generated/field/30/scene.lua"
   local luaSource = "return { mapId = 30 }"
-  local function residentEntry(path, bytes)
-    local packed = ResidentCache.pack(assert(love.data.newByteData(bytes)), path)
-    return {
-      path = path,
-      body = packed.body,
-      size = packed.size,
-      method = packed.method,
-      unsignedCrc32 = packed.unsignedCrc32,
-      compressedSha256 = packed.compressedSha256,
-      sourceId = "base:probe",
-      contentId = "probe\0" .. path,
-    }
-  end
-  store:commit(store:prepare({
-    residentEntry(text, "PNGDATA"),
-    residentEntry(lua, luaSource),
-  }))
-  local reader = CacheFs.fromStore(store)
+  local reader, store = CompressedCacheFixture.resident("heartgold", {
+    [text] = "PNGDATA",
+    [lua] = luaSource,
+  })
   Assert.isTrue(reader:isResident(), "the reader knows it owns no host path")
   Assert.equal(reader.versionId, "heartgold")
   Assert.equal(reader:read(text), "PNGDATA", "small metadata reads as text")
   Assert.equal(reader:readData(text):getString(), "PNGDATA", "the borrowed buffer is the committed one")
-  Assert.equal(reader:resolveAsset(text).contentId, "probe\0" .. text, "the reference keeps its content identity")
+  Assert.isTrue(reader:resolveAsset(text) == store:resolveAsset(text), "the reference keeps its content identity")
   Assert.isTrue(reader:exists(text, "file"), "a committed entry exists")
   Assert.isNil(reader:read("assets/generated/field/30/missing.g4im"), "an absent entry reads as nil")
   Assert.deepEqual(
@@ -406,39 +392,23 @@ function T.resident_reader_serves_committed_bytes_and_refuses_mutation()
 end
 
 function T.resident_text_consumers_release_only_materialized_data()
-  local sourceId = "base:text-lifetime"
-  local store = ResidentCache.new("heartgold", sourceId)
   local scenePath = "data/generated/field/30/scene.lua"
   local modulePath = "data/generated/field/30/script.lua"
   local brokenPath = "data/generated/field/30/broken.lua"
   local storePath = "assets/generated/field/30/atlas.g4im"
   local sceneSource = "return { mapId = 30 }\n--" .. string.rep("compressible padding ", 200)
   local moduleSource = "return { script = true }\n--" .. string.rep("module padding ", 200)
-  local entries = {}
-  for _, item in ipairs({
-    { path = scenePath, source = sceneSource },
-    { path = modulePath, source = moduleSource },
-    { path = brokenPath, source = "return {\n--" .. string.rep("broken padding ", 200) },
-    { path = storePath, source = "PNGDATA" },
-  }) do
-    local logical = assert(love.data.newByteData(item.source))
-    local packed = ResidentCache.pack(logical, item.path)
-    entries[#entries + 1] = {
-      path = item.path,
-      body = packed.body,
-      size = packed.size,
-      method = packed.method,
-      unsignedCrc32 = packed.unsignedCrc32,
-      compressedSha256 = packed.compressedSha256,
-      sourceId = sourceId,
-      contentId = "text-lifetime\0" .. item.path,
-    }
-    if packed.method == 8 then
-      logical:release()
-    end
-  end
-  store:commit(store:prepare(entries))
-  local reader = CacheFs.fromStore(store)
+  local reader, store = CompressedCacheFixture.resident("heartgold", {
+    [scenePath] = sceneSource,
+    [modulePath] = moduleSource,
+    [brokenPath] = "return {\n--" .. string.rep("broken padding ", 200),
+    [storePath] = "PNGDATA",
+  }, {
+    [scenePath] = 8,
+    [modulePath] = 8,
+    [brokenPath] = 8,
+    [storePath] = 0,
+  })
   local realDecompress = love.data.decompress
   local materialized = {}
   love.data.decompress = function(...)
@@ -540,29 +510,14 @@ end
 -- base entry unchanged, directory enumeration unions the two layers, and
 -- mutations stay forbidden.
 function T.selected_overlay_serves_one_winner_and_borrows_base_bytes()
-  local store = ResidentCache.new("heartgold", "base:overlay")
   local baseOnly = "data/generated/field/30/scene.lua"
   local replacedLua = "data/generated/field/30/collision.lua"
   local replacedAsset = "assets/generated/field/30/atlas.g4im"
-  local function baseEntry(path, text)
-    local packed = ResidentCache.pack(assert(love.data.newByteData(text)), path)
-    return {
-      path = path,
-      body = packed.body,
-      size = packed.size,
-      method = packed.method,
-      unsignedCrc32 = packed.unsignedCrc32,
-      compressedSha256 = packed.compressedSha256,
-      sourceId = "base:overlay",
-      contentId = "overlay\0" .. path,
-    }
-  end
-  store:commit(store:prepare({
-    baseEntry(baseOnly, "return { mapId = 30 }"),
-    baseEntry(replacedLua, "return { baseCollision = true }"),
-    baseEntry(replacedAsset, "BASE-PNG"),
-  }))
-  local base = CacheFs.fromStore(store)
+  local base, store = CompressedCacheFixture.resident("heartgold", {
+    [baseOnly] = "return { mapId = 30 }",
+    [replacedLua] = "return { baseCollision = true }",
+    [replacedAsset] = "BASE-PNG",
+  })
   local packages = packageSet({
     [replacedLua] = "return { packageCollision = true }",
     [replacedAsset] = "PACKAGE-PNG",
@@ -617,8 +572,7 @@ function T.selected_overlay_serves_one_winner_and_borrows_base_bytes()
 end
 
 function T.selected_text_consumers_release_package_data_on_success_and_failure()
-  local store = ResidentCache.new("heartgold", "base:selected-lifetime")
-  local base = CacheFs.fromStore(store)
+  local base, store = CompressedCacheFixture.resident("heartgold", {})
   local luaPath = "data/generated/field/30/selected.lua"
   local source = "return { selected = true }\n--" .. string.rep("package padding ", 200)
   local packages = packageSet({ [luaPath] = source }, "package:selected-lifetime")

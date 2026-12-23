@@ -11,8 +11,12 @@ and compilation into portemon assets.
 - Keep source-member selection, physical archive/file/member IDs, overlay addresses, packed
   source flags, and ROM-specific catalogs producer-side unless a generated asset has a
   concrete runtime/mod-facing semantic need for the fact.
-- `src/build` owns explicit per-version cache build stages; `CacheBuilder` retains batch
-  lifecycle, staged-world publication, and successful-build attestation ownership.
+- `src/build` owns Lua production policy: `ProductionPlan` declares families, selectors,
+  prerequisites, and finalizers; `ProductionSession` is the coordinator demand adapter;
+  `CacheBuilder` is the headless scope driver that requests the declared closure over the
+  native session and waits for the flushed durable revision before claiming success. Native
+  operations under `runtime/` own format decoding and computation; recipes under
+  `src/build/recipes/` declare parameters, selections, and finalization only.
 - `libs/codec` supplies generic binary primitives and `libs/nds` supplies reusable Nintendo
   format mechanics; HGSS-specific interpretation stays here.
 - Build-only source manifests and provenance belong here. Generated/mod-facing schemas belong
@@ -33,36 +37,36 @@ and compilation into portemon assets.
 ## Compilation boundary
 
 - If an implementation change can alter generated output for the same ROM while the shared
-  asset contract is unchanged, it is producer implementation and belongs under `romdump`.
+  asset contract is unchanged, it is producer implementation: native operations belong in
+  `runtime/`, Lua policy/recipes/source interpretation belong here.
 - Normalize source-specific structure before publication so runtime code does not need NARC,
   Nitro, overlay, packed-bitfield, or retail-ROM-layout knowledge.
 - Do not duplicate winner selection, schema validation, source resolution, or normalization in
   inspectors/debug tools. Inspection surfaces call the authoritative producer logic.
-- Development freshness follows the producer working-tree byte digest across
-  the configured source roots; release cache identity uses the explicit
-  per-game release counter. Do not add a manual compiler version just to
-  invalidate cache after source-code changes.
-- Trust successful publication: ordinary warm reuse trusts a current
-  per-artifact receipt, a current milestone attestation, or a matching
-  complete-build attestation by identity alone and never revalidates
-  published payloads. Keep source/compiler validation, staged readback
-  checks, and publication recovery strict; reserve family validators and
-  the exhaustive audit for producer paths and the explicit
-  `--check-derived-cache` diagnostic.
+- Cache identity is the native producer/generation identity from the frozen launch receipt
+  (native input digest plus Lua producer digest plus asset-contract digest) adopted by the
+  native session. Lua never hashes its own sources and there is no per-game release counter;
+  a recipe-only change reuses the verified native binary, a native-input or contract change
+  refreshes the receipt through the standard runtime build.
+- Trust successful publication: ordinary warm reuse hydrates the native snapshot by identity
+  alone and never revalidates published payloads. Keep source/compiler validation and staged
+  publication checks strict on the producer path; reserve family validators and the exhaustive
+  audit for the explicit audit paths (`--check-derived-cache`, `DerivedCacheAudit`), never for
+  warm lookup, readiness, or boot.
 - A real generated contract change updates the authoritative `DerivedAssetContract` identity
   in `libs/assets`; do not use contract versions as source-code revision counters.
 
-## Digest source layout
+## Recipes and operations
 
-- Keep digest producers in shallow semantic domains: `map`, `model`, `actor`, `field`, `ui`,
-  `newgame`, `mons`, and `items`; audio and script producers belong in their existing `audio` and `script`
-  domains. Follower visuals merge into the actor bundle, so their producer lives in `actor`;
-  starter-choice producers belong to the game-start flow in `newgame`.
-- Keep only proven cross-domain utilities at the digest root. Current root utilities are
-  `Hashing` and `Lz10`; do not add technical-stage directories or compatibility aliases.
-- A digest module's path reflects its semantic owner, while its module contents and generated
-  outputs remain independent of that filesystem organization. Update first-party requires and
-  tests when a producer moves.
+- Recipes live in shallow semantic domains under `src/build/recipes/` (`field`, `menus`,
+  `mons`, and siblings); a recipe declares the family, native operation, parameters, source
+  selections, dependencies, and finalizer. Computation and Nintendo/HGSS format decoding
+  behind an operation live in the native producer (`runtime/`), not in Lua.
+- Keep only proven cross-domain Lua utilities at the `src/build` root (`Hashing`); do not add
+  technical-stage directories or compatibility aliases. A recipe module's path reflects its
+  semantic owner while its declared operations remain independent of that organization.
+- Inspection, app-discovery, and audit consumers reuse native source inspection and the
+  plan's declared validators; they never compile, persist, or duplicate producer decoding.
 
 ## Tests
 

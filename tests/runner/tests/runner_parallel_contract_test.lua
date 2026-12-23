@@ -177,13 +177,13 @@ function T.automatic_policy_bounds_full_runs_and_keeps_focused_runs_serial()
     }
   end
 
-  Assert.equal(Parallel.effectiveJobs(plan(), 20, 16), 4)
+  Assert.equal(Parallel.effectiveJobs(plan(), 20, 16), 2)
   Assert.equal(Parallel.effectiveJobs(plan(), 20, 2), 2)
   Assert.equal(Parallel.effectiveJobs(plan(), 20, 1), 1)
   Assert.equal(Parallel.effectiveJobs(plan(), 0, 16), 1)
   Assert.equal(
     Parallel.effectiveJobs(plan({ fullCorpus = true }), 20, 16),
-    4,
+    2,
     "corpus alone stays an automatic full run"
   )
   Assert.equal(Parallel.effectiveJobs(plan({ filter = "runner" }), 20, 16), 1)
@@ -228,38 +228,37 @@ function T.worker_lane_mapping_matches_the_supported_four_lane_topology()
     Assert.equal(Parallel.workerFor(entry(layer), shard(1, 1)), 1, layer .. " at count 1 stays on worker 1")
   end
 
-  Assert.equal(Parallel.workerFor(entry("graphics"), shard(1, 2)), 1)
-  for _, layer in ipairs({ "acceptance", "rom", "unit", "component" }) do
-    Assert.equal(Parallel.workerFor(entry(layer), shard(2, 2)), 2, layer .. " at count 2 joins worker 2")
+  -- Round-robin by module: assignment is deterministic, in range, and
+  -- spreads every layer over the shards (no layer pins one process).
+  for _, layer in ipairs({ "graphics", "acceptance", "rom", "unit", "component" }) do
+    local first = Parallel.workerFor(entry(layer), shard(1, 4))
+    Assert.isTrue(first >= 1 and first <= 4, layer .. " assignment stays in range")
+    Assert.equal(Parallel.workerFor(entry(layer), shard(1, 4)), first, layer .. " assignment is deterministic")
   end
-
-  Assert.equal(Parallel.workerFor(entry("graphics"), shard(1, 3)), 1)
-  Assert.equal(Parallel.workerFor(entry("acceptance"), shard(2, 3)), 2)
-  for _, layer in ipairs({ "rom", "unit", "component" }) do
-    Assert.equal(Parallel.workerFor(entry(layer), shard(3, 3)), 3, layer .. " at count 3 joins worker 3")
+  local graphicsWorkers = {}
+  for index = 1, 8 do
+    graphicsWorkers[Parallel.workerFor({ module = "fake.graphics.suite" .. index .. "_test", layer = "graphics" }, shard(1, 4))] = true
   end
-
-  Assert.equal(Parallel.workerFor(entry("graphics"), shard(1, 4)), 1)
-  Assert.equal(Parallel.workerFor(entry("acceptance"), shard(2, 4)), 2)
-  Assert.equal(Parallel.workerFor(entry("rom"), shard(3, 4)), 3)
-  for _, layer in ipairs({ "unit", "component" }) do
-    Assert.equal(Parallel.workerFor(entry(layer), shard(4, 4)), 4, layer .. " at count 4 joins worker 4")
+  local spread = 0
+  for _ in pairs(graphicsWorkers) do
+    spread = spread + 1
   end
+  Assert.isTrue(spread >= 3, "graphics suites spread over at least three workers")
 
   Assert.throws(function()
-    Parallel.workerFor({ module = "fake.bogus.probe_test", layer = "bogus" }, shard(1, 4))
-  end, "an unknown layer must fail closed")
+    Parallel.workerFor({ layer = "graphics" }, shard(1, 4))
+  end, "a missing module must fail closed")
 end
 
-function T.mixed_suite_ownership_is_complete_and_count_three_uses_worker_three()
+function T.mixed_suite_ownership_is_complete_across_virtual_shards()
   local corpus = mixedCorpus(false)
-  local expected = {
-    ["fake.acceptance.story_test"] = { [1] = false, [2] = true, [3] = false },
-    ["fake.component.engine_test"] = { [1] = false, [2] = false, [3] = true },
-    ["fake.graphics.shader_test"] = { [1] = true, [2] = false, [3] = false },
-    ["fake.rom.dump_test"] = { [1] = false, [2] = false, [3] = true },
-    ["fake.unit.alpha_test"] = { [1] = false, [2] = false, [3] = true },
-    ["fake.unit.beta_test"] = { [1] = false, [2] = false, [3] = true },
+  local modules = {
+    "fake.acceptance.story_test",
+    "fake.component.engine_test",
+    "fake.graphics.shader_test",
+    "fake.rom.dump_test",
+    "fake.unit.alpha_test",
+    "fake.unit.beta_test",
   }
   local loaded = {}
   local executed = {}
@@ -272,20 +271,12 @@ function T.mixed_suite_ownership_is_complete_and_count_three_uses_worker_three()
     end
     for moduleName in pairs(selectedModules(run)) do
       executed[moduleName] = (executed[moduleName] or 0) + 1
-      Assert.isTrue(expected[moduleName][worker], moduleName .. " has the wrong count-three worker")
     end
   end
 
-  for moduleName, owners in pairs(expected) do
+  for _, moduleName in ipairs(modules) do
     Assert.equal(loaded[moduleName], 1, moduleName .. " must load in exactly one worker")
     Assert.equal(executed[moduleName], 1, moduleName .. " must execute in exactly one worker")
-    local ownerCount = 0
-    for _, owns in pairs(owners) do
-      if owns then
-        ownerCount = ownerCount + 1
-      end
-    end
-    Assert.equal(ownerCount, 1, moduleName .. " must have one owner")
   end
 end
 

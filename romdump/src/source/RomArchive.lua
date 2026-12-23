@@ -1,14 +1,14 @@
--- Persistent verified ROM source archives. This owner writes one fixed member,
--- checks the closed stage by reopening it, and rotates canonical/backup files
--- without ever treating an unpublished stage as installed evidence.
+-- Managed-source naming and reopen policy. This owner names the
+-- canonical archive and icon sidecar, chooses the native
+-- source-selection record (managed canonical, then backup, then a
+-- validated external binding), and publishes recovered icon PNGs. It
+-- never compresses, parses, hashes, mounts, or verifies archive
+-- payloads in Lua: native intake owns source bytes and staging.
 
-local BinaryView = require("libs.codec.src.BinaryView")
-local Cartridge = require("libs.nds.src.rom.Cartridge")
 local Errors = require("libs.errors.src.Errors")
 local GameVersion = require("romdump.src.source.GameVersion")
-local NdsRom = require("romdump.src.source.NdsRom")
-local RomSource = require("romdump.src.source.RomSource")
-local Zip32 = require("libs.codec.src.Zip32")
+local RomBinding = require("romdump.src.source.RomBinding")
+local CacheFs = require("libs.storage.src.CacheFs")
 
 local RomArchive = {}
 
@@ -19,8 +19,6 @@ local ICON_SUFFIX = ".png"
 local STAGE_SUFFIX = ".new"
 local BACKUP_SUFFIX = ".bak"
 
-local MAX_RECORD_BYTES = 0xFFFFFFFF
-
 local ARCHIVE_CODES = {
   WRITE_FAILED = "ROM_ARCHIVE_WRITE_FAILED",
   INVALID = "ROM_ARCHIVE_INVALID",
@@ -29,13 +27,6 @@ local ARCHIVE_CODES = {
   ICON_PUBLISH_FAILED = "ROM_ICON_PUBLISH_FAILED",
   SOURCE_REQUIRED = "ROM_SOURCE_REQUIRED",
 }
-
----@class RomArchive.Prepared
----@field romSha1 string
----@field canonical string
----@field stage string
----@field backup string
----@field consumed boolean
 
 local function archiveFailure(code, message, context)
   return Errors.new(code, message, context or {})
@@ -78,16 +69,42 @@ function RomArchive.recoverablePath(romSha1)
   return nil
 end
 
----@param romSha1 string
----@return RomSource?
+-- The native source-selection record for one version: the managed
+-- canonical archive when present, otherwise its backup, otherwise a
+-- validated durable external binding. Absent or corrupt registration
+-- metadata yields nil plus its diagnostic; the caller defers that
+-- diagnostic until native work actually requires the source, so a
+-- matching warm snapshot stays usable without registration metadata.
+---@param versionId string
+---@return PortemonRuntimeBinding?
 ---@return Errors.Error?
-function RomArchive.open(romSha1)
-  local path = RomArchive.recoverablePath(romSha1)
-  if path == nil then
+function RomArchive.sourceSelection(versionId)
+  local info = GameVersion.VERSIONS[versionId]
+  if info == nil then
     return nil,
-      archiveFailure(ARCHIVE_CODES.SOURCE_REQUIRED, "no managed ROM archive is present", { romSha1 = romSha1 })
+      archiveFailure(ARCHIVE_CODES.INVALID, "unknown version for source selection: " .. tostring(versionId), {
+        versionId = tostring(versionId),
+      })
   end
-  return RomSource.fromManagedZip(path, MEMBER)
+  local canonical = RomArchive.path(info.sha1)
+  if love.filesystem.getInfo(canonical, "file") ~= nil then
+    return { kind = "managed_archive", relativePath = canonical, romSha1 = info.sha1, zipEntry = MEMBER }
+  end
+  local backup = canonical .. BACKUP_SUFFIX
+  if love.filesystem.getInfo(backup, "file") ~= nil then
+    return { kind = "managed_archive", relativePath = backup, romSha1 = info.sha1, zipEntry = MEMBER }
+  end
+  local binding, bindingError = RomBinding.read(CacheFs.forVersion(versionId), versionId)
+  if binding == nil then
+    return nil, bindingError
+  end
+  if binding.path == false then
+    return nil,
+      archiveFailure(ARCHIVE_CODES.SOURCE_REQUIRED, "registered source has no reopenable path", {
+        versionId = versionId,
+      })
+  end
+  return { kind = "external_path", path = binding.path, zipEntry = binding.zipEntry }
 end
 
 local function exists(path)
@@ -158,109 +175,6 @@ local function writeStage(prepared, parts)
       })
   end
   return nil
-end
-
----@param rgbaBytes string
----@return love.FileData?
----@return Errors.Error?
-local function encodeRgba(rgbaBytes)
-  assert(type(rgbaBytes) == "string" and #rgbaBytes == 4096, "static banner must be 32x32 RGBA")
-  local byteData = love.data.newByteData(rgbaBytes)
-  local image
-  local ok, result = pcall(function()
-    -- LÖVE 11.5 accepts ByteData here; the vendored overload declares string.
-    local imageDataBytes = byteData --[[@as string]]
-    image = love.image.newImageData(32, 32, "rgba8", imageDataBytes)
-    return image:encode("png")
-  end)
-  byteData:release()
-  if image then
-    image:release()
-  end
-  if not ok then
-    return nil,
-      archiveFailure(ARCHIVE_CODES.ICON_INVALID, "static banner could not be encoded", {
-        cause = tostring(result),
-      })
-  end
-  if type(result) ~= "userdata" then
-    return nil, archiveFailure(ARCHIVE_CODES.ICON_INVALID, "static banner encoder returned no PNG data", {})
-  end
-  ---@cast result love.FileData
-  return result
-end
-
----@param byteData love.Data already verified import bytes
----@return love.FileData?
----@return Errors.Error?
-function RomArchive.encodeIcon(byteData)
-  assert(type(byteData) == "userdata", "managed icon encoding requires Data")
-  ---@cast byteData love.Data
-  assert(type(byteData.getSize) == "function", "managed icon encoding requires Data")
-  local source = RomSource.fromByteData(byteData, "managed-icon")
-  local headerOk, headerOrError = pcall(Cartridge.readHeader, source)
-  if not headerOk then
-    source:release()
-    if Errors.is(headerOrError) then
-      return nil, headerOrError
-    end
-    error(headerOrError, 0)
-  end
-  local rgba, iconError = Cartridge.readBannerIcon(source, headerOrError)
-  source:release()
-  if rgba == nil then
-    return nil, iconError
-  end
-  return encodeRgba(rgba)
-end
-
----@param versionId string
----@return string? romSha1
----@return love.FileData? pngFileData
----@return Errors.Error?
-function RomArchive.readManagedIcon(versionId)
-  local info = GameVersion.info(versionId)
-  assert(type(info.sha1) == "string", "managed edition identity is required")
-  local romSha1 = info.sha1:lower()
-  local path = RomArchive.recoverablePath(romSha1)
-  if path == nil then
-    return nil,
-      nil,
-      archiveFailure(ARCHIVE_CODES.SOURCE_REQUIRED, "no managed ROM archive is present", {
-        versionId = versionId,
-        romSha1 = romSha1,
-      })
-  end
-  local source, sourceError = RomSource.fromManagedZip(path, MEMBER, true)
-  if source == nil then
-    return nil, nil, sourceError
-  end
-  local rom, romError = NdsRom.open(source, GameVersion)
-  if rom == nil then
-    source:release()
-    return nil, nil, romError
-  end
-  local actualInfo = rom:versionInfo()
-  if actualInfo.id ~= versionId or actualInfo.sha1:lower() ~= romSha1 then
-    rom:release()
-    return nil,
-      nil,
-      archiveFailure(ARCHIVE_CODES.ICON_INVALID, "managed ROM does not match the requested edition", {
-        versionId = versionId,
-        romSha1 = romSha1,
-        actualVersionId = actualInfo.id,
-      })
-  end
-  local rgba, iconError = Cartridge.readBannerIcon(rom, rom:header())
-  rom:release()
-  if rgba == nil then
-    return nil, nil, iconError
-  end
-  local png, encodeError = encodeRgba(rgba)
-  if png == nil then
-    return nil, nil, encodeError
-  end
-  return romSha1, png
 end
 
 ---@param romSha1 string
@@ -339,204 +253,6 @@ function RomArchive.publishIcon(romSha1, pngFileData)
   -- failed cleanup is not a publication failure and must not report one.
   removeOwned(backup)
   return true
-end
-
----@param versionInfo table<string, unknown>
----@param byteData love.Data
----@param versions table<string, unknown>
----@return RomArchive.Prepared?
----@return Errors.Error?
-function RomArchive.prepare(versionInfo, byteData, versions)
-  assert(type(versionInfo) == "table", "managed ROM preparation requires verified version information")
-  assert(type(versionInfo.id) == "string" and type(versionInfo.sha1) == "string", "verified ROM identity is required")
-  assert(type(byteData) == "userdata", "managed ROM preparation requires Data")
-  ---@cast byteData love.Data
-  assert(type(byteData.getSize) == "function", "managed ROM preparation requires Data")
-  local romSha1 = versionInfo.sha1:lower()
-  local canonical = RomArchive.path(romSha1)
-  local prepared = {
-    romSha1 = romSha1,
-    canonical = canonical,
-    stage = canonical .. STAGE_SUFFIX,
-    backup = canonical .. BACKUP_SUFFIX,
-    consumed = false,
-  }
-  local fs = love.filesystem
-  if not exists(ROOT) then
-    local created, createError = fs.createDirectory(ROOT)
-    if not created then
-      return nil,
-        archiveFailure(ARCHIVE_CODES.WRITE_FAILED, "managed ROM directory could not be created", {
-          path = ROOT,
-          cause = tostring(createError),
-        })
-    end
-  end
-  local removed, removeError = removeOwned(prepared.stage)
-  if not removed then
-    return nil,
-      archiveFailure(ARCHIVE_CODES.WRITE_FAILED, "abandoned managed ROM stage could not be removed", {
-        path = prepared.stage,
-        cause = tostring(removeError),
-      })
-  end
-
-  local size = byteData:getSize()
-  if size > MAX_RECORD_BYTES then
-    return nil,
-      archiveFailure(ARCHIVE_CODES.WRITE_FAILED, "managed ROM exceeds the Zip32 size field", { path = canonical })
-  end
-  ---@cast size integer
-  local ok, failure = pcall(function()
-    local crc = Zip32.crc32(BinaryView.fromData(byteData, MEMBER))
-    local body = byteData
-    local method = 0
-    local compressedSize = size
-    local compressedOk, compressed = pcall(love.data.compress, "data", "deflate", byteData, 1)
-    if not compressedOk or type(compressed) ~= "userdata" then
-      error("managed ROM compression failed: " .. tostring(compressed), 0)
-    end
-    ---@cast compressed love.CompressedData
-    local compressedBytes = compressed:getSize()
-    ---@cast compressedBytes integer
-    if compressedBytes < size then
-      body = compressed
-      method = 8
-      compressedSize = compressedBytes
-    end
-    if compressedSize > MAX_RECORD_BYTES then
-      Errors.raise(ARCHIVE_CODES.WRITE_FAILED, "compressed managed ROM exceeds the Zip32 size field", {
-        path = canonical,
-      })
-    end
-    local row = {
-      path = MEMBER,
-      uncompressedSize = size,
-      unsignedCrc32 = crc,
-      method = method,
-      compressedSize = compressedSize,
-      offset = 0,
-    }
-    local header = Zip32.localHeader(row)
-    local directoryOffset = #header + compressedSize
-    local central = Zip32.centralRecord({
-      path = row.path,
-      uncompressedSize = row.uncompressedSize,
-      unsignedCrc32 = row.unsignedCrc32,
-      method = row.method,
-      compressedSize = row.compressedSize,
-      offset = 0,
-    })
-    local writeError = writeStage(prepared, {
-      header,
-      body,
-      central,
-      Zip32.endRecord(1, #central, directoryOffset),
-    })
-    if writeError then
-      error(writeError, 0)
-    end
-  end)
-  if not ok then
-    removeOwned(prepared.stage)
-    return nil,
-      Errors.is(failure) and failure or archiveFailure(
-        ARCHIVE_CODES.WRITE_FAILED,
-        "managed ROM archive could not be written",
-        {
-          path = prepared.stage,
-          cause = tostring(failure),
-        }
-      )
-  end
-
-  local source, openError = RomSource.fromManagedZip(prepared.stage, MEMBER)
-  if source == nil then
-    removeOwned(prepared.stage)
-    return nil,
-      archiveFailure(ARCHIVE_CODES.INVALID, "managed ROM stage could not be reopened", {
-        path = prepared.stage,
-        cause = Errors.format(openError),
-      })
-  end
-  local verified, verifyError = NdsRom.open(source, versions)
-  local valid = verified ~= nil
-    and verified:versionInfo().id == versionInfo.id
-    and verified:versionInfo().sha1:lower() == romSha1
-  if verified then
-    verified:release()
-  else
-    source:release()
-  end
-  if not valid then
-    removeOwned(prepared.stage)
-    return nil,
-      archiveFailure(ARCHIVE_CODES.INVALID, "managed ROM stage failed verification", {
-        path = prepared.stage,
-        cause = Errors.format(verifyError),
-      })
-  end
-  return prepared
-end
-
----@param prepared RomArchive.Prepared
----@return true?
----@return Errors.Error?
-function RomArchive.publish(prepared)
-  assert(type(prepared) == "table" and type(prepared.stage) == "string", "publish requires a prepared ROM archive")
-  if prepared.consumed then
-    return nil, archiveFailure(ARCHIVE_CODES.PUBLISH_FAILED, "managed ROM stage was already consumed", {})
-  end
-  prepared.consumed = true
-  if not exists(prepared.stage) then
-    return nil, archiveFailure(ARCHIVE_CODES.PUBLISH_FAILED, "managed ROM stage is missing", { path = prepared.stage })
-  end
-  if exists(prepared.canonical) then
-    if not removeOwned(prepared.backup) then
-      removeOwned(prepared.stage)
-      return nil,
-        archiveFailure(ARCHIVE_CODES.PUBLISH_FAILED, "previous managed ROM backup could not be removed", {
-          path = prepared.backup,
-        })
-    end
-    local moved, moveError = renameOwned(prepared.canonical, prepared.backup)
-    if not moved then
-      removeOwned(prepared.stage)
-      return nil,
-        archiveFailure(ARCHIVE_CODES.PUBLISH_FAILED, "previous managed ROM could not be moved aside", {
-          path = prepared.canonical,
-          cause = tostring(moveError),
-        })
-    end
-  end
-  local promoted, promoteError = renameOwned(prepared.stage, prepared.canonical)
-  if not promoted then
-    if exists(prepared.backup) and not exists(prepared.canonical) then
-      renameOwned(prepared.backup, prepared.canonical)
-    end
-    removeOwned(prepared.stage)
-    return nil,
-      archiveFailure(ARCHIVE_CODES.PUBLISH_FAILED, "managed ROM stage could not be promoted", {
-        path = prepared.canonical,
-        cause = tostring(promoteError),
-      })
-  end
-  if not removeOwned(prepared.backup) then
-    return nil,
-      archiveFailure(ARCHIVE_CODES.PUBLISH_FAILED, "the previous managed ROM backup could not be removed", {
-        path = prepared.backup,
-      })
-  end
-  return true
-end
-
----@param prepared RomArchive.Prepared
-function RomArchive.discard(prepared)
-  if prepared.consumed then
-    return
-  end
-  prepared.consumed = true
-  removeOwned(prepared.stage)
 end
 
 return RomArchive

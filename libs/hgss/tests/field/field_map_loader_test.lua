@@ -11,8 +11,8 @@ local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
-local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
-local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
+local HgssFieldEdgeColors = require("tests.support.HgssFieldEdgeColors")
+local HgssFieldFog = require("tests.support.HgssFieldFog")
 
 local T = {}
 

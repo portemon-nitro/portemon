@@ -1365,7 +1365,7 @@ function T.effect_textures_build_from_packed_bytes_and_share_one_live_entry()
   local BattlePresentationAssets = require("game.hgss.src.battle.BattlePresentationAssets")
   local EffectStagingFixture = require("tests.support.EffectStagingFixture")
   local FakeCache = require("tests.support.FakeCache")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local cache = CacheFs.forVersion("probe-effect-live-entry", FakeCache.new())
   -- Opaque, zero-alpha with live RGB, partial alpha, and opaque texels.
   local bytes = string.char(255, 0, 0, 255, 10, 20, 30, 0, 40, 80, 120, 128, 0, 255, 0, 255)

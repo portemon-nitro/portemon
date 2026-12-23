@@ -223,6 +223,11 @@ function TestRunner.run(options)
         for _, entry in ipairs(results) do
           record(assert(entry))
         end
+        -- Suite-boundary collection: a worker process runs many suites
+        -- back to back, and boot-heavy suites leave large transient Lua
+        -- allocations whose arenas otherwise accumulate for the whole
+        -- shard (measured multi-GB RSS growth per worker in CI9).
+        collectgarbage("collect")
         if timing ~= nil and #results > 0 then
           local layer = run.byLayer[suite.layer]
           if layer == nil then

@@ -85,6 +85,7 @@ struct BattleSceneOperation final {
     std::uint32_t terrain_palette_base = 0;
     std::uint32_t hud_palette_base = 0;
     std::uint32_t hud_auxiliary_palette_base = 0;
+    std::uint32_t safari_hud_palette_base = 0;
     std::vector<BattleSceneEncounter> encounter_particles;
     std::vector<std::uint32_t> encounter_start_ticks;
     SelectorIdOutput images;

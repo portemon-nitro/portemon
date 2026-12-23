@@ -144,7 +144,7 @@ end
 -- location left to the repository's own environment file so product-root
 -- isolation is proved against the real default.
 local SANITIZE_ENV =
-  "unset PORTEMON_TEST_RUN_DIR PORTEMON_TEST_WORKERS PORTEMON_TEST_WORKER PORTEMON_TEST_AGGREGATE PORTEMON_TEST_ACCEPTANCE_NAMESPACE PORTEMON_TEST_PREPARED_REQUIREMENTS PORTEMON_DERIVED_CACHE_READY PORTEMON_REQUIRE_ROM_TESTS;"
+  "unset PORTEMON_FAKE_LOVE PORTEMON_TEST_RUN_DIR PORTEMON_TEST_WORKERS PORTEMON_TEST_WORKER PORTEMON_TEST_AGGREGATE PORTEMON_TEST_ACCEPTANCE_NAMESPACE PORTEMON_TEST_PREPARED_REQUIREMENTS PORTEMON_DERIVED_CACHE_READY PORTEMON_REQUIRE_ROM_TESTS;"
 
 -- Generated fake `love`: the setup probe is answered with the pinned
 -- release this repository requires (see LOVE_VERSION in
@@ -271,6 +271,7 @@ local function runTestCommand(root, fakeLoveDir, args, extra)
   local statusFile = recordDir .. "/" .. ((extra or {}).statusName or "status")
   local exports = {
     "export PATH=" .. shellQuote(fakeLoveDir) .. ":$PATH;",
+    "export PORTEMON_FAKE_LOVE=" .. shellQuote(fakeLoveDir .. "/love") .. ";",
     "export FAKE_REAL_LOVE=" .. shellQuote(realLove()) .. ";",
     "export FAKE_ISOLATION_RECORD_DIR=" .. shellQuote(recordDir) .. ";",
     "export FAKE_RUN_TAG=" .. shellQuote((extra or {}).runTag or "run") .. ";",
@@ -705,6 +706,7 @@ function T.concurrent_runs_for_one_source_serialize_their_mutation()
     local command = table.concat({
       SANITIZE_ENV,
       "export PATH=" .. shellQuote(fakeLoveDir) .. ":$PATH;",
+    "export PORTEMON_FAKE_LOVE=" .. shellQuote(fakeLoveDir .. "/love") .. ";",
       "export FAKE_REAL_LOVE=" .. shellQuote(realLove()) .. ";",
       "export FAKE_ISOLATION_RECORD_DIR=" .. shellQuote(recordDir) .. ";",
       "export XDG_CACHE_HOME=" .. shellQuote(root .. "/cache") .. ";",
@@ -782,6 +784,7 @@ function T.cancellation_reaps_children_before_releasing_roots_and_keeps_sources_
       local launchCommand = table.concat({
         SANITIZE_ENV,
         "export PATH=" .. shellQuote(fakeLoveDir) .. ":$PATH;",
+    "export PORTEMON_FAKE_LOVE=" .. shellQuote(fakeLoveDir .. "/love") .. ";",
         "export FAKE_REAL_LOVE=" .. shellQuote(realLove()) .. ";",
         "export FAKE_ISOLATION_RECORD_DIR=" .. shellQuote(recordDir) .. ";",
         "export FAKE_RUN_TAG=cancelled;",
@@ -830,7 +833,9 @@ function T.cancellation_reaps_children_before_releasing_roots_and_keeps_sources_
         if workers == nil then
           return false
         end
-        for worker = 1, workers do
+        -- Virtual shards recycle in waves of the physical worker cap;
+        -- only the first wave is live at once.
+        for worker = 1, math.min(workers, 2) do
           if not fileExists(recordDir .. "/worker-" .. worker .. ".live") then
             return false
           end
@@ -956,58 +961,6 @@ function T.repeat_runs_reprepare_through_the_common_builder_under_the_developmen
       )
     end
   end)
-end
-
--- The generation half of the same contract, pinned without any shell: with
--- the release counter held fixed, changing one producer byte through a
--- controlled checkout backend moves the development generation while the
--- release generation stays put.
-function T.a_working_tree_producer_edit_moves_only_the_development_generation()
-  local ProducerFingerprint = require("romdump.src.ProducerFingerprint")
-  local DerivedCacheState = require("romdump.src.DerivedCacheState")
-  local romSha1 = string.rep("c", 40)
-
-  local function backendFor(bytes)
-    return {
-      list = function(_)
-        return { "producer.lua" }
-      end,
-      read = function(_, _)
-        return bytes
-      end,
-      getInfo = function(_)
-        return { type = "file" }
-      end,
-    }
-  end
-
-  local before = ProducerFingerprint.compute(backendFor("producer bytes v1"), "producer")
-  local after = ProducerFingerprint.compute(backendFor("producer bytes v2"), "producer")
-  Assert.isTrue(before ~= after, "an uncommitted producer edit must change the development fingerprint")
-
-  local function developmentGeneration(producerId)
-    local identity = DerivedCacheState.currentForSelection({
-      versionId = "heartgold",
-      romSha1 = romSha1,
-      producerId = producerId,
-      developmentRepositoryRoot = "/checkout",
-    })
-    return assert(identity.generationId, "the selection identity carries its generation")
-  end
-  Assert.isTrue(
-    developmentGeneration(before) ~= developmentGeneration(after),
-    "an uncommitted producer edit must invalidate test preparation"
-  )
-
-  local function releaseGeneration()
-    local identity = DerivedCacheState.currentForSelection({
-      versionId = "heartgold",
-      romSha1 = romSha1,
-      producerId = "r7",
-    })
-    return assert(identity.generationId, "the release identity carries its generation")
-  end
-  Assert.equal(releaseGeneration(), releaseGeneration(), "the release counter stays fixed across working-tree edits")
 end
 
 -- A failed scoped preparation leaves the previous selection published and

@@ -43,8 +43,26 @@ local function padTo(bytes, alignment)
   return bytes .. string.rep("\0", alignment - remainder)
 end
 
+local fixtureProducerInstance
+
+local function fixtureProducer()
+  if fixtureProducerInstance == nil then
+    fixtureProducerInstance = require("portemon.runtime").newProducer()
+  end
+  return fixtureProducerInstance
+end
+
+local function inspectOf(source)
+  return function(query)
+    return source:inspect(query)
+  end
+end
+
 local function matchingVersions(data, gameCode)
-  local info = { sha1 = RomSource.fromString(data):sha1(), gameCode = gameCode, expectedSize = #data }
+  local sha1 = (love.data.hash("sha1", data):gsub(".", function(c)
+    return string.format("%02x", c:byte())
+  end))
+  local info = { sha1 = sha1, gameCode = gameCode, expectedSize = #data }
   return {
     forSha1 = function(h)
       return h == info.sha1 and info or nil
@@ -64,8 +82,9 @@ local function buildImage(overlayId, content)
     overlays9 = { { content = content, ramAddress = OVERLAY_RAM, ramSize = #content, flags = 0 } },
   }
   local data = NdsBuilder.build(spec)
-  local rom = assert(NdsRom.open(RomSource.fromString(data), matchingVersions(data, "IPKE")))
-  return RomImage.new(rom), { kind = "arm9-overlay", overlayId = overlayId }
+  local source = assert(RomSource.fromString(data, "analyzer-fixture.nds", fixtureProducer()))
+  local rom = assert(NdsRom.open(source, matchingVersions(data, "IPKE")))
+  return RomImage.new(rom, inspectOf(source)), { kind = "arm9-overlay", overlayId = overlayId }
 end
 
 local function buildMultiOverlayImage(overlays, overlayId)
@@ -74,8 +93,9 @@ local function buildMultiOverlayImage(overlays, overlayId)
     title = "TESTHG",
     overlays9 = overlays,
   })
-  local rom = assert(NdsRom.open(RomSource.fromString(data), matchingVersions(data, "IPKE")))
-  return RomImage.new(rom), { kind = "arm9-overlay", overlayId = overlayId }
+  local source = assert(RomSource.fromString(data, "analyzer-fixture.nds", fixtureProducer()))
+  local rom = assert(NdsRom.open(source, matchingVersions(data, "IPKE")))
+  return RomImage.new(rom, inspectOf(source)), { kind = "arm9-overlay", overlayId = overlayId }
 end
 
 local function template(initAddr, mainAddr, exitAddr, overlayId)
@@ -753,8 +773,9 @@ local function buildMainImage(mainBytes)
     arm9Ram = MAIN_RAM,
     overlays9 = { { content = "\0\0\0\0", ramAddress = OVERLAY_RAM, ramSize = 4, flags = 0 } },
   })
-  local rom = assert(NdsRom.open(RomSource.fromString(data), matchingVersions(data, "IPKE")))
-  return RomImage.new(rom)
+  local source = assert(RomSource.fromString(data, "analyzer-main.nds", fixtureProducer()))
+  local rom = assert(NdsRom.open(source, matchingVersions(data, "IPKE")))
+  return RomImage.new(rom, inspectOf(source))
 end
 
 -- Triple A callbacks at offsets 0/2/4 with template A at offset 8; triple B

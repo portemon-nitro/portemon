@@ -16,8 +16,8 @@ local FieldMessages = require("romdump.src.config.FieldMessages")
 -- `results` maps leaf family names to their typed projections;
 -- `romSha1` is the verified source identity from the frozen profile.
 local function buildFieldUiFinalize(results, romSha1)
-  local Hashing = require("romdump.src.digest.Hashing")
-  local InputGlyphMaskSource = require("romdump.src.digest.ui.InputGlyphMaskSource")
+  local Hashing = require("romdump.src.build.Hashing")
+  local InputGlyphMaskSource = require("romdump.src.build.recipes.support.InputGlyphMaskSource")
   local function result(name)
     return assert(results[name], "field-ui finalize needs adopted results for " .. name)
   end
@@ -1206,7 +1206,7 @@ local function families(version, ctx)
   end
   local namingPath = HgssArchives.resolve(FieldUiAssets.namingScreen.alias, version.id).path
   local function namingMember(memberId)
-    return { kind = "narc_member", path = namingPath, memberId = memberId }
+    return { kind = "narc_member", path = namingPath, memberId = memberId, lz10 = "auto" }
   end
   local namingCfg = FieldUiAssets.namingScreen
   addFieldUi({
@@ -1383,11 +1383,11 @@ local function families(version, ctx)
   -- transparent margin). The public leaf composes the two packing rows
   -- (faces, then keys, one transparent pixel between neighbors) at the
   -- geometry the mask source determines.
-  local InputGlyphMaskSource = require("romdump.src.digest.ui.InputGlyphMaskSource")
+  local InputGlyphMaskSource = require("romdump.src.build.recipes.support.InputGlyphMaskSource")
   local glyphCfg = FieldUiAssets.inputGlyphs
   local glyphPath = HgssArchives.resolve(glyphCfg.archiveAlias, version.id).path
   local function glyphMember(memberId)
-    return { kind = "narc_member", path = glyphPath, memberId = memberId }
+    return { kind = "narc_member", path = glyphPath, memberId = memberId, lz10 = "auto" }
   end
   local function glyphFaceLayer(firstTile)
     return {
@@ -1641,7 +1641,7 @@ local function families(version, ctx)
   local startMenuCfg = FieldUiAssets.startMenu
   local startMenuPath = HgssArchives.resolve(startMenuCfg.alias, version.id).path
   local function startMenuMember(memberId)
-    return { kind = "narc_member", path = startMenuPath, memberId = memberId }
+    return { kind = "narc_member", path = startMenuPath, memberId = memberId, lz10 = "auto" }
   end
   local function startMenuFrameLeaf(
     name,
@@ -1919,7 +1919,7 @@ local function families(version, ctx)
   -- stacked over the fixed member geometry.
   local signpostPath = HgssArchives.resolve(FieldUiAssets.signposts.alias, version.id).path
   local function signpostMember(memberId)
-    return { kind = "narc_member", path = signpostPath, memberId = memberId }
+    return { kind = "narc_member", path = signpostPath, memberId = memberId, lz10 = "auto" }
   end
   local signpostLayers = {}
   for rowIndex, sourceType in ipairs(FieldUiAssets.signposts.sourceTypes) do
@@ -1990,7 +1990,7 @@ local function families(version, ctx)
   -- strip under the three cursor phases at their payload offsets.
   local dialoguePath = HgssArchives.resolve(FieldUiAssets.dialogueFrames.alias, version.id).path
   local function dialogueMember(memberId)
-    return { kind = "narc_member", path = dialoguePath, memberId = memberId }
+    return { kind = "narc_member", path = dialoguePath, memberId = memberId, lz10 = "auto" }
   end
   local dialogueLayers = {}
   for rowIndex, row in ipairs(dialogueFrameRows) do
@@ -2073,7 +2073,7 @@ local function families(version, ctx)
   -- and level the interior to the mid-band filler color.
   local optionsPath = HgssArchives.resolve(OptionsSources.archive.symbol, version.id).path
   local function optionsMember(memberId)
-    return { kind = "narc_member", path = optionsPath, memberId = memberId }
+    return { kind = "narc_member", path = optionsPath, memberId = memberId, lz10 = "auto" }
   end
   local function optionsScreenLeaf(name, charMember, paletteMember, screenMember, parameters, imageName)
     addFieldUi({
@@ -2264,7 +2264,7 @@ local function families(version, ctx)
   -- trim keyed out.
   local resdatPath = HgssArchives.resolve(OptionsSources.resdat.symbol, version.id).path
   local function resdatMember(memberId)
-    return { kind = "narc_member", path = resdatPath, memberId = memberId }
+    return { kind = "narc_member", path = resdatPath, memberId = memberId, lz10 = "auto" }
   end
   addFieldUi({
     name = "field-ui-options-chrome-resdat",
@@ -2385,6 +2385,7 @@ local function families(version, ctx)
         kind = "narc_member",
         path = HgssArchives.resolve("messages", version.id).path,
         memberId = OptionsSources.messageBank,
+        lz10 = "auto",
       },
     },
     parameters = {
@@ -2444,7 +2445,7 @@ local function families(version, ctx)
     return { role = role, source = { kind = "rom_file", path = archivePath } }
   end
   local function factMember(role, archivePath, memberId)
-    return { role = role, source = { kind = "narc_member", path = archivePath, memberId = memberId } }
+    return { role = role, source = { kind = "narc_member", path = archivePath, memberId = memberId, lz10 = "auto" } }
   end
   do
     local alias = FieldUiAssets.namingScreen.alias
@@ -2602,6 +2603,7 @@ local function families(version, ctx)
         kind = "narc_member",
         path = HgssArchives.resolve("messages", version.id).path,
         memberId = OptionsSources.messageBank,
+        lz10 = "auto",
       },
     }
     fieldUiFactsLeaf("field-ui-source-facts-options", facts)

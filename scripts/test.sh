@@ -194,7 +194,7 @@ write_selection() {
 probe_source() {
   local probe_out=""
   local probe_status=0
-  probe_out="$(scripts/lib/love.sh romdump/ --probe-rom "$1")" || probe_status=$?
+  probe_out="$(scripts/lib/love.sh romdump/ --probe-rom "$1" --dev)" || probe_status=$?
   if [ "$probe_status" -ne 0 ]; then
     printf '%s\n' "$probe_out"
     echo "test: source validation failed for $1 (exit $probe_status)" >&2
@@ -318,7 +318,7 @@ if [ "$fresh" = 1 ]; then
   export XDG_DATA_HOME="$fresh_root"
   unset PORTEMON_SAVE_DIR
   echo "== cold import $rom_source into $fresh_root =="
-  scripts/lib/love.sh romdump/ --import-rom "$rom_source"
+  scripts/lib/love.sh romdump/ --import-rom "$rom_source" --dev
   if [ "$prepare" != "none" ]; then
     probe_source "$rom_source"
     run_scoped_prepare "$probe_version"
@@ -341,7 +341,7 @@ elif [ -n "$rom_source" ]; then
   if [ ! -f "$rom_dir/rom-ready" ]; then
     echo "== import $rom_source into $data_home =="
     import_status=0
-    scripts/lib/love.sh romdump/ --import-rom "$rom_source" || import_status=$?
+    scripts/lib/love.sh romdump/ --import-rom "$rom_source" --dev || import_status=$?
     if [ "$import_status" -ne 0 ]; then
       echo "test: private cache import failed (exit $import_status)" >&2
       exit "$import_status"
@@ -395,31 +395,43 @@ else
   temp_dirs+=("$run_dir")
   run_token="${run_dir##*/}"
   echo "Running tests with $jobs workers..."
+  # Worker processes retain multi-GB RSS over long shards (measured:
+  # unbounded growth to 12GB+ in CI9). Suites shard over virtual
+  # workers (jobs x 8) and processes recycle in waves of $jobs, so no
+  # process lives for more than its wave's slice of the run.
+  virtual_workers=$((jobs * 8))
   pids=()
   trap 'cancel_parallel 130' INT
   trap 'cancel_parallel 143' TERM
-  for ((worker = 1; worker <= jobs; worker++)); do
-    (
-      unset PORTEMON_TEST_AGGREGATE PORTEMON_TEST_WORKER
-      export PORTEMON_TEST_RUN_DIR="$run_dir"
-      export PORTEMON_TEST_WORKERS="$jobs"
-      export PORTEMON_TEST_WORKER="$worker"
-      export PORTEMON_TEST_ACCEPTANCE_NAMESPACE="${run_token}-w${worker}"
-      exec scripts/lib/love.sh app/ --test "$@"
-    ) >"$run_dir/worker-$worker.log" 2>&1 &
-    pids[$worker]=$!
-  done
   worker_status=0
-  for ((worker = 1; worker <= jobs; worker++)); do
-    if wait "${pids[$worker]}"; then
-      :
-    else
-      child_status=$?
-      echo "test: worker $worker failed with status $child_status" >&2
-      tail -n 40 "$run_dir/worker-$worker.log" >&2 || true
-      worker_status=1
+  for ((base = 1; base <= virtual_workers; base += jobs)); do
+    for ((offset = 0; offset < jobs && base + offset <= virtual_workers; offset++)); do
+      worker=$((base + offset))
+      (
+        unset PORTEMON_TEST_AGGREGATE PORTEMON_TEST_WORKER
+        export PORTEMON_TEST_RUN_DIR="$run_dir"
+        export PORTEMON_TEST_WORKERS="$virtual_workers"
+        export PORTEMON_TEST_WORKER="$worker"
+        export PORTEMON_TEST_ACCEPTANCE_NAMESPACE="${run_token}-w${worker}"
+        exec scripts/lib/love.sh app/ --test "$@"
+      ) >"$run_dir/worker-$worker.log" 2>&1 &
+      pids[$worker]=$!
+    done
+    for ((offset = 0; offset < jobs && base + offset <= virtual_workers; offset++)); do
+      worker=$((base + offset))
+      if wait "${pids[$worker]}"; then
+        :
+      else
+        child_status=$?
+        echo "test: worker $worker failed with status $child_status" >&2
+        tail -n 40 "$run_dir/worker-$worker.log" >&2 || true
+        worker_status=1
+      fi
+      unset "pids[$worker]"
+    done
+    if [ "$worker_status" -ne 0 ]; then
+      break
     fi
-    unset "pids[$worker]"
   done
   if [ "$worker_status" -ne 0 ]; then
     status="$worker_status"
@@ -427,7 +439,7 @@ else
     (
       unset PORTEMON_TEST_WORKER PORTEMON_TEST_ACCEPTANCE_NAMESPACE
       export PORTEMON_TEST_RUN_DIR="$run_dir"
-      export PORTEMON_TEST_WORKERS="$jobs"
+      export PORTEMON_TEST_WORKERS="$virtual_workers"
       export PORTEMON_TEST_AGGREGATE=1
       exec scripts/lib/love.sh app/ --test "$@"
     ) &

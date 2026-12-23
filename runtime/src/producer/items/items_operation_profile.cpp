@@ -125,6 +125,8 @@ void hash_items_configuration(codec::Sha256& producer_context,
     }
     for (const std::uint32_t id : configuration.ball_ids)
         producer_context.update_u64(id);
+    for (const std::uint32_t id : configuration.johto_ball_ids)
+        producer_context.update_u64(id);
     for (const ItemsHeldBinding& row : configuration.held_bindings) {
         producer_context.update_string(row.item_key);
         producer_context.update_string(row.behavior);

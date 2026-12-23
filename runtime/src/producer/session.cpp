@@ -71,6 +71,27 @@ Result<InputValue> selector_value(std::string_view canonical) {
         values.push_back(std::move(value).value());
         return InputValue::table({InputKey{std::string("bankId")}}, std::move(values));
     }
+    if (canonical.starts_with("pokewalker.icon-fingerprint:")) {
+        const std::string_view rest = canonical.substr(28);
+        const std::size_t separator = rest.find(':');
+        std::uint32_t naix = 0;
+        std::uint32_t palette = 0;
+        if (separator == std::string_view::npos || !parse_u32(rest.substr(0, separator), naix) ||
+            !parse_u32(rest.substr(separator + 1), palette))
+            return Result<InputValue>::failure(
+                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+        auto naix_value = InputValue::number(naix);
+        auto palette_value = InputValue::number(palette);
+        if (!naix_value)
+            return Result<InputValue>::failure(naix_value.error());
+        if (!palette_value)
+            return Result<InputValue>::failure(palette_value.error());
+        std::vector<InputValue> values;
+        values.push_back(std::move(naix_value).value());
+        values.push_back(std::move(palette_value).value());
+        return InputValue::table({InputKey{std::string("naix")}, InputKey{std::string("palette")}},
+                                 std::move(values));
+    }
     if (canonical.starts_with("mon-icon-visual:")) {
         const std::string_view rest = canonical.substr(16);
         const std::size_t separator = rest.find(':');

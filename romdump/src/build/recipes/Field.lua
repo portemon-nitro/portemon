@@ -36,6 +36,7 @@ local ApricornSources = require("romdump.src.config.ApricornSources")
 local StdScriptCatalog = require("romdump.src.catalog.hgss.std_script_catalog")
 local MonSources = require("romdump.src.config.MonSources")
 local FieldObjectMovement = require("libs.assets.src.field.FieldObjectMovement")
+local StarterLab = require("romdump.src.catalog.hgss.starter_lab")
 
 local Field = {}
 
@@ -104,22 +105,68 @@ local function literal(value)
   return { kind = "table", entries = entries }
 end
 
+-- The source-plan map record shape shared by building-model leaves.
+function Field.mapRecord(map)
+  return {
+    id = map.id,
+    symbol = map.symbol,
+    mapCode = map.mapCode,
+    matrixMemberId = map.matrixMemberId,
+    areaDataMemberId = map.areaDataMemberId,
+    mapSection = map.mapSection,
+    mapSectionNativeId = map.mapSectionNativeId,
+    followMode = map.followMode,
+    momCallIntroParam = map.momCallIntroParam,
+    outgoingCalls = map.outgoingCalls,
+    incomingCalls = map.incomingCalls,
+  }
+end
+
 function Field.families(version, catalog)
   local mapCatalog = {}
-  local function map_record(map)
+  local map_record = Field.mapRecord
+  for _, map in ipairs(catalog) do
+    mapCatalog[#mapCatalog + 1] = map_record(map)
+  end
+  local function full_map_record(map)
     return {
       id = map.id,
       symbol = map.symbol,
       mapCode = map.mapCode,
-      matrixMemberId = map.matrixMemberId,
+      wildEncounterMemberId = map.wildEncounterMemberId,
       areaDataMemberId = map.areaDataMemberId,
+      moveModelBank = map.moveModelBank,
+      worldMapX = map.worldMapX,
+      worldMapY = map.worldMapY,
+      matrixMemberId = map.matrixMemberId,
+      scriptsMemberId = map.scriptsMemberId,
+      scriptHeaderMemberId = map.scriptHeaderMemberId,
+      messageMemberId = map.messageMemberId,
+      dayMusic = map.dayMusic,
+      nightMusic = map.nightMusic,
+      eventMemberId = map.eventMemberId,
       mapSection = map.mapSection,
       mapSectionNativeId = map.mapSectionNativeId,
+      areaIcon = map.areaIcon,
+      momCallIntroParam = map.momCallIntroParam,
+      region = map.region,
+      weather = map.weather,
+      mapType = map.mapType,
+      cameraType = map.cameraType,
       followMode = map.followMode,
+      battleBackground = map.battleBackground,
+      bikeAllowed = map.bikeAllowed,
+      runningAllowedUnused = map.runningAllowedUnused,
+      escapeRopeAllowed = map.escapeRopeAllowed,
+      flyAllowed = map.flyAllowed,
+      outgoingCalls = map.outgoingCalls,
+      incomingCalls = map.incomingCalls,
+      radioSignal = map.radioSignal,
     }
   end
+  local fullMapCatalog = {}
   for _, map in ipairs(catalog) do
-    mapCatalog[#mapCatalog + 1] = map_record(map)
+    fullMapCatalog[#fullMapCatalog + 1] = full_map_record(map)
   end
   local mechanismMaps, mechanismMapSymbols = {}, {}
   for _, prop in ipairs(FieldEffects.mechanismPropModels) do
@@ -482,7 +529,41 @@ function Field.families(version, catalog)
   end
   local actorsRecipe = Actors.families(version, { mapEventMemberIds = actorEventMemberIds })
 
+  -- Starter-lab runtime-prop selection shared by the map and field-cell
+  -- profiles: the native owners fire it only for the catalogued map symbol.
+  local function terminalModelsParam()
+    local models = {}
+    for _, selector in ipairs(require("romdump.src.config.PcSources").terminal.buildModels) do
+      models[#models + 1] = { archiveAlias = selector.archiveAlias, memberId = selector.memberId }
+    end
+    table.sort(models, function(left, right)
+      return left.memberId < right.memberId
+    end)
+    return models
+  end
+
+  local function starterLabParam()
+    local positions = {}
+    for _, position in ipairs(StarterLab.positions) do
+      positions[#positions + 1] = { x = position.x, y = position.y, z = position.z }
+    end
+    return { symbol = StarterLab.mapSymbol, modelMemberId = StarterLab.modelMemberId, positions = positions }
+  end
+
   local families = {
+    {
+      name = "map",
+      operation = "hgss.map",
+      sources = {
+        areaData = { kind = "rom_file", path = HgssArchives.resolve("area_data", version.id).path },
+        lightProfile = { kind = "rom_file", path = "data/area01light.txt" },
+      },
+      parameters = { mapCatalog = fullMapCatalog, starterLab = starterLabParam() },
+      outputs = {
+        mapDirectory = { kind = "id", directory = "data/generated/maps/", suffix = "", minDigits = 4 },
+      },
+      size = "jumbo",
+    },
     {
       name = "field-cell-index",
       operation = "hgss.field_cell_index",
@@ -507,7 +588,11 @@ function Field.families(version, catalog)
       name = "field-cell",
       operation = "hgss.field_cell",
       sources = sources,
-      parameters = { mapCatalog = mapCatalog },
+      parameters = {
+        mapCatalog = fullMapCatalog,
+        starterLab = starterLabParam(),
+        terminalModels = terminalModelsParam(),
+      },
       outputs = {
         cell = { kind = "id", directory = FieldCellCache.dir(), suffix = "/cell.lua", minDigits = 0 },
         collision = {
@@ -688,16 +773,19 @@ function Field.families(version, catalog)
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.startMenu.alias, version.id).path,
           memberId = FieldUiAssets.startMenu.backgroundCharMember,
+          lz10 = "auto",
         },
         palette = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.startMenu.alias, version.id).path,
           memberId = FieldUiAssets.startMenu.backgroundPaletteMember,
+          lz10 = "auto",
         },
         screen = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.startMenu.alias, version.id).path,
           memberId = FieldUiAssets.startMenu.backgroundScreenMember,
+          lz10 = "auto",
         },
       },
       parameters = { transparentZero = true, backdrop = false },
@@ -714,16 +802,19 @@ function Field.families(version, catalog)
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.startMenu.alias, version.id).path,
           memberId = FieldUiAssets.startMenu.subBackgroundCharMember,
+          lz10 = "auto",
         },
         palette = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.startMenu.alias, version.id).path,
           memberId = FieldUiAssets.startMenu.subBackgroundPaletteMember,
+          lz10 = "auto",
         },
         screen = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.startMenu.alias, version.id).path,
           memberId = FieldUiAssets.startMenu.subBackgroundScreenMember,
+          lz10 = "auto",
         },
       },
       parameters = { transparentZero = true, backdrop = false },
@@ -740,16 +831,19 @@ function Field.families(version, catalog)
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.trainerCard.alias, version.id).path,
           memberId = FieldUiAssets.trainerCard.frontCharMember,
+          lz10 = "auto",
         },
         palette = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.trainerCard.alias, version.id).path,
           memberId = FieldUiAssets.trainerCard.frontPaletteMember,
+          lz10 = "auto",
         },
         screen = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.trainerCard.alias, version.id).path,
           memberId = FieldUiAssets.trainerCard.frontScreenMember,
+          lz10 = "auto",
         },
       },
       parameters = { transparentZero = true, backdrop = false },
@@ -766,16 +860,19 @@ function Field.families(version, catalog)
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.charMember,
+          lz10 = "auto",
         },
         palette = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.paletteMember,
+          lz10 = "auto",
         },
         screen = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.yesNormalScreen,
+          lz10 = "auto",
         },
       },
       parameters = { transparentZero = true, backdrop = false, paletteBank = 0 },
@@ -795,16 +892,19 @@ function Field.families(version, catalog)
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.charMember,
+          lz10 = "auto",
         },
         palette = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.paletteMember,
+          lz10 = "auto",
         },
         screen = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.yesSelectedScreen,
+          lz10 = "auto",
         },
       },
       parameters = { transparentZero = true, backdrop = false, paletteBank = 0 },
@@ -824,16 +924,19 @@ function Field.families(version, catalog)
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.charMember,
+          lz10 = "auto",
         },
         palette = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.paletteMember,
+          lz10 = "auto",
         },
         screen = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.noNormalScreen,
+          lz10 = "auto",
         },
       },
       parameters = { transparentZero = true, backdrop = false, paletteBank = 1 },
@@ -853,16 +956,19 @@ function Field.families(version, catalog)
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.charMember,
+          lz10 = "auto",
         },
         palette = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.paletteMember,
+          lz10 = "auto",
         },
         screen = {
           kind = "narc_member",
           path = HgssArchives.resolve(FieldUiAssets.yesNoPrompt.alias, version.id).path,
           memberId = FieldUiAssets.yesNoPrompt.noSelectedScreen,
+          lz10 = "auto",
         },
       },
       parameters = { transparentZero = true, backdrop = false, paletteBank = 1 },

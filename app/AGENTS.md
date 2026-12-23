@@ -22,6 +22,12 @@ Portemon-created product surfaces and tooling above concrete retail-game applica
 - `app` may consume reusable libraries admitted by `tests/architecture/module_boundaries_test.lua`;
   this is not permission to import arbitrary packages. Retail application policy belongs in
   `game/<family>`, and the generic running-game host belongs in `game/src`.
+- `App` creates the one invocation-owned native producer (with its frozen launch receipt)
+  lazily via `runtime.newProducer()`; `CacheService` sessions and the ROM importer borrow
+  that producer and never create their own. Retirement revokes the Lua reader immediately,
+  while the native physical barrier settles separately; import admission waits on the native
+  permit/barrier, never on a boolean. On quit, borrowed users settle first and the producer's
+  single shutdown runs last.
 
 ## Boundaries and tests
 

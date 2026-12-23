@@ -57,6 +57,148 @@ local function selectorKeyOf(selector)
   return table.concat(parts, "|")
 end
 
+-- A bundle-marker job is the plain (non-finalize) variant of a bundle
+-- root whose leaves are not adopted yet; its finalize variant is
+-- submitted later under the same ref, so marker-carrying expansions
+-- keep the staged path while marker-free expansions submit whole.
+---@param jobs table<string, unknown>[]
+---@return boolean
+local function hasBundleMarker(jobs)
+  for _, job in ipairs(jobs) do
+    if job.bundleMarker then
+      return true
+    end
+  end
+  return false
+end
+
+-- A finalize job admits only once every dependency is a committed
+-- fact: adopted results and adopted discovery inventories imply
+-- commitment, while a monostate leaf (no adopted projection) needs one
+-- lookup.
+---@param self ProductionSession
+---@param job table<string, unknown>
+---@return boolean
+local function finalizeJobReady(self, job)
+  for _, dependency in ipairs(job.depends or {}) do
+    if dependency.family == "source-plan" or dependency.family == "mon-layout" then
+      if self.plan.adopted == nil or self.plan.adopted[dependency.family] == nil then
+        return false
+      end
+    elseif not self.plan:hasAdoptedResult(dependency) then
+      local lookup = self.session:lookup(dependency)
+      if lookup == nil or lookup.state ~= "ready" then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+---@param self ProductionSession
+---@param jobs table<string, unknown>[]
+---@return boolean
+local function finalizeDepsCommitted(self, jobs)
+  for _, job in ipairs(jobs) do
+    if job.finalize ~= nil and not finalizeJobReady(self, job) then
+      return false
+    end
+  end
+  return true
+end
+
+-- Tiered whole-plan submission for expansions whose finalize
+-- dependencies are not all committed yet (for example mon-summary over
+-- every mon page): plain jobs submit in one request, then each batch
+-- of finalize jobs submits in one request once its own dependencies
+-- commit. Each tier submits once; retries only add newly-ready
+-- finalize batches. Returns the last ticket submitted (or nil) and
+-- whether every job is now submitted.
+---@param self ProductionSession
+---@param rootRef table<string, unknown>
+---@param jobs table<string, unknown>[]
+---@param urgency string
+---@param tierState table<string, unknown>
+---@return userdata? ticket
+---@return boolean allSubmitted
+local function submitTiered(self, rootRef, jobs, urgency, tierState)
+  if tierState.finalizeSubmitted == nil then
+    tierState.finalizeSubmitted = {}
+  end
+  local plainJobs, finalizeJobs = {}, {}
+  for _, job in ipairs(jobs) do
+    if job.finalize ~= nil then
+      finalizeJobs[#finalizeJobs + 1] = job
+    else
+      plainJobs[#plainJobs + 1] = job
+    end
+  end
+  local lastTicket = nil
+  if tierState.plainDone then
+    -- Stall recovery: plain jobs submitted but none queued or running
+    -- and finalize tiers still pending means the native scheduler
+    -- lost the plain batch (no failure surfaced). Resubmit the plain
+    -- tier once per committed-count change; the native owner dedups
+    -- definitions and reschedules only what it never scheduled.
+    local statistics = self.session:statistics()
+    if
+      statistics.queuedJobs == 0
+      and statistics.runningJobs == 0
+      and tierState.lastStallCommitted ~= statistics.committedJobs
+    then
+      tierState.lastStallCommitted = statistics.committedJobs
+      tierState.plainDone = false
+    end
+  end
+  if not tierState.plainDone and #plainJobs > 0 then
+    local plainRefs = {}
+    for _, job in ipairs(plainJobs) do
+      plainRefs[refKeyOf({ family = job.family, selector = job.selector })] = true
+    end
+    local roots, seenRoots = {}, {}
+    for _, job in ipairs(finalizeJobs) do
+      for _, dependency in ipairs(job.depends or {}) do
+        local key = refKeyOf(dependency)
+        if plainRefs[key] and not seenRoots[key] then
+          seenRoots[key] = true
+          roots[#roots + 1] = dependency
+        end
+      end
+    end
+    if #roots == 0 then
+      for _, job in ipairs(plainJobs) do
+        roots[#roots + 1] = { family = job.family, selector = job.selector }
+      end
+    end
+    lastTicket = self.session:request({ roots = roots, jobs = plainJobs }, urgency)
+    tierState.plainDone = true
+  end
+  local readyJobs, readyRoots = {}, {}
+  for _, job in ipairs(finalizeJobs) do
+    local jobRef = { family = job.family, selector = job.selector }
+    local jobKey = refKeyOf(jobRef)
+    if not tierState.finalizeSubmitted[jobKey] and finalizeJobReady(self, job) then
+      tierState.finalizeSubmitted[jobKey] = true
+      readyJobs[#readyJobs + 1] = job
+      readyRoots[#readyRoots + 1] = jobRef
+    end
+  end
+  if #readyJobs > 0 then
+    lastTicket = self.session:request({ roots = readyRoots, jobs = readyJobs }, urgency)
+    for _, job in ipairs(readyJobs) do
+      self.plan:releaseFinalizeConsumers(rootRef, job.depends or {})
+      self.plan:dropFinalizeCache(rootRef)
+    end
+  end
+  local allSubmitted = tierState.plainDone == true or #plainJobs == 0
+  for _, job in ipairs(finalizeJobs) do
+    if not tierState.finalizeSubmitted[refKeyOf({ family = job.family, selector = job.selector })] then
+      allSubmitted = false
+    end
+  end
+  return lastTicket, allSubmitted
+end
+
 local function copyRef(ref)
   local selector = {}
   for field, value in pairs(ref.selector) do
@@ -87,6 +229,8 @@ end
 ---@field handles ProductionSessionRequest[] sub-handles of a field composite
 ---@field logical ProductionSessionRequest? logical sub-handle of a field composite
 ---@field _submittedJobs table<string, boolean>? native-submitted job keys during staged admission
+---@field _ready boolean? terminal readiness latch for composite handles
+---@field _readyMetadata table<string, unknown>? readiness projection for composite handles
 ---@field _deferredJobs table<string, unknown>[]? jobs deferred until their dependencies commit
 ---@field kind string
 ---@field key string semantic dedupe key
@@ -146,13 +290,14 @@ function ProductionSession.new(options)
   end
   local session = producer:select(profile, binding, mode, restore)
   assert(session ~= nil, "native producer refused the production selection")
-  plan._payloadFetcher = function(jobRef)
+  local function fetchPayload(jobRef)
     local lookup = session:lookup(jobRef)
     if lookup == nil or lookup.state ~= "ready" then
       return nil
     end
     return lookup.metadata
   end
+  plan._payloadFetcher = fetchPayload
 
   return setmetatable({
     session = session,
@@ -181,6 +326,12 @@ end
 ---@param ref table<string, unknown>
 ---@return boolean adoptedNow
 function ProductionSession:_adopt(ref)
+  -- A committed presence marker (no metadata projection exists to
+  -- conflict) already proves adoption; metadata-bearing results still
+  -- re-adopt through the lookup so conflicting prints fail in the plan.
+  if not DISCOVERY_FAMILIES[ref.family] and self.plan:hasCommittedResult(ref) then
+    return true
+  end
   local status = self.session:status()
   if status == nil or status.state ~= "active" then
     return false
@@ -191,6 +342,12 @@ function ProductionSession:_adopt(ref)
   end
   local metadata = lookup.metadata
   if metadata == nil then
+    -- Bundle definitions and monostate leaves commit without a Lua
+    -- metadata projection; their committed presence is the adoption.
+    if not DISCOVERY_FAMILIES[ref.family] then
+      self.plan:adoptCommitted(ref)
+      return true
+    end
     return false
   end
   if DISCOVERY_FAMILIES[ref.family] then
@@ -223,6 +380,18 @@ function ProductionSession:reader()
   return self:_refreshReader()
 end
 
+-- The epoch generation identity, once the native session publishes it,
+-- is the stamp opening-scene manifests carry (the retired writer stamped
+-- the job generation on every scene; the movie player requires one
+-- common generation across all five). Admission only builds finalize
+-- payloads from update(), which stamps before submitting demand.
+---@param identity table<string, unknown>?
+function ProductionSession:_stampGeneration(identity)
+  if identity ~= nil and type(identity.generationId) == "string" and self.plan._generationId == nil then
+    self.plan._generationId = identity.generationId
+  end
+end
+
 ---@return table<string, unknown>?
 function ProductionSession:identity()
   if self._closed then
@@ -232,6 +401,7 @@ function ProductionSession:identity()
   if status == nil then
     return nil
   end
+  self:_stampGeneration(status.identity)
   return status.identity
 end
 
@@ -259,8 +429,12 @@ function ProductionSession:_submitRef(ref, urgency, seen)
   end
   seen[key] = true
   if self._completedRefs ~= nil and self._completedRefs[key] then
-    -- Already completed and pruned: a fresh whole-plan request returns
-    -- a ready ticket from committed facts without resubmitting jobs.
+    -- Already completed and pruned: the ticket that settled the ref is
+    -- terminal-ready, so dependents reuse it instead of resubmitting
+    -- the whole plan (native revalidation of every job per retry).
+    if self._completedTickets ~= nil and self._completedTickets[key] ~= nil then
+      return self._completedTickets[key], nil
+    end
     local cachedJobs = self._requestJobsCache ~= nil and self._requestJobsCache[key] or nil
     local request = nil
     if cachedJobs ~= nil then
@@ -273,10 +447,17 @@ function ProductionSession:_submitRef(ref, urgency, seen)
     end
     return nil, nil
   end
+  local pending0 = self._prerequisiteTickets[key]
+  if pending0 ~= nil and pending0.complete and pending0.ticket ~= nil then
+    local observation = self.session:observe(pending0.ticket)
+    if observation.state == "failed" or observation.state == "cancelled" then
+      return nil, observation.error or ("prerequisite " .. ref.family .. " failed")
+    end
+    return pending0.ticket, nil
+  end
   if self:_adopt(ref) then
     return nil, nil
   end
-  local pending0 = self._prerequisiteTickets[key]
   local request, prerequisites
   if pending0 ~= nil and pending0.jobs ~= nil then
     request = { jobs = pending0.jobs }
@@ -284,14 +465,6 @@ function ProductionSession:_submitRef(ref, urgency, seen)
     request, prerequisites = self.plan:request(ref.family, ref.selector)
   end
   if request ~= nil then
-    -- Stage per job like _admitHandle: the native owner parks a
-    -- whole-plan request whose in-request dependencies are unmet
-    -- without scheduling any of its jobs, and bundle roots carry a
-    -- plain job and a finalize job under the same ref, which whole-plan
-    -- submission collapses in the native definition map, and a job
-    -- admitted before its dependencies commit is parked without
-    -- rescheduling. Every job therefore submits only once its
-    -- dependencies are lookup-ready (retry on the next update).
     local pending = self._prerequisiteTickets[key]
     if pending ~= nil then
       local observation = self.session:observe(pending.ticket)
@@ -303,6 +476,50 @@ function ProductionSession:_submitRef(ref, urgency, seen)
         return pending.ticket, nil
       end
     end
+    if not hasBundleMarker(request.jobs) and not finalizeDepsCommitted(self, request.jobs) then
+      local tierState = pending ~= nil and pending.tierState or {}
+      local ticket, allSubmitted = submitTiered(self, ref, request.jobs, urgency, tierState)
+      self._prerequisiteTickets[key] = {
+        ticket = ticket ~= nil and ticket or (pending ~= nil and pending.ticket or nil),
+        ref = copyRef(ref),
+        submitted = {},
+        complete = false,
+        tierState = tierState,
+        -- The job list is static once the source inventory is adopted
+        -- (map cells / summary banks expand from it); cache it so
+        -- retries and finalize-leaf pruning reuse the same expansion.
+        jobs = self.plan.adopted ~= nil and self.plan.adopted["source-plan"] ~= nil and request.jobs or nil,
+      }
+      if allSubmitted then
+        self._prerequisiteTickets[key].complete = true
+      end
+      return self._prerequisiteTickets[key].ticket, nil
+    end
+    if not hasBundleMarker(request.jobs) and finalizeDepsCommitted(self, request.jobs) then
+      -- Whole-plan fast path: the native scheduler owns the DAG (it
+      -- admits a job only once its in-request dependencies succeed and
+      -- strips already-committed dependencies at admission), so one
+      -- request per root replaces per-job staged submission with its
+      -- per-job dependency lookups and per-request native admissions.
+      local ticket = self.session:request({ roots = { ref }, jobs = request.jobs }, urgency)
+      for _, job in ipairs(request.jobs) do
+        if job.finalize ~= nil then
+          self.plan:releaseFinalizeConsumers(ref, job.depends or {})
+          self.plan:dropFinalizeCache(ref)
+        end
+      end
+      self._prerequisiteTickets[key] = {
+        ticket = ticket,
+        ref = copyRef(ref),
+        submitted = {},
+        complete = true,
+        jobs = self.plan.adopted ~= nil and self.plan.adopted["source-plan"] ~= nil and request.jobs or nil,
+      }
+      return ticket, nil
+    end
+    -- Staged fallback for marker-carrying expansions: the plain
+    -- marker job never submits, and every other job submits only
+    -- once its dependencies are lookup-ready.
     local submitted = pending ~= nil and pending.submitted or {}
     local lastTicket = pending ~= nil and pending.ticket or nil
     local complete = true
@@ -312,9 +529,8 @@ function ProductionSession:_submitRef(ref, urgency, seen)
       if job.bundleMarker then
         complete = false
       elseif not submitted[jobKey] then
-        -- The native owner parks a job admitted before its dependencies
-        -- commit without rescheduling it, so every job (plain or
-        -- finalize) submits only once its dependencies are lookup-ready.
+        -- Submit only once dependencies are lookup-ready: the native
+        -- scheduler does not reschedule a job admitted early.
         local readyNow = true
         for _, dependency in ipairs(job.depends or {}) do
           local lookup = self.session:lookup(dependency)
@@ -642,12 +858,12 @@ function ProductionSession:_admitHandle(handle)
   -- same refusal. A handle becomes retryable again only when a
   -- prerequisite settles or a discovery inventory is adopted.
   local settledNow = self._settledCount or 0
-  local nowSeconds = love.timer.getTime()
+  local retryNow = love.timer.getTime()
   if
     handle._attemptedSettled ~= nil
     and handle._attemptedSettled == settledNow
     and handle._attemptedAt ~= nil
-    and nowSeconds - handle._attemptedAt < 0.25
+    and retryNow - handle._attemptedAt < 0.25
   then
     -- Direct handle tickets completing do not fire settle events, so a
     -- settle-only gate can starve staged jobs whose dependencies became
@@ -656,7 +872,7 @@ function ProductionSession:_admitHandle(handle)
     return false
   end
   handle._attemptedSettled = settledNow
-  handle._attemptedAt = nowSeconds
+  handle._attemptedAt = retryNow
   local roots
   if handle.scopeName ~= nil then
     if not self._scopesSealed then
@@ -717,73 +933,130 @@ function ProductionSession:_admitHandle(handle)
       end
       return false
     end
-    -- Staged admission: the native owner requires every job's
-    -- dependencies to be committed facts before admission, so a plan
-    -- carrying nested finalizers (for example battle-scene over
-    -- battle-presentation) submits in dependency order across updates
-    -- instead of one whole-plan request.
-    if handle._submittedJobs == nil then
-      handle._submittedJobs = {}
-      handle._deferredJobs = {}
-    end
-    for _, job in ipairs(request.jobs) do
-      local jobRef = { family = job.family, selector = job.selector }
-      local jobKey = refKeyOf(jobRef)
-      if job.bundleMarker then
-        -- Nested bundle marker: the finalize variant (same ref) is
-        -- submitted once its leaves are adopted; never submit plain.
-      elseif not handle._submittedJobs[jobKey] then
-        local deferred = false
-        for _, dependency in ipairs(job.depends or {}) do
-          local lookup = self.session:lookup(dependency)
-          if lookup == nil or lookup.state ~= "ready" then
-            deferred = true
-            break
-          end
-        end
-        if deferred then
-          handle._deferredJobs[#handle._deferredJobs + 1] = job
-        else
-          handle._submittedJobs[jobKey] = true
-          tickets[#tickets + 1] = self.session:request({ roots = { jobRef }, jobs = { job } }, handle.urgency)
-          if job.finalize ~= nil then
-            self.plan:releaseFinalizeConsumers(ref, job.depends or {})
-            self.plan:dropFinalizeCache(ref)
-          end
+    if not hasBundleMarker(request.jobs) and finalizeDepsCommitted(self, request.jobs) then
+      -- Whole-plan fast path: the native scheduler owns the DAG (it
+      -- admits a job only once its in-request dependencies succeed and
+      -- strips already-committed dependencies at admission), so one
+      -- request per root replaces per-job staged submission with its
+      -- per-job dependency lookups and per-request native admissions.
+      -- The root ticket is cached on the handle: milestone retries
+      -- must not resubmit roots admitted by earlier attempts.
+      if handle._rootTickets == nil then
+        handle._rootTickets = {}
+      end
+      if handle._rootTickets[rootKey] == nil then
+        handle._rootTickets[rootKey] = self.session:request({ roots = { ref }, jobs = request.jobs }, handle.urgency)
+        tickets[#tickets + 1] = handle._rootTickets[rootKey]
+      end
+      for _, job in ipairs(request.jobs) do
+        if job.finalize ~= nil then
+          self.plan:releaseFinalizeConsumers(ref, job.depends or {})
+          self.plan:dropFinalizeCache(ref)
         end
       end
-    end
-    if #handle._deferredJobs > 0 then
-      -- Retry deferred jobs next update; submitted tickets
-      -- ride along in handle.tickets meanwhile.
-      local retryJobs = {}
-      for _, job in ipairs(handle._deferredJobs) do
+    elseif not hasBundleMarker(request.jobs) then
+      -- Tiered whole-plan: plain jobs submit once whole-plan, then
+      -- each batch of finalize jobs whose dependencies have committed
+      -- submits whole-plan; admission completes when the root
+      -- finalizer has submitted.
+      if handle._tierState == nil then
+        handle._tierState = {}
+      end
+      local tierState = handle._tierState[rootKey]
+      if tierState == nil then
+        tierState = {}
+        handle._tierState[rootKey] = tierState
+      end
+      local tierTicket, allSubmitted = submitTiered(self, ref, request.jobs, handle.urgency, tierState)
+      if tierTicket ~= nil then
+        tickets[#tickets + 1] = tierTicket
+      end
+      handle.tickets = tickets
+      -- An unadmitted handle's observe() stays pending without
+      -- consulting its tickets, so a native tier failure must surface
+      -- here instead of pumping forever behind the retry backstop.
+      for _, ticket in ipairs(tickets) do
+        local observation = self.session:observe(ticket)
+        if observation.state == "failed" or observation.state == "cancelled" then
+          self:_failRequest(handle, observation.error or "production tier failed")
+          return false
+        end
+      end
+      if not allSubmitted then
+        return false
+      end
+    else
+      -- Staged admission: the native owner requires every job's
+      -- dependencies to be committed facts before admission, so a plan
+      -- carrying nested finalizers (for example battle-scene over
+      -- battle-presentation) submits in dependency order across updates
+      -- instead of one whole-plan request.
+      if handle._submittedJobs == nil then
+        handle._submittedJobs = {}
+      end
+      -- Rebuilt from this expansion on every attempt: retaining the
+      -- previous attempt's deferred list would re-append the same
+      -- unsubmitted jobs each retry and grow without bound.
+      handle._deferredJobs = {}
+      for _, job in ipairs(request.jobs) do
         local jobRef = { family = job.family, selector = job.selector }
-        if not handle._submittedJobs[refKeyOf(jobRef)] then
-          local readyNow = true
+        local jobKey = refKeyOf(jobRef)
+        if job.bundleMarker then
+          -- Nested bundle marker: the finalize variant (same ref) is
+          -- submitted once its leaves are adopted; never submit plain.
+        elseif not handle._submittedJobs[jobKey] then
+          local deferred = false
           for _, dependency in ipairs(job.depends or {}) do
             local lookup = self.session:lookup(dependency)
             if lookup == nil or lookup.state ~= "ready" then
-              readyNow = false
+              deferred = true
               break
             end
           end
-          if readyNow then
-            handle._submittedJobs[refKeyOf(jobRef)] = true
+          if deferred then
+            handle._deferredJobs[#handle._deferredJobs + 1] = job
+          else
+            handle._submittedJobs[jobKey] = true
             tickets[#tickets + 1] = self.session:request({ roots = { jobRef }, jobs = { job } }, handle.urgency)
             if job.finalize ~= nil then
               self.plan:releaseFinalizeConsumers(ref, job.depends or {})
-            self.plan:dropFinalizeCache(ref)
+              self.plan:dropFinalizeCache(ref)
             end
-          else
-            retryJobs[#retryJobs + 1] = job
           end
         end
       end
-      handle._deferredJobs = retryJobs
-      handle.tickets = tickets
-      if #retryJobs > 0 then
-        return false
+      if #handle._deferredJobs > 0 then
+        -- Retry deferred jobs next update; submitted tickets
+        -- ride along in handle.tickets meanwhile.
+        local retryJobs = {}
+        for _, job in ipairs(handle._deferredJobs) do
+          local jobRef = { family = job.family, selector = job.selector }
+          if not handle._submittedJobs[refKeyOf(jobRef)] then
+            local readyNow = true
+            for _, dependency in ipairs(job.depends or {}) do
+              local lookup = self.session:lookup(dependency)
+              if lookup == nil or lookup.state ~= "ready" then
+                readyNow = false
+                break
+              end
+            end
+            if readyNow then
+              handle._submittedJobs[refKeyOf(jobRef)] = true
+              tickets[#tickets + 1] = self.session:request({ roots = { jobRef }, jobs = { job } }, handle.urgency)
+              if job.finalize ~= nil then
+                self.plan:releaseFinalizeConsumers(ref, job.depends or {})
+                self.plan:dropFinalizeCache(ref)
+              end
+            else
+              retryJobs[#retryJobs + 1] = job
+            end
+          end
+        end
+        handle._deferredJobs = retryJobs
+        handle.tickets = tickets
+        if #retryJobs > 0 then
+          return false
+        end
       end
     end
   end
@@ -1008,22 +1281,37 @@ function ProductionSession:_pollPrerequisites()
       pruneFinalizeLeaves(self, pending)
       if self._completedRefs == nil then
         self._completedRefs = {}
+        self._completedTickets = {}
       end
       self._completedRefs[key] = true
+      self._completedTickets[key] = pending.ticket
+      -- The jobs cache only serves admission retries; retaining every
+      -- settled root's expansion (mon-summary alone is ~5k jobs) for
+      -- the whole preparation is pure arena retention.
+      if self._requestJobsCache ~= nil then
+        self._requestJobsCache[key] = nil
+      end
       self._settledCount = (self._settledCount or 0) + 1
     elseif observation.state == "ready" and pending.complete then
       -- Non-metadata refs (plain jobs) never adopt a projection, so
       -- their entries would otherwise retain tickets and submitted-job
       -- sets for the whole preparation. Once every job is submitted and
       -- the last ticket reports ready, drop the entry and remember only
-      -- the compact completion marker; _submitRef re-requests a fresh
-      -- ready ticket for such refs instead of resubmitting jobs.
+      -- the compact completion marker plus that settled ticket.
       self._prerequisiteTickets[key] = nil
       pruneFinalizeLeaves(self, pending)
       if self._completedRefs == nil then
         self._completedRefs = {}
+        self._completedTickets = {}
       end
       self._completedRefs[key] = true
+      self._completedTickets[key] = pending.ticket
+      -- The jobs cache only serves admission retries; retaining every
+      -- settled root's expansion (mon-summary alone is ~5k jobs) for
+      -- the whole preparation is pure arena retention.
+      if self._requestJobsCache ~= nil then
+        self._requestJobsCache[key] = nil
+      end
       self._settledCount = (self._settledCount or 0) + 1
     end
     -- Failed prerequisite tickets stay until their dependents consume the
@@ -1099,6 +1387,9 @@ function ProductionSession:update(now, loading)
     now = nowSeconds()
   end
   local status = self.session:status()
+  if status ~= nil then
+    self:_stampGeneration(status.identity)
+  end
   if status ~= nil and status.state == "failed" and status.error ~= nil then
     for _, handle in pairs(self._requests) do
       if handle.failure == nil and not handle.admitted then

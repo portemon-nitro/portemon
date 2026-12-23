@@ -15,6 +15,7 @@ local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local PokemonCareAssetSchema = require("libs.assets.src.PokemonCareAssetSchema")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
 local PokemonCareSources = require("romdump.src.config.PokemonCareSources")
+local SummarySources = require("romdump.src.config.SummarySources")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local Items = {}
@@ -65,6 +66,11 @@ local function itemsParameters(version)
     ballIds[#ballIds + 1] = nativeId
   end
   table.sort(ballIds)
+  local johtoBallIds = {}
+  for nativeId in pairs(ItemSources.johtoBallItemIds) do
+    johtoBallIds[#johtoBallIds + 1] = nativeId
+  end
+  table.sort(johtoBallIds)
   local heldBindings = {}
   for itemKey, binding in pairs(BattleSources.heldItemBindings) do
     heldBindings[#heldBindings + 1] = { itemKey = itemKey, class = binding.key, nativeId = binding.params.nativeId }
@@ -129,6 +135,7 @@ local function itemsParameters(version)
     plateRange = { first = ItemSources.FIRST_PLATE, last = ItemSources.LAST_PLATE },
     machineMoves = machineMoves,
     ballIds = ballIds,
+    johtoBallIds = johtoBallIds,
     itemKeys = keyRows(ItemSources.itemKeys),
     typeKeys = keyRows(MonSources.typeKeys),
     heldBindings = heldBindings,
@@ -344,7 +351,7 @@ local function carePresentationFamilies(version)
     families[#families + 1] = family
   end
   local function member(path, memberId)
-    return { kind = "narc_member", path = path, memberId = memberId }
+    return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
   end
   local function resolve(symbol)
     return HgssArchives.resolve(symbol, version.id)
@@ -459,6 +466,83 @@ local function carePresentationFamilies(version)
   end
   messageFamily("pokemon-care.hatch-messages", PokemonCareSources.hatchMessages.memberId, { 0, 1, 2, 3 })
 
+  -- Hatch touch-screen leaves (schema v3): sub screens, cursor clips,
+  -- window/answer palettes, and the species picture tracks.
+  local hatchSub = PokemonCareSources.hatchSub
+  local hatchSubPath = resolve(hatchSub.alias).path
+  screenFamily(
+    "pokemon-care.hatch-sub-background",
+    hatchSubPath,
+    hatchSub.character,
+    hatchSub.palette,
+    hatchSub.backScreen,
+    PokemonCareCache.hatchDir() .. "/sub-background.g4im"
+  )
+  screenFamily(
+    "pokemon-care.hatch-sub-overlay",
+    hatchSubPath,
+    hatchSub.character,
+    hatchSub.palette,
+    hatchSub.overlayScreen,
+    PokemonCareCache.hatchDir() .. "/sub-overlay.g4im"
+  )
+  local hatchCursorGroup = {
+    char = hatchSub.cursorCharacter,
+    palette = hatchSub.cursorPalette,
+    cell = hatchSub.cursorCell,
+    anim = hatchSub.cursorAnimation,
+    paletteBank = 0,
+  }
+  animationFamily(
+    "pokemon-care.hatch-cursor-idle",
+    hatchSubPath,
+    hatchCursorGroup,
+    hatchSub.idleSequence,
+    PokemonCareCache.hatchDir() .. "/cursor-idle-",
+    true
+  )
+  animationFamily(
+    "pokemon-care.hatch-cursor-press",
+    hatchSubPath,
+    hatchCursorGroup,
+    hatchSub.pressSequence,
+    PokemonCareCache.hatchDir() .. "/cursor-press-",
+    true
+  )
+  local function hatchPaletteLeaf(name, source)
+    local fontPath = resolve(source.archive.alias).path
+    local entries = {}
+    for index = 0, source.count - 1 do
+      entries[#entries + 1] = index
+    end
+    add({
+      name = name,
+      operation = "nitro.g2d.palette",
+      sources = { palette = member(fontPath, source.memberId) },
+      parameters = { banks = { 0 }, entries = entries },
+      outputs = {},
+      size = "normal",
+    })
+  end
+  hatchPaletteLeaf("pokemon-care.hatch-window-palette", PokemonCareSources.hatchWindowPalette)
+  hatchPaletteLeaf("pokemon-care.hatch-answer-palette", PokemonCareSources.hatchAnswerPalette)
+  local hatchPictureSelections = {}
+  for speciesId = 1, MonSources.MAX_SPECIES do
+    hatchPictureSelections[#hatchPictureSelections + 1] =
+      { key = assert(MonSources.speciesKeys[speciesId]), species = speciesId }
+  end
+  add({
+    name = "pokemon-care.hatch-pictures",
+    operation = "nitro.g2d.picture_tracks",
+    sources = {
+      metadata = { kind = "rom_file", path = SummarySources.archives.metadata.path },
+      motion = { kind = "rom_file", path = SummarySources.archives.motion.path },
+    },
+    parameters = { selections = hatchPictureSelections, projectScript = true, projectHeaders = true },
+    outputs = {},
+    size = "normal",
+  })
+
   -- Trade presentation leaves.
   local tradePath = resolve(PokemonCareSources.tradeArt.alias).path
   for _, phase in ipairs(PokemonCareSources.tradePhaseOrder) do
@@ -469,7 +553,26 @@ local function carePresentationFamilies(version)
       if layerSource.affine == true then
         parameters.entryBytes = 1
       end
-      if layerSource.paletteOffsets ~= nil then
+      if layerSource.link == true then
+        -- The link layer publishes only its pixel indices: the source
+        -- never loads a palette into it, so the cleared-slot palette
+        -- member rides along as a decode source for the indices render.
+        add({
+          name = careTradeLayerLeafName(phase, layerIndex),
+          operation = "nitro.g2d.screen",
+          sources = {
+            character = member(tradePath, layerSource.char),
+            palette = member(tradePath, 6),
+            screen = member(tradePath, layerSource.screen),
+          },
+          parameters = { transparentZero = true, backdrop = false },
+          outputs = {
+            image = { kind = "file", path = string.format("%s/%s-link.g4im", PokemonCareCache.tradeDir(), role) },
+            indices = { kind = "file", path = PokemonCareCache.tradeIndexPath(role) },
+          },
+          size = "normal",
+        })
+      elseif layerSource.paletteOffsets ~= nil then
         for _, variant in ipairs(PokemonCareSources.tradeBackdropNames) do
           assert(layerSource.paletteOffsets[variant] ~= nil, "every backdrop variant names its offset")
           local variantParameters = {}
@@ -481,9 +584,6 @@ local function carePresentationFamilies(version)
             variantParameters.paletteLoads = loads
           end
           local indicesPath = nil
-          if layerSource.affine == true and variant == PokemonCareSources.tradeBackdropNames[1] then
-            indicesPath = PokemonCareCache.tradeIndexPath(role)
-          end
           screenFamily(
             careTradeLayerLeafName(phase, layerIndex, variant),
             tradePath,
@@ -501,9 +601,6 @@ local function carePresentationFamilies(version)
           parameters.paletteLoads = loads
         end
         local indicesPath = nil
-        if layerSource.affine == true then
-          indicesPath = PokemonCareCache.tradeIndexPath(role)
-        end
         screenFamily(
           careTradeLayerLeafName(phase, layerIndex),
           tradePath,
@@ -525,6 +622,17 @@ local function carePresentationFamilies(version)
       effectSheet,
       sequenceNo,
       string.format("%s/effect-%d-", PokemonCareCache.tradeDir(), sequenceNo),
+      true
+    )
+  end
+  local streakSheet = PokemonCareSources.tradeSprites.streak
+  for _, sequenceNo in ipairs(streakSheet.sequences) do
+    animationFamily(
+      "pokemon-care.trade-sprites-streak-" .. tostring(sequenceNo),
+      tradePath,
+      streakSheet,
+      sequenceNo,
+      string.format("%s/streak-%d-", PokemonCareCache.tradeDir(), sequenceNo),
       true
     )
   end
@@ -593,6 +701,15 @@ local function carePresentationFamilies(version)
       source.screen,
       PokemonCareCache.reminderDir() .. "/reminder-" .. surface .. ".g4im"
     )
+  end
+  local scrollArrows = relearnerArt.scrollArrows
+  for _, direction in ipairs({ "up", "down" }) do
+    animationFamily("pokemon-care.reminder-arrow-" .. direction, reminderPath, {
+      char = scrollArrows.char,
+      palette = scrollArrows.palette,
+      cell = scrollArrows.cell,
+      anim = scrollArrows.animation,
+    }, scrollArrows.sequences[direction], PokemonCareCache.reminderDir() .. "/reminder-arrow-" .. direction .. "-")
   end
   local reminderIds = {}
   local reminderSeen = {}
@@ -729,7 +846,6 @@ local function careTokenize(words)
   return tokens
 end
 
-local CARE_HATCH_SPECIES_MARKER = "{name}"
 local CARE_REMINDER_MON_MARKER = "{mon}"
 local CARE_REMINDER_MOVE_MARKER = "{move}"
 local CARE_REMINDER_MOVE_CONTROLS = { [0x0106] = true, [0x0107] = true }
@@ -779,13 +895,6 @@ local function careLowerLine(tokens, messageId, markerFor, allowEmpty, isReminde
   return line
 end
 
-local function careHatchMarker(token)
-  if token.name == "STRVAR_1" and token.control - FieldMessageText.STRVAR_1 == 0 then
-    return CARE_HATCH_SPECIES_MARKER
-  end
-  return nil
-end
-
 local function careTradeMarker(token)
   if token.name ~= "STRVAR_1" or type(token.control) ~= "number" then
     return nil
@@ -807,6 +916,8 @@ local function careReminderMarker(token)
     return CARE_REMINDER_MON_MARKER
   elseif token.name == "STRVAR_1" and CARE_REMINDER_MOVE_CONTROLS[token.control] then
     return CARE_REMINDER_MOVE_MARKER
+  elseif token.name == "STRVAR_1" and token.control == 0x0134 then
+    return "{number}"
   end
   return nil
 end
@@ -828,7 +939,7 @@ end
 -- `romSha1` is the verified source identity from the frozen profile. The
 -- catalog projection is consumed here for the marker hash and discarded.
 function Items.buildPokemonCareFinalize(results, romSha1, version)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local function result(name)
     return assert(results[name], "pokemon-care finalize needs adopted results for " .. name)
   end
@@ -880,13 +991,141 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
     return line
   end
 
-  local hatchMessages = messageLines("pokemon-care.hatch-messages")
+  local heightValues = {}
+  local versionTable = version or { id = "heartgold" }
+  for _, entry in ipairs(careHeightEntries(versionTable)) do
+    local chunkName = careHeightLeafName(math.floor((tonumber(entry.role:sub(2)) or 0) / CARE_HEIGHT_CHUNK))
+    local metadata = result(chunkName)
+    for _, fact in ipairs(metadata.facts) do
+      if fact.role == entry.role then
+        heightValues[entry.role] = fact.values
+        break
+      end
+    end
+  end
+  local heights = {}
+  for _, entry in ipairs(careHeightEntries(versionTable)) do
+    local values = heightValues[entry.role]
+    assert(values ~= nil, "trade picture height fact is absent: " .. entry.role)
+    if #values == 1 then
+      heights[entry.selector] = values[1]
+    elseif #values ~= 0 then
+      error("trade picture height member carries at most one byte: " .. entry.role)
+    end
+  end
   local hatchWindow = PokemonCareSources.hatchWindow
   local hatchParticles = {}
   for _, variant in ipairs({ "egg", "manaphy" }) do
     local metadata = result("pokemon-care.hatch-particles-" .. variant)
     hatchParticles[variant] = { emitters = metadata.emitters, textures = metadata.textures }
   end
+  local function hatchFrameGroup(leafName)
+    local metadata = result(leafName)
+    local frames = {}
+    for index, frame in ipairs(metadata.frames) do
+      frames[index] = {
+        image = frame.path,
+        width = frame.width,
+        height = frame.height,
+        offsetX = frame.originX or 0,
+        offsetY = frame.originY or 0,
+        durationTicks = frame.duration,
+      }
+    end
+    return { frames = frames }
+  end
+  local hatchPlayback = { forward = "once", forward_loop = "loop", reverse = "once", reverse_loop = "loop" }
+  local function hatchClip(leafName)
+    local metadata = result(leafName)
+    local frames = {}
+    local totalTicks = 0
+    for _, frame in ipairs(metadata.frames) do
+      if not frame.emptyCell then
+        frames[#frames + 1] = {
+          image = frame.path,
+          width = frame.width,
+          height = frame.height,
+          offsetX = frame.originX or 0,
+          offsetY = frame.originY or 0,
+          durationTicks = frame.duration,
+        }
+        totalTicks = totalTicks + frame.duration
+      end
+    end
+    return {
+      playback = assert(hatchPlayback[metadata.playMode], "hatch cursor play mode is unsupported"),
+      loopFrom = assert(metadata.loopStartFrameIdx, "hatch cursor loop origin is missing") + 1,
+      totalTicks = totalTicks,
+      frames = frames,
+    }
+  end
+  local function hatchPaletteColors(leafName, count)
+    local entries = assert(result(leafName).entries, "hatch palette entries are missing: " .. leafName)
+    assert(#entries == count, "hatch palette entry count disagrees: " .. leafName)
+    local colors = {}
+    for position, entry in ipairs(entries) do
+      colors[position - 1] = { r = entry.r, g = entry.g, b = entry.b }
+    end
+    return colors
+  end
+  local function hatchColorTriple(colors, foreground, shadow, background)
+    return {
+      foreground = assert(colors[foreground], "hatch palette carries its foreground slot"),
+      shadow = assert(colors[shadow], "hatch palette carries its shadow slot"),
+      background = assert(colors[background], "hatch palette carries its background slot"),
+    }
+  end
+  local hatchWindowPalette =
+    hatchPaletteColors("pokemon-care.hatch-window-palette", PokemonCareSources.hatchWindowPalette.count)
+  local hatchAnswerPalette =
+    hatchPaletteColors("pokemon-care.hatch-answer-palette", PokemonCareSources.hatchAnswerPalette.count)
+  local hatchEntryById = {}
+  for _, entry in ipairs(result("pokemon-care.hatch-messages").entries) do
+    hatchEntryById[entry.id] = entry
+  end
+  local function hatchText(key)
+    local id = assert(PokemonCareSources.hatchMessages[key], "hatch message role has an id: " .. key)
+    local entry = assert(hatchEntryById[id], "hatch message projection carries " .. key)
+    return { id = id, tokens = careTokenize(entry.tokens) }
+  end
+  local hatchPictureTracks = result("pokemon-care.hatch-pictures")
+  local hatchAnimations = {}
+  local hatchMotionSpecies = {}
+  for _, track in ipairs(hatchPictureTracks.tracks) do
+    local script = assert(track.frontScript, "hatch picture track carries its front script: " .. track.key)
+    local steps = {}
+    for index, step in ipairs(script.steps) do
+      steps[index] = { next = step.next, duration = step.duration, xOffset = step.xOffset }
+    end
+    hatchAnimations[track.key] = { cryDelay = script.cryDelay, steps = steps }
+    local header = assert(track.frontHeader, "hatch picture track carries its front header: " .. track.key)
+    hatchMotionSpecies[track.key] = {
+      program = header.programId,
+      delay = header.delay,
+      totalTicks = header.totalTicks,
+    }
+  end
+  local hatchMotionPrograms = {}
+  for _, program in ipairs(hatchPictureTracks.headerPrograms or {}) do
+    local samples = {}
+    for index, sample in ipairs(program.samples) do
+      local record = {
+        durationTicks = sample.durationTicks,
+        dx = sample.offsetX,
+        dy = sample.offsetY,
+        scaleX = sample.scaleX,
+        scaleY = sample.scaleY,
+        rotationTurns = sample.rotationTurns,
+        visible = sample.visible,
+      }
+      if sample.paletteBlend ~= nil then
+        record.paletteBlend = sample.paletteBlend
+      end
+      samples[index] = record
+    end
+    hatchMotionPrograms[program.programId] = { samples = samples }
+  end
+  local hatchSubWindows = PokemonCareSources.hatchSubWindows
   local hatch = {
     schema = PokemonCareAssetSchema.HATCH_SCHEMA,
     background = screenRecord("pokemon-care.hatch-background", PokemonCareCache.hatchDir() .. "/background-0.g4im"),
@@ -896,18 +1135,47 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
       width = hatchWindow.width * 8,
       height = hatchWindow.height * 8,
     },
-    egg = frameGroup("pokemon-care.hatch-egg", false),
-    bars = frameGroup("pokemon-care.hatch-bars", false),
-    messages = {
-      hatched = lower(hatchMessages, PokemonCareSources.hatchMessages.hatched, careHatchMarker, false),
-      nicknameQuestion = lower(
-        hatchMessages,
-        PokemonCareSources.hatchMessages.nicknameQuestion,
-        careHatchMarker,
-        false
+    egg = hatchFrameGroup("pokemon-care.hatch-egg"),
+    bars = hatchFrameGroup("pokemon-care.hatch-bars"),
+    sub = {
+      background = screenRecord(
+        "pokemon-care.hatch-sub-background",
+        PokemonCareCache.hatchDir() .. "/sub-background.g4im"
       ),
-      yes = lower(hatchMessages, PokemonCareSources.hatchMessages.yes, careHatchMarker, false),
-      no = lower(hatchMessages, PokemonCareSources.hatchMessages.no, careHatchMarker, false),
+      overlay = screenRecord("pokemon-care.hatch-sub-overlay", PokemonCareCache.hatchDir() .. "/sub-overlay.g4im"),
+      windows = {
+        yes = {
+          x = hatchSubWindows.yes.x * 8,
+          y = hatchSubWindows.yes.y * 8,
+          width = hatchSubWindows.yes.width * 8,
+          height = hatchSubWindows.yes.height * 8,
+        },
+        no = {
+          x = hatchSubWindows.no.x * 8,
+          y = hatchSubWindows.no.y * 8,
+          width = hatchSubWindows.no.width * 8,
+          height = hatchSubWindows.no.height * 8,
+        },
+      },
+      cursor = {
+        idle = hatchClip("pokemon-care.hatch-cursor-idle"),
+        press = hatchClip("pokemon-care.hatch-cursor-press"),
+      },
+    },
+    texts = {
+      hatched = hatchText("hatched"),
+      nicknameQuestion = hatchText("nicknameQuestion"),
+      yes = hatchText("yes"),
+      no = hatchText("no"),
+    },
+    textColors = {
+      window = hatchColorTriple(hatchWindowPalette, 1, 2, 15),
+      answer = hatchColorTriple(hatchAnswerPalette, 1, 2, 0),
+    },
+    pictures = {
+      heights = heights,
+      animations = hatchAnimations,
+      motion = { species = hatchMotionSpecies, programs = hatchMotionPrograms },
     },
     particles = hatchParticles,
   }
@@ -921,7 +1189,15 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
     for layerIndex, layerSource in ipairs(scene.layers) do
       local role = careTradeRole(phase, layerIndex)
       local record
-      if layerSource.paletteOffsets ~= nil then
+      if layerSource.link == true then
+        local metadata = result(careTradeLayerLeafName(phase, layerIndex))
+        record = {
+          link = true,
+          indices = assert(metadata.indicesPath, "trade link layer indices are missing: " .. role),
+          width = metadata.width,
+          height = metadata.height,
+        }
+      elseif layerSource.paletteOffsets ~= nil then
         local variants = {}
         for _, variant in ipairs(PokemonCareSources.tradeBackdropNames) do
           variants[variant] = screenRecord(
@@ -938,7 +1214,6 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
       end
       if layerSource.affine == true then
         record.affine = true
-        record.indices = PokemonCareCache.tradeIndexPath(role)
       end
       layers[layerIndex] = record
     end
@@ -948,6 +1223,19 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
   for _, sequenceNo in ipairs(PokemonCareSources.tradeSprites.effect.sequences) do
     local group = frameGroup("pokemon-care.trade-sprites-effect-" .. tostring(sequenceNo), true)
     effectSequences[#effectSequences + 1] = { sequence = sequenceNo, frames = group.frames }
+  end
+  local streakSequences = {}
+  for _, sequenceNo in ipairs(PokemonCareSources.tradeSprites.streak.sequences) do
+    local leafName = "pokemon-care.trade-sprites-streak-" .. tostring(sequenceNo)
+    local metadata = result(leafName)
+    local group = frameGroup(leafName, true)
+    local record = { sequence = sequenceNo, frames = group.frames }
+    if metadata.playMode == "forward_loop" then
+      record.loopStart = metadata.loopStartFrameIdx
+    else
+      assert(metadata.playMode == "forward", "trade streak sequence plays in reverse: " .. sequenceNo)
+    end
+    streakSequences[#streakSequences + 1] = record
   end
   local balloonDescriptor = careCopy(result("pokemon-care.trade-balloon").descriptor)
   assert(type(balloonDescriptor) == "table", "trade balloon descriptor is absent")
@@ -982,28 +1270,6 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
   end
   local balloonValid, balloonErr = pcall(ModelAsset.validate, balloonDescriptor)
   assert(balloonValid, "trade balloon descriptor is invalid: " .. tostring(balloonErr))
-  local heightValues = {}
-  local versionTable = version or { id = "heartgold" }
-  for _, entry in ipairs(careHeightEntries(versionTable)) do
-    local chunkName = careHeightLeafName(math.floor((tonumber(entry.role:sub(2)) or 0) / CARE_HEIGHT_CHUNK))
-    local metadata = result(chunkName)
-    for _, fact in ipairs(metadata.facts) do
-      if fact.role == entry.role then
-        heightValues[entry.role] = fact.values
-        break
-      end
-    end
-  end
-  local heights = {}
-  for _, entry in ipairs(careHeightEntries(versionTable)) do
-    local values = heightValues[entry.role]
-    assert(values ~= nil, "trade picture height fact is absent: " .. entry.role)
-    if #values == 1 then
-      heights[entry.selector] = values[1]
-    elseif #values ~= 0 then
-      error("trade picture height member carries at most one byte: " .. entry.role)
-    end
-  end
   local tradeMessages = messageLines("pokemon-care.trade-messages")
   local tradeLines = PokemonCareSources.tradeSequenceLines
   local tradeWindow = PokemonCareSources.tradeArt.window
@@ -1016,13 +1282,35 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
       height = tradeWindow.height * 8,
     },
     scenes = scenes,
-    sprites = { effect = { sequences = effectSequences } },
-    balloon = { model = balloonDescriptor },
+    sprites = {
+      effect = { sequences = effectSequences },
+      streak = { sequences = streakSequences },
+    },
+    balloon = {
+      model = balloonDescriptor,
+      materialColors = (function()
+        local material = assert(balloonDescriptor.materials[1], "trade balloon carries one material")
+        local colors = assert(material.colors, "trade balloon material carries its color registers")
+        local function rgb555(color)
+          local function channel(value)
+            return math.floor((value * 31 + 127) / 255)
+          end
+          return channel(color.r) + channel(color.g) * 32 + channel(color.b) * 1024
+        end
+        return {
+          diffuseRgb555 = rgb555(colors.diffuse),
+          ambientRgb555 = rgb555(colors.ambient),
+          specularRgb555 = rgb555(colors.specular),
+          emissionRgb555 = rgb555(colors.emission),
+        }
+      end)(),
+    },
     pictures = {
       baseY = PokemonCareSources.tradePicture.baseY,
       sentTileX = PokemonCareSources.tradePicture.sentTileX,
       receivedTileX = PokemonCareSources.tradePicture.receivedTileX,
       heights = heights,
+      animations = hatchAnimations,
     },
     messages = {
       send = lower(tradeMessages, tradeLines.send, careTradeMarker, false),
@@ -1065,11 +1353,17 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
       framed = template.framed,
     }
   end
+  local function arrowRecord(direction)
+    local metadata = result("pokemon-care.reminder-arrow-" .. direction)
+    local frame = assert(metadata.frames[1], "reminder arrow stages its frame")
+    return { image = frame.path, width = frame.width, height = frame.height }
+  end
   local reminder = {
     schema = PokemonCareAssetSchema.REMINDER_SCHEMA,
     main = screenRecord("pokemon-care.reminder-main", PokemonCareCache.reminderDir() .. "/reminder-main.g4im"),
     sub = screenRecord("pokemon-care.reminder-sub", PokemonCareCache.reminderDir() .. "/reminder-sub.g4im"),
     buttons = screenRecord("pokemon-care.reminder-buttons", PokemonCareCache.reminderDir() .. "/reminder-buttons.g4im"),
+    scrollArrows = { up = arrowRecord("up"), down = arrowRecord("down") },
     windows = windows,
     messages = reminderLines,
   }

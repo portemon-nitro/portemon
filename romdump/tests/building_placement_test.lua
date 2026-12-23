@@ -1,5 +1,5 @@
 local Assert = require("tests.support.Assert")
-local BuildingPlacement = require("romdump.src.digest.map.BuildingPlacement")
+local BuildingPlacement = require("tests.support.BuildingPlacement")
 
 local T = {}
 

@@ -749,7 +749,7 @@ resolve_particle_action_staging(EffectState& state, const std::vector<std::uint3
     if (op_name == "noop")
         return Result<Lit>::success(rec({{"op", str("noop")}}));
     const bool picture_op = op_name == "set-pokemon-picture-vanished";
-    const bool palette_op = op_name == "copy-main-background-palette-to-fade-buffer" ||
+    const bool palette_op = op_name == "restore-main-background-from-grayscale" ||
                             op_name == "grayscale-main-background-fade-buffer";
     if (!picture_op && !palette_op)
         return Result<Lit>::failure(invalid("battle effect callback direct operation is invalid"));

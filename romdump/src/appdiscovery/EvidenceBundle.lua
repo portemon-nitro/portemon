@@ -7,7 +7,14 @@
 
 local Errors = require("libs.errors.src.Errors")
 local LuaWriter = require("libs.codec.src.LuaWriter")
-local Hashing = require("romdump.src.digest.Hashing")
+-- Local evidence hashes use the existing love.data hash primitive
+-- directly; no shared hashing implementation is retained for them.
+local function sha1hex(bytes)
+  local raw = love.data.hash("sha1", bytes)
+  return (raw:gsub(".", function(char)
+    return string.format("%02x", string.byte(char))
+  end))
+end
 
 local EvidenceBundle = {}
 
@@ -296,7 +303,7 @@ local function buildResourceDetailFiles(resources, addFile)
     local payloadPath = stem .. ".bin"
     assert(type(detail.payload) == "string", "resource detail payload must be bytes")
     assert(detail.payloadSize == #detail.payload, "resource detail payload size mismatch")
-    assert(detail.payloadSha1 == Hashing.sha1hex(detail.payload), "resource detail payload hash mismatch")
+    assert(detail.payloadSha1 == sha1hex(detail.payload), "resource detail payload hash mismatch")
 
     addFile(payloadPath, detail.payload)
     local classification = {
@@ -422,7 +429,7 @@ function EvidenceBundle.build(collected)
   for _, path in ipairs(paths) do
     local content = files[path]
     manifestFiles[#manifestFiles + 1] =
-      { path = path, size = #content, sha1 = Hashing.sha1hex(content), mediaType = mediaTypeFor(path) }
+      { path = path, size = #content, sha1 = sha1hex(content), mediaType = mediaTypeFor(path) }
   end
 
   local targetKind = assert(application.target.kind, "application target requires a kind")

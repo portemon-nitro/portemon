@@ -31,7 +31,7 @@ function T.predicted_banks_match_the_producer_closure_for_a_real_map(context)
   end
   local cacheOk, CacheFs = pcall(require, "libs.storage.src.CacheFs")
   Assert.isTrue(cacheOk, "the live comparison needs the versioned cache: " .. tostring(CacheFs))
-  local planOk, LogicalFieldPlan = pcall(require, "romdump.src.build.LogicalFieldPlan")
+  local planOk, LogicalFieldPlan = pcall(require, "romdump.src.build.recipes.support.LogicalFieldPlan")
   Assert.isTrue(planOk, "the live comparison needs the producer closure reference: " .. tostring(LogicalFieldPlan))
   local fieldOk, FieldMapDataCache = pcall(require, "libs.assets.src.field.FieldMapDataCache")
   Assert.isTrue(fieldOk, "the live comparison needs published field records: " .. tostring(FieldMapDataCache))

@@ -906,7 +906,7 @@ Result<Operation> decode_g2d_tiles(const InputValue& sources, const InputValue& 
         !optional_fields(parameters,
                          {"widthTiles", "heightTiles", "entries", "allTiles", "paletteBank",
                           "sourceIndex", "pixelsSha1", "appendTiles", "appendFillTile",
-                          "shadowUnscan"},
+                          "shadowUnscan", "backdrop"},
                          {}))
         return Result<Operation>::failure(invalid("G2D tiles inputs or parameters are invalid"));
     const auto& source_table = sources.as_table();
@@ -977,6 +977,11 @@ Result<Operation> decode_g2d_tiles(const InputValue& sources, const InputValue& 
             shadow.regions.push_back(region);
         }
         operation.shadow_unscan = std::move(shadow);
+    }
+    if (const InputValue* backdrop_value = field(parameter_table, "backdrop")) {
+        if (operation.all_tiles || operation.shadow_unscan || operation.source_index_output ||
+            !input_boolean(backdrop_value, operation.backdrop))
+            return Result<Operation>::failure(invalid("G2D tiles backdrop is invalid"));
     }
     if (!operation.all_tiles && !operation.shadow_unscan &&
         (!input_u32(field(parameter_table, "widthTiles"), operation.width_tiles) ||
@@ -1120,13 +1125,14 @@ Result<Operation> decode_g2d_tiles(const InputValue& sources, const InputValue& 
 
 Result<Operation> decode_g2d_animation(const InputValue& sources, const InputValue& parameters,
                                        const InputValue& outputs) {
-    if (!optional_fields(outputs, {"frames", "sourceIndices", "atlas", "maskAtlas"}, {}) ||
+    if (!optional_fields(outputs, {"frames", "frameMasks", "sourceIndices", "atlas", "maskAtlas"},
+                         {}) ||
         !exact_fields(sources, {"character", "palette", "cells", "animation"}) ||
         !optional_fields(parameters,
                          {"sequenceId", "frameIds", "paletteOverride", "mapping", "emptyCell",
                           "paletteDim", "allSequences", "defaultPaletteOverride",
                           "sequencePalettes", "sourceIndex", "pixelsSha1", "maskEntry",
-                          "unionCanvas"},
+                          "unionCanvas", "pixels"},
                          {}))
         return Result<Operation>::failure(
             invalid("G2D animation inputs or parameters are invalid"));
@@ -1236,6 +1242,33 @@ Result<Operation> decode_g2d_animation(const InputValue& sources, const InputVal
             return Result<Operation>::failure(invalid("G2D animation frames binding is invalid"));
         }
     }
+    IdOutput mask_frames_output{};
+    bool has_mask_frames = false;
+    if (const InputValue* masks_binding = field(outputs.as_table(), "frameMasks")) {
+        if (!optional_fields(*masks_binding, {"kind", "directory", "suffix", "minDigits", "idBase"},
+                             {"kind", "directory", "suffix", "minDigits"}))
+            return Result<Operation>::failure(
+                invalid("G2D animation mask frames binding is invalid"));
+        const auto& masks_table = masks_binding->as_table();
+        const InputValue* masks_kind = field(masks_table, "kind");
+        std::uint32_t masks_base = 0;
+        if (masks_kind == nullptr || !masks_kind->is_string() || masks_kind->as_string() != "id" ||
+            !input_string(field(masks_table, "directory"), mask_frames_output.directory) ||
+            !input_string(field(masks_table, "suffix"), mask_frames_output.suffix) ||
+            !input_u32(field(masks_table, "minDigits"), masks_base) || masks_base > 10U ||
+            !valid_generated_file_path(mask_frames_output.directory + "0" +
+                                       mask_frames_output.suffix))
+            return Result<Operation>::failure(
+                invalid("G2D animation mask frames binding is invalid"));
+        mask_frames_output.min_digits = static_cast<std::uint8_t>(masks_base);
+        if (const InputValue* base_value = field(masks_table, "idBase")) {
+            if (!input_u32(base_value, mask_frames_output.id_base) ||
+                mask_frames_output.id_base > 4096U)
+                return Result<Operation>::failure(
+                    invalid("G2D animation mask frames binding is invalid"));
+        }
+        has_mask_frames = true;
+    }
     const auto& source_table = sources.as_table();
     const auto& parameter_table = parameters.as_table();
     G2dAnimationOperation operation;
@@ -1295,6 +1328,12 @@ Result<Operation> decode_g2d_animation(const InputValue& sources, const InputVal
         return Result<Operation>::failure(invalid("G2D animation bank inputs are invalid"));
     if (operation.all_sequences && (operation.atlas_output || operation.mask_atlas_output))
         return Result<Operation>::failure(invalid("G2D animation atlas inputs are invalid"));
+    if (has_mask_frames && (operation.all_sequences || operation.atlas_output ||
+                            operation.mask_atlas_output || operation.sha1_frames_output ||
+                            operation.pixels_frames_output || frames_stem || !file.empty()))
+        return Result<Operation>::failure(invalid("G2D animation mask frames inputs are invalid"));
+    if (has_mask_frames)
+        operation.mask_frames_output = mask_frames_output;
     {
         const InputValue* indices_binding = field(outputs.as_table(), "sourceIndices");
         G2dAnimationSourceIndex source_index;
@@ -1414,6 +1453,11 @@ Result<Operation> decode_g2d_animation(const InputValue& sources, const InputVal
             !operation.project_pixels_sha1)
             return Result<Operation>::failure(
                 invalid("G2D animation pixelsSha1 must be true when present"));
+    }
+    if (const InputValue* pixels_value = field(parameter_table, "pixels")) {
+        if (!input_boolean(pixels_value, operation.pixels) || !operation.pixels)
+            return Result<Operation>::failure(
+                invalid("G2D animation pixels must be true when present"));
     }
     if (const InputValue* policy = field(parameter_table, "emptyCell")) {
         if (!policy->is_string())
@@ -1984,6 +2028,36 @@ Result<std::monostate> validate_g2d_cell_bank_result(const G2dCellBankOperation&
     }
     if (!valid)
         return Result<std::monostate>::failure(invalid("G2D cell bank result is invalid"));
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate>
+validate_g2d_column_frames_result(const G2dColumnFramesOperation& column_operation,
+                                  const OperationResult& result) {
+    const auto* animation_result = std::get_if<G2dAnimationResult>(&result);
+    const auto sha1_valid = [](std::string_view value) {
+        return value.size() == 40U &&
+               std::all_of(value.begin(), value.end(), [](unsigned char character) {
+                   return (character >= '0' && character <= '9') ||
+                          (character >= 'a' && character <= 'f');
+               });
+    };
+    if (animation_result == nullptr || animation_result->frames.empty() ||
+        animation_result->frames.size() > 4096U)
+        return Result<std::monostate>::failure(invalid("G2D column frames result is invalid"));
+    for (std::size_t index = 0; index < animation_result->frames.size(); ++index) {
+        const G2dAnimationFrameResult& frame = animation_result->frames[index];
+        const std::string expected_path =
+            column_operation.frames_output.directory +
+            zero_padded(static_cast<std::uint32_t>(index) + column_operation.frames_output.id_base,
+                        column_operation.frames_output.min_digits) +
+            column_operation.frames_output.suffix;
+        if (frame.frame_id != index || frame.path != expected_path ||
+            frame.width != column_operation.width || frame.height != column_operation.height ||
+            frame.origin_x != 0 || frame.origin_y != 0 || frame.empty_cell ||
+            !sha1_valid(frame.pixels_sha1) || !sha1_valid(frame.bytes_sha1))
+            return Result<std::monostate>::failure(invalid("G2D column frames result is invalid"));
+    }
     return Result<std::monostate>::success();
 }
 
@@ -3078,9 +3152,9 @@ Result<PreparedArtifact> execute_g2d_tiles(const G2dTilesOperation& tiles_operat
     std::optional<G2dTilesResult> shaped_result;
     std::vector<PreparedOutput> shaped_outputs;
     if (!arrangement_form) {
-        auto rendered =
-            g2d::render_tiles(character.value()->bytes(), palette.value()->bytes(), tiles_width,
-                              tiles_height, placements, context.accounting);
+        auto rendered = g2d::render_tiles(character.value()->bytes(), palette.value()->bytes(),
+                                          tiles_width, tiles_height, placements, context.accounting,
+                                          tiles_operation.backdrop);
         if (!rendered)
             return Result<PreparedArtifact>::failure(rendered.error());
         rendered_buffer = std::move(rendered).value();
@@ -3092,14 +3166,14 @@ Result<PreparedArtifact> execute_g2d_tiles(const G2dTilesOperation& tiles_operat
         if (!decoded_palette)
             return Result<PreparedArtifact>::failure(decoded_palette.error());
         auto rendered =
-            has_appends
-                ? g2d::render_tile_arrangement(extended_tiles, extended_depth,
-                                               decoded_palette.value().colors, tiles_width,
-                                               tiles_height, placements, context.accounting)
-                : g2d::render_tile_arrangement(decoded_character.value().tiles,
-                                               decoded_character.value().depth,
-                                               decoded_palette.value().colors, tiles_width,
-                                               tiles_height, placements, context.accounting);
+            has_appends ? g2d::render_tile_arrangement(extended_tiles, extended_depth,
+                                                       decoded_palette.value().colors, tiles_width,
+                                                       tiles_height, placements, context.accounting,
+                                                       tiles_operation.backdrop)
+                        : g2d::render_tile_arrangement(
+                              decoded_character.value().tiles, decoded_character.value().depth,
+                              decoded_palette.value().colors, tiles_width, tiles_height, placements,
+                              context.accounting, tiles_operation.backdrop);
         if (!rendered)
             return Result<PreparedArtifact>::failure(rendered.error());
         rendered_buffer = std::move(rendered).value();
@@ -3765,9 +3839,45 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
             frame_path, frame_id, dimensions.value().width, dimensions.value().height,
             origin_x,   origin_y, frame.duration,           empty_cell};
         frame_result.bytes_sha1 = frame_sha1;
+        if (animation_operation.mask_frames_output) {
+            const auto& mask_binding = *animation_operation.mask_frames_output;
+            const std::string mask_path =
+                mask_binding.directory +
+                zero_padded(frame_id + mask_binding.id_base, mask_binding.min_digits) +
+                mask_binding.suffix;
+            if (!valid_generated_file_path(mask_path))
+                return Result<PreparedArtifact>::failure(
+                    invalid("G2D animation mask path is invalid"));
+            raster::Image mask_image{dimensions.value().width, dimensions.value().height, {}};
+            mask_image.pixels.reserve(dimensions.value().pixels.size());
+            for (std::size_t pixel = 0; pixel + 3U < dimensions.value().pixels.size();
+                 pixel += 4U) {
+                if (dimensions.value().pixels[pixel + 3U] != 0U)
+                    mask_image.pixels.insert(mask_image.pixels.end(), {255U, 255U, 255U, 255U});
+                else
+                    mask_image.pixels.insert(mask_image.pixels.end(), {0U, 0U, 0U, 0U});
+            }
+            auto mask_encoded = raster::encode_g4im(mask_image);
+            if (!mask_encoded)
+                return Result<PreparedArtifact>::failure(mask_encoded.error());
+            auto mask_buffer = make_buffer(mask_encoded.value(), context.accounting);
+            if (!mask_buffer)
+                return Result<PreparedArtifact>::failure(mask_buffer.error());
+            auto mask_blob = storage::StoredBlob::pack(mask_buffer.value(), context.accounting);
+            if (!mask_blob)
+                return Result<PreparedArtifact>::failure(mask_blob.error());
+            outputs.push_back(PreparedOutput{mask_path, std::move(mask_blob).value()});
+            frame_result.mask_path = mask_path;
+        }
         if (animation_operation.project_pixels_sha1 && !animation_operation.source_index) {
             frame_result.pixels_sha1 = codec::sha1_hex(
                 std::as_bytes(std::span<const std::uint8_t>(dimensions.value().pixels)));
+        }
+        if (animation_operation.pixels) {
+            const auto& decoded_pixels = dimensions.value().pixels;
+            frame_result.pixels.assign(
+                static_cast<const char*>(static_cast<const void*>(decoded_pixels.data())),
+                decoded_pixels.size());
         }
         if (animation_operation.source_index) {
             const auto& source_index = *animation_operation.source_index;
@@ -3911,6 +4021,248 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
         return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(result)});
+}
+
+Result<Operation> decode_g2d_column_frames(const InputValue& sources, const InputValue& parameters,
+                                           const InputValue& outputs) {
+    if (!exact_fields(sources, {"character"}) ||
+        !optional_fields(parameters, {"width", "height", "frameBytes", "frameCount", "shades"},
+                         {"width", "height", "shades"}) ||
+        !exact_fields(outputs, {"frames"}))
+        return Result<Operation>::failure(invalid("G2D column frames inputs are invalid"));
+    const InputValue& character_value = *field(sources.as_table(), "character");
+    G2dColumnFramesOperation operation;
+    const InputValue* kind_value = field(character_value.as_table(), "kind");
+    const bool overlay_span = kind_value != nullptr && kind_value->is_string() &&
+                              kind_value->as_string() == "overlay_span";
+    if (overlay_span) {
+        if (!optional_fields(character_value,
+                             {"kind", "cpu", "overlayId", "address", "length",
+                              "pointerTableAddress", "pointerIndex"},
+                             {"kind", "cpu", "overlayId", "length"}))
+            return Result<Operation>::failure(invalid("G2D column frames overlay span is invalid"));
+        OverlaySpanSource span;
+        const bool has_address = field(character_value.as_table(), "address") != nullptr;
+        const bool has_pointer =
+            field(character_value.as_table(), "pointerTableAddress") != nullptr;
+        if (has_pointer == has_address)
+            return Result<Operation>::failure(invalid("G2D column frames overlay span is invalid"));
+        if (!input_string(field(character_value.as_table(), "cpu"), span.cpu) ||
+            (span.cpu != "arm9" && span.cpu != "arm7") ||
+            !input_u32(field(character_value.as_table(), "overlayId"), span.overlay_id) ||
+            (has_address &&
+             !input_u32(field(character_value.as_table(), "address"), span.address)) ||
+            !input_u32(field(character_value.as_table(), "length"), span.length) ||
+            span.length == 0U)
+            return Result<Operation>::failure(invalid("G2D column frames overlay span is invalid"));
+        if (const InputValue* table_value =
+                field(character_value.as_table(), "pointerTableAddress")) {
+            if (!input_u32(table_value, span.pointer_table_address.emplace()) ||
+                field(character_value.as_table(), "pointerIndex") == nullptr ||
+                !input_u32(field(character_value.as_table(), "pointerIndex"),
+                           span.pointer_index.emplace()))
+                return Result<Operation>::failure(
+                    invalid("G2D column frames overlay span is invalid"));
+            span.address = 0U;
+        } else if (field(character_value.as_table(), "pointerIndex") != nullptr) {
+            return Result<Operation>::failure(invalid("G2D column frames overlay span is invalid"));
+        }
+        operation.overlay_span = std::move(span);
+    } else {
+        auto character = decode_raster_source(character_value);
+        if (!character)
+            return Result<Operation>::failure(character.error());
+        operation.character = std::move(character).value();
+    }
+    if (!input_u32(field(parameters.as_table(), "width"), operation.width) ||
+        operation.width == 0U || operation.width > 4096U ||
+        !input_u32(field(parameters.as_table(), "height"), operation.height) ||
+        operation.height == 0U || operation.height % 8U != 0U || operation.height > 4096U)
+        return Result<Operation>::failure(invalid("G2D column frames dimensions are invalid"));
+    const std::uint32_t derived_frame_bytes = (operation.height / 8U) * operation.width * 2U;
+    operation.frame_bytes = derived_frame_bytes;
+    if (const InputValue* bytes_value = field(parameters.as_table(), "frameBytes")) {
+        if (!input_u32(bytes_value, operation.frame_bytes) ||
+            operation.frame_bytes != derived_frame_bytes)
+            return Result<Operation>::failure(invalid("G2D column frames frame bytes are invalid"));
+    }
+    if (const InputValue* count_value = field(parameters.as_table(), "frameCount")) {
+        if (!input_u32(count_value, operation.frame_count) || operation.frame_count == 0U ||
+            operation.frame_count > 4096U)
+            return Result<Operation>::failure(invalid("G2D column frames count is invalid"));
+    }
+    std::vector<const InputValue*> shade_values;
+    if (!input_array(field(parameters.as_table(), "shades"), shade_values) ||
+        shade_values.size() != 4U)
+        return Result<Operation>::failure(invalid("G2D column frames shades are invalid"));
+    for (std::size_t index = 0; index < shade_values.size(); ++index) {
+        std::uint32_t shade = 0;
+        if (!input_u32(shade_values[index], shade) || shade > 255U)
+            return Result<Operation>::failure(invalid("G2D column frames shades are invalid"));
+        operation.shades[index] = static_cast<std::uint8_t>(shade);
+    }
+    const InputValue& frames_binding = *field(outputs.as_table(), "frames");
+    if (!optional_fields(frames_binding, {"kind", "directory", "suffix", "minDigits", "idBase"},
+                         {"kind", "directory", "suffix", "minDigits"}))
+        return Result<Operation>::failure(invalid("G2D column frames binding is invalid"));
+    const InputValue* binding_kind = field(frames_binding.as_table(), "kind");
+    std::uint32_t min_digits = 0;
+    if (binding_kind == nullptr || !binding_kind->is_string() ||
+        binding_kind->as_string() != "id" ||
+        !input_string(field(frames_binding.as_table(), "directory"),
+                      operation.frames_output.directory) ||
+        !input_string(field(frames_binding.as_table(), "suffix"), operation.frames_output.suffix) ||
+        !input_u32(field(frames_binding.as_table(), "minDigits"), min_digits) || min_digits > 10U ||
+        !valid_generated_file_path(operation.frames_output.directory + "0" +
+                                   operation.frames_output.suffix))
+        return Result<Operation>::failure(invalid("G2D column frames binding is invalid"));
+    operation.frames_output.min_digits = static_cast<std::uint8_t>(min_digits);
+    if (const InputValue* base_value = field(frames_binding.as_table(), "idBase")) {
+        if (!input_u32(base_value, operation.frames_output.id_base) ||
+            operation.frames_output.id_base > 4096U)
+            return Result<Operation>::failure(invalid("G2D column frames binding is invalid"));
+    }
+    return Result<Operation>::success(Operation{std::move(operation)});
+}
+
+Result<PreparedArtifact> execute_g2d_column_frames(const G2dColumnFramesOperation& column_operation,
+                                                   OperationExecutionContext context) {
+    storage::ImmutableBuffer payload;
+    if (column_operation.overlay_span) {
+        const OverlaySpanSource& span = *column_operation.overlay_span;
+        auto info = rom::overlay_info(context.source_owner, span.cpu, span.overlay_id);
+        if (!info)
+            return Result<PreparedArtifact>::failure(info.error());
+        auto bytes =
+            rom::read_overlay(context.source_owner, span.cpu, span.overlay_id, context.accounting);
+        if (!bytes)
+            return Result<PreparedArtifact>::failure(bytes.error());
+        const auto& image = bytes.value()->bytes();
+        const std::uint32_t ram_address = info.value().record.ram_address;
+        std::uint64_t address = span.address;
+        if (span.pointer_table_address) {
+            if (*span.pointer_table_address < ram_address)
+                return Result<PreparedArtifact>::failure(
+                    invalid("G2D column frames pointer table lies outside its overlay"));
+            const std::uint64_t table_offset =
+                static_cast<std::uint64_t>(*span.pointer_table_address) - ram_address +
+                static_cast<std::uint64_t>(*span.pointer_index) * 4U;
+            if (table_offset + 4U > image.size())
+                return Result<PreparedArtifact>::failure(
+                    invalid("G2D column frames pointer table lies outside its overlay"));
+            address = static_cast<std::uint32_t>(
+                std::to_integer<unsigned>(image[table_offset]) |
+                (std::to_integer<unsigned>(image[table_offset + 1U]) << 8U) |
+                (std::to_integer<unsigned>(image[table_offset + 2U]) << 16U) |
+                (std::to_integer<unsigned>(image[table_offset + 3U]) << 24U));
+        }
+        if (address < ram_address)
+            return Result<PreparedArtifact>::failure(
+                invalid("G2D column frames span lies outside its overlay"));
+        const std::uint64_t offset = static_cast<std::uint64_t>(address) - ram_address;
+        if (offset > image.size() || span.length > image.size() - offset)
+            return Result<PreparedArtifact>::failure(
+                invalid("G2D column frames span lies outside its overlay"));
+        auto sliced =
+            make_buffer(std::string_view(static_cast<const char*>(
+                                             static_cast<const void*>(image.data() + offset)),
+                                         span.length),
+                        context.accounting);
+        if (!sliced)
+            return Result<PreparedArtifact>::failure(sliced.error());
+        payload = std::move(sliced).value();
+    } else {
+        auto resolved = resolve_raster_source(column_operation.character, context.source_owner,
+                                              context.accounting);
+        if (!resolved)
+            return Result<PreparedArtifact>::failure(resolved.error());
+        payload = std::move(resolved).value();
+    }
+    const std::uint32_t frame_bytes = column_operation.frame_bytes;
+    const std::size_t total = payload->bytes().size();
+    std::uint32_t frame_count = column_operation.frame_count;
+    if (frame_count == 0U) {
+        if (frame_bytes == 0U || total % frame_bytes != 0U)
+            return Result<PreparedArtifact>::failure(
+                invalid("G2D column frames payload does not tessellate into frames"));
+        frame_count = static_cast<std::uint32_t>(total / frame_bytes);
+    }
+    if (frame_count == 0U || static_cast<std::uint64_t>(frame_count) * frame_bytes != total)
+        return Result<PreparedArtifact>::failure(
+            invalid("G2D column frames payload size does not match its frames"));
+    const auto& source = payload->bytes();
+    const auto byte_at = [&source](std::size_t index) {
+        return std::to_integer<std::uint8_t>(source[index]);
+    };
+    G2dAnimationResult result;
+    result.play_mode = "forward";
+    result.loop_start_frame_idx = 0;
+    std::vector<PreparedOutput> outputs;
+    for (std::uint32_t frame_id = 0; frame_id < frame_count; ++frame_id) {
+        const std::size_t base_offset = static_cast<std::size_t>(frame_id) * frame_bytes;
+        raster::Image image{column_operation.width, column_operation.height, {}};
+        image.pixels.resize(static_cast<std::size_t>(column_operation.width) *
+                            column_operation.height * 4U);
+        for (std::uint32_t y = 0; y < column_operation.height; ++y) {
+            const std::size_t band = static_cast<std::size_t>(y / 8U) * column_operation.width * 2U;
+            const unsigned bit = 1U << (y % 8U);
+            for (std::uint32_t x = 0; x < column_operation.width; ++x) {
+                const std::size_t at = base_offset + band + static_cast<std::size_t>(x) * 2U;
+                const unsigned color = ((byte_at(at) & bit) != 0U ? 2U : 0U) +
+                                       ((byte_at(at + 1U) & bit) != 0U ? 1U : 0U);
+                const std::uint8_t shade = column_operation.shades[color];
+                const std::size_t pixel =
+                    (static_cast<std::size_t>(y) * column_operation.width + x) * 4U;
+                image.pixels[pixel] = shade;
+                image.pixels[pixel + 1U] = shade;
+                image.pixels[pixel + 2U] = shade;
+                image.pixels[pixel + 3U] =
+                    static_cast<std::uint8_t>(color == 0U && shade == 0U ? 0U : 255U);
+            }
+        }
+        auto encoded = raster::encode_g4im(image);
+        if (!encoded)
+            return Result<PreparedArtifact>::failure(encoded.error());
+        auto buffer = make_buffer(encoded.value(), context.accounting);
+        if (!buffer)
+            return Result<PreparedArtifact>::failure(buffer.error());
+        auto blob = storage::StoredBlob::pack(std::move(buffer).value(), context.accounting);
+        if (!blob)
+            return Result<PreparedArtifact>::failure(blob.error());
+        const std::string path = column_operation.frames_output.directory +
+                                 zero_padded(frame_id + column_operation.frames_output.id_base,
+                                             column_operation.frames_output.min_digits) +
+                                 column_operation.frames_output.suffix;
+        if (!valid_generated_file_path(path))
+            return Result<PreparedArtifact>::failure(invalid("G2D column frames path is invalid"));
+        G2dAnimationFrameResult frame;
+        frame.path = path;
+        frame.frame_id = frame_id;
+        frame.width = column_operation.width;
+        frame.height = column_operation.height;
+        frame.origin_x = 0;
+        frame.origin_y = 0;
+        frame.duration = 1;
+        frame.empty_cell = false;
+        frame.pixels_sha1 =
+            codec::sha1_hex(std::as_bytes(std::span<const std::uint8_t>(image.pixels)));
+        frame.bytes_sha1 = codec::sha1_hex(std::as_bytes(std::span(encoded.value())));
+        result.frames.push_back(std::move(frame));
+        outputs.push_back(PreparedOutput{path, std::move(blob).value()});
+    }
+    OperationResult operation_result{result};
+    auto valid_result = validate_operation_result(context.operation, operation_result);
+    if (!valid_result)
+        return Result<PreparedArtifact>::failure(valid_result.error());
+    std::vector<std::string> paths;
+    paths.reserve(outputs.size());
+    for (const PreparedOutput& output : outputs)
+        paths.push_back(output.path);
+    auto valid_paths = validate_operation_result_paths(operation_result, paths);
+    if (!valid_paths)
+        return Result<PreparedArtifact>::failure(valid_paths.error());
+    return Result<PreparedArtifact>::success(PreparedArtifact{
+        context.job, std::move(context.depends), std::move(outputs), std::move(operation_result)});
 }
 
 Result<PreparedArtifact>

@@ -65,6 +65,11 @@ ownership from the plausible bug.
 - Native runtime tests are owned by `runtime/tests` and run through `python3 scripts/runtime.py
   test`; the actual-host fixture must run in the unpublished custom LÖVE test host. Do not
   substitute stock LÖVE or a mocked host for module, Data, or physical I/O lifecycle evidence.
+  `scripts/test.sh` is the Lua/application evidence entry point and `scripts/runtime.py test`
+  is the native/host evidence entry point; sanitizer runs use the isolated native test build
+  (`scripts/runtime.py test --sanitizers`) and never produce distributable runtime artifacts.
+  A native-composition test must load the real `portemon.runtime` module and read results
+  through the current native store/reader, not a fake producer.
 
 - `scripts/test.sh` is the only test entry point. A plain run executes the
   regular suites used for routine development; the runner's own suites are

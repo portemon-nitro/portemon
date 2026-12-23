@@ -4881,9 +4881,8 @@ function T.editor_generated_images_use_borrowed_classified_images_and_free_on_ex
   -- The editor draws from the selected epoch's resident generated view, so
   -- the probe stages its quantity visuals as resident payloads instead of
   -- physical cache files.
-  local ResidentCache = require("libs.storage.src.ResidentCache")
+  local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
   local sourceId = "base:editor-staging-convergence-probe"
-  local store = ResidentCache.new("editor-staging-convergence-probe", sourceId)
   local seed = 3
   local entries = {}
   for _, set in ipairs(visualSets) do
@@ -4891,19 +4890,25 @@ function T.editor_generated_images_use_borrowed_classified_images_and_free_on_ex
       seed = seed + 17
       local pixel = string.char(seed % 256, (seed + 60) % 256, (seed + 120) % 256, 255)
       local raster = RasterEncoder.encode(8, 8, string.rep(pixel, 8 * 8))
-      local logicalData = assert(love.data.newByteData(raster))
-      local entry = ResidentCache.pack(logicalData, path)
-      if entry.body ~= logicalData then
-        logicalData:release()
-      end
+      local entry = CompressedCacheFixture.blob(
+        { generationId = "editor-staging-convergence-probe" },
+        path,
+        raster,
+        0
+      )
       entry.path = path
       entry.sourceId = sourceId
       entry.contentId = "editor-staging-convergence-probe\0" .. path
       entries[#entries + 1] = entry
     end
   end
-  store:commit(store:prepare(entries))
-  local cache = CacheFs.fromStore(store)
+  local view = require("tests.support.GeneratedCacheFixture").residentEntries(
+    "editor-staging-convergence-probe",
+    entries,
+    sourceId
+  )
+  local cache = view.reader
+  local store = view.store
   local graphics = FakeGraphics.new()
   graphics.getImageFormats = function()
     return {}

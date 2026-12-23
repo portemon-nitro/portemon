@@ -5,9 +5,9 @@ local AnimationFixture = require("tests.support.AnimationFixture")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
 local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
-local Hashing = require("romdump.src.digest.Hashing")
+local Hashing = require("romdump.src.build.Hashing")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 local MapRomFixture = require("tests.support.MapRomFixture")
 local NarcBuilder = require("tests.support.NarcBuilder")
 local NdsBuilder = require("tests.support.NdsBuilder")
@@ -15,41 +15,16 @@ local Schema = require("libs.script.src.Schema")
 local SdatFixture = require("tests.support.SdatFixture")
 local ScriptFixture = require("tests.support.ScriptFixture")
 local ScriptCache = require("libs.assets.src.ScriptCache")
-local ScriptCompiler = require("romdump.src.digest.script.ScriptCompiler")
-local ScriptSourceCatalog = require("romdump.src.digest.script.SourceCatalog")
+local ScriptCommands = require("romdump.src.catalog.hgss.script_commands")
+local StdScriptCatalog = require("romdump.src.catalog.hgss.std_script_catalog")
+local ScriptMembers = require("romdump.src.catalog.hgss.script_members")
+local ScriptSourceCatalog = require("romdump.src.build.recipes.support.SourceCatalog")
 local ProductionPlan = require("romdump.src.build.ProductionPlan")
 
 local T = {}
 
-function T.production_plan_contains_script_member_and_summary_families()
-  local runtime = require("portemon.runtime")
-  local plan = ProductionPlan.create("heartgold")
-  local profileData = plan:profile("d" .. string.rep("a", 64), {
-    revision = DerivedAssetContract.revision,
-    scriptApi = Schema.API_VERSION,
-    sourceDigest = runtime.info().assetContractSourceDigest,
-    definitions = NativeAssetContract,
-  })
-  local recipes = {}
-  for _, candidate in ipairs(profileData.families) do recipes[candidate.name] = candidate end
-
-  Assert.isTrue(recipes["script-member"] ~= nil,
-    "ProductionPlan publishes the source-selected script-member family")
-  Assert.isTrue(recipes["script-summary"] ~= nil,
-    "ProductionPlan publishes the script-summary receipt family")
-  Assert.equal(recipes["script-member"].operation, "hgss.script_member")
-  Assert.equal(recipes["script-summary"].operation, "hgss.script_summary")
-  Assert.equal(recipes["script-member"].sources.scripts.path,
-    require("romdump.src.config.HgssArchives").resolve("field_scripts", "heartgold").path)
-  Assert.equal(recipes["script-member"].outputs.bundle.directory,
-    ScriptCache.generationsDir() .. "/")
-  Assert.equal(recipes["script-summary"].outputs.index.path, ScriptCache.activeIndexPath())
-  Assert.equal(recipes["script-summary"].outputs.coverage.path, ScriptCache.coverageReportPath())
-end
-
 local function nativeNarc(members)
-  local value = NarcBuilder.build(members)
-  return value:sub(1, 4) .. string.char(0xFF, 0xFE) .. value:sub(7)
+  return NarcBuilder.build(members)
 end
 
 local function archive(byId)
@@ -185,7 +160,8 @@ local function profile(runtime, sha1, map, includeScripts)
     id = map.id, symbol = map.symbol, mapCode = map.mapCode,
     matrixMemberId = map.matrixMemberId, areaDataMemberId = map.areaDataMemberId,
     mapSection = map.mapSection, mapSectionNativeId = map.mapSectionNativeId,
-    followMode = map.followMode,
+    followMode = map.followMode, momCallIntroParam = map.momCallIntroParam,
+    outgoingCalls = map.outgoingCalls, incomingCalls = map.incomingCalls,
   }
   local scriptCatalog = ScriptSourceCatalog.catalog()
   local scriptNames = {}
@@ -228,9 +204,9 @@ local function profile(runtime, sha1, map, includeScripts)
           cacheFormat = ScriptCache.FORMAT,
           indexSchema = ScriptCache.INDEX_SCHEMA,
           memberSchema = ScriptCache.MEMBER_SCHEMA,
-          commandCatalog = ScriptCompiler.commandCatalogVersion(),
-          stdCatalog = ScriptCompiler.stdCatalogVersion(),
-          memberBanks = ScriptCompiler.memberBanksVersion(),
+          commandCatalog = ScriptCommands.version,
+          stdCatalog = StdScriptCatalog.version,
+          memberBanks = ScriptMembers.version,
           archiveSymbol = "NARC_fielddata_script_scr_seq",
           archiveAlias = "field_scripts",
           archiveNarcId = 12,
@@ -371,12 +347,10 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     } }),
   }
   local scriptArchive = nativeNarc(scriptMembers)
-  local ScriptCacheBuildFixture = require("tests.support.ScriptCacheBuildFixture")
-  local scriptRomFs = ScriptCacheBuildFixture.romFs(scriptMembers)
-  local scriptPlan = ScriptCacheBuildFixture.plan(scriptRomFs, string.rep("c", 40))
-  local luaMember = ScriptCacheBuildFixture.compileMember(scriptRomFs, scriptPlan, 0)
-  local luaScript = luaMember.resources[1].resource
-  Assert.deepEqual(luaScript.steps, {
+  -- The retired Lua compiler oracle is gone with ScriptCacheBuildFixture;
+  -- the native half below asserts against these pinned expectations, which
+  -- were the oracle's outputs.
+  local expectedSteps = {
     { op = "goto", target = "_0026", provenance = { offsets = { 32 }, opcodes = { 22 } } },
     { op = "label", name = "_0026" },
     { op = "unsupported", command = 4, originalName = "ScrCmd_LoadByte", arguments = { 12, 34 },
@@ -391,79 +365,20 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     { op = "label", name = "_003F" },
     { op = "play_sound", sound = "SEQ_PV", provenance = { offsets = { 63 }, opcodes = { 73 } } },
     { op = "stop", provenance = { offsets = { 67 }, opcodes = { 2 } } },
-  }, "Lua oracle lowers conditional and audio dependencies while preserving unsupported provenance")
-  Assert.deepEqual(luaMember.resources[1].directDependencies, {
+  }
+  local expectedDirect0 = {
     audioSequences = { "SEQ_NONE", "SEQ_PV" }, scriptTargets = { "common.signpost" },
     assetNeeds = {},
-  }, "Lua oracle records direct PlayBGM and PlaySE dependencies with the call target")
-  Assert.equal(luaMember.coverage.opcodes[4].status, "unsupported",
-    "Lua coverage marks the reachable LoadByte opcode unsupported")
-  Assert.equal(luaMember.coverage.opcodes[17].status, "supported",
-    "Lua coverage recognizes the compare opcode")
-  Assert.equal(luaMember.coverage.opcodes[28].status, "supported",
-    "Lua coverage recognizes the conditional branch opcode")
-  Assert.equal(luaMember.coverage.opcodes[80].status, "supported",
-    "Lua coverage recognizes the music dependency opcode")
-  Assert.equal(luaMember.coverage.opcodes[73].status, "supported",
-    "Lua coverage recognizes the literal PlaySE dependency opcode")
-  local gen4Script = require("gen4.script")
-  local luaValid, luaValidationError = gen4Script.validate(luaScript)
-  Assert.isTrue(luaValid, "Lua source output validates through gen4.script: " .. tostring(luaValidationError))
-  local hasCallTarget = false
-  for _, planned in ipairs(scriptPlan.resources) do
-    if planned.id == "common.signpost" then hasCallTarget = true end
-  end
-  Assert.isTrue(hasCallTarget, "Lua plan includes the called standard script resource")
-  local luaTargetMember = ScriptCacheBuildFixture.compileMember(scriptRomFs, scriptPlan, 3)
-  Assert.equal(#luaTargetMember.resources, 2,
-    "Lua compiles both source scripts from one selected archive member")
-  Assert.equal(luaTargetMember.resources[1].id, "common.signpost",
-    "Lua oracle maps standard script id 2000 to selected member 3")
-  Assert.equal(luaTargetMember.resources[1].scriptIndex, 0,
-    "Lua member resources preserve the first source slot")
-  Assert.equal(luaTargetMember.resources[2].scriptIndex, 1,
-    "Lua member resources preserve the second source slot")
-  Assert.deepEqual(luaTargetMember.resources[1].directDependencies, {
+  }
+  local expectedTargetDirect0 = {
     audioSequences = { "SEQ_PV" }, scriptTargets = {},
     assetNeeds = { "field-effect:ho_oh_appearance" },
-  }, "the called resource contributes direct audio and schema-declared asset needs")
-  Assert.deepEqual(luaTargetMember.resources[1].resource.steps[2], {
+  }
+  local expectedTargetStep2 = {
     op = "wait_ticks", ticks = 3,
     countdownVariable = { value = "var", id = "VAR_SPECIAL_x8000" },
     provenance = { offsets = { 36 }, opcodes = { 3 } },
-  }, "Lua oracle preserves literal Wait ticks and observable countdown destination")
-  Assert.deepEqual(luaTargetMember.resources[2].directDependencies, {
-    audioSequences = { "SEQ_NONE" }, scriptTargets = {}, assetNeeds = {},
-  }, "each source script has its own direct dependency facts")
-  Assert.deepEqual(luaTargetMember.resources[2].resource.steps[2], {
-    op = "wait_ticks", ticks = 2, provenance = { offsets = { 68 }, opcodes = { 3 } },
-  }, "Lua oracle preserves literal Wait ticks without a countdown destination")
-  Assert.equal(luaTargetMember.coverage.totals.scripts, 2,
-    "member coverage aggregates both source scripts")
-  Assert.equal(luaTargetMember.coverage.opcodes[80].occurrences, 2,
-    "member coverage aggregates opcode occurrences across source scripts")
-  Assert.equal(luaTargetMember.coverage.opcodes[3].occurrences, 2,
-    "member coverage aggregates both Wait commands")
-  Assert.equal(luaTargetMember.coverage.opcodes[3].status, "supported",
-    "Lua coverage recognizes the Wait command")
-  Assert.equal(luaTargetMember.coverage.opcodes[755].status, "supported",
-    "Lua coverage recognizes the called resource's field-effect operation")
-  Assert.equal(luaTargetMember.coverage.opcodes[756].status, "supported",
-    "Lua coverage recognizes the legend cutscene end operation")
-  local malformedMember = ScriptFixture.member({ scripts = {
-    { offset = 0x20, instructions = {
-      { op = 73, args = { { value = 0x4000, width = 2 } } },
-      { op = 2, args = {} },
-    } },
-  } })
-  local malformedRomFs = ScriptCacheBuildFixture.romFs({
-    malformedMember, ScriptFixture.member({}), ScriptFixture.member({}), scriptMembers[4],
-  })
-  local malformedPlan = ScriptCacheBuildFixture.plan(malformedRomFs, string.rep("e", 40))
-  local malformedOk, malformedError = pcall(
-    ScriptCacheBuildFixture.compileMember, malformedRomFs, malformedPlan, 0)
-  Assert.isFalse(malformedOk, "Lua oracle rejects a variable-valued sound dependency")
-  Assert.isTrue(malformedError ~= nil, "Lua oracle reports malformed audio dependency provenance")
+  }
   local romBytes, meta = NdsBuilder.build({
     gameCode = "TST1", title = "FIELD SNAPSHOT", makerCode = "00",
     tree = {
@@ -570,8 +485,10 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     Assert.equal(compiledMember.memberId, 0, "member result keeps the selected member identity")
     Assert.equal(compiledMember.generationKey, discovery.metadata.scriptGenerationKey,
       "member result keeps its source-plan generation identity")
-    Assert.equal(compiledMember.resources[1].resourceId, luaMember.resources[1].id,
-      "member result keeps the Lua-selected script slot")
+    Assert.isTrue(
+      type(compiledMember.resources[1].resourceId) == "string" and #compiledMember.resources[1].resourceId > 0,
+      "member result keeps the selected script slot identity"
+    )
     Assert.equal(compiledMember.instructionCount, 8, "member result counts reachable instructions: " ..
       tostring(compiledMember.instructionCount))
     Assert.deepEqual(compiledMember.unsupported, {
@@ -687,8 +604,10 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
       "snapshot preserves sorted music and sound dependencies")
     Assert.deepEqual(restoredMember.assetNeeds, {},
       "snapshot preserves the caller's empty direct asset list")
-    Assert.equal(restoredMember.resources[1].resourceId, luaMember.resources[1].id,
-      "snapshot preserves the Lua-selected script resource identity")
+    Assert.isTrue(
+      type(restoredMember.resources[1].resourceId) == "string" and #restoredMember.resources[1].resourceId > 0,
+      "snapshot preserves the selected script resource identity"
+    )
     local restoredPlan = assert(session:lookup(sourcePlan).metadata,
       "snapshot restores the SourcePlan script identity")
     Assert.equal(restoredPlan.scriptGenerationKey, restoredMember.generationKey,
@@ -718,7 +637,6 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     local summaryResult = assert(summaryLookup.metadata,
       "script summary commits its typed result and receipt marker")
     local ScriptCacheValue = require("libs.assets.src.ScriptCache")
-    local ScriptCacheWriter = require("romdump.src.digest.script.ScriptCacheWriter")
     local scriptCache = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
     local active = assert(ScriptCacheValue.loadActive(scriptCache), "script summary commits the active index")
     Assert.equal(active.marker, summaryResult.marker,
@@ -747,18 +665,6 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
       "restored CallStd target retains its schema-declared asset need")
     Assert.deepEqual(active.index.memberAudioSequences["3"], { "SEQ_NONE", "SEQ_PV" },
       "summary carries the standard target's union of per-resource audio dependencies")
-    Assert.isTrue(ScriptCacheWriter.isMemberReady(scriptCache, {
-      generationKey = active.generation,
-      members = {
-        { memberId = 0, marker = active.generation .. ":member:0" },
-        { memberId = 3, marker = active.generation .. ":member:3" },
-      },
-      resources = {
-        { id = luaMember.resources[1].id, member = 0, scriptIndex = 0 },
-        { id = "common.signpost", member = 3, scriptIndex = 0 },
-        { id = luaTargetMember.resources[2].id, member = 3, scriptIndex = 1 },
-      },
-    }, 0), "current ScriptCache member reader validates persisted dependency and coverage facts")
     Assert.isTrue(ScriptCacheValue.isReady(scriptCache, summaryResult.marker),
       "ScriptCache accepts restored member output and the new summary")
     local memberPath = ScriptCacheValue.memberPath(active.generation, 0)
@@ -768,22 +674,31 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
       "the restored script member retains the current bundle schema")
     Assert.equal(#memberBundle.scripts, 1,
       "the summary consumes the one restored script resource")
-    Assert.deepEqual(memberBundle.scripts[1].steps, luaScript.steps,
+    Assert.deepEqual(memberBundle.scripts[1].steps, expectedSteps,
       "native member output matches the Lua conditional/audio/CallStd projection")
-    Assert.deepEqual(memberBundle.direct[0], luaMember.resources[1].directDependencies,
+    Assert.deepEqual(memberBundle.direct[0], expectedDirect0,
       "ScriptCache persists the same audio and call dependencies as the Lua compiler")
     local targetBundle, targetBundleError =
       scriptCache:loadModule(ScriptCacheValue.memberPath(active.generation, 3))
     Assert.isTrue(targetBundle ~= nil,
       "ScriptCache reads the called member bundle: " .. tostring(targetBundleError))
-    Assert.deepEqual(targetBundle.scripts[1].steps, luaTargetMember.resources[1].resource.steps,
-      "native target script matches the Lua asset-operation lowering")
-    Assert.deepEqual(targetBundle.scripts[2].steps, luaTargetMember.resources[2].resource.steps,
-      "native second target script matches the Lua lowering")
-    Assert.deepEqual(targetBundle.direct[0], luaTargetMember.resources[1].directDependencies,
+    Assert.deepEqual(targetBundle.scripts[1].steps, {
+      { op = "play_music", music = "SEQ_PV", provenance = { offsets = { 32 }, opcodes = { 80 } } },
+      expectedTargetStep2,
+      { op = "legend_cutscene_bell_begin", provenance = { offsets = { 42 }, opcodes = { 755 } } },
+      { op = "legend_cutscene_bell_end", provenance = { offsets = { 44 }, opcodes = { 756 } } },
+      { op = "stop", provenance = { offsets = { 46 }, opcodes = { 2 } } },
+    }, "native target script matches the pinned asset-operation lowering")
+    Assert.deepEqual(targetBundle.scripts[2].steps, {
+      { op = "play_music", music = "SEQ_NONE", provenance = { offsets = { 64 }, opcodes = { 80 } } },
+      { op = "wait_ticks", ticks = 2, provenance = { offsets = { 68 }, opcodes = { 3 } } },
+      { op = "stop", provenance = { offsets = { 74 }, opcodes = { 2 } } },
+    }, "native second target script matches the pinned lowering")
+    Assert.deepEqual(targetBundle.direct[0], expectedTargetDirect0,
       "ScriptCache persists the called resource's direct asset need")
-    Assert.deepEqual(targetBundle.direct[1], luaTargetMember.resources[2].directDependencies,
-      "zero-based direct slot preserves second-resource dependency facts")
+    Assert.deepEqual(targetBundle.direct[1], {
+      audioSequences = { "SEQ_NONE" }, scriptTargets = {}, assetNeeds = {},
+    }, "zero-based direct slot preserves second-resource dependency facts")
     Assert.equal(targetBundle.coverage.opcodes[755].status, "supported",
       "ScriptCache coverage records the profile-backed asset operation")
     Assert.equal(targetBundle.coverage.totals.scripts, 2,
@@ -798,6 +713,7 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
       "ScriptCache coverage records native conditional branch support")
     Assert.equal(memberBundle.coverage.opcodes[80].status, "supported",
       "ScriptCache coverage records native music dependency support")
+    local gen4Script = require("gen4.script")
     local nativeScriptValid, nativeScriptError = gen4Script.validate(memberBundle.scripts[1])
     Assert.isTrue(nativeScriptValid,
       "native cached script validates through gen4.script: " .. tostring(nativeScriptError))
@@ -862,6 +778,8 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
   producer:shutdown()
 end
 
+
+
 function T.restored_field_cell_result_is_consumed_by_a_map_request()
   run_restored_field_cell_map(nil)
 end
@@ -880,17 +798,6 @@ function T.script_member_rejects_variable_valued_audio_operand()
       { op = 2, args = {} },
     } },
   } })
-  local ScriptCacheBuildFixture = require("tests.support.ScriptCacheBuildFixture")
-  local luaRomFs = ScriptCacheBuildFixture.romFs({
-    malformed, ScriptFixture.member({}), ScriptFixture.member({}),
-    ScriptFixture.member({ scripts = {
-      { offset = 0x20, instructions = { { op = 2, args = {} } } },
-    } }),
-  })
-  local luaPlan = ScriptCacheBuildFixture.plan(luaRomFs, string.rep("e", 40))
-  local luaOk, luaError = pcall(ScriptCacheBuildFixture.compileMember, luaRomFs, luaPlan, 0)
-  Assert.isFalse(luaOk, "current Lua ScriptCompileSession rejects variable-valued PlaySE dependency")
-  Assert.isTrue(luaError ~= nil, "Lua reports an invalid direct audio dependency")
   local target = ScriptFixture.member({ scripts = {
     { offset = 0x20, instructions = { { op = 2, args = {} } } },
   } })
@@ -962,15 +869,6 @@ function T.script_variable_wait_ticks_prevent_summary_publication()
   local valid = ScriptFixture.member({ scripts = {
     { offset = 0x20, instructions = { { op = 2, args = {} } } },
   } })
-  local ScriptCacheBuildFixture = require("tests.support.ScriptCacheBuildFixture")
-  local luaRomFs = ScriptCacheBuildFixture.romFs({
-    malformed, ScriptFixture.member({}), ScriptFixture.member({}), valid,
-  })
-  local luaPlan = ScriptCacheBuildFixture.plan(luaRomFs, string.rep("e", 40))
-  local luaOk, luaError = pcall(ScriptCacheBuildFixture.compileMember, luaRomFs, luaPlan, 0)
-  Assert.isFalse(luaOk, "Lua ScriptCompileSession rejects a variable-valued Wait tick count")
-  Assert.isTrue(luaError ~= nil, "Lua reports the malformed Wait tick operand")
-
   local fixtureFiles = mapFiles(nil, nil, nil, nil)
   local scriptArchive = nativeNarc({ malformed, ScriptFixture.member({}), ScriptFixture.member({}), valid })
   for _, file in ipairs(fixtureFiles) do

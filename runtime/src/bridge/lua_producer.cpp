@@ -532,7 +532,8 @@ Result<producer::JobRef> decode_job_ref_fields(const producer::InputValue& value
                 family.value() == "audio-bank" ? "audio-bank:" : "message-bank:";
             selector_key =
                 std::string(prefix) + std::to_string(static_cast<std::uint32_t>(bank_value));
-        } else if (family.value() == "mon-icon-visual" &&
+        } else if ((family.value() == "mon-icon-visual" ||
+                    family.value() == "pokewalker.icon-fingerprint") &&
                    exact_fields(*selector, {"naix", "palette"})) {
             const auto* naix = field(*selector, "naix");
             const auto* palette = field(*selector, "palette");
@@ -549,9 +550,9 @@ Result<producer::JobRef> decode_job_ref_fields(const producer::InputValue& value
                 std::trunc(palette_value) != palette_value)
                 return Result<producer::JobRef>::failure(Error{
                     ErrorCode::invalid_input, "mon icon-visual selector IDs are out of range"});
-            selector_key =
-                "mon-icon-visual:" + std::to_string(static_cast<std::uint32_t>(naix_value)) + ":" +
-                std::to_string(static_cast<std::uint32_t>(palette_value));
+            selector_key = std::string(family.value()) + ":" +
+                           std::to_string(static_cast<std::uint32_t>(naix_value)) + ":" +
+                           std::to_string(static_cast<std::uint32_t>(palette_value));
         } else if (family.value().starts_with("pokedex.spinda-") &&
                    exact_fields(*selector, {"archiveId", "characterMemberId", "paletteMemberId"})) {
             const auto* archive_id = field(*selector, "archiveId");
@@ -1266,6 +1267,10 @@ void push_operation_metadata(lua_State* state,
     }
     if (const auto* catalog = std::get_if<producer::MonCatalogResult>(metadata.get())) {
         lua_producer_detail::push_mon_catalog_metadata(state, *catalog);
+        return;
+    }
+    if (const auto* visual = std::get_if<producer::MonIconVisualResult>(metadata.get())) {
+        lua_producer_detail::push_mon_icon_visual_metadata(state, *visual);
         return;
     }
     if (const auto* summary = std::get_if<producer::AudioSummaryResult>(metadata.get())) {

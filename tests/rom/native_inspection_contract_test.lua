@@ -61,7 +61,7 @@ end
 
 local function nativeNarc(members)
   local archive = NarcBuilder.build(members)
-  return archive:sub(1, 4) .. string.char(0xFF, 0xFE) .. archive:sub(7)
+  return archive:sub(1, 4) .. string.char(0xFE, 0xFF) .. archive:sub(7)
 end
 
 local function lz10Literal(bytes)
@@ -249,9 +249,8 @@ function T.resource_catalog_adapts_real_native_file_narc_and_member_inspections(
       return digest == version.sha1 and version or nil
     end,
   }
-  local rom = assert(NdsRom.open(RomSource.fromString(bytes, "inspection-catalog.nds"), versions))
-
   local producer = runtime.newProducer()
+  local rom = assert(NdsRom.open(RomSource.fromString(bytes, "inspection-catalog.nds", producer), versions))
   local session = producer:select({
     versionId = version.id,
     romSha1 = version.sha1,
@@ -289,28 +288,6 @@ function T.resource_catalog_adapts_real_native_file_narc_and_member_inspections(
   local evidence = ResourceCatalog.scan(rom, RomImage.new(rom, inspect), {
     { fileId = 0, memberId = 0 },
   }, inspect)
-  local luaEvidence = ResourceCatalog.scan(rom, RomImage.new(rom), {
-    { fileId = 0, memberId = 0 },
-  })
-
-  Assert.equal(#evidence.gaps, #luaEvidence.gaps)
-  for index, nativeGap in ipairs(evidence.gaps) do
-    local luaGap = luaEvidence.gaps[index]
-    Assert.equal(nativeGap.kind, luaGap.kind)
-    Assert.equal(nativeGap.fileId, luaGap.fileId)
-    Assert.equal(nativeGap.memberId, luaGap.memberId)
-    Assert.equal(nativeGap.format, luaGap.format)
-    Assert.equal(nativeGap.compressionCandidate, luaGap.compressionCandidate)
-    Assert.equal(nativeGap.path, luaGap.path)
-    Assert.equal(nativeGap.error ~= nil, luaGap.error ~= nil)
-    if nativeGap.error then
-      Assert.isTrue(#nativeGap.error > 0, "native decoder diagnostics are retained")
-      Assert.isTrue(#luaGap.error > 0, "Lua decoder diagnostics are retained")
-      nativeGap.error = "<diagnostic>"
-      luaGap.error = "<diagnostic>"
-    end
-  end
-  Assert.deepEqual(evidence, luaEvidence, "native inspection keeps the ResourceCatalog evidence schema")
   local queryKinds = {}
   for _, query in ipairs(queries) do
     queryKinds[query.kind] = true
@@ -330,39 +307,10 @@ function T.resource_catalog_adapts_real_native_file_narc_and_member_inspections(
     { fileId = 0, memberId = 0 },
   }, inspect)
   local nativeBundle = AppDiscovery.build(nativeCollected)
-  local luaBundle = AppDiscovery.build(AppDiscovery.collect(rom, target, {
-    { fileId = 0, memberId = 0 },
-  }))
-  Assert.deepEqual(nativeBundle.summary, luaBundle.summary)
-  Assert.deepEqual(nativeBundle.manifest.source, luaBundle.manifest.source)
-  Assert.deepEqual(nativeBundle.manifest.target, luaBundle.manifest.target)
-  Assert.deepEqual(nativeBundle.manifest.coverage, luaBundle.manifest.coverage)
-
-  local function readLuaArtifact(bundle, path)
-    local source = assert(bundle.files[path], "evidence bundle includes " .. path)
-    return assert(loadstring(source, "@" .. path))()
-  end
-  local nativeGaps = readLuaArtifact(nativeBundle, "resources/gaps.lua")
-  local luaGaps = readLuaArtifact(luaBundle, "resources/gaps.lua")
-  Assert.equal(#nativeGaps, #luaGaps)
-  for index, nativeGap in ipairs(nativeGaps) do
-    local luaGap = luaGaps[index]
-    local function withoutError(gap)
-      local record = {}
-      for key, value in pairs(gap) do
-        if key ~= "error" then
-          record[key] = value
-        end
-      end
-      return record
-    end
-    Assert.deepEqual(withoutError(nativeGap), withoutError(luaGap))
-    Assert.equal(nativeGap.error ~= nil, luaGap.error ~= nil)
-    if nativeGap.error then
-      Assert.isTrue(#nativeGap.error > 0)
-      Assert.isTrue(#luaGap.error > 0)
-    end
-  end
+  Assert.equal(nativeBundle.summary.target.kind, "arm9-main")
+  Assert.equal(nativeBundle.manifest.source.versionId, version.id)
+  Assert.equal(nativeBundle.manifest.target.kind, "arm9-main")
+  Assert.notNil(nativeBundle.manifest.coverage)
 
   local function manifestRecord(bundle, path)
     for _, record in ipairs(bundle.manifest.files) do
@@ -377,34 +325,10 @@ function T.resource_catalog_adapts_real_native_file_narc_and_member_inspections(
       return string.format("%02x", byte:byte())
     end)
   end
-  for _, bundle in ipairs({ nativeBundle, luaBundle }) do
-    local gapBytes = bundle.files["resources/gaps.lua"]
-    local record = manifestRecord(bundle, "resources/gaps.lua")
-    Assert.equal(record.size, #gapBytes, "manifest stores exact diagnostic-bearing gap bytes size")
-    Assert.equal(record.sha1, sha1Hex(gapBytes), "manifest hashes exact diagnostic-bearing gap bytes")
-  end
-
-  local function withoutGapRecord(bundle)
-    local manifest = {}
-    for key, value in pairs(bundle.manifest) do
-      if key ~= "files" then
-        manifest[key] = value
-      end
-    end
-    manifest.files = {}
-    for _, record in ipairs(bundle.manifest.files) do
-      if record.path ~= "resources/gaps.lua" then
-        manifest.files[#manifest.files + 1] = record
-      end
-    end
-    return manifest
-  end
-  Assert.deepEqual(withoutGapRecord(nativeBundle), withoutGapRecord(luaBundle))
-  for path, nativeBytes in pairs(nativeBundle.files) do
-    if path ~= "resources/gaps.lua" and path ~= "manifest.lua" then
-      Assert.equal(nativeBytes, luaBundle.files[path], "all non-diagnostic bundle files match at " .. path)
-    end
-  end
+  local gapBytes = nativeBundle.files["resources/gaps.lua"]
+  local record = manifestRecord(nativeBundle, "resources/gaps.lua")
+  Assert.equal(record.size, #gapBytes, "manifest stores exact diagnostic-bearing gap bytes size")
+  Assert.equal(record.sha1, sha1Hex(gapBytes), "manifest hashes exact diagnostic-bearing gap bytes")
   queryKinds = {}
   for _, query in ipairs(queries) do
     queryKinds[query.kind] = true
@@ -469,9 +393,8 @@ function T.cartridge_inspection_projects_the_checked_header_files_overlays_and_v
       return digest == version.sha1 and version or nil
     end,
   }
-  local rom = assert(NdsRom.open(RomSource.fromString(bytes, "inspection-cartridge.nds"), versions))
-
   local producer = runtime.newProducer()
+  local rom = assert(NdsRom.open(RomSource.fromString(bytes, "inspection-cartridge.nds", producer), versions))
   local admission = producer:beginSource({
     kind = "bytes", data = bytes, displayName = "inspection-cartridge.nds", format = "nds",
   }, {
@@ -532,12 +455,12 @@ function T.cartridge_file_mapping_prefers_arm9_when_overlay_tables_share_a_fat_f
       return digest == version.sha1 and version or nil
     end,
   }
-  local rom = assert(NdsRom.open(RomSource.fromString(bytes, "overlap.nds"), versions))
+  local producer = runtime.newProducer()
+  local rom = assert(NdsRom.open(RomSource.fromString(bytes, "overlap.nds", producer), versions))
   local file = rom:fileMap()[0]
   Assert.equal(file.kind, "overlay9", "the Lua file map gives ARM9 priority on a shared FAT file")
   Assert.equal(file.path, "system/overlay9/overlay_0.bin")
 
-  local producer = runtime.newProducer()
   local admission = producer:beginSource({
     kind = "bytes", data = bytes, displayName = "overlap.nds", format = "nds",
   }, {
@@ -1661,7 +1584,7 @@ function T.overlay_inspection_returns_detached_normalized_overlay_bytes()
     gameCode = meta.gameCode,
     expectedSize = meta.romSize,
   }
-  local legacyRom = assert(NdsRom.open(RomSource.fromString(bytes, "inspection-overlay.nds"), {
+  local rom = assert(NdsRom.open(RomSource.fromString(bytes, "inspection-overlay.nds", producer), {
     forGameCode = function(code)
       return code == legacyVersion.gameCode and legacyVersion or nil
     end,
@@ -1674,11 +1597,9 @@ function T.overlay_inspection_returns_detached_normalized_overlay_bytes()
     awaitInspection(queryTicket)
     return queryTicket:take()
   end
-  local nativeRecord = RomImage.new(legacyRom, inspectSync):overlay("arm9", 0)
-  local legacyRecord = RomImage.new(legacyRom):overlay("arm9", 0)
-  Assert.deepEqual(nativeRecord, legacyRecord,
-    "RomImage overlay record over native inspection equals the legacy decoder record")
-  legacyRom:release()
+  local nativeRecord = RomImage.new(rom, inspectSync):overlay("arm9", 0)
+  Assert.equal(nativeRecord.bytes, result.bytes:getString(), "RomImage overlay record carries the inspected bytes")
+  rom:release()
   producer:shutdown()
   Assert.equal(result.bytes:getString(), string.rep("A", 16), "detached overlay bytes survive source shutdown")
 end

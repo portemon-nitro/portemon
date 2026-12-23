@@ -9,8 +9,8 @@ local FakeCache = require("tests.support.FakeCache")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
 local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
-local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
-local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
+local HgssFieldEdgeColors = require("tests.support.HgssFieldEdgeColors")
+local HgssFieldFog = require("tests.support.HgssFieldFog")
 local CollisionFixture = require("tests.support.CollisionFixture")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local ScriptCache = require("libs.assets.src.ScriptCache")
@@ -728,8 +728,7 @@ function T.message_valid_artifact_is_ready()
 end
 
 function T.message_readiness_releases_owned_data_after_bounded_validation()
-  local sourceId = "base:message-readiness-lifetime"
-  local store = ResidentCache.new("heartgold", sourceId)
+  local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
   local messages = {}
   for index = 1, 80 do
     messages[index] = { FieldMessageFixture.glyph(0x0141, string.rep("A", 80)), FieldMessageFixture.eos() }
@@ -737,57 +736,35 @@ function T.message_readiness_releases_owned_data_after_bounded_validation()
   local valid = FieldMessageFixture.encode(FieldMessageFixture.bank(542, messages))
   local malformed = assert(love.data.newByteData("G4MS" .. string.rep("\0", 256)))
   local borrowed = FieldMessageFixture.encode(FieldMessageFixture.bank(543, { { FieldMessageFixture.eos() } }))
-  local entries = {}
-  for _, item in ipairs({
-    { bankId = 542, data = valid },
-    { bankId = 544, data = malformed },
-    { bankId = 543, data = borrowed, store = true },
-  }) do
-    local path = FieldMessageCache.bankPath(item.bankId)
-    local packed = ResidentCache.pack(item.data, path)
-    if item.store then
-      if packed.body ~= item.data then
-        packed.body:release()
-      end
-      packed.body = item.data
-      packed.method = 0
-      packed.compressedSha256 = (
-        love.data.hash("sha256", item.data):gsub(".", function(char)
-          return string.format("%02x", string.byte(char))
-        end)
-      )
-    end
-    entries[#entries + 1] = {
-      path = path,
-      body = packed.body,
-      size = packed.size,
-      method = packed.method,
-      unsignedCrc32 = packed.unsignedCrc32,
-      compressedSha256 = packed.compressedSha256,
-      sourceId = sourceId,
-      contentId = "message-readiness-lifetime\0" .. path,
-    }
-    if packed.method == 8 then
-      item.data:release()
-    end
-  end
-  store:commit(store:prepare(entries))
+  local path542 = FieldMessageCache.bankPath(542)
+  local path544 = FieldMessageCache.bankPath(544)
+  local path543 = FieldMessageCache.bankPath(543)
+  local reader, store = CompressedCacheFixture.resident("heartgold", {
+    [path542] = valid:getString(),
+    [path544] = malformed:getString(),
+    [path543] = borrowed:getString(),
+  }, {
+    [path542] = 8,
+    [path544] = 8,
+    [path543] = 0,
+  })
+  valid:release()
+  malformed:release()
   Assert.equal(
-    store:resolveAsset(FieldMessageCache.bankPath(542)).method,
+    store:resolveAsset(path542).method,
     8,
     "the readiness bank is freshly materialized"
   )
   Assert.equal(
-    store:resolveAsset(FieldMessageCache.bankPath(544)).method,
+    store:resolveAsset(path544).method,
     8,
     "the malformed bank is freshly materialized"
   )
   Assert.equal(
-    store:resolveAsset(FieldMessageCache.bankPath(543)).method,
+    store:resolveAsset(path543).method,
     0,
     "the small bank remains a borrowed STORE body"
   )
-  local reader = CacheFs.fromStore(store)
   local realDecompress = love.data.decompress
   local materialized = {}
   love.data.decompress = function(...)
@@ -807,7 +784,7 @@ function T.message_readiness_releases_owned_data_after_bounded_validation()
     Assert.isFalse(releaseIfLive(materialized[1]), "valid readiness releases its logical Data")
     Assert.isFalse(FieldMessageCache.isBankReady(reader, 544), "recognized malformed bytes are not ready")
     Assert.isFalse(releaseIfLive(materialized[2]), "failed readiness releases its logical Data")
-    local body = store:resolveAsset(FieldMessageCache.bankPath(543)).body
+    local body = store:resolveAsset(path543).body
     Assert.isTrue(FieldMessageCache.isBankReady(reader, 543), "a valid STORE bank is ready")
     Assert.equal(body:getString(), borrowed:getString(), "the borrowed STORE body keeps its exact bytes")
 

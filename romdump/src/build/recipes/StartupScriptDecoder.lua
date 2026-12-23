@@ -8,8 +8,8 @@
 -- through the pinned member-bank map). Header members (scriptHeaderBank) carry
 -- no script table and return nil. Pure domain module: no love dependency.
 
-local RawIr = require("romdump.src.digest.script.RawIr")
-local CommandCatalog = require("romdump.src.digest.script.CommandCatalog")
+local RawIr = require("romdump.src.build.recipes.support.RawIr")
+local CommandCatalog = require("romdump.src.build.recipes.support.CommandCatalog")
 local MovementCommands = require("romdump.src.catalog.hgss.movement_commands")
 local BinaryView = require("libs.codec.src.BinaryView")
 local ffi = require("ffi")

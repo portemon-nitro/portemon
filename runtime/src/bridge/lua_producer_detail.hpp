@@ -61,6 +61,7 @@ void push_mon_indexed_portrait_metadata(lua_State* state,
 void push_mon_layout_metadata(lua_State* state, const producer::MonLayoutResult& layout);
 void push_mon_page_pack_metadata(lua_State* state, const producer::MonPagePackResult& pack);
 void push_mon_catalog_metadata(lua_State* state, const producer::MonCatalogResult& catalog);
+void push_mon_icon_visual_metadata(lua_State* state, const producer::MonIconVisualResult& visual);
 
 void push_mon_footprint_atlas_metadata(lua_State* state,
                                        const producer::MonFootprintAtlasResult& atlas);

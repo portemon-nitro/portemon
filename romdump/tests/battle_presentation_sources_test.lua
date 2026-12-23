@@ -422,7 +422,7 @@ function T.native_hud_component_tiles_match_the_pinned_source_array()
   Assert.equal(components.source.symbol, "gBattleHpBar_RawGraphicComponents")
   Assert.equal(components.tileCount, 78)
   Assert.equal(
-    require("romdump.src.digest.Hashing").sha1hex(table.concat(bytes)),
+    require("romdump.src.build.Hashing").sha1hex(table.concat(bytes)),
     "d4e734fd6a3ad2afdd13d5c09926eae173c506f8"
   )
   Assert.isTrue(sources().validate(), "native health-box component tiles retain exact pinned bytes")

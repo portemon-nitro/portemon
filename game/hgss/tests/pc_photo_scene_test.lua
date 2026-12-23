@@ -17,8 +17,8 @@ local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
-local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
-local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
+local HgssFieldEdgeColors = require("tests.support.HgssFieldEdgeColors")
+local HgssFieldFog = require("tests.support.HgssFieldFog")
 local TerrainFixture = require("tests.support.TerrainFixture")
 local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 
@@ -26,12 +26,12 @@ local T = {}
 
 local function savedPhoto()
   return {
-    schema = "g4-photo-v2",
+    schema = "g4-photo-v1",
     icon = 1,
     playerName = "GOLD",
     playerGender = 0,
     leadNickname = "LEAF",
-    avatarState = "walking",
+    avatarState = "normal",
     mapSymbol = "MAP_PHOTO_TEST",
     fieldX = 5,
     fieldZ = 7,
@@ -58,9 +58,6 @@ local function world()
     mapSection = "TEST",
     mapSectionNativeId = 1,
     followMode = "ALLOW",
-    outgoingCalls = true,
-    incomingCalls = true,
-    momCallIntroParam = 10,
     worldOriginX = 100,
     worldOriginZ = 200,
     matrix = { memberId = 12 },
@@ -78,24 +75,6 @@ local function sceneImplementation()
   local ok, scene = pcall(require, "game.hgss.src.pc.PhotoScene")
   Assert.isTrue(ok, "saved photo scene preparation and cancellation are implemented")
   return assert(scene)
-end
-
--- The destination profile an ordinary construction inherits: the
--- legacy photo clipping and zero base offset.
-local function defaultCameraProfiles()
-  return {
-    [0] = {
-      projectionType = "perspective",
-      distanceTiles = 10,
-      angleXRaw = 1,
-      angleYRaw = 2,
-      halfFovRadians = 0.3,
-      fullVerticalFovRadians = 0.6,
-      targetOffsetTiles = { x = 0, y = 0, z = 0 },
-      nearTiles = 0.1,
-      farTiles = 2048,
-    },
-  }
 end
 
 -- Image-shaped stand-in for seeded physicals: the scene under test borrows
@@ -183,7 +162,6 @@ function T.cancelled_location_demand_cannot_adopt_a_late_ready_photo()
     profile = { name = "GOLD", gender = 0 },
     monCatalog = { followerSelection = function() end },
     fieldMapLoader = loader,
-    cameraProfiles = defaultCameraProfiles(),
   })
 
   scene:request(album:get(0))
@@ -203,16 +181,13 @@ function T.cancelled_location_demand_cannot_adopt_a_late_ready_photo()
   Assert.deepEqual(album:get(0), before, "failed or cancelled viewing retains the saved record")
 
   scene:dispose()
-  Assert.isFalse(loader.released, "disposing the photo leaves the borrowed live loader alive")
-  Assert.equal(loader:residentCount(), 0, "disposing the photo publishes no residency into the live loader")
+  Assert.isTrue(loader.released, "disposing the photo releases its privately owned loader")
   Assert.deepEqual(album:get(0), before, "scene cleanup leaves persisted photo data unchanged")
   scene:dispose()
-  Assert.isFalse(loader.released, "repeated disposal remains safe")
+  Assert.isTrue(loader.released, "repeated disposal remains safe")
 end
 
 local AVATAR_SPRITE = 11
-local FEMALE_AVATAR_SPRITE = 12
-local FEMALE_WALKING_SPRITE = 13
 
 local function strictMonCatalog()
   return {
@@ -284,11 +259,11 @@ end
 local function lonePhoto()
   local photo = savedPhoto()
   photo.subjectSprite = nil
-  photo.party[1].shiny = false
+  photo.party = { false, false, false, false, false, false }
   return photo
 end
 
-local function indoorCache(terrainArtifact)
+local function indoorCache()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua(MapAssetCache.worldPath(), world())
   cache:writeLua(FieldCellCache.indexPath(), {
@@ -327,35 +302,26 @@ local function indoorCache(terrainArtifact)
     matrix = { worldOriginX = 100, worldOriginZ = 200 },
     collision = { file = "test/indoor.collision" },
   })
-  cache:writeLua(
-    MapAssetCache.terrainPath(41),
-    terrainArtifact or {
-      schema = MapAssetCache.TERRAIN_SCHEMA,
-      source = { bdhcSha1 = "photo-indoor-terrain" },
-      plates = TerrainFixture.build({}).plates,
-    }
-  )
+  cache:writeLua(MapAssetCache.terrainPath(41), {
+    schema = MapAssetCache.TERRAIN_SCHEMA,
+    source = { bdhcSha1 = "photo-indoor-terrain" },
+    plates = {},
+  })
   cache:write("test/indoor.collision", CollisionFixture.asset(32, 32))
   cache:writeLua(FieldActorCache.indexPath(), {
     schema = FieldActorCache.INDEX_SCHEMA,
-    spriteIds = { AVATAR_SPRITE, FEMALE_AVATAR_SPRITE, FEMALE_WALKING_SPRITE, 21 },
+    spriteIds = { AVATAR_SPRITE },
     runtime = {
       avatars = {
-        [1] = { states = { walking = AVATAR_SPRITE } },
-        [2] = { states = { walking = FEMALE_WALKING_SPRITE } },
+        [1] = { states = { normal = AVATAR_SPRITE, walking = AVATAR_SPRITE } },
       },
     },
   })
-  for _, spriteId in ipairs({ AVATAR_SPRITE, FEMALE_AVATAR_SPRITE, FEMALE_WALKING_SPRITE, 21 }) do
-    cache:writeLua(
-      FieldActorCache.visualPath(spriteId),
-      FieldActorFixture.visual(spriteId, { frameCount = 5 })
-    )
-    cache:write(
-      FieldActorCache.atlasPath(spriteId),
-      RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
-    )
-  end
+  cache:writeLua(FieldActorCache.visualPath(AVATAR_SPRITE), FieldActorFixture.visual(AVATAR_SPRITE, { frameCount = 5 }))
+  cache:write(
+    FieldActorCache.atlasPath(AVATAR_SPRITE),
+    RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
+  )
   return cache
 end
 
@@ -385,7 +351,7 @@ local function indoorLoader(cache, pool)
   })
 end
 
-function T.viewers_never_release_the_live_loader_they_borrow_from()
+function T.viewers_release_only_the_loader_they_own()
   local PhotoScene = sceneImplementation()
   local cache = indoorCache()
   local borrowedPool = SharedImagePoolFake.new()
@@ -404,7 +370,7 @@ function T.viewers_never_release_the_live_loader_they_borrow_from()
     profile = { name = "GOLD", gender = 0 },
     monCatalog = strictMonCatalog(),
     fieldMapLoader = liveLoader,
-    cameraProfiles = defaultCameraProfiles(),
+    borrowFieldMapLoader = true,
   })
   borrowed:request(album:get(0))
   Assert.equal(borrowed:status().phase, "pending", "the borrowed viewer waits on the live loader's closure")
@@ -423,18 +389,16 @@ function T.viewers_never_release_the_live_loader_they_borrow_from()
     profile = { name = "GOLD", gender = 0 },
     monCatalog = strictMonCatalog(),
     fieldMapLoader = ownedLoader,
-    cameraProfiles = defaultCameraProfiles(),
   })
   owned:request(album:get(0))
   owned:cancel()
   owned:advance(64)
   Assert.isTrue(owned:status().phase ~= "ready", "a cancelled owned viewer publishes nothing late")
   owned:dispose()
-  Assert.isFalse(ownedLoader.released, "disposing the plain viewer leaves its injected loader alive")
-  Assert.equal(ownedLoader:residentCount(), 0, "the plain viewer publishes no residency into its injected loader")
+  Assert.isTrue(ownedLoader.released, "disposing the owned viewer releases its injected loader once")
   owned:dispose()
-  Assert.isFalse(ownedLoader.released, "repeated disposal remains safe")
-  Assert.isFalse(liveLoader.released, "plain disposal never touches the other live loader")
+  Assert.isTrue(ownedLoader.released, "repeated owned disposal remains safe")
+  Assert.isFalse(liveLoader.released, "owned disposal never touches the live loader")
   Assert.deepEqual(album:get(0), before, "owned cleanup leaves persisted photo data unchanged")
 end
 
@@ -462,12 +426,10 @@ function T.saved_subject_atlas_borrows_the_shared_image_owner()
   local loader = indoorLoader(cache, pool)
   do
     local sampler = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
-    for _, spriteId in ipairs({ AVATAR_SPRITE, 21 }) do
-      local visual = assert(cache:loadLua(FieldActorCache.visualPath(spriteId)))
-      local path = assert(visual.render.image)
-      local image = stubImage()
-      pool:seedPhysical(path, sampler, { image = image, width = image:getWidth(), height = image:getHeight() })
-    end
+    local visual = assert(cache:loadLua(FieldActorCache.visualPath(AVATAR_SPRITE)))
+    local path = assert(visual.render.image)
+    local image = stubImage()
+    pool:seedPhysical(path, sampler, { image = image, width = image:getWidth(), height = image:getHeight() })
   end
   local album = PhotoAlbum.new()
   local stored = assert(album:prepareChanges(0, { { slot = 0, value = lonePhoto() } }))
@@ -478,13 +440,9 @@ function T.saved_subject_atlas_borrows_the_shared_image_owner()
     cacheFs = cache,
     derivedAssets = readyDerivedAssets(),
     profile = { name = "GOLD", gender = 0 },
-    monCatalog = {
-      followerSelection = function()
-        return { visualId = 21 }
-      end,
-    },
+    monCatalog = strictMonCatalog(),
     fieldMapLoader = loader,
-    cameraProfiles = defaultCameraProfiles(),
+    borrowFieldMapLoader = true,
   })
 
   scene:request(album:get(0))
@@ -538,8 +496,7 @@ local function partyCatalog()
   }
 end
 
-local function multiSubjectCache(opts)
-  opts = opts or {}
+local function multiSubjectCache()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua(MapAssetCache.worldPath(), world())
   cache:writeLua(FieldCellCache.indexPath(), {
@@ -578,34 +535,24 @@ local function multiSubjectCache(opts)
     matrix = { worldOriginX = 100, worldOriginZ = 200 },
     collision = { file = "test/indoor.collision" },
   })
-  cache:writeLua(
-    MapAssetCache.terrainPath(41),
-    opts.terrainArtifact or {
-      schema = MapAssetCache.TERRAIN_SCHEMA,
-      source = { bdhcSha1 = "photo-indoor-terrain" },
-      plates = TerrainFixture.build({}).plates,
-    }
-  )
+  cache:writeLua(MapAssetCache.terrainPath(41), {
+    schema = MapAssetCache.TERRAIN_SCHEMA,
+    source = { bdhcSha1 = "photo-indoor-terrain" },
+    plates = {},
+  })
   cache:write("test/indoor.collision", CollisionFixture.asset(32, 32))
   local spriteIds = { AVATAR_SPRITE, 21, 22, 23 }
-  local avatars = {
-    [1] = { states = { walking = AVATAR_SPRITE } },
-  }
-  if opts.femaleAvatar then
-    spriteIds[#spriteIds + 1] = FEMALE_AVATAR_SPRITE
-    spriteIds[#spriteIds + 1] = FEMALE_WALKING_SPRITE
-    avatars[2] = { states = { walking = FEMALE_WALKING_SPRITE } }
-  end
   cache:writeLua(FieldActorCache.indexPath(), {
     schema = FieldActorCache.INDEX_SCHEMA,
     spriteIds = spriteIds,
-    runtime = { avatars = avatars },
+    runtime = {
+      avatars = {
+        [1] = { states = { normal = AVATAR_SPRITE, walking = AVATAR_SPRITE } },
+      },
+    },
   })
   for _, spriteId in ipairs(spriteIds) do
-    cache:writeLua(
-      FieldActorCache.visualPath(spriteId),
-      FieldActorFixture.visual(spriteId, { frameCount = 5, shinyIdle = opts.shinyIdle == true })
-    )
+    cache:writeLua(FieldActorCache.visualPath(spriteId), FieldActorFixture.visual(spriteId, { frameCount = 5 }))
     cache:write(
       FieldActorCache.atlasPath(spriteId),
       RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
@@ -728,7 +675,7 @@ function T.pending_subject_atlases_keep_advance_responsive_until_ready()
     profile = { name = "GOLD", gender = 0 },
     monCatalog = partyCatalog(),
     fieldMapLoader = loader,
-    cameraProfiles = defaultCameraProfiles(),
+    borrowFieldMapLoader = true,
   })
 
   scene:request(album:get(0))
@@ -800,7 +747,7 @@ function T.pending_subject_atlases_keep_advance_responsive_until_ready()
   Assert.near(view.camera.profile.distanceTiles, 666.922119140625 / 16, 1e-12)
   Assert.equal(view.camera.profile.angleXRaw, 0xEE00, "camera X angle remains the source raw angle")
   Assert.equal(view.camera.profile.angleYRaw, 0, "camera Y angle remains the source raw angle")
-  Assert.deepEqual(view.viewport, { x = 4, y = 3, width = 249, height = 186 })
+  Assert.deepEqual(view.viewport, { x = 4, y = 3, width = 248, height = 185 })
   Assert.isTrue(#view.spriteItems >= 4, "the snapshot carries a draw item per saved subject")
   Assert.isTrue(#view.worldParts == 4, "the snapshot keeps the central scene lane layout")
 
@@ -837,7 +784,7 @@ function T.cancel_replacement_and_atlas_failure_return_staged_resources_once()
       profile = { name = "GOLD", gender = 0 },
       monCatalog = partyCatalog(),
       fieldMapLoader = loader,
-      cameraProfiles = defaultCameraProfiles(),
+      borrowFieldMapLoader = true,
     })
     scene:request(album:get(0))
     for _ = 1, 3 do
@@ -882,7 +829,7 @@ function T.cancel_replacement_and_atlas_failure_return_staged_resources_once()
       profile = { name = "GOLD", gender = 0 },
       monCatalog = partyCatalog(),
       fieldMapLoader = loader,
-      cameraProfiles = defaultCameraProfiles(),
+      borrowFieldMapLoader = true,
     })
     scene:request(album:get(0))
     for _ = 1, 3 do
@@ -938,7 +885,7 @@ function T.cancel_replacement_and_atlas_failure_return_staged_resources_once()
       profile = { name = "GOLD", gender = 0 },
       monCatalog = partyCatalog(),
       fieldMapLoader = loader,
-      cameraProfiles = defaultCameraProfiles(),
+      borrowFieldMapLoader = true,
     })
     scene:request(album:get(0))
     for _ = 1, 8 do

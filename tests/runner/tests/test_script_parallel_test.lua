@@ -93,7 +93,7 @@ end
 -- itself be executing inside an outer parallel worker; inherited run/worker
 -- identity must not leak into the nested command.
 local SANITIZE_ENV =
-  "unset PORTEMON_TEST_RUN_DIR PORTEMON_TEST_WORKERS PORTEMON_TEST_WORKER PORTEMON_TEST_AGGREGATE PORTEMON_TEST_ACCEPTANCE_NAMESPACE;"
+  "unset PORTEMON_FAKE_LOVE PORTEMON_TEST_RUN_DIR PORTEMON_TEST_WORKERS PORTEMON_TEST_WORKER PORTEMON_TEST_AGGREGATE PORTEMON_TEST_ACCEPTANCE_NAMESPACE;"
 
 -- Shared preamble for every generated fake `love`: the setup probe is
 -- answered with the pinned release this repository requires (see
@@ -236,6 +236,7 @@ function T.parallel_worker_acceptance_tokens_are_disjoint_across_workers_and_com
       local command = table.concat({
         SANITIZE_ENV,
         "export PATH=" .. shellQuote(fakeLoveDir) .. ":$PATH;",
+        "export PORTEMON_FAKE_LOVE=" .. shellQuote(fakeLoveDir .. "/love") .. ";",
         "export PORTEMON_SAVE_DIR=" .. shellQuote(saveDir) .. ";",
         "export FAKE_LOVE_RECORD_DIR=" .. shellQuote(recordDir) .. ";",
         "export FAKE_LOVE_PLAN_JOBS=4;",
@@ -320,6 +321,7 @@ function T.parent_term_cancellation_terminates_and_reaps_workers_before_run_dir_
     local launchCommand = table.concat({
       SANITIZE_ENV,
       "export PATH=" .. shellQuote(fakeLoveDir) .. ":$PATH;",
+      "export PORTEMON_FAKE_LOVE=" .. shellQuote(fakeLoveDir .. "/love") .. ";",
       "export PORTEMON_SAVE_DIR=" .. shellQuote(saveDir) .. ";",
       "export FAKE_LOVE_RECORD_DIR=" .. shellQuote(recordDir) .. ";",
       "export FAKE_LOVE_PLAN_JOBS=2;",
@@ -410,6 +412,7 @@ function T.parent_term_cancellation_terminates_and_reaps_aggregate_before_run_di
     local launchCommand = table.concat({
       SANITIZE_ENV,
       "export PATH=" .. shellQuote(fakeLoveDir) .. ":$PATH;",
+      "export PORTEMON_FAKE_LOVE=" .. shellQuote(fakeLoveDir .. "/love") .. ";",
       "export PORTEMON_SAVE_DIR=" .. shellQuote(saveDir) .. ";",
       "export FAKE_LOVE_RECORD_DIR=" .. shellQuote(recordDir) .. ";",
       "export FAKE_LOVE_PLAN_JOBS=2;",

@@ -9,18 +9,43 @@
 
 local RomSourcePath = {}
 
+local fixtureProducerInstance
+
+local function fixtureProducer()
+  if fixtureProducerInstance == nil then
+    fixtureProducerInstance = require("portemon.runtime").newProducer()
+  end
+  return fixtureProducerInstance
+end
+
 -- Opens one validated source and its direct reader, checking the source's
 -- canonical identity before the reader ever opens. The caller owns both on
 -- success; every failure releases an opened source exactly once.
 ---@param versionId string
 ---@param canonicalSha1 string
 ---@param path string
----@param options table|nil
+---@param zipEntry string?
 ---@return table? romFs
 ---@return table|string? sourceOrError owning source on success, cause otherwise
-local function openValidated(versionId, canonicalSha1, path, options)
+local function openValidated(versionId, canonicalSha1, path, zipEntry)
   local RomSource = require("romdump.src.source.RomSource")
-  local source, sourceErr = RomSource.fromPath(path, options)
+  local GameVersion = require("romdump.src.source.GameVersion")
+  local handle = assert(io.open(path, "rb"), "registered source must be readable: " .. path)
+  local bytes = assert(handle:read("*a"), "registered source must be readable: " .. path)
+  handle:close()
+  local info = GameVersion.info(versionId)
+  local catalog = {
+    {
+      id = info.id,
+      label = info.label,
+      displayName = info.displayName,
+      sha1 = info.sha1,
+      gameCode = info.gameCode,
+      expectedSize = info.expectedSize,
+    },
+  }
+  local base = path:match("([^/\\]+)$") or path
+  local source, sourceErr = RomSource.fromString(bytes, base, fixtureProducer(), catalog, zipEntry)
   if source == nil then
     return nil, sourceErr
   end
@@ -77,11 +102,11 @@ function RomSourcePath.openReader(versionId)
         { versionId = versionId }
       )
   end
-  local options = nil
+  local zipEntry = nil
   if binding.kind == "zip" then
-    options = { zipEntry = binding.zipEntry }
+    zipEntry = binding.zipEntry
   end
-  return openValidated(versionId, info.sha1, binding.path, options)
+  return openValidated(versionId, info.sha1, binding.path, zipEntry)
 end
 
 ---@return string|nil

@@ -104,7 +104,7 @@ local function easyChatFamilies(version)
     compressed[memberId] = true
   end
   local function member(memberId)
-    local ref = { kind = "narc_member", path = graphicsPath, memberId = memberId }
+    local ref = { kind = "narc_member", path = graphicsPath, memberId = memberId, lz10 = "auto" }
     if compressed[memberId] then
       ref.lz10 = true
     end
@@ -367,7 +367,7 @@ local function buildEasyChatFinalize(results, romSha1, versionId)
   local function resultOf(name)
     return assert(results[name], "easy-chat finalize needs adopted results for " .. name)
   end
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
 
   local metadata = resultOf("easy-chat.animation-metadata")
   assert(

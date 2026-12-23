@@ -166,23 +166,21 @@ local function tryInstanceFor(self, request)
   if resource == nil then
     return nil
   end
+  -- A pool-less renderer (the headless acceptance harness) still tracks
+  -- instance completion; only image resolution needs the pool.
   local pool = self.pool
-  -- The pool assert stays behind actual image resolution, not instance
-  -- creation: pool-less owners (headless acceptance) advance animation
-  -- clocks and completion without GPU binds, while any draw-time bind
-  -- still fails closed on the disposed pool.
-  local function resolveImage(path, materialId)
-    local live = assert(pool, "field-move effect renderer is disposed")
+  local function resolveImageFn(path, materialId)
     local wrap = assert(resource.wraps[materialId], "field-move material wrap is missing")
-    if live.heldImage ~= nil then
-      local okHeld, held = pcall(live.heldImage, live, path, wrap.x, wrap.y)
+    if pool.heldImage ~= nil then
+      local okHeld, held = pcall(pool.heldImage, pool, path, wrap.x, wrap.y)
       if okHeld then
         return held
       end
-      return live:sharedImage(path, wrap.x, wrap.y)
+      return pool:sharedImage(path, wrap.x, wrap.y)
     end
-    return live:sharedImage(path, wrap.x, wrap.y)
+    return pool:sharedImage(path, wrap.x, wrap.y)
   end
+  local resolveImage = pool ~= nil and resolveImageFn or nil
   local instance = ModelInstance.new(resource.model, {
     resolveImage = resolveImage,
   })

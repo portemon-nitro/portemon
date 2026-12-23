@@ -1,50 +1,52 @@
--- First-run import orchestration and state machine. Two roles:
---
---   * RomImporter.isReady(versionId) -- the cheap managed-or-legacy source
---     readiness contract the boot flow depends on. It never opens the ROM or
---     reads large resources.
---
---   * A direct/headless importer driving validation inside a coroutine and an
---     interactive importer driving one physical background worker. Direct
---     imports retain their external binding. Queued imports validate in memory,
---     prepare and publish a managed archive, and keep validated bytes available
---     exactly once through takeVerifiedSource for the controller handoff.
---
--- Progress is monotonic by construction. Queued completion is emitted only
--- after checked durable publication; every other terminal path releases the
--- source. All love coupling is confined to the default clock, shared-buffer
--- conversion, and managed/temporary filesystem ownership.
+-- Source import orchestration over the native intake. The importer
+-- borrows the invocation producer (and an opaque physical barrier when
+-- one is supplied) and drives one native SourceTicket per attempt:
+-- queued interactive imports stage a verified managed archive and commit
+-- through a ticket-bound native permit, while direct imports record the
+-- existing external RomBinding. Progress is bounded metadata; source and
+-- icon bytes move only through take-once ticket methods, and local
+-- disposal never shuts down the borrowed producer.
 
+local Errors = require("libs.errors.src.Errors")
 local GameVersion = require("romdump.src.source.GameVersion")
 local CacheFs = require("libs.storage.src.CacheFs")
-local RomBinding = require("romdump.src.source.RomBinding")
 local RomArchive = require("romdump.src.source.RomArchive")
+local RomBinding = require("romdump.src.source.RomBinding")
 local RomSource = require("romdump.src.source.RomSource")
-local NdsRom = require("romdump.src.source.NdsRom")
-local Errors = require("libs.errors.src.Errors")
 
 ---@class RomImporter
 ---@field state string
 ---@field progress number?
+---@field private _producer PortemonRuntimeProducer borrowed invocation producer
+---@field private _barrier userdata? opaque physical barrier for managed promotion
 ---@field private _onComplete (fun(versionId: string, report: table<string, unknown>?): nil)?
----@field private _versions table<string, unknown>?
----@field private _cacheFactory (fun(versionId: string): table<string, unknown>)?
----@field private _now (fun(): number)?
+---@field private _onProgress (fun(progress: table<string, unknown>): nil)?
+---@field private _versions table<string, unknown>
+---@field private _cacheFactory (fun(versionId: string): table<string, unknown>)
 ---@field private _expectedVersionId string? edition required by a targeted import
----@field private _verified table<string, unknown>? one-shot validated buffer for the controller handoff
----@field private _queued table<string, unknown>? live background session, when queued
----@field private _queueSeq integer background session counter guarding late packets
----@field private _queueCanceled boolean whether the queued session was retired
----@field private _queueRequest table<string, unknown>? restartable worker input for one retry
----@field private _pendingStart table<string, unknown>? deferred worker input while the process lease is occupied
----@field private _queueAttempts integer background starts for the live request
----@field private _commitSent boolean whether the live session authorized publication
+---@field private _ticket PortemonRuntimeSourceTicket? live native source ticket
+---@field private _ticketCanCancel boolean
+---@field private _error Errors.Error?
+---@field private _errorCode string?
+---@field private _iconPng love.Data?
+---@field private _versionId string?
+---@field private _displayName string?
+---@field private _sourceName string?
+---@field private _report table<string, unknown>?
+---@field private _stage string?
+---@field private _stageLabel string?
+---@field private _detail string?
+---@field private _ticketMode string? "queued" or "direct"
+---@field private _verifiedSource RomSource? take-once verified facade
+---@field private _directSource RomSource? already-verified direct source facade
+---@field private _staged boolean managed staging submitted
+---@field private _committed boolean permit commit submitted
+---@field private _iconTaken boolean
 ---@field private _temporaryPath string? accepted imports/ stage owned by this request
+---@field private _completeFired boolean
 local RomImporter = {}
 RomImporter.__index = RomImporter
 
--- The importer's state vocabulary, shared by the UI/runner consumers so the
--- raw state strings have one owner.
 RomImporter.STATES = {
   IDLE = "idle",
   READING = "reading",
@@ -59,73 +61,9 @@ local IMPORT_ERROR_CODES = {
   NOT_NDS = "IMPORT_NOT_NDS",
 }
 
--- Single process-local background reader lease across all importer instances.
--- At most one queued worker thread is physically live at a time. A retired
--- session keeps occupying the lease until its thread actually exits and its
--- outbox is drained; a newcomer waits as a pending starter without spawning
--- a second thread. Reserved and released only on the main thread.
-local activeWorkerLease = nil
-
--- Nonblocking pop working for both LÖVE channels and table fakes.
----@param channel table<string, function>|userdata
----@return table<string, unknown>?
-local function channelPop(channel)
-  local ok, packet = pcall(function()
-    return channel:pop()
-  end)
-  if not ok then
-    return nil
-  end
-  return packet
-end
-
----@param thread table<string, function>|userdata|nil
----@return boolean alive
-local function leaseThreadAlive(thread)
-  if thread == nil then
-    return false
-  end
-  local ok, running = pcall(function()
-    return thread:isRunning()
-  end)
-  return ok and running == true
-end
-
--- Drain a retired worker's outbox without interpreting it, then release the
--- lease once the thread has exited and nothing remains queued. Stale terminal
--- packets (including large shared buffers) are discarded, never published.
-local function serviceRetiredLease()
-  local lease = activeWorkerLease
-  if lease == nil or not lease.retired then
-    return
-  end
-  local outbox = lease.outbox
-  if outbox ~= nil then
-    for _ = 1, 64 do
-      if channelPop(outbox) == nil then
-        break
-      end
-    end
-  end
-  if not leaseThreadAlive(lease.thread) then
-    if outbox ~= nil then
-      for _ = 1, 64 do
-        if channelPop(outbox) == nil then
-          break
-        end
-      end
-      if channelPop(outbox) ~= nil then
-        return
-      end
-    end
-    activeWorkerLease = nil
-  end
-end
-
--- `versions` lets the importer verify readiness against an injected catalog in
--- tests; production callers use the default GameVersion. A published managed
--- archive is authoritative availability; the legacy binding is consulted only
--- when no canonical or recoverable managed archive exists.
+-- Cheap managed-or-legacy source readiness: metadata only, never opens
+-- the ROM. A published managed archive is authoritative; the legacy
+-- binding is consulted only when no recoverable managed archive exists.
 ---@param cacheFs table<string, function> version cache holding the registration
 ---@param versionId string
 ---@return boolean
@@ -138,6 +76,10 @@ function RomImporter.isRegistered(cacheFs, versionId)
   return ok and binding ~= nil
 end
 
+---@param versionId string
+---@param cache table<string, unknown>|nil
+---@param versions table<string, unknown>|nil
+---@return boolean
 function RomImporter.isReady(versionId, cache, versions)
   local catalog = versions or GameVersion
   local info
@@ -160,43 +102,89 @@ function RomImporter.isReady(versionId, cache, versions)
   return binding ~= nil
 end
 
--- Yield roughly every 8ms of work during validation and registration.
-local YIELD_INTERVAL = 0.008
-
-local function defaultNow()
-  if love and love.timer then
-    return love.timer.getTime()
+local function sourceCatalog(versions)
+  local catalog = {}
+  local source = versions and type(versions.VERSIONS) == "table" and versions.VERSIONS or GameVersion.VERSIONS
+  local order = versions and versions.ORDER or GameVersion.ORDER
+  local seen = {}
+  local function add(info)
+    if info ~= nil and not seen[info.id] then
+      seen[info.id] = true
+      catalog[#catalog + 1] = {
+        id = info.id,
+        label = info.label,
+        displayName = info.displayName,
+        sha1 = info.sha1,
+        gameCode = info.gameCode,
+        expectedSize = info.expectedSize,
+      }
+    end
   end
-  return 0
+  if type(order) == "table" then
+    for _, versionId in ipairs(order) do
+      add(source[versionId])
+    end
+  end
+  if #catalog == 0 then
+    local ids = {}
+    for versionId in pairs(source) do
+      ids[#ids + 1] = versionId
+    end
+    table.sort(ids)
+    for _, versionId in ipairs(ids) do
+      add(source[versionId])
+    end
+  end
+  return catalog
 end
 
--- opts: { onComplete=, versions=, cacheFactory=, now= }. All optional; tests
--- inject a synthetic version catalog, a FakeCache-backed cacheFactory, and a
--- static `now` (which disables yielding, so one update() runs to completion).
+---@class RomImporterVersions
+---@field info? fun(id: string): table<string, unknown>?
+---@field forSha1? fun(sha1: string): table<string, unknown>?
+---@field forGameCode? fun(code: string): table<string, unknown>?
+
+---@param opts { producer: PortemonRuntimeProducer, barrier?: userdata, expectedVersionId?: string, onComplete?: function, onProgress?: function, versions?: RomImporterVersions, cacheFactory?: function }
+---@return RomImporter
 function RomImporter.new(opts)
   opts = opts or {}
+  if opts.producer == nil then
+    Errors.raise(
+      "PRODUCER_REQUIRED",
+      "the importer requires the invocation-owned native producer; it never creates a private worker owner",
+      {}
+    )
+  end
   local expectedVersionId = opts.expectedVersionId
   if expectedVersionId ~= nil then
     assert(GameVersion.VERSIONS[expectedVersionId], "unknown expected game version")
   end
   return setmetatable({
+    _producer = opts.producer,
+    _barrier = opts.barrier,
     _onComplete = opts.onComplete,
+    _onProgress = opts.onProgress,
     _versions = opts.versions or GameVersion,
     _cacheFactory = opts.cacheFactory or function(id)
       return CacheFs.forVersion(id)
     end,
-    _now = opts.now or defaultNow,
     _expectedVersionId = expectedVersionId,
-    _queueSeq = 0,
-    _queueCanceled = false,
-    _queueAttempts = 0,
-    _commitSent = false,
+    _ticket = nil,
+    _ticketMode = nil,
+    _verifiedSource = nil,
+    _directSource = nil,
+    _staged = false,
+    _committed = false,
+    _iconTaken = false,
+    _iconPng = nil,
+    _temporaryPath = nil,
+    _completeFired = false,
     state = RomImporter.STATES.IDLE,
     progress = 0,
   }, RomImporter)
 end
 
 function RomImporter:status()
+  local canCancel = self._ticket ~= nil and self._ticketCanCancel == true and not self._committed
   return {
     state = self.state,
     versionId = self._versionId,
@@ -209,7 +197,7 @@ function RomImporter:status()
     report = self._report,
     error = self._error,
     errorCode = self._errorCode,
-    canCancel = (self._queued ~= nil or self._pendingStart ~= nil) and not self._queueCanceled and not self._commitSent,
+    canCancel = canCancel == true,
   }
 end
 
@@ -218,19 +206,12 @@ function RomImporter:isBusy()
   return self.state == s.READING or self.state == s.VERIFYING or self.state == s.REGISTERING
 end
 
--- The importer owns its state-machine invariant: the start APIs accept every
--- state that is not an in-flight import (idle, complete, and error all
--- restart), and reject new requests while busy without touching the active
--- import.
 function RomImporter:_requireNotBusy()
   if self:isBusy() then
     Errors.raise(IMPORT_ERROR_CODES.BUSY, "an import is already in progress", { state = self.state })
   end
 end
 
--- Only an accepted temporary stage belongs to the importer. Pending/no-worker
--- and terminal paths may remove it here; an active worker removes its own input
--- after source closure.
 function RomImporter:_cleanupTemporaryInput()
   local path = self._temporaryPath
   if path == nil then
@@ -242,202 +223,375 @@ function RomImporter:_cleanupTemporaryInput()
   end
 end
 
+local function failureFromNative(errorValue, fallbackMessage)
+  if type(errorValue) == "table" then
+    return Errors.new(
+      errorValue.code or "ROM_IMPORT_FAILED",
+      errorValue.message or fallbackMessage or "ROM import failed",
+      { context = errorValue.context }
+    )
+  end
+  if errorValue ~= nil then
+    return Errors.new("ROM_IMPORT_FAILED", tostring(errorValue), {})
+  end
+  return Errors.new("ROM_IMPORT_FAILED", fallbackMessage or "ROM import failed", {})
+end
+
 function RomImporter:_fail(err)
-  if self._source then
-    self._source:release()
+  self._ticketCanCancel = false
+  self._ticket = nil
+  self._ticketMode = nil
+  if self._verifiedSource ~= nil then
+    self._verifiedSource:release()
+    self._verifiedSource = nil
   end
-  self._source, self._co, self._verified = nil, nil, nil
-  if self._queued == nil and self._pendingStart == nil then
-    self:_cleanupTemporaryInput()
+  if self._directSource ~= nil then
+    self._directSource:release()
+    self._directSource = nil
   end
+  self:_cleanupTemporaryInput()
   self._error = err
   self._errorCode = Errors.is(err) and err.code or nil
   self.state = RomImporter.STATES.ERROR
-  collectgarbage("collect")
 end
 
 function RomImporter:_complete(report)
-  -- The string source is released, but the validated bytes stay available
-  -- exactly once through takeVerifiedSource for the controller handoff.
-  if self._source then
-    self._source:release()
-  end
-  self._source, self._co = nil, nil
-  if self._queued == nil and self._pendingStart == nil then
-    self:_cleanupTemporaryInput()
-  end
+  self._ticket = nil
+  self._ticketMode = nil
+  self._ticketCanCancel = false
+  self:_cleanupTemporaryInput()
   self._report = report
   self.progress = 1
   self.state = RomImporter.STATES.COMPLETE
-  collectgarbage("collect")
-end
-
----@async
-function RomImporter:_onProgress(p)
-  self._stage = p.stage
-  self._stageLabel = p.stageLabel
-  self._detail = p.detail
-  self.progress = p.overall
-  local now = (self._now --[[@as fun(): number]])()
-  if now - (self._lastYield or 0) >= YIELD_INTERVAL then
-    self._lastYield = now
-    coroutine.yield()
+  if not self._completeFired then
+    self._completeFired = true
+    if self._onComplete ~= nil then
+      self._onComplete(self._versionId, report)
+    end
   end
 end
 
--- Hand the validated buffer to the controller exactly once. The import
--- already converted the retained string into the one immutable shared
--- buffer before completion; the first take wraps it in a borrowed view,
--- and later takes (or takes before completion and takes after a failure)
--- answer nil. Queued imports persist that buffer in managed storage; direct
--- imports persist their existing external binding instead.
----@return table<string, unknown>? borrowed-source view over the shared buffer
+function RomImporter:_reportProgress(stage, stageLabel, overall)
+  self._stage = stage
+  self._stageLabel = stageLabel
+  self.progress = overall or 0
+  if self._onProgress ~= nil then
+    self._onProgress({ stage = stage, stageLabel = stageLabel, overall = self.progress })
+  end
+end
+
+-- Hand the verified source to the caller exactly once. Queued imports
+-- persist the managed archive first; direct imports persist their
+-- external binding. The returned facade owns the native handle and its
+-- caller releases it exactly once.
+---@return RomSource?
 function RomImporter:takeVerifiedSource()
-  local verified = self._verified
-  if type(verified) ~= "table" or type(verified.byteData) ~= "userdata" then
+  local verified = self._verifiedSource
+  if verified == nil then
     return nil
   end
-  self._verified = nil
-  return RomSource.fromByteData(verified.byteData, verified.displayName)
+  self._verifiedSource = nil
+  return verified
 end
 
--- Build the coroutine that validates then registers. Kept off the frame
--- thread so update() can spread the work; validation completes before any
--- cache write, and re-registering the same canonical ROM preserves every
--- receipt, asset, and save. A failed validation or registration leaves the
--- previous binding and all derived data untouched.
-function RomImporter:_beginWork()
-  local source = self._source
-  self._co = coroutine.create(function()
-    self.state = RomImporter.STATES.VERIFYING
-    self._lastYield = (self._now --[[@as fun(): number]])()
-    self:_onProgress({ stage = "verifying", stageLabel = "Verifying ROM", overall = 0.25 })
-    local rom, err = NdsRom.open(source, self._versions --[[@as table]])
-    if not rom then
-      return self:_fail(err)
-    end
-
-    local info = rom:versionInfo()
-    if self._expectedVersionId ~= nil and info.id ~= self._expectedVersionId then
-      return self:_fail(
-        Errors.new(
-          "ROM_VERSION_MISMATCH",
-          "selected ROM does not match the requested game version",
-          { expectedVersionId = self._expectedVersionId, actualVersionId = info.id }
-        )
-      )
-    end
-    self._versionId = info.id
-    self._displayName = info.displayName
-    self._sourceName = source:displayName()
-    local cache = (self._cacheFactory --[[@as fun(versionId: string): table]])(info.id)
-
-    self.state = RomImporter.STATES.REGISTERING
-    self:_onProgress({ stage = "registering", stageLabel = "Registering source", overall = 0.6 })
-    local origin = source:origin()
-    -- A dropped filename is only a candidate location: reopen that exact
-    -- path (and member) and keep it solely when the same canonical bytes
-    -- answer. Any failure degrades to an ephemeral registration; the
-    -- dropped bytes themselves already validated above. The short-lived
-    -- verification source is released before the session buffer exists.
-    local candidate
-    if type(source.reopenCandidatePath) == "function" then
-      candidate = source:reopenCandidatePath()
-    end
-    if type(candidate) == "string" and candidate ~= "" then
-      local reopenOptions
-      if origin.kind == "zip" and type(origin.zipEntry) == "string" then
-        reopenOptions = { zipEntry = origin.zipEntry }
-      end
-      local ok, durable = pcall(function()
-        local reopened = RomSource.fromPath(candidate, reopenOptions)
-        if not reopened then
-          return false
-        end
-        local check = NdsRom.open(reopened, self._versions --[[@as table]])
-        local same = check ~= nil
-          and reopened:origin().kind == origin.kind
-          and check:versionInfo().id == info.id
-          and check:versionInfo().sha1 == info.sha1
-        if check then
-          check:release()
-        else
-          reopened:release()
-        end
-        return same
-      end)
-      if ok and durable then
-        origin.path = candidate
-      end
-    end
-    local recorded, recordErr = RomBinding.record(cache, rom, {
-      kind = origin.kind,
-      path = origin.path,
-      displayName = origin.displayName,
-      zipEntry = origin.zipEntry,
-    }, self._versions)
-    if not recorded then
-      return self:_fail(recordErr)
-    end
-    self:_onProgress({ stage = "registering", stageLabel = "Registering source", overall = 0.9 })
-    local bytes, readErr = source:read(0, source:size())
-    if bytes == nil then
-      return self:_fail(readErr)
-    end
-    local byteData = love.data.newByteData(bytes)
-    bytes = nil
-    -- The validated cartridge wrapper is discarded here; the single
-    -- terminal release below owns the string exactly once.
-    self._verified = { byteData = byteData, displayName = origin.displayName }
-    return self:_complete({
-      sha1 = info.sha1,
-      kind = origin.kind,
-      path = origin.path,
-      displayName = origin.displayName,
-      zipEntry = origin.zipEntry,
-    })
-  end)
+---@return love.Data? taken icon PNG (owner releases), nil when unavailable
+function RomImporter:takeIcon()
+  local png = self._iconPng
+  self._iconPng = nil
+  return png
 end
 
--- Start from an already-opened RomSource (used by tests and the start* helpers).
-function RomImporter:startSource(source)
-  self:_requireNotBusy()
-  assert(source, "startSource requires a RomSource")
-  self._source = source
-  self._sourceName = source:displayName()
-  self._verified = nil
-  self._versionId, self._displayName = nil, nil
+function RomImporter:_resetAttempt()
+  self._verifiedSource = nil
+  self._directSource = nil
+  self._iconPng = nil
+  self._iconTaken = false
+  self._staged = false
+  self._committed = false
+  self._ticketCanCancel = false
+  self._completeFired = false
+  self._versionId, self._displayName, self._sourceName = nil, nil, nil
   self._report, self._error, self._errorCode = nil, nil, nil
   self._stage, self._stageLabel, self._detail = nil, nil, nil
-  self._completeFired = false
   self.progress = 0
+end
+
+function RomImporter:_beginTicket(input, mode)
+  self:_resetAttempt()
+  self._sourceName = input.displayName
+  local ok, ticket = pcall(function()
+    return self._producer:beginSource(input, sourceCatalog(self._versions), self._expectedVersionId)
+  end)
+  if not ok then
+    -- Admission was refused (for example the producer already owns an
+    -- active intake): no ticket exists, so temporary-input ownership
+    -- stays with the caller and nothing is cleaned up here.
+    self._temporaryPath = nil
+    self._error = failureFromNative(tostring(ticket), "source intake could not start")
+    self._errorCode = self._error.code
+    self.state = RomImporter.STATES.ERROR
+    return nil, self._error
+  end
+  self._ticket = ticket
+  self._ticketMode = mode
   self.state = RomImporter.STATES.READING
-  self:_beginWork()
+  self:_reportProgress("reading", "Reading ROM", 0)
+  return true
+end
+
+function RomImporter:_stageManagedPaths(descriptor)
+  local canonical = RomArchive.path(descriptor.romSha1)
+  local icon = RomArchive.iconPath(descriptor.romSha1)
+  return {
+    canonical = canonical,
+    stage = canonical .. ".new",
+    backup = canonical .. ".bak",
+    member = "game.nds",
+    icon = icon,
+    iconStage = icon .. ".new",
+    iconBackup = icon .. ".bak",
+  }
+end
+
+function RomImporter:_finishDirect(descriptor)
+  local cache = self._cacheFactory(descriptor.versionId)
+  local function versionInfo()
+    return { id = descriptor.versionId, sha1 = descriptor.romSha1 }
+  end
+  local validatedRom = { versionInfo = versionInfo }
+  local recordOk, recorded, recordErr = pcall(RomBinding.record, cache, validatedRom, {
+    kind = descriptor.kind,
+    path = descriptor.path,
+    displayName = descriptor.displayName,
+    zipEntry = descriptor.zipEntry,
+  }, self._versions)
+  if not recordOk or recorded ~= true then
+    return self:_fail(failureFromNative(recordErr or recorded, "source registration failed"))
+  end
+  local okTake, taken = pcall(function()
+    return self._ticket:takeSource()
+  end)
+  if not okTake or taken == nil then
+    return self:_fail(failureFromNative(tostring(taken), "verified source could not be taken"))
+  end
+  self._verifiedSource = RomSource.wrapVerified(self._producer, taken.source, taken.descriptor)
+  self._versionId = descriptor.versionId
+  self._displayName = descriptor.displayName
+  self:_complete({
+    sha1 = descriptor.romSha1,
+    kind = descriptor.kind,
+    path = descriptor.path,
+    zipEntry = descriptor.zipEntry,
+    displayName = descriptor.displayName,
+  })
+end
+
+function RomImporter:_pollTicket()
+  if self._ticket == nil then
+    return
+  end
+  local status = self._ticket:status()
+  self._ticketCanCancel = status.canCancel == true
+  self._versionId = status.versionId or self._versionId
+  if status.state == "failed" then
+    return self:_fail(failureFromNative(status.error, "ROM import failed"))
+  end
+  if status.state == "cancelled" then
+    self._ticket = nil
+    self.state = RomImporter.STATES.IDLE
+    self._ticketCanCancel = false
+    return
+  end
+  if status.state == "reading" then
+    self.state = RomImporter.STATES.READING
+    self:_reportProgress("reading", "Reading ROM", status.progress or 0)
+    return
+  end
+  if status.state == "verifying" or status.state == "encoding_icon" then
+    self.state = RomImporter.STATES.VERIFYING
+    self:_reportProgress("verifying", "Verifying ROM", status.progress or 0.25)
+    return
+  end
+  if status.state == "staging" then
+    self.state = RomImporter.STATES.REGISTERING
+    self:_reportProgress("staging", "Saving ROM", status.progress or 0.75)
+    return
+  end
+  if status.state == "verified" and self._ticketMode == "direct" then
+    self.state = RomImporter.STATES.REGISTERING
+    return self:_finishDirect(status.descriptor)
+  end
+  if status.state == "verified" and self._ticketMode == "queued" then
+    if self._staged or status.descriptor == nil then
+      return
+    end
+    self.state = RomImporter.STATES.REGISTERING
+    self:_reportProgress("staging", "Saving ROM", status.progress or 0.75)
+    local paths = self:_stageManagedPaths(status.descriptor)
+    local ok, stageResult = pcall(function()
+      return self._ticket:stageManaged(paths)
+    end)
+    if not ok then
+      return self:_fail(failureFromNative(tostring(stageResult), "managed source staging failed"))
+    end
+    self._staged = true
+    return
+  end
+  if status.state == "staged" then
+    self.state = RomImporter.STATES.REGISTERING
+    self:_reportProgress("staged", "Saving ROM", status.progress or 0.9)
+    if not self._iconTaken then
+      self._iconTaken = true
+      local okIcon, png = pcall(function()
+        return self._ticket:takeIcon()
+      end)
+      if okIcon and png ~= nil then
+        self._iconPng = png
+      end
+    end
+    local okPermit, permit = pcall(function()
+      return self._producer:sourcePermit(self._ticket, self._barrier)
+    end)
+    if not okPermit then
+      return self:_fail(failureFromNative(tostring(permit), "source publication was not permitted"))
+    end
+    self._committed = true
+    local okCommit, commitResult = pcall(function()
+      return self._ticket:commit(permit)
+    end)
+    if not okCommit then
+      return self:_fail(failureFromNative(tostring(commitResult), "managed source publication failed"))
+    end
+    return
+  end
+  if status.state == "complete" then
+    local descriptor = status.descriptor
+    local okTake, taken = pcall(function()
+      return self._ticket:takeSource()
+    end)
+    if not okTake or taken == nil then
+      return self:_fail(failureFromNative(tostring(taken), "verified source could not be taken"))
+    end
+    self._verifiedSource = RomSource.wrapVerified(self._producer, taken.source, taken.descriptor)
+    self._versionId = taken.descriptor.versionId or self._versionId
+    self._displayName = taken.descriptor.displayName
+    return self:_complete({
+      sha1 = taken.descriptor.romSha1,
+      kind = "zip",
+      path = descriptor and descriptor.path or self:_stageManagedPaths(taken.descriptor).canonical,
+      zipEntry = "game.nds",
+      displayName = taken.descriptor.displayName,
+    })
+  end
+  if status.state == "committing" then
+    self.state = RomImporter.STATES.REGISTERING
+    self:_reportProgress("committing", "Saving ROM", status.progress or 0.95)
+  end
+end
+
+function RomImporter:_finishDirectSource()
+  local source = self._directSource
+  if source == nil then
+    return
+  end
+  local descriptor = source:descriptor()
+  self._directSource = nil
+  local cache = self._cacheFactory(descriptor.versionId)
+  local function versionInfo()
+    return { id = descriptor.versionId, sha1 = descriptor.romSha1 }
+  end
+  local validatedRom = { versionInfo = versionInfo }
+  local recordOk, recorded, recordErr = pcall(RomBinding.record, cache, validatedRom, {
+    kind = descriptor.kind,
+    path = descriptor.path,
+    displayName = descriptor.displayName,
+    zipEntry = descriptor.zipEntry,
+  }, self._versions)
+  if not recordOk or recorded ~= true then
+    source:release()
+    return self:_fail(failureFromNative(recordErr or recorded, "source registration failed"))
+  end
+  self._verifiedSource = source
+  self._versionId = descriptor.versionId
+  self._displayName = descriptor.displayName
+  self:_complete({
+    sha1 = descriptor.romSha1,
+    kind = descriptor.kind,
+    path = descriptor.path,
+    zipEntry = descriptor.zipEntry,
+    displayName = descriptor.displayName,
+  })
+end
+
+function RomImporter:update()
+  if self._directSource ~= nil then
+    self:_finishDirectSource()
+    return
+  end
+  if self._ticket ~= nil then
+    self:_pollTicket()
+  end
+end
+
+---@param source RomSource already-verified source facade (direct flow)
+function RomImporter:startSource(source)
+  self:_requireNotBusy()
+  assert(source ~= nil and type(source.descriptor) == "function", "startSource requires a verified source facade")
+  self:_resetAttempt()
+  self._directSource = source
+  self._sourceName = source:displayName()
+  self.state = RomImporter.STATES.VERIFYING
+  self:_reportProgress("verifying", "Verifying ROM", 0.25)
 end
 
 function RomImporter:startPath(path)
   self:_requireNotBusy()
-  local source, err = RomSource.fromPath(path)
-  if not source then
-    return self:_fail(err)
-  end
-  return self:startSource(source)
+  assert(type(path) == "string" and path ~= "", "startPath requires a ROM path")
+  local base = path:match("([^/\\]+)$") or path
+  local format = base:lower():match("%.zip$") and "zip" or "nds"
+  return self:_beginTicket({
+    kind = "located",
+    locator = { kind = "external_path", path = path },
+    displayName = base,
+    format = format,
+  }, "direct")
 end
 
 function RomImporter:startDroppedFile(droppedFile)
   self:_requireNotBusy()
-  local source, err = RomSource.fromDroppedFile(droppedFile)
-  if not source then
-    return self:_fail(err)
+  assert(droppedFile ~= nil, "startDroppedFile requires a dropped file")
+  if type(droppedFile) == "userdata" then
+    local name = droppedFile:getFilename() or "dropped.nds"
+    local format = name:lower():match("%.zip$") and "zip" or "nds"
+    return self:_beginTicket({
+      kind = "located",
+      locator = { kind = "dropped_file", file = droppedFile },
+      displayName = name,
+      format = format,
+    }, "direct")
   end
-  return self:startSource(source)
+  local opened = droppedFile:open("r")
+  if not opened then
+    return self:_fail(Errors.new("ROM_OPEN_FAILED", "dropped file could not be opened", {}))
+  end
+  local data = droppedFile:read()
+  droppedFile:close()
+  if data == nil then
+    return self:_fail(Errors.new("ROM_READ_FAILED", "dropped file could not be read", {}))
+  end
+  local name = droppedFile:getFilename() or "dropped.nds"
+  local format = name:lower():match("%.zip$") and "zip" or "nds"
+  return self:_beginTicket({ kind = "bytes", data = data, displayName = name, format = format }, "direct")
 end
 
--- Drop handler with a friendly extension guard. Accepts a
--- raw .nds or a .zip containing one.
 function RomImporter:filedropped(droppedFile)
   self:_requireNotBusy()
-  local name = droppedFile:getFilename() or ""
+  local name = ""
+  if type(droppedFile) == "userdata" then
+    name = droppedFile:getFilename() or ""
+  elseif type(droppedFile) == "table" and type(droppedFile.getFilename) == "function" then
+    name = droppedFile:getFilename() or ""
+  end
   if not name:lower():match("%.nds$") and not name:lower():match("%.zip$") then
     return self:_fail(
       Errors.new(IMPORT_ERROR_CODES.NOT_NDS, "dropped file is not a .nds or .zip ROM: " .. name, { name = name })
@@ -446,190 +600,27 @@ function RomImporter:filedropped(droppedFile)
   self:startDroppedFile(droppedFile)
 end
 
--- Copy only channel-safe scalars so the version catalog snapshot crosses
--- into the background worker without carrying live objects.
----@param value unknown
----@param depth integer
----@return unknown? plain copy, or nil when the value cannot travel
-local function plainValue(value, depth)
-  if depth <= 0 then
-    return nil
-  end
-  local kind = type(value)
-  if kind == "string" or kind == "number" or kind == "boolean" then
-    return value
-  end
-  if kind ~= "table" then
-    return nil
-  end
-  local out = {}
-  for key, item in pairs(value) do
-    if type(key) == "string" or type(key) == "number" then
-      local part = plainValue(item, depth - 1)
-      if part ~= nil then
-        out[key] = part
-      end
-    end
-  end
-  return out
-end
-
--- Snapshot the version catalog as plain record data for the background
--- worker. GameVersion-shaped catalogs expose their VERSIONS table;
--- function catalogs are probed over the known version identities, which
--- also covers injected test catalogs answering the same lookup.
----@param versions table<string, unknown>
----@return table<integer, table<string, unknown>> plain version records
-local function snapshotCatalog(versions)
-  local entries, seen = {}, {}
-  local function add(info)
-    if type(info) == "table" and type(info.id) == "string" and not seen[info.id] then
-      seen[info.id] = true
-      local copied = plainValue(info, 4)
-      if type(copied) == "table" then
-        entries[#entries + 1] = copied
-      end
-    end
-  end
-  if type(versions) == "table" then
-    local catalog = versions --[[@as table<string, unknown>]]
-    if type(catalog.VERSIONS) == "table" then
-      for _, info in
-        pairs(catalog.VERSIONS --[[@as table<string, unknown>]])
-      do
-        add(info)
-      end
-    end
-    if type(catalog.info) == "function" then
-      local order = GameVersion.ORDER
-      if type(catalog.ORDER) == "table" then
-        order = catalog.ORDER --[[@as string[] ]]
-      end
-      local lookup = catalog.info --[[@as fun(string): unknown]]
-      for _, id in ipairs(order) do
-        local ok, info = pcall(lookup, id)
-        if ok then
-          add(info)
-        end
-      end
-    end
-  end
-  return entries
-end
-
----@param fraction unknown
----@return number clamped determinate fraction
-local function clampFraction(fraction)
-  if type(fraction) ~= "number" or fraction ~= fraction then
-    return 0
-  end
-  if fraction < 0 then
-    return 0
-  end
-  if fraction > 1 then
-    return 1
-  end
-  return fraction
-end
-
--- Start one background session for an already-built worker request. The
--- game thread performs no source read, hash, or registration here: the
--- worker owns the authoritative sequence and answers over its channels.
----@param request table<string, unknown> worker input (kind/path/file/bytes/name)
----@param requestId unknown? caller correlation, defaults to the next session id
----@param attempts integer? background starts so far for this request
----@return nil
-function RomImporter:_startQueued(request, requestId, attempts)
-  self._source, self._co, self._verified = nil, nil, nil
-  self._versionId, self._displayName, self._sourceName = nil, nil, nil
-  self._report, self._error, self._errorCode = nil, nil, nil
-  self._stage, self._stageLabel, self._detail = nil, nil, nil
-  self._completeFired = false
-  self._queueCanceled = false
-  self._commitSent = false
-  self._queueAttempts = attempts or 1
-  self._temporaryPath = request.kind == "temporary" and request.path or nil
-  self._queueRequest = {
-    kind = request.kind,
-    path = request.path,
-    file = request.file,
-    bytes = request.bytes,
-    name = request.name,
-  }
-  self.progress = 0
-  self._queueSeq = (self._queueSeq or 0) + 1
-  local id = requestId == nil and self._queueSeq or requestId
-  serviceRetiredLease()
-  if activeWorkerLease ~= nil then
-    self._queued = nil
-    self._pendingStart = {
-      kind = request.kind,
-      path = request.path,
-      file = request.file,
-      bytes = request.bytes,
-      name = request.name,
-      id = id,
-      attempts = self._queueAttempts,
-    }
-    self._stage = "waiting"
-    self._stageLabel = "Waiting for previous import"
-    self._detail = nil
-    self.state = RomImporter.STATES.READING
-    return
-  end
-  local host = love ~= nil and love.thread or nil
-  if type(host) ~= "table" or type(host.newChannel) ~= "function" or type(host.newThread) ~= "function" then
-    return self:_fail(Errors.new("IMPORT_WORKER_UNAVAILABLE", "background import needs love.thread", {}))
-  end
-  local RomImportWorker = require("romdump.src.source.RomImportWorker")
-  local inbox, outbox = host.newChannel(), host.newChannel()
-  if inbox == nil or outbox == nil then
-    return self:_fail(Errors.new("IMPORT_WORKER_UNAVAILABLE", "background import has no channels", {}))
-  end
-  request.id = id
-  request.catalog = snapshotCatalog(self._versions --[[@as table<string, unknown>]])
-  request.expectedVersionId = self._expectedVersionId
-  if not pcall(inbox.push, inbox, request) then
-    return self:_fail(Errors.new("IMPORT_WORKER_UNAVAILABLE", "background import could not take its request", {}))
-  end
-  local threadOk, threadOrErr = pcall(host.newThread, RomImportWorker.bootstrap())
-  if not threadOk or threadOrErr == nil then
-    return self:_fail(Errors.new("IMPORT_WORKER_UNAVAILABLE", "background import thread failed to start", {}))
-  end
-  local thread = threadOrErr --[[@as table<string, function>]]
-  local startOk, startedThread, startError = pcall(thread.start, thread, package.path, inbox, outbox)
-  if not startOk or startedThread == false then
-    return self:_fail(Errors.new("IMPORT_WORKER_UNAVAILABLE", "background import thread failed to start", {
-      cause = tostring(startError),
-    }))
-  end
-  activeWorkerLease = { thread = thread, inbox = inbox, outbox = outbox, id = id, retired = false }
-  self._queued = { id = id, thread = thread, inbox = inbox, outbox = outbox }
-  self._pendingStart = nil
-  self.state = RomImporter.STATES.READING
-end
-
--- Queue a path import for background validation. Unlike startPath, no source
--- is opened on the calling thread; progress and the terminal result arrive
--- through update(). requestId optionally correlates the session.
----@param path string picked .nds/.zip path
----@param requestId unknown? caller correlation
----@return nil
-function RomImporter:queuePath(path, requestId)
+function RomImporter:queuePath(path, _)
   self:_requireNotBusy()
   assert(type(path) == "string" and path ~= "", "queuePath requires a ROM path")
-  return self:_startQueued({ kind = "path", path = path }, requestId)
+  local base = path:match("([^/\\]+)$") or path
+  local format = base:lower():match("%.zip$") and "zip" or "nds"
+  return self:_beginTicket({
+    kind = "located",
+    locator = { kind = "external_path", path = path },
+    displayName = base,
+    format = format,
+  }, "queued")
 end
 
 -- Accept one completed private picker stage. Path shape, regular-file
--- existence, and busy rejection happen before ownership transfers. Once true
--- is returned, every later startup/processing failure and cleanup belongs to
--- the importer, including an immediate synchronous worker-start failure.
+-- existence, and busy rejection happen before ownership transfers. Once
+-- true is returned, later failures and cleanup belong to the importer.
 ---@param relativePath string confined imports/<token>.nds|.zip path
----@param requestId unknown? caller correlation
+---@param _ unknown caller correlation (discarded)
 ---@return boolean? accepted
 ---@return Errors.Error? rejection
-function RomImporter:queueTemporaryPath(relativePath, requestId)
+function RomImporter:queueTemporaryPath(relativePath, _)
   if self:isBusy() then
     return nil, Errors.new(IMPORT_ERROR_CODES.BUSY, "an import is already in progress", { state = self.state })
   end
@@ -637,7 +628,7 @@ function RomImporter:queueTemporaryPath(relativePath, requestId)
   if type(relativePath) == "string" then
     token, extension = relativePath:match("^imports/([A-Za-z0-9_-]+)%.([A-Za-z]+)$")
   end
-  if token == nil or extension:lower() ~= "nds" and extension:lower() ~= "zip" then
+  if token == nil or (extension:lower() ~= "nds" and extension:lower() ~= "zip") then
     return nil,
       Errors.new("ROM_IMPORT_REQUEST_INVALID", "temporary import path is not an owned imports/ stage", {
         path = relativePath,
@@ -648,17 +639,18 @@ function RomImporter:queueTemporaryPath(relativePath, requestId)
     return nil, Errors.new("ROM_OPEN_FAILED", "temporary import stage is not a readable file", { path = relativePath })
   end
   self._temporaryPath = relativePath
-  local started, startError = pcall(self._startQueued, self, { kind = "temporary", path = relativePath }, requestId)
-  if not started then
-    self:_fail(Errors.new("IMPORT_WORKER_UNAVAILABLE", "background import could not start", {
-      cause = tostring(startError),
-    }))
+  local started = self:_beginTicket({
+    kind = "located",
+    locator = { kind = "owned_temporary", relativePath = relativePath },
+    displayName = relativePath:match("([^/]+)$") or relativePath,
+    format = extension:lower(),
+  }, "queued")
+  if started ~= true then
+    return nil, self._error
   end
   return true
 end
 
----@param name unknown raw dropped file label
----@return string? sanitized basename for the queued memory handoff
 local function queuedDropName(name)
   if type(name) ~= "string" or name == "" then
     return nil
@@ -671,361 +663,98 @@ local function queuedDropName(name)
   return clean
 end
 
--- Queue a dropped file for background validation. An invalid extension
--- fails synchronously without starting a worker. Host file handles travel
--- by reference so large reads stay in the worker; drops whose bytes are
--- already resident travel by value after the caller hands them over.
----@param droppedFile table<string, unknown>|userdata dropped file
----@param requestId unknown? caller correlation
----@return nil
-function RomImporter:queueDroppedFile(droppedFile, requestId)
+function RomImporter:queueDroppedFile(droppedFile, _)
   self:_requireNotBusy()
   assert(droppedFile ~= nil, "queueDroppedFile requires a dropped file")
-  local name = droppedFile:getFilename() or ""
+  local name = ""
+  if type(droppedFile) == "userdata" then
+    name = droppedFile:getFilename() or ""
+  elseif type(droppedFile) == "table" and type(droppedFile.getFilename) == "function" then
+    name = droppedFile:getFilename() or ""
+  end
   if not name:lower():match("%.nds$") and not name:lower():match("%.zip$") then
     return self:_fail(
       Errors.new(IMPORT_ERROR_CODES.NOT_NDS, "dropped file is not a .nds or .zip ROM: " .. name, { name = name })
     )
   end
   if type(droppedFile) == "userdata" then
-    return self:_startQueued({ kind = "drop", file = droppedFile }, requestId)
+    local format = name:lower():match("%.zip$") and "zip" or "nds"
+    return self:_beginTicket({
+      kind = "located",
+      locator = { kind = "dropped_file", file = droppedFile },
+      displayName = queuedDropName(name) or name,
+      format = format,
+    }, "queued")
   end
-  local openOk, opened = pcall(droppedFile.open, droppedFile, "r")
-  if not openOk or not opened then
-    return self:_fail(Errors.new("ROM_OPEN_FAILED", tostring(opened), { name = name }))
+  local opened = droppedFile:open("r")
+  if not opened then
+    return self:_fail(Errors.new("ROM_OPEN_FAILED", "dropped file could not be opened", { name = name }))
   end
-  local readOk, data = pcall(droppedFile.read, droppedFile)
-  pcall(droppedFile.close, droppedFile)
-  if not readOk or data == nil then
-    return self:_fail(Errors.new("ROM_READ_FAILED", "could not read dropped file", { name = name }))
+  local data = droppedFile:read()
+  droppedFile:close()
+  if data == nil then
+    return self:_fail(Errors.new("ROM_READ_FAILED", "dropped file could not be read", { name = name }))
   end
-  return self:_startQueued({ kind = "dropBytes", bytes = data, name = queuedDropName(name) or name }, requestId)
+  local format = name:lower():match("%.zip$") and "zip" or "nds"
+  return self:_beginTicket({
+    kind = "bytes",
+    data = data,
+    displayName = queuedDropName(name) or name,
+    format = format,
+  }, "queued")
 end
 
--- Retire the queued background session without blocking: the worker is told
--- to abandon its publication gate, late packets are invalidated, and the
--- session returns to idle. The physical lease is retained until the retired
--- thread actually exits and its outbox is drained. A direct (non-queued)
--- import is untouched. A pending temporary stage has no reader and is removed
--- immediately; an active worker removes its stage after source closure.
---
--- Signal cancellation to whatever physical worker is live, whether or not
--- an importer instance still owns it. A cancel-then-quit orphan keeps
--- occupying the process lease after its attempt cleared, so final shutdown
--- must reach the lease itself rather than the current attempt's session.
-local function signalProcessLeaseCancel()
-  local lease = activeWorkerLease
-  if lease == nil then
-    return
-  end
-  lease.retired = true
-  local inbox = lease.inbox
-  if inbox ~= nil then
-    pcall(inbox.push, inbox, { id = lease.id, op = "cancel" })
-  end
-end
-
--- Join the physical worker thread after cancellation was signalled.
--- LÖVE Thread:wait blocks until the worker exits: the final shutdown
--- guarantee. Table fakes implement wait, so production and unit coverage
--- share the one blocking ownership path.
----@param thread table<string, function>|userdata|nil
----@return boolean joined
-local function joinLeaseThread(thread)
-  if thread == nil then
-    return true
-  end
-  if type(thread.wait) == "function" then
-    pcall(function()
-      thread:wait()
-    end)
-    return not leaseThreadAlive(thread)
-  end
-  return not leaseThreadAlive(thread)
-end
-
--- Final process-shutdown drain for the single worker lease, owned by this
--- module. Signals cancellation to any live worker, joins the physical
--- thread, then drains the retired outbox so no late packet can publish
--- after the LÖVE session closes. Independent of any single attempt: call
--- it unconditionally on final shutdown even when no importer is current.
--- Never waits for a worker-owned publication: the commit gate in App.quit
--- vetoes shutdown once publication was authorized.
----@return boolean freed whether the process lease is free
-function RomImporter.shutdownProcessLease()
-  signalProcessLeaseCancel()
-  local lease = activeWorkerLease
-  if lease ~= nil then
-    joinLeaseThread(lease.thread)
-  end
-  for _ = 1, 128 do
-    serviceRetiredLease()
-    if activeWorkerLease == nil then
-      break
-    end
-  end
-  return activeWorkerLease == nil
-end
-
--- Retire the queued background session without blocking: the worker is told
--- to abandon its publication gate, late packets are invalidated, and the
--- session returns to idle. The physical lease is retained until the retired
--- thread actually exits and its outbox is drained.
+-- Cancel the live ticket without blocking: the native ticket abandons
+-- publication and cleans its owned stages. A committed attempt is never
+-- cancellable. Direct imports and idle importers are untouched.
 function RomImporter:cancelQueued()
-  local queued = self._queued
-  local pending = self._pendingStart
-  if queued == nil and pending == nil then
-    return
-  end
-  self._queueSeq = (self._queueSeq or 0) + 1
-  self._queueCanceled = true
-  if pending ~= nil then
-    self._pendingStart = nil
-    self:_cleanupTemporaryInput()
-  end
-  if queued ~= nil then
-    self._queued = nil
-    if activeWorkerLease ~= nil and activeWorkerLease.id == queued.id then
-      activeWorkerLease.retired = true
-    elseif activeWorkerLease == nil then
-      activeWorkerLease = {
-        thread = queued.thread,
-        inbox = queued.inbox,
-        outbox = queued.outbox,
-        id = queued.id,
-        retired = true,
-      }
+  if self._ticket == nil then
+    if self._directSource ~= nil then
+      self._directSource:release()
+      self._directSource = nil
     end
-    local inbox = queued.inbox --[[@as table<string, function>]]
-    if type(inbox) == "table" or type(inbox) == "userdata" then
-      pcall(inbox.push, inbox, { id = queued.id, op = "cancel" })
-    end
-  end
-  self._verified = nil
-  self._queueRequest = nil
-  if self.state ~= RomImporter.STATES.COMPLETE and self.state ~= RomImporter.STATES.ERROR then
     self.state = RomImporter.STATES.IDLE
-  end
-  self.progress = 0
-  self._stage, self._stageLabel, self._detail = nil, nil, nil
-end
-
--- Mirror one worker status packet onto the visible import state so the
--- receipt card animates while validation runs elsewhere.
----@param packet table<string, unknown>
-function RomImporter:_applyWorkerStatus(packet)
-  local states = RomImporter.STATES
-  if packet.state == states.READING or packet.state == states.VERIFYING or packet.state == states.REGISTERING then
-    self.state = packet.state --[[@as string]]
-  end
-  self.progress = clampFraction(packet.progress)
-  if packet.stage == nil or type(packet.stage) == "string" then
-    self._stage = packet.stage
-  end
-  if packet.stageLabel == nil or type(packet.stageLabel) == "string" then
-    self._stageLabel = packet.stageLabel
-  end
-  if packet.detail == nil or type(packet.detail) == "string" then
-    self._detail = packet.detail
-  end
-end
-
--- Sending commit is the publication linearization point: it is answered
--- only for the live session, so a retired session can never authorize an
--- archive it no longer owns.
----@param queued table<string, unknown> live background session
----@return nil
-function RomImporter:_answerValidationGate(queued)
-  if self._commitSent or self._queueCanceled or self._queued ~= queued then
     return
   end
-  local inbox = queued.inbox --[[@as table<string, function>]]
-  local sent, pushError = pcall(inbox.push, inbox, { id = queued.id, op = "commit" })
-  if not sent then
-    return self:_failWorker({
-      errorCode = "IMPORT_WORKER_UNAVAILABLE",
-      message = "background import could not authorize publication",
-      context = { cause = tostring(pushError) },
-    })
+  if self._committed then
+    return
   end
-  self._commitSent = true
+  pcall(function()
+    return self._ticket:cancel()
+  end)
+  self._ticket = nil
+  self._ticketMode = nil
+  self._ticketCanCancel = false
+  self:_cleanupTemporaryInput()
+  self.state = RomImporter.STATES.IDLE
 end
 
--- Accept one durable terminal worker result for the live session. The worker
--- has already checked and published the managed archive; this thread performs
--- no ROM read, validation, compression, or binding write.
----@param packet table<string, unknown>
----@return nil
-function RomImporter:_acceptWorkerResult(packet)
-  local sessionId = packet.id
-  self._queued = nil
-  self._pendingStart = nil
-  if activeWorkerLease ~= nil and activeWorkerLease.id == sessionId then
-    activeWorkerLease.retired = true
-  end
-  self._versionId = packet.versionId
-  self._displayName = packet.displayName
-  self._sourceName = packet.sourceName
-  self._verified = { byteData = packet.byteData, displayName = packet.displayName or packet.sourceName }
-  self:_complete(packet.report --[[@as table<string, unknown>]])
-end
-
----@param packet table<string, unknown>
----@return nil
-function RomImporter:_failWorker(packet)
-  local queued = self._queued
-  self._queued = nil
-  self._pendingStart = nil
-  if queued ~= nil and activeWorkerLease ~= nil and activeWorkerLease.id == queued.id then
-    activeWorkerLease.retired = true
-  end
-  self._queueRequest = nil
-  self._verified = nil
-  self:_fail(
-    Errors.new(
-      type(packet.errorCode) == "string" and packet.errorCode or "ROM_IMPORT_FAILED",
-      type(packet.message) == "string" and packet.message or "background import failed",
-      type(packet.context) == "table" and packet.context or {}
-    )
-  )
-end
-
--- Restart a session whose worker produced no validation outcome.
--- Bounded to one retry for ordinary path/drop requests before commit
--- authorization. Temporary inputs are never retried, and an uncertain result
--- after commit is not retried because publication may already have succeeded.
--- The retired session is canceled first, so at most one worker stays current
--- and its late packets no longer match.
----@param packet table<string, unknown> terminal infrastructure failure
----@return nil
-function RomImporter:_failOrRetryWorker(packet)
-  local code = packet.errorCode
-  local infrastructure = code == "IMPORT_WORKER_LOST" or code == "ROM_IMPORT_WORKER_FAILED"
-  local request = self._queueRequest
-  local attempts = self._queueAttempts or 1
-  if
-    infrastructure
-    and attempts < 2
-    and not self._commitSent
-    and type(request) == "table"
-    and request.kind ~= "temporary"
-  then
-    self:cancelQueued()
-    local retry = {
-      kind = request.kind,
-      path = request.path,
-      file = request.file,
-      bytes = request.bytes,
-      name = request.name,
-    }
-    return self:_startQueued(retry, nil, attempts + 1)
-  end
-  return self:_failWorker(packet)
-end
-
--- Drain worker packets without blocking. Only packets for the live session
--- id are honored; late packets from retired sessions are discarded, and a
--- worker that died without a terminal packet surfaces an explicit error.
----@param queued table<string, unknown> live background session
----@return nil
-function RomImporter:_pollQueued(queued)
-  local outbox = queued.outbox --[[@as table<string, function>]]
-  for _ = 1, 64 do
-    local packet = channelPop(outbox)
-    if packet == nil then
-      break
-    end
-    if type(packet) == "table" and packet.id == queued.id then
-      if packet.kind == "status" then
-        self:_applyWorkerStatus(packet)
-      elseif packet.kind == "validated" then
-        self:_answerValidationGate(queued)
-      elseif packet.kind == "complete" then
-        return self:_acceptWorkerResult(packet)
-      elseif packet.kind == "error" then
-        return self:_failOrRetryWorker(packet)
-      end
-    end
-  end
-  if self._queued ~= nil then
-    local thread = queued.thread --[[@as table<string, function>]]
-    local ok, running = pcall(function()
-      return thread:isRunning()
+-- Release this facade's references. The borrowed producer is owned by
+-- the process invoker and is never shut down here.
+function RomImporter:close()
+  if self._ticket ~= nil and not self._committed then
+    pcall(function()
+      return self._ticket:cancel()
     end)
-    if ok and running == false then
-      for _ = 1, 64 do
-        local packet = channelPop(outbox)
-        if packet == nil then
-          break
-        end
-        if type(packet) == "table" and packet.id == queued.id then
-          if packet.kind == "status" then
-            self:_applyWorkerStatus(packet)
-          elseif packet.kind == "validated" then
-            self:_answerValidationGate(queued)
-          elseif packet.kind == "complete" then
-            return self:_acceptWorkerResult(packet)
-          elseif packet.kind == "error" then
-            return self:_failOrRetryWorker(packet)
-          end
-        end
-      end
-    end
-    if self._queued ~= nil then
-      local okStill, runningStill = pcall(function()
-        return thread:isRunning()
-      end)
-      if okStill and runningStill == false then
-        local _, threadError = pcall(thread.getError, thread)
-        local context = {}
-        if type(threadError) == "string" and threadError ~= "" then
-          context.threadError = threadError
-        end
-        self:_failOrRetryWorker({
-          errorCode = "IMPORT_WORKER_LOST",
-          message = "background import ended without a result",
-          context = context,
-        })
-      end
-    end
   end
+  self._ticket = nil
+  self._ticketMode = nil
+  if self._verifiedSource ~= nil then
+    self._verifiedSource:release()
+    self._verifiedSource = nil
+  end
+  if self._directSource ~= nil then
+    self._directSource:release()
+    self._directSource = nil
+  end
+  if self._iconPng ~= nil then
+    self._iconPng:release()
+    self._iconPng = nil
+  end
+  self:_cleanupTemporaryInput()
+  self.state = RomImporter.STATES.IDLE
 end
 
--- Resume the import coroutine one slice. Safe to call in any state. Fires
--- onComplete exactly once, outside the coroutine, on reaching "complete".
--- A queued session instead drains its worker packets here, still
--- nonblocking; the terminal packet completes with the same one-shot
--- semantics as the direct path.
-function RomImporter:update()
-  local co = self._co
-  if co and coroutine.status(co) ~= "dead" then
-    local ok, err = coroutine.resume(co)
-    if not ok and self.state ~= RomImporter.STATES.ERROR then
-      self:_fail(err)
-    end
-  end
-  serviceRetiredLease()
-  local queued = self._queued
-  if queued ~= nil then
-    self:_pollQueued(queued)
-  end
-  local pending = self._pendingStart
-  if pending ~= nil and activeWorkerLease == nil and self._queued == nil then
-    self._pendingStart = nil
-    self:_startQueued({
-      kind = pending.kind,
-      path = pending.path,
-      file = pending.file,
-      bytes = pending.bytes,
-      name = pending.name,
-    }, pending.id, pending.attempts)
-  end
-  if self.state == RomImporter.STATES.COMPLETE and not self._completeFired then
-    self._completeFired = true
-    if self._onComplete then
-      self._onComplete(self._versionId, self._report)
-    end
-  end
-end
+RomImporter.dispose = RomImporter.close
 
 return RomImporter

@@ -75,28 +75,12 @@ local function careImageOwner(scope, cacheFs, paths)
   local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
   local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
   local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
-  local ResidentCache = require("libs.storage.src.ResidentCache")
-  local store = ResidentCache.new(cacheFs.versionId, "base:care-graphics")
-  local entries = {}
-  local seen = {}
+  local assets = {}
   for _, path in ipairs(paths) do
-    if not seen[path] then
-      seen[path] = true
-      local bytes = assert(cacheFs:read(path), "the published care asset is readable: " .. path)
-      local packed = ResidentCache.pack(assert(love.data.newByteData(bytes)), path)
-      entries[#entries + 1] = {
-        path = path,
-        body = packed.body,
-        size = packed.size,
-        method = packed.method,
-        unsignedCrc32 = packed.unsignedCrc32,
-        compressedSha256 = packed.compressedSha256,
-        sourceId = "base:care-graphics",
-        contentId = cacheFs.versionId .. " " .. path,
-      }
-    end
+    assets[path] = assert(cacheFs:read(path), "the published care asset is readable: " .. path)
   end
-  store:commit(store:prepare(entries))
+  local view = GeneratedCacheFixture.resident(cacheFs.versionId, assets)
+  local store = view.store
   local decoded = ResidentAssetCache.new({
     idleByteLimit = 64 * 1024 * 1024,
     release = function(value)
@@ -120,6 +104,7 @@ local function careImageOwner(scope, cacheFs, paths)
       end
       pool:dispose()
       queue:release()
+      GeneratedCacheFixture.close(view)
     end,
   })
   -- Borrows one published image through the pool's demand path.
@@ -1776,4 +1761,214 @@ suite.metadata.derivedAssets = {
   "mon-portrait-page:148",
   "mon-portrait-page:149",
 }
+-- The shake frames move the egg: the source displacement changes the pixels
+-- around the egg while the background stays put.
+function T.egg_shake_frames_move_the_sprite(scope)
+  local scene = openScene(scope)
+  local manifest = scene.manifest
+  local still = drawScene(scope, scene.renderer, snapshot(manifest, "egg", { eggFrame = 1 }))
+  local shaken = drawScene(
+    scope,
+    scene.renderer,
+    snapshot(manifest, "egg", { eggFrame = 1, eggOffsetX = -3, eggOffsetY = 2, scaleX = 1.2, scaleY = 0.8 })
+  )
+  Assert.isTrue(changedPixels(still, shaken, 60, 180) > 0, "the source shake displacement moves the egg pixels")
+end
+
+-- The affine map layer is drawn under the scene's own background zoom: the
+-- source reference point stays fixed and the visible window changes as the
+-- scale grows, always inside the source's 256x192 frame.
+function T.the_affine_layer_follows_the_scene_zoom(scope)
+  local scene = openTradeScene(scope)
+  local near = drawTradeScene(
+    scope,
+    scene,
+    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { bgZoom = 0.28125 })
+  )
+  local full = drawTradeScene(
+    scope,
+    scene,
+    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { bgZoom = 1 })
+  )
+  Assert.isTrue(changedPixels(near, full, 0, 191) > 0, "the map layer grows with the scene's zoom scale")
+  local scrolled = drawTradeScene(
+    scope,
+    scene,
+    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { bgZoom = 1, bgScrollY = 24 })
+  )
+  Assert.isTrue(changedPixels(full, scrolled, 0, 191) > 0, "the map layer follows the scene's vertical scroll")
+  local shrunk = drawTradeScene(
+    scope,
+    scene,
+    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.ARRIVE, "day", { bgZoom = 0.25, bgZoomCenterY = 56 })
+  )
+  Assert.isTrue(litPixels(shrunk) > 1000, "the arrive scene draws its shrinking affine layer")
+end
+
+-- The depart light streaks draw the compiled sheet at the source positions and
+-- follow the fall.
+function T.the_depart_streaks_fall_at_their_source_positions(scope)
+  local scene = openTradeScene(scope)
+  local sheet = assert(scene.manifest.sprites.effect, "the trade manifest carries the effect sheet")
+  local streakHead = effectSequence(sheet, 0)
+  Assert.isTrue(#streakHead.frames > 1, "the streak sheet realizes its falling frames")
+  local function departWith(headY)
+    return drawTradeScene(
+      scope,
+      scene,
+      tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", {
+        streaks = { { x = 100, headY = headY, tailY = headY + 56, tick = 0 } },
+      })
+    )
+  end
+  local plain = drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day"))
+  local falling = departWith(60)
+  local lower = departWith(120)
+  Assert.isTrue(changedPixels(plain, falling, 0, 191) > 0, "the depart scene draws its light streaks")
+  Assert.isTrue(changedPixels(falling, lower, 0, 191) > 0, "a falling streak moves with its source rows")
+end
+
+-- The exchange pictures ride their own source rows: a later slide position
+-- moves the picture, and the picture paints inside its own 80x80 frame only.
+function T.the_exchange_pictures_slide_and_paint_their_own_frame(scope)
+  local scene = openTradeScene(scope)
+  local function exchangeWith(y)
+    return drawTradeScene(
+      scope,
+      scene,
+      tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day", {
+        pictures = { { subject = "outgoing", visible = true, x = 200, y = y } },
+      })
+    )
+  end
+  local plain = drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day"))
+  local first = exchangeWith(140)
+  local later = exchangeWith(90)
+  Assert.isTrue(changedPixels(plain, first, 0, 191) > 0, "the exchange picture paints the sent record")
+  Assert.isTrue(changedPixels(first, later, 0, 191) > 0, "a later slide row moves the sent picture")
+  local outside = changedPixelsIn(first, later, 0, 0, 255, 48)
+  Assert.equal(outside, 0, "only the picture's own rows change between slide positions")
+end
+
+-- The link pulses paint the affine layer's own palette slots: every changed
+-- pixel sits on an index the walk holds, slot 0 (the source's transparency
+-- slot) paints nothing, the walk's next step moves the painted set, and a
+-- drained walk paints nothing at all.
+function T.the_link_pulses_paint_the_source_palette_slots(scope)
+  local scene = openTradeScene(scope)
+  local mapLayer = assert(scene.manifest.scenes.depart.layers[2], "the depart link layer exists")
+  Assert.isTrue(mapLayer.link == true, "the depart link layer is the pulsing layer")
+  local planePath = assert(mapLayer.indices, "the link layer publishes its index plane")
+  local plane = assert(scene.cacheFs:read(planePath), "the staged index plane is present")
+  Assert.equal(#plane, mapLayer.width * mapLayer.height, "the index plane matches its surface")
+  local distinctSlots, seenSlot = {}, {}
+  for index = 1, #plane do
+    local slot = string.byte(plane, index)
+    if slot ~= 0 and not seenSlot[slot] then
+      seenSlot[slot] = true
+      distinctSlots[#distinctSlots + 1] = slot
+    end
+  end
+  table.sort(distinctSlots)
+  Assert.isTrue(#distinctSlots >= 2, "the link plane carries at least two pulse slots")
+  local function departWith(pulses)
+    return drawTradeScene(
+      scope,
+      scene,
+      tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { pulses = pulses })
+    )
+  end
+  local plain = departWith({})
+  -- Palette slot 0 is the source's transparency slot: a pulse on it draws
+  -- nothing, exactly like the hardware (the walk still visits it).
+  local slotZero = departWith({ 0 })
+  Assert.equal(changedPixels(plain, slotZero, 0, 191), 0, "the transparency slot paints nothing")
+
+  local first = departWith({ distinctSlots[1] })
+  local second = departWith({ distinctSlots[2] })
+  local painted = changedPixels(plain, first, 0, 191)
+  Assert.isTrue(painted > 0, "a pulse slot paints the layer's own pixels")
+  Assert.isTrue(changedPixels(first, second, 0, 191) > 0, "the walk's next slot paints another set")
+
+  -- Every pixel the pulse paints sits on the pulsing index and is white, and
+  -- nothing else changes: the overlay is derived from the index plane (zoom 1,
+  -- no scroll => screen and plane coordinates agree). Pixels the scene's later
+  -- overlay layer covers keep their own colour, exactly like the source's
+  -- layer order.
+  local wrong = 0
+  local changedCount = 0
+  local changedNotWhite = 0
+  for y = 0, 191 do
+    for x = 0, 255 do
+      local index = string.byte(plane, (y % mapLayer.height) * mapLayer.width + x + 1) or 0
+      local pr, pg, pb, pa = plain:getPixel(x, y)
+      local fr, fg, fb, fa = first:getPixel(x, y)
+      local changed = pr ~= fr or pg ~= fg or pb ~= fb or pa ~= fa
+      if changed then
+        changedCount = changedCount + 1
+        if index ~= distinctSlots[1] then
+          wrong = wrong + 1
+        end
+        if math.abs(fr - 1) > 0.01 or math.abs(fg - 1) > 0.01 or math.abs(fb - 1) > 0.01 or fa < 0.5 then
+          changedNotWhite = changedNotWhite + 1
+        end
+      end
+    end
+  end
+  Assert.isTrue(changedCount > 100, "the walk's slot paints a visible part of the layer")
+  Assert.equal(wrong, 0, "the pulse paints only the pixels of its own palette index")
+  Assert.equal(changedNotWhite, 0, "every painted pixel turns white")
+
+  Assert.equal(changedPixels(plain, departWith({}), 0, 191), 0, "a drained walk paints nothing")
+  Assert.isTrue(changedPixels(plain, second, 0, 191) > 0, "the ground slot paints its own pixels")
+end
+
+-- The nickname question draws both answers with the selected one marked, and
+-- the line keeps the substituted hatched name.
+function T.the_nickname_question_draws_its_answers(scope)
+  local scene = openScene(scope)
+  local manifest = scene.manifest
+  local status = snapshot(manifest, "egg", {
+    eggFrame = -1,
+    bars = false,
+    messageId = manifest.messages.nicknameQuestion.id,
+    question = true,
+    selection = "no",
+  })
+  drawScene(scope, scene.renderer, status)
+  local texts = scene.recorded.texts
+  Assert.isTrue(#texts >= 2, "the question and its answers print")
+  local sawQuestion = false
+  local sawNo = false
+  for _, entry in ipairs(texts) do
+    if entry.text:find("TESTMON", 1, true) ~= nil then
+      sawQuestion = true
+    end
+  end
+  local noLine = scene.renderer:lineText("no", "TESTMON")
+  for _, entry in ipairs(texts) do
+    if entry.text == noLine then
+      sawNo = true
+    end
+  end
+  Assert.isTrue(sawQuestion, "the question line carries the hatched record's name")
+  Assert.isTrue(sawNo, "the no answer prints")
+  Assert.equal(#scene.recorded.focus, 1, "the selected answer carries the field focus indicator")
+end
+
+-- The bars cover the reveal until the source slides them away, and the egg is
+-- hidden once the mon is revealed.
+function T.the_reveal_bars_slide_off_and_the_egg_disappears(scope)
+  local scene = openScene(scope)
+  local manifest = scene.manifest
+  local covered = drawScene(scope, scene.renderer, snapshot(manifest, "egg", { eggFrame = 4 }))
+  local revealed = drawScene(
+    scope,
+    scene.renderer,
+    snapshot(manifest, "egg", { eggFrame = -1, bars = false, messageId = manifest.messages.hatched.id })
+  )
+  Assert.isTrue(changedPixels(covered, revealed, 0, 16) > 0, "the top reveal bar leaves the screen")
+  Assert.isTrue(changedPixels(covered, revealed, 176, 191) > 0, "the bottom reveal bar leaves the screen")
+end
+
 return suite

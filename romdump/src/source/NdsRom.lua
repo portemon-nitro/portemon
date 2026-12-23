@@ -1,147 +1,166 @@
--- Validates a supported Nintendo DS ROM and exposes its project-facing map.
--- Generic cartridge parsing is owned by libs.nds; this wrapper owns supported
--- version identity, cache destinations, and RomSource lifetime.
+-- Supported-cartridge facade over native inspection: version identity
+-- from the catalog owner plus bounded native cartridge/file/overlay
+-- queries over one verified source. No cartridge parsing remains in Lua;
+-- the facade retains only the verified source and the detached
+-- cartridge projection, released exactly once.
 
 local Errors = require("libs.errors.src.Errors")
-local Cartridge = require("libs.nds.src.rom.Cartridge")
 local GameVersion = require("romdump.src.source.GameVersion")
-local OverlayCompression = require("libs.nds.src.rom.OverlayCompression")
 
-local COMPRESSED_SIZE_BITS = 24
-
+---@class NdsRom
+---@field _source RomSource retained verified source facade
+---@field _versionInfo table<string, unknown> matched catalog record
+---@field _cartridge table<string, unknown>? detached cartridge projection
+---@field _released boolean
+---@field size fun(self: NdsRom): integer
+---@field header fun(self: NdsRom): table<string, unknown>
+---@field fatCount fun(self: NdsRom): integer
+---@field versionInfo fun(self: NdsRom): table<string, unknown>
+---@field arm9Overlays fun(self: NdsRom): table<string, unknown>[]
+---@field arm7Overlays fun(self: NdsRom): table<string, unknown>[]
+---@field fileMap fun(self: NdsRom): table<integer, table<string, unknown>>
+---@field nitroFs fun(self: NdsRom): table<string, unknown>
+---@field readFatFile fun(self: NdsRom, fileId: integer): love.Data?, Errors.Error?
+---@field overlayInfo fun(self: NdsRom, cpu: string, overlayId: integer): table<string, unknown>?, Errors.Error?
+---@field readOverlay fun(self: NdsRom, cpu: string, overlayId: integer): love.Data?, table<string, unknown>?, Errors.Error?
+---@field release fun(self: NdsRom)
 local NdsRom = {}
 NdsRom.__index = NdsRom
 
-function NdsRom._parse(source, versions)
-  local header = Cartridge.readHeader(source)
-  local romSize = source:size()
+local COMPRESSED_SIZE_BITS = 24
 
-  -- Friendly early size check when the game code is recognized. Not a
-  -- substitute for SHA-1, which is authoritative.
-  local byCode = versions.forGameCode(header.gameCode)
-  if byCode and byCode.expectedSize and byCode.expectedSize ~= romSize then
-    Errors.raise(
-      "NDS_SIZE_MISMATCH",
-      "ROM size " .. romSize .. " does not match expected " .. byCode.expectedSize .. " for " .. header.gameCode,
-      { size = romSize, expectedSize = byCode.expectedSize, gameCode = header.gameCode }
-    )
-  end
-
+local function resolveVersionInfo(source, versions)
   local sha1 = source:sha1()
-  local versionInfo = versions.forSha1(sha1)
-  if not versionInfo then
-    Errors.raise(
-      "NDS_UNKNOWN_ROM",
-      "no supported version matches SHA-1 " .. sha1 .. " (patched, modified, overdumped, or unsupported)",
-      { sha1 = sha1, gameCode = header.gameCode }
-    )
+  local info
+  if type(versions.forSha1) == "function" then
+    info = versions.forSha1(sha1)
   end
-  if versionInfo.gameCode ~= header.gameCode then
-    Errors.raise(
-      "NDS_GAME_CODE_MISMATCH",
-      "header game code " .. header.gameCode .. " does not match " .. versionInfo.gameCode .. " for the matched version",
-      { headerGameCode = header.gameCode, versionGameCode = versionInfo.gameCode, sha1 = sha1 }
-    )
+  if info == nil and type(versions.VERSIONS) == "table" then
+    info = versions.VERSIONS[source:descriptor().versionId]
+    if info ~= nil and info.sha1 ~= sha1 then
+      info = nil
+    end
   end
-
-  local cartridge = Cartridge.parse(source, header)
-  return setmetatable({
-    _source = source,
-    _versionInfo = versionInfo,
-    _cartridge = cartridge,
-  }, NdsRom)
+  return info
 end
 
+---@param source RomSource verified source facade
+---@param versions table<string, unknown>|nil catalog owner (default GameVersion)
+---@return NdsRom?
+---@return Errors.Error?
 function NdsRom.open(source, versions)
   versions = versions or GameVersion
-  local ok, result = pcall(NdsRom._parse, source, versions)
-  if ok then
-    return result
+  assert(source ~= nil and type(source.inspect) == "function", "NdsRom.open requires a verified source facade")
+  local versionInfo = resolveVersionInfo(source, versions)
+  if versionInfo == nil then
+    return nil,
+      Errors.new("NDS_UNKNOWN_ROM", "no supported version matches SHA-1 " .. source:sha1(), { sha1 = source:sha1() })
   end
-  if Errors.is(result) then
-    return nil, result
+  local rom = setmetatable({
+    _source = source,
+    _versionInfo = versionInfo,
+    _cartridge = nil,
+    _released = false,
+  }, NdsRom)
+  local cartridge, cartridgeErr = rom:_cartridgeProjection()
+  if cartridge == nil then
+    return nil, cartridgeErr
   end
-  error(result)
+  local header = cartridge.header
+  if versionInfo.gameCode ~= nil and header ~= nil and header.gameCode ~= versionInfo.gameCode then
+    return nil,
+      Errors.new("NDS_GAME_CODE_MISMATCH", "header game code does not match the matched version", {
+        headerGameCode = header.gameCode,
+        versionGameCode = versionInfo.gameCode,
+      })
+  end
+  return rom
+end
+
+function NdsRom:_cartridgeProjection()
+  if self._cartridge ~= nil then
+    return self._cartridge
+  end
+  local result, err = self._source:inspect({ kind = "cartridge" })
+  if result == nil then
+    return nil, err
+  end
+  self._cartridge = result
+  return result
 end
 
 function NdsRom:size()
-  return self._cartridge:size()
+  return self._source:size()
 end
 
 function NdsRom:header()
-  return self._cartridge:header()
-end
-
-function NdsRom:nitroFs()
-  return self._cartridge:nitroFs()
-end
-
-function NdsRom:arm9Overlays()
-  return self._cartridge:arm9Overlays()
-end
-
-function NdsRom:arm7Overlays()
-  return self._cartridge:arm7Overlays()
+  return self:_cartridgeProjection().header
 end
 
 function NdsRom:fatCount()
-  return self._cartridge:fatCount()
+  return #(self:_cartridgeProjection().files or {})
 end
 
 function NdsRom:versionInfo()
   return self._versionInfo
 end
 
-function NdsRom:read(offset, length)
-  return self._cartridge:read(offset, length)
+function NdsRom:arm9Overlays()
+  return self:_cartridgeProjection().arm9Overlays or {}
 end
 
-function NdsRom:readFatFile(fileId)
-  return self._cartridge:readFatFile(fileId)
+function NdsRom:arm7Overlays()
+  return self:_cartridgeProjection().arm7Overlays or {}
 end
 
--- Assign exactly one cache destination to every FAT entry, in the priority
--- order FNT name > arm9 overlay > arm7 overlay > unmapped.
+-- Zero-based destination map over the cartridge files, preserving the
+-- established dest shape (fileId/offset/size/kind/path/overlayId).
 function NdsRom:fileMap()
-  local overlayByFileId = {}
-  for _, ov in ipairs(self:arm9Overlays()) do
-    overlayByFileId[ov.fileId] = { kind = "overlay9", overlayId = ov.overlayId }
-  end
-  for _, ov in ipairs(self:arm7Overlays()) do
-    if overlayByFileId[ov.fileId] == nil then
-      overlayByFileId[ov.fileId] = { kind = "overlay7", overlayId = ov.overlayId }
+  local map = {}
+  for _, row in ipairs(self:_cartridgeProjection().files or {}) do
+    local dest = {
+      fileId = row.fileId,
+      offset = row.offset,
+      startOffset = row.offset,
+      size = row.size,
+      kind = row.kind,
+      path = row.path,
+      overlayId = row.overlayId,
+    }
+    if row.kind == "nitrofs" then
+      dest.sourcePath = row.path:match("^romfs/(.+)$") or row.path
     end
-  end
-
-  local named = self:nitroFs().byFileId
-  local map, seen = {}, {}
-  for fileId = 0, self:fatCount() - 1 do
-    local entry = self._cartridge:fatFileInfo(fileId)
-    local dest = { fileId = fileId, offset = entry.startOffset, size = entry.size }
-    local sourcePath = named[fileId]
-    local overlay = overlayByFileId[fileId]
-    if sourcePath then
-      dest.kind = "nitrofs"
-      dest.sourcePath = sourcePath
-      dest.path = "romfs/" .. sourcePath
-    elseif overlay then
-      dest.kind = overlay.kind
-      dest.overlayId = overlay.overlayId
-      dest.path = "system/" .. overlay.kind .. "/overlay_" .. overlay.overlayId .. ".bin"
-    else
-      dest.kind = "unmapped"
-      dest.path = "system/unmapped/file_" .. fileId .. ".bin"
-    end
-    assert(not seen[dest.path], "duplicate cache destination: " .. dest.path)
-    seen[dest.path] = true
-    map[fileId] = dest
+    map[row.fileId] = dest
   end
   return map
 end
 
--- Direct source-facing overlay-table lookup, normalized to the same flag
--- convention as RomFs:overlayInfo, for callers that read overlays straight
--- from the cartridge rather than through the imported cache.
+function NdsRom:nitroFs()
+  local byFileId, named = {}, 0
+  for fileId, dest in pairs(self:fileMap()) do
+    if dest.sourcePath ~= nil then
+      byFileId[fileId] = dest.sourcePath
+      named = named + 1
+    end
+  end
+  return { byFileId = byFileId, namedFileCount = named }
+end
+
+---@param fileId integer zero-based FAT id
+---@return love.Data?
+---@return Errors.Error?
+function NdsRom:readFatFile(fileId)
+  local result, err = self._source:inspect({ kind = "file", fileId = fileId })
+  if result == nil then
+    return nil, err
+  end
+  return result.bytes
+end
+
+---@param cpu string "arm9"|"arm7"
+---@param overlayId integer
+---@return table<string, unknown>?
+---@return Errors.Error?
 function NdsRom:overlayInfo(cpu, overlayId)
   local overlays
   if cpu == "arm9" then
@@ -150,11 +169,10 @@ function NdsRom:overlayInfo(cpu, overlayId)
     overlays = self:arm7Overlays()
   else
     return nil,
-      Errors.new(
-        "NDS_OVERLAY_UNKNOWN_CPU",
-        "unknown overlay CPU " .. tostring(cpu),
-        { cpu = cpu, overlayId = overlayId }
-      )
+      Errors.new("NDS_OVERLAY_UNKNOWN_CPU", "unknown overlay CPU " .. tostring(cpu), {
+        cpu = cpu,
+        overlayId = overlayId,
+      })
   end
   for _, entry in ipairs(overlays) do
     if entry.overlayId == overlayId then
@@ -174,33 +192,38 @@ function NdsRom:overlayInfo(cpu, overlayId)
     end
   end
   return nil,
-    Errors.new(
-      "NDS_OVERLAY_UNKNOWN_ID",
-      "no " .. cpu .. " overlay for overlayId " .. tostring(overlayId),
-      { cpu = cpu, overlayId = overlayId }
-    )
+    Errors.new("NDS_OVERLAY_UNKNOWN_ID", "no " .. cpu .. " overlay for overlayId " .. tostring(overlayId), {
+      cpu = cpu,
+      overlayId = overlayId,
+    })
 end
 
--- Direct source-facing overlay read: FAT bytes plus, when the overlay-table
--- flags mark it compressed, the existing backwards-LZ codec.
+---@param cpu string "arm9"|"arm7"
+---@param overlayId integer
+---@return love.Data?
+---@return table<string, unknown>?
+---@return Errors.Error?
 function NdsRom:readOverlay(cpu, overlayId)
-  local info, err = self:overlayInfo(cpu, overlayId)
-  if not info then
-    return nil, err
+  local info, infoErr = self:overlayInfo(cpu, overlayId)
+  if info == nil then
+    return nil, nil, infoErr
   end
-  local bytes = self:readFatFile(info.fileId)
-  if info.isCompressed then
-    local decoded, decodeErr = OverlayCompression.decode(bytes, info.ramSize)
-    if not decoded then
-      return nil, decodeErr
-    end
-    bytes = decoded
+  local result, err = self._source:inspect({ kind = "overlay", cpu = cpu, overlayId = overlayId })
+  if result == nil then
+    return nil, nil, err
   end
-  return bytes, info
+  return result.bytes, info
 end
 
 function NdsRom:release()
-  self._source:release()
+  if self._released then
+    return
+  end
+  self._released = true
+  if self._source ~= nil then
+    self._source:release()
+    self._source = nil
+  end
 end
 
 return NdsRom

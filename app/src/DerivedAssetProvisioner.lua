@@ -12,14 +12,17 @@ local Errors = require("libs.errors.src.Errors")
 ---@class DerivedAssetProvisionerOptions
 ---@field service CacheService process-owned cache service, borrowed
 ---@field versionId string selected game version
----@field development boolean? development producer mode for the selection
----@field developmentRepositoryRoot string? present in development mode
 
 ---@class DerivedAssetProvisioner
 ---@field service CacheService process-owned cache service, borrowed
 ---@field epoch integer controller epoch borrowed for this selection
 ---@field retired boolean
 ---@field host table<string, function>?
+---@field gameHost fun(self: DerivedAssetProvisioner): table<string, function>
+---@field getCacheFs fun(self: DerivedAssetProvisioner): table<string, unknown>?
+---@field generationId fun(self: DerivedAssetProvisioner): string?
+---@field startBackgroundWarmup fun(self: DerivedAssetProvisioner)
+---@field dispose fun(self: DerivedAssetProvisioner)
 local DerivedAssetProvisioner = {}
 DerivedAssetProvisioner.__index = DerivedAssetProvisioner
 
@@ -43,11 +46,7 @@ function DerivedAssetProvisioner.new(options)
   assert(type(service.select) == "function", "provisioner service cannot select generations")
   assert(type(service.request) == "function", "provisioner service cannot request artifacts")
   assert(type(service.observe) == "function", "provisioner service cannot observe readiness")
-  local selectOptions = { versionId = options.versionId, development = options.development == true }
-  if options.developmentRepositoryRoot ~= nil then
-    selectOptions.repositoryRoot = options.developmentRepositoryRoot
-  end
-  local epoch = service:select(selectOptions)
+  local epoch = service:select({ versionId = options.versionId })
   assert(type(epoch) == "number" and epoch % 1 == 0 and epoch >= 1, "cache controller refused the selection")
   local self = setmetatable({ service = service, epoch = epoch, retired = false, host = nil }, DerivedAssetProvisioner)
   local function guard()

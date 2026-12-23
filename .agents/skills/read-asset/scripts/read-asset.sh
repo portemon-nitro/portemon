@@ -52,12 +52,12 @@ fi
 source scripts/lib/dev.sh
 
 if [[ -n "$rom_source" ]]; then
-  probe="$(scripts/lib/love.sh romdump/ --probe-rom "$rom_source")"
+  probe="$(scripts/lib/love.sh romdump/ --probe-rom "$rom_source" --dev)"
   if ! grep -Fxq -- "version=$version" <<< "$probe"; then
     echo "read-asset: ROM does not match requested version $version" >&2
     exit 2
   fi
-  scripts/lib/love.sh romdump/ --import-rom "$rom_source"
+  scripts/lib/love.sh romdump/ --import-rom "$rom_source" --dev
 fi
 
 prepare=(--prepare-cache --dev --version "$version" --require "$requirement")

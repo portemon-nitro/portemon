@@ -3,7 +3,7 @@
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local BagCache = require("libs.assets.src.BagCache")
 local BagAssetSchema = require("libs.assets.src.BagAssetSchema")
-local BagPresentationCompiler = require("romdump.src.digest.ui.BagPresentationCompiler")
+local BagPresentationCompiler = require("romdump.src.build.recipes.support.BagPresentationCompiler")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local BagSources = require("romdump.src.config.BagSources")
 local FieldMessages = require("romdump.src.config.FieldMessages")
@@ -31,7 +31,7 @@ end
 -- manifest/provenance/marker emitted by the emit.bundle root.
 
 local function bagMember(path, memberId)
-  return { kind = "narc_member", path = path, memberId = memberId }
+  return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
 end
 
 local function bagLowerCopies(pocketSlot)
@@ -334,6 +334,15 @@ local function bagFamilies(version)
       }
     end
     composeFamily("bag.tabs-" .. pocket, 256, 32, tabLayers, assetDir .. "/tabs-" .. pocket .. ".g4im")
+    if pocket == "items" or pocket == "berries" then
+      composeFamily(
+        "bag.tabs-single-" .. pocket,
+        256,
+        32,
+        { tabLayers[state.slot + 1] },
+        assetDir .. "/tabs-single-" .. pocket .. ".g4im"
+      )
+    end
   end
   local function spriteFamily(name, selector, imageName, paletteOverride)
     add({
@@ -528,9 +537,10 @@ local BAG_ITEM_SUBSTITUTION = FieldMessageText.STRVAR_1 + 8
 local BAG_QUANTITY_SUBSTITUTION = FieldMessageText.STRVAR_1 + 52
 local BAG_QUANTITY_SUBSTITUTION_ALIAS = FieldMessageText.STRVAR_1 + 51
 local BAG_SALE_TOTAL_SUBSTITUTION = FieldMessageText.STRVAR_1 + 55
+local BAG_MOVE_SUBSTITUTION = FieldMessageText.STRVAR_1 + 6
 
 local function buildBagFinalize(results, romSha1)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   -- Fact rows are zipped by role below; their sources are recipe-side
   -- only, so the builder passes empty paths.
   local function resultOf(name)
@@ -654,8 +664,14 @@ local function buildBagFinalize(results, romSha1)
         break
       elseif token.kind == "glyph" then
         pending[#pending + 1] = token.text
-      elseif token.kind == "line_break" then
+      elseif token.kind == "line_break" or token.kind == "page_break" or token.kind == "prompt_break" then
         pending[#pending + 1] = "\n"
+      elseif token.kind == "pause" or token.kind == "printer_callback" then
+        -- Timed message waits are owned by the controller acknowledgement;
+        -- they never split the surrounding printable text.
+      elseif token.kind == "substitution" and token.control == BAG_MOVE_SUBSTITUTION then
+        flush()
+        segments[#segments + 1] = { kind = "move" }
       elseif token.kind == "substitution" and token.control == BAG_ITEM_SUBSTITUTION then
         flush()
         segments[#segments + 1] = { kind = "item" }
@@ -684,6 +700,15 @@ local function buildBagFinalize(results, romSha1)
   text.tossConfirm = lowerTemplate(BagSources.messages.templates.tossConfirm, "template:tossConfirm")
   text.tossResult = lowerTemplate(BagSources.messages.templates.tossResult, "template:tossResult")
   text.selectedItem = lowerTemplate(BagSources.messages.templates.selectedItem, "template:selectedItem")
+  text.tmBoot = lowerTemplate(BagSources.messages.templates.tmBoot, "template:tmBoot")
+  text.hmBoot = lowerTemplate(BagSources.messages.templates.hmBoot, "template:hmBoot")
+  text.teachConfirm = lowerTemplate(BagSources.messages.templates.teachConfirm, "template:teachConfirm")
+  text.berryPotsCannotChoose =
+    lowerTemplate(BagSources.messages.templates.berryPotsCannotChoose, "template:berryPotsCannotChoose")
+  text.escapeRopeHaveFollower =
+    lowerTemplate(BagSources.messages.templates.escapeRopeHaveFollower, "template:escapeRopeHaveFollower")
+  text.escapeRopeNotNow = lowerTemplate(BagSources.messages.templates.escapeRopeNotNow, "template:escapeRopeNotNow")
+  text.escapeRopeNotHere = lowerTemplate(BagSources.messages.templates.escapeRopeNotHere, "template:escapeRopeNotHere")
   local saleMessages = {
     notSellable = lowerTemplate(BagSources.messages.templates.saleNotSellable, "template:saleNotSellable"),
     quantity = lowerTemplate(BagSources.messages.templates.saleQuantity, "template:saleQuantity"),
@@ -799,8 +824,13 @@ local function buildBagFinalize(results, romSha1)
     }
   end
   local strips = {}
+  local singlePocketStrips = {}
   for _, state in ipairs(BagSources.hero.states) do
     strips[state.pocket] = composeVisual("bag.tabs-" .. state.pocket, "tabs-" .. state.pocket)
+    if state.pocket == "items" or state.pocket == "berries" then
+      singlePocketStrips[state.pocket] =
+        composeVisual("bag.tabs-single-" .. state.pocket, "tabs-single-" .. state.pocket)
+    end
   end
   local actionFace = spriteVisual("bag.sprite-action-face", "action-face-frame-1")
   local quantityConfirm = spriteVisual("bag.sprite-quantity-confirm", "quantity-confirm-frame-1")
@@ -872,7 +902,7 @@ local function buildBagFinalize(results, romSha1)
     },
     interactive = {
       backgrounds = backgrounds,
-      pocketTabs = { rects = geometry.tabs, strips = strips },
+      pocketTabs = { rects = geometry.tabs, strips = strips, singlePocketStrips = singlePocketStrips },
       itemSlots = {
         slots = geometry.slots,
         registration = {

@@ -4,7 +4,7 @@
 -- libs/assets FieldLightProfile.
 
 local Assert = require("tests.support.Assert")
-local HgssFieldLightProfile = require("romdump.src.digest.field.HgssFieldLightProfile")
+local HgssFieldLightProfile = require("tests.support.HgssFieldLightProfile")
 
 local T = {}
 

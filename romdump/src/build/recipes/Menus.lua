@@ -8,6 +8,14 @@ local Bag = require("romdump.src.build.recipes.menus.Bag")
 local MoveIcons = require("romdump.src.build.recipes.menus.MoveIcons")
 local Apricorn = require("romdump.src.build.recipes.menus.Apricorn")
 local Bank = require("romdump.src.build.recipes.menus.Bank")
+local AlphInscription = require("romdump.src.build.recipes.menus.AlphInscription")
+local AlphPuzzle = require("romdump.src.build.recipes.menus.AlphPuzzle")
+local BerryPots = require("romdump.src.build.recipes.menus.BerryPots")
+local BugContestSwap = require("romdump.src.build.recipes.menus.BugContestSwap")
+local UnownReport = require("romdump.src.build.recipes.menus.UnownReport")
+local VoltorbFlip = require("romdump.src.build.recipes.menus.VoltorbFlip")
+local SafariObjectModels = require("romdump.src.build.recipes.menus.SafariObjectModels")
+local Pokewalker = require("romdump.src.build.recipes.menus.Pokewalker")
 local Mart = require("romdump.src.build.recipes.menus.Mart")
 local Party = require("romdump.src.build.recipes.menus.Party")
 local EasyChat = require("romdump.src.build.recipes.menus.EasyChat")
@@ -43,6 +51,31 @@ Menus.buildApricornFinalize = Apricorn.buildApricornFinalize
 local bankFamilies = Bank.families
 Menus.buildBankFinalize = Bank.buildBankFinalize
 
+local alphInscriptionFamilies = AlphInscription.families
+Menus.buildAlphInscriptionFinalize = AlphInscription.buildAlphInscriptionFinalize
+
+local alphPuzzleFamilies = AlphPuzzle.families
+Menus.buildAlphPuzzleFinalize = AlphPuzzle.buildAlphPuzzleFinalize
+
+local berryPotsFamilies = BerryPots.families
+Menus.buildBerryPotsFinalize = BerryPots.buildBerryPotsFinalize
+
+local bugContestSwapFamilies = BugContestSwap.families
+Menus.buildBugContestSwapFinalize = BugContestSwap.buildBugContestSwapFinalize
+
+local unownReportFamilies = UnownReport.families
+Menus.buildUnownReportFinalize = UnownReport.buildUnownReportFinalize
+
+local voltorbFlipFamilies = VoltorbFlip.families
+Menus.buildVoltorbFlipFinalize = VoltorbFlip.buildVoltorbFlipFinalize
+
+local safariObjectModelsFamilies = SafariObjectModels.families
+Menus.buildSafariObjectModelsFinalize = SafariObjectModels.buildSafariObjectModelsFinalize
+
+local pokewalkerFamilies = Pokewalker.families
+Menus.buildPokewalkerFinalize = Pokewalker.buildPokewalkerFinalize
+Menus.pokewalkerFingerprintSelections = Pokewalker.fingerprintSelections
+
 local martFamilies = Mart.families
 Menus.buildMartFinalize = Mart.buildMartFinalize
 
@@ -76,6 +109,30 @@ function Menus.families(version)
     families[#families + 1] = family
   end
   for _, family in ipairs(bankFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(alphInscriptionFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(alphPuzzleFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(berryPotsFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(bugContestSwapFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(unownReportFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(voltorbFlipFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(safariObjectModelsFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(pokewalkerFamilies(version)) do
     families[#families + 1] = family
   end
   for _, family in ipairs(mart) do

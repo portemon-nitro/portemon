@@ -54,6 +54,9 @@ T.tests["draws each live healing model at its world position and releases it"] =
   local ok, err = pcall(function()
     local Renderer = require("libs.hgss.src.presentation.PokemonCenterHealRenderer")
     local pool = {
+      admit = function(_, fn)
+        return fn()
+      end,
       build = function(_, fn)
         fn()
       end,

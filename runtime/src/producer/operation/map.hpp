@@ -30,6 +30,7 @@ struct FieldCellOperation final {
     std::array<std::string, 13> source_paths;
     std::vector<SourceMapRecord> map_catalog;
     std::optional<StarterLabSelection> starter_lab;
+    std::vector<std::uint32_t> terminal_model_members;
     SelectorIdOutput cell;
     SelectorIdOutput collision;
     SelectorIdOutput terrain;
@@ -255,6 +256,12 @@ struct SourceCellDescriptor final {
     std::uint32_t altitude;
     std::uint32_t land_data_member_id;
     std::uint32_t area_data_member_id;
+    // A headerless matrix shared by several logical maps carries no
+    // intrinsic logical map; the active map owns the cell at runtime.
+    bool headerless = false;
+    // Safari alternate descriptors (matrix 212 only): the area type
+    // whose substituted land member this variant compiles against.
+    std::optional<std::uint32_t> area_type;
     friend bool operator==(const SourceCellDescriptor&, const SourceCellDescriptor&) = default;
 };
 
@@ -263,6 +270,7 @@ struct SourceCellMatrix final {
     std::uint32_t width;
     std::uint32_t height;
     std::vector<SourceCellDescriptor> cells;
+    std::vector<SourceCellDescriptor> safari_variants;
     friend bool operator==(const SourceCellMatrix&, const SourceCellMatrix&) = default;
 };
 

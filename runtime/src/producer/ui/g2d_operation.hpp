@@ -31,6 +31,9 @@ decode_g2d_cell(const InputValue& sources, const InputValue& parameters, const I
 [[nodiscard]] Result<Operation> decode_g2d_animation(const InputValue& sources,
                                                      const InputValue& parameters,
                                                      const InputValue& outputs);
+[[nodiscard]] Result<Operation> decode_g2d_column_frames(const InputValue& sources,
+                                                         const InputValue& parameters,
+                                                         const InputValue& outputs);
 [[nodiscard]] Result<Operation> decode_g2d_palette(const InputValue& sources,
                                                    const InputValue& parameters,
                                                    const InputValue& outputs);
@@ -59,6 +62,9 @@ validate_g2d_cell_bank_result(const G2dCellBankOperation& bank_operation,
                               const OperationResult& result);
 [[nodiscard]] Result<std::monostate>
 validate_g2d_tiles_result(const G2dTilesOperation& tiles_operation, const OperationResult& result);
+[[nodiscard]] Result<std::monostate>
+validate_g2d_column_frames_result(const G2dColumnFramesOperation& column_operation,
+                                  const OperationResult& result);
 [[nodiscard]] Result<std::monostate>
 validate_g2d_animation_result(const G2dAnimationOperation& animation_operation,
                               const OperationResult& result);
@@ -125,6 +131,9 @@ execute_g2d_archive_scan(const G2dArchiveScanOperation& scan_operation,
 execute_g2d_animation(const G2dAnimationOperation& animation_operation,
                       OperationExecutionContext context);
 [[nodiscard]] Result<PreparedArtifact>
+execute_g2d_column_frames(const G2dColumnFramesOperation& column_operation,
+                          OperationExecutionContext context);
+[[nodiscard]] Result<PreparedArtifact>
 execute_g2d_animation_metadata(const G2dAnimationMetadataOperation& metadata_operation,
                                OperationExecutionContext context);
 [[nodiscard]] Result<PreparedArtifact>
@@ -145,6 +154,8 @@ execute_g2d_resdat_validate(const ResdatValidateOperation& resdat_operation,
                                                           OperationExecutionContext context);
 
 [[nodiscard]] bool valid_g2d_animation_configuration(const G2dAnimationOperation& configuration);
+[[nodiscard]] bool
+valid_g2d_column_frames_configuration(const G2dColumnFramesOperation& configuration);
 [[nodiscard]] bool valid_g2d_palette_configuration(const G2dPaletteOperation& configuration);
 [[nodiscard]] bool
 valid_g2d_animation_metadata_configuration(const G2dAnimationMetadataOperation& configuration);
@@ -172,6 +183,8 @@ void hash_g2d_archive_scan_configuration(codec::Sha256& producer_context,
                                          const G2dArchiveScanOperation& configuration);
 void hash_g2d_tiles_configuration(codec::Sha256& producer_context,
                                   const G2dTilesOperation& configuration);
+void hash_g2d_column_frames_configuration(codec::Sha256& producer_context,
+                                          const G2dColumnFramesOperation& configuration);
 void hash_g2d_animation_configuration(codec::Sha256& producer_context,
                                       const G2dAnimationOperation& configuration);
 void hash_g2d_resdat_frames_configuration(codec::Sha256& producer_context,

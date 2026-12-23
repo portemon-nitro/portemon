@@ -78,7 +78,7 @@ local function awaitSource(ticket)
 end
 
 local function nativeNarc(bytes)
-  return bytes:sub(1, 4) .. string.char(0xFF, 0xFE) .. bytes:sub(7)
+  return bytes:sub(1, 4) .. string.char(0xFE, 0xFF) .. bytes:sub(7)
 end
 
 local function initMemberBytes()
@@ -140,7 +140,8 @@ local function openOracleRom(bytes)
   local RomSource = require("romdump.src.source.RomSource")
   local RomFs = require("romdump.src.source.RomFs")
   local GameVersion = require("romdump.src.source.GameVersion")
-  local source = RomSource.fromString(bytes, "synthetic-newgame-init")
+  local producer = require("portemon.runtime").newProducer()
+  local source = RomSource.fromString(bytes, "synthetic-newgame-init", producer)
   local sha1 = source:sha1()
   local version = { id = "heartgold", sha1 = sha1, gameCode = "IPKE", expectedSize = #bytes }
   local oldForSha1, oldForGameCode = GameVersion.forSha1, GameVersion.forGameCode
@@ -179,7 +180,7 @@ end
 function T.new_game_init_recipe_publishes_the_oracle_initializer_and_marker()
   local ProductionPlan = require("romdump.src.build.ProductionPlan")
   local NewGameInitCache = require("libs.assets.src.newgame.NewGameInitCache")
-  local NewGameInitCompiler = require("romdump.src.digest.newgame.NewGameInitCompiler")
+  local NewGameInitCompiler = require("romdump.src.build.recipes.support.NewGameInitCompiler")
   local romBytes, meta = syntheticRom()
   local oracleFs, sha1 = openOracleRom(romBytes)
   local oracle = assert(NewGameInitCompiler.compileFromRom(oracleFs))
@@ -283,6 +284,7 @@ function T.production_plan_registers_the_new_game_init_recipe()
     kind = "narc_member",
     path = HgssArchives.resolve("field_scripts", "heartgold").path,
     memberId = 149,
+    lz10 = "auto",
   }, "the selection names the standard-init member")
 end
 

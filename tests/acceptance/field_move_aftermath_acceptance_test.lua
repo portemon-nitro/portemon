@@ -13,7 +13,7 @@ local FakeAudioOutput = require("tests.acceptance.support.FakeAudioOutput")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 local PlayerProgression = require("libs.hgss.src.save.PlayerProgression")
 local ScriptIdentity = require("libs.assets.src.ScriptIdentity")
 

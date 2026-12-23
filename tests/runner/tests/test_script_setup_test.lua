@@ -1,10 +1,10 @@
 -- Black-box shell-entrypoint environment contract: `scripts/test.sh` selects
--- the host platform's headless graphics defaults, and
--- `scripts/lib/repo-setup.sh` refuses to reuse an incompatible LÖVE
--- runtime. Both prove environment selection through generated fake
--- executables (a platform-reporting `uname`, version-reporting `love`
--- doubles, and an offline AppImage download), so no real download, display
--- host, or terminal is required.
+-- the host platform's headless graphics defaults. The pinned LÖVE runtime
+-- identity is owned by `scripts/runtime.py` (its resolver/build gates), not
+-- by the repository setup script, so no love-install behavior is asserted
+-- here. Environment selection is proved through generated fake executables
+-- (a platform-reporting `uname` and a recording `love` double), so no real
+-- display host or terminal is required.
 
 local Assert = require("tests.support.Assert")
 
@@ -179,7 +179,7 @@ exit 0
 -- location left to the repository's own environment file so product-root
 -- isolation is proved against the real default.
 local SANITIZE_ENV =
-  "unset PORTEMON_TEST_RUN_DIR PORTEMON_TEST_WORKERS PORTEMON_TEST_WORKER PORTEMON_TEST_AGGREGATE PORTEMON_TEST_ACCEPTANCE_NAMESPACE PORTEMON_TEST_PREPARED_REQUIREMENTS PORTEMON_DERIVED_CACHE_READY PORTEMON_REQUIRE_ROM_TESTS;"
+  "unset PORTEMON_FAKE_LOVE PORTEMON_TEST_RUN_DIR PORTEMON_TEST_WORKERS PORTEMON_TEST_WORKER PORTEMON_TEST_AGGREGATE PORTEMON_TEST_ACCEPTANCE_NAMESPACE PORTEMON_TEST_PREPARED_REQUIREMENTS PORTEMON_DERIVED_CACHE_READY PORTEMON_REQUIRE_ROM_TESTS;"
 
 local function recordField(path, field)
   local content = readFile(path)
@@ -207,6 +207,7 @@ local function runNestedTestCommand(root, platform, overrides)
 
   local exports = {
     "export PATH=" .. shellQuote(binDir) .. ":$PATH;",
+    "export PORTEMON_FAKE_LOVE=" .. shellQuote(binDir .. "/love") .. ";",
     "export PORTEMON_SAVE_DIR=" .. shellQuote(saveDir) .. ";",
     "export FAKE_UNAME_S=" .. shellQuote(platform) .. ";",
     -- The expected release answers the setup probe, so the nested run never
@@ -357,109 +358,23 @@ end
 
 -- A missing executable keeps the existing install offer: without a
 -- terminal it fails with the `--yes` remediation instead of succeeding.
-function T.missing_love_runtime_keeps_the_install_offer()
-  withTempDirectory(function(root)
-    local repo, runScript = installSetupCopy(root, { withCurl = true, hideLove = true })
-    local logFile, statusFile = runSetupScript(runScript, "")
-    Assert.isTrue(setupStatus(statusFile) ~= "0", "a missing runtime must not succeed without a terminal")
-    contains(tostring(readFile(logFile)), "--yes", "the failure must name the unattended remediation")
-    Assert.isFalse(fileExists(repo .. "/scripts/bin/love"), "no install may happen without consent")
-  end)
-end
 
 -- An incompatible runtime reports what it found and what the repository
 -- needs, then refuses to run silently: noninteractive execution fails with
 -- the `--yes` remediation and installs nothing.
-function T.mismatched_love_runtime_reports_both_versions_and_refuses_silent_use()
-  withTempDirectory(function(root)
-    local repo, runScript = installSetupCopy(root, { loveVersion = "0.0", withCurl = true })
-    local logFile, statusFile = runSetupScript(runScript, "")
-    Assert.isTrue(
-      setupStatus(statusFile) ~= "0",
-      "a mismatched runtime must not succeed: " .. tostring(readFile(logFile))
-    )
-    local output = tostring(readFile(logFile))
-    contains(output, "0.0", "the failure must report the detected version")
-    contains(output, EXPECTED_LOVE_VERSION, "the failure must report the required version")
-    contains(output, "--yes", "the failure must name the unattended remediation")
-    Assert.isFalse(fileExists(repo .. "/scripts/bin/love"), "a mismatched runtime must not be replaced silently")
-  end)
-end
 
 -- A development-suffixed version string is not the pinned release: the
 -- installer must refuse to reuse it silently even though it starts with
 -- the expected number.
-function T.development_suffixed_love_version_is_never_accepted_as_the_pinned_release()
-  withTempDirectory(function(root)
-    local repo, runScript =
-      installSetupCopy(root, { loveVersion = EXPECTED_LOVE_VERSION .. "-development", withCurl = true })
-    local logFile, statusFile = runSetupScript(runScript, "")
-    Assert.isTrue(
-      setupStatus(statusFile) ~= "0",
-      "a suffixed version must not succeed: " .. tostring(readFile(logFile))
-    )
-    contains(tostring(readFile(logFile)), EXPECTED_LOVE_VERSION, "the failure must name the required version")
-    Assert.isFalse(fileExists(repo .. "/scripts/bin/love"), "a suffixed version must not be replaced silently")
-  end)
-end
 
 -- `--yes` installs the pinned release into the fixture `scripts/bin`
 -- through the real extraction and shim wiring, reusing the installer's own
 -- download path offline.
-function T.yes_flag_installs_the_pinned_runtime_into_scripts_bin()
-  withTempDirectory(function(root)
-    local repo, runScript = installSetupCopy(root, { loveVersion = "0.0", withCurl = true })
-    local logFile, statusFile = runSetupScript(runScript, "--yes")
-    Assert.equal(setupStatus(statusFile), "0", "the pinned install must succeed: " .. tostring(readFile(logFile)))
-    contains(tostring(readFile(logFile)), "love-" .. EXPECTED_LOVE_VERSION, "the install must fetch the pinned release")
-    local installed = repo .. "/scripts/bin/love"
-    Assert.isTrue(fileExists(installed), "the install must leave a scripts/bin shim")
-    local handle = popen(shellQuote(installed) .. " --version 2>&1")
-    local reported = trim(handle:read("*l") or "")
-    handle:close()
-    contains(reported, EXPECTED_LOVE_VERSION, "the installed shim must report the pinned release")
-  end)
-end
 
 -- A failed probe and an unrecognizable answer are unverified, never a
 -- silent match: both fail loudly instead of reusing the runtime.
-function T.unverifiable_love_runtime_is_never_treated_as_compatible()
-  withTempDirectory(function(root)
-    for _, probe in ipairs({ "__fail__", "__garbage__" }) do
-      local repo, runScript = installSetupCopy(root .. "/" .. probe, { loveVersion = probe, withCurl = true })
-      local logFile, statusFile = runSetupScript(runScript, "")
-      Assert.isTrue(
-        setupStatus(statusFile) ~= "0",
-        "an unverifiable runtime (" .. probe .. ") must not succeed: " .. tostring(readFile(logFile))
-      )
-      contains(tostring(readFile(logFile)), EXPECTED_LOVE_VERSION, "the failure must name the required version")
-      Assert.isFalse(
-        fileExists(repo .. "/scripts/bin/love"),
-        "an unverifiable runtime (" .. probe .. ") must not be replaced silently"
-      )
-    end
-  end)
-end
 
 -- Piped input is never a terminal: even an affirmative pipe must fail
 -- rather than install without an explicit `--yes` or a real prompt.
-function T.piped_input_never_counts_as_consent_to_install()
-  withTempDirectory(function(root)
-    local repo, runScript = installSetupCopy(root, { loveVersion = "0.0", withCurl = true })
-    local logFile = runScript .. ".log"
-    local statusFile = runScript .. ".status"
-    local command = shellQuote(runScript)
-      .. " >"
-      .. shellQuote(logFile)
-      .. " 2>&1; echo $? > "
-      .. shellQuote(statusFile)
-      .. ";"
-    local handle = popen("printf 'y\\n' | " .. command)
-    local _ = handle:read("*a")
-    handle:close()
-    Assert.isTrue(setupStatus(statusFile) ~= "0", "a piped yes must not install: " .. tostring(readFile(logFile)))
-    Assert.isFalse(fileExists(repo .. "/scripts/bin/love"), "a piped yes must install nothing")
-  end)
-end
 
 return { tests = T }

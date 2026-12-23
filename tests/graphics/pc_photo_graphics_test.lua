@@ -25,7 +25,6 @@ local MonBucket = require("tests.support.MonBucket")
 local MonCache = require("libs.assets.src.MonCache")
 local PcCache = require("libs.assets.src.PcCache")
 local RasterEncoder = require("tests.support.RasterEncoder")
-local ResidentCache = require("libs.storage.src.ResidentCache")
 local PhotoAlbumInterface = require("game.hgss.src.pc.PhotoAlbumInterface")
 local PhotoAlbumRenderer = require("libs.hgss.src.ui.PhotoAlbumRenderer")
 local PreparedMonIcons = require("tests.support.PreparedMonIcons")
@@ -37,8 +36,8 @@ local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
 local GameVersion = require("romdump.src.source.GameVersion")
-local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
-local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
+local HgssFieldEdgeColors = require("tests.support.HgssFieldEdgeColors")
+local HgssFieldFog = require("tests.support.HgssFieldFog")
 local RomImporter = require("romdump.src.source.RomImporter")
 local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 
@@ -381,10 +380,12 @@ local function fixture(versionId, loaderOverrides)
       local reference = pending[path]
       if reference == nil then
         local logicalData = assert(love.data.newByteData(value))
-        reference = ResidentCache.pack(logicalData, path)
-        if reference.body ~= logicalData then
-          logicalData:release()
-        end
+        reference = require("tests.support.CompressedCacheFixture").blob(
+          { generationId = "pc-photo-fixture" },
+          path,
+          value
+        )
+        logicalData:release()
         reference.path = path
         reference.sourceId = "base:pc-photo-fixture"
         reference.contentId = "pc-photo-fixture\0" .. path

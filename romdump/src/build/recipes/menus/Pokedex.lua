@@ -191,16 +191,16 @@ local function pokedexInventory()
     if need == nil then
       return char
     end
-    local chars = pokedexSortedKeys(PokedexSources.objCharTiles)
+    local sortedChars = pokedexSortedKeys(PokedexSources.objCharTiles)
     local index = 1
-    while chars[index] ~= nil and chars[index] < char do
+    while sortedChars[index] ~= nil and sortedChars[index] < char do
       index = index + 1
     end
-    while chars[index] ~= nil and (PokedexSources.objCharTiles[chars[index]] or 0) < need do
+    while sortedChars[index] ~= nil and (PokedexSources.objCharTiles[sortedChars[index]] or 0) < need do
       index = index + 1
     end
-    assert(chars[index] ~= nil, "pokedex cell member has no tile-sufficient character: " .. cellMember)
-    return chars[index]
+    assert(sortedChars[index] ~= nil, "pokedex cell member has no tile-sufficient character: " .. cellMember)
+    return sortedChars[index]
   end
   return {
     charMembers = pokedexSortedKeys(chars),
@@ -1234,7 +1234,7 @@ local function pokedexFamilies(version)
 end
 
 local function buildPokedexFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local function resultOf(name)
     return assert(results[name], "pokedex finalize needs adopted results for " .. name)
   end

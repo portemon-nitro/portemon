@@ -14,13 +14,13 @@ namespace portemon::runtime::producer::operation_detail {
 
 Result<Operation> decode_items(const InputValue& sources, const InputValue& parameters,
                                const InputValue& outputs) {
-    constexpr std::array<std::string_view, 26> parameter_names{
-        "versionId",     "language",         "itemKeys",      "typeKeys",       "messageBanks",
-        "messageCounts", "pocketKeys",       "machineRange",  "berryRange",     "mailRange",
-        "holdEffects",   "fullRestoreId",    "griseousOrbId", "plateRange",     "machineMoves",
-        "ballIds",       "heldBindings",     "moodByKey",     "formChangeKeys", "pocketSpecs",
-        "dataMembers",   "restoreSentinels", "bitfield",      "layout",         "charmap",
-        "provenanceRepo"};
+    constexpr std::array<std::string_view, 27> parameter_names{
+        "versionId",     "language",      "itemKeys",         "typeKeys",   "messageBanks",
+        "messageCounts", "pocketKeys",    "machineRange",     "berryRange", "mailRange",
+        "holdEffects",   "fullRestoreId", "griseousOrbId",    "plateRange", "machineMoves",
+        "ballIds",       "johtoBallIds",  "heldBindings",     "moodByKey",  "formChangeKeys",
+        "pocketSpecs",   "dataMembers",   "restoreSentinels", "bitfield",   "layout",
+        "charmap",       "provenanceRepo"};
     const bool has_icons = field(sources.as_table(), "itemIcons") != nullptr;
     std::vector<std::string_view> expected_parameters(parameter_names.begin(),
                                                       parameter_names.end());
@@ -180,6 +180,11 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
         std::adjacent_find(operation.ball_ids.begin(), operation.ball_ids.end()) !=
             operation.ball_ids.end())
         return Result<Operation>::failure(invalid("items ball identities are invalid"));
+    if (!input_u32_array(field(parameter_table, "johtoBallIds"), operation.johto_ball_ids) ||
+        !std::is_sorted(operation.johto_ball_ids.begin(), operation.johto_ball_ids.end()) ||
+        std::adjacent_find(operation.johto_ball_ids.begin(), operation.johto_ball_ids.end()) !=
+            operation.johto_ball_ids.end())
+        return Result<Operation>::failure(invalid("items johto ball identities are invalid"));
     std::vector<const InputValue*> binding_rows;
     if (!input_array(field(parameter_table, "heldBindings"), binding_rows) || binding_rows.empty())
         return Result<Operation>::failure(invalid("items held bindings are invalid"));

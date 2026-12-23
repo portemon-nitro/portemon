@@ -514,9 +514,10 @@ local function buildRealOutdoorService(hooks)
     return collisionBytes
   end
   local collisionPath = "data/generated/field/collision/staged.g4collision"
-  local collisionPacked = require("libs.storage.src.ResidentCache").pack(
-    assert(love.data.newByteData(collisionBytes)),
-    collisionPath
+  local collisionPacked = require("tests.support.CompressedCacheFixture").blob(
+    { generationId = "save-editor-staged" },
+    collisionPath,
+    collisionBytes
   )
   -- Runtime collision loads borrow the resident reference for their cell
   -- bytes; the staged fixture answers its own collision payload.

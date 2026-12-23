@@ -16,7 +16,7 @@ local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 local SessionFixture = require("libs.battle.tests.session_fixture")
 
 -- Derived closure: the shared field runtime, the audio banks the driven maps

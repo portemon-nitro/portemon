@@ -3,7 +3,7 @@
 -- deliberately catch an audit that derives membership from catalog tags.
 
 local Assert = require("tests.support.Assert")
-local CommandCatalog = require("romdump.src.digest.script.CommandCatalog")
+local CommandCatalog = require("romdump.src.build.recipes.support.CommandCatalog")
 local MonScriptCommands = require("romdump.src.catalog.hgss.mon_script_commands")
 local ScriptCommands = require("romdump.src.catalog.hgss.script_commands")
 

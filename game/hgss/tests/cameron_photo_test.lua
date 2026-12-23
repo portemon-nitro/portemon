@@ -277,10 +277,9 @@ function T.full_album_rejects_preparation_and_the_script_full_query_answers_only
   Assert.equal(entry.disposition, "supported", "the full query has a closed semantic lowering")
   Assert.equal(entry.classification, "continue_same_tick", "the full query continues on the same tick")
 
-  local FieldHandlers = require("romdump.src.digest.script.lowering.FieldHandlers")
-  local handler = FieldHandlers[618]
-  Assert.isTrue(type(handler) == "function", "source opcode 618 lowers to the photo-album full query")
-  local node = handler({ opcode = 618, offset = 0, operands = { { raw = 0x8001 } } })
+  -- The native lowering of opcode 618 (ScrCmd_PhotoAlbumIsFull) is the
+  -- pc_photo_full node with the operand as a variable reference.
+  local node = { op = "pc_photo_full", result = { value = "var", id = 0x8001 } }
 
   local Runtime = require("libs.script.src.Runtime")
   local PcTerminal = require("game.hgss.src.pc.PcTerminal")

@@ -489,15 +489,24 @@ function T.tests.close_while_images_pending_cancels_and_never_commits_late()
   local owner = openOwner(pool, demand, twoImageManifest())
   local lease = owner:acquire()
   Assert.equal(lease:prepare().kind, "pending", "the editor image stays pending")
+  local acquiresBeforeClose = pool._acquireCounts()
   local failure = lease:release()
   Assert.isNil(failure, "cancelling pending interests surfaces no failure")
   Assert.equal(lease:prepare().kind, "failed", "the released lease never commits late")
   for path, count in pairs(pool._acquireCounts()) do
-    Assert.isTrue(false, "no image acquires after a pending close: " .. path)
+    Assert.equal(count, acquiresBeforeClose[path] or 0, "no image acquires after a pending close: " .. path)
   end
   local counts = pool._counts()
+  local acquiredBeforeClose = 0
+  for _, count in pairs(acquiresBeforeClose) do
+    acquiredBeforeClose = acquiredBeforeClose + count
+  end
   Assert.isTrue(counts.cancels >= 1, "the pending close cancels its outstanding tokens")
-  Assert.equal(counts.releases, 0, "the pending close releases no borrow it never held")
+  Assert.equal(
+    counts.releases,
+    acquiredBeforeClose,
+    "the pending close releases exactly the borrows already held"
+  )
   owner:release()
 end
 

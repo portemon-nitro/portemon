@@ -1499,7 +1499,8 @@ Result<storage::ImmutableBuffer> render_tiles(std::span<const std::byte> charact
                                               std::span<const std::byte> palette,
                                               std::uint32_t width_tiles, std::uint32_t height_tiles,
                                               std::span<const TilePlacement> entries,
-                                              std::shared_ptr<storage::ByteAccounting> accounting) {
+                                              std::shared_ptr<storage::ByteAccounting> accounting,
+                                              bool backdrop) {
     auto decoded_character = nitro::g2d::decode_ncgr(character);
     if (!decoded_character)
         return Result<storage::ImmutableBuffer>::failure(decoded_character.error());
@@ -1508,14 +1509,14 @@ Result<storage::ImmutableBuffer> render_tiles(std::span<const std::byte> charact
         return Result<storage::ImmutableBuffer>::failure(decoded_palette.error());
     return render_tile_arrangement(decoded_character.value().tiles, decoded_character.value().depth,
                                    decoded_palette.value().colors, width_tiles, height_tiles,
-                                   entries, std::move(accounting));
+                                   entries, std::move(accounting), backdrop);
 }
 
 Result<storage::ImmutableBuffer>
 render_tile_arrangement(std::span<const std::byte> tiles, std::uint32_t depth,
                         std::span<const PaletteColor> colors, std::uint32_t width_tiles,
                         std::uint32_t height_tiles, std::span<const TilePlacement> entries,
-                        std::shared_ptr<storage::ByteAccounting> accounting) {
+                        std::shared_ptr<storage::ByteAccounting> accounting, bool backdrop) {
     if (width_tiles == 0U || height_tiles == 0U || width_tiles > 512U || height_tiles > 512U ||
         entries.empty() || static_cast<std::uint64_t>(width_tiles) * height_tiles > 262144U)
         return Result<storage::ImmutableBuffer>::failure(
@@ -1528,6 +1529,18 @@ render_tile_arrangement(std::span<const std::byte> tiles, std::uint32_t depth,
     raster::Image image{
         width, height,
         std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4U, 0U)};
+    if (backdrop) {
+        if (colors.empty())
+            return Result<storage::ImmutableBuffer>::failure(
+                invalid("G2D tiles backdrop needs palette color zero"));
+        const PaletteColor& backdrop_color = colors.front();
+        for (std::size_t at = 0; at < image.pixels.size(); at += 4U) {
+            image.pixels[at] = backdrop_color.r;
+            image.pixels[at + 1U] = backdrop_color.g;
+            image.pixels[at + 2U] = backdrop_color.b;
+            image.pixels[at + 3U] = 255U;
+        }
+    }
     for (const TilePlacement& entry : entries) {
         if (entry.dest_x_tiles >= width_tiles || entry.dest_y_tiles >= height_tiles ||
             entry.bank > 15U)
@@ -1544,7 +1557,7 @@ render_tile_arrangement(std::span<const std::byte> tiles, std::uint32_t depth,
                 const unsigned source_value =
                     depth == 3U ? ((x & 1U) == 0U ? packed & 15U : packed >> 4U) : packed;
                 unsigned value = source_value;
-                if (value == 0U && entry.remap.empty())
+                if (value == 0U && entry.remap.empty() && !backdrop)
                     continue;
                 if (!entry.remap.empty()) {
                     value = 0U;
@@ -1569,7 +1582,8 @@ render_tile_arrangement(std::span<const std::byte> tiles, std::uint32_t depth,
                 image.pixels[at] = color.r;
                 image.pixels[at + 1U] = color.g;
                 image.pixels[at + 2U] = color.b;
-                image.pixels[at + 3U] = color.a;
+                image.pixels[at + 3U] =
+                    backdrop && value == 0U ? static_cast<std::uint8_t>(255U) : color.a;
             }
         }
     }

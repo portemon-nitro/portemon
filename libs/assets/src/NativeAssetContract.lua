@@ -6,7 +6,7 @@ local NativeAssetContract = {}
 
 NativeAssetContract.map = {
   cacheFormat = "map-cache-v8",
-  sceneSchema = "g4-map-scene-v15",
+  sceneSchema = "g4-map-scene-v14",
   terrainSchema = "g4-terrain-surfaces-v1",
 }
 
@@ -43,7 +43,7 @@ NativeAssetContract.fieldCamera = {
 
 NativeAssetContract.fieldMapData = {
   cacheFormat = "g4-field-map-cache-v2",
-  fieldSchema = "g4-field-map-v20",
+  fieldSchema = "g4-field-map-v19",
 }
 
 -- v9 splits the immediate facing refresh (344, MovePersonFacing) from the
@@ -78,7 +78,7 @@ NativeAssetContract.fieldMapData = {
 NativeAssetContract.scripts = {
   cacheFormat = "script-cache-v8",
   indexSchema = "g4-script-index-v6",
-  memberSchema = "g4-script-member-v2",
+  memberSchema = "g4-script-member-v1",
 }
 
 NativeAssetContract.fieldWeather = {
@@ -95,8 +95,8 @@ NativeAssetContract.fieldEmotes = {
 }
 
 NativeAssetContract.mons = {
-  cacheFormat = "mon-cache-v6",
-  catalogSchema = "g4-mon-catalog-v8",
+  cacheFormat = "mon-cache-v5",
+  catalogSchema = "g4-mon-catalog-v7",
   iconManifestSchema = "g4-mon-icon-manifest-v2",
   portraitManifestSchema = "g4-mon-portrait-manifest-v3",
 }
@@ -117,7 +117,7 @@ NativeAssetContract.encounterCatalog = {
 }
 
 NativeAssetContract.items = {
-  catalogSchema = "g4-item-catalog-v7",
+  catalogSchema = "g4-item-catalog-v6",
 }
 
 NativeAssetContract.pokemonCare = {

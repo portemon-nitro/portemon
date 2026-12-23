@@ -29,7 +29,7 @@ function T.project_tree_discovery_finds_the_main_test_trees()
   local expected = {
     "libs.codec.tests.binary_reader_test",
     "game.hgss.tests.field_state_draw_test",
-    "libs.nds.tests.narc_test",
+    "libs.nds.tests.nitro_bg3_test",
     -- The runner's own suites are excluded from the regular listing, so a
     -- regularly discovered tree stands in for them here.
     "tests.architecture.module_boundaries_test",

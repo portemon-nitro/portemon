@@ -194,47 +194,82 @@ local function listAssets(cacheFs, directory)
   print("listed_files=" .. count)
 end
 
--- The prepared snapshot as one private resident reader: the archive owner
--- hydrates its declared members, and storage lends those immutable bytes
--- through the same read view runtime consumers use. The tool trusts the
--- snapshot's own identity, so no producer identity has to be reconstructed
--- here.
+-- The prepared snapshot as one private resident reader: a read-only
+-- native coordinator hydrates the current snapshot and lends its store
+-- through the same CacheFs view runtime consumers use. The reader
+-- submits no work and persists nothing; a missing or stale snapshot is
+-- an actionable error, never a silent regeneration.
 ---@param versionId string
----@param modules { CacheArchive: table, ResidentCache: table, CacheFs: table }
 ---@return table<string, unknown> cacheFs
-local function openSnapshot(versionId, modules)
-  local candidate, failure = modules.CacheArchive.open(versionId)
-  if candidate == nil then
-    local reason = type(failure) == "table" and failure.message or failure
-    error("no prepared snapshot is readable for " .. versionId .. ": " .. tostring(reason))
+---@return fun() cleanup
+local function openSnapshot(versionId)
+  local runtime = require("portemon.runtime")
+  local ProducerFingerprint = require("romdump.src.ProducerFingerprint")
+  local receipt, receiptFailure = ProducerFingerprint.current(true, runtime.info())
+  if receipt == nil then
+    error("producer receipt is unavailable: " .. tostring(receiptFailure and receiptFailure.message or receiptFailure))
   end
-  local generationId = assert(candidate.identity.generationId, "the snapshot carries its generation identity")
-  local sourceId = "base:" .. generationId
-  local store = modules.ResidentCache.new(versionId, sourceId)
-  store:commit(store:prepare(candidate.entries))
-  return modules.CacheFs.fromStore(store)
+  local producer = runtime.newProducer()
+  local RomArchive = require("romdump.src.source.RomArchive")
+  local binding, bindingError = RomArchive.sourceSelection(versionId)
+  local ProductionSession = require("romdump.src.build.ProductionSession")
+  local coordinator = ProductionSession.new({
+    producer = producer,
+    receipt = receipt,
+    versionId = versionId,
+    mode = "batch",
+    binding = binding,
+    bindingError = bindingError,
+    readOnly = true,
+  })
+  local deadline = love.timer.getTime() + 120
+  while true do
+    coordinator:update(love.timer.getTime(), false)
+    local reader = coordinator:reader()
+    if reader ~= nil and coordinator:identity() ~= nil then
+      return reader, function()
+        coordinator:close()
+        producer:shutdown()
+      end
+    end
+    local status = coordinator.session:status()
+    if status ~= nil and status.state == "failed" then
+      coordinator:close()
+      producer:shutdown()
+      error("no readable prepared snapshot for " .. versionId)
+    end
+    if love.timer.getTime() >= deadline then
+      coordinator:close()
+      producer:shutdown()
+      error("no readable prepared snapshot for " .. versionId .. " within the reader window")
+    end
+    love.timer.sleep(0.001)
+  end
 end
 
 function love.load(argv)
   local ok, result = pcall(function()
     local opts = parse(argv)
     package.path = opts.root .. "/?.lua;" .. opts.root .. "/?/init.lua;" .. package.path
-    local cacheFs = openSnapshot(opts.version, {
-      CacheArchive = require("romdump.src.build.CacheArchive"),
-      ResidentCache = require("libs.storage.src.ResidentCache"),
-      CacheFs = require("libs.storage.src.CacheFs"),
-    })
-    if opts.messageText then
-      exportMessages(cacheFs, opts.messageText, opts.output, {
-        FieldMessageCache = require("libs.assets.src.field.FieldMessageCache"),
-        FieldMessageAsset = require("libs.assets.src.field.FieldMessageAsset"),
-        LuaWriter = require("libs.codec.src.LuaWriter"),
-      })
-    elseif opts.path then
-      readAsset(cacheFs, opts.path, opts.output)
-    else
-      listAssets(cacheFs, opts.list)
+    local cacheFs, cleanup = openSnapshot(opts.version)
+    local okRead, readFailure = pcall(function()
+      if opts.messageText then
+        exportMessages(cacheFs, opts.messageText, opts.output, {
+          FieldMessageCache = require("libs.assets.src.field.FieldMessageCache"),
+          FieldMessageAsset = require("libs.assets.src.field.FieldMessageAsset"),
+          LuaWriter = require("libs.codec.src.LuaWriter"),
+        })
+      elseif opts.path then
+        readAsset(cacheFs, opts.path, opts.output)
+      else
+        listAssets(cacheFs, opts.list)
+      end
+    end)
+    cleanup()
+    if not okRead then
+      error(readFailure, 0)
     end
+    return
   end)
   if not ok then
     io.stderr:write("read-asset: " .. tostring(result) .. "\n")

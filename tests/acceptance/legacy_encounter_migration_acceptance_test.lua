@@ -13,7 +13,7 @@ local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local LuaWriter = require("libs.codec.src.LuaWriter")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 
 local T = {
   metadata = {

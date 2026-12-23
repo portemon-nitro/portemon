@@ -5,7 +5,7 @@
 -- retail ROM's rock smash and headbutt tables.
 
 local Assert = require("tests.support.Assert")
-local FieldMoveEncounterData = require("romdump.src.digest.field.FieldMoveEncounterData")
+local FieldMoveEncounterData = require("tests.support.FieldMoveEncounterData")
 
 local T = {}
 

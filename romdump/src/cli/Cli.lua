@@ -9,7 +9,7 @@
 -- state and never touches love, so main.lua can dispatch and the parser can
 -- be unit tested off-runtime.
 
-local ArtifactState = require("romdump.src.build.ArtifactState")
+local PlanValidation = require("romdump.src.build.plan.PlanValidation")
 local GameVersion = require("romdump.src.source.GameVersion")
 
 local Cli = {}
@@ -63,7 +63,7 @@ local ORDINARY_OPTIONS = {
 }
 
 -- Closed preparation scopes: the fixed milestones plus the exhaustive scope.
--- Anything else must be a canonical kind:key pair owned by ArtifactState.
+-- Anything else must be a canonical kind:key pair owned by the plan.
 local SCOPES = {
   bootstrap = true,
   ["new-game-intro"] = true,
@@ -138,7 +138,7 @@ local function checkRequirement(text, flag)
     return
   end
   local kind, key = text:match("^([^:]+):(.+)$")
-  local valid = kind ~= nil and pcall(ArtifactState.validateKey, kind, key)
+  local valid = kind ~= nil and key ~= nil and PlanValidation.requirementRef(kind, key) ~= nil
   if not valid then
     error("invalid " .. flag .. " '" .. text .. "'\n" .. Cli.USAGE)
   end
@@ -148,7 +148,7 @@ end
 ---@param text string
 local function checkRebuild(text)
   local kind, key = text:match("^([^:]+):(.+)$")
-  local valid = kind ~= nil and pcall(ArtifactState.validateKey, kind, key)
+  local valid = kind ~= nil and key ~= nil and PlanValidation.requirementRef(kind, key) ~= nil
   if not valid then
     error("invalid --rebuild '" .. text .. "'\n" .. Cli.USAGE)
   end

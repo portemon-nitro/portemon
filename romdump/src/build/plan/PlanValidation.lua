@@ -374,6 +374,7 @@ local SELECTOR_FIELDS = {
   ["mon-icon-page"] = { pageId = true },
   ["mon-icon-page.pack"] = { pageId = true },
   ["mon-icon-visual"] = { naix = true, palette = true },
+  ["pokewalker.icon-fingerprint"] = { naix = true, palette = true },
   ["mon-portrait-visual"] = { archiveId = true, characterMemberId = true, paletteMemberId = true },
   ["pokedex.spinda-female-normal"] = { archiveId = true, characterMemberId = true, paletteMemberId = true },
   ["pokedex.spinda-female-shiny"] = { archiveId = true, characterMemberId = true, paletteMemberId = true },
@@ -431,6 +432,34 @@ local function validateSelector(kind, selector)
   end
 end
 
+-- Canonical kind:key requirement reference: the global-key form, the
+-- parseGlobal numeric/keyed forms, and the battle-effect flat key,
+-- validated against the family registry and selector rules. Returns nil
+-- for unknown families or malformed selectors.
+local function requirementRef(kind, key)
+  local PlanRegistries = require("romdump.src.build.plan.PlanRegistries")
+  if not PlanRegistries.FAMILIES[kind] then
+    return nil
+  end
+  local ref
+  if key == "global" then
+    ref = { family = kind, selector = {} }
+  else
+    ref = parseGlobal(kind .. ":" .. key)
+    if ref == nil and kind == "battle-effect" then
+      ref = { family = kind, selector = { effectKey = key } }
+    end
+  end
+  if ref == nil then
+    return nil
+  end
+  local ok = pcall(validateSelector, kind, ref.selector)
+  if not ok then
+    return nil
+  end
+  return ref
+end
+
 return {
   copy = copy,
   equal = equal,
@@ -440,6 +469,7 @@ return {
   validateMonLayout = validateMonLayout,
   refKey = refKey,
   parseGlobal = parseGlobal,
+  requirementRef = requirementRef,
   SELECTOR_FIELDS = SELECTOR_FIELDS,
   validateSelector = validateSelector,
 }

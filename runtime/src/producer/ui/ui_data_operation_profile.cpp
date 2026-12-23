@@ -168,7 +168,9 @@ bool valid_source_facts_configuration(const SourceFactsOperation& configuration)
 }
 bool valid_overlay_words_configuration(const OverlayWordsOperation& configuration) {
     return (configuration.cpu == "arm9" || configuration.cpu == "arm7") &&
-           configuration.count > 0U && configuration.count <= 4096U;
+           configuration.count > 0U && configuration.count <= 4096U &&
+           configuration.pointer_table_address.has_value() ==
+               configuration.pointer_index.has_value();
 }
 bool valid_phonebook_configuration(const PhonebookOperation& configuration) {
     return valid_raster_source(configuration.source) && configuration.record_bytes >= 20U &&
@@ -428,6 +430,11 @@ void hash_overlay_words_configuration(codec::Sha256& producer_context,
     producer_context.update_u64(configuration.overlay_id);
     producer_context.update_u64(configuration.address);
     producer_context.update_u64(configuration.count);
+    producer_context.update_u64(configuration.pointer_table_address ? 1U : 0U);
+    if (configuration.pointer_table_address)
+        producer_context.update_u64(*configuration.pointer_table_address);
+    if (configuration.pointer_index)
+        producer_context.update_u64(*configuration.pointer_index);
 }
 void hash_phonebook_configuration(codec::Sha256& producer_context,
                                   const PhonebookOperation& configuration) {

@@ -41,7 +41,7 @@ end
 -- frozen profile. Preview screen leaves publish no projection; their
 -- dimensions are the cache contract geometry.
 local function buildFieldEntryFinalize(results, romSha1)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local function result(name)
     return assert(results[name], "field-entry finalize needs adopted results for " .. name)
   end
@@ -176,10 +176,10 @@ local function families(version, _)
   local fieldEntryAreaPath = HgssArchives.resolve(FieldEntrySources.AREA_WINDOWS_ALIAS, version.id).path
   local fieldEntryPreviewPath = HgssArchives.resolve(FieldEntrySources.PREVIEWS_ALIAS, version.id).path
   local function fieldEntryAreaMember(memberId)
-    return { kind = "narc_member", path = fieldEntryAreaPath, memberId = memberId }
+    return { kind = "narc_member", path = fieldEntryAreaPath, memberId = memberId, lz10 = "auto" }
   end
   local function fieldEntryPreviewMember(memberId)
-    return { kind = "narc_member", path = fieldEntryPreviewPath, memberId = memberId }
+    return { kind = "narc_member", path = fieldEntryPreviewPath, memberId = memberId, lz10 = "auto" }
   end
   for style = 0, FieldEntrySources.BANNER_STYLE_COUNT - 1 do
     local charMemberId, paletteMemberId = FieldEntrySources.bannerMemberIds(style)

@@ -69,6 +69,83 @@ function producer:select(profile, binding, mode, restore) end
 
 function producer:shutdown() end
 
+---@param input table<string, unknown> source intake request
+---@param catalog table<string, unknown> version catalog records
+---@param expectedVersionId string|nil required version when the intake must match one
+---@return PortemonRuntimeSourceTicket ticket
+function producer:beginSource(input, catalog, expectedVersionId) end
+
+---@param ticket PortemonRuntimeSourceTicket live source ticket
+---@param barrier userdata|nil caller barrier scoping the permit
+---@return userdata permit opaque import permit consumed by the ticket commit
+function producer:sourcePermit(ticket, barrier) end
+
+---@param verified userdata verified native source handle
+---@param query table<string, unknown> bounded inspection query
+---@return PortemonRuntimeInspectionTicket ticket
+function producer:inspectSource(verified, query) end
+
+---@class PortemonRuntimeSourceDescriptor
+---@field versionId string
+---@field romSha1 string
+---@field kind string
+---@field path string|false
+---@field displayName string
+---@field zipEntry string|false
+---@field size integer
+
+---@class PortemonRuntimeSourceStatus
+---@field state string
+---@field stage string
+---@field sourceName string
+---@field progress number
+---@field canCancel boolean
+---@field iconAvailable boolean
+---@field error PortemonRuntimeError|nil
+---@field diagnostic PortemonRuntimeError|nil
+---@field versionId string|nil
+---@field descriptor PortemonRuntimeSourceDescriptor|nil
+
+---@class PortemonRuntimeInspectionStatus
+---@field state string
+---@field error PortemonRuntimeError|nil
+
+---@class PortemonRuntimeSourceTicket
+local sourceTicket = {}
+
+---@return PortemonRuntimeSourceStatus status
+function sourceTicket:status() end
+
+---@return boolean cancelled
+function sourceTicket:cancel() end
+
+---@param paths table<string, unknown> managed stage paths
+---@return boolean staged
+function sourceTicket:stageManaged(paths) end
+
+---@param permit userdata import permit from the producer
+---@return boolean committed
+function sourceTicket:commit(permit) end
+
+---@return { source: userdata, descriptor: PortemonRuntimeSourceDescriptor } taken
+function sourceTicket:takeSource() end
+
+---@return love.Data? png
+---@return PortemonRuntimeError? diagnostic
+function sourceTicket:takeIcon() end
+
+---@class PortemonRuntimeInspectionTicket
+local inspectionTicket = {}
+
+---@return PortemonRuntimeInspectionStatus status
+function inspectionTicket:status() end
+
+---@return boolean cancelled
+function inspectionTicket:cancel() end
+
+---@return table<string, unknown> result detached inspection result
+function inspectionTicket:take() end
+
 ---@class PortemonRuntimeIdentity
 ---@field schema 3
 ---@field versionId string

@@ -1,8 +1,8 @@
 -- Producer-side contract for the native summary presentation family: the
 -- registered derived family identity, the producer source catalog, the
--- compiler boundaries, and the strict consumer schema. Every fact pinned
--- here is a current structural requirement of that family; no committed
--- commercial payloads appear.
+-- staging boundary, and the strict consumer schema. Production itself is
+-- native; this suite pins the surviving Lua catalog, staging, and schema
+-- owners. No committed commercial payloads appear.
 
 local Assert = require("tests.support.Assert")
 local SummaryPresentationFixture = require("tests.support.SummaryPresentationFixture")
@@ -20,11 +20,14 @@ local function requireSources()
   return assert(sources)
 end
 
-local function requireCompiler()
-  local ok, compiler = pcall(require, "romdump.src.digest.ui.SummaryAssetCompiler")
-  Assert.isTrue(ok, "the summary asset compiler is missing: native backgrounds/windows/text have no lowering owner")
-  Assert.equal(type(compiler.compile), "function", "the summary asset compiler exposes its compile entrypoint")
-  return compiler
+-- Production of the summary family lives in the native producer; the
+-- surviving Lua staging owner is the recipes-support MonCacheWriter,
+-- whose marker-last stageSummary step is the entrypoint this suite names.
+local function requireStagingOwner()
+  local ok, writer = pcall(require, "romdump.src.build.recipes.support.MonCacheWriter")
+  Assert.isTrue(ok, "the summary staging owner is missing: the family has no marker-last staging step")
+  Assert.equal(type(writer.stageSummary), "function", "the summary staging owner exposes its stageSummary entrypoint")
+  return writer
 end
 
 local function requireSchema()
@@ -158,23 +161,8 @@ function T.source_catalog_keeps_the_picture_metadata_shape()
   Assert.isTrue(seen[89] == true, "the source catalog omits the 89-byte metadata record")
 end
 
-function T.asset_compiler_boundary_names_its_owner()
-  requireCompiler()
-end
-
-function T.picture_compiler_boundary_names_its_owner()
-  local ok, compiler = pcall(require, "romdump.src.digest.ui.SummaryPictureCompiler")
-  Assert.isTrue(
-    ok,
-    "the summary picture evaluator is missing: front-frame and motion programs have no compile-time owner"
-  )
-  Assert.equal(type(compiler.compile), "function", "the summary picture evaluator exposes its compile entrypoint")
-end
-
-function T.cache_writer_boundary_names_its_owner()
-  local ok, writer = pcall(require, "romdump.src.digest.ui.SummaryCacheWriter")
-  Assert.isTrue(ok, "the summary cache writer is missing: the family has no marker-last staging owner")
-  Assert.equal(type(writer.stage), "function", "the summary cache writer exposes its staging entrypoint")
+function T.summary_staging_boundary_names_its_owner()
+  requireStagingOwner()
 end
 
 -- The consumer cache owns the family roots: generated records live under

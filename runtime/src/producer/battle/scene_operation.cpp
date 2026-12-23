@@ -215,7 +215,7 @@ Result<Operation> decode_battle_scene(const InputValue& sources, const InputValu
                       {"lowerArchive", "sceneArchive", "particleArchive", "sceneSchema",
                        "backgrounds", "outdoorBackgrounds", "times", "terrains", "roles",
                        "terrainPaletteBase", "hudPaletteBase", "hudAuxiliaryPaletteBase",
-                       "encounterParticles", "encounterStartTicks"}) ||
+                       "safariHudPaletteBase", "encounterParticles", "encounterStartTicks"}) ||
         !exact_fields(outputs, {"images", "sourceIndices", "characters", "maps", "palettes",
                                 "nativePalettes", "provenance"}))
         return Result<Operation>::failure(invalid("battle scene inputs are invalid"));
@@ -239,7 +239,9 @@ Result<Operation> decode_battle_scene(const InputValue& sources, const InputValu
         operation.times.size() != 3U ||
         !input_u32(field(params, "terrainPaletteBase"), operation.terrain_palette_base) ||
         !input_u32(field(params, "hudPaletteBase"), operation.hud_palette_base) ||
-        !input_u32(field(params, "hudAuxiliaryPaletteBase"), operation.hud_auxiliary_palette_base))
+        !input_u32(field(params, "hudAuxiliaryPaletteBase"),
+                   operation.hud_auxiliary_palette_base) ||
+        !input_u32(field(params, "safariHudPaletteBase"), operation.safari_hud_palette_base))
         return Result<Operation>::failure(invalid("battle scene parameters are invalid"));
     std::vector<const InputValue*> rows;
     if (!input_array(field(params, "backgrounds"), rows) || rows.empty() || rows.size() > 64U)
@@ -552,10 +554,12 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
         std::string side;
         std::string image_path;
         std::string index_path;
+        std::string safari_index_path;
         Literal record;
         storage::ImmutableBuffer image;
         std::string pixels;
         std::string index_pixels;
+        std::string safari_index_pixels;
     };
     std::vector<TerrainSprite> sprites;
     for (const bool player_side : {true, false}) {
@@ -636,6 +640,34 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
         sprite.index_path += operation.source_indices.suffix;
         sprite.image = color_frame.value().sprite.image;
         sprite.index_pixels = std::move(index_pixels);
+        {
+            // A safari launch loads the member81 bank before the
+            // terrain palette, so the terrain indices start one bank
+            // later there; stage that physical variant beside the
+            // ordinary map (oracle sourceIndexPixelsAtBase).
+            const std::uint32_t safari_slot = operation.safari_hud_palette_base + 16U;
+            const std::int64_t delta = static_cast<std::int64_t>(safari_slot) -
+                                       static_cast<std::int64_t>(operation.terrain_palette_base);
+            std::string safari_pixels = sprite.index_pixels;
+            for (std::size_t offset = 0; offset + 3U < safari_pixels.size(); offset += 4U) {
+                if (static_cast<std::uint8_t>(safari_pixels[offset + 3U]) == 255U) {
+                    const std::int64_t shifted =
+                        static_cast<std::uint8_t>(safari_pixels[offset]) + delta;
+                    if (shifted < 0 || shifted > 223)
+                        return Result<PreparedArtifact>::failure(
+                            invalid("battle scene safari source-index variant does not fit"));
+                    safari_pixels[offset] = static_cast<char>(shifted);
+                }
+            }
+            sprite.safari_index_pixels = std::move(safari_pixels);
+            sprite.safari_index_path = sprite.index_path;
+            constexpr std::string_view suffix = ".rgba8";
+            if (!sprite.safari_index_path.ends_with(suffix))
+                return Result<PreparedArtifact>::failure(
+                    invalid("battle scene terrain source-index path is invalid"));
+            sprite.safari_index_path.resize(sprite.safari_index_path.size() - suffix.size());
+            sprite.safari_index_path += "-slot-" + std::to_string(safari_slot) + ".rgba8";
+        }
         sprite.record = literal_record(
             {{"image", literal_string(sprite.image_path)},
              {"width", literal_number(color_decoded.value().width)},
@@ -645,11 +677,19 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
                                         {"y", literal_number(static_cast<std::int64_t>(
                                                   color_frame.value().sprite.offset_y))}})},
              {"sourceIndices",
-              literal_record({{"path", literal_string(sprite.index_path)},
-                              {"format", literal_string("source-index-rgba8")},
-                              {"plane", literal_string("mainObj")},
-                              {"width", literal_number(color_decoded.value().width)},
-                              {"height", literal_number(color_decoded.value().height)}})}});
+              literal_record(
+                  {{"path", literal_string(sprite.index_path)},
+                   {"format", literal_string("source-index-rgba8")},
+                   {"plane", literal_string("mainObj")},
+                   {"width", literal_number(color_decoded.value().width)},
+                   {"height", literal_number(color_decoded.value().height)},
+                   {"variants",
+                    literal_record(
+                        {{"slot:" + std::to_string(operation.safari_hud_palette_base + 16U),
+                          literal_record(
+                              {{"path", literal_string(sprite.safari_index_path)},
+                               {"firstSlot",
+                                literal_number(operation.safari_hud_palette_base + 16U)}})}})}})}});
         sprites.push_back(std::move(sprite));
     }
 
@@ -914,6 +954,10 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
         if (!index_buffer)
             return Result<PreparedArtifact>::failure(index_buffer.error());
         add_file(sprite.index_path, std::move(index_buffer).value());
+        auto safari_index_buffer = buffer_from_string(sprite.safari_index_pixels);
+        if (!safari_index_buffer)
+            return Result<PreparedArtifact>::failure(safari_index_buffer.error());
+        add_file(sprite.safari_index_path, std::move(safari_index_buffer).value());
     }
     for (const auto& [path, bytes] : particle_files) {
         auto file_buffer = buffer_from_string(bytes);
@@ -961,6 +1005,11 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
                                         std::as_bytes(std::span(sprites[0].index_pixels))))},
                          {"foe", literal_string(codec::sha1_hex(
                                      std::as_bytes(std::span(sprites[1].index_pixels))))}})},
+        {"terrainSpriteSourceIndexSafariPixels",
+         literal_record({{"player", literal_string(codec::sha1_hex(
+                                        std::as_bytes(std::span(sprites[0].safari_index_pixels))))},
+                         {"foe", literal_string(codec::sha1_hex(
+                                     std::as_bytes(std::span(sprites[1].safari_index_pixels))))}})},
         {"charactersSha1",
          literal_string(codec::sha1_hex(std::span<const std::byte>(
              static_cast<const std::byte*>(static_cast<const void*>(dest.data())), dest.size())))},

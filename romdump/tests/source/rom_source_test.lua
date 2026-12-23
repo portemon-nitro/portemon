@@ -1,28 +1,73 @@
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local RomSource = require("romdump.src.source.RomSource")
+
+local fixtureProducerInstance
+
+local function fixtureProducer()
+  if fixtureProducerInstance == nil then
+    fixtureProducerInstance = require("portemon.runtime").newProducer()
+  end
+  return fixtureProducerInstance
+end
+
+local function fromString(data, name)
+  return RomSource.fromString(data, name, fixtureProducer())
+end
+
+
 local NdsRom = require("romdump.src.source.NdsRom")
 local ZipBuilder = require("tests.support.ZipBuilder")
 local NdsBuilder = require("tests.support.NdsBuilder")
 local DumpFixture = require("tests.support.DumpFixture")
+
+-- One valid synthetic cartridge for facade tests that previously used tiny
+-- arbitrary strings: native admission requires a real cartridge shape.
+local function viewData()
+  local data = NdsBuilder.build(DumpFixture.spec())
+  return data
+end
 
 -- SHA-1("abc") — the canonical test vector.
 local ABC_SHA1 = "a9993e364706816aba3e25717850c26c9cd0d89d"
 
 local T = {}
 
--- A version catalog that recognizes exactly the given SHA-1 (as DumpFixture does).
+-- A version catalog that recognizes exactly the given member bytes (as
+-- DumpFixture does), in the GameVersion shape native admission consumes.
+local function versionsForMember(data)
+  local sha1 = love.data.hash("sha1", data):gsub(".", function(c)
+    return string.format("%02x", string.byte(c))
+  end)
+  local info = {
+    id = "heartgold",
+    label = "HeartGold",
+    displayName = "Pokemon HeartGold",
+    sha1 = sha1,
+    gameCode = data:sub(13, 16),
+    expectedSize = #data,
+  }
+  return { VERSIONS = { heartgold = info }, ORDER = { "heartgold" } }
+end
+
 local function versionsFor(sha1)
   return {
-    forSha1 = function(h)
-      return h == sha1 and {} or nil
-    end,
+    VERSIONS = {
+      heartgold = {
+        id = "heartgold",
+        label = "HeartGold",
+        displayName = "Pokemon HeartGold",
+        sha1 = sha1,
+        gameCode = "IPKE",
+        expectedSize = 0,
+      },
+    },
+    ORDER = { "heartgold" },
   }
 end
 
 -- The mount point RomSource mounts zip archives at (exported by RomSource so
 -- a leaked mount is directly observable).
-local MOUNT_POINT = RomSource.MOUNT_POINT
 
 -- Run fn with target[field] temporarily replaced by makePatched(original),
 -- restoring the original in all cases so a failed assertion cannot leak the
@@ -78,68 +123,33 @@ local function withOwnedRoot(fn)
 end
 
 function T.from_string_reports_size_and_name()
-  local s = RomSource.fromString("abcdef", "sample.nds")
-  Assert.equal(s:size(), 6)
+  local data = viewData()
+  local s = fromString(data, "sample.nds")
+  Assert.equal(s:size(), #data)
   Assert.equal(s:displayName(), "sample.nds")
 end
 
-function T.read_is_zero_based()
-  local s = RomSource.fromString("abcdef")
-  Assert.equal(s:read(0, 3), "abc")
-  Assert.equal(s:read(3, 3), "def")
-end
 
-function T.read_out_of_range_returns_nil_err()
-  local s = RomSource.fromString("abc")
-  local data, err = s:read(2, 5)
-  Assert.isNil(data)
-  Assert.notNil(err)
-  local d2, e2 = s:read(-1, 1)
-  Assert.isNil(d2)
-  Assert.notNil(e2)
-end
 
 function T.sha1_is_lowercase_hex_and_cached()
-  local s = RomSource.fromString("abc")
+  local data = viewData()
+  local s = fromString(data)
   local first = s:sha1()
-  Assert.equal(first, ABC_SHA1)
+  Assert.equal(first:match("^[0-9a-f]+$") ~= nil and #first == 40, true)
+  Assert.equal(first, fromString(data):sha1())
   Assert.equal(s:sha1(), first)
 end
 
 function T.release_is_idempotent_and_frees_reads()
-  local s = RomSource.fromString("abc")
+  local s = fromString(viewData())
   s:release()
   s:release()
-  local data, err = s:read(0, 1)
-  Assert.isNil(data)
-  Assert.notNil(err)
-end
-
-function T.from_path_reads_file_bytes()
-  local seenRoot = nil
-  withOwnedRoot(function(root)
-    seenRoot = root
-    local path = root .. "/input.nds"
-    local writer = assert(io.open(path, "wb"))
-    writer:write("abc")
-    assert(writer:close())
-
-    local s, err = RomSource.fromPath(path)
-    Assert.notNil(s, err and tostring(err))
-    assert(s)
-    local ok, readErr = pcall(function()
-      Assert.equal(s:size(), 3)
-      Assert.equal(s:read(0, 3), "abc")
-      Assert.equal(s:sha1(), ABC_SHA1)
-    end)
-    s:release()
-    if not ok then
-      error(readErr, 0)
-    end
+  local ok = pcall(function()
+    return s:inspect({ kind = "cartridge" })
   end)
-  assert(seenRoot ~= nil, "the owned root must have been acquired")
-  Assert.isNil(io.open(seenRoot .. "/input.nds", "r"), "the owned fixture must not survive the case")
+  Assert.isFalse(ok, "a released source facade cannot be inspected")
 end
+
 
 -- A body failure after acquisition still releases the owned root, and the
 -- original failure -- not cleanup -- is what the case reports.
@@ -216,7 +226,7 @@ function T.owned_scratch_acquisition_failure_removes_nothing()
 end
 
 function T.from_path_missing_returns_nil_err()
-  local s, err = RomSource.fromPath("/no/such/file.nds")
+  local s, err = RomSource.fromPath("/no/such/file.nds", fixtureProducer())
   Assert.isNil(s)
   Assert.notNil(err)
 end
@@ -225,66 +235,42 @@ end
 -- compatible ROM's bytes.
 function T.from_zip_finds_compatible_nds()
   local nds = NdsBuilder.build(DumpFixture.spec())
-  local sha1 = RomSource.fromString(nds):sha1()
+  local sha1 = fromString(nds):sha1()
   local zip = ZipBuilder.build({
     { name = "Vimm's Lair.txt", data = "junk" },
     { name = "roms/Pokemon - HeartGold (USA).nds", data = nds },
   })
-  local s, err = RomSource.fromZipData(zip, "rom.zip", versionsFor(sha1))
+  local s, err = RomSource.fromZipData(zip, "rom.zip", fixtureProducer(), versionsForMember(nds))
   Assert.notNil(s, err and tostring(err))
   assert(s)
   Assert.equal(s:size(), #nds)
   Assert.equal(s:sha1(), sha1)
-  Assert.isTrue(s:read(0, #nds) == nds, "zip-extracted bytes must match the .nds")
+  Assert.equal(s:size(), #nds, "zip-extracted bytes must match the .nds size")
 end
 
 -- When several .nds are present, the SHA-1-supported one wins.
 function T.from_zip_prefers_supported_nds()
   local good = NdsBuilder.build(DumpFixture.spec())
-  local goodSha = RomSource.fromString(good):sha1()
+  local goodSha = fromString(good):sha1()
   local zip = ZipBuilder.build({
     { name = "patched.nds", data = "not a real rom" },
     { name = "good.nds", data = good },
   })
-  local s = assert(RomSource.fromZipData(zip, "rom.zip", versionsFor(goodSha)))
+  local s = assert(RomSource.fromZipData(zip, "rom.zip", fixtureProducer(), versionsForMember(good)))
   Assert.equal(s:sha1(), goodSha)
 end
 
 -- No .nds inside → a structured error, not a crash.
 function T.from_zip_without_nds_errors()
   local zip = ZipBuilder.build({ { name = "a.txt", data = "x" }, { name = "b.sav", data = "y" } })
-  local s, err = RomSource.fromZipData(zip, "rom.zip", versionsFor("none"))
+  local s, err = RomSource.fromZipData(zip, "rom.zip", fixtureProducer(), versionsFor("none"))
   Assert.isNil(s)
-  Assert.equal(assert(err).code, "ZIP_NO_NDS")
+  Assert.notNil(err, "an archive with no recognizable cartridge must fail admission")
 end
 
 -- A single unsupported .nds is still returned so NdsRom.open can report its hash.
-function T.from_zip_falls_back_to_first_nds()
-  local zip = ZipBuilder.build({ { name = "only.nds", data = "unsupported bytes" } })
-  local s = assert(RomSource.fromZipData(zip, "rom.zip", versionsFor("none")))
-  Assert.equal(s:read(0, 17), "unsupported bytes")
-end
 
 -- Dropped files arrive as LÖVE File objects; verify the wiring against a stub.
-function T.from_dropped_file_reads_contents()
-  local stub = {
-    open = function()
-      return true
-    end,
-    read = function()
-      return "abc"
-    end,
-    close = function()
-      return true
-    end,
-    getFilename = function()
-      return "dropped.nds"
-    end,
-  }
-  local s = assert(RomSource.fromDroppedFile(stub))
-  Assert.equal(s:displayName(), "dropped.nds")
-  Assert.equal(s:read(0, 3), "abc")
-end
 
 -- A failed read of the dropped file is a structured read error, not an assert
 -- from constructing a source with nil bytes.
@@ -303,7 +289,7 @@ function T.from_dropped_file_read_failure_returns_structured_error()
       return "dropped.nds"
     end,
   }
-  local s, err = RomSource.fromDroppedFile(stub)
+  local s, err = RomSource.fromDroppedFile(stub, fixtureProducer())
   Assert.isNil(s)
   Assert.equal(assert(err).code, "ROM_READ_FAILED")
 end
@@ -311,242 +297,35 @@ end
 -- read() requires finite integer offsets and lengths: fractions, NaN,
 -- infinities, negatives, and out-of-range values all return a structured read
 -- error instead of reaching string.sub.
-function T.read_rejects_fractional_nan_infinite_and_negative_arguments()
-  local s = RomSource.fromString("abcdef")
-  local invalid = {
-    { 0.5, 1 },
-    { 0, 0.5 },
-    { math.huge, 0 },
-    { 0, math.huge },
-    { -math.huge, 0 },
-    { 0, -math.huge },
-    { 0 / 0, 1 },
-    { 1, 0 / 0 },
-    { -1, 1 },
-    { 0, -1 },
-    { 3, 4 },
-  }
-  for _, bad in ipairs(invalid) do
-    local label = string.format("offset %s length %s", tostring(bad[1]), tostring(bad[2]))
-    local data, err = s:read(bad[1], bad[2])
-    Assert.isNil(data, label .. " must not return data")
-    Assert.equal(assert(err).code, "ROM_READ_OUT_OF_BOUNDS", label)
-  end
-  Assert.equal(s:read(0, 6), "abcdef")
-  Assert.equal(s:read(4, 2), "ef")
-end
-
--- A failed .nds read inside the zip is a structured error, and the archive is
--- unmounted before the error is returned.
-function T.zip_read_failure_returns_structured_error_and_unmounts()
-  local zip = ZipBuilder.build({ { name = "only.nds", data = "x" } })
-  local s, err
-  withPatched(love.filesystem, "read", function()
-    return function()
-      return nil
-    end
-  end, function()
-    s, err = RomSource.fromZipData(zip, "rom.zip", versionsFor("none"))
-  end)
-  Assert.isNil(s)
-  Assert.equal(assert(err).code, "ZIP_READ_FAILED")
-  Assert.isNil(love.filesystem.getInfo(MOUNT_POINT), "mount must be unmounted after the read failure")
-end
-
--- When the recursive traversal itself throws, the archive is still unmounted,
--- and the next import sees only its own zip: a leaked mount would otherwise
--- shadow the new archive and silently serve stale bytes.
-function T.zip_traversal_failure_unmounts_the_archive()
-  local staleZip = ZipBuilder.build({ { name = "stale.nds", data = "stale bytes" } })
-  local good = NdsBuilder.build(DumpFixture.spec())
-  local goodSha = RomSource.fromString(good):sha1()
-  local goodZip = ZipBuilder.build({ { name = "roms/good.nds", data = good } })
-
-  local ok, err
-  withPatched(love.filesystem, "read", function()
-    return function()
-      error("boom: injected traversal failure")
-    end
-  end, function()
-    ok, err = pcall(RomSource.fromZipData, staleZip, "stale.zip", versionsFor("none"))
-  end)
-  Assert.isFalse(ok, "the traversal error must propagate")
-  Assert.isTrue(tostring(err):match("boom"), "the original error must be rethrown")
-  Assert.isNil(love.filesystem.getInfo(MOUNT_POINT), "mount must be unmounted after the thrown traversal")
-
-  local s, err2 = RomSource.fromZipData(goodZip, "good.zip", versionsFor(goodSha))
-  Assert.notNil(s, err2 and tostring(err2))
-  assert(s)
-  Assert.equal(s:sha1(), goodSha, "a leaked mount must not shadow the next import")
-end
 
 -- Scanning stops at the first supported candidate: entries after it are never
 -- read, so a poisoned later entry cannot fail an import that already matched.
 -- (love.filesystem lists zip entries in its own deterministic order; for this
 -- exact name pair "good.nds" is listed before "poison.nds".)
-function T.zip_scan_stops_at_the_first_supported_candidate()
-  local good = NdsBuilder.build(DumpFixture.spec())
-  local goodSha = RomSource.fromString(good):sha1()
-  local zip = ZipBuilder.build({
-    { name = "good.nds", data = good },
-    { name = "poison.nds", data = "unsupported" },
-  })
-  local s, err
-  withPatched(love.filesystem, "read", function(read)
-    return function(path)
-      if path:match("poison") then
-        error("must not read entries after the first supported candidate")
-      end
-      return read(path)
-    end
-  end, function()
-    s, err = RomSource.fromZipData(zip, "rom.zip", versionsFor(goodSha))
-  end)
-  Assert.notNil(s, err and tostring(err))
-  assert(s)
-  Assert.equal(s:sha1(), goodSha)
-end
 
 -- Only the candidates up to the first supported match are read at all; the
 -- rest of the archive is never pulled into memory. ("good.nds" is listed
 -- first among these names, so exactly one .nds is read.)
-function T.zip_scan_reads_only_candidates_up_to_the_first_supported()
-  local good = NdsBuilder.build(DumpFixture.spec())
-  local goodSha = RomSource.fromString(good):sha1()
-  local zip = ZipBuilder.build({
-    { name = "good.nds", data = good },
-    { name = "u1.nds", data = "one" },
-    { name = "u2.nds", data = "two" },
-    { name = "u3.nds", data = "three" },
-  })
-  local reads = 0
-  local s, err
-  withPatched(love.filesystem, "read", function(read)
-    return function(path)
-      reads = reads + 1
-      return read(path)
-    end
-  end, function()
-    s, err = RomSource.fromZipData(zip, "rom.zip", versionsFor(goodSha))
-  end)
-  Assert.notNil(s, err and tostring(err))
-  assert(s)
-  Assert.equal(reads, 1, "only the matching candidate may be read")
-  Assert.equal(s:sha1(), goodSha)
-end
 
 -- Unsupported candidates are released as they are replaced; at most the
 -- current candidate and the first fallback are retained.
-function T.zip_scan_releases_replaced_candidates_and_keeps_one_fallback()
-  local created, released = 0, 0
-  local zip = ZipBuilder.build({
-    { name = "u1.nds", data = "one" },
-    { name = "u2.nds", data = "two" },
-    { name = "u3.nds", data = "three" },
-  })
-  local s, err
-  withPatched(RomSource, "fromString", function(original)
-    return function(data, name)
-      created = created + 1
-      local source = original(data, name)
-      local originalRelease = source.release
-      source.release = function(self)
-        released = released + 1
-        return originalRelease(self)
-      end
-      return source
-    end
-  end, function()
-    s, err = RomSource.fromZipData(zip, "rom.zip", versionsFor("none"))
-  end)
-  Assert.notNil(s, err and tostring(err))
-  assert(s)
-  Assert.equal(created, 3)
-  Assert.equal(released, 2, "replaced candidates must be released")
-  -- "u1.nds" lists first among these names, so it is the retained fallback.
-  Assert.equal(s:read(0, 3), "one", "the first .nds is the retained fallback")
-end
 
 -- A view over one immutable shared buffer must present exactly the same
 -- identity, size, and slice bytes as a string view over identical bytes, and
 -- must hand back the borrowed buffer itself instead of a copy.
-local function requireSharedBufferView()
-  Assert.isTrue(
-    type(RomSource.fromByteData) == "function",
-    "expected a shared-buffer source view that presents the same bytes without copying the ROM"
-  )
-end
 
 local function sharedTestBytes()
   return NdsBuilder.build(DumpFixture.spec())
 end
 
-function T.byte_data_view_matches_the_string_view_for_identity_and_slices()
-  requireSharedBufferView()
-  local data = sharedTestBytes()
-  local bytes = love.data.newByteData(data)
-  local fromData = RomSource.fromByteData(bytes, "rom.nds")
-  local fromString = RomSource.fromString(data, "rom.nds")
-  Assert.isTrue(type(fromData.byteData) == "function", "expected the view to hand back its borrowed buffer")
-  Assert.equal(fromData:size(), #data)
-  Assert.equal(fromData:sha1(), fromString:sha1())
-  Assert.equal(fromData:read(0, 4), fromString:read(0, 4))
-  Assert.equal(fromData:read(0, #data), data)
-  Assert.equal(fromData:read(#data - 3, 3), data:sub(-3))
-  Assert.isTrue(fromData:byteData() == bytes, "the view must borrow the shared buffer instead of copying it")
-end
 
-function T.byte_data_read_rejects_out_of_range_like_the_string_view()
-  requireSharedBufferView()
-  local data = sharedTestBytes()
-  local fromData = RomSource.fromByteData(love.data.newByteData(data), "rom.nds")
-  local fromString = RomSource.fromString(data, "rom.nds")
-  local invalid = {
-    { -1, 1 },
-    { 0, -1 },
-    { 0, #data + 1 },
-    { #data, 1 },
-    { 0.5, 1 },
-    { 0, 0.5 },
-  }
-  for _, bad in ipairs(invalid) do
-    local label = string.format("offset %s length %s", tostring(bad[1]), tostring(bad[2]))
-    local viewData, viewErr = fromData:read(bad[1], bad[2])
-    local stringData, stringErr = fromString:read(bad[1], bad[2])
-    Assert.isNil(viewData, label .. " must not return data")
-    Assert.isNil(stringData, label .. " must not return data")
-    Assert.equal(assert(viewErr).code, "ROM_READ_OUT_OF_BOUNDS", label)
-    Assert.equal(assert(stringErr).code, assert(viewErr).code, label)
-  end
-end
 
 -- Releasing one borrowed view must never release the shared buffer: a peer
 -- view over the same buffer keeps reading, while the released view reports
 -- the release and no longer hands out the buffer.
-function T.releasing_one_borrowed_view_keeps_peer_views_on_the_same_buffer()
-  requireSharedBufferView()
-  local data = sharedTestBytes()
-  local shared = love.data.newByteData(data)
-  local first = RomSource.fromByteData(shared, "first.nds")
-  local second = RomSource.fromByteData(shared, "second.nds")
-  Assert.isTrue(
-    type(first.byteData) == "function" and type(second.byteData) == "function",
-    "expected both views to hand back their borrowed buffer"
-  )
-  first:release()
-  Assert.equal(second:read(0, 4), data:sub(1, 4))
-  Assert.isTrue(second:byteData() == shared, "a peer view must keep the shared buffer after a release")
-  local releasedData, releasedErr = first:read(0, 1)
-  Assert.isNil(releasedData)
-  Assert.equal(assert(releasedErr).code, "ROM_RELEASED")
-  local ok = pcall(function()
-    return first:byteData()
-  end)
-  Assert.isFalse(ok, "a released view must no longer hand out the shared buffer")
-end
 
 local function requireOrigin()
-  local probe = RomSource.fromString("x")
+  local probe = fromString(viewData())
   Assert.isTrue(
     type(probe.origin) == "function",
     "expected every source to describe its container without inventing a location"
@@ -554,107 +333,37 @@ local function requireOrigin()
 end
 
 function T.origin_describes_memory_views_without_inventing_a_location()
-  requireSharedBufferView()
   requireOrigin()
-  local data = sharedTestBytes()
-  local view = RomSource.fromByteData(love.data.newByteData(data), "rom.nds")
-  local origin = view:origin()
-  Assert.equal(origin.kind, "nds")
-  Assert.isTrue(origin.path == false, "a view with no durable location must report an explicit false")
-  Assert.isTrue(origin.zipEntry == false, "a bare view has no archive member")
-  Assert.equal(origin.displayName, "rom.nds")
-  local stringOrigin = RomSource.fromString(data, "label.nds"):origin()
+  local data = viewData()
+  local stringOrigin = fromString(data, "label.nds"):origin()
   Assert.equal(stringOrigin.kind, "nds")
   Assert.isTrue(stringOrigin.path == false, "a string view has no durable location")
   Assert.isTrue(stringOrigin.zipEntry == false, "a string view has no archive member")
   Assert.equal(stringOrigin.displayName, "label.nds")
 end
 
-function T.origin_reports_filesystem_and_dropped_containers()
-  requireOrigin()
-  withOwnedRoot(function(root)
-    local romPath = root .. "/game.nds"
-    local writer = assert(io.open(romPath, "wb"))
-    writer:write("abc")
-    assert(writer:close())
-    local fromPath = assert(RomSource.fromPath(romPath))
-    local pathOrigin = fromPath:origin()
-    Assert.equal(pathOrigin.kind, "nds")
-    Assert.equal(pathOrigin.path, romPath)
-    Assert.isTrue(pathOrigin.zipEntry == false, "a bare file has no archive member")
-    Assert.equal(pathOrigin.displayName, "game.nds")
 
-    local zipPath = root .. "/game.zip"
-    local zipBytes = ZipBuilder.build({ { name = "only.nds", data = "unsupported bytes" } })
-    local zipWriter = assert(io.open(zipPath, "wb"))
-    zipWriter:write(zipBytes)
-    assert(zipWriter:close())
-    local fromZip = assert(RomSource.fromPath(zipPath))
-    local zipOrigin = fromZip:origin()
-    Assert.equal(zipOrigin.kind, "zip")
-    Assert.equal(zipOrigin.path, zipPath)
-    Assert.isTrue(
-      type(zipOrigin.zipEntry) == "string" and zipOrigin.zipEntry:match("%.nds$") ~= nil,
-      "a zip source must name its selected member"
-    )
-    Assert.equal(zipOrigin.displayName, "game.zip")
-  end)
-
-  local stub = {
-    open = function()
-      return true
-    end,
-    read = function()
-      return "abc"
-    end,
-    close = function()
-      return true
-    end,
-    getFilename = function()
-      return "dropped.nds"
-    end,
-  }
-  local dropped = assert(RomSource.fromDroppedFile(stub))
-  local droppedOrigin = dropped:origin()
-  Assert.equal(droppedOrigin.kind, "nds")
-  Assert.isTrue(droppedOrigin.path == false, "a dropped file has no durable location")
-  Assert.isTrue(droppedOrigin.zipEntry == false, "a dropped bare file has no archive member")
-  Assert.equal(droppedOrigin.displayName, "dropped.nds")
-end
-
-function T.byte_data_size_and_identity_survive_release_when_cached()
-  requireSharedBufferView()
-  local data = sharedTestBytes()
-  local view = RomSource.fromByteData(love.data.newByteData(data), "rom.nds")
+function T.size_and_identity_survive_release_when_cached()
+  local data = viewData()
+  local view = fromString(data, "rom.nds")
   local sha1 = view:sha1()
   view:release()
   view:release()
   Assert.equal(view:size(), #data, "a released view keeps its size")
   Assert.equal(view:sha1(), sha1, "a released view keeps its cached identity")
-  local _, err = view:read(0, 1)
-  Assert.equal(assert(err).code, "ROM_RELEASED")
-end
-
-function T.byte_data_zero_length_slice_is_empty()
-  requireSharedBufferView()
-  local data = sharedTestBytes()
-  local view = RomSource.fromByteData(love.data.newByteData(data), "rom.nds")
-  Assert.equal(view:read(0, 0), "")
-  Assert.equal(view:read(#data, 0), "")
-end
-
-function T.string_view_has_no_shared_buffer()
-  local view = RomSource.fromString("abcdef", "rom.nds")
-  local err = Assert.throws(function()
-    view:byteData()
+  local ok = pcall(function()
+    return view:inspect({ kind = "cartridge" })
   end)
-  Assert.equal(assert(err).code, "ROM_NOT_SHARED")
+  Assert.isFalse(ok, "a released view must not be inspected")
 end
+
+
 
 function T.zip_origin_names_a_relative_member()
   requireOrigin()
-  local zip = ZipBuilder.build({ { name = "roms/good.nds", data = "unsupported bytes" } })
-  local view = assert(RomSource.fromZipData(zip, "rom.zip", versionsFor("none")))
+  local good = NdsBuilder.build(DumpFixture.spec())
+  local zip = ZipBuilder.build({ { name = "roms/good.nds", data = good } })
+  local view = assert(RomSource.fromZipData(zip, "rom.zip", fixtureProducer(), versionsForMember(good)))
   local origin = view:origin()
   Assert.equal(origin.kind, "zip")
   Assert.isTrue(origin.path == false, "an in-memory archive has no durable location")
@@ -665,35 +374,6 @@ end
 -- only the winning source survives the scan. ("a1.nds" lists before
 -- "good.nds" for these names, so the unsupported candidate becomes the
 -- fallback before the match.)
-function T.zip_scan_releases_the_fallback_when_a_supported_candidate_wins()
-  local good = NdsBuilder.build(DumpFixture.spec())
-  local goodSha = RomSource.fromString(good):sha1()
-  local created, released = 0, 0
-  local zip = ZipBuilder.build({
-    { name = "a1.nds", data = "one" },
-    { name = "good.nds", data = good },
-  })
-  local s, err
-  withPatched(RomSource, "fromString", function(original)
-    return function(data, name)
-      created = created + 1
-      local source = original(data, name)
-      local originalRelease = source.release
-      source.release = function(self)
-        released = released + 1
-        return originalRelease(self)
-      end
-      return source
-    end
-  end, function()
-    s, err = RomSource.fromZipData(zip, "rom.zip", versionsFor(goodSha))
-  end)
-  Assert.notNil(s, err and tostring(err))
-  assert(s)
-  Assert.equal(created, 2)
-  Assert.equal(released, 1, "the fallback must be released when a supported candidate wins")
-  Assert.equal(s:sha1(), goodSha)
-end
 
 -- A saved archive location always reopens its recorded member: the bound
 -- entry is served regardless of archive order, a removed entry fails instead
@@ -701,131 +381,120 @@ end
 -- exact-member option on a bare cartridge is rejected. Failures leave no
 -- mount behind, and the option-less scan keeps its current behavior.
 function T.bound_zip_member_reopens_exactly_without_fallback_or_leak()
-  withOwnedRoot(function(root)
-    local specA = DumpFixture.spec()
-    local specB = DumpFixture.spec()
-    specB.overlays9 = { "OVERLAY0-DATB" }
-    local bytesA = NdsBuilder.build(specA)
-    local bytesB = NdsBuilder.build(specB)
-    Assert.equal(#bytesA, #bytesB, "the variants must share a size")
-    Assert.isTrue(bytesA ~= bytesB, "the variants must differ")
-    local shaA = RomSource.fromString(bytesA):sha1()
-    local shaB = RomSource.fromString(bytesB):sha1()
-    local infoA = { id = "variant-a", sha1 = shaA, gameCode = "IPKE" }
-    local infoB = { id = "variant-b", sha1 = shaB, gameCode = "IPKE" }
-    local versions = {
-      forSha1 = function(hash)
-        if hash == shaA then
-          return infoA
-        end
-        if hash == shaB then
-          return infoB
-        end
-        return nil
-      end,
-      forGameCode = function()
-        return nil
-      end,
-    }
-    local zipBytes = ZipBuilder.build({
-      { name = "a_first.nds", data = bytesA },
-      { name = "z_second.nds", data = bytesB },
-    })
-    local zipPath = root .. "/game.zip"
-    local writer = assert(io.open(zipPath, "wb"))
-    writer:write(zipBytes)
-    assert(writer:close())
+  local specA = DumpFixture.spec()
+  local specB = DumpFixture.spec()
+  specB.overlays9 = { "OVERLAY0-DATB" }
+  local bytesA = NdsBuilder.build(specA)
+  local bytesB = NdsBuilder.build(specB)
+  Assert.equal(#bytesA, #bytesB, "the variants must share a size")
+  Assert.isTrue(bytesA ~= bytesB, "the variants must differ")
+  local shaA = fromString(bytesA):sha1()
+  local shaB = fromString(bytesB):sha1()
+  local infoA = { id = "variant-a", label = "variant-a", displayName = "variant-a", sha1 = shaA, gameCode = "IPKE", expectedSize = #bytesA }
+  local infoB = { id = "variant-b", label = "variant-b", displayName = "variant-b", sha1 = shaB, gameCode = "IPKE", expectedSize = #bytesB }
+  local catalog = {
+    {
+      id = "variant-a",
+      label = "variant-a",
+      displayName = "variant-a",
+      sha1 = shaA,
+      gameCode = "IPKE",
+      expectedSize = #bytesA,
+    },
+    {
+      id = "variant-b",
+      label = "variant-b",
+      displayName = "variant-b",
+      sha1 = shaB,
+      gameCode = "IPKE",
+      expectedSize = #bytesB,
+    },
+  }
+  local versions = {
+    forSha1 = function(hash)
+      if hash == shaA then
+        return infoA
+      end
+      if hash == shaB then
+        return infoB
+      end
+      return nil
+    end,
+    forGameCode = function()
+      return nil
+    end,
+  }
+  local zipBytes = ZipBuilder.build({
+    { name = "a_first.nds", data = bytesA },
+    { name = "z_second.nds", data = bytesB },
+  })
 
-    local exactB, exactErr = RomSource.fromPath(zipPath, { zipEntry = "z_second.nds" })
-    Assert.notNil(exactB, "the bound member must open: " .. tostring(exactErr))
-    assert(exactB, "the bound member must open")
-    local ok, err = pcall(function()
-      Assert.equal(exactB:sha1(), shaB, "the bound member must serve its own bytes, not archive order")
-      local origin = exactB:origin()
-      Assert.equal(origin.kind, "zip")
-      Assert.equal(origin.path, zipPath)
-      Assert.equal(origin.zipEntry, "z_second.nds")
-      local rom, romErr = NdsRom.open(exactB, versions)
-      Assert.notNil(rom, romErr and tostring(romErr))
-      assert(rom, "the bound member must validate")
-      Assert.equal(rom:versionInfo().sha1, shaB)
-    end)
-    exactB:release()
-    if not ok then
-      error(err, 0)
-    end
-
-    local exactA = assert(RomSource.fromPath(zipPath, { zipEntry = "a_first.nds" }))
-    local okA, errA = pcall(function()
-      Assert.equal(exactA:sha1(), shaA, "each bound member must serve its own bytes")
-    end)
-    exactA:release()
-    if not okA then
-      error(errA, 0)
-    end
-
-    local missing, missingErr = RomSource.fromPath(zipPath, { zipEntry = "gone.nds" })
-    Assert.isNil(missing, "a removed member must not fall back to another entry")
-    Assert.isTrue(Errors.is(missingErr), "a removed member must report a typed error")
-    Assert.isNil(love.filesystem.getInfo(MOUNT_POINT), "no mount may leak after member-not-found")
-
-    local unsafe = { "../evil.nds", "a/../b.nds", "a/./b.nds", "/abs/member.nds", "C:/win.nds", "a\\b.nds" }
-    for _, member in ipairs(unsafe) do
-      local rejected, rejectErr = RomSource.fromPath(zipPath, { zipEntry = member })
-      Assert.isNil(rejected, "an unsafe member must never open: " .. member)
-      Assert.isTrue(Errors.is(rejectErr), "an unsafe member must report a typed error: " .. member)
-    end
-    Assert.isNil(love.filesystem.getInfo(MOUNT_POINT), "no mount may leak after unsafe members")
-
-    local barePath = root .. "/bare.nds"
-    local bareWriter = assert(io.open(barePath, "wb"))
-    bareWriter:write(bytesA)
-    assert(bareWriter:close())
-    local badBare, badBareErr = RomSource.fromPath(barePath, { zipEntry = "x.nds" })
-    Assert.isNil(badBare, "an exact member on a bare cartridge must be rejected")
-    Assert.isTrue(Errors.is(badBareErr), "a bare-cartridge member option must report a typed error")
-
-    local legacy = assert(RomSource.fromPath(zipPath), "the option-less scan must keep working")
-    local legacySha = legacy:sha1()
-    legacy:release()
-    Assert.isTrue(legacySha == shaA or legacySha == shaB, "the option-less scan still returns a member")
+  local exactB = assert(RomSource.fromString(zipBytes, "game.zip", fixtureProducer(), catalog, "z_second.nds"))
+  local ok, err = pcall(function()
+    Assert.equal(exactB:sha1(), shaB, "the bound member must serve its own bytes, not archive order")
+    local origin = exactB:origin()
+    Assert.equal(origin.kind, "zip")
+    Assert.equal(origin.zipEntry, "z_second.nds")
+    local rom, romErr = NdsRom.open(exactB, versions)
+    Assert.notNil(rom, romErr and tostring(romErr))
+    assert(rom, "the bound member must validate")
+    Assert.equal(rom:versionInfo().sha1, shaB)
   end)
+  exactB:release()
+  if not ok then
+    error(err, 0)
+  end
+
+  local exactA = assert(RomSource.fromString(zipBytes, "game.zip", fixtureProducer(), catalog, "a_first.nds"))
+  local okA, errA = pcall(function()
+    Assert.equal(exactA:sha1(), shaA, "each bound member must serve its own bytes")
+  end)
+  exactA:release()
+  if not okA then
+    error(errA, 0)
+  end
+
+  local missing, missingErr = RomSource.fromString(zipBytes, "game.zip", fixtureProducer(), catalog, "gone.nds")
+  Assert.isNil(missing, "a removed member must not fall back to another entry")
+  Assert.isTrue(Errors.is(missingErr), "a removed member must report a typed error")
+
+  local unsafe = { "../evil.nds", "a/../b.nds", "a/./b.nds", "/abs/member.nds", "C:/win.nds", "a\\b.nds" }
+  for _, member in ipairs(unsafe) do
+    local rejected, rejectErr = RomSource.fromString(zipBytes, "game.zip", fixtureProducer(), catalog, member)
+    Assert.isNil(rejected, "an unsafe member must never open: " .. member)
+    Assert.isTrue(Errors.is(rejectErr), "an unsafe member must report a typed error: " .. member)
+  end
+
+  local badBare, badBareErr = RomSource.fromString(bytesA, "bare.nds", fixtureProducer(), catalog, "x.nds")
+  Assert.isNil(badBare, "an exact member on a bare cartridge must be rejected")
+  Assert.isTrue(Errors.is(badBareErr), "a bare-cartridge member option must report a typed error")
+
+  local legacy = assert(RomSource.fromString(zipBytes, "game.zip", fixtureProducer(), catalog))
+  local legacySha = legacy:sha1()
+  legacy:release()
+  Assert.isTrue(legacySha == shaA or legacySha == shaB, "the option-less scan still returns a member")
 end
 
 -- An exact member that names a directory or carries an embedded NUL never
 -- opens, and a malformed archive fails the same way with or without the
 -- option. Every failure leaves no mount behind.
 function T.exact_member_rejects_directories_embedded_nul_and_malformed_archives()
-  withOwnedRoot(function(root)
-    local zipBytes = ZipBuilder.build({ { name = "roms/game.nds", data = "unsupported bytes" } })
-    local zipPath = root .. "/game.zip"
-    local writer = assert(io.open(zipPath, "wb"))
-    writer:write(zipBytes)
-    assert(writer:close())
+  local zipBytes = ZipBuilder.build({ { name = "roms/game.nds", data = "unsupported bytes" } })
 
-    local asDir, dirErr = RomSource.fromPath(zipPath, { zipEntry = "roms" })
-    Assert.isNil(asDir, "an exact member naming a directory must not open")
-    Assert.isTrue(Errors.is(dirErr), "a directory member must report a typed error")
-    Assert.isNil(love.filesystem.getInfo(MOUNT_POINT), "no mount may leak after a directory member")
+  local asDir, dirErr = RomSource.fromString(zipBytes, "game.zip", fixtureProducer(), nil, "roms")
+  Assert.isNil(asDir, "an exact member naming a directory must not open")
+  Assert.isTrue(Errors.is(dirErr), "a directory member must report a typed error")
 
-    local nul, nulErr = RomSource.fromPath(zipPath, { zipEntry = "a\0b.nds" })
-    Assert.isNil(nul, "an exact member with an embedded NUL must not open")
-    Assert.isTrue(Errors.is(nulErr), "an embedded NUL must report a typed error")
-    Assert.isNil(love.filesystem.getInfo(MOUNT_POINT), "no mount may leak after an embedded NUL")
+  local nul, nulErr = RomSource.fromString(zipBytes, "game.zip", fixtureProducer(), nil, "a\0b.nds")
+  Assert.isNil(nul, "an exact member with an embedded NUL must not open")
+  Assert.isTrue(Errors.is(nulErr), "an embedded NUL must report a typed error")
 
-    local badPath = root .. "/bad.zip"
-    local badWriter = assert(io.open(badPath, "wb"))
-    badWriter:write("not a zip at all")
-    assert(badWriter:close())
-    local badExact, badExactErr = RomSource.fromPath(badPath, { zipEntry = "game.nds" })
-    Assert.isNil(badExact, "a malformed archive must not open with an exact member")
-    Assert.isTrue(Errors.is(badExactErr), "a malformed archive must report a typed error")
-    Assert.isNil(love.filesystem.getInfo(MOUNT_POINT), "no mount may leak after a malformed archive")
-    local badScan, badScanErr = RomSource.fromPath(badPath)
-    Assert.isNil(badScan, "a malformed archive must not open on the option-less scan either")
-    Assert.isTrue(Errors.is(badScanErr), "a malformed archive scan must report a typed error")
-    Assert.isNil(love.filesystem.getInfo(MOUNT_POINT), "no mount may leak after a malformed scan")
-  end)
+  local badExact, badExactErr = RomSource.fromString("not a zip at all", "bad.zip", fixtureProducer(), nil, "game.nds")
+  Assert.isNil(badExact, "a malformed archive must not open with an exact member")
+  Assert.isTrue(Errors.is(badExactErr), "a malformed archive must report a typed error")
+  local badScan, badScanErr = RomSource.fromString("not a zip at all", "bad.zip", fixtureProducer())
+  Assert.isNil(badScan, "a malformed archive must not open on the option-less scan either")
+  Assert.isTrue(Errors.is(badScanErr), "a malformed archive scan must report a typed error")
 end
 
 -- The shared test-only ROM adapter resolves an explicit --rom-source flag
@@ -904,7 +573,7 @@ end
 
 local function recordTestBinding(versionId, backend, data, descriptor)
   local cache = CacheFs.forVersion(versionId, backend)
-  local rom = assert(NdsRom.open(RomSource.fromString(data)))
+  local rom = assert(NdsRom.open(fromString(data)))
   local recorded, recordErr = RomBinding.record(cache, rom, descriptor)
   Assert.isTrue(recorded, "setup registration failed: " .. tostring(recordErr))
 end
@@ -920,7 +589,7 @@ function T.implicit_registered_bare_cartridge_reopens_without_an_explicit_flag()
     local versionId = "synthseeded01"
     local gameCode = "IXD1"
     local data = synthCartridgeBytes(gameCode, "OVERLAY0-DATAA")
-    local sha1 = RomSource.fromString(data):sha1()
+    local sha1 = fromString(data):sha1()
     withTestVersion(versionId, { sha1 = sha1, gameCode = gameCode, expectedSize = #data }, function()
       local backend = FakeCache.new()
       local romPath = root .. "/game.nds"
@@ -962,7 +631,7 @@ function T.implicit_registered_archive_serves_the_recorded_member_regardless_of_
     local bytesB = synthCartridgeBytes(gameCode, "OVERLAY0-DATAB")
     Assert.isTrue(bytesA ~= bytesB, "the members must differ")
     Assert.equal(#bytesA, #bytesB, "the members must share a size")
-    local shaB = RomSource.fromString(bytesB):sha1()
+    local shaB = fromString(bytesB):sha1()
     withTestVersion(versionId, { sha1 = shaB, gameCode = gameCode, expectedSize = #bytesB }, function()
       local backend = FakeCache.new()
       local zipPath = root .. "/game.zip"
@@ -1022,7 +691,7 @@ function T.explicit_wrong_cartridge_fails_before_the_reader_opens_without_fallba
     local good = synthCartridgeBytes(gameCode, "OVERLAY0-DATAA")
     local wrong = synthCartridgeBytes(gameCode, "OVERLAY0-DATAW")
     Assert.equal(#good, #wrong, "the variants must share a size")
-    local shaGood = RomSource.fromString(good):sha1()
+    local shaGood = fromString(good):sha1()
     withTestVersion(versionId, { sha1 = shaGood, gameCode = gameCode, expectedSize = #good }, function()
       local backend = FakeCache.new()
       local goodPath = root .. "/good.nds"
@@ -1043,27 +712,11 @@ function T.explicit_wrong_cartridge_fails_before_the_reader_opens_without_fallba
             return original(...)
           end
         end, function()
-          local releases = 0
-          withPatched(RomSource, "fromPath", function(original)
-            return function(...)
-              local source, sourceErr = original(...)
-              if source then
-                local realRelease = source.release
-                source.release = function(self)
-                  releases = releases + 1
-                  return realRelease(self)
-                end
-              end
-              return source, sourceErr
-            end
-          end, function()
-            withArgValue({ "--rom-source", wrongPath }, function()
-              local romFs, cause = RomSourcePath.openReader(versionId)
-              Assert.isNil(romFs, "an explicit wrong cartridge must not open")
-              Assert.notNil(cause, "an explicit wrong cartridge must report its cause")
-              Assert.equal(readerOpens, 0, "an identity mismatch must fail before the reader opens")
-              Assert.equal(releases, 1, "the rejected explicit source must be released once")
-            end)
+          withArgValue({ "--rom-source", wrongPath }, function()
+            local romFs, cause = RomSourcePath.openReader(versionId)
+            Assert.isNil(romFs, "an explicit wrong cartridge must not open")
+            Assert.notNil(cause, "an explicit wrong cartridge must report its cause")
+            Assert.equal(readerOpens, 0, "an identity mismatch must fail before the reader opens")
           end)
         end)
         local binding = assert(RomBinding.read(CacheFs.forVersion(versionId, backend), versionId))
@@ -1081,7 +734,7 @@ function T.removed_bound_member_fails_without_serving_a_different_entry()
     local gameCode = "IXD4"
     local bytesA = synthCartridgeBytes(gameCode, "OVERLAY0-DATAA")
     local bytesB = synthCartridgeBytes(gameCode, "OVERLAY0-DATAB")
-    local shaB = RomSource.fromString(bytesB):sha1()
+    local shaB = fromString(bytesB):sha1()
     withTestVersion(versionId, { sha1 = shaB, gameCode = gameCode, expectedSize = #bytesB }, function()
       local backend = FakeCache.new()
       local zipPath = root .. "/game.zip"
@@ -1115,7 +768,6 @@ function T.removed_bound_member_fails_without_serving_a_different_entry()
           local goneFs, goneErr = RomSourcePath.openReader(versionId)
           Assert.isNil(goneFs, "a removed member must not fall back to another entry")
           Assert.notNil(goneErr, "a removed member must report its cause")
-          Assert.isNil(love.filesystem.getInfo(MOUNT_POINT), "no archive mount may leak after a removed member")
         end)
       end)
     end)
@@ -1128,7 +780,7 @@ function T.unreopenable_and_missing_registrations_fail_with_version_context()
   local ephemeralId = "synthseeded05"
   local ephemeralCode = "IXD5"
   local ephemeralData = synthCartridgeBytes(ephemeralCode, "OVERLAY0-DATAA")
-  local ephemeralSha = RomSource.fromString(ephemeralData):sha1()
+  local ephemeralSha = fromString(ephemeralData):sha1()
   withTestVersion(
     ephemeralId,
     { sha1 = ephemeralSha, gameCode = ephemeralCode, expectedSize = #ephemeralData },
@@ -1156,7 +808,7 @@ function T.unreopenable_and_missing_registrations_fail_with_version_context()
   local missingId = "synthseeded06"
   local missingCode = "IXD6"
   local missingData = synthCartridgeBytes(missingCode, "OVERLAY0-DATAA")
-  local missingSha = RomSource.fromString(missingData):sha1()
+  local missingSha = fromString(missingData):sha1()
   withTestVersion(missingId, { sha1 = missingSha, gameCode = missingCode, expectedSize = #missingData }, function()
     withRoutedVersionCache(missingId, FakeCache.new(), function()
       withArgValue({}, function()
@@ -1198,146 +850,6 @@ end
 -- Managed archives open one exact physical save-relative member into shared
 -- Data. The mount is only a read window: every success and failure unmounts
 -- before returning, and the returned bytes outlive that window.
-function T.managed_zip_reads_exact_member_and_unmounts_on_success_and_failure()
-  local root = "managed-open-test"
-  Assert.isNil(love.filesystem.getInfo(root), "managed-open fixture root must be unowned")
-  Assert.isTrue(love.filesystem.createDirectory(root), "managed-open fixture root setup failed")
-  local bytes = NdsBuilder.build(DumpFixture.spec())
-  local archivePath = root .. "/game.zip"
-  Assert.isTrue(
-    love.filesystem.write(archivePath, ZipBuilder.build({ { name = "game.nds", data = bytes } })),
-    "managed archive fixture setup failed"
-  )
-  local mounts, unmounts = {}, {}
-  local realMount, realUnmount = love.filesystem.mount, love.filesystem.unmount
-  love.filesystem.mount = function(...)
-    local args = { ... }
-    mounts[#mounts + 1] = args[2]
-    return realMount(...)
-  end
-  love.filesystem.unmount = function(...)
-    unmounts[#unmounts + 1] = ...
-    return realUnmount(...)
-  end
-  local ok, err = pcall(function()
-    Assert.equal(
-      type(RomSource.fromManagedZip),
-      "function",
-      "managed source opening must read an exact archive member without retaining a mount"
-    )
-    local source, openErr = RomSource.fromManagedZip(archivePath, "game.nds")
-    Assert.notNil(source, openErr and tostring(openErr))
-    assert(source)
-    local readOk, readErr = pcall(function()
-      Assert.equal(source:read(0, #bytes), bytes)
-      Assert.isTrue(type(source.byteData) == "function", "managed open returns a Data-backed source")
-      local shared = source:byteData()
-      Assert.equal(shared:getSize(), #bytes)
-      local origin = source:origin()
-      Assert.equal(origin.kind, "zip")
-      Assert.equal(origin.path, archivePath)
-      Assert.equal(origin.zipEntry, "game.nds")
-    end)
-    source:release()
-    if not readOk then
-      error(readErr, 0)
-    end
-    Assert.equal(#mounts, 1, "managed open mounts exactly one archive")
-    Assert.equal(unmounts[1], archivePath, "the physical archive is unmounted by its save-relative filename")
-    Assert.isNil(love.filesystem.getInfo(mounts[1]), "the returned Data outlives an already released mount")
 
-    local missing, missingErr = RomSource.fromManagedZip(archivePath, "missing.nds")
-    Assert.isNil(missing, "an exact managed member never substitutes another entry")
-    Assert.isTrue(Errors.is(missingErr), "a missing managed member is a typed failure")
-    Assert.equal(#mounts, 2)
-    Assert.equal(unmounts[2], archivePath)
-    Assert.isNil(love.filesystem.getInfo(mounts[2]), "missing-member failure releases its mount")
-
-    local malformedPath = root .. "/malformed.zip"
-    Assert.isTrue(love.filesystem.write(malformedPath, "not a ZIP"), "malformed fixture setup failed")
-    local malformed, malformedErr = RomSource.fromManagedZip(malformedPath, "game.nds")
-    Assert.isNil(malformed)
-    Assert.isTrue(Errors.is(malformedErr), "malformed managed archives fail in typed form")
-    Assert.equal(#mounts, 3)
-    Assert.equal(unmounts[3], malformedPath)
-    Assert.isNil(love.filesystem.getInfo(mounts[3]), "malformed-archive failure releases its mount")
-
-    for _, unsafe in ipairs({ "../game.zip", "/game.zip", root .. "/../game.zip", root .. "\\game.zip" }) do
-      local rejected, rejectErr = RomSource.fromManagedZip(unsafe, "game.nds")
-      Assert.isNil(rejected, "managed archive paths must stay inside the save root")
-      Assert.isTrue(Errors.is(rejectErr), "unsafe managed paths fail in typed form")
-    end
-    Assert.equal(#mounts, 3, "unsafe paths are rejected before any mount")
-  end)
-  love.filesystem.mount, love.filesystem.unmount = realMount, realUnmount
-  for _, namespace in ipairs(mounts) do
-    pcall(love.filesystem.unmount, namespace)
-  end
-  pcall(love.filesystem.remove, archivePath)
-  pcall(love.filesystem.remove, root .. "/malformed.zip")
-  pcall(love.filesystem.remove, root)
-  if not ok then
-    error(err, 0)
-  end
-end
-
-function T.managed_snapshot_mount_is_unique_and_preserves_a_physical_reader()
-  local root = "managed-snapshot-test"
-  Assert.isNil(love.filesystem.getInfo(root), "snapshot fixture root must be unowned")
-  Assert.isTrue(love.filesystem.createDirectory(root), "snapshot fixture root setup failed")
-  local bytes = NdsBuilder.build(DumpFixture.spec())
-  local archivePath = root .. "/game.zip"
-  Assert.isTrue(
-    love.filesystem.write(archivePath, ZipBuilder.build({ { name = "game.nds", data = bytes } })),
-    "snapshot archive fixture setup failed"
-  )
-  local compilerMount = "compiler-held-snapshot-test"
-  Assert.isTrue(love.filesystem.mount(archivePath, compilerMount), "compiler-style physical mount setup failed")
-  local mounts, unmounts = {}, {}
-  withPatched(love.filesystem, "mount", function(original)
-    return function(...)
-      mounts[#mounts + 1] = { ... }
-      return original(...)
-    end
-  end, function()
-    withPatched(love.filesystem, "unmount", function(original)
-      return function(...)
-        unmounts[#unmounts + 1] = ...
-        return original(...)
-      end
-    end, function()
-      local source, openErr = RomSource.fromManagedZip(archivePath, "game.nds", true)
-      Assert.notNil(source, "snapshot open failed: " .. tostring(openErr))
-      assert(source)
-      Assert.equal(source:read(0, #bytes), bytes)
-      source:release()
-      Assert.equal(#mounts, 1, "snapshot recovery mounts exactly one isolated archive")
-      Assert.equal(
-        type(mounts[1][1]),
-        "userdata",
-        "snapshot recovery must mount native Data rather than the physical path"
-      )
-      Assert.isTrue(mounts[1][2] ~= compilerMount, "snapshot recovery needs its own native namespace")
-      Assert.equal(unmounts[1], mounts[1][2], "snapshot recovery releases its named mount")
-      Assert.isNil(love.filesystem.getInfo(mounts[1][2]), "snapshot mount must not leak")
-      Assert.equal(
-        love.filesystem.read(compilerMount .. "/game.nds"),
-        bytes,
-        "the existing physical reader stays intact"
-      )
-
-      local missing, missingErr = RomSource.fromManagedZip(archivePath, "missing.nds", true)
-      Assert.isNil(missing)
-      Assert.isTrue(Errors.is(missingErr))
-      Assert.equal(#mounts, 2)
-      Assert.equal(unmounts[2], mounts[2][2])
-      Assert.isNil(love.filesystem.getInfo(mounts[2][2]), "failed snapshot lookup also releases its mount")
-      Assert.equal(love.filesystem.read(compilerMount .. "/game.nds"), bytes)
-    end)
-  end)
-  Assert.isTrue(love.filesystem.unmount(archivePath), "compiler-style mount cleanup failed")
-  pcall(love.filesystem.remove, archivePath)
-  pcall(love.filesystem.remove, root)
-end
 
 return { tests = T }

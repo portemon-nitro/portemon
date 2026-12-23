@@ -5,6 +5,24 @@
 
 namespace portemon::runtime::producer::operation_detail {
 
+bool valid_g2d_column_frames_configuration(const G2dColumnFramesOperation& configuration) {
+    const bool source_valid =
+        configuration.overlay_span
+            ? (configuration.overlay_span->cpu == "arm9" ||
+               configuration.overlay_span->cpu == "arm7") &&
+                  configuration.overlay_span->length > 0U &&
+                  (configuration.overlay_span->pointer_table_address.has_value() ==
+                   configuration.overlay_span->pointer_index.has_value())
+            : valid_raster_source(configuration.character);
+    return source_valid && configuration.width >= 1U && configuration.width <= 4096U &&
+           configuration.height >= 8U && configuration.height % 8U == 0U &&
+           configuration.height <= 4096U &&
+           configuration.frame_bytes == (configuration.height / 8U) * configuration.width * 2U &&
+           configuration.frame_count <= 4096U &&
+           valid_generated_file_path(configuration.frames_output.directory + "0" +
+                                     configuration.frames_output.suffix);
+}
+
 bool valid_g2d_animation_configuration(const G2dAnimationOperation& configuration) {
     std::vector<std::uint32_t> sorted_ids = configuration.frame_ids;
     std::sort(sorted_ids.begin(), sorted_ids.end());
@@ -90,11 +108,18 @@ bool valid_g2d_animation_configuration(const G2dAnimationOperation& configuratio
              !configuration.sha1_frames_output && !configuration.pixels_frames_output &&
              !configuration.frames_stem &&
              configuration.empty_cell == G2dEmptyCellPolicy::error)) &&
+           (!configuration.mask_frames_output ||
+            (!configuration.all_sequences && !configuration.atlas_output &&
+             !configuration.mask_atlas_output && !configuration.source_index &&
+             !configuration.sha1_frames_output && !configuration.pixels_frames_output &&
+             !configuration.frames_stem && configuration.frames_output.file.empty() &&
+             valid_output_path(configuration.mask_frames_output->directory + "0" +
+                               configuration.mask_frames_output->suffix))) &&
            (configuration.empty_cell != G2dEmptyCellPolicy::blank ||
             (!configuration.all_sequences && !configuration.atlas_output &&
              !configuration.mask_atlas_output && !configuration.source_index &&
              !configuration.pixels_frames_output && !configuration.frames_stem &&
-             !configuration.project_pixels_sha1));
+             !configuration.project_pixels_sha1 && !configuration.pixels));
 }
 bool valid_g2d_palette_configuration(const G2dPaletteOperation& configuration) {
     return valid_raster_source(configuration.palette) && !configuration.banks.empty() &&
@@ -880,6 +905,7 @@ void hash_g2d_tiles_configuration(codec::Sha256& producer_context,
     producer_context.update_u64(configuration.height_tiles);
     producer_context.update_u64(configuration.all_tiles ? 1U : 0U);
     producer_context.update_u64(configuration.palette_bank);
+    producer_context.update_u64(configuration.backdrop ? 1U : 0U);
     producer_context.update_u64(configuration.entries.size());
     for (const G2dTileEntry& entry : configuration.entries) {
         producer_context.update_u64(entry.source_index);
@@ -940,6 +966,48 @@ void hash_g2d_tiles_configuration(codec::Sha256& producer_context,
         }
     }
 }
+void hash_g2d_column_frames_configuration(codec::Sha256& producer_context,
+                                          const G2dColumnFramesOperation& configuration) {
+    producer_context.update_u64(configuration.overlay_span ? 1U : 0U);
+    if (configuration.overlay_span) {
+        const OverlaySpanSource& span = *configuration.overlay_span;
+        producer_context.update_string(span.cpu);
+        producer_context.update_u64(span.overlay_id);
+        producer_context.update_u64(span.address);
+        producer_context.update_u64(span.length);
+        producer_context.update_u64(span.pointer_table_address ? 1U : 0U);
+        if (span.pointer_table_address)
+            producer_context.update_u64(*span.pointer_table_address);
+        producer_context.update_u64(span.pointer_index ? 1U : 0U);
+        if (span.pointer_index)
+            producer_context.update_u64(*span.pointer_index);
+    } else {
+        producer_context.update_u64(configuration.character.bytes ? 0U : 1U);
+        if (configuration.character.bytes)
+            producer_context.update_bytes(configuration.character.bytes->bytes());
+        else {
+            producer_context.update_string(configuration.character.rom_source->path);
+            producer_context.update_u64(configuration.character.rom_source->member_id ? 1U : 0U);
+            if (configuration.character.rom_source->member_id)
+                producer_context.update_u64(*configuration.character.rom_source->member_id);
+            producer_context.update_u64(
+                configuration.character.rom_source->lz10_mode == Lz10Mode::strict        ? 1U
+                : configuration.character.rom_source->lz10_mode == Lz10Mode::auto_detect ? 2U
+                                                                                         : 0U);
+        }
+    }
+    producer_context.update_u64(configuration.width);
+    producer_context.update_u64(configuration.height);
+    producer_context.update_u64(configuration.frame_bytes);
+    producer_context.update_u64(configuration.frame_count);
+    for (const std::uint8_t shade : configuration.shades)
+        producer_context.update_u64(shade);
+    producer_context.update_string(configuration.frames_output.directory);
+    producer_context.update_string(configuration.frames_output.suffix);
+    producer_context.update_u64(configuration.frames_output.min_digits);
+    producer_context.update_u64(configuration.frames_output.id_base);
+}
+
 void hash_g2d_animation_configuration(codec::Sha256& producer_context,
                                       const G2dAnimationOperation& configuration) {
     const auto hash_raster_source = [&producer_context](const RasterSourceInput& input) {
@@ -980,6 +1048,13 @@ void hash_g2d_animation_configuration(codec::Sha256& producer_context,
     producer_context.update_u64(configuration.frames_output.min_digits);
     producer_context.update_u64(configuration.frames_output.id_base);
     producer_context.update_string(configuration.frames_output.file);
+    producer_context.update_u64(configuration.mask_frames_output ? 1U : 0U);
+    if (configuration.mask_frames_output) {
+        producer_context.update_string(configuration.mask_frames_output->directory);
+        producer_context.update_string(configuration.mask_frames_output->suffix);
+        producer_context.update_u64(configuration.mask_frames_output->min_digits);
+        producer_context.update_u64(configuration.mask_frames_output->id_base);
+    }
     producer_context.update_u64(configuration.palette_dim ? 1U : 0U);
     if (configuration.palette_dim) {
         producer_context.update_u64(configuration.palette_dim->banks.size());
@@ -1013,6 +1088,7 @@ void hash_g2d_animation_configuration(codec::Sha256& producer_context,
         producer_context.update_string(configuration.source_index->suffix);
     }
     producer_context.update_u64(configuration.project_pixels_sha1 ? 1U : 0U);
+    producer_context.update_u64(configuration.pixels ? 1U : 0U);
     producer_context.update_u64(configuration.atlas_output ? 1U : 0U);
     if (configuration.atlas_output)
         producer_context.update_string(configuration.atlas_output->path);

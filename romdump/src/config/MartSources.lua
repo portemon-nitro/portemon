@@ -840,8 +840,8 @@ MartSources.stockTables = {
   },
   apricornKeys = {
     "RED_APRICORN",
-    "BLU_APRICORN",
     "YLW_APRICORN",
+    "BLU_APRICORN",
     "GRN_APRICORN",
     "PNK_APRICORN",
     "WHT_APRICORN",

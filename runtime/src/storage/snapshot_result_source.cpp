@@ -13,22 +13,36 @@ Json json_source_inventory(const producer::SourceInventory& inventory) {
     Json cells = Json::array();
     for (const auto& cell : inventory.cells)
         cells.push_back(Json{{"matrixMemberId", cell.matrix_member_id}, {"index", cell.index}});
+    const auto descriptor_json = [](const producer::SourceCellDescriptor& cell) {
+        Json record{{"index", cell.selector.index},
+                    {"x", cell.x},
+                    {"z", cell.z},
+                    {"mapHeaderId", cell.map_header_id},
+                    {"altitude", cell.altitude},
+                    {"landDataMemberId", cell.land_data_member_id},
+                    {"areaDataMemberId", cell.area_data_member_id}};
+        if (cell.headerless)
+            record["headerless"] = true;
+        if (cell.area_type)
+            record["areaType"] = *cell.area_type;
+        return record;
+    };
     Json cell_index = Json::array();
     for (const auto& matrix : inventory.cell_index) {
         Json descriptors = Json::array();
-        for (const auto& cell : matrix.cells) {
-            descriptors.push_back(Json{{"index", cell.selector.index},
-                                       {"x", cell.x},
-                                       {"z", cell.z},
-                                       {"mapHeaderId", cell.map_header_id},
-                                       {"altitude", cell.altitude},
-                                       {"landDataMemberId", cell.land_data_member_id},
-                                       {"areaDataMemberId", cell.area_data_member_id}});
+        for (const auto& cell : matrix.cells)
+            descriptors.push_back(descriptor_json(cell));
+        Json matrix_record{{"matrixMemberId", matrix.matrix_member_id},
+                           {"width", matrix.width},
+                           {"height", matrix.height},
+                           {"cells", std::move(descriptors)}};
+        if (!matrix.safari_variants.empty()) {
+            Json variants = Json::array();
+            for (const auto& variant : matrix.safari_variants)
+                variants.push_back(descriptor_json(variant));
+            matrix_record["safariVariants"] = std::move(variants);
         }
-        cell_index.push_back(Json{{"matrixMemberId", matrix.matrix_member_id},
-                                  {"width", matrix.width},
-                                  {"height", matrix.height},
-                                  {"cells", std::move(descriptors)}});
+        cell_index.push_back(std::move(matrix_record));
     }
     Json map_cells = Json::array();
     for (const auto& map : inventory.map_cells) {
@@ -138,9 +152,11 @@ Result<producer::SourceInventory> decode_source_inventory(const Json& value) {
         return Result<producer::SourceInventory>::failure(
             malformed("snapshot cells are not canonical"));
     for (const Json& record : value.at("cellIndex")) {
-        if (!record.is_object() || record.size() != 4 || !record.contains("matrixMemberId") ||
-            !record.contains("width") || !record.contains("height") || !record.contains("cells") ||
-            !record.at("cells").is_array())
+        if (!record.is_object() || (record.size() != 4 && record.size() != 5) ||
+            !record.contains("matrixMemberId") || !record.contains("width") ||
+            !record.contains("height") || !record.contains("cells") ||
+            !record.at("cells").is_array() ||
+            (record.size() == 5 && !record.contains("safariVariants")))
             return Result<producer::SourceInventory>::failure(
                 malformed("snapshot cell index is invalid"));
         std::uint64_t member = 0;
@@ -155,14 +171,17 @@ Result<producer::SourceInventory> decode_source_inventory(const Json& value) {
         producer::SourceCellMatrix matrix{static_cast<std::uint32_t>(member),
                                           static_cast<std::uint32_t>(width),
                                           static_cast<std::uint32_t>(height),
+                                          {},
                                           {}};
-        for (const Json& cell : record.at("cells")) {
-            if (!cell.is_object() || cell.size() != 7 || !cell.contains("index") ||
-                !cell.contains("x") || !cell.contains("z") || !cell.contains("mapHeaderId") ||
-                !cell.contains("altitude") || !cell.contains("landDataMemberId") ||
-                !cell.contains("areaDataMemberId"))
-                return Result<producer::SourceInventory>::failure(
-                    malformed("snapshot cell descriptor is invalid"));
+        const auto read_descriptor = [&matrix](const Json& cell,
+                                               producer::SourceCellDescriptor& descriptor) {
+            if (!cell.is_object() || (cell.size() != 7 && cell.size() != 8 && cell.size() != 9) ||
+                !cell.contains("index") || !cell.contains("x") || !cell.contains("z") ||
+                !cell.contains("mapHeaderId") || !cell.contains("altitude") ||
+                !cell.contains("landDataMemberId") || !cell.contains("areaDataMemberId") ||
+                (cell.contains("headerless") &&
+                 (!cell.at("headerless").is_boolean() || !cell.at("headerless").get<bool>())))
+                return false;
             std::array<std::uint64_t, 7> fields{};
             const std::array<const char*, 7> names{
                 "index",           "x", "z", "mapHeaderId", "altitude", "landDataMemberId",
@@ -170,17 +189,45 @@ Result<producer::SourceInventory> decode_source_inventory(const Json& value) {
             for (std::size_t index = 0; index < names.size(); ++index) {
                 if (!exact_unsigned(cell.at(names[index]),
                                     std::numeric_limits<std::uint32_t>::max(), fields[index]))
-                    return Result<producer::SourceInventory>::failure(
-                        malformed("snapshot cell descriptor value is invalid"));
+                    return false;
             }
-            matrix.cells.push_back(
-                {{matrix.matrix_member_id, static_cast<std::uint32_t>(fields[0])},
-                 static_cast<std::uint32_t>(fields[1]),
-                 static_cast<std::uint32_t>(fields[2]),
-                 static_cast<std::uint32_t>(fields[3]),
-                 static_cast<std::uint32_t>(fields[4]),
-                 static_cast<std::uint32_t>(fields[5]),
-                 static_cast<std::uint32_t>(fields[6])});
+            std::optional<std::uint32_t> area_type;
+            if (cell.contains("areaType")) {
+                std::uint64_t parsed = 0;
+                if (!exact_unsigned(cell.at("areaType"), std::numeric_limits<std::uint32_t>::max(),
+                                    parsed))
+                    return false;
+                area_type = static_cast<std::uint32_t>(parsed);
+            }
+            descriptor = {{matrix.matrix_member_id, static_cast<std::uint32_t>(fields[0])},
+                          static_cast<std::uint32_t>(fields[1]),
+                          static_cast<std::uint32_t>(fields[2]),
+                          static_cast<std::uint32_t>(fields[3]),
+                          static_cast<std::uint32_t>(fields[4]),
+                          static_cast<std::uint32_t>(fields[5]),
+                          static_cast<std::uint32_t>(fields[6]),
+                          cell.value("headerless", false),
+                          area_type};
+            return true;
+        };
+        for (const Json& cell : record.at("cells")) {
+            producer::SourceCellDescriptor descriptor{};
+            if (!read_descriptor(cell, descriptor))
+                return Result<producer::SourceInventory>::failure(
+                    malformed("snapshot cell descriptor is invalid"));
+            matrix.cells.push_back(descriptor);
+        }
+        if (record.contains("safariVariants")) {
+            if (!record.at("safariVariants").is_array())
+                return Result<producer::SourceInventory>::failure(
+                    malformed("snapshot cell index is invalid"));
+            for (const Json& cell : record.at("safariVariants")) {
+                producer::SourceCellDescriptor descriptor{};
+                if (!read_descriptor(cell, descriptor))
+                    return Result<producer::SourceInventory>::failure(
+                        malformed("snapshot safari variant descriptor is invalid"));
+                matrix.safari_variants.push_back(descriptor);
+            }
         }
         inventory.cell_index.push_back(std::move(matrix));
     }

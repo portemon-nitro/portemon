@@ -8,9 +8,7 @@
 -- call is attempted until the harness owns graphics.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
-local FakeCache = require("tests.support.FakeCache")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 local GameVersion = require("romdump.src.source.GameVersion")
@@ -25,12 +23,9 @@ local MonCatalog = require("libs.mons.src.MonCatalog")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
 local MonStats = require("libs.mons.src.gen4.MonStats")
 local Personality = require("libs.mons.src.gen4.Personality")
-local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local PreparedMonIcons = require("tests.support.PreparedMonIcons")
-local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 local RomImporter = require("romdump.src.source.RomImporter")
-local RomSourcePath = require("tests.rom.support.RomSourcePath")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
@@ -92,27 +87,6 @@ end
 ---@param cache table
 ---@param bundle table
 ---@param versionId string
-local function stageBundle(cache, bundle, versionId)
-  local artifact = PreparedArtifact.new({
-    cacheFs = cache,
-    generationId = "test-generation",
-    epoch = 1,
-    kind = "bug-contest-swap",
-    key = "global",
-    jobKey = "bug-contest-swap:global",
-    stageName = "comparison-smoke",
-  })
-  local Writer = requireFeature(
-    "romdump.src.digest.ui.BugContestSwapCacheWriter",
-    versionId .. " has no catch comparison cache writer yet: the staged generation cannot publish"
-  )
-  local stage = Writer.stagePresentation or Writer.stage
-  Assert.isTrue(type(stage) == "function", versionId .. " cache writer exposes its staging entry point")
-  assert(type(stage) == "function", "stage entry asserted above")
-  stage(artifact, bundle)
-  artifact:finishSuccess({ marker = "comparison-smoke" })
-  Assert.isTrue(ResidentArtifactFixture.materialize(artifact), "the comparison scope publishes its isolated generation")
-end
 
 ---@param node table
 ---@param out table<string, boolean>
@@ -220,13 +194,7 @@ end
 ---@return table rig
 local function openScreen(scope, versionId, request, behavior)
   behavior = behavior or {}
-  local Compiler = requireFeature(
-    "romdump.src.digest.ui.BugContestSwapCompiler",
-    versionId .. " has no catch comparison producer yet: the presentation cannot compile"
-  )
-  local compile = Compiler.compilePresentation or Compiler.compile
-  Assert.isTrue(type(compile) == "function", versionId .. " presentation compiler exposes its compile entry point")
-  assert(type(compile) == "function", "compile entry asserted above")
+
   local Owner = requireFeature(
     "game.hgss.src.bugcontest.BugContestSwapPresentationResources",
     versionId .. " has no catch comparison preparation owner yet"
@@ -241,20 +209,9 @@ local function openScreen(scope, versionId, request, behavior)
   )
   local shared = compiledShared[versionId]
   if shared == nil then
-    local romFs, source = RomSourcePath.openReader(versionId)
-    Assert.notNil(romFs, versionId .. " opens its source reader")
-    local bundle, compileErr = compile(romFs, versionId)
-    Assert.notNil(bundle, versionId .. " compiles the comparison closure: " .. tostring(compileErr))
-    local stagedCache = CacheFs.forVersion(versionId, FakeCache.new())
-    stageBundle(stagedCache, assert(bundle), versionId)
     shared = {
-      cache = stagedCache,
-      close = function()
-        romFs:close()
-        if source ~= nil then
-          source:release()
-        end
-      end,
+      cache = GeneratedCacheFixture.reader(versionId),
+      close = function() end,
     }
     compiledShared[versionId] = shared
   end
@@ -912,6 +869,7 @@ local suite = GraphicsSmoke.suite(T, {
   tags = { "bug-contest" },
 })
 suite.metadata.derivedAssets = {
+  "bug-contest-swap:global",
   "field-font:global",
   "field-ui:global",
   "mon-catalog:global",

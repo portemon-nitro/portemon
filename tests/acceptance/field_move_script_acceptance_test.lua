@@ -7,7 +7,7 @@ local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local FakeAudioOutput = require("tests.acceptance.support.FakeAudioOutput")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 local PartyActions = require("libs.hgss.src.field.PartyActions")
 local PlayerProgression = require("libs.hgss.src.save.PlayerProgression")
 

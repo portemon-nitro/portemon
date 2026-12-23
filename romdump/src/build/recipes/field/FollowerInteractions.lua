@@ -111,7 +111,7 @@ end
 -- field-effects reaction definitions the catalog points at, satisfied by
 -- the declared field-effects provider edge.
 local function buildFollowerInteractionsFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local result = assert(results[LEAF_NAME], "follower-interactions finalize needs the adopted catalog result")
   local catalog = result.catalog
   assert(type(catalog) == "table", "follower catalog projection is absent")

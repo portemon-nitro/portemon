@@ -39,7 +39,12 @@ bool valid_world_catalog_configuration(const WorldCatalogOperation& configuratio
 }
 
 bool valid_field_cell_configuration(const FieldCellOperation& configuration) {
-    return valid_starter_lab(configuration.starter_lab);
+    return valid_starter_lab(configuration.starter_lab) &&
+           std::is_sorted(configuration.terminal_model_members.begin(),
+                          configuration.terminal_model_members.end()) &&
+           std::adjacent_find(configuration.terminal_model_members.begin(),
+                              configuration.terminal_model_members.end()) ==
+               configuration.terminal_model_members.end();
 }
 
 bool valid_map_configuration(const MapOperation& configuration) {
@@ -102,6 +107,9 @@ void hash_world_catalog_configuration(codec::Sha256& producer_context,
         producer_context.update_string(map.map_section);
         producer_context.update_u64(map.map_section_native_id);
         producer_context.update_string(map.follow_mode);
+        producer_context.update_u64(map.mom_call_intro_param);
+        producer_context.update_u64(map.outgoing_calls ? 1U : 0U);
+        producer_context.update_u64(map.incoming_calls ? 1U : 0U);
     }
     producer_context.update_string(configuration.output.path);
 }
@@ -119,7 +127,13 @@ void hash_field_cell_configuration(codec::Sha256& producer_context,
         producer_context.update_string(map.map_section);
         producer_context.update_u64(map.map_section_native_id);
         producer_context.update_string(map.follow_mode);
+        producer_context.update_u64(map.mom_call_intro_param);
+        producer_context.update_u64(map.outgoing_calls ? 1U : 0U);
+        producer_context.update_u64(map.incoming_calls ? 1U : 0U);
     }
+    producer_context.update_u64(configuration.terminal_model_members.size());
+    for (const std::uint32_t member_id : configuration.terminal_model_members)
+        producer_context.update_u64(member_id);
     for (const SelectorIdOutput* output :
          {&configuration.cell, &configuration.collision, &configuration.terrain,
           &configuration.dependencies, &configuration.marker}) {

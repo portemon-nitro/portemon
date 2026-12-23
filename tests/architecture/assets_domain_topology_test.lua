@@ -102,6 +102,7 @@ local SHARED = {
   "SafariDecorationCache",
   "SafariObjectCatalog",
   "SafariObjectModelCache",
+  "NativeAssetContract",
   "MonAssetSchema",
   "MonCache",
   "MonSharedEnums",

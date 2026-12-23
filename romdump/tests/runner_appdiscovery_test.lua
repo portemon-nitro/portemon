@@ -46,6 +46,15 @@ local function withDiscoveryHarness(body)
   local realIsReady = RomImporter.isReady
   local realBuilder = package.loaded[CACHE_BUILDER_MODULE]
   local realOpts, realImporter = Runner.opts, Runner.importer
+  local realFingerprint = package.loaded["romdump.src.ProducerFingerprint"]
+  package.loaded["romdump.src.ProducerFingerprint"] = {
+    current = function(_, info)
+      return {
+        luaDigest = "d" .. string.rep("1", 64),
+        assetContractSourceDigest = info.assetContractSourceDigest,
+      }
+    end,
+  }
 
   local state = { exitCode = nil }
   love.event.quit = function(code)
@@ -64,6 +73,7 @@ local function withDiscoveryHarness(body)
   package.loaded[APP_DISCOVERY_MODULE] = realAppDiscovery
   RomImporter.isReady = realIsReady
   package.loaded[CACHE_BUILDER_MODULE] = realBuilder
+  package.loaded["romdump.src.ProducerFingerprint"] = realFingerprint
   Runner.opts, Runner.importer = realOpts, realImporter
 
   if not ok then
@@ -310,6 +320,15 @@ function T.app_discovery_is_lazy_required_and_untouched_by_other_commands()
   local realOpts, realImporter = Runner.opts, Runner.importer
   love.event.quit = function() end
 
+  local realFingerprint = package.loaded["romdump.src.ProducerFingerprint"]
+  package.loaded["romdump.src.ProducerFingerprint"] = {
+    current = function(_, info)
+      return {
+        luaDigest = "d" .. string.rep("1", 64),
+        assetContractSourceDigest = info.assetContractSourceDigest,
+      }
+    end,
+  }
   local ok, err = xpcall(function()
     Runner.load({ command = "check-derived-cache" })
   end, debug.traceback)
@@ -318,6 +337,7 @@ function T.app_discovery_is_lazy_required_and_untouched_by_other_commands()
   love.event.quit = realQuit
   Runner.opts, Runner.importer = realOpts, realImporter
   package.loaded[APP_DISCOVERY_MODULE] = realAppDiscovery
+  package.loaded["romdump.src.ProducerFingerprint"] = realFingerprint
   if not ok then
     error(err, 0)
   end

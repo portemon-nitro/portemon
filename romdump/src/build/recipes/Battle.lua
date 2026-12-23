@@ -362,7 +362,7 @@ end
 function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, paletteResult, romSha1, versionId)
   local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
   local BattlePresentationSources = require("romdump.src.config.BattlePresentationSources")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local row
   for _, candidate in ipairs(trainerPictureClassRows()) do
     if candidate.side == selector.side and candidate.classKey == selector.classKey then
@@ -578,7 +578,7 @@ function Battle.buildBattleBallFinalize(
   versionId
 )
   local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local row
   for _, candidate in ipairs(ballRows()) do
     if candidate.itemKey == selector.itemKey then
@@ -756,7 +756,7 @@ function Battle.buildBattleEvolutionFinalize(
   versionId
 )
   local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local imageHashes, rasterHashes, references = {}, {}, {}
   local referenceSeen = {}
   local function addReference(path)
@@ -945,6 +945,7 @@ local function battleSceneParameters()
       terrainAnim1 = roles.terrainAnim1,
     },
     terrainPaletteBase = Sources.MAIN_OBJ_PALETTE_BASE.terrain,
+    safariHudPaletteBase = Sources.MAIN_OBJ_PALETTE_BASE.safariHud,
     hudPaletteBase = Sources.MAIN_OBJ_PALETTE_BASE.hud,
     hudAuxiliaryPaletteBase = Sources.MAIN_OBJ_PALETTE_BASE.hudAuxiliary,
     encounterParticles = encounterParticles,
@@ -961,7 +962,7 @@ Battle.battleSceneParameters = battleSceneParameters
 -- {sceneKey}; romSha1 is the frozen profile identity.
 function Battle.buildBattleSceneFinalize(selector, leafResult, romSha1, _)
   local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local record = assert(leafResult.record, "battle-scene leaf result carries no record")
   local markerInputs = assert(leafResult.marker, "battle-scene leaf result carries no marker inputs")
   assert(record.key == selector.sceneKey, "battle-scene leaf record names another scene")
@@ -984,6 +985,7 @@ function Battle.buildBattleSceneFinalize(selector, leafResult, romSha1, _)
       introImage = markerInputs.introImageSha1,
       terrainSpritePixels = markerInputs.terrainSpritePixels,
       terrainSpriteSourceIndexPixels = markerInputs.terrainSpriteSourceIndexPixels,
+      terrainSpriteSourceIndexSafariPixels = markerInputs.terrainSpriteSourceIndexSafariPixels,
       paletteSourcePayload = markerInputs.paletteSourcePayload,
       layerPayloads = {
         {
@@ -1058,7 +1060,7 @@ Battle.battleEffectParameters = battleEffectParameters
 -- romSha1 is the frozen profile identity.
 function Battle.buildBattleEffectFinalize(selector, leafResult, romSha1, _)
   local BattleAnimationSchema = require("libs.assets.src.battle.BattleAnimationSchema")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local record = assert(leafResult.record, "battle-effect leaf result carries no record")
   local payloads = assert(leafResult.payloads, "battle-effect leaf result carries no payloads")
   assert(record.key == selector.effectKey, "battle-effect leaf record names another effect")
@@ -1275,7 +1277,7 @@ function Battle.families(version)
       HgssArchives.resolve(row.side == "front" and pictures.frontArchive or pictures.backArchive, version.id).path
     local memberBase = row.classId * pictures.membersPerClass
     local function member(offset)
-      return { kind = "narc_member", path = archive, memberId = memberBase + offset }
+      return { kind = "narc_member", path = archive, memberId = memberBase + offset, lz10 = "auto" }
     end
     local stem = row.side .. "-" .. row.classKey
     families[#families + 1] = {
@@ -1325,7 +1327,7 @@ function Battle.families(version)
   local ballSpritePath = HgssArchives.resolve(BattlePresentationSources.BALL_PICTURES.archive, version.id).path
   local ballParticlePath = HgssArchives.resolve(BattlePresentationSources.BALL_PARTICLES.archive, version.id).path
   local function ballMember(path, memberId)
-    return { kind = "narc_member", path = path, memberId = memberId }
+    return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
   end
   for _, row in ipairs(ballRows()) do
     local function animationLeaf(name, sequenceId, imageDirectory, indexDirectory)
@@ -1421,6 +1423,7 @@ function Battle.families(version)
       kind = "narc_member",
       path = HgssArchives.resolve(archiveSymbol, version.id).path,
       memberId = memberId,
+      lz10 = "auto",
     }
   end
   local function evolutionScreenLeaf(name, layer)

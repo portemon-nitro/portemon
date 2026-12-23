@@ -173,7 +173,8 @@ Result<Operation> decode_source_facts(const InputValue& sources, const InputValu
     SourceFactsOperation operation;
     const InputValue* kind_value = field(parameters.as_table(), "valueKind");
     if (kind_value != nullptr) {
-        if (!kind_value->is_string() || kind_value->as_string() != "trainer-tables")
+        if (!kind_value->is_string() || (kind_value->as_string() != "trainer-tables" &&
+                                         kind_value->as_string() != "large-values"))
             return Result<Operation>::failure(invalid("source-facts value kind is invalid"));
         operation.trainer_table_values = true;
     }
@@ -747,16 +748,28 @@ Result<Operation> decode_phonebook(const InputValue& sources, const InputValue& 
 Result<Operation> decode_overlay_words(const InputValue& sources, const InputValue& parameters,
                                        const InputValue& outputs) {
     if (!empty_record(sources) || !empty_record(outputs) ||
-        !exact_fields(parameters, {"cpu", "overlayId", "address", "count"}))
+        !optional_fields(
+            parameters,
+            {"cpu", "overlayId", "address", "count", "pointerTableAddress", "pointerIndex"},
+            {"cpu", "overlayId", "count"}))
         return Result<Operation>::failure(
             invalid("overlay-words inputs or parameters are invalid"));
     OverlayWordsOperation operation;
+    const bool has_pointer_table = field(parameters.as_table(), "pointerTableAddress") != nullptr;
+    const bool has_pointer_index = field(parameters.as_table(), "pointerIndex") != nullptr;
+    const bool has_address = field(parameters.as_table(), "address") != nullptr;
+    if (has_pointer_table != has_pointer_index || has_pointer_table == has_address)
+        return Result<Operation>::failure(invalid("overlay-words parameters are invalid"));
     if (!input_string(field(parameters.as_table(), "cpu"), operation.cpu) ||
         (operation.cpu != "arm9" && operation.cpu != "arm7") ||
         !input_u32(field(parameters.as_table(), "overlayId"), operation.overlay_id) ||
-        !input_u32(field(parameters.as_table(), "address"), operation.address) ||
         !input_u32(field(parameters.as_table(), "count"), operation.count) ||
-        operation.count == 0U || operation.count > 4096U)
+        operation.count == 0U || operation.count > 4096U ||
+        (has_address && !input_u32(field(parameters.as_table(), "address"), operation.address)) ||
+        (has_pointer_table && (!input_u32(field(parameters.as_table(), "pointerTableAddress"),
+                                          operation.pointer_table_address.emplace()) ||
+                               !input_u32(field(parameters.as_table(), "pointerIndex"),
+                                          operation.pointer_index.emplace()))))
         return Result<Operation>::failure(invalid("overlay-words parameters are invalid"));
     return Result<Operation>::success(Operation{std::move(operation)});
 }
@@ -1389,10 +1402,27 @@ Result<PreparedArtifact> execute_overlay_words(const OverlayWordsOperation& over
     const auto payload = bytes.value()->bytes();
     const std::uint32_t ram_address = info.value().record.ram_address;
     const std::uint64_t table_bytes = static_cast<std::uint64_t>(overlay_operation.count) * 2U;
-    if (overlay_operation.address < ram_address)
+    std::uint32_t address = overlay_operation.address;
+    if (overlay_operation.pointer_table_address) {
+        if (*overlay_operation.pointer_table_address < ram_address)
+            return Result<PreparedArtifact>::failure(
+                invalid("overlay-words table lies outside its overlay"));
+        const std::uint64_t pointer_offset =
+            static_cast<std::uint64_t>(*overlay_operation.pointer_table_address - ram_address) +
+            static_cast<std::uint64_t>(*overlay_operation.pointer_index) * 4U;
+        if (pointer_offset + 4U > payload.size())
+            return Result<PreparedArtifact>::failure(
+                invalid("overlay-words table lies outside its overlay"));
+        address = static_cast<std::uint32_t>(
+            std::to_integer<unsigned>(payload[pointer_offset]) |
+            (std::to_integer<unsigned>(payload[pointer_offset + 1U]) << 8U) |
+            (std::to_integer<unsigned>(payload[pointer_offset + 2U]) << 16U) |
+            (std::to_integer<unsigned>(payload[pointer_offset + 3U]) << 24U));
+    }
+    if (address < ram_address)
         return Result<PreparedArtifact>::failure(
             invalid("overlay-words table lies outside its overlay"));
-    const std::uint64_t offset = overlay_operation.address - ram_address;
+    const std::uint64_t offset = address - ram_address;
     if (offset > payload.size() || table_bytes > payload.size() - offset)
         return Result<PreparedArtifact>::failure(
             invalid("overlay-words table lies outside its overlay"));

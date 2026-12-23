@@ -175,7 +175,7 @@ Result<producer::MonLayoutResult> decode_mon_layout(const Json& value) {
 }
 
 Result<producer::MonIconVisualResult> decode_mon_icon_visual(const Json& value) {
-    if (!exact_fields(value, {"type", "naix", "palette"}))
+    if (!allowed_fields(value, {"type", "naix", "palette"}, {"framePixels"}))
         return Result<producer::MonIconVisualResult>::failure(
             malformed("snapshot mon icon-visual result is invalid"));
     producer::MonIconVisualResult result;
@@ -183,6 +183,35 @@ Result<producer::MonIconVisualResult> decode_mon_icon_visual(const Json& value) 
         !read_u32(value.at("palette"), result.palette) || result.palette > 15U)
         return Result<producer::MonIconVisualResult>::failure(
             malformed("snapshot mon icon-visual identity is invalid"));
+    if (value.contains("framePixels")) {
+        if (!value.at("framePixels").is_array() || value.at("framePixels").size() != 2U)
+            return Result<producer::MonIconVisualResult>::failure(
+                malformed("snapshot mon icon-visual identity is invalid"));
+        for (const Json& frame : value.at("framePixels")) {
+            if (!frame.is_string() || frame.get<std::string>().size() != 32U * 32U * 4U * 2U)
+                return Result<producer::MonIconVisualResult>::failure(
+                    malformed("snapshot mon icon-visual identity is invalid"));
+            const std::string& hex = frame.get_ref<const std::string&>();
+            const auto nibble = [](char character) -> int {
+                if (character >= '0' && character <= '9')
+                    return character - '0';
+                if (character >= 'a' && character <= 'f')
+                    return character - 'a' + 10;
+                return -1;
+            };
+            std::string decoded;
+            decoded.reserve(hex.size() / 2U);
+            for (std::size_t index = 0; index < hex.size(); index += 2U) {
+                const int high = nibble(hex[index]);
+                const int low = nibble(hex[index + 1U]);
+                if (high < 0 || low < 0)
+                    return Result<producer::MonIconVisualResult>::failure(
+                        malformed("snapshot mon icon-visual identity is invalid"));
+                decoded.push_back(static_cast<char>(high * 16 + low));
+            }
+            result.frame_pixels.push_back(std::move(decoded));
+        }
+    }
     return Result<producer::MonIconVisualResult>::success(result);
 }
 
@@ -314,7 +343,25 @@ Json json_mon_layout(const producer::MonLayoutResult& layout) {
 }
 
 Json json_mon_icon_visual(const producer::MonIconVisualResult& visual) {
-    return Json{{"type", "mon_icon_visual"}, {"naix", visual.naix}, {"palette", visual.palette}};
+    Json record{{"type", "mon_icon_visual"}, {"naix", visual.naix}, {"palette", visual.palette}};
+    if (!visual.frame_pixels.empty()) {
+        // Frame pixels are arbitrary RGBA bytes; hex keeps the JSON
+        // snapshot strictly valid UTF-8 (nlohmann dump is strict).
+        constexpr std::string_view digits = "0123456789abcdef";
+        Json pixels = Json::array();
+        for (const std::string& frame : visual.frame_pixels) {
+            std::string hex;
+            hex.reserve(frame.size() * 2U);
+            for (const char raw : frame) {
+                const unsigned char byte = static_cast<unsigned char>(raw);
+                hex.push_back(digits[byte >> 4U]);
+                hex.push_back(digits[byte & 0x0fU]);
+            }
+            pixels.push_back(std::move(hex));
+        }
+        record["framePixels"] = std::move(pixels);
+    }
+    return record;
 }
 
 Json json_mon_indexed_portrait(const producer::MonIndexedPortraitResult& indexed) {

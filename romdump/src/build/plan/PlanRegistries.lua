@@ -116,6 +116,15 @@ local FAMILIES = {
   ending = true,
   mart = true,
   bank = true,
+  ["alph-inscription"] = true,
+  ["alph-puzzle"] = true,
+  ["berry-pots"] = true,
+  ["bug-contest-swap"] = true,
+  ["unown-report"] = true,
+  ["voltorb-flip"] = true,
+  ["safari-object-models"] = true,
+  ["pokewalker"] = true,
+  ["pokewalker.icon-fingerprint"] = true,
   party = true,
   pc = true,
   pokegear = true,
@@ -398,6 +407,234 @@ local BANK_LEAF_NAMES = {
   "bank.messages",
   "bank.source-facts",
 }
+local ALPH_INSCRIPTION_LEAF_NAMES = {
+  "alph-inscription.screen",
+  "alph-inscription.metrics",
+  "alph-inscription.palette",
+  "alph-inscription.messages",
+}
+local ALPH_INSCRIPTION_REQUIRED_NAMES = ALPH_INSCRIPTION_LEAF_NAMES
+local ALPH_PUZZLE_LEAF_NAMES = {}
+for _, role in ipairs({ "main", "sub", "subOverlay", "hover" }) do
+  ALPH_PUZZLE_LEAF_NAMES[#ALPH_PUZZLE_LEAF_NAMES + 1] = "alph-puzzle.screen-" .. role
+end
+for puzzleId = 0, 3 do
+  for sequenceId = 0, 15 do
+    ALPH_PUZZLE_LEAF_NAMES[#ALPH_PUZZLE_LEAF_NAMES + 1] = "alph-puzzle.tile-" .. puzzleId .. "-" .. sequenceId
+  end
+end
+for sequenceId = 0, 3 do
+  ALPH_PUZZLE_LEAF_NAMES[#ALPH_PUZZLE_LEAF_NAMES + 1] = "alph-puzzle.cursor-" .. sequenceId
+end
+ALPH_PUZZLE_LEAF_NAMES[#ALPH_PUZZLE_LEAF_NAMES + 1] = "alph-puzzle.palette-pulse"
+ALPH_PUZZLE_LEAF_NAMES[#ALPH_PUZZLE_LEAF_NAMES + 1] = "alph-puzzle.palette-window"
+ALPH_PUZZLE_LEAF_NAMES[#ALPH_PUZZLE_LEAF_NAMES + 1] = "alph-puzzle.palette-font"
+ALPH_PUZZLE_LEAF_NAMES[#ALPH_PUZZLE_LEAF_NAMES + 1] = "alph-puzzle.messages"
+local ALPH_PUZZLE_REQUIRED_NAMES = ALPH_PUZZLE_LEAF_NAMES
+local BERRY_POTS_LEAF_NAMES = {}
+local function berryPotsLeafName(name)
+  BERRY_POTS_LEAF_NAMES[#BERRY_POTS_LEAF_NAMES + 1] = name
+end
+berryPotsLeafName("berry-pots.screen-top")
+berryPotsLeafName("berry-pots.screen-bottom")
+for _, clip in ipairs(require("romdump.src.config.BerryPotsSources").commonSequences) do
+  berryPotsLeafName("berry-pots.common-" .. clip.role)
+end
+for ordinal = 0, require("romdump.src.config.BerryPotsSources").berryCount - 1 do
+  for _, clip in ipairs(require("romdump.src.config.BerryPotsSources").plantSequences) do
+    berryPotsLeafName("berry-pots.plant-" .. ordinal .. "-" .. clip.role)
+  end
+end
+for tileId = require("romdump.src.config.BerryPotsSources").listMenu.firstTile, require("romdump.src.config.BerryPotsSources").listMenu.lastTile do
+  berryPotsLeafName("berry-pots.list-tile-" .. tileId)
+end
+berryPotsLeafName("berry-pots.palette-font")
+berryPotsLeafName("berry-pots.palette-lower")
+berryPotsLeafName("berry-pots.palette-sbox")
+berryPotsLeafName("berry-pots.messages")
+berryPotsLeafName("berry-pots.growth")
+local BERRY_POTS_REQUIRED_NAMES = BERRY_POTS_LEAF_NAMES
+local BUG_CONTEST_SWAP_LEAF_NAMES = {
+  "bug-contest-swap.screen-main",
+  "bug-contest-swap.screen-sub",
+  "bug-contest-swap.animation-panel",
+  "bug-contest-swap.animation-cursor",
+}
+local bugHpRoles = {}
+for role in pairs(require("romdump.src.config.BugContestSwapSources").hpBar.bases) do
+  bugHpRoles[#bugHpRoles + 1] = role
+end
+table.sort(bugHpRoles)
+for _, role in ipairs(bugHpRoles) do
+  for fill = 0, require("romdump.src.config.BugContestSwapSources").hpBar.fills do
+    BUG_CONTEST_SWAP_LEAF_NAMES[#BUG_CONTEST_SWAP_LEAF_NAMES + 1] = "bug-contest-swap.hp-" .. role .. "-" .. fill
+  end
+end
+for digit = 0, 9 do
+  BUG_CONTEST_SWAP_LEAF_NAMES[#BUG_CONTEST_SWAP_LEAF_NAMES + 1] = "bug-contest-swap.glyph-digit-" .. digit
+end
+BUG_CONTEST_SWAP_LEAF_NAMES[#BUG_CONTEST_SWAP_LEAF_NAMES + 1] = "bug-contest-swap.glyph-slash"
+BUG_CONTEST_SWAP_LEAF_NAMES[#BUG_CONTEST_SWAP_LEAF_NAMES + 1] = "bug-contest-swap.glyph-level"
+for _, role in ipairs({ "main", "panel", "panelMale", "panelFemale" }) do
+  BUG_CONTEST_SWAP_LEAF_NAMES[#BUG_CONTEST_SWAP_LEAF_NAMES + 1] = "bug-contest-swap.palette-" .. role
+end
+BUG_CONTEST_SWAP_LEAF_NAMES[#BUG_CONTEST_SWAP_LEAF_NAMES + 1] = "bug-contest-swap.messages"
+local BUG_CONTEST_SWAP_REQUIRED_NAMES = BUG_CONTEST_SWAP_LEAF_NAMES
+local UNOWN_REPORT_LEAF_NAMES = {}
+for _, role in ipairs({ "main", "mainCover", "mainForms", "mainInfo", "sub", "subCover", "subForms", "subInfo" }) do
+  UNOWN_REPORT_LEAF_NAMES[#UNOWN_REPORT_LEAF_NAMES + 1] = "unown-report.screen-" .. role
+end
+for sequenceId = 0, 1 do
+  UNOWN_REPORT_LEAF_NAMES[#UNOWN_REPORT_LEAF_NAMES + 1] = "unown-report.book-" .. sequenceId
+end
+for sequenceId = 2, 4 do
+  UNOWN_REPORT_LEAF_NAMES[#UNOWN_REPORT_LEAF_NAMES + 1] = "unown-report.prev-" .. sequenceId
+end
+for sequenceId = 5, 7 do
+  UNOWN_REPORT_LEAF_NAMES[#UNOWN_REPORT_LEAF_NAMES + 1] = "unown-report.next-" .. sequenceId
+end
+for form = 0, 27 do
+  UNOWN_REPORT_LEAF_NAMES[#UNOWN_REPORT_LEAF_NAMES + 1] = "unown-report.icon-" .. form
+end
+UNOWN_REPORT_LEAF_NAMES[#UNOWN_REPORT_LEAF_NAMES + 1] = "unown-report.palette-font"
+UNOWN_REPORT_LEAF_NAMES[#UNOWN_REPORT_LEAF_NAMES + 1] = "unown-report.messages"
+local UNOWN_REPORT_REQUIRED_NAMES = UNOWN_REPORT_LEAF_NAMES
+local VOLTORB_FLIP_LEAF_NAMES = {}
+for _, role in ipairs({ "board", "coins", "hint", "howToPlay", "memoTutorial" }) do
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.screen-" .. role
+end
+do
+  local animations = require("romdump.src.config.VoltorbFlipSources").animations
+  for sequenceId = animations.mainFirstSequenceId, animations.mainLastSequenceId do
+    VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.animation-main-" .. sequenceId
+  end
+  for _, bank in ipairs(animations.cursorPaletteBanks) do
+    for _, sequenceId in ipairs(animations.cursorSequences) do
+      VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.animation-cursor-"
+        .. bank
+        .. "-"
+        .. sequenceId
+    end
+  end
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.animation-sub-0"
+end
+for _, name in ipairs({
+  "voltorb-flip.card-back",
+  "voltorb-flip.card-edge",
+  "voltorb-flip.card-back-angle",
+}) do
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = name
+end
+for face = 0, 3 do
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.card-face-" .. face .. "-angle"
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.card-face-" .. face .. "-front"
+end
+for role in pairs(require("romdump.src.config.VoltorbFlipSources").tiles.memo) do
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.memo-" .. role
+end
+for digit = 0, 9 do
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.points-digit-" .. digit
+end
+for digit = 0, 5 do
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.voltorb-digit-" .. digit
+end
+for tileId = require("romdump.src.config.VoltorbFlipSources").listMenu.firstTile, require("romdump.src.config.VoltorbFlipSources").listMenu.lastTile do
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.list-tile-" .. tileId
+end
+for digit = 0, 9 do
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.coin-digit-" .. digit
+end
+for role in pairs(require("romdump.src.config.VoltorbFlipSources").textInk) do
+  VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.palette-" .. role
+end
+VOLTORB_FLIP_LEAF_NAMES[#VOLTORB_FLIP_LEAF_NAMES + 1] = "voltorb-flip.messages"
+local VOLTORB_FLIP_REQUIRED_NAMES = VOLTORB_FLIP_LEAF_NAMES
+for _, voltorbLeafName in ipairs(VOLTORB_FLIP_LEAF_NAMES) do
+  FAMILIES[voltorbLeafName] = true
+end
+local SAFARI_OBJECT_MODEL_LEAF_NAMES = {}
+do
+  local safariKeys = {}
+  for key in pairs(require("romdump.src.config.SafariDecorationSources").buildModels) do
+    safariKeys[#safariKeys + 1] = key
+  end
+  table.sort(safariKeys)
+  for _, key in ipairs(safariKeys) do
+    SAFARI_OBJECT_MODEL_LEAF_NAMES[#SAFARI_OBJECT_MODEL_LEAF_NAMES + 1] = "safari-object-model." .. key
+  end
+end
+local SAFARI_OBJECT_MODEL_REQUIRED_NAMES = SAFARI_OBJECT_MODEL_LEAF_NAMES
+for _, safariLeafName in ipairs(SAFARI_OBJECT_MODEL_LEAF_NAMES) do
+  FAMILIES[safariLeafName] = true
+end
+local POKEWALKER_LEAF_NAMES = {}
+do
+  local walker = require("romdump.src.config.PokewalkerSources").ENTRIES.heartgold
+  local function add(name)
+    POKEWALKER_LEAF_NAMES[#POKEWALKER_LEAF_NAMES + 1] = name
+  end
+  add("pokewalker.course-words")
+  add("pokewalker.route-pointers")
+  for routeIndex = 0, walker.routeImageCount - 1 do
+    add("pokewalker.route-" .. routeIndex)
+  end
+  for _, raster in ipairs(walker.lcdRasters) do
+    add("pokewalker.lcd-" .. raster.key)
+  end
+  for _, mask in ipairs(walker.lcdMasks) do
+    if not mask.zeroColumns then
+      add("pokewalker.lcd-mask-" .. mask.key)
+    end
+  end
+  add("pokewalker.score-pointers")
+  add("pokewalker.score-sizes")
+  for scoreId = 0, walker.scoreCount - 1 do
+    add("pokewalker.score-body-" .. scoreId)
+  end
+  add("pokewalker.font-bytes")
+  for chunk = 0, math.ceil(walker.walkerIconMemberCount / 90) - 1 do
+    add("pokewalker.flip-" .. chunk)
+  end
+  add("pokewalker.course-text")
+  local referenced = {}
+  local MonSources = require("romdump.src.config.MonSources")
+  for speciesId = 0, MonSources.MAX_SPECIES do
+    for _, form in ipairs(MonSources.runtimeForms(speciesId)) do
+      referenced[MonSources.iconNaix(speciesId, false, form) - 7] = true
+    end
+    if speciesId >= 1 then
+      referenced[MonSources.iconNaix(speciesId, true, 0) - 7] = true
+    end
+  end
+  local referencedSorted = {}
+  for memberId in pairs(referenced) do
+    referencedSorted[#referencedSorted + 1] = memberId
+  end
+  table.sort(referencedSorted)
+  for _, memberId in ipairs(referencedSorted) do
+    add("pokewalker.icon-" .. memberId)
+  end
+end
+local POKEWALKER_REQUIRED_NAMES = POKEWALKER_LEAF_NAMES
+for _, walkerLeafName in ipairs(POKEWALKER_LEAF_NAMES) do
+  FAMILIES[walkerLeafName] = true
+end
+for _, unownLeafName in ipairs(UNOWN_REPORT_LEAF_NAMES) do
+  FAMILIES[unownLeafName] = true
+end
+for _, bugLeafName in ipairs(BUG_CONTEST_SWAP_LEAF_NAMES) do
+  FAMILIES[bugLeafName] = true
+end
+for _, berryLeafName in ipairs(BERRY_POTS_LEAF_NAMES) do
+  FAMILIES[berryLeafName] = true
+end
+for _, alphPuzzleLeafName in ipairs(ALPH_PUZZLE_LEAF_NAMES) do
+  FAMILIES[alphPuzzleLeafName] = true
+end
+for _, alphLeafName in ipairs(ALPH_INSCRIPTION_LEAF_NAMES) do
+  FAMILIES[alphLeafName] = true
+end
+
 local BANK_REQUIRED_NAMES = {
   "bank.metrics-layer",
   "bank.pack-atlas",
@@ -1289,6 +1526,7 @@ local FIELD_RUNTIME = {
   "summary",
   "spawns",
   "starter-choice",
+  "message-bank:196",
   "message-bank:40",
   "message-bank:46",
   "message-bank:265",
@@ -1395,6 +1633,9 @@ for _, state in ipairs(BagSources.hero.states) do
     BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.browse-row-" .. pocket .. "-" .. row
   end
   BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.tabs-" .. pocket
+  if pocket == "items" or pocket == "berries" then
+    BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.tabs-single-" .. pocket
+  end
 end
 for _, name in ipairs({
   "bag.sprite-action-face",
@@ -1475,6 +1716,30 @@ for _, button in ipairs(PcSources.storageYesNo.buttons) do
 end
 for _, background in ipairs(PcSources.photoAlbumBackgrounds) do
   pcLeaf("pc.screen-photo-" .. background.role, false)
+end
+pcLeaf("pc.screen-photo-capture-viewfinder", true)
+pcLeaf("pc.screen-photo-viewer", true)
+pcLeaf("pc.photo-icon-blank", true)
+for _, pcIconId in ipairs({ 0, 1, 4, 5, 6, 7, 8, 9 }) do
+  pcLeaf("pc.photo-icon-" .. pcIconId, true)
+end
+for page = 0, 2 do
+  pcLeaf("pc.photo-pageart-" .. page, true)
+end
+pcLeaf("pc.screen-photo-capture-idle-choice", true)
+pcLeaf("pc.photo-data", true)
+for _, pair in ipairs({
+  { mapId = 51, param = 294 },
+  { mapId = 52, param = 32 },
+  { mapId = 56, param = 246 },
+  { mapId = 59, param = 252 },
+  { mapId = 59, param = 253 },
+  { mapId = 67, param = 22 },
+  { mapId = 75, param = 90 },
+  { mapId = 199, param = 131 },
+  { mapId = 280, param = 184 },
+}) do
+  pcLeaf("pc.photo-prop-" .. pair.mapId .. "-" .. pair.param, true)
 end
 pcLeaf("pc.metrics-screens", true)
 for _, styleName in ipairs(sortedKeysOf(PcSources.storageWindowFrames.styles)) do
@@ -1691,6 +1956,70 @@ local function partyLeafRefs(plan)
   return refs
 end
 
+local function voltorbFlipLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(VOLTORB_FLIP_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
+local function unownReportLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(UNOWN_REPORT_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
+local function pokewalkerLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(POKEWALKER_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
+local function safariObjectModelLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(SAFARI_OBJECT_MODEL_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
+local function bugContestSwapLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(BUG_CONTEST_SWAP_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
+local function berryPotsLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(BERRY_POTS_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
+local function alphPuzzleLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(ALPH_PUZZLE_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
+local function alphInscriptionLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(ALPH_INSCRIPTION_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
 local function bankLeafRefs(plan)
   local refs = {}
   for _, name in ipairs(BANK_LEAF_NAMES) do
@@ -1802,6 +2131,22 @@ local function forcedRebuildRefs(plan, ref)
     leaves = bagLeafRefs(plan)
   elseif family == "bank" then
     leaves = bankLeafRefs(plan)
+  elseif family == "alph-inscription" then
+    leaves = alphInscriptionLeafRefs(plan)
+  elseif family == "alph-puzzle" then
+    leaves = alphPuzzleLeafRefs(plan)
+  elseif family == "berry-pots" then
+    leaves = berryPotsLeafRefs(plan)
+  elseif family == "bug-contest-swap" then
+    leaves = bugContestSwapLeafRefs(plan)
+  elseif family == "unown-report" then
+    leaves = unownReportLeafRefs(plan)
+  elseif family == "voltorb-flip" then
+    leaves = voltorbFlipLeafRefs(plan)
+  elseif family == "safari-object-models" then
+    leaves = safariObjectModelLeafRefs(plan)
+  elseif family == "pokewalker" then
+    leaves = pokewalkerLeafRefs(plan)
   elseif family == "pokegear" then
     leaves = pokegearLeafRefs(plan)
   elseif family == "move-icons" then
@@ -1883,6 +2228,14 @@ return {
   MART_REQUIRED_NAMES = MART_REQUIRED_NAMES,
   PARTY_REQUIRED_NAMES = PARTY_REQUIRED_NAMES,
   BANK_REQUIRED_NAMES = BANK_REQUIRED_NAMES,
+  ALPH_INSCRIPTION_REQUIRED_NAMES = ALPH_INSCRIPTION_REQUIRED_NAMES,
+  ALPH_PUZZLE_REQUIRED_NAMES = ALPH_PUZZLE_REQUIRED_NAMES,
+  BERRY_POTS_REQUIRED_NAMES = BERRY_POTS_REQUIRED_NAMES,
+  BUG_CONTEST_SWAP_REQUIRED_NAMES = BUG_CONTEST_SWAP_REQUIRED_NAMES,
+  UNOWN_REPORT_REQUIRED_NAMES = UNOWN_REPORT_REQUIRED_NAMES,
+  VOLTORB_FLIP_REQUIRED_NAMES = VOLTORB_FLIP_REQUIRED_NAMES,
+  SAFARI_OBJECT_MODEL_REQUIRED_NAMES = SAFARI_OBJECT_MODEL_REQUIRED_NAMES,
+  POKEWALKER_REQUIRED_NAMES = POKEWALKER_REQUIRED_NAMES,
   SUMMARY_LEAF_NAMES = SUMMARY_LEAF_NAMES,
   summaryLeafRefs = summaryLeafRefs,
   EASY_CHAT_LEAF_NAMES = EASY_CHAT_LEAF_NAMES,
@@ -1923,6 +2276,14 @@ return {
   martLeafRefs = martLeafRefs,
   partyLeafRefs = partyLeafRefs,
   bankLeafRefs = bankLeafRefs,
+  alphInscriptionLeafRefs = alphInscriptionLeafRefs,
+  alphPuzzleLeafRefs = alphPuzzleLeafRefs,
+  berryPotsLeafRefs = berryPotsLeafRefs,
+  bugContestSwapLeafRefs = bugContestSwapLeafRefs,
+  unownReportLeafRefs = unownReportLeafRefs,
+  voltorbFlipLeafRefs = voltorbFlipLeafRefs,
+  safariObjectModelLeafRefs = safariObjectModelLeafRefs,
+  pokewalkerLeafRefs = pokewalkerLeafRefs,
   bankSpriteRefs = bankSpriteRefs,
   fieldEntryLeafRefs = fieldEntryLeafRefs,
   cutInBannerLeafRefs = cutInBannerLeafRefs,

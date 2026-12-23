@@ -6,7 +6,7 @@
 
 local FieldActorFixture = require("tests.support.FieldActorFixture")
 local HgssArchives = require("romdump.src.config.HgssArchives")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 local Manifest = require("romdump.src.config.FieldActors")
 local NarcBuilder = require("tests.support.NarcBuilder")
 local NdsBuilder = require("tests.support.NdsBuilder")
@@ -44,7 +44,7 @@ local function packed(effectFlagsIndex, family, descriptor)
 end
 
 local function nativeNarc(bytes)
-  return bytes:sub(1, 4) .. string.char(0xFF, 0xFE) .. bytes:sub(7)
+  return bytes:sub(1, 4) .. string.char(0xFE, 0xFF) .. bytes:sub(7)
 end
 
 local function rangeTableAt(cursor, ranges)

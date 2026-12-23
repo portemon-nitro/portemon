@@ -1,7 +1,7 @@
 -- Runner command-selection and process-exit contracts: the build-cache
 -- outcome when no ready dump is available, the options parameter of
 -- _runBuild, the import-completion status handling, and the completion-path
--- audit/build lifecycle ordering. Cache construction itself
+-- audit/build/boot/dispose lifecycle ordering. Cache construction itself
 -- belongs to CacheBuilder and its writer tests.
 
 local Assert = require("tests.support.Assert")
@@ -68,7 +68,7 @@ function T.run_build_honors_its_options_parameter_allow_compile_exclusions()
       return { published = true, complete = true, exclusionCount = 0 }
     end,
   }
-  Runner.opts = { allowCompileExclusions = true }
+  Runner.opts = { allowCompileExclusions = true, dev = true }
 
   local ok, err = xpcall(function()
     report = Runner._runBuild({ versionIds = { "heartgold" }, allowCompileExclusions = false, noQuit = true })
@@ -111,7 +111,7 @@ function T.cli_build_cache_flag_allow_compile_exclusions_reaches_the_builder()
   end
 
   local ok, err = xpcall(function()
-    Runner.load({ command = "build-cache", allowCompileExclusions = true })
+    Runner.load({ command = "build-cache", allowCompileExclusions = true, dev = true })
   end, debug.traceback)
   RomImporter.isReady, love.event.quit = realIsReady, realQuit
   Runner.opts, Runner.importer = realOpts, realImporter
@@ -160,14 +160,16 @@ function T.completed_import_status_is_queried_once()
   Assert.equal(statusCalls, 1, "status must not be queried twice per completion")
 end
 
--- The import-completion build path builds the derived cache from the
--- registered version with the CLI's compile-exclusion flag and exits with
--- success.
-function T.completed_import_with_build_cache_builds_then_exits()
+-- The import-completion build path keeps the registration ordering contract:
+-- the derived cache is built from the registered version with the CLI's
+-- compile-exclusion flag, the runtime boots from that cache, and is disposed
+-- before the process exits with success.
+function T.completed_import_with_build_cache_runs_build_then_boot_and_dispose()
   local realQuit = love.event.quit
   local realOpts, realImporter = Runner.opts, Runner.importer
   local saved = {
     builder = package.loaded["romdump.src.CacheBuilder"],
+    runtime = package.loaded["game.hgss.src.field.FieldRuntime"],
   }
   local calls, exitCode, buildOptions
   package.loaded["romdump.src.CacheBuilder"] = {
@@ -177,6 +179,21 @@ function T.completed_import_with_build_cache_builds_then_exits()
       return { published = true, complete = true, exclusionCount = 0 }
     end,
   }
+  package.loaded["game.hgss.src.field.FieldRuntime"] = {
+    new = function(game)
+      calls[#calls + 1] = "boot:" .. game.versionId
+      Assert.equal(game.location.mapSymbol, "MAP_NEW_BARK_PLAYER_HOUSE_2F")
+      Assert.equal(game.location.fieldX, 6)
+      Assert.equal(game.location.fieldZ, 6)
+      Assert.isTrue(game.playerData ~= nil)
+      return {
+        session = {},
+        dispose = function()
+          calls[#calls + 1] = "dispose"
+        end,
+      }
+    end,
+  }
   love.event.quit = function(code)
     exitCode = code
   end
@@ -189,7 +206,7 @@ function T.completed_import_with_build_cache_builds_then_exits()
       }
     end,
   }
-  Runner.opts = { command = "build-cache", romPath = "provided.nds", allowCompileExclusions = true }
+  Runner.opts = { command = "build-cache", romPath = "provided.nds", allowCompileExclusions = true, dev = true }
   calls = {}
 
   local ok, err = xpcall(function()
@@ -198,23 +215,25 @@ function T.completed_import_with_build_cache_builds_then_exits()
   love.event.quit = realQuit
   Runner.opts, Runner.importer = realOpts, realImporter
   package.loaded["romdump.src.CacheBuilder"] = saved.builder
+  package.loaded["game.hgss.src.field.FieldRuntime"] = saved.runtime
   if not ok then
     error(err, 0)
   end
 
   Assert.equal(exitCode, 0)
-  Assert.deepEqual(calls, { "build:heartgold" })
+  Assert.deepEqual(calls, { "build:heartgold", "boot:heartgold", "dispose" })
   Assert.deepEqual(buildOptions.versionIds, { "heartgold" })
   Assert.isTrue(buildOptions.options.allowCompileExclusions, "the completion path passes the CLI flag through")
 end
 
--- A failed cache build on the completion path exits nonzero: the pipeline
--- must not claim success after a failed build.
-function T.completed_import_build_failure_exits_nonzero()
+-- A failed cache build on the completion path exits nonzero and never boots
+-- the runtime: the pipeline must not claim success after a failed build.
+function T.completed_import_build_failure_exits_nonzero_without_booting()
   local realQuit = love.event.quit
   local realOpts, realImporter = Runner.opts, Runner.importer
   local saved = {
     builder = package.loaded["romdump.src.CacheBuilder"],
+    runtime = package.loaded["game.hgss.src.field.FieldRuntime"],
   }
   local calls, exitCode
   package.loaded["romdump.src.CacheBuilder"] = {
@@ -223,6 +242,12 @@ function T.completed_import_build_failure_exits_nonzero()
       return nil, "cache preparation failed"
     end,
   }
+  package.loaded["game.hgss.src.field.FieldRuntime"] = {
+    new = function()
+      calls[#calls + 1] = "boot"
+      return { dispose = function() end }
+    end,
+  }
   love.event.quit = function(code)
     exitCode = code
   end
@@ -235,7 +260,7 @@ function T.completed_import_build_failure_exits_nonzero()
       }
     end,
   }
-  Runner.opts = { command = "build-cache", romPath = "provided.nds" }
+  Runner.opts = { command = "build-cache", romPath = "provided.nds", dev = true }
   calls = {}
 
   local ok, err = xpcall(function()
@@ -244,16 +269,70 @@ function T.completed_import_build_failure_exits_nonzero()
   love.event.quit = realQuit
   Runner.opts, Runner.importer = realOpts, realImporter
   package.loaded["romdump.src.CacheBuilder"] = saved.builder
+  package.loaded["game.hgss.src.field.FieldRuntime"] = saved.runtime
   if not ok then
     error(err, 0)
   end
 
   Assert.equal(exitCode, 1, "a failed completion-path build must exit nonzero")
-  Assert.deepEqual(calls, { "build" }, "a failed build runs once")
+  Assert.deepEqual(calls, { "build" }, "a failed build must never boot the runtime")
+end
+
+-- A raising runtime constructor is the production failure shape after binary
+-- construction: the completion path must convert the raise into a nonzero
+-- process exit, never leave it to crash the loop or claim boot success.
+function T.completed_import_constructor_raise_exits_nonzero()
+  local realQuit = love.event.quit
+  local realOpts, realImporter = Runner.opts, Runner.importer
+  local saved = {
+    builder = package.loaded["romdump.src.CacheBuilder"],
+    runtime = package.loaded["game.hgss.src.field.FieldRuntime"],
+  }
+  local calls, exitCode
+  package.loaded["romdump.src.CacheBuilder"] = {
+    buildVersions = function(versionIds)
+      calls[#calls + 1] = "build:" .. table.concat(versionIds, ",")
+      return { published = true, complete = true, exclusionCount = 0 }
+    end,
+  }
+  package.loaded["game.hgss.src.field.FieldRuntime"] = {
+    new = function(game)
+      calls[#calls + 1] = "boot:" .. game.versionId
+      error("field actor index missing")
+    end,
+  }
+  love.event.quit = function(code)
+    exitCode = code
+  end
+  Runner.importer = {
+    state = "complete",
+    status = function()
+      return {
+        versionId = "heartgold",
+        report = { sha1 = "abc", kind = "nds", path = "provided.nds", displayName = "provided.nds", zipEntry = false },
+      }
+    end,
+  }
+  Runner.opts = { command = "build-cache", romPath = "provided.nds", dev = true }
+  calls = {}
+
+  local ok, err = xpcall(function()
+    Runner._maybeExit()
+  end, debug.traceback)
+  love.event.quit = realQuit
+  Runner.opts, Runner.importer = realOpts, realImporter
+  package.loaded["romdump.src.CacheBuilder"] = saved.builder
+  package.loaded["game.hgss.src.field.FieldRuntime"] = saved.runtime
+  if not ok then
+    error(err, 0)
+  end
+
+  Assert.equal(exitCode, 1, "a raising runtime constructor must exit nonzero")
+  Assert.deepEqual(calls, { "build:heartgold", "boot:heartgold" }, "a failed boot is not disposed")
 end
 
 -- A failed import exits nonzero on the error state and never touches the
--- audit/build pipeline.
+-- audit/build/boot pipeline.
 function T.failed_import_exits_nonzero_without_running_the_build_pipeline()
   local realQuit = love.event.quit
   local realOpts, realImporter = Runner.opts, Runner.importer
@@ -267,7 +346,7 @@ function T.failed_import_exits_nonzero_without_running_the_build_pipeline()
       return { errorCode = "NDS_UNKNOWN_ROM", error = "boom" }
     end,
   }
-  Runner.opts = { command = "build-cache", romPath = "wrong.nds" }
+  Runner.opts = { command = "build-cache", romPath = "wrong.nds", dev = true }
 
   local ok, err = xpcall(function()
     Runner._maybeExit()
@@ -282,13 +361,22 @@ function T.failed_import_exits_nonzero_without_running_the_build_pipeline()
 end
 
 -- The development flag reaches the builder explicitly, defaulting to the
--- release identity when neither the call options nor the CLI selected it. A
--- development build also carries the checkout root its digest resolves
--- against; a release build carries none and reads no producer sources.
+-- release identity when neither the call options nor the CLI selected it.
+-- Identity itself comes from the frozen producer receipt in both modes; no
+-- checkout root is resolved or carried.
 function T.dev_flag_reaches_the_builder_with_release_default()
   local realIsReady, realQuit = RomImporter.isReady, love.event.quit
   local realOpts, realImporter = Runner.opts, Runner.importer
   local realBuilder = package.loaded["romdump.src.CacheBuilder"]
+  local realFingerprint = package.loaded["romdump.src.ProducerFingerprint"]
+  package.loaded["romdump.src.ProducerFingerprint"] = {
+    current = function(_development, runtimeInfo)
+      return {
+        luaDigest = "d" .. string.rep("e", 64),
+        assetContractSourceDigest = runtimeInfo.assetContractSourceDigest,
+      }
+    end,
+  }
   local received = {}
   local exitCodes = {}
   package.loaded["romdump.src.CacheBuilder"] = {
@@ -311,6 +399,7 @@ function T.dev_flag_reaches_the_builder_with_release_default()
   RomImporter.isReady, love.event.quit = realIsReady, realQuit
   Runner.opts, Runner.importer = realOpts, realImporter
   package.loaded["romdump.src.CacheBuilder"] = realBuilder
+  package.loaded["romdump.src.ProducerFingerprint"] = realFingerprint
   if not ok then
     error(err, 0)
   end
@@ -318,13 +407,7 @@ function T.dev_flag_reaches_the_builder_with_release_default()
   Assert.deepEqual(exitCodes, { 0, 0 })
   Assert.equal(#received, 2)
   Assert.isTrue(received[1].dev, "the CLI development flag must reach the builder")
-  Assert.equal(
-    received[1].developmentRepositoryRoot,
-    love.filesystem.getSourceBaseDirectory(),
-    "a development build must resolve sources against the repository root the process runs from"
-  )
   Assert.isFalse(received[2].dev, "the builder defaults to the release identity")
-  Assert.isNil(received[2].developmentRepositoryRoot, "a release build carries no source root")
 end
 
 -- A missing command is a usage fault: nothing dispatches and the process
@@ -389,14 +472,11 @@ function T.parsed_prepare_command_reaches_preparation_with_its_values()
     return true
   end
   package.loaded["romdump.src.ProducerFingerprint"] = {
-    checkoutBackend = function()
-      return {}
-    end,
-    appBackend = function()
-      return {}
-    end,
-    compute = function()
-      return "d" .. string.rep("1", 64)
+    current = function()
+      return {
+        luaDigest = "d" .. string.rep("1", 64),
+        assetContractSourceDigest = require("portemon.runtime").info().assetContractSourceDigest,
+      }
     end,
   }
   package.loaded["romdump.src.CacheBuilder"] = {
@@ -476,7 +556,7 @@ function T.parsed_discover_command_reaches_discovery_with_its_values()
   end
 
   local ok, err = xpcall(function()
-    Runner.load(Cli.parse({ "--discover-app", "15", "--rom-source", "/tmp/hg.nds", "--output", "/tmp/out.zip" }))
+    Runner.load(Cli.parse({ "--discover-app", "15", "--rom-source", "/tmp/hg.nds", "--output", "/tmp/out.zip", "--dev" }))
   end, debug.traceback)
   love.event.quit = realQuit
   Runner.opts, Runner.importer = realOpts, realImporter

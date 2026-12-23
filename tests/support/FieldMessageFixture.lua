@@ -3,7 +3,7 @@
 -- display text); the bytes come from the production encoder, so a fixture can
 -- never invent a representation the runtime cannot read.
 
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldMessageAsset = require("libs.assets.src.field.FieldMessageAsset")
 local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
 local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
@@ -62,28 +62,13 @@ end
 ---@param banks table<integer, FieldMessageText.Token[][]>
 ---@return FieldMessageFixture.ResidentBanks
 function FieldMessageFixture.resident(versionId, banks)
-  local sourceId = "base:" .. versionId
-  local store = ResidentCache.new(versionId, sourceId)
-  local entries = {}
+  local assets = {}
   for bankId, messages in pairs(banks) do
     local path = FieldMessageCache.bankPath(bankId)
-    local data = FieldMessageFixture.encode(FieldMessageFixture.bank(bankId, messages))
-    local packed = ResidentCache.pack(data, path)
-    entries[#entries + 1] = {
-      path = path,
-      body = packed.body,
-      size = packed.size,
-      method = packed.method,
-      unsignedCrc32 = packed.unsignedCrc32,
-      compressedSha256 = packed.compressedSha256,
-      sourceId = sourceId,
-      contentId = versionId .. "\0" .. path,
-    }
+    assets[path] = FieldMessageFixture.encode(FieldMessageFixture.bank(bankId, messages))
   end
-  if #entries > 0 then
-    store:commit(store:prepare(entries))
-  end
-  return { versionId = versionId, store = store, reader = CacheFs.fromStore(store) }
+  local view = GeneratedCacheFixture.resident(versionId, assets)
+  return { versionId = versionId, store = view.store, reader = view.reader }
 end
 
 -- The compact bank consumer a selected session installs over fixture banks: one

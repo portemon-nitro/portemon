@@ -118,10 +118,14 @@ Json json_field_cell(const producer::FieldCellResult& cell) {
         materials.push_back(std::move(record));
     }
     Json buildings = Json::array();
-    for (const auto& building : cell.building_instances)
-        buildings.push_back(Json{{"placementIndex", building.placement_index},
-                                 {"modelKey", building.model_key},
-                                 {"transform", building.transform}});
+    for (const auto& building : cell.building_instances) {
+        Json record{{"placementIndex", building.placement_index},
+                    {"modelKey", building.model_key},
+                    {"transform", building.transform}};
+        if (building.semantic_role)
+            record["semanticRole"] = *building.semantic_role;
+        buildings.push_back(std::move(record));
+    }
     Json model_keys = Json::array();
     for (const auto& [member_id, model_key] : cell.model_key_of)
         model_keys.push_back(Json{{"memberId", member_id}, {"modelKey", model_key}});
@@ -129,7 +133,7 @@ Json json_field_cell(const producer::FieldCellResult& cell) {
     if (const auto* clip =
             std::get_if<producer::FieldCellTextureSrtClip>(&cell.terrain_animations.texture_srt))
         texture_srt = json_field_cell_clip(*clip);
-    return Json{{"type", "field_cell"},
+    Json record{{"type", "field_cell"},
                 {"schema", cell.schema},
                 {"matrixMemberId", cell.matrix_member_id},
                 {"index", cell.index},
@@ -152,6 +156,9 @@ Json json_field_cell(const producer::FieldCellResult& cell) {
                                      {"modelExtentTilesZ", cell.calibration.model_extent_tiles_z},
                                      {"posScale", cell.calibration.pos_scale}}},
                 {"modelKeyOf", std::move(model_keys)}};
+    if (cell.headerless)
+        record["headerless"] = true;
+    return record;
 }
 
 bool read_field_cell_texture(const Json& value, producer::FieldCellTexture& result) {
@@ -248,16 +255,21 @@ bool read_field_cell_clip(const Json& value, producer::FieldCellTextureSrtClip& 
 }
 
 Result<producer::FieldCellResult> decode_field_cell(const Json& value) {
-    if (!exact_fields(value, {"type", "schema", "matrixMemberId", "index", "x", "z", "mapHeaderId",
-                              "origin", "altitude", "landDataMemberId", "areaDataMemberId",
-                              "batches", "materials", "collision", "terrain", "buildingInstances",
-                              "terrainAnimations", "calibration", "modelKeyOf"}) ||
+    if (!allowed_fields(value,
+                        {"type", "schema", "matrixMemberId", "index", "x", "z", "mapHeaderId",
+                         "origin", "altitude", "landDataMemberId", "areaDataMemberId", "batches",
+                         "materials", "collision", "terrain", "buildingInstances",
+                         "terrainAnimations", "calibration", "modelKeyOf"},
+                        {"headerless"}) ||
+        (value.contains("headerless") &&
+         (!value.at("headerless").is_boolean() || !value.at("headerless").get<bool>())) ||
         value.at("type") != "field_cell" || !value.at("schema").is_string() ||
         !value.at("batches").is_array() || !value.at("materials").is_array() ||
         !value.at("buildingInstances").is_array() || !value.at("modelKeyOf").is_array())
         return Result<producer::FieldCellResult>::failure(
             malformed("snapshot field-cell result is invalid"));
     producer::FieldCellResult cell{};
+    cell.headerless = value.value("headerless", false);
     cell.schema = value.at("schema").get<std::string>();
     if (!read_u32(value.at("matrixMemberId"), cell.matrix_member_id) ||
         !read_u32(value.at("index"), cell.index) || !read_u32(value.at("x"), cell.x) ||
@@ -464,12 +476,15 @@ Result<producer::FieldCellResult> decode_field_cell(const Json& value) {
     }
     for (const Json& item : value.at("buildingInstances")) {
         producer::FieldCellBuildingInstance building;
-        if (!exact_fields(item, {"placementIndex", "modelKey", "transform"}) ||
+        if (!allowed_fields(item, {"placementIndex", "modelKey", "transform"}, {"semanticRole"}) ||
             !item.at("modelKey").is_string() || !item.at("transform").is_array() ||
+            (item.contains("semanticRole") && !item.at("semanticRole").is_string()) ||
             !read_u32(item.at("placementIndex"), building.placement_index))
             return Result<producer::FieldCellResult>::failure(
                 malformed("snapshot field-cell building is invalid"));
         building.model_key = item.at("modelKey").get<std::string>();
+        if (item.contains("semanticRole"))
+            building.semantic_role = item.at("semanticRole").get<std::string>();
         for (const Json& component : item.at("transform")) {
             double parsed = 0;
             if (!read_finite(component, parsed))

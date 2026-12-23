@@ -1,32 +1,48 @@
--- The real queued importer's commit gate is the cancellation linearization
--- point. The test host pauses the worker after commit is sent and before the
--- managed archive is published.
+-- The queued importer borrows the invocation producer: construction without
+-- it is refused, and native ticket outcomes stay truthful.
 
 local Assert = require("tests.support.Assert")
-local ManagedRomIconFixture = require("tests.support.ManagedRomIconFixture")
-local RomArchive = require("romdump.src.source.RomArchive")
 local RomImporter = require("romdump.src.source.RomImporter")
 
 local T = {}
 
-function T.commit_sent_worker_cannot_be_canceled_and_publishes_only_after_release()
-  ManagedRomIconFixture.with(function(fixture)
-    local edition = fixture.soulsilver
-    fixture.host.holdCommit = true
-    local importer = fixture.host:importer(edition.cart, nil, "soulsilver")
-    importer:queuePath(edition.originalPath)
-    fixture.host:commitGate(importer)
-    Assert.isTrue(importer._commitSent)
-    Assert.isFalse(importer:status().canCancel, "commit-sent is not cancellable")
-    if importer:status().canCancel then
-      importer:cancelQueued()
-    end
-    Assert.isTrue(importer._commitSent, "the App admissibility check leaves publication authorized")
-    Assert.isNil(RomArchive.recoverablePath(edition.cart.sha1), "the held worker has not published yet")
-    fixture.host:releaseCommit()
-    fixture.host:finish(importer, RomImporter.STATES.COMPLETE)
-    Assert.notNil(RomArchive.recoverablePath(edition.cart.sha1), "the authorized worker publishes its managed source")
+function T.importer_requires_the_injected_native_producer()
+  local admitted, importer = pcall(function()
+    return RomImporter.new({ expectedVersionId = "soulsilver" })
   end)
+  Assert.isTrue(not admitted or importer == nil, "the importer refuses construction without its producer")
+end
+
+function T.queued_unreadable_source_fails_terminally_through_the_native_ticket()
+  local producer = require("portemon.runtime").newProducer()
+  local ok, err = pcall(function()
+    local importer = RomImporter.new({ producer = producer, expectedVersionId = "soulsilver" })
+    importer:queuePath("/definitely/missing/portemon-import.nds")
+    local deadline = love.timer.getTime() + 30
+    while true do
+      importer:update()
+      local status = importer:status()
+      if status.state == RomImporter.STATES.ERROR then
+        Assert.isFalse(status.canCancel, "a terminal import failure is not cancellable")
+        break
+      end
+      Assert.isTrue(
+        status.state ~= RomImporter.STATES.COMPLETE,
+        "an unreadable source never completes or publishes"
+      )
+      Assert.isTrue(love.timer.getTime() < deadline, "the queued import settles")
+      love.timer.sleep(0.001)
+    end
+    if type(importer.close) == "function" then
+      importer:close()
+    elseif type(importer.dispose) == "function" then
+      importer:dispose()
+    end
+  end)
+  producer:shutdown()
+  if not ok then
+    error(err, 0)
+  end
 end
 
 return { tests = T }

@@ -3,7 +3,7 @@
 -- between them. Source: the retail ROM.
 
 local Assert = require("tests.support.Assert")
-local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
+local HgssFieldEdgeColors = require("tests.support.HgssFieldEdgeColors")
 
 local T = {}
 

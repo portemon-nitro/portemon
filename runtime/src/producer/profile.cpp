@@ -58,7 +58,7 @@ constexpr std::array<NativeDefinitionField, 36> k_native_definition_fields = {{
     {"map", "sceneSchema", "g4-map-scene-v14"},
     {"map", "terrainSchema", "g4-terrain-surfaces-v1"},
     {"model", "schema", "g4-model-v7"},
-    {"world", "schema", "g4-world-v1"},
+    {"world", "schema", "g4-world-v2"},
     {"fieldCells", "cacheFormat", "field-cell-cache-v4"},
     {"fieldCells", "indexSchema", "g4-field-cell-index-v3"},
     {"fieldCells", "cellSchema", "g4-field-cell-v5"},
@@ -81,8 +81,8 @@ constexpr std::array<NativeDefinitionField, 36> k_native_definition_fields = {{
     {"battleData", "schema", "g4-battle-data-v5"},
     {"trainerCatalog", "cacheFormat", "trainer-catalog-cache-v3"},
     {"trainerCatalog", "schema", "g4-trainer-catalog-v3"},
-    {"encounterCatalog", "cacheFormat", "encounter-catalog-cache-v1"},
-    {"encounterCatalog", "schema", "g4-encounter-catalog-v1"},
+    {"encounterCatalog", "cacheFormat", "encounter-catalog-cache-v5"},
+    {"encounterCatalog", "schema", "g4-encounter-catalog-v5"},
     {"items", "catalogSchema", "g4-item-catalog-v6"},
     {"pokemonCare", "catalogSchema", "g4-pokemon-care-catalog-v2"},
     {"audio", "cacheFormat", "g4-audio-cache-v1"},
@@ -336,6 +336,8 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
                     return valid_raster_metrics_configuration(configuration);
                 } else if constexpr (std::is_same_v<T, RasterPackOperation>) {
                     return valid_raster_pack_configuration(configuration);
+                } else if constexpr (std::is_same_v<T, G2dColumnFramesOperation>) {
+                    return valid_g2d_column_frames_configuration(configuration);
                 } else if constexpr (std::is_same_v<T, G2dAnimationOperation>) {
                     return valid_g2d_animation_configuration(configuration);
                 } else if constexpr (std::is_same_v<T, G2dPaletteOperation>) {
@@ -491,6 +493,8 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
                     hash_g2d_archive_scan_configuration(producer_context, configuration);
                 } else if constexpr (std::is_same_v<T, G2dTilesOperation>) {
                     hash_g2d_tiles_configuration(producer_context, configuration);
+                } else if constexpr (std::is_same_v<T, G2dColumnFramesOperation>) {
+                    hash_g2d_column_frames_configuration(producer_context, configuration);
                 } else if constexpr (std::is_same_v<T, G2dAnimationOperation>) {
                     hash_g2d_animation_configuration(producer_context, configuration);
                 } else if constexpr (std::is_same_v<T, G3dModelOperation>) {

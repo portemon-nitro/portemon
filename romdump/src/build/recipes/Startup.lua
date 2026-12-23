@@ -87,7 +87,7 @@ function Startup.buildNewGameInitFinalize(results, romSha1, versionId)
     instructions[#instructions + 1] = { mnemonic = ins.name:gsub("^ScrCmd_", ""), operands = operands }
   end
 
-  local NewGameInitCompiler = require("romdump.src.digest.newgame.NewGameInitCompiler")
+  local NewGameInitCompiler = require("romdump.src.build.recipes.support.NewGameInitCompiler")
   local artifact = NewGameInitCompiler.compile({
     versionId = versionId,
     standardScriptMember = member,
@@ -97,7 +97,7 @@ function Startup.buildNewGameInitFinalize(results, romSha1, versionId)
     sourceSha1 = fact.sha1,
   })
 
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local marker = NewGameInitCache.marker(romSha1, Hashing.hashLua(artifact))
   return {
     records = {
@@ -300,7 +300,7 @@ function Startup.buildStartupLoaderFinalize(results, romSha1, versionId)
       eastWalk = fact.eastWalk,
     }
   end
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local generationId = "startup-loader-"
     .. Hashing.hashLua({ romSha1 = romSha1, versionId = versionId, subjects = stampSubjects })
   local manifest = {
@@ -569,8 +569,8 @@ end
 function Startup.buildIntroFinalize(results, romSha1, versionId)
   local cfg = IntroAssets
   local res = cfg.ball_open.resourceResolution
-  local Hashing = require("romdump.src.digest.Hashing")
-  local IntroObjPaletteResolver = require("romdump.src.digest.newgame.IntroObjPaletteResolver")
+  local Hashing = require("romdump.src.build.Hashing")
+  local IntroObjPaletteResolver = require("romdump.src.build.recipes.support.IntroObjPaletteResolver")
 
   local function result(name)
     return assert(results[name], "intro finalize needs the adopted leaf result for " .. name)
@@ -1093,6 +1093,7 @@ local function endingFamilies(version)
           kind = "narc_member",
           path = archivePath(entry.symbol, version.id),
           memberId = entry.memberId,
+          lz10 = "auto",
         },
         values = true,
       }
@@ -1133,7 +1134,7 @@ end
 -- dependency list is the frozen message-bank fact list.
 function Startup.buildEndingFinalize(results, romSha1, versionId)
   local cfg = EndingSources
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local references = {}
   local seenReferences = {}
   local function result(name)
@@ -1389,7 +1390,7 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
 end
 
 local function starterMember(path, memberId)
-  return { kind = "narc_member", path = path, memberId = memberId }
+  return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
 end
 
 local function starterCopy(value)
@@ -1687,8 +1688,8 @@ end
 -- member hashes in the oracle read order.
 function Startup.buildStarterChoiceFinalize(results, romSha1, _)
   local cfg = StarterChoiceSources
-  local Hashing = require("romdump.src.digest.Hashing")
-  local MapUnits = require("romdump.src.digest.map.MapUnits")
+  local Hashing = require("romdump.src.build.Hashing")
+  local MapUnits = require("romdump.src.build.recipes.support.MapUnits")
   local function result(name)
     return assert(results[name], "starter-choice finalize needs the adopted leaf result for " .. name)
   end
@@ -1942,7 +1943,7 @@ function Startup.buildStarterChoiceFinalize(results, romSha1, _)
 end
 
 local function titleMember(path, memberId)
-  return { kind = "narc_member", path = path, memberId = memberId }
+  return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
 end
 
 -- Rebuilds the prompt token stream from the message-entries word
@@ -2164,7 +2165,7 @@ end
 function Startup.buildStartupTitleFinalize(results, romSha1, versionId)
   local cfg = StartupSources
   local resources = assert(cfg.TITLE_RESOURCES[versionId], "startup-title has no resources for this edition")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local function result(name)
     return assert(results[name], "startup-title finalize needs the adopted leaf result for " .. name)
   end
@@ -2333,7 +2334,7 @@ local function openingFamilies(version)
     return { kind = "narc_member", path = archiveP, memberId = memberId, lz10 = "auto" }
   end
   local function rawMember(path, memberId)
-    return { kind = "narc_member", path = path, memberId = memberId }
+    return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
   end
   for sceneNumber = 1, 5 do
     local root = "assets/generated/startup/opening/" .. sceneNumber
@@ -2462,7 +2463,7 @@ end
 -- plan; direct callers without one keep the per-scene content hash).
 function Startup.buildOpeningSceneFinalize(results, romSha1, versionId, sceneNumber, generationId)
   local cfg = OpeningMovieSources
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local prefix = "opening-scene-" .. sceneNumber .. "."
   local root = "assets/generated/startup/opening/" .. sceneNumber
   local function result(name)
@@ -2608,8 +2609,8 @@ function Startup.buildOpeningSceneFinalize(results, romSha1, versionId, sceneNum
     end
   end
 
-  local OpeningMovieCompiler = require("romdump.src.digest.startup.OpeningMovieCompiler")
-  local steps, events = OpeningMovieCompiler.program(sceneNumber, clips, layers, versionId)
+  local OpeningMovieProgram = require("romdump.src.build.recipes.support.OpeningMovieProgram")
+  local steps, events = OpeningMovieProgram.program(sceneNumber, clips, layers, versionId)
   local manifest = {
     schema = cfg.SCHEMA,
     versionId = versionId,
@@ -2653,6 +2654,7 @@ function Startup.families(version)
               kind = "narc_member",
               path = HgssArchives.resolve("field_scripts", version.id).path,
               memberId = standardInitMember(),
+              lz10 = "auto",
             },
             values = true,
           },

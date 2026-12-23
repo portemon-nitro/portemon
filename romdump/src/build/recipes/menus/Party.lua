@@ -802,7 +802,7 @@ end
 -- projections. `results` maps leaf family names to their typed metadata;
 -- `romSha1` is the verified source identity from the frozen profile.
 local function buildPartyFinalize(results, romSha1)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local function result(name)
     return assert(results[name], "party finalize needs adopted results for " .. name)
   end

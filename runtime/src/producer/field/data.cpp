@@ -639,24 +639,30 @@ MatrixChoice analyze_matrix(const map::MapMatrix& matrix, std::uint32_t map_id) 
         if (cell.map_header_id == map_id)
             matching.push_back(&cell);
     }
-    if (matching.size() == 1U) {
-        if (matching.front()->land_data_member_id == 0xffffU)
-            return MatrixChoice{false, "no_land_data", 0U};
-        return MatrixChoice{true, "", matching.front()->land_data_member_id};
-    }
     if (matching.empty())
         return MatrixChoice{false, "no_matching_cell", 0U};
+    // Placeholder cells (land member 0xFFFF) are filled by a runtime
+    // substitution (the safari-zone slots), so they cannot represent
+    // the map when a real cell carrying the same header exists (oracle
+    // MapCellSelector.choose).
+    std::vector<const map::MatrixCell*> usable;
+    for (const map::MatrixCell* cell : matching)
+        if (cell->land_data_member_id != 0xffffU)
+            usable.push_back(cell);
+    const std::vector<const map::MatrixCell*>& pool = usable.empty() ? matching : usable;
+    if (pool.size() == 1U)
+        return MatrixChoice{true, "", pool.front()->land_data_member_id};
     double center_x = 0;
     double center_z = 0;
-    for (const map::MatrixCell* cell : matching) {
+    for (const map::MatrixCell* cell : pool) {
         center_x += cell->x;
         center_z += cell->z;
     }
-    center_x /= static_cast<double>(matching.size());
-    center_z /= static_cast<double>(matching.size());
-    const map::MatrixCell* chosen = matching.front();
+    center_x /= static_cast<double>(pool.size());
+    center_z /= static_cast<double>(pool.size());
+    const map::MatrixCell* chosen = pool.front();
     double chosen_distance = -1;
-    for (const map::MatrixCell* cell : matching) {
+    for (const map::MatrixCell* cell : pool) {
         const double dx = static_cast<double>(cell->x) - center_x;
         const double dz = static_cast<double>(cell->z) - center_z;
         const double distance = dx * dx + dz * dz;
@@ -665,8 +671,6 @@ MatrixChoice analyze_matrix(const map::MapMatrix& matrix, std::uint32_t map_id) 
             chosen_distance = distance;
         }
     }
-    if (chosen->land_data_member_id == 0xffffU)
-        return MatrixChoice{false, "no_land_data", 0U};
     return MatrixChoice{true, "", chosen->land_data_member_id};
 }
 

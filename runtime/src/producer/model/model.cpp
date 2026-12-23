@@ -1,5 +1,6 @@
 // Shared static model compilation for field and map producers.
 #include "runtime/src/producer/model/model.hpp"
+#include <cmath>
 
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
@@ -588,7 +589,8 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
     std::span<const std::byte> model_bytes, std::string_view key, std::uint32_t member_id,
     const nitro::g3d::TexturePack& texture_pack, std::string_view geometry_directory,
     std::string_view texture_directory, std::string_view geometry_suffix,
-    std::string_view texture_suffix, std::span<const LiteralValue> animations) {
+    std::string_view texture_suffix, std::span<const LiteralValue> animations,
+    bool drop_unbindable_clips) {
     using namespace nitro::g3d;
     if (key.empty() || geometry_directory.empty() || texture_directory.empty() ||
         geometry_suffix.empty() || texture_suffix.empty())
@@ -973,7 +975,94 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
         }
         batch_values.push_back(literal_object(std::move(fields)));
     }
-    std::vector<LiteralValue> animation_values(animations.begin(), animations.end());
+    // Omit clips that bind zero elements of this model (oracle
+    // DynamicModelCompiler.bindableClips): a material clip needs a
+    // track target naming a model material, a joint clip a track
+    // target naming a valid node index. Roled clips (semantic names
+    // or a time band) and pattern clips are never dropped here: a
+    // zero-binding roled clip is a malformed association that must
+    // fail loudly at play.
+    std::vector<LiteralValue> animation_values;
+    if (!drop_unbindable_clips) {
+        animation_values.assign(animations.begin(), animations.end());
+    } else {
+        std::set<std::string> model_material_names;
+        for (const auto& material : source_materials.value())
+            model_material_names.insert(material.name);
+        std::size_t node_count = 0;
+        if (const auto* table = std::get_if<LiteralValue::TableOwner>(&nodes->value);
+            table != nullptr && *table)
+            node_count = (*table)->entries.size();
+        const auto field_of = [](const LiteralValue& value,
+                                 std::string_view name) -> const LiteralValue* {
+            const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
+            if (table == nullptr || !*table)
+                return nullptr;
+            for (const LiteralEntry& entry : (*table)->entries) {
+                const auto* field_name = std::get_if<std::string>(&entry.key.value);
+                if (field_name != nullptr && *field_name == name)
+                    return &entry.value;
+            }
+            return nullptr;
+        };
+        const auto entries_of = [](const LiteralValue* value) -> const std::vector<LiteralEntry>* {
+            if (value == nullptr)
+                return nullptr;
+            const auto* table = std::get_if<LiteralValue::TableOwner>(&value->value);
+            if (table == nullptr || !*table)
+                return nullptr;
+            return &(*table)->entries;
+        };
+        const auto string_of = [](const LiteralValue* value) -> std::optional<std::string> {
+            if (value == nullptr)
+                return std::nullopt;
+            const auto* text = std::get_if<std::string>(&value->value);
+            if (text == nullptr)
+                return std::nullopt;
+            return *text;
+        };
+        for (const LiteralValue& clip : animations) {
+            const auto* semantic_names = field_of(clip, "semanticNames");
+            const bool roled =
+                (semantic_names != nullptr && entries_of(semantic_names) != nullptr &&
+                 !entries_of(semantic_names)->empty()) ||
+                field_of(clip, "timeBand") != nullptr;
+            const auto kind = string_of(field_of(clip, "kind"));
+            const auto category = string_of(field_of(clip, "category"));
+            bool bindable = true;
+            if (!roled && kind != "pattern" && category == "material") {
+                bindable = false;
+                if (const auto* tracks = entries_of(field_of(clip, "tracks"))) {
+                    for (const LiteralEntry& track : *tracks) {
+                        const auto target = string_of(field_of(track.value, "target"));
+                        if (target && model_material_names.contains(*target)) {
+                            bindable = true;
+                            break;
+                        }
+                    }
+                }
+            } else if (!roled && kind != "pattern" && category == "joint") {
+                bindable = false;
+                if (const auto* tracks = entries_of(field_of(clip, "tracks"))) {
+                    for (const LiteralEntry& track : *tracks) {
+                        const auto* target_value = field_of(track.value, "target");
+                        const auto* number =
+                            target_value ? std::get_if<double>(&target_value->value) : nullptr;
+                        if (number != nullptr) {
+                            const double target = *number;
+                            if (target >= 0 && target == std::floor(target) &&
+                                target < static_cast<double>(node_count)) {
+                                bindable = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (bindable)
+                animation_values.push_back(clip);
+        }
+    }
     result.descriptor = literal_object(
         {{"schema", s("g4-model-v7")},
          {"key", s(std::string(key))},
@@ -1103,6 +1192,21 @@ Result<StaticModelProjection> compile_static_model_projection(
                                             bit(source_material.texture_image_parameter_raw, 19)}
                             : FieldCellFlip{false, false};
         material.diffuse = {255, 255, 255, 255};
+        {
+            const auto channel = [](unsigned component) {
+                return static_cast<std::uint8_t>((component * 255U + 15U) / 31U);
+            };
+            const auto rgb5 = [&channel](std::uint32_t value) {
+                return std::array<std::uint8_t, 3>{channel(value & 31U),
+                                                   channel((value >> 5U) & 31U),
+                                                   channel((value >> 10U) & 31U)};
+            };
+            material.colors = std::array<std::array<std::uint8_t, 3>, 4>{
+                rgb5(source_material.diffuse_ambient_raw & 0x7fffU),
+                rgb5((source_material.diffuse_ambient_raw >> 16U) & 0x7fffU),
+                rgb5(source_material.specular_emission_raw & 0x7fffU),
+                rgb5((source_material.specular_emission_raw >> 16U) & 0x7fffU)};
+        }
         material.tex_width = source_material.original_width;
         material.tex_height = source_material.original_height;
         material.tex_mtx_mode = header.value().info.texture_matrix_mode;
@@ -1217,6 +1321,17 @@ LiteralValue static_model_material(const FieldCellMaterial& material, bool terra
                             {"g", number_value(material.diffuse.g)},
                             {"b", number_value(material.diffuse.b)},
                             {"a", number_value(material.diffuse.a)}})}};
+    if (material.colors) {
+        const auto color_object = [](const std::array<std::uint8_t, 3>& color) {
+            return record({{"r", number_value(color[0])},
+                           {"g", number_value(color[1])},
+                           {"b", number_value(color[2])}});
+        };
+        fields.emplace_back("colors", record({{"diffuse", color_object((*material.colors)[0])},
+                                              {"ambient", color_object((*material.colors)[1])},
+                                              {"specular", color_object((*material.colors)[2])},
+                                              {"emission", color_object((*material.colors)[3])}}));
+    }
     // Terrain scene materials carry the texture-matrix fields; building and
     // field-effect static materials never gain them (oracle sceneMaterials).
     if (terrain) {

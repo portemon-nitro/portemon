@@ -140,7 +140,11 @@ package.
   asset membership, source selection, parameters, destinations, and demand policy; native code
   owns algorithms and physical execution. Keep platform API use in `runtime/src/bridge`.
 - Producer test: if changing a module can change generated output for an unchanged raw dump
-  without changing the shared asset contract, that implementation belongs under `romdump`.
+  without changing the shared asset contract, that implementation is producer implementation.
+  It belongs in `runtime/` when it is a native operation or mechanism, and in `romdump/` when
+  it is Lua policy, configuration, recipes, or source interpretation. Changing native inputs
+  (`runtime/`, the asset-contract source) goes through the standard `scripts/runtime.py`
+  build/check/test commands; Lua-only recipe changes reuse the verified native binary.
 - Source physical IDs, paths, offsets, and packing belong in producer dependencies or
   provenance unless runtime/mod-facing behavior has a concrete semantic use for them.
 - Winner selection, conflict resolution, status classification, schema validation, and

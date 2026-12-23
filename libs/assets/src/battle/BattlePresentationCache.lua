@@ -15,6 +15,16 @@
 ---@class BattlePresentationCache
 local BattlePresentationCache = {}
 
+---@class BattlePresentationEffect
+---@field schema string
+---@field key string
+---@field catalogIdentity string
+---@field program table<string, unknown>
+---@field dependencies string[]
+---@field resources table<string, table<string, unknown>>
+---@field requiredContext table<string, unknown>
+---@field displayPolicy string
+
 local Contract = require("libs.assets.src.DerivedAssetContract")
 local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
 local MonAssetSchema = require("libs.assets.src.MonAssetSchema")

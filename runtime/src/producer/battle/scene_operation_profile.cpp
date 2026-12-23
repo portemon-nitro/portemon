@@ -100,6 +100,7 @@ void hash_battle_scene_configuration(codec::Sha256& producer_context,
     producer_context.update_u64(configuration.terrain_palette_base);
     producer_context.update_u64(configuration.hud_palette_base);
     producer_context.update_u64(configuration.hud_auxiliary_palette_base);
+    producer_context.update_u64(configuration.safari_hud_palette_base);
     producer_context.update_u64(configuration.encounter_particles.size());
     for (const BattleSceneEncounter& encounter : configuration.encounter_particles) {
         producer_context.update_string(encounter.terrain);

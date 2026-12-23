@@ -102,6 +102,7 @@ struct ItemsOperation final {
     std::uint32_t last_plate = 0;
     std::vector<ItemsMachineMove> machine_moves;
     std::vector<std::uint32_t> ball_ids;
+    std::vector<std::uint32_t> johto_ball_ids;
     std::vector<ItemsHeldBinding> held_bindings;
     std::vector<ItemsMood> moods;
     std::vector<std::string> form_change_keys;

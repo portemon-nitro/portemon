@@ -43,14 +43,14 @@ Filesystem wrappers must propagate failed write, remove, rename, and create
 operations. Reporting success after persistence failed violates publication.
 
 Rebuildable cache output is the deliberate exception to "validate the complete
-stage" for external input: a compiler validates the bytes it produces in
-memory, and the background archive that saves them is trusted once write,
-close, and replacement report success. That output is not reopened, unzipped,
-re-hashed, or semantically audited during play, because a damaged snapshot is
-detected by the next boot's normal input parsing and rebuilt from the verified
-source. This tolerance is scoped to generated cache persistence: saves,
-last-known-good user state, and bounded reads of external input keep the rules
-above.
+stage" for external input: the producer validates the bytes it produces in
+memory, and the native snapshot is trusted once its atomic publication
+(stage, validate, commit) and persistence (write, close, replacement) report
+success. That output is not reopened, re-hashed, or semantically audited
+during play, because a damaged snapshot is detected by the next boot's normal
+input parsing and rebuilt from the verified source. This tolerance is scoped
+to generated cache persistence: saves, last-known-good user state, and bounded
+reads of external input keep the rules above.
 
 Stateful subsystems own busy and reentrancy rules. A protection or pin has one
 owner; shared protection needs explicit tokens/counting or a redesigned owner.
@@ -71,9 +71,16 @@ deleting user state by construction.
   outside the cached value.
 - Keep temporary builder, sorter, scheduler, and queue bookkeeping local; do
   not attach scratch fields to caller-owned or shared objects.
-- Development producer-byte digests and explicit per-game release counters
-  identify the immutable cache generation; persisted contract versions
-  describe formats and APIs, not compiler revisions.
+- The immutable cache generation is the native producer/generation identity
+  adopted from the frozen launch receipt (native input digest, Lua producer
+  digest, asset-contract digest) by the native session; there is no manual
+  release counter and Lua never hashes its own sources. Persisted contract
+  versions describe formats and APIs, not compiler revisions.
+- Native publication is atomic at the store boundary: concurrent readers see
+  the previous committed state or the new committed state, never a partial
+  stage. Handle lifetime (producer, session, store handle, source, ticket) is
+  owned exactly once; retirement revokes new lookup immediately while
+  already-issued bodies stay readable until their physical owner settles.
 - A generated-asset reader has one owner and one mode: a physical version root
   for source binding and explicit tooling, or the selected generation's
   resident view for gameplay. There is no automatic disk fallback, so a

@@ -17,7 +17,7 @@ local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 -- preserved exactly; no adopted bytes are read.
 
 local function pcMember(path, memberId)
-  return { kind = "narc_member", path = path, memberId = memberId }
+  return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
 end
 
 local function pcArchivePath(key)
@@ -126,6 +126,28 @@ local function pcScreenSpecs()
       backdrop = false,
     })
   end
+  local captureViewfinder = PcSources.photoCaptureViewfinder
+  add({
+    leaf = "pc.screen-photo-capture-viewfinder",
+    image = "photo-capture-viewfinder",
+    path = pcArchivePath("viewfinder"),
+    character = captureViewfinder.character,
+    palette = captureViewfinder.palette,
+    screen = captureViewfinder.screen,
+    backdrop = false,
+    region = { x = 0, y = 0, widthTiles = 32, heightTiles = 24 },
+  })
+  local captureIdle = PcSources.photoCaptureIdleChoice
+  add({
+    leaf = "pc.screen-photo-capture-idle-choice",
+    image = "photo-capture-idle-choice",
+    path = pcArchivePath("touchChoice"),
+    character = captureIdle.character,
+    palette = captureIdle.palette,
+    screen = captureIdle.screen,
+    backdrop = false,
+    region = { x = 0, y = 0, widthTiles = 32, heightTiles = 24 },
+  })
   return specs
 end
 
@@ -266,6 +288,9 @@ local function pcFamilies(version)
     if spec.paletteBank ~= nil then
       parameters.paletteBank = spec.paletteBank
     end
+    if spec.region ~= nil then
+      parameters.region = spec.region
+    end
     add({
       name = spec.leaf,
       operation = "nitro.g2d.screen",
@@ -327,7 +352,13 @@ local function pcFamilies(version)
     end
   end
   local infoGlyphs = PcSources.storageInfoGlyphs
-  for role, tiles in pairs(infoGlyphs.tiles) do
+  local infoRoles = {}
+  for role in pairs(infoGlyphs.tiles) do
+    infoRoles[#infoRoles + 1] = role
+  end
+  table.sort(infoRoles)
+  for _, role in ipairs(infoRoles) do
+    local tiles = infoGlyphs.tiles[role]
     tileGridLeaf(
       "pc.tiles-info-" .. role,
       font,
@@ -524,19 +555,37 @@ local function pcFamilies(version)
     })
   end
   local arrowSet = PcSources.storageArrows
-  for side, animationId in pairs(arrowSet.animations) do
+  local arrowSides = {}
+  for side in pairs(arrowSet.animations) do
+    arrowSides[#arrowSides + 1] = side
+  end
+  table.sort(arrowSides)
+  for _, side in ipairs(arrowSides) do
+    local animationId = arrowSet.animations[side]
     animationLeaf("pc.sprite-arrow-" .. side, storage, arrowSet, animationId, { 0 }, {
       kind = "file",
       file = imagePath("storage-arrow-" .. side),
     })
   end
-  for role, animationId in pairs(PcSources.storageTrayAnimations) do
+  local trayRoles = {}
+  for role in pairs(PcSources.storageTrayAnimations) do
+    trayRoles[#trayRoles + 1] = role
+  end
+  table.sort(trayRoles)
+  for _, role in ipairs(trayRoles) do
+    local animationId = PcSources.storageTrayAnimations[role]
     animationLeaf("pc.sprite-tray-" .. role, storage, arrowSet, animationId, { 0 }, {
       kind = "file",
       file = imagePath("storage-tray-" .. role),
     })
   end
-  for pose, animationId in pairs(PcSources.storageCursorAnimations) do
+  local cursorPoses = {}
+  for pose in pairs(PcSources.storageCursorAnimations) do
+    cursorPoses[#cursorPoses + 1] = pose
+  end
+  table.sort(cursorPoses)
+  for _, pose in ipairs(cursorPoses) do
+    local animationId = PcSources.storageCursorAnimations[pose]
     animationLeaf("pc.sprite-cursor-" .. pose, storage, arrowSet, animationId, nil, {
       kind = "id",
       directory = assetDir .. "/storage-cursor-" .. pose .. "-",
@@ -558,6 +607,183 @@ local function pcFamilies(version)
       directory = assetDir .. "/photo-album-animation-" .. animationId .. "-",
       suffix = ".g4im",
       minDigits = 1,
+    })
+  end
+
+  -- Photo album page art: the grid screen with the page-arrow stamps
+  -- composited at their canonical placements, cropped to the visible
+  -- 256x192 band (mirrors the retired page-art compiler).
+  local pageArtSource = PcSources.photoAlbumPageArt
+  for page = 0, 2 do
+    local function pageArtLayer(screenMember, crop, offset)
+      local layer = {
+        kind = "screen",
+        character = member(photo, pageArtSource.character),
+        palette = member(photo, pageArtSource.palette),
+        screen = member(photo, screenMember),
+        transparentZero = true,
+        backdrop = false,
+        composition = "replace",
+      }
+      if crop ~= nil then
+        layer.crop = crop
+      end
+      if offset ~= nil then
+        layer.offset = offset
+      end
+      return layer
+    end
+    add({
+      name = "pc.photo-pageart-" .. page,
+      operation = "raster.compose",
+      sources = {},
+      parameters = {
+        width = 256,
+        height = 192,
+        layers = {
+          pageArtLayer(pageArtSource.gridScreen, { x = 0, y = 0, width = 256, height = 192 }, nil),
+          pageArtLayer(
+            pageArtSource.screen,
+            { x = (page * 2 + 1) * 8, y = 192, width = 16, height = 16 },
+            { x = 24, y = 120 }
+          ),
+          pageArtLayer(
+            pageArtSource.screen,
+            { x = (page * 2 + 2) * 8, y = 192, width = 16, height = 16 },
+            { x = 224, y = 120 }
+          ),
+        },
+      },
+      outputs = { image = { kind = "file", path = assetDir .. "/photo-album-page-" .. page .. ".g4im" } },
+      size = "normal",
+    })
+  end
+
+  -- Photo album viewer background and location icon sheet entries: the
+  -- viewer screen's visible 256x192 band and each used icon's 40x40
+  -- sheet cell (plus the blank entry), as region-cropped screens.
+  local albumViewer = PcSources.photoAlbumViewer
+  add({
+    name = "pc.screen-photo-viewer",
+    operation = "nitro.g2d.screen",
+    sources = {
+      character = member(photo, albumViewer.character),
+      palette = member(photo, albumViewer.palette),
+      screen = member(photo, albumViewer.screen),
+    },
+    parameters = {
+      transparentZero = true,
+      backdrop = false,
+      region = { x = 0, y = 0, widthTiles = 32, heightTiles = 24 },
+    },
+    outputs = { image = { kind = "file", path = assetDir .. "/photo-album-viewer.g4im" } },
+    size = "normal",
+  })
+  local iconSheet = PcSources.photoAlbumIconSheet
+  local function iconLeaf(name, sheetIndex, imageName)
+    add({
+      name = name,
+      operation = "nitro.g2d.screen",
+      sources = {
+        character = member(photo, iconSheet.character),
+        palette = member(photo, iconSheet.palette),
+        screen = member(photo, iconSheet.screen),
+      },
+      parameters = {
+        transparentZero = true,
+        backdrop = false,
+        region = {
+          x = (sheetIndex % iconSheet.columns) * 5,
+          y = math.floor(sheetIndex / iconSheet.columns) * 5,
+          widthTiles = 5,
+          heightTiles = 5,
+        },
+      },
+      outputs = { image = { kind = "file", path = assetDir .. "/" .. imageName .. ".g4im" } },
+      size = "normal",
+    })
+  end
+  iconLeaf("pc.photo-icon-blank", 0, "photo-album-icon-blank")
+  for _, iconId in ipairs({ 0, 1, 4, 5, 6, 7, 8, 9 }) do
+    iconLeaf("pc.photo-icon-" .. iconId, iconId + 1, "photo-album-icon-" .. iconId)
+  end
+
+  -- Photo-location facts and hidden-prop building leaves: the photo
+  -- data rows ride as a values projection; each distinct nonzero
+  -- (map, hidden-prop parameter) pair compiles its building model so
+  -- the finalize can name the descriptor key the field scene places.
+  local photoDataPath = pcArchivePath("photoData")
+  local photoDataFacts = {}
+  for index = 0, 92 do
+    photoDataFacts[#photoDataFacts + 1] = {
+      role = "photo-row-" .. index,
+      -- Photo rows are raw records; a leading 0x10 byte must never be
+      -- mistaken for an LZ10 header.
+      source = { kind = "narc_member", path = photoDataPath, memberId = index, lz10 = false },
+      values = true,
+    }
+  end
+  add({
+    name = "pc.photo-data",
+    operation = "hgss.source_facts",
+    sources = {},
+    parameters = { facts = photoDataFacts, maxValueBytes = 4096 },
+    outputs = {},
+    size = "normal",
+  })
+  local pcMapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
+  local function pcPhotoMapRecord(mapId)
+    local map = pcMapCatalog.require(mapId)
+    return {
+      id = map.id,
+      symbol = map.symbol,
+      mapCode = map.mapCode,
+      matrixMemberId = map.matrixMemberId,
+      areaDataMemberId = map.areaDataMemberId,
+      mapSection = map.mapSection,
+      mapSectionNativeId = map.mapSectionNativeId,
+      followMode = map.followMode,
+    }
+  end
+  local pcBuildingSources = {}
+  for sourceName, alias in pairs({
+    mapMatrices = "map_matrices",
+    areaData = "area_data",
+    areaBuildConfig = "area_build_config",
+    landData = "land_data",
+    buildingTextures = "building_textures",
+    interiorBuildModels = "interior_build_models",
+    interiorBuildAnimList = "interior_build_anim_list",
+    exteriorBuildModels = "exterior_build_models",
+    exteriorBuildAnimList = "exterior_build_anim_list",
+    buildAnim = "build_anim",
+  }) do
+    pcBuildingSources[sourceName] = { kind = "rom_file", path = HgssArchives.resolve(alias, version.id).path }
+  end
+  for _, pair in ipairs({
+    { mapId = 51, param = 294 },
+    { mapId = 52, param = 32 },
+    { mapId = 56, param = 246 },
+    { mapId = 59, param = 252 },
+    { mapId = 59, param = 253 },
+    { mapId = 67, param = 22 },
+    { mapId = 75, param = 90 },
+    { mapId = 199, param = 131 },
+    { mapId = 280, param = 184 },
+  }) do
+    add({
+      name = "pc.photo-prop-" .. pair.mapId .. "-" .. pair.param,
+      operation = "hgss.building_model",
+      sources = pcBuildingSources,
+      parameters = {
+        mapRecord = pcPhotoMapRecord(pair.mapId),
+        selections = { { modelMemberId = pair.param, placed = false } },
+      },
+      outputs = {
+        geometryBanks = { kind = "key", directory = assetDir .. "/photo-prop-geometry/", suffix = ".g4gx" },
+        textureBanks = { kind = "key", directory = assetDir .. "/photo-prop-textures/", suffix = ".g4tx" },
+      },
+      size = "heavy",
     })
   end
 
@@ -836,7 +1062,7 @@ local function pcFamilies(version)
   return families
 end
 
-local function buildPcFinalize(results, romSha1)
+local function buildPcFinalize(results, romSha1, sourcePlan)
   local function resultOf(name)
     return assert(results[name], "pc finalize needs adopted results for " .. name)
   end
@@ -857,6 +1083,11 @@ local function buildPcFinalize(results, romSha1)
   end
   local function imageVisual(imageName, width, height)
     return visual(assetDir .. "/" .. imageName .. ".g4im", width, height, 0, 0)
+  end
+  local function screenRecord(leafName, expectedPath)
+    local metadata = resultOf(leafName)
+    assert(metadata.path == expectedPath, "pc screen result path does not match its binding: " .. leafName)
+    return visual(expectedPath, metadata.width, metadata.height, 0, 0)
   end
 
   -- Source hashes by archive/member from the upfront sweeps, plus the
@@ -1494,6 +1725,22 @@ local function buildPcFinalize(results, romSha1)
       backgrounds[background.role] = screenVisual["pc.screen-photo-" .. background.role]
     end
     albumUi.backgrounds = backgrounds
+    local pageArt = {}
+    for page = 0, 2 do
+      local metadata = resultOf("pc.photo-pageart-" .. page)
+      local expectedPath = assetDir .. "/photo-album-page-" .. page .. ".g4im"
+      assert(metadata.path == expectedPath, "pc page-art result path does not match its binding: " .. page)
+      pageArt[page] = visual(expectedPath, metadata.width, metadata.height, 0, 0)
+    end
+    albumUi.pageArt = pageArt
+    albumUi.viewerBackground = screenRecord("pc.screen-photo-viewer", assetDir .. "/photo-album-viewer.g4im")
+    albumUi.blankIcon = screenRecord("pc.photo-icon-blank", assetDir .. "/photo-album-icon-blank.g4im")
+    local locationIcons = {}
+    for _, iconId in ipairs({ 0, 1, 4, 5, 6, 7, 8, 9 }) do
+      locationIcons[iconId] =
+        screenRecord("pc.photo-icon-" .. iconId, assetDir .. "/photo-album-icon-" .. iconId .. ".g4im")
+    end
+    albumUi.locationIcons = locationIcons
   end
 
   local text, boxNames, expansionNameFormat
@@ -1587,7 +1834,75 @@ local function buildPcFinalize(results, romSha1)
       stationery = stationery,
       geometry = { iconSlots = 3, iconLocations = martCopy(PcSources.geometry.stationeryIconLocations) },
     },
-    photoAlbum = { ui = albumUi },
+    photoAlbum = {
+      ui = albumUi,
+      photoLocations = (function()
+        local PcMapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
+        local chosenByMapId = {}
+        if sourcePlan ~= nil then
+          local matrixByMemberId = {}
+          for _, candidate in ipairs(sourcePlan.cellIndex or {}) do
+            matrixByMemberId[candidate.matrixMemberId] = candidate
+          end
+          for _, group in ipairs(sourcePlan.mapCells or {}) do
+            local selector = group.cells ~= nil and group.cells[1] or nil
+            local matrix = selector ~= nil and matrixByMemberId[selector.matrixMemberId] or nil
+            if matrix ~= nil and selector ~= nil then
+              for _, cell in ipairs(matrix.cells) do
+                if cell.index == selector.index then
+                  chosenByMapId[group.mapId] = cell
+                end
+              end
+            end
+          end
+        end
+        local function u16le(values, offset)
+          return values[offset + 1] + values[offset + 2] * 256
+        end
+        local factsByRole = {}
+        for _, fact in ipairs(resultOf("pc.photo-data").facts) do
+          factsByRole[fact.role] = fact.values
+        end
+        local locations = {}
+        for index = 0, 92 do
+          local values = assert(factsByRole["photo-row-" .. index], "photo data row is missing: " .. index)
+          assert(#values == 16, "photo data row is not one sixteen-byte record: " .. index)
+          local mapId = u16le(values, 0)
+          local chosen = chosenByMapId[mapId]
+          local originX = chosen ~= nil and chosen.x * 32 or 0
+          local originZ = chosen ~= nil and chosen.z * 32 or 0
+          local function propKey(param)
+            if param == 0 then
+              return false
+            end
+            local leaf = resultOf("pc.photo-prop-" .. mapId .. "-" .. param)
+            local selection = assert(leaf.selections[1], "photo hidden prop selection is missing")
+            local key = assert(selection.descriptor.key, "photo hidden prop descriptor key is missing")
+            return key
+          end
+          local subject = u16le(values, 10)
+          locations[index] = {
+            icon = u16le(values, 2),
+            mapSymbol = PcMapCatalog.require(mapId).symbol,
+            fieldX = u16le(values, 4) - originX,
+            fieldZ = u16le(values, 6) - originZ,
+            hiddenPropModels = { propKey(u16le(values, 12)), propKey(u16le(values, 14)) },
+            subjectSprite = subject ~= 0 and tostring(subject) or nil,
+          }
+        end
+        return locations
+      end)(),
+      capture = {
+        viewfinder = screenRecord(
+          "pc.screen-photo-capture-viewfinder",
+          PcCache.assetDir() .. "/photo-capture-viewfinder.g4im"
+        ),
+        idleChoiceBackground = screenRecord(
+          "pc.screen-photo-capture-idle-choice",
+          PcCache.assetDir() .. "/photo-capture-idle-choice.g4im"
+        ),
+      },
+    },
     text = text,
     sequences = sequences,
     terminal = { slots = martCopy(PcSources.terminal.slots) },
@@ -1615,7 +1930,7 @@ local function buildPcFinalize(results, romSha1)
     selections = selections,
     dependencies = dependencies,
   }
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local dependencyHash = Hashing.hashLua(provenance)
   provenance.dependencyHash = dependencyHash
   local marker = PcCache.marker(romSha1, dependencyHash)

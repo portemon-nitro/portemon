@@ -6,7 +6,7 @@
 -- Flash-move override.
 
 local Assert = require("tests.support.Assert")
-local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
+local HgssFieldFog = require("tests.support.HgssFieldFog")
 
 local T = {}
 

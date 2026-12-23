@@ -49,13 +49,10 @@ end
 
 local function installEdition(rom, versionId)
   local edition = rom[versionId]
-  local bytes = love.data.newByteData(edition.cart.data)
-  local prepared = assert(RomArchive.prepare(edition.cart.info, bytes, edition.cart.versions))
-  Assert.isTrue(RomArchive.publish(prepared))
-  local png = assert(RomArchive.encodeIcon(bytes))
-  Assert.isTrue(RomArchive.publishIcon(edition.cart.sha1, png))
-  png:release()
-  bytes:release()
+  local banner = versionId == "heartgold" and rom.heartGoldBanner or rom.soulSilverBanner
+  local pngBytes = require("tests.support.PngEncoder").encode(32, 32, banner.rgba)
+  local ManagedRomIconFixture = require("tests.support.ManagedRomIconFixture")
+  ManagedRomIconFixture.installManaged(edition, pngBytes)
 end
 
 local function editionGames(rom, installed)

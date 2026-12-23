@@ -266,6 +266,9 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
     if (name == "nitro.g2d.animation") {
         return decode_g2d_animation(sources, parameters, outputs);
     }
+    if (name == "nitro.g2d.column_frames") {
+        return decode_g2d_column_frames(sources, parameters, outputs);
+    }
     if (name == "nitro.g2d.palette") {
         return decode_g2d_palette(sources, parameters, outputs);
     }
@@ -674,6 +677,9 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     if (const auto* animation_operation = std::get_if<G2dAnimationOperation>(&operation)) {
         return validate_g2d_animation_result(*animation_operation, result);
     }
+    if (const auto* column_operation = std::get_if<G2dColumnFramesOperation>(&operation)) {
+        return validate_g2d_column_frames_result(*column_operation, result);
+    }
     if (std::holds_alternative<G2dAnimationBankResult>(result)) {
         return validate_g2d_animation_bank_result(result);
     }
@@ -889,6 +895,35 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
                 return Result<std::monostate>::failure(
                     invalid("source inventory cell descriptor is invalid"));
             previous_cell = cell.selector.index;
+        }
+        if (!matrix.safari_variants.empty()) {
+            constexpr std::uint32_t safari_matrix_member_id = 212U;
+            constexpr std::uint32_t safari_area_type_count = 12U;
+            constexpr std::uint32_t safari_first_land_member = 652U;
+            const std::uint64_t base_count =
+                static_cast<std::uint64_t>(matrix.width) * matrix.height;
+            bool variants_valid = matrix.matrix_member_id == safari_matrix_member_id &&
+                                  matrix.safari_variants.size() == 72U;
+            std::optional<std::uint32_t> previous_variant;
+            for (const SourceCellDescriptor& variant : matrix.safari_variants) {
+                const bool shape_valid =
+                    variant.selector.matrix_member_id == safari_matrix_member_id &&
+                    variant.area_type && *variant.area_type < safari_area_type_count &&
+                    variant.x >= 1U && variant.x <= 3U && variant.z >= 1U && variant.z <= 2U &&
+                    !variant.headerless;
+                const std::uint32_t slot = (variant.z - 1U) * 3U + (variant.x - 1U);
+                variants_valid = variants_valid && shape_valid &&
+                                 variant.selector.index == base_count +
+                                                               slot * safari_area_type_count +
+                                                               variant.area_type.value_or(0) &&
+                                 variant.land_data_member_id ==
+                                     safari_first_land_member + variant.area_type.value_or(0) &&
+                                 (!previous_variant || variant.selector.index > *previous_variant);
+                previous_variant = variant.selector.index;
+            }
+            if (!variants_valid)
+                return Result<std::monostate>::failure(
+                    invalid("source inventory safari variants are not canonical"));
         }
         previous_matrix = matrix.matrix_member_id;
     }
@@ -1426,6 +1461,13 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
     if (const auto* tiles_operation = std::get_if<G2dTilesOperation>(&operation)) {
         return execute_g2d_tiles(
             *tiles_operation,
+            OperationExecutionContext{operation, job, std::move(depends), source_owner,
+                                      std::move(dependency_artifacts), accounting, selector,
+                                      producer_fingerprint, version_id, finalize});
+    }
+    if (const auto* column_operation = std::get_if<G2dColumnFramesOperation>(&operation)) {
+        return execute_g2d_column_frames(
+            *column_operation,
             OperationExecutionContext{operation, job, std::move(depends), source_owner,
                                       std::move(dependency_artifacts), accounting, selector,
                                       producer_fingerprint, version_id, finalize});

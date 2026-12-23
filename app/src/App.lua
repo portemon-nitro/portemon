@@ -5,7 +5,6 @@ local GameVersion = require("romdump.src.source.GameVersion")
 local RomImporter = require("romdump.src.source.RomImporter")
 local RomArchive = require("romdump.src.source.RomArchive")
 local RomIconRecovery = require("romdump.src.source.RomIconRecovery")
-local DerivedCacheState = require("romdump.src.DerivedCacheState")
 local CacheService = require("app.src.CacheService")
 local DevicePreferences = require("app.src.DevicePreferences")
 local PerformanceOverlay = require("app.src.PerformanceOverlay")
@@ -60,10 +59,12 @@ local BOOT_MAX_DURATION = 5
 ---@field state table<string, unknown>|nil
 ---@field importer RomImporter|nil
 ---@field provisioner DerivedAssetProvisioner|nil
----@field service CacheService|nil process-owned cache controller service shared by every selection
+---@field service CacheService|nil process-owned cache service shared by every selection
+---@field _producer PortemonRuntimeProducer|nil the one invocation-owned native producer, created lazily
+---@field _producerReceipt table<string, string>|nil frozen launch receipt for the invocation
 ---@field _updater Updater? process-owned update controller, nil until first use
 ---@field epoch integer latest borrowed controller epoch, monotonically increasing
----@field pendingQuiesce table<string, integer>|nil unacknowledged source-close barrier for import
+---@field pendingQuiesce { epoch: integer, barrier: userdata }|nil unacknowledged source-close barrier for import
 ---@field pairIndex integer? selected-epoch walking pair, chosen once per selection
 ---@field _importAttempt table<string, unknown>? one finite native/source import owner
 ---@field _iconRecovery table<string, unknown>? one optional read-only banner recovery job
@@ -237,20 +238,15 @@ local function newestSave(entries, versionId)
 end
 
 local function provisionerOptions(versionId)
-  -- Every selection borrows a fresh controller epoch, even when the
-  -- logical generation is unchanged. Only selectors cross the channel:
-  -- the development producer digest and the generation identity are
-  -- derived below the controller thread, never on the game thread.
+  -- Every selection borrows a fresh service epoch, even when the
+  -- logical generation is unchanged. The producer and its frozen
+  -- receipt are created once per invocation by _ensureService and
+  -- borrowed by every selection; no development hashing happens here.
   App._ensureService()
-  local options = {
+  return {
     versionId = versionId,
     service = assert(App.service, "process cache service is unavailable"),
-    development = App.opts.dev == true,
   }
-  if App.opts.dev == true then
-    options.developmentRepositoryRoot = love.filesystem.getSourceBaseDirectory()
-  end
-  return options
 end
 
 -- Physical preparation slots the selected runtime's executor may fill. A
@@ -271,11 +267,23 @@ local function preparationWorkerSlots(loading)
   return PREPARATION_LOADER_SLOTS
 end
 
+-- The one invocation-owned native producer, created lazily before the
+-- first source or cache need and shut down once at process quit. Cache
+-- service, importer, and icon recovery borrow it; none owns it.
 function App._ensureService()
   if App.service ~= nil then
     return
   end
-  App.service = CacheService.new()
+  if App._producer == nil then
+    local runtime = require("portemon.runtime")
+    local ProducerFingerprint = require("romdump.src.ProducerFingerprint")
+    local receipt, failure = ProducerFingerprint.current(App.opts ~= nil and App.opts.dev == true, runtime.info())
+    assert(receipt ~= nil, "producer receipt is required: " .. tostring(failure and failure.message or failure))
+    local producer = runtime.newProducer()
+    App._producer = producer
+    App._producerReceipt = receipt
+  end
+  App.service = CacheService.new({ producer = App._producer, receipt = App._producerReceipt })
 end
 
 local IMPORT_UUID = "%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x"
@@ -1462,7 +1470,8 @@ function App._scheduleIconRecovery(versionId, sha1)
     return
   end
   App._iconRepairAttempted[sha1] = true
-  local ok, job = pcall(RomIconRecovery.start, versionId)
+  App._ensureService()
+  local ok, job = pcall(RomIconRecovery.start, versionId, App._producer)
   if ok then
     App._iconRecovery = job
   else
@@ -1797,22 +1806,11 @@ end
 -- producer scan). Development selections without a controller answer yet
 -- report unknown; the caller prepares again. Never reads or writes cache
 -- files: first play is a captured fact of the installed epoch.
----@param versionId string newly selected game version
 ---@return string?
-function App._firstPlayGeneration(versionId)
+function App._firstPlayGeneration(_)
   local provisioner = App.provisioner
   if provisioner ~= nil and type(provisioner.generationId) == "function" then
-    local known = provisioner:generationId()
-    if known ~= nil then
-      return known
-    end
-  end
-  if App.opts.dev == true then
-    return nil
-  end
-  local ok, generation = pcall(DerivedCacheState.releaseGenerationId, versionId)
-  if ok then
-    return generation
+    return provisioner:generationId()
   end
   return nil
 end
@@ -2376,8 +2374,11 @@ function App._ensureAttemptImporter(attempt)
     return App.importer
   end
   assert(App._importAttempt == attempt, "only the current attempt owns an importer")
+  App._ensureService()
   local importer
   importer = RomImporter.new({
+    producer = App._producer,
+    barrier = attempt.barrier,
     expectedVersionId = attempt.expectedVersionId,
     onComplete = function(versionId)
       App._onImported(versionId, importer)
@@ -2392,25 +2393,15 @@ function App._showImportReceipt(attempt)
   App.setState(App._newGameSelectState(attempt.expectedVersionId))
 end
 
-function App._authorizeImport(attempt, epoch, barrier)
+function App._authorizeImport(attempt, _, barrier)
   if App._importAttempt ~= attempt then
     return
   end
-  if barrier ~= nil then
-    local service = assert(App.service)
-    local ok, authorized = pcall(service.importSource, service, epoch, barrier)
-    if not ok or authorized ~= true then
-      App._failImport(
-        Errors.new(
-          "ROM_SOURCE_IMPORT_DENIED",
-          ok and "source publication was not authorized" or tostring(authorized),
-          {}
-        )
-      )
-      return
-    end
-  end
+  -- The opaque native barrier is the sole physical/publication
+  -- authority: the importer borrows it and the native permit decides
+  -- promotion. There is no boolean gate to consume here.
   attempt.authorized = true
+  attempt.barrier = barrier
   attempt.mode = "receipt"
   attempt.canCancel = true
   App._ensureAttemptImporter(attempt)
@@ -3497,9 +3488,6 @@ function App._pollUpdateReadiness()
       end
     end
   end
-  if not RomImporter.shutdownProcessLease() then
-    return
-  end
   updater:authorize(snapshot.attemptId)
 end
 
@@ -3955,15 +3943,11 @@ function App.quit()
   end
   do
     local importer = App.importer
-    if importer ~= nil then
+    if importer ~= nil and type(importer.cancelQueued) == "function" then
       importer:cancelQueued()
     end
-    -- The shutdown path above never constructs a replacement selector
-    -- purely to dispose it; the join is honored before the attempt clears.
-    if not RomImporter.shutdownProcessLease() then
-      App._updateExitRequested = false
-      return true
-    end
+    -- Native import attempts retire through _importAttempt below; the
+    -- retired Lua worker lease drain has no native counterpart.
     App._importAttempt = nil
     App.importer = nil
   end
@@ -4004,8 +3988,14 @@ function App.quit()
   App.service = nil
   App.pendingQuiesce = nil
   App.selectedVersionId = nil
-  if service then
+  if service ~= nil then
     service:shutdown()
+  end
+  local producer = App._producer
+  App._producer = nil
+  App._producerReceipt = nil
+  if producer ~= nil then
+    producer:shutdown()
   end
   -- Only the end of a successful quit approves the waiting helper: every
   -- veto returns before this point, so a published approval always follows

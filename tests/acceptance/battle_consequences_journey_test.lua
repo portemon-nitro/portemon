@@ -180,7 +180,7 @@ end
 local function nativeTrainer(versionId)
   local RomSourcePath = require("tests.rom.support.RomSourcePath")
   local romFs, romSource = assert(RomSourcePath.openReader(versionId))
-  local Compiler = require("romdump.src.digest.battle.TrainerCatalogCompiler")
+  local Compiler = require("romdump.src.build.recipes.support.TrainerCatalogCompiler")
   local compiled = assert(Compiler.compileFromDump(romFs, { versionId = versionId }))
   romFs:close()
   romSource:release()

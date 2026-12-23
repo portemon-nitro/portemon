@@ -630,7 +630,7 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
     if (selector == 74U) {
         if (op(3) == 0U)
             return resolved(
-                record_of({{"op", literal_string("copy-main-background-palette-to-fade-buffer")}}));
+                record_of({{"op", literal_string("restore-main-background-from-grayscale")}}));
         return resolved(
             record_of({{"op", literal_string("grayscale-main-background-fade-buffer")}}));
     }
@@ -1144,9 +1144,8 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
         return callback_plan("pokemon-picture-palette-fade", "pokemon-picture-palette-fade",
                              "pokemon-picture", empty_params());
     if (selector == 8U)
-        return callback_plan("pokemon-picture-double-sprite-scale-settle",
-                             "pokemon-picture-double-sprite-scale-settle", "pokemon-picture",
-                             empty_params());
+        return callback_plan("pokemon-picture-pic-orbit", "pokemon-picture-pic-orbit",
+                             "pokemon-picture", empty_params());
     if (selector == 7U)
         return callback_plan("pokemon-picture-four-sprite-wave-transition",
                              "pokemon-picture-four-sprite-wave-transition", "pokemon-picture",

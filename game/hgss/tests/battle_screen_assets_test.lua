@@ -2425,7 +2425,7 @@ function T.selected_effect_demand_reaches_ready_only_through_staged_closure()
   local CacheFs = require("libs.storage.src.CacheFs")
   local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
   local EffectStagingFixture = require("tests.support.EffectStagingFixture")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local cache = CacheFs.forVersion("probe-effect-staging", FakeCache.new())
   local host = recordingEffectHost()
   local envelope = effectStagingEnvelope(cache, host)
@@ -2489,7 +2489,7 @@ end
 -- disposal publishes nothing.
 function T.overlapping_effect_leases_share_one_handle_and_release_exactly_once()
   local EffectStagingFixture = require("tests.support.EffectStagingFixture")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local staging = EffectStagingFixture.new({ launchId = "probe-overlap" })
   local textureBytes = EffectStagingFixture.rgba(4, 4)
   local textureIdentity = Hashing.sha1hex(textureBytes)
@@ -2538,7 +2538,7 @@ end
 -- pending, and the failed upload is never retried.
 function T.effect_upload_failure_keeps_other_borrows_and_stays_failed()
   local EffectStagingFixture = require("tests.support.EffectStagingFixture")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local staging = EffectStagingFixture.new({ launchId = "probe-upload-failure" })
   local firstBytes = EffectStagingFixture.rgba(4, 4)
   local secondBytes = EffectStagingFixture.rgba(2, 2)
@@ -2605,7 +2605,7 @@ end
 -- demands plus loads create nothing; only admission uploads.
 function T.readiness_probes_create_no_images()
   local EffectStagingFixture = require("tests.support.EffectStagingFixture")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local staging = EffectStagingFixture.new({ launchId = "probe-no-upload" })
   local owned = BattlePresentationAssets.new({
     assets = staging.services,
@@ -2643,7 +2643,7 @@ end
 -- never an invented image.
 function T.data_only_effect_readies_without_texture()
   local EffectStagingFixture = require("tests.support.EffectStagingFixture")
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local staging = EffectStagingFixture.new({ launchId = "probe-data-only" })
   local paletteIdentity = Hashing.sha1hex("probe-effect-palette")
   local colors = { { 0, 0, 0, 0 }, { 255, 255, 255, 255 } }

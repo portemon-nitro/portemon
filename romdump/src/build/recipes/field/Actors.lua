@@ -281,7 +281,7 @@ end
 -- the follower capability and collision contracts are asserted here over
 -- the returned facts, mirroring the retired compiler's hard failures.
 local function buildActorsFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local result = assert(results[LEAF_NAME], "actors finalize needs the adopted visuals result")
   local index = result.index
   local provenance = result.provenance

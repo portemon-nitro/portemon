@@ -12,6 +12,19 @@ local NdsBuilder = require("tests.support.NdsBuilder")
 local NdsRom = require("romdump.src.source.NdsRom")
 local RomSource = require("romdump.src.source.RomSource")
 
+local fixtureProducerInstance
+
+local function fixtureProducer()
+  if fixtureProducerInstance == nil then
+    fixtureProducerInstance = require("portemon.runtime").newProducer()
+  end
+  return fixtureProducerInstance
+end
+
+local function fromString(data, name)
+  return RomSource.fromString(data, name, fixtureProducer())
+end
+
 local T = {}
 
 local VERSION_ID = "synthcartridge"
@@ -32,7 +45,7 @@ local function openCartridge(spec)
   local data = NdsBuilder.build(spec)
   local info = {
     id = VERSION_ID,
-    sha1 = RomSource.fromString(data):sha1(),
+    sha1 = fromString(data):sha1(),
     gameCode = spec.gameCode or GAME_CODE,
     expectedSize = #data,
   }
@@ -44,7 +57,7 @@ local function openCartridge(spec)
       return c == info.gameCode and info or nil
     end,
   }
-  local rom, err = NdsRom.open(RomSource.fromString(data), versions)
+  local rom, err = NdsRom.open(fromString(data), versions)
   Assert.notNil(rom, "synthetic cartridge failed to open: " .. Errors.format(err))
   return data, assert(rom), info
 end

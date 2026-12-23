@@ -4,7 +4,7 @@ local HgssArchives = require("romdump.src.config.HgssArchives")
 local PokegearCache = require("libs.assets.src.PokegearCache")
 local PokegearSources = require("romdump.src.config.PokegearSources")
 local PokegearPhoneScriptSources = require("romdump.src.config.PokegearPhoneScriptSources")
-local PokegearCatalogCompiler = require("romdump.src.digest.ui.PokegearCatalogCompiler")
+local PokegearRegionMap = require("romdump.src.build.recipes.support.PokegearRegionMap")
 
 local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
@@ -528,7 +528,7 @@ end
 -- metadata; `romSha1` is the verified source identity from the frozen
 -- profile and `versionId` the recipe version.
 local function buildPokegearFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
   local function resultOf(name)
     return assert(results[name], "pokegear finalize needs adopted results for " .. name)
@@ -681,6 +681,7 @@ local function buildPokegearFinalize(results, romSha1, versionId)
     return out
   end
 
+  local PokegearMapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
   local contacts, contactOrder, seenContacts = {}, {}, {}
   for sourceIndex, record in ipairs(resultOf("pokegear.phonebook").records) do
     local index = sourceIndex - 1
@@ -700,6 +701,8 @@ local function buildPokegearFinalize(results, romSha1, versionId)
       trainerClass = record.trainerClass,
       trainerId = record.trainerId,
       mapId = record.mapId,
+      mapSectionNativeId = PokegearMapCatalog.require(record.mapId).mapSectionNativeId,
+      wildEncounterMemberId = PokegearMapCatalog.require(record.mapId).wildEncounterMemberId,
       gift = record.gift,
       phoneScriptIfLocal = record.phoneScriptIfLocal,
       greetingMsgSet = record.greetingMsgSet,
@@ -774,6 +777,80 @@ local function buildPokegearFinalize(results, romSha1, versionId)
   end
   assert(next(rematches) ~= nil, "pokegear rematch table is not empty")
 
+  local radioAudio, radioAudioErr = PokegearSources.radioAudioRecords(versionId)
+  assert(
+    radioAudio ~= nil,
+    "the Pokegear catalog requires the supplied radio audio role binding for "
+      .. versionId
+      .. (radioAudioErr ~= nil and (": " .. tostring(radioAudioErr.message or radioAudioErr)) or "")
+  )
+  local outbreakMaps = (function()
+    local specialOnly = {
+      ["MAP_NATIONAL_PARK_BUG_CATCHING_CONTEST"] = true,
+      ["MAP_SAFARI_ZONE_ENTRANCE_EXTERIOR"] = true,
+      ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT"] = true,
+      ["MAP_RUINS_OF_ALPH_HALL_ENTRANCE_SINJOH_EVENT"] = true,
+      ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT_2"] = true,
+      ["MAP_MOUNT_MOON_SQUARE_CLEFAIRY_EVENT"] = true,
+    }
+    local MapReference = require("romdump.src.build.recipes.support.MapCatalog")
+    local maps = {}
+    for record in MapReference.all() do
+      local memberId =
+        assert(record.wildEncounterMemberId, "map header " .. tostring(record.id) .. " names its encounter member")
+      local special = record.mapType == "INVALID" or specialOnly[record.symbol] == true
+      if memberId >= 0 and memberId < 255 and not special then
+        maps[#maps + 1] = {
+          mapId = record.id,
+          mapSymbol = record.symbol,
+          memberId = memberId,
+          sectionEntry = assert(
+            record.mapSectionNativeId,
+            "map header " .. tostring(record.id) .. " names its section"
+          ),
+        }
+      end
+    end
+    table.sort(maps, function(left, right)
+      return left.mapId < right.mapId
+    end)
+    return maps
+  end)()
+  local outbreakOrder = (function()
+    local bySymbol = {}
+    for _, binding in ipairs(outbreakMaps) do
+      assert(bySymbol[binding.mapSymbol] == nil, "the frozen map reference repeats symbol " .. binding.mapSymbol)
+      bySymbol[binding.mapSymbol] = binding
+    end
+    local methods = { land = true, surf = true, fish = true }
+    local compiled = {}
+    local seenMapIds = {}
+    for index, entry in ipairs(PokegearSources.outbreakOrder) do
+      assert(type(entry) == "table", "supplied outbreak order " .. index .. " must be a record")
+      for key in pairs(entry) do
+        assert(
+          key == "mapSymbol" or key == "method",
+          "supplied outbreak order " .. index .. " has unexpected key " .. tostring(key)
+        )
+      end
+      assert(
+        type(entry.mapSymbol) == "string" and entry.mapSymbol ~= "",
+        "supplied outbreak order " .. index .. " must name its map symbol"
+      )
+      assert(methods[entry.method] == true, "supplied outbreak order " .. index .. " must name a source method")
+      local binding = bySymbol[entry.mapSymbol]
+      assert(
+        binding ~= nil,
+        "supplied outbreak order " .. index .. " references no ordinary field encounter map: " .. entry.mapSymbol
+      )
+      assert(not seenMapIds[binding.mapId], "supplied outbreak order " .. index .. " repeats map id " .. binding.mapId)
+      seenMapIds[binding.mapId] = true
+      compiled[#compiled + 1] = { mapId = binding.mapId, method = entry.method }
+    end
+    assert(#compiled > 0, "the supplied outbreak order is empty")
+    return compiled
+  end)()
+
   local catalog = {
     contacts = contacts,
     contactOrder = contactOrder,
@@ -784,10 +861,13 @@ local function buildPokegearFinalize(results, romSha1, versionId)
     momPurchases = PokegearSources.momPurchaseRecords(versionId),
     locations = PokegearSources.mapLocationRecords(versionId),
     flypoints = PokegearSources.mapFlypointRecords(versionId),
-    regionMap = PokegearCatalogCompiler.regionMapRecords(),
+    regionMap = PokegearRegionMap.regionMapRecords(),
     reception = PokegearSources.radioReceptionRecords(versionId),
     shows = PokegearSources.broadcastShowRecords(versionId),
     radioEffects = {},
+    outbreakMaps = outbreakMaps,
+    outbreakOrder = outbreakOrder,
+    radioAudio = radioAudio,
     landmarkLabels = {
       bank = labels.landmarkBank,
       fallbackBank = labels.landmarkFallbackBank,

@@ -12,6 +12,7 @@
 local AudioCache = require("libs.assets.src.audio.AudioCache")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 local ResidentCache = require("libs.storage.src.ResidentCache")
 local Pcm16 = require("libs.nds.src.nitro.sound.Pcm16")
 
@@ -323,7 +324,18 @@ end
 ---@return fun(reference: table): { value: love.Data?, release: fun(self: table) }
 function AudioFixture.acquireSource()
   return function(reference)
-    local lease = { value = ResidentCache.readBlob(reference) }
+    -- Native store bodies materialize through ResidentCache.readBlob;
+    -- fixture-layered bodies carry their own STORE/DEFLATE bytes, which
+    -- materialize exactly as the layered fixture store serves them.
+    local value
+    if type(reference.body) == "userdata" and type(reference.body.materialize) == "function" then
+      value = ResidentCache.readBlob(reference)
+    elseif reference.method == 8 then
+      value = assert(love.data.decompress("data", "deflate", reference.body))
+    else
+      value = reference.body
+    end
+    local lease = { value = value }
     function lease:release()
       if self.value ~= nil and reference.method == 8 then
         self.value:release()
@@ -391,39 +403,25 @@ end
 function AudioFixture.residentCache(bundle)
   local physical = AudioFixture.readyCache(bundle)
   local versionId = physical.versionId
-  local sourceId = "base:audio-fixture"
-  local function collect(relative, entries)
+  local assets = {}
+  local function collect(relative)
     for _, name in ipairs(physical:getDirectoryItems(relative)) do
       local child = relative == "" and name or relative .. "/" .. name
       local info = physical:getInfo(child)
       if info ~= nil and info.type == "directory" then
-        collect(child, entries)
+        collect(child)
       elseif info ~= nil then
         local bytes = assert(physical:read(child), "an audio fixture payload must be readable: " .. child)
         -- A resident store holds real payload bytes only, so an empty fixture
         -- payload is simply absent from the installed view.
         if #bytes > 0 then
-          local logical = assert(love.data.newByteData(bytes))
-          local packed = ResidentCache.pack(logical, child)
-          entries[#entries + 1] = {
-            path = child,
-            body = packed.body,
-            size = packed.size,
-            method = packed.method,
-            unsignedCrc32 = packed.unsignedCrc32,
-            compressedSha256 = packed.compressedSha256,
-            sourceId = sourceId,
-            contentId = versionId .. "\0" .. child,
-          }
+          assets[child] = bytes
         end
       end
     end
   end
-  local entries = {}
-  collect("", entries)
-  local store = ResidentCache.new(versionId, sourceId)
-  store:commit(store:prepare(entries))
-  return CacheFs.fromStore(store), store
+  collect("")
+  return CompressedCacheFixture.resident(versionId, assets)
 end
 
 return AudioFixture

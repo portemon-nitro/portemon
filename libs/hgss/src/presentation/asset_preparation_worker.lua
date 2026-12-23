@@ -20,6 +20,9 @@ local Worker = {}
 function Worker.run(requestChannel, replyChannel)
   assert(requestChannel and replyChannel, "preparation worker requires its request/reply channels")
 
+  -- Register the embedded runtime's Data types in this receiving
+  -- worker state before any channel payload crosses into it.
+  pcall(require, "portemon.runtime")
   pcall(require, "love.image")
 
   local Errors = require("libs.errors.src.Errors")

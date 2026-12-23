@@ -13,6 +13,15 @@ local RomSource = require("romdump.src.source.RomSource")
 
 local DumpFixture = {}
 
+local fixtureProducerInstance
+
+local function fixtureProducer()
+  if fixtureProducerInstance == nil then
+    fixtureProducerInstance = require("portemon.runtime").newProducer()
+  end
+  return fixtureProducerInstance
+end
+
 local function u8(v)
   return string.char(v % 256)
 end
@@ -102,7 +111,7 @@ end
 -- exactly this synthetic ROM under game code IPKE.
 function DumpFixture.openRom(spec)
   local data = NdsBuilder.build(spec or DumpFixture.spec())
-  local info = { sha1 = RomSource.fromString(data):sha1(), gameCode = "IPKE", expectedSize = #data }
+  local info = { sha1 = assert(RomSource.fromString(data, "dump-fixture.nds", fixtureProducer())):sha1(), gameCode = "IPKE", expectedSize = #data }
   local versions = {
     forSha1 = function(h)
       return h == info.sha1 and info or nil
@@ -111,7 +120,7 @@ function DumpFixture.openRom(spec)
       return c == "IPKE" and info or nil
     end,
   }
-  return NdsRom.open(RomSource.fromString(data), versions)
+  return NdsRom.open(assert(RomSource.fromString(data, "dump-fixture.nds", fixtureProducer())), versions)
 end
 
 return DumpFixture

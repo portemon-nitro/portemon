@@ -72,6 +72,11 @@ local function wrap(body)
   return function(context)
     local lg = love.graphics
     ---@cast lg love.graphics
+    -- A worker process runs many suites back to back, and suites outside
+    -- this wrapper do not restore graphics state. Normalize to the
+    -- engine defaults first so the captured baseline is the clean state
+    -- every body assumes, never a predecessor suite's leftovers.
+    lg.reset()
     local before = capture(lg)
     local scope = setmetatable({ _owned = {} }, Scope)
 

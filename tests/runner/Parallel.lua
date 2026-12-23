@@ -24,7 +24,13 @@ local function nonNegativeInteger(value, what)
   assert(type(value) == "number" and value % 1 == 0 and value >= 0, what .. " must be a non-negative integer")
 end
 
-local DEFAULT_FULL_RUN_JOBS = 4
+-- Measured per-worker peaks in CI9 diagnostics: ~5.4GB transient /
+-- ~4GB retained for boot-heavy shards, growing unbounded over long
+-- shards (12GB+ observed). Physical concurrency stays at two workers;
+-- suites distribute over virtual shards (see workerFor) and the shell
+-- recycles worker processes in waves, bounding each process lifetime.
+local DEFAULT_FULL_RUN_JOBS = 2
+local MAX_VIRTUAL_WORKERS = 64
 
 local function isFocused(plan)
   return plan.layer ~= nil or plan.filter ~= nil or plan.tag ~= nil
@@ -58,7 +64,7 @@ function Parallel.context(env)
   end
   assert(type(runDir) == "string" and runDir ~= "" and runDir:sub(1, 1) == "/", "parallel run directory is invalid")
   local count = positiveIntegerString(workers, "parallel worker count")
-  assert(count <= DEFAULT_FULL_RUN_JOBS, "parallel worker count is unsupported")
+  assert(count <= MAX_VIRTUAL_WORKERS, "parallel worker count is unsupported")
   if aggregate ~= nil then
     assert(aggregate == "1" and worker == nil, "parallel aggregate environment is contradictory")
     return { kind = "aggregate", runDir = runDir, count = count }
@@ -72,23 +78,25 @@ end
 ---@param shard { index: integer, count: integer }
 ---@return integer
 function Parallel.workerFor(entry, shard)
-  assert(type(entry) == "table" and type(entry.layer) == "string", "worker ownership needs a discovery entry")
+  assert(
+    type(entry) == "table" and type(entry.module) == "string" and entry.module ~= "",
+    "worker ownership needs a discovery entry"
+  )
   assert(type(shard) == "table", "worker ownership needs a shard")
   local count = positiveInteger(shard.count, "worker count")
   assert(shard.index >= 1 and shard.index <= count, "worker index is out of range")
   if count == 1 then
     return 1
   end
-  if entry.layer == "graphics" then
-    return 1
-  elseif entry.layer == "acceptance" then
-    return math.min(2, count)
-  elseif entry.layer == "rom" then
-    return math.min(3, count)
-  elseif entry.layer == "unit" or entry.layer == "component" then
-    return count
+  -- Deterministic round-robin by module name: every layer spreads over
+  -- all virtual shards, so no single worker process accumulates a
+  -- whole layer's suites (the previous layer-bucket mapping pinned
+  -- all graphics suites to one process, whose RSS grew unbounded).
+  local hash = 5381
+  for index = 1, #entry.module do
+    hash = (hash * 33 + string.byte(entry.module, index)) % 2147483647
   end
-  error("unknown test layer " .. entry.layer, 0)
+  return hash % count + 1
 end
 
 function Parallel.owns(entry, shard)

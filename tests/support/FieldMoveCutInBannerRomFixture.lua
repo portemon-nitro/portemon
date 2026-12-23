@@ -61,7 +61,7 @@ local function archive(versionId, sources)
   } })
   members[16 + 1] = require("tests.support.G2dBankFixture").animBank({ 0, 0 })
   local narc = require("tests.support.NarcBuilder").build(members)
-  return narc:sub(1, 4) .. string.char(0xFF, 0xFE) .. narc:sub(7)
+  return narc:sub(1, 4) .. string.char(0xFE, 0xFF) .. narc:sub(7)
 end
 
 Fixture.archive = archive

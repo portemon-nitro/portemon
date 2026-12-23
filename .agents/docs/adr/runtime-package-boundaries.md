@@ -27,9 +27,12 @@ accepted decision for the reusable runtime packages and their relationship to pr
 The top-level runtime packages are `libs/nds`, `libs/script`, and `libs/hgss`,
 alongside the existing foundation and asset packages.
 
-- `libs/nds` owns reusable Nintendo DS, Nitro, and NNS mechanisms. Its semantic levels are
-  explicit: `rom`, `nitro/g3d`, `gx`, `nitro/sound`, and the host-specific `love` backend.
-  It depends downward on foundations only; it does not know project asset schemas or HGSS.
+- `libs/nds` owns reusable Nintendo DS, Nitro, and NNS runtime mechanisms over decoded
+  data. Its semantic levels are explicit: `nitro/g3d` compiled samplers, `gx`,
+  `nitro/sound` playback, and the host-specific `love` backend. Producer-side Nintendo
+  format decoding (cartridge/FNT/FAT/overlay discovery, NARC/Nitro/SDAT parsing) lives in
+  the native runtime operations, not in Lua libraries. It depends downward on foundations
+  only; it does not know project asset schemas or HGSS.
 - `libs/script` owns the project mod DSL/compiler/runtime/scheduler/registry substrate.
   `gen4.script` is the only supported mod-facing script surface. HGSS meanings enter the
   generic machinery through collaborators rather than being embedded in script core.
@@ -42,8 +45,10 @@ alongside the existing foundation and asset packages.
   Generation-IV creation, legality, and boxed serialization. It depends downward on
   assets and foundations only; it does not know HGSS story, field, script, or
   presentation policy.
-- `romdump` owns supported-ROM identity, HGSS source interpretation, lowering, and derived
-  asset compilation. It may consume lower reusable packages but never HGSS runtime code.
+- `romdump` owns supported-ROM identity, HGSS source interpretation, production policy,
+  and recipes. Derived-asset computation and source format decoding execute in the native
+  runtime (`runtime/`) producer operations under Lua demand; `romdump` may consume lower
+  reusable packages but never HGSS runtime code.
 - `app` owns the process shell, product startup Main Menu and tooling, launcher, version
   selection, provisioning, and process exit policy. `game/src` owns the generic running-game
   lifecycle and host adapters; `game/hgss` owns concrete HGSS retail application composition,

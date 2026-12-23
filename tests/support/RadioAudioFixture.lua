@@ -7,21 +7,20 @@
 -- generated media enter the repository.
 
 local AudioCache = require("libs.assets.src.audio.AudioCache")
-local AudioCompiler = require("romdump.src.digest.audio.AudioCompiler")
-local AudioCacheWriter = require("romdump.src.digest.audio.AudioCacheWriter")
+-- The digest audio compiler/writer seam is retired with the native
+-- cutover; stageContent below requires it lazily so pure-data
+-- consumers (binding/index/bundle) keep working.
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local ResidentCache = require("libs.storage.src.ResidentCache")
-local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
+-- ResidentArtifactFixture is required lazily by stageContent: its
+-- digest-era publication seam retired with the native cutover.
 local AudioFixture = require("tests.support.AudioFixture")
 local Music = require("game.hgss.src.pokegear.radio.Music")
 local Episodes = require("game.hgss.src.pokegear.radio.Episodes")
 local Special = require("game.hgss.src.pokegear.radio.Special")
-local Sbnk = require("libs.nds.src.nitro.sound.Sbnk")
-local Sdat = require("libs.nds.src.nitro.sound.Sdat")
-local Swar = require("libs.nds.src.nitro.sound.Swar")
-local Swav = require("libs.nds.src.nitro.sound.Swav")
-local SequenceLowering = require("romdump.src.digest.audio.SequenceLowering")
+-- Sound decoders are required lazily inside withDecoderSeams for the
+-- same reason: the synthetic SDAT path is the only consumer.
 local PokegearSources = require("romdump.src.config.PokegearSources")
 
 local Fixture = {}
@@ -386,7 +385,11 @@ local function fakeSdat()
 end
 
 local function withDecoderSeams(fn)
-  local saved = {
+  local Sbnk = require("libs.nds.src.nitro.sound.Sbnk")
+  local Sdat = require("libs.nds.src.nitro.sound.Sdat")
+  local Swar = require("libs.nds.src.nitro.sound.Swar")
+  local Swav = require("libs.nds.src.nitro.sound.Swav")
+    local saved = {
     open = Sdat.open,
     sbnk = Sbnk.decode,
     swar = Swar.decode,
@@ -504,6 +507,9 @@ function Fixture.stageContent(opts)
   opts = opts or {}
   local physical = Fixture.newCache()
   local staged = {}
+  local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
+  local AudioCompiler = require("romdump.src.digest.audio.AudioCompiler")
+  local AudioCacheWriter = require("romdump.src.digest.audio.AudioCacheWriter")
   withDecoderSeams(function()
     local romFs = fakeRomFs()
     local planned = assert(AudioCompiler.planSource(romFs))

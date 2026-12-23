@@ -63,7 +63,10 @@ local function withRendererMocks(overrides, fn)
   local ok, err = pcall(function()
     local Renderer = require("libs.hgss.src.presentation.StoryEffectRenderer")
     local pool = {
-      admit = function(_, build)
+      admit = function(_, fn)
+        return fn()
+      end,
+      build = function(_, build)
         return build()
       end,
       meshFor = function(_, path)

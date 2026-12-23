@@ -76,7 +76,15 @@ local function fieldEffectsLeafNames(versionId)
     add("field-effects.trap." .. trap.key)
   end
   add("field-effects.alarm-overlay")
-  for _, partKind in ipairs({ "wingParts", "stageParts", "unownParts", "eggParts", "lighthouseParts", "fuchsiaWallParts", "viridianArrowParts" }) do
+  for _, partKind in ipairs({
+    "wingParts",
+    "stageParts",
+    "unownParts",
+    "eggParts",
+    "lighthouseParts",
+    "fuchsiaWallParts",
+    "viridianArrowParts",
+  }) do
     for _, part in ipairs(FieldEffects.legendEffects[partKind]) do
       add("field-effects.legend." .. part.key)
     end
@@ -86,7 +94,12 @@ local function fieldEffectsLeafNames(versionId)
     add("field-effects.lance-trainer." .. sequenceId)
   end
   add("field-effects.lance-flyer")
+  local flyGenders = {}
   for gender in pairs(FieldEffects.lanceDeparture.flyCutIn.trainers) do
+    flyGenders[#flyGenders + 1] = gender
+  end
+  table.sort(flyGenders)
+  for _, gender in ipairs(flyGenders) do
     for _, sequenceId in ipairs(FieldEffects.lanceDeparture.flyCutIn.trainerSequences) do
       add("field-effects.flycutin." .. gender .. "." .. sequenceId)
     end
@@ -117,10 +130,10 @@ end
 -- is the verified source identity; `versionId` gates the heartgold-only
 -- Ho-Oh leaf overlay.
 local function buildFieldEffectsFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.digest.Hashing")
+  local Hashing = require("romdump.src.build.Hashing")
   local ModelAsset = require("libs.assets.src.model.ModelAsset")
   local HoOhCinematicParts = require("libs.assets.src.field.HoOhCinematicParts")
-  local MapUnits = require("romdump.src.digest.map.MapUnits")
+  local MapUnits = require("romdump.src.build.recipes.support.MapUnits")
   local function result(name)
     return assert(results[name], "field-effects finalize needs adopted results for " .. name)
   end
@@ -405,7 +418,15 @@ local function buildFieldEffectsFinalize(results, romSha1, versionId)
     fuchsiaWallParts = "fuchsia_wall",
     viridianArrowParts = "viridian_arrow",
   }
-  for _, partKind in ipairs({ "wingParts", "stageParts", "unownParts", "eggParts", "lighthouseParts", "fuchsiaWallParts", "viridianArrowParts" }) do
+  for _, partKind in ipairs({
+    "wingParts",
+    "stageParts",
+    "unownParts",
+    "eggParts",
+    "lighthouseParts",
+    "fuchsiaWallParts",
+    "viridianArrowParts",
+  }) do
     local definitionParts = {}
     for _, part in ipairs(FieldEffects.legendEffects[partKind]) do
       local leaf = result("field-effects.legend." .. part.key)
@@ -620,7 +641,14 @@ local function buildFieldEffectsFinalize(results, romSha1, versionId)
       sourceHashesByKind[kind] = { model = modelRecords, animation = animationRecords }
     end
   end
-  for _, kind in ipairs({ "warp_entrance", "tall_grass", "very_tall_grass", "trainer_reveal", "surf_attachment", "apricorn_regrowth" }) do
+  for _, kind in ipairs({
+    "warp_entrance",
+    "tall_grass",
+    "very_tall_grass",
+    "trainer_reveal",
+    "surf_attachment",
+    "apricorn_regrowth",
+  }) do
     pushSha(staticSha[assert(FieldEffects.effects[kind].modelMembers[1])])
   end
   do
@@ -735,7 +763,15 @@ local function buildFieldEffectsFinalize(results, romSha1, versionId)
     fuchsiaWallParts = "NARC_a_2_4_6",
     viridianArrowParts = "NARC_a_2_5_5",
   }
-  for _, partKind in ipairs({ "wingParts", "stageParts", "unownParts", "eggParts", "lighthouseParts", "fuchsiaWallParts", "viridianArrowParts" }) do
+  for _, partKind in ipairs({
+    "wingParts",
+    "stageParts",
+    "unownParts",
+    "eggParts",
+    "lighthouseParts",
+    "fuchsiaWallParts",
+    "viridianArrowParts",
+  }) do
     for _, part in ipairs(FieldEffects.legendEffects[partKind]) do
       local leaf = result("field-effects.legend." .. part.key)
       local archive = fxLegendArchives[partKind] or FieldEffects.legendEffects.hoOh.archive
@@ -770,7 +806,12 @@ local function buildFieldEffectsFinalize(results, romSha1, versionId)
     end
     pushSprite(lance.trainer)
     pushSprite(lance.flyer)
+    local flyGenders = {}
     for gender in pairs(lance.flyCutIn.trainers) do
+      flyGenders[#flyGenders + 1] = gender
+    end
+    table.sort(flyGenders)
+    for _, gender in ipairs(flyGenders) do
       pushSprite(lance.flyCutIn.trainers[gender])
     end
     pushSprite(lance.flyCutIn.flyer)
@@ -952,7 +993,12 @@ local function families(version, ctx)
     return HgssArchives.resolve(alias, version.id).path
   end
   local function fxMember(alias, memberId)
-    return { kind = "narc_member", path = fxArchivePath(alias), memberId = memberId }
+    return { kind = "narc_member", path = fxArchivePath(alias), memberId = memberId, lz10 = "auto" }
+  end
+  -- Model/clip members keep their stored envelope: the g3d.model
+  -- compressed flag owns LZ11 decoding, so resolution must not unwrap.
+  local function fxModelMember(alias, memberId)
+    return { kind = "narc_member", path = fxArchivePath(alias), memberId = memberId, lz10 = false }
   end
   local function fxSha1Image()
     return {
@@ -976,7 +1022,7 @@ local function families(version, ctx)
     return {
       id = animation.id,
       semanticName = animation.id,
-      source = fxMember(archiveAlias, animation.memberId),
+      source = fxModelMember(archiveAlias, animation.memberId),
       nameFromSource = true,
       stripSource = true,
     }
@@ -1002,7 +1048,7 @@ local function families(version, ctx)
     addFieldEffects({
       name = name,
       operation = "nitro.g3d.model",
-      sources = { model = fxMember(archiveAlias, memberId) },
+      sources = { model = fxModelMember(archiveAlias, memberId) },
       parameters = parameters,
       outputs = { geometryBanks = fxGeometryBank, textureBanks = fxTextureBank },
       size = "heavy",
@@ -1309,7 +1355,15 @@ local function families(version, ctx)
     fuchsiaWallParts = "NARC_a_2_4_6",
     viridianArrowParts = "NARC_a_2_5_5",
   }
-  for _, partKind in ipairs({ "wingParts", "stageParts", "unownParts", "eggParts", "lighthouseParts", "fuchsiaWallParts", "viridianArrowParts" }) do
+  for _, partKind in ipairs({
+    "wingParts",
+    "stageParts",
+    "unownParts",
+    "eggParts",
+    "lighthouseParts",
+    "fuchsiaWallParts",
+    "viridianArrowParts",
+  }) do
     local partArchive = fxLegendLeafArchives[partKind] or fxDemoAlias
     for _, part in ipairs(FieldEffects.legendEffects[partKind]) do
       local clips = {}
@@ -1379,7 +1433,13 @@ local function families(version, ctx)
       fxSpriteAnimationLeaf("field-effects.lance-trainer." .. sequenceId, lance.trainer, sequenceId)
     end
     fxSpriteCellLeaf("field-effects.lance-flyer", lance.flyer)
-    for gender, trainer in pairs(lance.flyCutIn.trainers) do
+    local flyGenders = {}
+    for gender in pairs(lance.flyCutIn.trainers) do
+      flyGenders[#flyGenders + 1] = gender
+    end
+    table.sort(flyGenders)
+    for _, gender in ipairs(flyGenders) do
+      local trainer = lance.flyCutIn.trainers[gender]
       for _, sequenceId in ipairs(lance.flyCutIn.trainerSequences) do
         fxSpriteAnimationLeaf("field-effects.flycutin." .. gender .. "." .. sequenceId, trainer, sequenceId)
       end
@@ -1452,7 +1512,13 @@ local function families(version, ctx)
     local function collectStatic(memberId)
       staticMembers[#staticMembers + 1] = memberId
     end
-    for _, row in pairs(FieldEffects.effects) do
+    local effectKeys = {}
+    for rowKey in pairs(FieldEffects.effects) do
+      effectKeys[#effectKeys + 1] = rowKey
+    end
+    table.sort(effectKeys)
+    for _, rowKey in ipairs(effectKeys) do
+      local row = FieldEffects.effects[rowKey]
       for _, memberId in ipairs(row.modelMembers or {}) do
         collectStatic(memberId)
       end
@@ -1503,8 +1569,13 @@ local function families(version, ctx)
     end
     collectSprite(lance.trainer)
     collectSprite(lance.flyer)
-    for _, trainer in pairs(lance.flyCutIn.trainers) do
-      collectSprite(trainer)
+    local lanceGenders = {}
+    for gender in pairs(lance.flyCutIn.trainers) do
+      lanceGenders[#lanceGenders + 1] = gender
+    end
+    table.sort(lanceGenders)
+    for _, gender in ipairs(lanceGenders) do
+      collectSprite(lance.flyCutIn.trainers[gender])
     end
     collectSprite(lance.flyCutIn.flyer)
     fxFactsLeaf("field-effects.source-facts-lance-sprites", fxLanceSpriteAlias, lanceMembers)

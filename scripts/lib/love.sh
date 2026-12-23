@@ -4,6 +4,15 @@
 # Give only the child process a private home; the calling shell is untouched.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Test-harness seam: runner self-tests point this at their generated fake
+# love executable so nested launches stay recorded fakes. Production
+# launches never set it and always resolve through the pinned runtime.
+if [ -n "${PORTEMON_FAKE_LOVE:-}" ]; then
+  if [ "$(uname -s)" = Darwin ] && [ -n "${XDG_DATA_HOME:-}" ]; then
+    exec env HOME="$XDG_DATA_HOME" "$PORTEMON_FAKE_LOVE" "$@"
+  fi
+  exec "$PORTEMON_FAKE_LOVE" "$@"
+fi
 if [ "$(uname -s)" = Darwin ] && [ -n "${XDG_DATA_HOME:-}" ]; then
   case "$XDG_DATA_HOME" in
     /*) ;;

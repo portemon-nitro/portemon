@@ -2,8 +2,8 @@
 -- sprite ids 84/85/86 with map symbols, event flags and script ids.
 
 local Assert = require("tests.support.Assert")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
-local ZoneEvents = require("romdump.src.digest.map.ZoneEvents")
+local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
+local ZoneEvents = require("tests.support.ZoneEvents")
 local RomSuite = require("tests.rom.support.RomSuite")
 
 local T = {}

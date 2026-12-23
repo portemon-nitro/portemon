@@ -238,7 +238,7 @@ struct TilePlacement final {
 render_tiles(std::span<const std::byte> character, std::span<const std::byte> palette,
              std::uint32_t width_tiles, std::uint32_t height_tiles,
              std::span<const TilePlacement> entries,
-             std::shared_ptr<storage::ByteAccounting> accounting);
+             std::shared_ptr<storage::ByteAccounting> accounting, bool backdrop = false);
 
 // Tile arrangement over already-decoded tile bytes and palette colors:
 // the shared placement loop behind render_tiles, for callers that
@@ -247,7 +247,7 @@ render_tiles(std::span<const std::byte> character, std::span<const std::byte> pa
 render_tile_arrangement(std::span<const std::byte> tiles, std::uint32_t depth,
                         std::span<const PaletteColor> colors, std::uint32_t width_tiles,
                         std::uint32_t height_tiles, std::span<const TilePlacement> entries,
-                        std::shared_ptr<storage::ByteAccounting> accounting);
+                        std::shared_ptr<storage::ByteAccounting> accounting, bool backdrop = false);
 
 [[nodiscard]] Result<storage::ImmutableBuffer>
 render_tile_grid(std::span<const std::byte> character, std::span<const std::byte> palette,

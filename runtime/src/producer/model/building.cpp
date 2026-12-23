@@ -6,6 +6,7 @@
 #include "runtime/src/codec/reader.hpp"
 
 #include "runtime/src/nitro/g3d.hpp"
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -175,6 +176,8 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
     // shorter fixture form (marker + resources + terminator) with the
     // same resource semantics as decode_build_model_animation_list.
     std::vector<std::uint32_t> anim_resource_ids;
+    std::uint32_t door_sound_type = 0;
+    bool has_door_clips = false;
     // Ordinary-policy records (registration 1, policy/control/area gate 0)
     // stamp ambientLoop on every clip (oracle annotatePolicy).
     bool ordinary_policy = false;
@@ -186,6 +189,8 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
             };
             ordinary_policy =
                 byte_at(0) == 1U && byte_at(1) == 0U && byte_at(2) == 0U && byte_at(3) == 0U;
+            if (list_bytes.size() >= 5U)
+                door_sound_type = byte_at(4);
         }
         const codec::Reader list_reader(list_bytes);
         const auto marker = list_reader.u16le(0);
@@ -211,12 +216,51 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
     if (!texture_member)
         return Result<BuiltBuildingModelCore>::failure(texture_member.error());
     // The dummy box (member 0) carries its own embedded TEX0 pack;
-    // every other model resolves textures from the area texture pack.
+    // placed models resolve textures from the area texture pack.
+    // Standalone preview models (the Safari decoration closure) carry
+    // their embedded pack in the model member instead: when a material
+    // texture is absent from the area pack but present in the embedded
+    // pack, the embedded pack is authoritative for this model.
     auto textures = model_member_id == 0U
                         ? nitro::g3d::decode_model_texture_pack(model_member.value()->bytes())
                         : nitro::g3d::decode_btx0(texture_member.value()->bytes());
     if (!textures)
         return Result<BuiltBuildingModelCore>::failure(textures.error());
+    if (model_member_id != 0U) {
+        auto embedded = nitro::g3d::decode_model_texture_pack(model_member.value()->bytes());
+        if (embedded) {
+            auto file = nitro::g3d::decode_file(model_member.value()->bytes(), "BMD0");
+            auto models =
+                file ? nitro::g3d::decode_mdl0_models(file.value())
+                     : Result<std::vector<nitro::g3d::ModelReference>>::failure(file.error());
+            if (models && !models.value().empty()) {
+                auto header = nitro::g3d::decode_model_header_info(models.value().front());
+                auto materials =
+                    header
+                        ? nitro::g3d::decode_model_materials(models.value().front(),
+                                                             header.value().material_offset)
+                        : Result<std::vector<nitro::g3d::MaterialRecord>>::failure(header.error());
+                if (materials) {
+                    bool missing_from_area = false;
+                    for (const auto& material : materials.value()) {
+                        if (!material.texture_name)
+                            continue;
+                        const bool in_area = std::any_of(
+                            textures.value().textures.begin(), textures.value().textures.end(),
+                            [&material](const nitro::g3d::TextureRecord& candidate) {
+                                return candidate.name == *material.texture_name;
+                            });
+                        if (!in_area) {
+                            missing_from_area = true;
+                            break;
+                        }
+                    }
+                    if (missing_from_area)
+                        textures = std::move(embedded);
+                }
+            }
+        }
+    }
 
     BuiltBuildingModelCore result;
     result.model_sha1 = codec::sha1_hex(model_member.value()->bytes());
@@ -328,6 +372,39 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
                     Error{ErrorCode::invalid_input, invalid_message});
             result.clip_frame_counts.push_back(
                 BuildingClipFrameCount{*name_text, static_cast<std::uint32_t>(*frames_number)});
+            {
+                // Semantic clip roles by source name suffix (oracle
+                // MapPropAnimCompiler.roleFor): door/escalator clips
+                // carry their runtime role names so door resolution
+                // never guesses from names at runtime.
+                struct RolePattern final {
+                    std::string_view pattern;
+                    std::string_view role;
+                };
+                constexpr std::array<RolePattern, 8> role_patterns{{
+                    {"door_mop", "door.open"},
+                    {"door_mcl", "door.close"},
+                    {"door_op", "door.open"},
+                    {"door_cl", "door.close"},
+                    {"pc04_op", "door.open"},
+                    {"pc04_cl", "door.close"},
+                    {"stair_pc_u01u", "escalator"},
+                    {"stair_pc_u01d", "escalator"},
+                }};
+                for (const RolePattern& pattern : role_patterns) {
+                    if (name_text->size() >= pattern.pattern.size() &&
+                        name_text->ends_with(pattern.pattern)) {
+                        if (pattern.role == "door.open" || pattern.role == "door.close")
+                            has_door_clips = true;
+                        auto names = std::make_shared<LiteralValue::Table>();
+                        names->entries.push_back(
+                            {LiteralKey{1U}, LiteralValue{std::string(pattern.role)}});
+                        clip = literal_with_field(clip, "semanticNames",
+                                                  LiteralValue{LiteralValue::TableOwner{names}});
+                        break;
+                    }
+                }
+            }
             if (ordinary_policy)
                 clip = literal_with_field(clip, "ambientLoop", LiteralValue{true});
             clips.push_back(std::move(clip));
@@ -335,7 +412,7 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
         }
         auto projection = compile_dynamic_model_projection(
             model_member.value()->bytes(), stamp_key, model_member_id, textures.value(),
-            geometry_directory, texture_directory, geometry_suffix, texture_suffix, clips);
+            geometry_directory, texture_directory, geometry_suffix, texture_suffix, clips, true);
         if (!projection)
             return Result<BuiltBuildingModelCore>::failure(projection.error());
         descriptor = projection.value().descriptor;
@@ -344,6 +421,13 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
     }
     result.source_hashes.push_back(
         {area.building_texture_pack_id, codec::sha1_hex(texture_member.value()->bytes())});
+    if (has_door_clips) {
+        if (door_sound_type < 1U || door_sound_type > 4U)
+            return Result<BuiltBuildingModelCore>::failure(Error{
+                ErrorCode::invalid_input, "door animation record has unsupported sound type"});
+        descriptor = literal_with_field(descriptor, "doorSoundType",
+                                        LiteralValue{static_cast<double>(door_sound_type)});
+    }
     // The oracle identity/returned descriptor always carries memberId
     // (dynamic projections already do; static records gain it here).
     descriptor = literal_with_field(descriptor, "memberId",

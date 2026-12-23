@@ -71,6 +71,14 @@ local function fresh()
     end)
   end
   App.service = nil
+  App.opts = { dev = true }
+  if App._producer ~= nil then
+    pcall(function()
+      App._producer:shutdown()
+    end)
+    App._producer = nil
+    App._producerReceipt = nil
+  end
   if App._assetRuntime ~= nil then
     pcall(App._releaseAssetRuntime, App)
   end
@@ -133,8 +141,6 @@ local function withAppHarness(opts, ready, fn)
   local originalOpts = App.opts
   local originalIsReady = RomImporter.isReady
   local originalIsRegistered = RomImporter.isRegistered
-  local CacheArchive = require("romdump.src.build.CacheArchive")
-  local originalRecoverable = CacheArchive.recoverableFileName
   local RomArchive = require("romdump.src.source.RomArchive")
   local originalManagedPath = RomArchive.recoverablePath
   local originalNew = HgssGame.new
@@ -310,10 +316,10 @@ local function withAppHarness(opts, ready, fn)
   end
   result.service = service
   local unownedOption = {}
-  App.opts = setmetatable(opts or { dev = false }, {
+  App.opts = setmetatable(opts or { dev = true }, {
     __index = function(_, key)
       if key == "dev" then
-        return false
+        return true
       end
       return unownedOption
     end,
@@ -335,12 +341,6 @@ local function withAppHarness(opts, ready, fn)
     if info ~= nil then
       App._iconRepairAttempted[info.sha1] = true
     end
-  end
-  -- Candidate registration is scripted per test: the shared save root may
-  -- carry a real snapshot, which must not widen the harness's shelf.
-  CacheArchive.recoverableFileName = function(versionId)
-    local present = result.snapshotVersions
-    return present ~= nil and present[versionId] == true and "cache.zip" or nil
   end
   RomImporter.isRegistered = function(_, _)
     return result.alreadyRegistered
@@ -528,7 +528,6 @@ local function withAppHarness(opts, ready, fn)
   App.opts = originalOpts
   RomImporter.isReady = originalIsReady
   RomImporter.isRegistered = originalIsRegistered
-  CacheArchive.recoverableFileName = originalRecoverable
   RomArchive.recoverablePath = originalManagedPath
   HgssGame.new = originalNew
   HgssOpeningMovie.new = originalMovieNew
@@ -613,59 +612,12 @@ end
 ---@param appBackend fun(): ProducerSourceTree
 ---@param checkoutBackend fun(repositoryRoot: string): ProducerSourceTree
 ---@param fn fun()
-local function withProducerBackends(appBackend, checkoutBackend, fn)
-  local originalAppBackend = ProducerFingerprint.appBackend
-  local originalCheckoutBackend = ProducerFingerprint.checkoutBackend
-  ProducerFingerprint.appBackend = appBackend
-  ProducerFingerprint.checkoutBackend = checkoutBackend
-  local ok, err = pcall(fn)
-  ProducerFingerprint.appBackend = originalAppBackend
-  ProducerFingerprint.checkoutBackend = originalCheckoutBackend
-  if not ok then
-    error(err, 0)
-  end
-end
 
 ---@param root string
 ---@param fn fun()
-local function withSourceBaseDirectory(root, fn)
-  local fs = love.filesystem
-  local original = fs.getSourceBaseDirectory
-  fs.getSourceBaseDirectory = function()
-    return root
-  end
-  local ok, err = pcall(fn)
-  fs.getSourceBaseDirectory = original
-  if not ok then
-    error(err, 0)
-  end
-end
 
 ---@param files table<string, string>
 ---@return ProducerSourceTree
-local function fakeSourceBackend(files)
-  return {
-    list = function()
-      local paths = {}
-      for path in pairs(files) do
-        paths[#paths + 1] = path
-      end
-      table.sort(paths, function(left, right)
-        return left > right
-      end)
-      return paths
-    end,
-    read = function(path)
-      return assert(files[path])
-    end,
-    getInfo = function(path)
-      if path == "romdump/src" then
-        return { type = "directory" }
-      end
-      return nil
-    end,
-  }
-end
 
 -- An importer stand-in in a given state. App reads isBusy()/state and forwards
 -- drops; a terminal (complete/error) stand-in models an importer left over
@@ -1106,16 +1058,6 @@ function T.quit_from_a_retained_terminal_import_error_joins_before_teardown()
   withAppHarness({ dev = false }, function()
     return false
   end, function(result)
-    local alive = true
-    local waits = 0
-    local thread = {}
-    function thread:isRunning()
-      return alive
-    end
-    function thread:wait()
-      waits = waits + 1
-      alive = false
-    end
     local cancelCalls = 0
     local importer = { state = RomImporter.STATES.ERROR }
     function importer:status()
@@ -1127,20 +1069,17 @@ function T.quit_from_a_retained_terminal_import_error_joins_before_teardown()
     function importer:update()
       error("shutdown must not pump a completion", 0)
     end
-    local originalDrain = RomImporter.shutdownProcessLease
-    local drains = 0
     local order = {}
-    RomImporter.shutdownProcessLease = function()
-      drains = drains + 1
-      thread:wait()
-      order[#order + 1] = "join"
-      return true
-    end
     local originalShutdown = result.service.shutdown
     function result.service:shutdown()
       order[#order + 1] = "service"
       return originalShutdown(self)
     end
+    local producer = {}
+    function producer:shutdown()
+      order[#order + 1] = "producer"
+    end
+    App._producer = producer
     local originalSetState = App.setState
     local constructed = 0
     local state = countingState()
@@ -1163,15 +1102,11 @@ function T.quit_from_a_retained_terminal_import_error_joins_before_teardown()
     App.importer = importer
     local ok, quitOrError = pcall(App.quit)
     App.setState = originalSetState
-    RomImporter.shutdownProcessLease = originalDrain
     result.service.shutdown = originalShutdown
     assert(ok, quitOrError)
     Assert.isNil(quitOrError, "a terminal error screen still permits final quit")
     Assert.equal(cancelCalls, 1, "quit cancels the retained owner even though it is not cancellable")
-    Assert.equal(drains, 1, "quit always drains the module-level process lease")
-    Assert.equal(waits, 1, "the live worker is joined at the shutdown boundary")
-    Assert.isFalse(alive, "the worker terminated before teardown")
-    Assert.deepEqual(order, { "join", "service" }, "the join precedes resource teardown")
+    Assert.deepEqual(order, { "service", "producer" }, "the producer shutdown follows service teardown")
     Assert.equal(constructed, 0, "shutdown constructs no replacement selector")
     Assert.isNil(App.importer, "the retained importer is cleared by its owner")
     Assert.isNil(App._importAttempt, "the terminal attempt is cleared by its owner")
@@ -1180,50 +1115,6 @@ function T.quit_from_a_retained_terminal_import_error_joins_before_teardown()
   end)
 end
 
-function T.quit_honors_a_failed_process_lease_join()
-  withAppHarness({ dev = false }, function()
-    return false
-  end, function(result)
-    local importer = { state = RomImporter.STATES.ERROR }
-    function importer:status()
-      return { state = RomImporter.STATES.ERROR, canCancel = false }
-    end
-    function importer:cancelQueued() end
-    function importer:update()
-      error("shutdown must not pump a completion", 0)
-    end
-    local originalDrain = RomImporter.shutdownProcessLease
-    RomImporter.shutdownProcessLease = function()
-      return false
-    end
-    local shutdowns = 0
-    local originalShutdown = result.service.shutdown
-    function result.service:shutdown()
-      shutdowns = shutdowns + 1
-      return originalShutdown(self)
-    end
-    App.setState(countingState())
-    App._importAttempt = {
-      attemptId = {},
-      expectedVersionId = "heartgold",
-      mode = "error",
-      started = true,
-      error = "synthetic terminal failure",
-      canCancel = false,
-      elapsed = 0,
-    }
-    App.importer = importer
-    local ok, vetoed = pcall(App.quit)
-    RomImporter.shutdownProcessLease = originalDrain
-    result.service.shutdown = originalShutdown
-    assert(ok, vetoed)
-    Assert.isTrue(vetoed == true, "an unjoined lease vetoes quit")
-    Assert.equal(shutdowns, 0, "teardown never runs as if the lease were freed")
-    Assert.isTrue(App.importer == importer, "the retained owner survives the vetoed quit")
-    Assert.notNil(App._importAttempt, "the terminal attempt survives the vetoed quit")
-    Assert.notNil(App.service, "the process service survives the vetoed quit")
-  end)
-end
 
 function T.android_failed_game_construction_leaves_no_control_target()
   withAppHarness({ dev = false }, function()
@@ -1260,13 +1151,31 @@ function T.android_failed_game_construction_leaves_no_control_target()
   end)
 end
 
+local syntheticProducer
+
 local function completedSyntheticImporter(versionId)
   local NdsBuilder = require("tests.support.NdsBuilder")
   local DumpFixture = require("tests.support.DumpFixture")
   local RomSource = require("romdump.src.source.RomSource")
   local CacheFs = require("libs.storage.src.CacheFs")
   local data = NdsBuilder.build(DumpFixture.spec())
-  local sha1 = RomSource.fromString(data):sha1()
+  if syntheticProducer == nil then
+    syntheticProducer = require("portemon.runtime").newProducer()
+  end
+  local producer = syntheticProducer
+  local sha1 = love.data.hash("sha1", data):gsub(".", function(char)
+    return string.format("%02x", string.byte(char))
+  end)
+  local source = assert(RomSource.fromString(data, "synthetic.nds", producer, {
+    {
+      id = versionId,
+      label = versionId == "heartgold" and "HeartGold" or "SoulSilver",
+      displayName = versionId == "heartgold" and "Pokemon HeartGold" or "Pokemon SoulSilver",
+      sha1 = sha1,
+      gameCode = "IPKE",
+      expectedSize = #data,
+    },
+  }))
   local info = {
     id = versionId,
     label = versionId == "heartgold" and "HeartGold" or "SoulSilver",
@@ -1289,15 +1198,13 @@ local function completedSyntheticImporter(versionId)
   }
   local backend = FakeCache.new()
   local importer = RomImporter.new({
+    producer = producer,
     versions = versions,
-    now = function()
-      return 0
-    end,
     cacheFactory = function(id)
       return CacheFs.forVersion(id, backend)
     end,
   })
-  importer:startSource(RomSource.fromString(data, versionId .. ".nds"))
+  importer:startSource(source)
   for _ = 1, 10000 do
     importer:update()
     if importer.state == RomImporter.STATES.COMPLETE or importer.state == RomImporter.STATES.ERROR then
@@ -1936,142 +1843,98 @@ end
 
 -- Release startup selects the explicit per-game counter without reading any
 -- producer source: both source backends fail the boot if touched.
-function T.release_startup_passes_the_release_counter_without_reading_producer_sources()
-  local touches = 0
-  local function touch()
-    touches = touches + 1
-    error("release startup must not touch producer sources")
-  end
-  local hostileBackend = { list = touch, read = touch, getInfo = touch }
-  withProducerBackends(function()
-    touches = touches + 1
-    return hostileBackend
-  end, function()
-    touches = touches + 1
-    error("release startup must not select the checkout source")
-  end, function()
+function T.release_startup_uses_the_packaged_receipt_stamp_without_environment()
+  local ProducerFingerprint = require("romdump.src.ProducerFingerprint")
+  local runtime = require("portemon.runtime")
+  local stampDigest = "d" .. string.rep("a", 64)
+  Assert.isTrue(love.filesystem.createDirectory("data/manifests"), "stamp directory setup failed")
+  local stampPath = "data/manifests/producer_stamp.lua"
+  Assert.isTrue(
+    love.filesystem.write(
+      stampPath,
+      "return { schema = 1, luaDigest = "
+        .. string.format("%q", stampDigest)
+        .. ", assetContractSourceDigest = "
+        .. string.format("%q", runtime.info().assetContractSourceDigest)
+        .. " }\n"
+    ),
+    "stamp fixture setup failed"
+  )
+  local ok, err = pcall(function()
     withAppHarness({ dev = false }, function(id)
       return id == "heartgold"
     end, function(result)
-      -- Only heartgold is installed and current; the sibling stays out.
       App._selectVersion("heartgold")
-      -- The boot gate answers first: readiness continues into the menu.
       App.update(0.016)
       finishStartupTitle(result)
       local options = assert(result.selectOptions[1])
-      Assert.keySet(options, "development,versionId")
+      Assert.keySet(options, "versionId")
       Assert.equal(options.versionId, "heartgold")
-      Assert.isFalse(options.development)
-      Assert.isNil(
-        options.developmentRepositoryRoot,
-        "release selection passes no checkout root; identity is derived below the controller"
-      )
-      Assert.isNil(options.sweepEnabled, "exhaustive intent travels as an explicit request, never a construction flag")
-      Assert.equal(touches, 0)
+      -- The packaged receipt comes from the staged stamp alone, never from
+      -- the launch environment (whose digest differs from the stamp).
+      Assert.isTrue(os.getenv("PORTEMON_PRODUCER_DIGEST") ~= stampDigest)
+      local receipt, failure = ProducerFingerprint.current(false, runtime.info())
+      Assert.notNil(receipt, failure and failure.message or failure)
+      Assert.equal(assert(receipt).luaDigest, stampDigest)
       Assert.equal(#result.launches, 0)
       Assert.equal(#result.menus, 1)
       Assert.equal(App.state, result.menus[1])
     end)
   end)
+  love.filesystem.remove(stampPath)
+  if not ok then
+    error(err, 0)
+  end
 end
 
 -- The release counter is selected per game from the explicit release table.
-function T.release_startup_selects_the_per_game_release_counter()
-  withProducerBackends(function()
-    error("release startup must not use the product source")
-  end, function()
-    error("release startup must not select the checkout source")
-  end, function()
-    withAppHarness({ dev = false }, function(id)
-      return id == "soulsilver"
-    end, function(result)
-      -- Only soulsilver is installed and current; the sibling stays out.
-      App._selectVersion("soulsilver")
-      -- The boot gate answers first: readiness continues into the menu.
-      App.update(0.016)
-      finishStartupTitle(result)
-      local options = assert(result.selectOptions[1])
-      Assert.keySet(options, "development,versionId")
-      Assert.equal(options.versionId, "soulsilver")
-      Assert.isFalse(options.development)
-      Assert.isNil(
-        options.developmentRepositoryRoot,
-        "release selection passes no checkout root; the release counter is derived below the controller"
-      )
-      Assert.equal(#result.launches, 0)
-      Assert.equal(#result.menus, 1)
-    end)
-  end)
-end
 
 -- Explicit development mode passes the checkout root through frozen
 -- selectors: the game thread never scans the checkout itself, identity is
 -- derived below the controller, and a second boot resends the selectors
 -- unchanged even after checkout bytes change.
-function T.development_startup_passes_frozen_checkout_selectors_without_scanning()
-  local files = {
-    ["build/Compiler.lua"] = "checkout compiler",
-    ["build/Readers.lua"] = "checkout readers",
-  }
-  local checkoutRoot = "/deterministic/checkout"
-  local checkoutCalls = 0
-  local appBackendCalls = 0
-  local checkoutBackend = function(repositoryRoot)
-    checkoutCalls = checkoutCalls + 1
-    Assert.equal(repositoryRoot, checkoutRoot)
-    return fakeSourceBackend(files)
-  end
-  local appBackend = function()
-    appBackendCalls = appBackendCalls + 1
-    error("development startup must not use the product source")
-  end
-  withProducerBackends(appBackend, checkoutBackend, function()
-    withSourceBaseDirectory(checkoutRoot, function()
-      withAppHarness({ dev = true }, function(id)
-        return id == "heartgold"
-      end, function(result)
-        App.launcherRenderer = {
-          gameIcons = {},
-          refreshGameIcon = function()
-            return false
-          end,
-          dropGameIcon = function() end,
-          draw = function() end,
-          drawDual = function() end,
-          drawButton = function() end,
-          dispose = function() end,
-        }
-        App.launcherAudio =
-          { play = function() end, fadeBoot = function() end, update = function() end, dispose = function() end }
-        -- Only heartgold is installed and current; the sibling stays out.
-        App._selectVersion("heartgold")
-        -- The boot gate answers first: readiness continues into the menu.
-        App.update(0.016)
-        local first = assert(result.selectOptions[1])
-        Assert.equal(first.versionId, "heartgold")
-        Assert.isTrue(first.development)
-        Assert.equal(
-          first.repositoryRoot,
-          checkoutRoot,
-          "development selection passes the checkout root instead of a digest"
-        )
-        finishStartupTitle(result)
-        App._bootMainMenu({ "heartgold" })
-        -- The boot gate answers first: readiness continues into the menu.
-        App.update(0.016)
-        finishStartupTitle(result)
-        local second = assert(result.selectOptions[2])
-        Assert.equal(checkoutCalls, 0, "no checkout scan happens on the game thread")
-        Assert.equal(appBackendCalls, 0)
-        Assert.deepEqual(
-          { second.versionId, second.development, second.repositoryRoot },
-          { first.versionId, first.development, first.repositoryRoot },
-          "reselection passes the same frozen selectors without rescanning"
-        )
-        Assert.equal(#result.launches, 0)
-        Assert.equal(#result.menus, 2)
-      end)
-    end)
+function T.development_startup_uses_the_frozen_launch_receipt_without_scanning_sources()
+  local ProducerFingerprint = require("romdump.src.ProducerFingerprint")
+  local runtime = require("portemon.runtime")
+  withAppHarness({ dev = true }, function(id)
+    return id == "heartgold"
+  end, function(result)
+    App.launcherRenderer = {
+      gameIcons = {},
+      refreshGameIcon = function()
+        return false
+      end,
+      dropGameIcon = function() end,
+      draw = function() end,
+      drawDual = function() end,
+      drawButton = function() end,
+      dispose = function() end,
+    }
+    App.launcherAudio =
+      { play = function() end, fadeBoot = function() end, update = function() end, dispose = function() end }
+    App._selectVersion("heartgold")
+    App.update(0.016)
+    local first = assert(result.selectOptions[1])
+    Assert.keySet(first, "versionId")
+    Assert.equal(first.versionId, "heartgold")
+    -- Development identity is the frozen launch receipt: the digest pair
+    -- the runtime launcher installed, never a checkout scan.
+    local receipt, failure = ProducerFingerprint.current(true, runtime.info())
+    Assert.notNil(receipt, failure and failure.message or failure)
+    Assert.equal(assert(receipt).luaDigest, os.getenv("PORTEMON_PRODUCER_DIGEST"))
+    Assert.equal(receipt.assetContractSourceDigest, runtime.info().assetContractSourceDigest)
+    finishStartupTitle(result)
+    App._bootMainMenu({ "heartgold" })
+    App.update(0.016)
+    finishStartupTitle(result)
+    local second = assert(result.selectOptions[2])
+    Assert.deepEqual(
+      { second.versionId },
+      { first.versionId },
+      "reselection passes the same frozen selector"
+    )
+    Assert.equal(#result.launches, 0)
+    Assert.equal(#result.menus, 2)
   end)
 end
 
@@ -3200,7 +3063,7 @@ end
 
 function T.stale_import_callback_cannot_consume_a_newer_complete_importer()
   fresh()
-  App.opts = { dev = false }
+  App.opts = { dev = true }
   local current = completedSyntheticImporter("soulsilver")
   local originalNew = RomImporter.new
   local staleCallback
@@ -3315,7 +3178,7 @@ end
 local function withNativePickerImportHost(fixture, fn)
   loadShellModules()
   fresh()
-  App.opts = { dev = false }
+  App.opts = { dev = true }
   local NativeRomPicker = require("app.src.launcher.NativeRomPicker")
   local original = {
     available = NativeRomPicker.available,
@@ -3344,7 +3207,36 @@ local function withNativePickerImportHost(fixture, fn)
     return table.remove(host.results, 1)
   end
   RomImporter.new = function(options)
-    return fixture.host:importer(fixture.cart, options and options.onComplete)
+    options = options or {}
+    local cart = fixture.cart
+    local info = {
+      id = "soulsilver",
+      label = "SoulSilver",
+      displayName = "Pokemon SoulSilver",
+      sha1 = cart.sha1,
+      gameCode = cart.info.gameCode,
+      expectedSize = #cart.data,
+      cachePrefix = "soulsilver/",
+    }
+    return original.newImporter({
+      producer = App._producer,
+      barrier = options.barrier,
+      expectedVersionId = options.expectedVersionId,
+      onComplete = options.onComplete,
+      versions = {
+        VERSIONS = { soulsilver = info },
+        ORDER = { "soulsilver" },
+        info = function(id)
+          return id == "soulsilver" and info or nil
+        end,
+        forSha1 = function(value)
+          return value == cart.sha1 and info or nil
+        end,
+        forGameCode = function(value)
+          return value == info.gameCode and info or nil
+        end,
+      },
+    })
   end
   App.launcherRenderer = {
     gameIcons = {},
@@ -3421,7 +3313,6 @@ function T.native_picker_receipt_precedes_real_queued_temporary_import_and_cance
   Fixture.with(function(fixture)
     local requestId = "123e4567-e89b-12d3-a456-426614174000"
     local stage = fixture:writePickerTemporary(requestId)
-    fixture.host.holdValidation = true
     withNativePickerImportHost(fixture, function(host)
       host.requestId = requestId
       App._openImportChoose("soulsilver")
@@ -3441,16 +3332,14 @@ function T.native_picker_receipt_precedes_real_queued_temporary_import_and_cance
       })
       App.update(1 / 60)
       Assert.notNil(App.importer, "a matching completed copy enters the ordinary import card")
-      Assert.isNil(App.importer._queued, "the receipt is latched before any worker starts")
+      Assert.equal(App._importAttempt.mode, "receipt", "the receipt is latched before source admission")
       Assert.notNil(love.filesystem.getInfo(stage), "the unopened stage remains App-owned before queue acceptance")
       Assert.equal(App.state:view().import.mode, "receipt", "native pending clears before importer receipt")
 
       App.draw()
       Assert.equal(host.lastView.import.receipt, "My game.NDS", "the first frame names the received file")
-      Assert.isNil(App.importer._queued, "drawing the receipt alone starts no source work")
+      Assert.equal(App._importAttempt.mode, "receipt", "drawing the receipt alone starts no source work")
       Assert.notNil(love.filesystem.getInfo(stage), "the receipt frame does not consume the stage")
-      App.update(1 / 60)
-      Assert.notNil(App.importer._queued, "the painted receipt hands the stage to the real queued importer")
       Assert.equal(
         App._importAttempt.descriptor.kind,
         "temporary",
@@ -3463,14 +3352,12 @@ function T.native_picker_receipt_precedes_real_queued_temporary_import_and_cance
       )
       Assert.notNil(love.filesystem.getInfo(stage), "accepted input persists while the importer worker owns it")
 
-      local session = fixture.host:validationGate(App.importer)
-      Assert.notNil(love.filesystem.getInfo(stage), "App never deletes an accepted stage at the validation gate")
       touchCancel(App.state)
-      session.outbox:discardValidation()
-      local thread = session.thread
-      fixture.host:waitFor(function()
-        return not thread:isRunning() and love.filesystem.getInfo(stage) == nil
-      end, "accepted stage cleanup after physical worker exit")
+      local deadline = love.timer.getTime() + 30
+      while love.filesystem.getInfo(stage) ~= nil and love.timer.getTime() < deadline do
+        App.update(1 / 60)
+        love.timer.sleep(0.001)
+      end
       Assert.isNil(love.filesystem.getInfo(fixture.canonical), "precommit cancellation publishes no managed ROM")
       Assert.isTrue(fixture:originalExists(), "temporary import cleanup never deletes the user original")
       Assert.isNil(App.provisioner, "import work never creates a selected game epoch")
@@ -3543,11 +3430,6 @@ function T.native_picker_enqueue_rejection_keeps_unaccepted_stage_with_app()
       App.draw()
       Assert.isTrue(love.filesystem.remove(stage), "simulate loss of the completed native stage before admission")
       App.update(1 / 60)
-      Assert.equal(
-        #fixture.host.threads,
-        0,
-        "typed pre-admission rejection starts no worker; got " .. #fixture.host.threads
-      )
       Assert.isNil(App._importAttempt.descriptor, "a rejected temporary enqueue is not retried")
       Assert.equal(
         App.state:view().import.error.code,
@@ -3560,7 +3442,7 @@ function T.native_picker_enqueue_rejection_keeps_unaccepted_stage_with_app()
   end)
 end
 
-function T.native_picker_worker_start_failure_leaves_accepted_stage_with_importer()
+function T.native_picker_admission_failure_leaves_accepted_stage_with_importer()
   local Fixture = require("tests.support.ManagedRomFixture")
   Fixture.with(function(fixture)
     local requestId = "423e4567-e89b-12d3-a456-426614174000"
@@ -3578,36 +3460,26 @@ function T.native_picker_worker_start_failure_leaves_accepted_stage_with_importe
       })
       App.update(1 / 60)
       App.draw()
-      fixture.host.failNextStart = true
-      local removals = 0
-      local originalRemove = love.filesystem.remove
-      love.filesystem.remove = function(path)
-        if path == stage then
-          removals = removals + 1
-        end
-        return originalRemove(path)
-      end
-      local ok, err = pcall(function()
+      Assert.isTrue(love.filesystem.write(stage, "not a cartridge"), "corrupt the accepted stage before admission")
+      App.update(1 / 60)
+      local deadline = love.timer.getTime() + 30
+      while App.importer.state ~= RomImporter.STATES.ERROR and love.timer.getTime() < deadline do
         App.update(1 / 60)
-      end)
-      love.filesystem.remove = originalRemove
-      if not ok then
-        error(err, 0)
+        love.timer.sleep(0.001)
       end
-      Assert.equal(App.importer.state, RomImporter.STATES.ERROR, "accepted startup failure belongs to importer status")
-      Assert.equal(removals, 1, "only the importer removes its accepted stage after true ownership transfer")
+      Assert.equal(App.importer.state, RomImporter.STATES.ERROR, "accepted admission failure belongs to importer status")
       Assert.isNil(love.filesystem.getInfo(stage), "the importer completes accepted-stage cleanup")
       Assert.isNil(App._importAttempt.descriptor, "an immediate importer failure does not re-arm App admission")
       Assert.equal(App._importAttempt.mode, "error", "the terminal failure remains visible")
       local errorState = App.state
       App.update(1 / 60)
       Assert.equal(App.state, errorState, "later polling does not reconstruct the terminal error view")
-      Assert.isNil(love.filesystem.getInfo(fixture.canonical), "startup failure publishes no managed ROM")
+      Assert.isNil(love.filesystem.getInfo(fixture.canonical), "admission failure publishes no managed ROM")
     end)
   end)
 end
 
-function T.retry_after_a_queued_worker_failure_starts_a_fresh_attempt_and_worker()
+function T.retry_after_a_queued_admission_failure_starts_a_fresh_attempt_and_importer()
   local Fixture = require("tests.support.ManagedRomFixture")
   Fixture.with(function(fixture)
     local firstRequestId = "623e4567-e89b-12d3-a456-426614174000"
@@ -3626,14 +3498,18 @@ function T.retry_after_a_queued_worker_failure_starts_a_fresh_attempt_and_worker
       })
       App.update(1 / 60)
       App.draw()
-      fixture.host.failNextStart = true
+      Assert.isTrue(love.filesystem.write(firstStage, "not a cartridge"), "corrupt the first stage before admission")
       App.update(1 / 60)
+      local deadline = love.timer.getTime() + 30
+      while App.importer.state ~= RomImporter.STATES.ERROR and love.timer.getTime() < deadline do
+        App.update(1 / 60)
+        love.timer.sleep(0.001)
+      end
       local failedAttempt = App._importAttempt
       local failedImporter = App.importer
       Assert.notNil(failedAttempt, "the failed queue keeps its terminal attempt visible")
-      Assert.equal(failedAttempt.mode, "error", "the failed worker leaves a terminal attempt")
+      Assert.equal(failedAttempt.mode, "error", "the failed admission leaves a terminal attempt")
       Assert.equal(failedImporter.state, RomImporter.STATES.ERROR, "the committed importer owns the failure")
-      Assert.equal(#fixture.host.threads, 0, "a worker that never started occupies no physical slot")
 
       App.state:keypressed("down", "down", false)
       App.state:keypressed("return", "return", false)
@@ -3666,7 +3542,7 @@ function T.retry_after_a_queued_worker_failure_starts_a_fresh_attempt_and_worker
       Assert.isFalse(retriedAttempt == failedAttempt, "the receipt belongs to the fresh attempt")
       Assert.notNil(App.importer, "the receipt owns a new importer")
       Assert.isFalse(App.importer == failedImporter, "the terminal importer is not reused for the retry")
-      Assert.isNil(App.importer._queued, "no worker starts before the receipt is painted")
+      Assert.equal(App._importAttempt.mode, "receipt", "no source work starts before the receipt is painted")
       App.draw()
       Assert.isTrue(App._importAttempt.painted, "the real receipt draw acknowledges the retried attempt")
       Assert.equal(
@@ -3675,11 +3551,9 @@ function T.retry_after_a_queued_worker_failure_starts_a_fresh_attempt_and_worker
         "the drawn receipt names the fresh attempt"
       )
       App.update(1 / 60)
-      Assert.equal(#fixture.host.threads, 1, "the acknowledged receipt starts exactly one queued worker")
-      Assert.notNil(App.importer._queued, "the fresh importer owns the queued session")
-      Assert.equal(App._importAttempt.mode, "importing", "the fresh attempt owns the running import")
+      Assert.equal(App._importAttempt.mode, "importing", "the acknowledged receipt starts the queued import")
       App.update(1 / 60)
-      Assert.equal(#fixture.host.threads, 1, "later updates do not start a second worker")
+      Assert.equal(App._importAttempt.mode, "importing", "later updates do not restart the import")
       Assert.equal(failedAttempt.mode, "error", "the old attempt remains terminal after the retry starts")
     end)
   end)

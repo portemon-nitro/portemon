@@ -162,24 +162,12 @@ function T.bank_acquisition_borrows_the_resident_source_and_returns_it_once()
   local sourceId = "base:message-provider-source"
   local banks = { [542] = FieldMessageFixture.encode(FieldMessageFixture.bank(542, bankMessages(2))) }
   banks[543] = assert(love.data.newByteData("G4MS not a readable bank"))
-  local store = ResidentCache.new(version, sourceId)
-  local entries = {}
+  local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
+  local assets = {}
   for bankId, data in pairs(banks) do
-    local path = FieldMessageCache.bankPath(bankId)
-    local packed = ResidentCache.pack(data, path)
-    entries[#entries + 1] = {
-      path = path,
-      body = packed.body,
-      size = packed.size,
-      method = packed.method,
-      unsignedCrc32 = packed.unsignedCrc32,
-      compressedSha256 = packed.compressedSha256,
-      sourceId = sourceId,
-      contentId = version .. "\0" .. path,
-    }
+    assets[FieldMessageCache.bankPath(bankId)] = data:getString()
   end
-  store:commit(store:prepare(entries))
-  local cache = CacheFs.fromStore(store)
+  local cache, store = CompressedCacheFixture.resident(version, assets)
 
   local acquisitions, releases, borrowed = 0, 0, {}
   local function acquireSource(reference)

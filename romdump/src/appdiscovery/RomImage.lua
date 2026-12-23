@@ -1,12 +1,9 @@
--- Normalizes main ARM9 and ARM9/ARM7 overlay bytes read directly from an
--- NdsRom into immutable RAM-addressed executable images. Backwards-LZ
--- normalization of the main ARM9 image is a bounded heuristic: the decoded
--- candidate is accepted only when decoding succeeds and strictly grows the
--- byte length, since the NDS header carries no compression flag for it.
+-- Normalizes main ARM9 and ARM9/ARM7 overlay images from native
+-- inspection records into RAM-addressed executable images for Lua
+-- analysis. Requested buffers convert to Lua strings only at this
+-- evidence boundary; no decompression or hashing happens here.
 
 local Errors = require("libs.errors.src.Errors")
-local OverlayCompression = require("libs.nds.src.rom.OverlayCompression")
-local Hashing = require("romdump.src.digest.Hashing")
 
 ---@class RomImage.Record
 ---@field kind "arm9-main"|"arm9-overlay"|"arm7-overlay"
@@ -66,51 +63,22 @@ function RomImage:mainArm9()
   if existing then
     return existing
   end
-
-  local record
-  if self._inspect then
-    local inspected = assert(self._inspect({ kind = "arm9" }))
-    local bytes = inspected.bytes:getString()
-    validateRange(inspected.ramAddress, #bytes, "arm9-main")
-    record = {
-      kind = inspected.kind,
-      id = inspected.id,
-      ramAddress = inspected.ramAddress,
-      bytes = bytes,
-      rawSize = inspected.rawSize,
-      decodedSize = inspected.decodedSize,
-      normalization = inspected.normalization,
-      rawSha1 = inspected.rawSha1,
-      decodedSha1 = inspected.decodedSha1,
-      source = inspected.source,
-    }
-  else
-    local header = self._rom:header()
-    local arm9 = header.arm9
-    local raw = self._rom:read(arm9.offset, arm9.size)
-
-    local bytes, normalization = raw, "raw"
-    local decoded = OverlayCompression.decode(raw)
-    if decoded and #decoded > #raw then
-      bytes = decoded
-      normalization = "backwards-lz"
-    end
-
-    validateRange(arm9.ramAddress, #bytes, "arm9-main")
-
-    record = {
-      kind = "arm9-main",
-      id = "arm9-main",
-      ramAddress = arm9.ramAddress,
-      bytes = bytes,
-      rawSize = #raw,
-      decodedSize = #bytes,
-      normalization = normalization,
-      rawSha1 = Hashing.sha1hex(raw),
-      decodedSha1 = Hashing.sha1hex(bytes),
-      source = { offset = arm9.offset, entryAddress = arm9.entryAddress },
-    }
-  end
+  assert(type(self._inspect) == "function", "RomImage requires native inspection")
+  local inspected = assert(self._inspect({ kind = "arm9" }))
+  local bytes = inspected.bytes:getString()
+  validateRange(inspected.ramAddress, #bytes, "arm9-main")
+  local record = {
+    kind = inspected.kind,
+    id = inspected.id,
+    ramAddress = inspected.ramAddress,
+    bytes = bytes,
+    rawSize = inspected.rawSize,
+    decodedSize = inspected.decodedSize,
+    normalization = inspected.normalization,
+    rawSha1 = inspected.rawSha1,
+    decodedSha1 = inspected.decodedSha1,
+    source = inspected.source,
+  }
   self._images["arm9-main"] = record
   return record
 end
@@ -124,48 +92,22 @@ function RomImage:overlay(cpu, overlayId)
   if existing then
     return existing
   end
-
-  local record
-  if self._inspect then
-    local inspected = assert(self._inspect({ kind = "overlay", cpu = cpu, overlayId = overlayId }))
-    local bytes = inspected.bytes:getString()
-    validateRange(inspected.ramAddress, #bytes, id)
-    record = {
-      kind = inspected.kind,
-      id = inspected.id,
-      ramAddress = inspected.ramAddress,
-      bytes = bytes,
-      rawSize = inspected.rawSize,
-      decodedSize = inspected.decodedSize,
-      normalization = inspected.normalization,
-      rawSha1 = inspected.rawSha1,
-      decodedSha1 = inspected.decodedSha1,
-      source = inspected.source,
-    }
-  else
-    local decodedBytes, info = self._rom:readOverlay(cpu, overlayId)
-    if not decodedBytes then
-      error(info)
-    end
-    ---@cast info { fileId: integer, ramAddress: integer, isCompressed: boolean }
-    local rawBytes = self._rom:readFatFile(info.fileId)
-    local normalization = info.isCompressed and "backwards-lz" or "raw"
-
-    validateRange(info.ramAddress, #decodedBytes, id)
-
-    record = {
-      kind = cpu .. "-overlay",
-      id = id,
-      ramAddress = info.ramAddress,
-      bytes = decodedBytes,
-      rawSize = #rawBytes,
-      decodedSize = #decodedBytes,
-      normalization = normalization,
-      rawSha1 = Hashing.sha1hex(rawBytes),
-      decodedSha1 = Hashing.sha1hex(decodedBytes),
-      source = info,
-    }
-  end
+  assert(type(self._inspect) == "function", "RomImage requires native inspection")
+  local inspected = assert(self._inspect({ kind = "overlay", cpu = cpu, overlayId = overlayId }))
+  local bytes = inspected.bytes:getString()
+  validateRange(inspected.ramAddress, #bytes, id)
+  local record = {
+    kind = inspected.kind,
+    id = inspected.id,
+    ramAddress = inspected.ramAddress,
+    bytes = bytes,
+    rawSize = inspected.rawSize,
+    decodedSize = inspected.decodedSize,
+    normalization = inspected.normalization,
+    rawSha1 = inspected.rawSha1,
+    decodedSha1 = inspected.decodedSha1,
+    source = inspected.source,
+  }
   self._images[id] = record
   return record
 end

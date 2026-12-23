@@ -107,7 +107,11 @@ local function bedroomFixture(outdoor)
     { schema = require("libs.assets.src.field.FieldCellCache").INDEX_SCHEMA, matrices = {} }
   local collisionPath = scene.collision.file
   local collisionBytes = assert(love.data.newByteData(assert(files[collisionPath])))
-  local packedCollision = require("libs.storage.src.ResidentCache").pack(collisionBytes, collisionPath)
+  local packedCollision = require("tests.support.CompressedCacheFixture").blob(
+    { generationId = "bedroom" },
+    collisionPath,
+    assert(files[collisionPath])
+  )
   if packedCollision.body ~= collisionBytes then
     collisionBytes:release()
   end

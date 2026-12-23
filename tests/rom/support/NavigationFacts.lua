@@ -6,8 +6,7 @@ local CollisionGridAsset = require("libs.assets.src.field.CollisionGridAsset")
 local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local FieldTraversal = require("libs.hgss.src.world.FieldTraversal")
-local MapResolver = require("romdump.src.digest.map.MapResolver")
-local MapCatalog = require("romdump.src.digest.map.MapCatalog")
+local Maps = require("romdump.src.catalog.hgss.maps")
 
 local NavigationFacts = {}
 
@@ -160,14 +159,57 @@ local function firstNode(nodes, predicate)
   return nil
 end
 
+-- Resolves a MAP_* symbol through the frozen maps catalog and the native
+-- field-cell index: the representative cell is the one nearest the
+-- matching-region centroid, and its world origin is x*32, z*32.
+local function resolveFromIndex(index, symbol)
+  local record
+  for _, candidate in pairs(Maps.byId) do
+    if candidate.symbol == symbol then
+      record = candidate
+      break
+    end
+  end
+  record = assert(record, "unknown map symbol " .. symbol)
+  local matching = {}
+  for _, matrix in ipairs(index.matrices) do
+    if matrix.matrixMemberId == record.matrixMemberId then
+      for _, cell in ipairs(matrix.cells) do
+        if cell.mapHeaderId == record.id then
+          matching[#matching + 1] = cell
+        end
+      end
+    end
+  end
+  table.sort(matching, function(a, b)
+    return a.index < b.index
+  end)
+  assert(#matching > 0, "no matrix cell references map " .. symbol)
+  local sumX, sumZ = 0, 0
+  for _, cell in ipairs(matching) do
+    sumX, sumZ = sumX + cell.x, sumZ + cell.z
+  end
+  local centerX, centerZ = sumX / #matching, sumZ / #matching
+  local chosen, chosenDistance
+  for _, cell in ipairs(matching) do
+    local dx, dz = cell.x - centerX, cell.z - centerZ
+    local distance = dx * dx + dz * dz
+    if not chosen or distance < chosenDistance then
+      chosen, chosenDistance = cell, distance
+    end
+  end
+  chosen = assert(chosen)
+  return { map = record, matrixX = chosen.x, matrixZ = chosen.z, worldOriginX = chosen.x * 32, worldOriginZ = chosen.z * 32 }
+end
+
 ---@param cacheFs table
----@param romFs table
+---@param _romFs table
 ---@return table
-function NavigationFacts.discover(cacheFs, romFs)
+function NavigationFacts.discover(cacheFs, _romFs)
   local index = FieldCellCache.loadIndex(cacheFs)
   local cells = buildWorld(cacheFs, index)
-  local newBark = assert(MapResolver.resolve(romFs, "MAP_NEW_BARK"))
-  local route29 = assert(MapResolver.resolve(romFs, "MAP_ROUTE_29"))
+  local newBark = resolveFromIndex(index, "MAP_NEW_BARK")
+  local route29 = resolveFromIndex(index, "MAP_ROUTE_29")
   local startX, startZ = newBark.worldOriginX + 12, newBark.worldOriginZ + 10
   local nodes = bfs(cells, startX, startZ)
   nodes.cells = cells
@@ -193,7 +235,7 @@ function NavigationFacts.discover(cacheFs, romFs)
   assert(zoneBoundary, "New Bark has no reachable Route 29 boundary")
 
   local water
-  local newBarkId = MapCatalog.require("MAP_NEW_BARK").id
+  local newBarkId = newBark.map.id
   for _, node in ipairs(nodes) do
     for _, direction in ipairs(DIRECTIONS) do
       local tile, cell = tileAt(cells, node.fieldX + direction.x, node.fieldZ + direction.z)
