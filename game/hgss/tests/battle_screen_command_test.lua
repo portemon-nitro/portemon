@@ -3346,6 +3346,64 @@ function T.native_cursor_uses_corner_flips_and_animated_translation()
   end
 end
 
+-- The learn-move give-up question answers through the same held Yes/No
+-- offer as Shift and use-next: the keypad cursor must frame the focused
+-- answer cell in confirm mode too, tracking d-pad toggles between them.
+function T.confirm_prompt_keypad_cursor_frames_the_focused_answer()
+  local cursor = {
+    cells = {},
+    animations = {},
+  }
+  local flips = { { false, false }, { true, false }, { false, true }, { true, true } }
+  for corner = 1, 4 do
+    cursor.cells[corner] = {
+      objs = {
+        {
+          x = -8,
+          y = -8,
+          tile = corner - 1,
+          width = 16,
+          height = 16,
+          flipH = flips[corner][1],
+          flipV = flips[corner][2],
+        },
+      },
+    }
+    cursor.animations[corner] = {
+      playMode = "forward_loop",
+      frames = {
+        { cell = corner - 1, duration = 6, x = 0, y = 0 },
+        { cell = corner - 1, duration = 6, x = (corner % 2 == 1 and -1 or 1), y = (corner <= 2 and -1 or 1) },
+      },
+    }
+  end
+  local focused = {}
+  for _, selection in ipairs({ "yes", "no" }) do
+    local draws = drawsOf(
+      drawNativePane(
+        "interaction",
+        nativeView({
+          mode = "confirm",
+          selection = selection,
+          twoOption = { top = "Yes", bottom = "No" },
+          cursor = cursor,
+          cursorVisible = true,
+          cursorTick = 0,
+        }),
+        "two-option",
+        {}
+      ).graphics,
+      "cursor"
+    )
+    Assert.isTrue(#draws > 0, "the confirm prompt frames the focused " .. selection .. " answer")
+    focused[selection] = draws[1]
+  end
+  Assert.isTrue(
+    focused.yes.y > focused.no.y or focused.yes.y < focused.no.y,
+    "toggling the answer moves the cursor frame to the other cell"
+  )
+end
+
 function T.active_player_and_health_box_bob_in_opposite_phases()
   local rig = openRig({})
   driveToMode(rig, "command")

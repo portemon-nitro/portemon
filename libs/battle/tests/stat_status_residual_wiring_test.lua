@@ -4087,6 +4087,98 @@ function T.innate_answers_keep_their_relative_positions()
   rooted:dispose()
 end
 
+-- The mid-turn consumable sweep heals before the holder's own action:
+-- a berry spent by the AfterMoveEffects sweep carries a checkpoint at
+-- the healed health, so presentation drains to the healed value
+-- instead of snapping at reconcile.
+function T.mid_turn_berry_checkpoint_observes_the_spent_health()
+  local contracts = SessionFixture.sessionContracts()
+  local content = nativeContent()
+  local function makeDuel(holder, holderStartHp)
+    local alpha = movesetCombatant(1, 11, { moveSlot("TACKLE", 35), moveSlot("SPLASH", 40) })
+    local beta = movesetCombatant(2, 31, { moveSlot("TACKLE", 35), moveSlot("SPLASH", 40) })
+    local byId = { [1] = alpha, [2] = beta }
+    byId[holder].mon.heldItem = "SITRUS_BERRY"
+    byId[holder].mon.condition.currentHp = holderStartHp
+    return contracts.Battle.newSession(duelScenario({ alpha, beta }, {}, {}), content)
+  end
+  local function bothTackle()
+    return strikeAnswer({
+      alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
+      beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+    })
+  end
+  -- Probe with full health and no holdings: measure each tackle and
+  -- learn which lead acts first, so the berry holder is the slower one
+  -- and spends its berry between the tackle and its own action.
+  local function probeScenario()
+    local alpha = movesetCombatant(1, 11, { moveSlot("TACKLE", 35), moveSlot("SPLASH", 40) })
+    local beta = movesetCombatant(2, 31, { moveSlot("TACKLE", 35), moveSlot("SPLASH", 40) })
+    return duelScenario({ alpha, beta }, {}, {})
+  end
+  local function fullDuel()
+    return contracts.Battle.newSession(probeScenario(), content)
+  end
+  local probeCeilings = ceilingsOf(probeScenario)
+  local probeSession = fullDuel()
+  local _, probeEvents = playTurn(probeSession, bothTackle())
+  local damageTaken = {}
+  local holder = nil
+  for _, event in ipairs(probeEvents) do
+    local payload = event.payload
+    if event.kind == "struck" and type(payload) == "table" and type(payload.target) == "number" then
+      damageTaken[payload.target] = payload.damage
+      if holder == nil then
+        holder = payload.target --[[@as integer]]
+      end
+    end
+  end
+  probeSession:dispose()
+  Assert.notNil(holder, "the probe turn's first strike names the slower lead")
+  local attacker = holder == 1 and 2 or 1
+  local damage = damageTaken[holder]
+  Assert.isTrue(type(damage) == "number" and damage > 0, "the probe tackle lands")
+  local ceiling = probeCeilings[holder]
+  -- Half plus one: the holder enters above the berry threshold (no
+  -- entry spend), and the probe tackle drops it below half.
+  local startHp = math.floor(ceiling / 2) + 1
+  Assert.isTrue(damage >= 2 and damage < startHp, "the probe tackle drops the holder below half without fainting it")
+  local session = makeDuel(holder, startHp)
+  local plans = {}
+  plans[attacker == 1 and "alpha" or "beta"] = { slot = 0, target = SessionFixture.positionTarget(holder) }
+  plans[holder == 1 and "alpha" or "beta"] = { slot = 1, target = SessionFixture.positionTarget(attacker) }
+  local _, events = playTurn(session, strikeAnswer(plans))
+  local heal = nil
+  local healAt = nil
+  for index, event in ipairs(events) do
+    if event.kind == "healed" and residualKey(event) == "SITRUS_BERRY" and residualWho(event) == holder then
+      heal, healAt = event, index
+    end
+  end
+  local holderActsAt = nil
+  for index, event in ipairs(events) do
+    if event.kind == "move-used" and event.cause.key == "SPLASH" and holderActsAt == nil then
+      holderActsAt = index
+    end
+  end
+  Assert.notNil(heal, "the tackle drops the holder onto its berry")
+  Assert.notNil(holderActsAt, "the holder still takes its own action")
+  Assert.isTrue(healAt < holderActsAt, "the berry answers mid-turn, before the holder acts")
+  local snapshot = session:capture()
+  Assert.equal(
+    (heal.observation --[[@as table<string, unknown>]]).hp[holder],
+    combatantOf(snapshot, holder).hp,
+    "the heal checkpoint observes the spent berry health"
+  )
+  Assert.isTrue(combatantOf(snapshot, holder).hp > startHp - damage, "the berry restores health")
+  Assert.equal(
+    (combatantOf(snapshot, holder).mon --[[@as table<string, unknown>]]).heldItem,
+    "NONE",
+    "the spent berry leaves the holder"
+  )
+  session:dispose()
+end
+
 -- The toxic count advances exactly once per completed pass: three
 -- quiet turns raise the counter by one each and deal the exact
 -- counter-scaled fraction.

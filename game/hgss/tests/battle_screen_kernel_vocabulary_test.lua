@@ -166,6 +166,23 @@ function T.missed_attack_narrates_a_miss()
   assertNoPlaceholder(timeline, "missed")
 end
 
+function T.immune_strike_announces_the_move_then_the_immunity()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  local immune = event("immune", { target = 3 }, { [1] = 52, [3] = 57 })
+  immune.actors = { { combatant = 1 } }
+  timeline:present(packet(1, { immune }))
+  -- collectMessages errors when the cue player never settles, so a
+  -- stuck immunity line fails here instead of hanging a battle.
+  local messages = collectMessages(timeline)
+  local usedAt = messages:find("used Tackle!", 1, true)
+  local immuneAt = messages:find("affect the wild", 1, true)
+  Assert.notNil(usedAt, "an immune strike announces the move it used: " .. messages)
+  Assert.notNil(immuneAt, "an immune strike narrates the immunity: " .. messages)
+  Assert.isTrue(usedAt < immuneAt, "the move announcement precedes the immunity line: " .. messages)
+  assertNoPlaceholder(timeline, "immune")
+end
+
 function T.status_infliction_narrates_its_condition()
   local timeline = BattleTimeline.new({})
   timeline:reset(openingView())
@@ -239,12 +256,35 @@ function T.refused_actions_narrate_their_source_lines()
   local messages = collectMessages(timeline)
   Assert.isTrue(messages:find("LEAD flinched!", 1, true) ~= nil, "a flinch narrates: " .. messages)
   Assert.isTrue(messages:find("is disabled!", 1, true) ~= nil, "a disabled move narrates: " .. messages)
+  Assert.isTrue(messages:find("Tackle", 1, true) ~= nil, "the refusal names the disabled move: " .. messages)
   Assert.throws(function()
     local unknown = BattleTimeline.new({})
     unknown:reset(openingView())
     unknown:present(packet(1, { event("blocked", { combatant = 1, key = "imaginary" }, { [1] = 52, [3] = 57 }) }))
     drain(unknown)
   end, "an unknown refusal fails instead of narrating nothing")
+end
+
+function T.disable_application_names_the_disabled_move()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  local used = event("move-used", { user = 3, targets = 1 }, { [1] = 52, [3] = 57 })
+  used.cause = { kind = "move", key = "DISABLE", combatant = 3, activation = 3 }
+  used.actors = { { combatant = 3 } }
+  used.targets = { { combatant = 1 } }
+  used.presentation = {
+    operation = {
+      kind = "disable-applied",
+      subject = { combatant = 1, activation = 1 },
+      source = { kind = "move", key = "DISABLE", actor = { combatant = 3, activation = 3 } },
+      move = "TACKLE",
+    },
+  }
+  timeline:present(packet(1, { used }))
+  local messages = collectMessages(timeline)
+  Assert.isTrue(messages:find("used Disable!", 1, true) ~= nil, "Disable announces itself: " .. messages)
+  Assert.isTrue(messages:find("LEAD's Tackle is disabled!", 1, true) ~= nil, "the application names the disabled move: " .. messages)
+  assertNoPlaceholder(timeline, "disable")
 end
 
 function T.turn_end_expiries_narrate_or_stay_silent_by_source()

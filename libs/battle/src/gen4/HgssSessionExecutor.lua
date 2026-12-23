@@ -4112,6 +4112,10 @@ local function answerMidTurnSweep(
   for _, combatantId in ipairs(order) do
     local work = ResidualAnswers.consumable(state, context, health, ceilings, combatantId, sample.typeMap, moveFacts)
     if work ~= nil then
+      -- Commit before emission so each event's checkpoint observes the
+      -- health its own consumable spent, exactly like the timing and
+      -- residual phase passes (a berry eaten here heals visibly).
+      commitTimingHealth(state, health, ceilings)
       for _, event in ipairs(work.events) do
         emitInnateEvent(context, event --[[@as table<string, unknown>]], noBlink)
       end
@@ -6533,8 +6537,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
   --- still translate from the event itself.
   ---@param state table<string, unknown> live battle state under the activity read
   ---@param record table<string, unknown> timing outcome under projection
+  ---@param beforeHealth table<integer, integer>? pre-pass health by combatant, read when the pass already committed
   ---@return table<string, unknown>? detached semantic facts, nil when the outcome carries none
-  local function timingFacts(state, record)
+  local function timingFacts(state, record, beforeHealth)
     local kind = record.kind --[[@as string]]
     local key = record.key
     if type(key) ~= "string" then
@@ -6573,7 +6578,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         return nil
       end
       local operation = { kind = "status-gate", subject = subject, source = source, condition = key, outcome = "hurt" }
-      local before = live.hp
+      local before = beforeHealth ~= nil and beforeHealth[combatant] or live.hp
       local ceiling = live.maxHp
       if type(before) ~= "number" or type(ceiling) ~= "number" then
         return { operation = operation }
@@ -6728,7 +6733,16 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         timing = timing,
       }))
     end
+    -- The pass snapshot rides the tick facts below: committing the
+    -- sampled health before emission lets each event's checkpoint
+    -- observe the health its own pass spent, exactly like damage
+    -- applied through the context before emission.
+    local beforeHealth = {} ---@type table<integer, integer>
+    for combatantId, hp in pairs(sample.health) do
+      beforeHealth[combatantId] = hp
+    end
     local outcome = dispatchOwner:invoke(timing --[[@as string]], context)
+    commitTimingHealth(state, sample.health, sample.ceilings)
     for _, event in
       ipairs(outcome.events --[[@as table<integer, table<string, unknown>>]])
     do
@@ -6742,7 +6756,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           { kind = record.kind },
           copyValue(record),
           nil,
-          timingFacts(state, record)
+          timingFacts(state, record, beforeHealth)
         )
       end
     end
@@ -6759,7 +6773,6 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           sample.typeMap
         )
     end
-    commitTimingHealth(state, sample.health, sample.ceilings)
     sweepExpiredEffects(state)
     sweepFaints(state, order)
     if timing == "entry" then
@@ -9025,6 +9038,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         uproarKind = residualUproarKind,
         resume = resume,
       }, 1)
+      -- Commit the phase health before its events emit so each
+      -- checkpoint observes the damage or recovery its phase spent.
+      commitTimingHealth(state, health, ceilings)
       for _, event in ipairs(outcome.events) do
         local record = event --[[@as table<string, unknown>]]
         if record.kind == "faint" then
@@ -9169,7 +9185,6 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           context:emit(record.kind --[[@as string]], cause, payload, nil, residualFacts)
         end
       end
-      commitTimingHealth(state, health, ceilings)
       sweepFaints(state, turnOrder)
       local children = state.progressionChildren --[[@as table<integer, unknown>]]
       if #children > 0 then

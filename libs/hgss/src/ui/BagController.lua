@@ -571,6 +571,13 @@ function BagController:_visibleState()
   return self._state
 end
 
+-- The first cell of the six-cell page holding one absolute cell.
+---@param absolute integer
+---@return integer
+local function pageStart(absolute)
+  return absolute - (absolute % 6)
+end
+
 -- Clamps the borrowed cursor to the current pocket so it never points past
 -- the last occupied cell and the window always covers the selection.
 function BagController:_reconcile()
@@ -589,23 +596,24 @@ function BagController:_reconcile()
   if start > count - 1 then
     start = count - 1
   end
-  cursor:setScroll(pocket, start - (start % 2))
+  cursor:setScroll(pocket, pageStart(start))
   self:_ensureVisible()
 end
 
--- Slides the window to cover the selected absolute index, one row at a
--- time, so every occupied slot stays reachable in exact item order.
+-- Shows the six-cell page holding the selected absolute index. Pages
+-- are whole windows (the page indicator counts them), so the window
+-- never rests between pages: edge motion turns a page instead of
+-- sliding the list by a row.
 function BagController:_ensureVisible()
   local pocket = self:_pocket()
   local cursor = self._cursor
-  local selected = cursor:position(pocket)
-  local start = cursor:scroll(pocket)
-  while selected < start do
-    start = start - 2
+  local count = self:_count()
+  if count == 0 then
+    cursor:setScroll(pocket, 0)
+    return
   end
-  while selected >= start + 6 do
-    start = start + 2
-  end
+  local selected = math.min(cursor:position(pocket), count - 1)
+  local start = pageStart(selected)
   if start ~= cursor:scroll(pocket) then
     cursor:setScroll(pocket, start)
   end
@@ -631,33 +639,54 @@ function BagController:_enterPocket(pocketKey)
   -- Focus is caller-owned; do not mutate self._focusNode here.
 end
 
--- The logical browse grid covers the six currently visible cells and
--- otherwise pads occupied items to a complete two-column row, so a
--- visible trailing cell can own focus without inventing inventory.
+-- The logical browse grid is page-shaped: every cell of every page,
+-- including the trailing empty cells of a partial last page, can own
+-- focus without inventing inventory, so the count rounds up to whole
+-- six-cell pages (and never below one page).
 ---@return integer
 function BagController:_logicalSlotCount()
-  local padded = math.max(6, math.ceil(self:_count() / 2) * 2)
-  local start = assert(self._view.visibleStart, "the bag view needs its visible window start")
-  return math.max(padded, start + 6)
+  local count = self:_count()
+  if count == 0 then
+    return 6
+  end
+  return pageStart(count - 1) + 6
 end
 
 -- Builds the ephemeral browse graph over the current pocket, item count,
 -- tab order, and remembered cell. Grid adjacency is absolute: same-row
--- siblings sideways (missing neighbors stay put, never wrap), two cells
--- vertically, the top row up to the active-pocket tab, and the last
--- logical row down to Cancel. Tabs wrap through the pocket order and
--- travel vertically back to the remembered cell, as does Cancel upward.
+-- siblings sideways, two cells vertically, and the horizontal page edges
+-- turn the page (BagApp nav table: LEFT from the left column presses
+-- PREV_PAGE, RIGHT from the right column presses NEXT_PAGE, wrapping
+-- around the pocket) instead of sliding the window by a row. The top
+-- row goes up to the active-pocket tab on every page (BAG_NAV_UP to
+-- CURRENT_POCKET), and the last logical row goes down to Cancel.
+-- Tabs wrap through the pocket order and travel vertically back to the
+-- remembered cell, as does Cancel upward.
 ---@return table<string, table<string, string[]>>
 function BagController:_browseGraph()
   local pocket = self:_pocket()
   local slotCount = self:_logicalSlotCount()
   local remembered = slotNode(self._lastSlot)
   local graph = {}
+  local lastPageStart = pageStart(slotCount - 1)
   for absolute = 0, slotCount - 1 do
     local id = slotNode(absolute)
-    local left = absolute % 2 == 1 and { slotNode(absolute - 1) } or {}
-    local right = absolute % 2 == 0 and absolute + 1 < slotCount and { slotNode(absolute + 1) } or {}
-    local up = absolute - 2 >= 0 and { slotNode(absolute - 2) } or { tabNode(pocket) }
+    local slotInPage = absolute % 6
+    local start = absolute - slotInPage
+    local left, right
+    if absolute % 2 == 1 then
+      left = { slotNode(absolute - 1) }
+    else
+      local previousStart = start > 0 and start - 6 or lastPageStart
+      left = { slotNode(previousStart + slotInPage) }
+    end
+    if absolute % 2 == 0 then
+      right = absolute + 1 < slotCount and { slotNode(absolute + 1) } or {}
+    else
+      local nextStart = start + 6 <= lastPageStart and start + 6 or 0
+      right = { slotNode(nextStart + slotInPage) }
+    end
+    local up = slotInPage >= 2 and { slotNode(absolute - 2) } or { tabNode(pocket) }
     local down = absolute + 2 < slotCount and { slotNode(absolute + 2) } or { CANCEL_NODE }
     graph[id] = { up = up, down = down, left = left, right = right }
   end
@@ -731,9 +760,9 @@ function BagController:_reconcileBrowseSelection()
   self:_refresh()
 end
 
--- Focuses one absolute grid cell: the window slides in row steps until the
--- cell is visible, an occupied cell also becomes the borrowed selection,
--- and an empty cell leaves the borrowed cursor alone. Requests past the
+-- Focuses one absolute grid cell: the window shows the cell's whole
+-- page, an occupied cell also becomes the borrowed selection, and an
+-- empty cell leaves the borrowed cursor alone. Requests past the
 -- logical grid clamp to its last cell, so a tap beyond the padded row can
 -- never produce a node the graph does not know.
 ---@param absolute integer
@@ -744,13 +773,7 @@ function BagController:_focusSlot(absolute)
   self._focusNode = slotNode(clamped)
   self._lastSlot = clamped
   local cursor = self._cursor
-  local start = cursor:scroll(pocket)
-  while clamped < start do
-    start = start - 2
-  end
-  while clamped >= start + 6 do
-    start = start + 2
-  end
+  local start = pageStart(clamped)
   if start ~= cursor:scroll(pocket) then
     cursor:setScroll(pocket, start)
   end
@@ -789,9 +812,14 @@ function BagController:_move(direction)
     "unknown UI direction"
   )
   self:_normalizeFocus()
+  local before = parseSlot(self._focusNode)
   local target = FocusGraph.move(self:_browseGraph(), self._focusNode, direction)
   assert(type(target) == "string", "bag browse nodes are string ids")
   self:_applyFocusNode(target)
+  local after = parseSlot(target)
+  if before ~= nil and after ~= nil and pageStart(before) ~= pageStart(after) then
+    self:_play(EFFECT.select)
+  end
 end
 
 -- The focused absolute cell while plain browsing, or nil on tabs/Cancel.
@@ -2061,6 +2089,9 @@ function BagController:_info()
   end
 end
 
+-- Turns one whole page inside the pocket and voices the turn once,
+-- wrapping around the pocket exactly like BagApp_State_ChangePage.
+-- Browse focus keeps its slot within the page.
 ---@param page integer -1 for previous, 1 for next
 function BagController:_page(page)
   local count = self:_count()
@@ -2069,16 +2100,24 @@ function BagController:_page(page)
   end
   local pocket = self:_pocket()
   local cursor = self._cursor
-  local start = cursor:scroll(pocket) + page * 6
-  local maxStart = count - 1
-  start = math.min(math.max(start, 0), maxStart)
-  cursor:setScroll(pocket, start - (start % 2))
-  cursor:setPosition(pocket, cursor:scroll(pocket))
+  local before = cursor:scroll(pocket)
+  local lastStart = pageStart(count - 1)
+  local start = before + page * 6
+  if start > lastStart then
+    start = 0
+  elseif start < 0 then
+    start = lastStart
+  end
+  if start == before then
+    return
+  end
+  cursor:setScroll(pocket, start)
+  self:_play(EFFECT.select)
+  local focused = parseSlot(self._focusNode)
+  local offset = focused ~= nil and focused % 6 or 0
+  self:_applyFocusNode(slotNode(start + offset))
   self:_ensureVisible()
   self:_refresh()
-  -- Paging carries browse focus with the window to its top-left cell.
-  self._focusNode = slotNode(cursor:scroll(pocket))
-  self._lastSlot = cursor:scroll(pocket)
 end
 
 ---@param a table<string, unknown>?

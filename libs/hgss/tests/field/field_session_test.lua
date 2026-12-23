@@ -7346,6 +7346,29 @@ function T.trainer_sight_yields_to_eligible_on_frame_script()
   Assert.equal(sightCalls2, 1, "sight claims the tick the frame script refused")
 end
 
+-- A mid-step player (walking or jumping, as a rider crossing a sight ray
+-- at speed) is never sight-claimed before the movement update: the script
+-- lock would freeze the in-flight step with locomotion still active, and
+-- the trainer approach waits on that locomotion ending. The completed-step
+-- claim owns the arrival tile instead, where the step has settled idle.
+function T.trainer_sight_never_claims_a_mid_step_player_before_its_arrival()
+  for _, motion in ipairs({ "walking", "jumping" }) do
+    local player = defaultPlayer()
+    player.motion = motion
+    local session = FieldSession.new(baseOptions({ player = player }))
+    local sightCalls = 0
+    session:setTrainerSightClaim(function()
+      sightCalls = sightCalls + 1
+      return true
+    end)
+    session:updateFixed({})
+    Assert.equal(sightCalls, 0, "sight does not claim while " .. motion .. " is in flight")
+    player.motion = "idle"
+    session:updateFixed({})
+    Assert.equal(sightCalls, 1, "sight claims once the player settles " .. motion)
+  end
+end
+
 -- Retail ordinary-input priority: trainer sight beats fresh lower-priority
 -- edges (Start menu, registered item, incoming call) on the same tick.
 -- Sight runs after active-owner gates and the settled boundary but before

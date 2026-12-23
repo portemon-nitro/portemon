@@ -2834,13 +2834,17 @@ local function drawKeypadCursor(graphics, assets, view, layout, regions)
   if view.cursorVisible ~= true or type(view.selection) ~= "string" then
     return
   end
-  -- The Shift, use-next, and capture-nickname prompts track Yes/No while the source
-  -- two-option planes name their confirm/back cells: resolve the answer
-  -- onto its cell.
+  -- The Shift, use-next, learn-confirm, and capture-nickname prompts track
+  -- Yes/No while the source two-option planes name their confirm/back
+  -- cells: resolve the answer onto its cell.
   local wanted = view.selection
   if
-    (view.mode == "shift" or view.mode == "use-next" or (view.mode == "outcome" and view.completionQuestion == true))
-    and type(wanted) == "string"
+    (
+      view.mode == "shift"
+      or view.mode == "use-next"
+      or view.mode == "confirm"
+      or (view.mode == "outcome" and view.completionQuestion == true)
+    ) and type(wanted) == "string"
   then
     wanted = wanted == "yes" and "confirm" or wanted == "no" and "back" or wanted
   end

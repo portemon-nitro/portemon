@@ -1912,6 +1912,66 @@ function T.menu_and_mapped_release_agree_on_removal_cancel_and_stale()
   armed:dispose()
 end
 
+-- A finished release never leaves the cursor on its closed menu row:
+-- a removal resumes browse on the released cell, so the next A press
+-- opens the next occupant's list; a mon that came back returns to the
+-- action list it was released from.
+function T.finished_release_restores_browse_or_return_menu_input()
+  local function settleAll(state)
+    confirmReleaseYes(state)
+    local check = state:status().releaseCheck
+    local ticks = 1
+    while check.outcome == "pending" do
+      state:updateFixed({})
+      ticks = ticks + 1
+      check = state:status().releaseCheck
+      Assert.isTrue(ticks < 10000, "removal scan completes")
+    end
+    return acknowledgeReleaseMessages(state) or check
+  end
+
+  local boxedMons = releaseService()
+  local boxedFactory = CatalogFixture.makeFactory(0x77CC, boxedMons:catalog())
+  local boxed = boxedFactory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))
+  local stored = assert(boxedMons:preparePcChanges({
+    partyRevision = boxedMons:partyRevision(),
+    boxRevision = boxedMons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = boxed } } }))
+  stored.publish()
+  local removed = PcStorageState.new(openOptions(boxedMons, 2, "wide"))
+  removed:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 0 } } })
+  removed:updateFixed({ { type = "confirm" } })
+  removed:updateFixed({ { type = "action", action = "release" } })
+  Assert.equal(settleAll(removed).outcome, "removed")
+  Assert.isNil(boxedMons:boxMon(0, 0), "the boxed mon leaves its cell")
+  Assert.equal(removed:status().phase, "browse", "a removal returns to browse input")
+  Assert.deepEqual(removed:status().focus, { domain = "box", slot = 0 }, "the cursor returns to the released cell")
+  Assert.equal(removed._grid:current().kind, "box", "the cursor sits on the released cell, not the closed menu row")
+  removed:updateFixed({ { type = "confirm" } })
+  Assert.isTrue(removed:isActive(), "A after the removal never closes or breaks Storage")
+  Assert.isNil(removed:status().menu, "A on the emptied cell opens no list")
+  removed:dispose()
+
+  -- Slot-reversed custody: Fly is the first release-check move and no
+  -- other mon knows it, so the mon comes back instead of leaving.
+  local returnedMons = releaseService("surf")
+  returnedMons:setMove(0, 1, "TACKLE")
+  returnedMons:setMove(0, 0, "FLY")
+  returnedMons:setMove(0, 1, "SURF")
+  local returned = PcStorageState.new(openOptions(returnedMons, 2, "wide"))
+  returned:updateFixed({ { type = "party" } })
+  returned:updateFixed({ { type = "confirm" } })
+  returned:updateFixed({ { type = "action", action = "release" } })
+  Assert.equal(settleAll(returned).outcome, "returned")
+  Assert.deepEqual(
+    returned:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "a returned mon brings its action list back"
+  )
+  Assert.equal(returned:status().menu.selected, 5, "the restored list keeps the RELEASE row")
+  returned:dispose()
+end
+
 -- Settles an armed confirmation through the bounded fixed-tick scan and
 -- returns the terminal check with its tick count and tick budget.
 local function settleArmedRelease(state)
@@ -4661,6 +4721,83 @@ function T.item_results_print_the_source_took_and_held_lines()
   message = taking:_view().message
   Assert.equal(message.id, 15, "taking prints Took the ...")
   taking:dispose()
+end
+
+function T.boxed_take_item_restores_input_after_cancel_and_putaway()
+  local mons = monService()
+  local factory = CatalogFixture.makeFactory(0x77CC, mons:catalog())
+  local boxed = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))
+  boxed.heldItem = "POTION"
+  local stored = assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = boxed } } }))
+  stored.publish()
+
+  -- Item mode BAG: cancelling the put-away prompt restores the BAG list and
+  -- its held item; confirming it puts the item away and returns to browse
+  -- input on the same cell, so the next A press opens the give list instead
+  -- of acting on the closed menu row.
+  local options = openOptions(mons, 3, "wide")
+  local take = PcStorageState.new(options)
+  take:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 0 } } })
+  take:updateFixed({ { type = "confirm" } })
+  Assert.equal(take:status().menu.actions[1], "bagItem", "a mon holding an item offers BAG")
+  take:updateFixed({ { type = "confirm" } })
+  Assert.equal(take:_view().message.id, 26, "putting an item away asks first")
+  take:updateFixed({ { type = "cancel" } })
+  Assert.equal(assert(mons:boxMon(0, 0)).heldItem, "POTION", "cancelling keeps the held item")
+  Assert.equal(options.bag:quantity("POTION"), 0, "cancelling moves nothing to the Bag")
+  Assert.equal(take:status().menu.actions[1], "bagItem", "cancelling returns to the BAG list")
+  Assert.notNil(take:status().carry, "cancelling restores the held-item selection")
+  take:updateFixed({ { type = "confirm" } })
+  Assert.equal(take:_view().message.id, 26, "the restored BAG row asks again")
+  take:updateFixed({ { type = "confirm" } })
+  Assert.equal(take:_view().message.id, 27, "putting away prints Placed ... in the Bag.")
+  Assert.equal(assert(mons:boxMon(0, 0)).heldItem, "NONE", "the item leaves the mon")
+  Assert.equal(options.bag:quantity("POTION"), 1, "the item lands in the Bag")
+  Assert.equal(take:status().phase, "browse", "a put-away returns to box browse input")
+  Assert.deepEqual(take:status().focus, { domain = "box", slot = 0 }, "the cursor returns to the mon's cell")
+  Assert.equal(take._grid:layoutName(), "item", "the browse grid is restored after the put-away")
+  Assert.equal(take._grid:current().kind, "box", "the cursor sits on the mon's cell, not the closed menu row")
+  take:updateFixed({ { type = "confirm" } })
+  Assert.isTrue(take:isActive(), "A after the result never closes or breaks Storage")
+  Assert.deepEqual(take:status().menu.actions, { "giveItem" }, "A on the cell opens the give list for the now-empty hand")
+  take:dispose()
+
+  -- Move mode HELD ITEMS: confirming the take returns to the action list on
+  -- the HELD ITEMS row, matching the other menu actions.
+  local second = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))
+  second.heldItem = "SITRUS_BERRY"
+  local storedSecond = assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 1, mon = second } } }))
+  storedSecond.publish()
+  local moveOptions = openOptions(mons, 2, "wide")
+  local move = PcStorageState.new(moveOptions)
+  move:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 1 } } })
+  move:updateFixed({ { type = "confirm" } })
+  move:updateFixed({ { type = "navigate", direction = "down" } })
+  move:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(move:status().menu.actions[move:status().menu.selected], "heldItems", "the cursor reaches HELD ITEMS")
+  move:updateFixed({ { type = "confirm" } })
+  Assert.equal(move:_view().message.id, 23, "taking asks Take this ...?")
+  move:updateFixed({ { type = "cancel" } })
+  Assert.deepEqual(move:status().menu.actions, { "move", "summary", "heldItems", "markings", "release" }, "cancelling the take returns to the action list")
+  Assert.equal(move:status().menu.selected, 3, "the restored list keeps the HELD ITEMS row")
+  Assert.equal(assert(mons:boxMon(0, 1)).heldItem, "SITRUS_BERRY", "cancelling keeps the held item")
+  move:updateFixed({ { type = "confirm" } })
+  move:updateFixed({ { type = "confirm" } })
+  Assert.equal(move:_view().message.id, 15, "taking prints Took the ...")
+  Assert.equal(assert(mons:boxMon(0, 1)).heldItem, "NONE", "the item leaves the mon")
+  Assert.equal(moveOptions.bag:quantity("SITRUS_BERRY"), 1, "the item lands in the Bag")
+  Assert.equal(move:status().menu.actions[move:status().menu.selected], "heldItems", "a confirmed take returns to the action list")
+  move:updateFixed({ { type = "cancel" } })
+  Assert.isTrue(move:isActive(), "B after the result never closes Storage")
+  Assert.equal(move:status().phase, "browse", "cancelling the returned list closes it to browse")
+  Assert.deepEqual(move:status().focus, { domain = "box", slot = 1 }, "the cursor returns to the mon's cell")
+  move:dispose()
 end
 
 function T.drag_hints_follow_the_source_guards()

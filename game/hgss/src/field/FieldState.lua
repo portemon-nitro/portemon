@@ -2274,10 +2274,51 @@ function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
   end
 end
 
--- The source money box paints its own 10x4-tile window at the source tile
--- position on the main display. The second row is the balance captured by the
--- last show/update, so hiding the window clears it by itself without a
--- retained graphics handle.
+-- One framed field-attached currency indicator: the caller's content box
+-- sits inside the shared symmetric application/menu frame at the native
+-- top-left corner (the frame reserves its exterior insets outside the
+-- content box, so anchoring at those insets places the content there).
+-- The content box fills with the field window background before the
+-- border paints, and the caller's rows draw inside it. The money box,
+-- the game-corner coin counter, and every other points row share this
+-- one position and frame; the script tile coordinates a box opened at
+-- stay snapshot facts, not draw positions.
+---@param resources FieldPresentationResources
+---@param width integer content width in logical pixels
+---@param height integer content height in logical pixels
+---@param drawContent fun(box: { x: integer, y: integer, width: integer, height: integer })
+function FieldState:_drawIndicatorBox(resources, width, height, drawContent)
+  local runtime = assert(self.runtime, "field presentation needs its runtime")
+  local windowRenderer = resources.windowRenderer
+  local textRenderer = resources.textRenderer
+  if windowRenderer == nil or textRenderer == nil then
+    return
+  end
+  local viewport = assert(runtime.viewport, "field presentation needs its viewport")
+  local placement = assert(
+    runtime:fieldUiPlacement(
+      assert(viewport.referenceFrame, "the indicator draws in the canonical field frame"),
+      NativeDisplay.WIDTH,
+      NativeDisplay.HEIGHT
+    ),
+    "the indicator needs its resolved interface placement"
+  )
+  local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
+  local insets = ApplicationLayout.applicationFrameInsets()
+  local box = { x = insets.left, y = insets.top, width = width, height = height }
+  local background = textRenderer:windowBackgroundColor()
+  local lg = love.graphics
+  LogicalSurface.draw(lg, placement, function()
+    lg.setColor(background[1], background[2], background[3], background[4] or 1)
+    lg.rectangle("fill", box.x, box.y, box.width, box.height)
+    windowRenderer:drawApplicationFrame(box, frameIndex)
+    drawContent(box)
+  end)
+end
+
+-- The money box paints its 10x4-tile content (label row over the balance
+-- row captured by the last show/update) as one framed indicator, so
+-- hiding the window clears it by itself without a retained handle.
 ---@param resources FieldPresentationResources
 function FieldState:_drawMoneyBox(resources)
   local runtime = assert(self.runtime, "field presentation needs its runtime")
@@ -2289,44 +2330,22 @@ function FieldState:_drawMoneyBox(resources)
   if not snapshot.visible then
     return
   end
-  local windowRenderer = resources.windowRenderer
   local textRenderer = resources.textRenderer
-  if windowRenderer == nil or textRenderer == nil then
+  if textRenderer == nil then
     return
   end
-  local tileX = assert(snapshot.tileX, "an open money box carries its source column")
-  local tileY = assert(snapshot.tileY, "an open money box carries its source row")
   local label = assert(snapshot.label, "an open money box carries its label row")
   local valueText = assert(snapshot.valueText, "an open money box carries its value row")
-  local viewport = assert(runtime.viewport, "field presentation needs its viewport")
-  -- The money box shares the floor window's main-display placement, so its
-  -- source tile coordinates land on the source field tiles at any scale.
-  local placement = assert(
-    runtime:fieldUiPlacement(
-      assert(viewport.referenceFrame, "the money box draws in the canonical field frame"),
-      NativeDisplay.WIDTH,
-      NativeDisplay.HEIGHT
-    ),
-    "the money box needs its resolved interface placement"
-  )
-  local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
-  local box = { x = tileX * 8, y = tileY * 8, width = FieldMoneyBox.WIDTH, height = FieldMoneyBox.HEIGHT }
   local valueWidth = textRenderer:textWidth(valueText) or 0
-  local background = textRenderer:windowBackgroundColor()
-  local lg = love.graphics
-  LogicalSurface.draw(lg, placement, function()
-    windowRenderer:drawWindow(box, frameIndex, background)
+  self:_drawIndicatorBox(resources, FieldMoneyBox.WIDTH, FieldMoneyBox.HEIGHT, function(box)
     textRenderer:drawText(label, box.x, box.y)
     textRenderer:drawText(valueText, box.x + FieldMoneyBox.WIDTH - valueWidth, box.y + FieldMoneyBox.MONEY_ROW_Y)
   end)
 end
 
--- The points window paints its 10x2-tile content row inside the shared
--- symmetric application/menu frame at the native top-left corner: the frame
--- reserves its exterior insets outside the content box, so anchoring the
--- framed box at (0, 0) places the content at those insets. The one row is the
--- expanded message the last show/update captured, right-aligned inside the
--- frame (PointsBox_Update draws `80 - width`).
+-- The points window paints its one 10x2-tile content row (the expanded
+-- message the last show/update captured, right-aligned inside the frame;
+-- PointsBox_Update draws `80 - width`) as the same framed indicator.
 ---@param resources FieldPresentationResources
 function FieldState:_drawPointsBox(resources)
   local runtime = assert(self.runtime, "field presentation needs its runtime")
@@ -2338,36 +2357,13 @@ function FieldState:_drawPointsBox(resources)
   if not snapshot.visible then
     return
   end
-  local windowRenderer = resources.windowRenderer
   local textRenderer = resources.textRenderer
-  if windowRenderer == nil or textRenderer == nil then
+  if textRenderer == nil then
     return
   end
   local text = assert(snapshot.text, "an open points window carries its value row")
-  local viewport = assert(runtime.viewport, "field presentation needs its viewport")
-  local placement = assert(
-    runtime:fieldUiPlacement(
-      assert(viewport.referenceFrame, "the points window draws in the canonical field frame"),
-      NativeDisplay.WIDTH,
-      NativeDisplay.HEIGHT
-    ),
-    "the points window needs its resolved interface placement"
-  )
-  local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
-  local insets = ApplicationLayout.applicationFrameInsets()
-  local box = {
-    x = insets.left,
-    y = insets.top,
-    width = FieldPointsBox.WIDTH,
-    height = FieldPointsBox.HEIGHT,
-  }
   local textWidth = textRenderer:textWidth(text) or 0
-  local background = textRenderer:windowBackgroundColor()
-  local lg = love.graphics
-  LogicalSurface.draw(lg, placement, function()
-    lg.setColor(background[1], background[2], background[3], background[4] or 1)
-    lg.rectangle("fill", box.x, box.y, box.width, box.height)
-    windowRenderer:drawApplicationFrame(box, frameIndex)
+  self:_drawIndicatorBox(resources, FieldPointsBox.WIDTH, FieldPointsBox.HEIGHT, function(box)
     textRenderer:drawText(text, box.x + FieldPointsBox.WIDTH - textWidth, box.y)
   end)
 end

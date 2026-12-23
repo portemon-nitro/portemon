@@ -1392,10 +1392,11 @@ local function standardMenuBegin(ins)
     messageSource = "standard",
     initialCursor = Operands.operandValue(ins.operands[3]),
     cancellable = Operands.operandValue(ins.operands[4]) ~= 0,
-    -- The source B-cancel result as the engine stores it: the unsigned
-    -- halfword behind the source -2 sentinel, matching the decoded
-    -- comparison literals exactly.
-    cancelValue = 0xFFFE,
+    -- Only the multichoice family carries the source B-cancel result (the
+    -- unsigned halfword behind the -2 sentinel). The list family has no
+    -- cancellation value: B selects its last row at runtime, which the
+    -- menu host resolves when no value is carried here.
+    cancelValue = multichoice and 0xFFFE or nil,
     result = Operands.varRef(ins.operands[5]),
   }
 end
@@ -1411,10 +1412,11 @@ local function scriptMenuBegin(ins, memberIr)
     messageSource = { kind = "script", bank = memberIr.messageBank },
     initialCursor = Operands.operandValue(ins.operands[3]),
     cancellable = Operands.operandValue(ins.operands[4]) ~= 0,
-    -- The source B-cancel result as the engine stores it: the unsigned
-    -- halfword behind the source -2 sentinel, matching the decoded
-    -- comparison literals exactly.
-    cancelValue = 0xFFFE,
+    -- Only the multichoice family carries the source B-cancel result (the
+    -- unsigned halfword behind the -2 sentinel). The list family has no
+    -- cancellation value: B selects its last row at runtime, which the
+    -- menu host resolves when no value is carried here.
+    cancelValue = multichoice and 0xFFFE or nil,
     result = Operands.varRef(ins.operands[5]),
   }
 end

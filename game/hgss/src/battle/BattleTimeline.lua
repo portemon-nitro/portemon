@@ -4254,7 +4254,31 @@ local function translateAvoided(self, event)
   enqueueMessage(self, messageText(self, "battle/narration/avoided/" .. variant, { name }), false, 30, true)
 end
 
-local function translateImmune(self, event)
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+---@param _packet table<string, unknown> delivery carrying launch identity and event-time views
+---@param narrated table<string, boolean>? attack keys already narrated in this delivery
+local function translateImmune(self, event, _packet, narrated)
+  local _ = _packet
+  -- The attack announces before the immunity line, exactly like a miss
+  -- or a refused move: skip only when a use event already voiced the
+  -- same attack in this delivery.
+  local moveKey = explicitMove(event)
+  local announcePayload = event.payload --[[@as table<string, unknown>]]
+  local user = explicitActor(event)
+  if user == nil and type(announcePayload.user) == "number" then
+    user = announcePayload.user --[[@as integer]]
+  end
+  if user == nil then
+    user = moveOwner(self, moveKey)
+  end
+  local narrationKey = user ~= nil and BattlePresentationFlow.attackKey(user, moveKey) or nil
+  if narrated == nil or narrationKey == nil or narrated[narrationKey] ~= true then
+    translateMoveUsed(self, event, 30, true)
+    if narrated ~= nil and narrationKey ~= nil then
+      narrated[narrationKey] = true
+    end
+  end
   local payload = event.payload --[[@as table<string, unknown>]]
   local target = type(payload.target) == "number" and payload.target or explicitTarget(event)
   local address = target ~= nil and self._addressing[target] or "own"
@@ -6168,6 +6192,28 @@ local function translateOther(self, event, packet, narrated)
       narrated[BattlePresentationFlow.attackKey(user, explicitMove(event))] = true
     end
     enqueueNativeEffect(self, event, packet)
+    -- The Disable application line (subscript_0071_Disabled) names the
+    -- move the animation just took away, behind the drained visual.
+    local presentation = event.presentation
+    local operation = type(presentation) == "table" and presentation.operation or nil
+    if type(operation) == "table" and operation.kind == "disable-applied" then
+      local subject = (operation.subject --[[@as table<string, unknown>]]).combatant
+      assert(type(subject) == "number", "disable applications name their battler")
+      subject = subject --[[@as integer]]
+      assert(type(operation.move) == "string", "disable applications name their disabled move")
+      local address = self._addressing[subject] or "own"
+      local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+      enqueueMessage(
+        self,
+        messageText(self, "battle/narration/blocked/disable/" .. side, {
+          combatName(self, subject),
+          moveName(self, subject, operation.move --[[@as string]]),
+        }),
+        false,
+        30,
+        true
+      )
+    end
     return
   end
   if kind == "transformed" then
@@ -6294,7 +6340,7 @@ local function translateOther(self, event, packet, narrated)
   if translate == nil then
     error("unrepresentable effect: " .. kind, 0)
   end
-  translate(self, event, packet)
+  translate(self, event, packet, narrated)
   enqueueNativeEffect(self, event, packet, function(request)
     return not isBeforeStage(request)
   end)

@@ -538,16 +538,14 @@ local function resolveTextValue(
     assert(type(name) == "string", "map name section has no generated display name")
     return FieldMessageProvider.asciiGlyphTokens(name, fontDef)
   elseif kind == "integer" then
-    if value == nil or type(value) ~= "table" or value.value ~= "var" then
+    -- The integer operand is a ScriptGetVar result: a variable reference
+    -- reads the world state, while an immediate operand (ScrCmd_BufferInteger
+    -- with a literal, like a prize tier) already carries its digits.
+    local number = evaluateTextOperand(value, world)
+    if type(number) ~= "number" then
       return nil
     end
-    if world == nil or world.getVar == nil then
-      local context = { kind = kind, value = value }
-      ---@cast context Errors.Context
-      Errors.raise(ScriptErrors.SCRIPT_SERVICE_MISSING, "integer text values require the world state", context)
-    end
-    local worldState = world --[[@as { getVar: fun(self: table, id: unknown): unknown }]]
-    return FieldMessageProvider.asciiGlyphTokens(formatIntegerText(worldState:getVar(value.id), descriptor), fontDef)
+    return FieldMessageProvider.asciiGlyphTokens(formatIntegerText(number, descriptor), fontDef)
   elseif kind == "trainer_class_name" then
     return trainerClassGlyphs(provider, evaluateTextOperand(value, world), TRAINER_CLASS_BANK_ID, fontDef, false)
   elseif kind == "trainer_class_name_indefinite" then

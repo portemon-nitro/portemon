@@ -10880,6 +10880,108 @@ function T.own_tempo_prevents_confusion_from_confuse_ray()
   session:dispose()
 end
 
+-- Disable names the move it just took away on its own application, and
+-- the later refusal of that same move names it again.
+function T.disable_names_its_move_at_application_and_refusal()
+  local striker = singleMoveCombatant(1, 11, "EEVEE", "TACKLE")
+  local defender = singleMoveCombatant(2, 23, "CHIKORITA", "DISABLE")
+  local moveFacts = {
+    DISABLE = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 950,
+      effect = 0,
+    },
+    TACKLE = strikeFacts(0, "normal", 1),
+    STRUGGLE = struggleFacts(),
+  }
+  local species = typedSpeciesFacts({
+    { species = "EEVEE", types = { "normal" } },
+    { species = "CHIKORITA", types = { "grass" } },
+  })
+  local session = projectionDuel(striker, defender, moveFacts, species, NATIVE_SEED)
+  local turn1 = playOpeningTurn(session)
+  local appliedMove = nil
+  local appliedTarget = nil
+  for _, event in ipairs(turn1) do
+    local presentation = event.presentation
+    local operation = type(presentation) == "table" and presentation.operation or nil
+    if type(operation) == "table" and operation.kind == "disable-applied" then
+      appliedMove = operation.move
+      appliedTarget = operation.subject.combatant
+    end
+  end
+  Assert.equal(appliedTarget, 1, "the application names the disabled battler")
+  Assert.equal(appliedMove, "TACKLE", "the application names the disabled move")
+  local turn2 = playOpeningTurn(session)
+  local blockedMove = nil
+  for _, event in ipairs(turn2) do
+    if event.kind == "blocked" and event.payload.key == "disable" then
+      blockedMove = event.payload.move
+    end
+  end
+  Assert.equal(blockedMove, "TACKLE", "the refusal names the disabled move")
+  session:dispose()
+end
+
+-- A confusion self-hit spends health through the whole session timing
+-- pass: the committed capture and the tick's event-time checkpoint agree
+-- on the post-hit health, so presentation drains to the damaged value
+-- instead of reconciling a stale bar later.
+function T.confusion_self_hit_damages_through_the_session()
+  local found = nil
+  for seed = 1, 64 do
+    local striker = singleMoveCombatant(1, 11, "CHIKORITA", "CONFUSE_RAY")
+    local defender = singleMoveCombatant(2, 23, "EEVEE", "TACKLE")
+    local moveFacts = {
+      CONFUSE_RAY = {
+        power = 0,
+        accuracy = 0,
+        category = "other",
+        moveType = "ghost",
+        priority = 0,
+        nativeId = 933,
+        effect = 0,
+      },
+      TACKLE = strikeFacts(0, "normal", 1),
+      STRUGGLE = struggleFacts(),
+    }
+    local species = typedSpeciesFacts({
+      { species = "CHIKORITA", types = { "grass" } },
+      { species = "EEVEE", types = { "normal" } },
+    })
+    local session = projectionDuel(striker, defender, moveFacts, species, seed)
+    playOpeningTurn(session)
+    local before = session:capture().combatants[2].hp
+    local events = playOpeningTurn(session)
+    local tick = nil
+    for _, event in ipairs(events) do
+      if event.kind == "tick" and event.payload.key == "confusion" then
+        tick = event
+      end
+    end
+    if tick ~= nil then
+      found = {
+        session = session,
+        tick = tick,
+        before = before,
+        after = session:capture().combatants[2].hp,
+      }
+      break
+    end
+    session:dispose()
+  end
+  Assert.notNil(found, "a searched seed lands a confusion self-hit")
+  local amount = found.tick.payload.amount
+  Assert.isTrue(amount > 0, "the self-hit carries positive damage")
+  Assert.equal(found.after, found.before - amount, "the committed capture spends the self-hit health")
+  Assert.equal(found.tick.observation.hp[2], found.after, "the tick checkpoint observes the spent health")
+  found.session:dispose()
+end
+
 -- Liquid Ooze redirects Leech Seed's recovery into indirect damage, and
 -- Magic Guard on the source suppresses that backfire.
 function T.liquid_ooze_turns_leech_seed_recovery_into_damage()

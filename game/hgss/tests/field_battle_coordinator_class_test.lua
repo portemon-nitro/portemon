@@ -50,6 +50,44 @@ function T.string_trainer_classes_keep_their_names()
   Assert.equal(context.trainerClass, "LEADER_FALKNER", "named classes keep their semantic key")
 end
 
+-- Scripted static encounters (the Squirt Bottle Sudowoodo) author their
+-- species as the native numeric identity: the captured context resolves
+-- it through the mon catalog exactly like scenario materialization, so
+-- wild selection reads the living species instead of a raw number.
+function T.numeric_wild_species_resolve_to_their_names_for_selection()
+  local owner = FieldBattleCoordinator.new({
+    playerData = { profile = { gender = 0 } },
+    monCatalog = {
+      speciesKeyByNativeId = function(_, nativeId)
+        return nativeId == 185 and "SUDOWOODO" or nil
+      end,
+    },
+  })
+  local environment = { time = "day", terrain = "plain", hour = 12 }
+  local context = owner:_captureTransitionContext(
+    { kind = "wild", payload = { species = 185, level = 20, args = { 0 } } },
+    environment
+  )
+  Assert.equal(context.wildSpecies, "SUDOWOODO", "a numeric scripted species reads as its living name")
+  Assert.isFalse(context.wildSetupFallback, "a resolved scripted species is no setup fallback")
+  local descriptor = owner:_captureTransitionContext(
+    { kind = "wild", payload = { mon = { species = 185, level = 20 } } },
+    environment
+  )
+  Assert.equal(descriptor.wildSpecies, "SUDOWOODO", "a numeric descriptor species reads as its living name")
+  local named = owner:_captureTransitionContext(
+    { kind = "wild", payload = { species = "HO_OH", level = 45 } },
+    environment
+  )
+  Assert.equal(named.wildSpecies, "HO_OH", "a named species rides the context untouched")
+  local unknown = owner:_captureTransitionContext(
+    { kind = "wild", payload = { species = 9999, level = 20 } },
+    environment
+  )
+  Assert.isNil(unknown.wildSpecies, "an unknown numeric species is never fabricated into a name")
+  Assert.isTrue(unknown.wildSetupFallback, "an unresolved species keeps the explicit fallback")
+end
+
 function T.missing_trainers_still_fail_loudly()
   Assert.throws(function()
     capture(66, 404)

@@ -1680,6 +1680,10 @@ local function drawInfoArt(self, view, resources, panels, showMoves, showItem)
     if okIcons and type(icons) == "table" and type(icons.types) == "table" then
       local limit = math.min(2, #info.types)
       for index = 1, limit do
+        -- A mono-type form carries its type in both slots; it draws one icon.
+        if index > 1 and info.types[index] == info.types[1] then
+          break
+        end
         local visual = icons.types[info.types[index]]
         local anchor = PcStorageGeometry.INFO_TYPE_ICONS and PcStorageGeometry.INFO_TYPE_ICONS[index] or nil
         if type(visual) == "table" and type(anchor) == "table" then

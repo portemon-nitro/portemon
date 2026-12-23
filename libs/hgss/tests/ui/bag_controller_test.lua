@@ -130,14 +130,18 @@ end
 ---@param heroVisible boolean? true unless the constrained lower-only composition is under test
 ---@param playerName string? borrowed profile name for refusal templates
 ---@param policy table<string, unknown>? text printer policy override
+---@param effects string[]? recording sink for emitted sound sequences
 ---@return BagController
 ---@return table<string, unknown>
-local function controller(bag, cursor, heroVisible, itemSelectTicks, playerName, policy)
+local function controller(bag, cursor, heroVisible, itemSelectTicks, playerName, policy, effects)
   local layoutManifest = manifest()
   local function resolveLayout()
     return BagLayout.resolve({ manifest = layoutManifest, heroVisible = heroVisible ~= false })
   end
   local control = BagController.new({
+    effect = effects ~= nil and function(sequence)
+      effects[#effects + 1] = sequence
+    end or nil,
     playerName = playerName,
     model = {
       refresh = function()
@@ -248,7 +252,7 @@ local function selectedKey(status)
   return selected.item
 end
 
-function T.grid_navigation_moves_within_the_window_then_scrolls()
+function T.grid_navigation_moves_within_the_window_then_pages()
   local bag = stockEightItems(service())
   local cursor = BagCursor.new()
   cursor:setPocket("items")
@@ -261,12 +265,90 @@ function T.grid_navigation_moves_within_the_window_then_scrolls()
   control:updateFixed({ navigate("down") })
   Assert.equal(cursor:position("items"), 5)
   control:updateFixed({ navigate("down") })
-  Assert.equal(cursor:position("items"), 7, "down past the window scrolls one row")
-  Assert.equal(cursor:scroll("items"), 2)
+  Assert.equal(cursor:position("items"), 7, "down past the bottom row turns the page")
+  Assert.equal(cursor:scroll("items"), 6, "the window lands on the next page, not one scrolled row")
   local status = control:status()
-  Assert.equal(status.visibleStart, 2)
+  Assert.equal(status.visibleStart, 6)
   Assert.equal(selectedKey(status), "ITEM_48")
   Assert.deepEqual(status.page, { current = 2, count = 2 })
+end
+
+-- The horizontal page edges turn the page, exactly like the retail
+-- BagApp nav table: LEFT from the left column presses PREV_PAGE and
+-- RIGHT from the right column presses NEXT_PAGE, wrapping around the
+-- pocket and keeping the slot within the page. Motion inside a page
+-- stays silent, UP from any page's top row focuses the pocket tab,
+-- and DOWN past the last logical row still reaches Cancel.
+function T.page_edges_turn_pages_with_one_select_cue()
+  local bag = stockEightItems(service())
+  local cursor = BagCursor.new()
+  cursor:setPocket("items")
+  local effects = {}
+  local control = controller(bag, cursor, nil, nil, nil, nil, effects)
+  control:updateFixed({ navigate("down") })
+  control:updateFixed({ navigate("down") })
+  Assert.equal(cursor:position("items"), 4, "setup rests on the first page bottom row")
+  Assert.deepEqual(effects, {}, "moving inside a page plays no cue")
+  control:updateFixed({ navigate("left") })
+  local status = control:status()
+  Assert.equal(status.focusedAbsoluteIndex, 10, "left past the first column wraps to the last page's same slot")
+  Assert.equal(status.visibleStart, 6, "the window shows the turned page")
+  Assert.deepEqual(status.page, { current = 2, count = 2 })
+  Assert.deepEqual(effects, { "SEQ_SE_DP_SELECT" }, "turning the page plays the select cue once")
+  control:updateFixed({ navigate("right") })
+  Assert.equal(control:status().focusedAbsoluteIndex, 11, "right moves across the row")
+  Assert.deepEqual(effects, { "SEQ_SE_DP_SELECT" }, "moving inside the page stays silent")
+  control:updateFixed({ navigate("right") })
+  status = control:status()
+  Assert.equal(status.focusedAbsoluteIndex, 5, "right past the last column wraps to the first page's same slot")
+  Assert.equal(status.visibleStart, 0)
+  Assert.deepEqual(
+    effects,
+    { "SEQ_SE_DP_SELECT", "SEQ_SE_DP_SELECT" },
+    "turning back plays the cue again"
+  )
+  control:updateFixed({ navigate("up") })
+  control:updateFixed({ navigate("up") })
+  Assert.equal(control:status().focusedAbsoluteIndex, 1, "setup rests on the first page top row")
+  control:updateFixed({ navigate("up") })
+  Assert.equal(control:status().focus, "tabs", "up past any page's top row focuses the pocket tab")
+  control:updateFixed({ navigate("down") })
+  Assert.equal(control:status().focusedAbsoluteIndex, 1, "the tab returns to the remembered cell")
+  control:updateFixed({ navigate("down") })
+  control:updateFixed({ navigate("down") })
+  control:updateFixed({ navigate("down") })
+  control:updateFixed({ navigate("down") })
+  control:updateFixed({ navigate("down") })
+  Assert.equal(control:status().focusedAbsoluteIndex, 11, "setup rests on the last page's final cell")
+  control:updateFixed({ navigate("down") })
+  Assert.equal(control:status().focus, "cancel", "down past the last page's last row still reaches Cancel")
+end
+
+-- Wheel paging turns a full page at a time, wrapping around the
+-- pocket like BagApp_State_ChangePage, and voices every turn once.
+function T.wheel_paging_voices_each_actual_page_turn()
+  local bag = stockEightItems(service())
+  local cursor = BagCursor.new()
+  cursor:setPocket("items")
+  local effects = {}
+  local control = controller(bag, cursor, nil, nil, nil, nil, effects)
+  control:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = 1 } })
+  Assert.equal(control:status().visibleStart, 6, "scrolling pages the window")
+  Assert.deepEqual(effects, { "SEQ_SE_DP_SELECT" }, "the page turn plays the select cue")
+  control:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = 1 } })
+  Assert.equal(control:status().visibleStart, 0, "paging past the last page wraps to the first")
+  Assert.deepEqual(
+    effects,
+    { "SEQ_SE_DP_SELECT", "SEQ_SE_DP_SELECT" },
+    "the wrapping turn voices its cue"
+  )
+  control:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
+  Assert.equal(control:status().visibleStart, 6, "paging back wraps to the last page")
+  Assert.deepEqual(
+    effects,
+    { "SEQ_SE_DP_SELECT", "SEQ_SE_DP_SELECT", "SEQ_SE_DP_SELECT" },
+    "the return turn voices its cue"
+  )
 end
 
 function T.item_horizontal_edges_stay_inside_the_grid()
@@ -1230,8 +1312,8 @@ function T.trailing_empty_cell_after_an_odd_row_takes_keyboard_focus()
   local status = control:status()
   Assert.equal(status.focus, "items")
   Assert.equal(status.focusedAbsoluteIndex, 7, "the padded cell past six items takes focus")
-  Assert.equal(status.focusedVisibleIndex, 5)
-  Assert.equal(status.visibleStart, 2, "the window scrolls one row to show the padded cell")
+  Assert.equal(status.focusedVisibleIndex, 1)
+  Assert.equal(status.visibleStart, 6, "the window turns to the page holding the padded cell")
   Assert.isNil(status.selected)
   Assert.isNil(status.selectedAbsoluteIndex)
   Assert.equal(cursor:position("items"), 5, "scroll follows focus but selection stays occupied")
@@ -1240,7 +1322,7 @@ function T.trailing_empty_cell_after_an_odd_row_takes_keyboard_focus()
   Assert.isNil(control:takeResult())
 end
 
-function T.eight_item_pocket_scrolls_rows_without_fabricated_cells()
+function T.eight_item_pocket_pages_without_fabricated_pages()
   local control, cursor = itemsControl(stockItemsPocket(service(), 8))
   control:updateFixed({ navigate("right") })
   control:updateFixed({ navigate("down") })
@@ -1248,15 +1330,28 @@ function T.eight_item_pocket_scrolls_rows_without_fabricated_cells()
   control:updateFixed({ navigate("down") })
   local status = control:status()
   Assert.equal(status.focusedAbsoluteIndex, 7)
-  Assert.equal(status.focusedVisibleIndex, 5)
-  Assert.equal(status.visibleStart, 2)
+  Assert.equal(status.focusedVisibleIndex, 1)
+  Assert.equal(status.visibleStart, 6, "the window shows the second page, not a row-scrolled window")
   Assert.equal(selectedKey(status), "ITEM_48")
   Assert.equal(cursor:position("items"), 7, "occupied focus synchronizes the cursor")
-  Assert.equal(cursor:scroll("items"), 2)
+  Assert.equal(cursor:scroll("items"), 6)
   control:updateFixed({ navigate("down") })
-  Assert.equal(control:status().focus, "cancel", "no fabricated row follows the last occupied row")
+  Assert.equal(control:status().focus, "items")
+  Assert.equal(control:status().focusedAbsoluteIndex, 9, "down reaches the partial page's empty cell")
+  control:updateFixed({ navigate("down") })
+  control:updateFixed({ navigate("right") })
+  Assert.equal(control:status().focusedAbsoluteIndex, 5, "right past the last column wraps to the first page")
+  Assert.equal(control:status().visibleStart, 0)
+  control:updateFixed({ navigate("left") })
+  control:updateFixed({ navigate("down") })
+  control:updateFixed({ navigate("down") })
+  control:updateFixed({ navigate("down") })
+  control:updateFixed({ navigate("right") })
+  Assert.equal(control:status().focusedAbsoluteIndex, 11)
+  control:updateFixed({ navigate("down") })
+  Assert.equal(control:status().focus, "cancel", "no fabricated page follows the last page")
   control:updateFixed({ navigate("up") })
-  Assert.equal(control:status().focusedAbsoluteIndex, 7, "cancel returns to the remembered cell")
+  Assert.equal(control:status().focusedAbsoluteIndex, 11, "cancel returns to the remembered cell")
 end
 
 function T.browse_journey_across_tabs_and_cancel_keeps_window_and_memory()

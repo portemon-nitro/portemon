@@ -190,6 +190,20 @@ function T.door_pairs_stay_unbanded_and_never_ambient()
   Assert.equal(result.clips[1].semanticNames[1], "door.open")
 end
 
+-- The department-store elevator doors (indoor build model 63) carry the
+-- ele_door1_op/ele_door1_cl pair: the only door pair on that model, so the
+-- producer stamps the door.open/door.close roles onto exactly those clips
+-- and the FieldTransition door choreography can play them.
+function T.elevator_door_pair_carries_the_door_roles()
+  local result = compile(record(1, 3, 0, 1, 0x0001, 1, 2, { 200, 201 }), 63, { 200, 201 }, function(id)
+    return id == 200 and AnimationFixture.patNamed("ele_door1_op") or AnimationFixture.patNamed("ele_door1_cl")
+  end)
+  Assert.equal(#result.clips, 2)
+  Assert.equal(result.clips[1].semanticNames[1], "door.open", "the elevator opening clip is addressable as door.open")
+  Assert.equal(result.clips[2].semanticNames[1], "door.close", "the elevator closing clip is addressable as door.close")
+  Assert.notNil(result.doorSoundType, "the elevator door record selects a door sound")
+end
+
 function T.door_selector_outside_source_range_fails_compilation()
   local err = Assert.throws(function()
     compile(record(1, 3, 0, 1, 0x0005, 1, 2, { 1, 2 }), 26, { 1, 2 })

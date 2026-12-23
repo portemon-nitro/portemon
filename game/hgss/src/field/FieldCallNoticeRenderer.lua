@@ -138,6 +138,7 @@ local function installRinging(self, record, image, assetId)
     offsets[index] = assert(frame.offset, "a compiled ringing frame must carry its offset")
     local duration = assert(frame.duration, "a compiled ringing frame must carry its duration")
     assert(type(duration) == "number" and duration % 1 == 0 and duration >= 1, "frame durations are positive ticks")
+    duration = duration --[[@as integer]]
     durations[index] = duration
     if index <= loopStart then
       prefixTicks = prefixTicks + duration

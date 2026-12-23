@@ -927,9 +927,10 @@ Schema.OPERATIONS = {
       messageSource = { type = "serializable", required = true },
       initialCursor = { type = "integer", required = true },
       cancellable = { type = "boolean", required = true },
-      -- The source B-cancel result as the engine stores it: the unsigned
-      -- halfword behind the source -2 sentinel; consumed only when the
-      -- menu actually cancels.
+      -- The multichoice family's source B-cancel result: the unsigned
+      -- halfword behind the source -2 sentinel, consumed only when the
+      -- menu actually cancels. The list family carries no value here;
+      -- B selects its last row and the menu host resolves that row's value.
       cancelValue = { type = "scalar_or_value" },
       result = { type = "value", required = true },
     },

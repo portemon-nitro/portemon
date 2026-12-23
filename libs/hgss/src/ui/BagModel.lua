@@ -31,7 +31,7 @@ local function clampStart(count, scroll)
     return 0
   end
   local start = math.min(math.max(scroll, 0), count - 1)
-  return start - (start % 2)
+  return start - (start % BagModel.VISIBLE_COUNT)
 end
 
 ---@param service HgssBagService
@@ -143,10 +143,10 @@ function BagModel.build(service, cursor, monCatalog, singletonPocket)
     end
   end
   local pageCount = math.max(1, math.ceil(count / BagModel.VISIBLE_COUNT))
-  local pageCurrent = 1
-  if count > 0 then
-    pageCurrent = math.min(math.floor(selectedAbsoluteIndex / BagModel.VISIBLE_COUNT) + 1, pageCount)
-  end
+  -- The indicator counts the shown window (BagApp_PrintPageNumber reads
+  -- scroll), so it agrees with the visible page even while focus rests
+  -- on a trailing empty cell past the borrowed selection.
+  local pageCurrent = math.min(math.floor(visibleStart / BagModel.VISIBLE_COUNT) + 1, pageCount)
   return {
     revision = service:revision(),
     singlePocket = singletonPocket,

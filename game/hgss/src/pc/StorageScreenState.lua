@@ -1300,8 +1300,16 @@ function StorageScreenState:_beginAction(action, data, address)
     self._carry = nil
   end
   -- Children remember the list they came from: the source returns to the mode
-  -- list after a summary, a held-item pick or a naming screen.
-  if action == "summary" or action == "boxName" or action == "heldItems" or action == "giveItem" then
+  -- list after a summary, a held-item pick or a naming screen. A takeItem
+  -- reached through heldItems/bagItem keeps the outer call's saved view.
+  if
+    action == "summary"
+    or action == "boxName"
+    or action == "heldItems"
+    or action == "giveItem"
+    or action == "bagItem"
+    or (action == "takeItem" and self._returnView == nil)
+  then
     self._returnView = {
       menu = copy(self._menu),
       carry = copy(self._carry),
@@ -1428,6 +1436,7 @@ function StorageScreenState:_beginAction(action, data, address)
     local target = self:_occupant(source)
     if target ~= nil and target.isEgg == true then
       self._lastAction = { kind = "refused", reason = "egg", action = action }
+      self._returnView = nil
       if previousMenu ~= nil then
         self:_restoreActionMenu(previousMenu, "giveItem")
       end
@@ -1446,12 +1455,15 @@ function StorageScreenState:_beginAction(action, data, address)
       local result = self._actions:commit(intent)
       self._lastAction = result
       self:_recordItemResult(resultAction, itemKey, result)
+      self:_restoreAfterTakeItem(resultAction, result)
     else
       self._lastAction = intent
       if intent.kind == "confirm" then
         self._pendingIntent = intent
         self._pendingResultAction = resultAction
         self._pendingResultItem = itemKey
+      else
+        self:_restoreReturnView()
       end
     end
     if self._lastAction.kind == "refused" then
@@ -1468,6 +1480,7 @@ function StorageScreenState:_beginAction(action, data, address)
     local mon = self:_occupant(source)
     if mon ~= nil and mon.isEgg == true then
       self._lastAction = { kind = "refused", reason = "egg", action = "heldItems" }
+      self._returnView = nil
       self._menu = previousMenu
       self:_cue("SEQ_SE_DP_BOX03")
     elseif mon ~= nil and mon.heldItem == "NONE" then
@@ -1794,6 +1807,40 @@ function StorageScreenState:_restoreReturnView()
   self:_syncGridAvailability()
   self:_applyCursorFocus()
   return true
+end
+
+-- A finished release check never leaves the cursor on its closed menu
+-- row: a removal resumes browse on the released cell, while a mon that
+-- came back returns to the action list it was released from.
+---@param check table<string, unknown>
+function StorageScreenState:_finishReleaseCheck(check)
+  local returnMenu = self._releaseReturnMenu
+  self._releaseReturnMenu = nil
+  self._menu, self._carry = nil, nil
+  local address = check.address
+  if type(address) == "table" then
+    self._focus = { domain = address.kind, slot = address.slot }
+  end
+  self:_refreshContents()
+  if check.outcome == "returned" and returnMenu ~= nil then
+    self:_restoreActionMenu(returnMenu, "release")
+  else
+    self:_restoreBrowseGrid()
+  end
+end
+
+-- A take-item transfer never leaves the cursor on its closed menu row: a
+-- confirmed BAG put-away ends the one-row item list, so browse resumes on
+-- the source cell; every other outcome returns to the saved list and hand.
+---@param resultAction string
+---@param result table<string, unknown>
+function StorageScreenState:_restoreAfterTakeItem(resultAction, result)
+  if resultAction == "bagItem" and (result.kind == "changed" or result.kind == "unchanged") then
+    self._returnView = nil
+    self:_restoreBrowseGrid()
+  else
+    self:_restoreReturnView()
+  end
 end
 
 function StorageScreenState:_updateChild(events)
@@ -3219,7 +3266,12 @@ function StorageScreenState:_handleCancelInput()
     end
     self:_cue("SEQ_SE_DP_SELECT")
   elseif self._pendingIntent ~= nil then
+    local resultAction = self._pendingResultAction
     self._pendingIntent = nil
+    self._pendingResultAction, self._pendingResultItem = nil, nil
+    if resultAction == "bagItem" or resultAction == "takeItem" then
+      self:_restoreReturnView()
+    end
     self:_cue("SEQ_SE_DP_SELECT")
   elseif self._carry ~= nil then
     local carry = assert(self._carry)
@@ -3396,9 +3448,13 @@ function StorageScreenState:_handleConfirmInput(event)
       local request = pending.request
       assert(type(request) == "table", "a pending item intent names its request")
       ---@cast request table<string, unknown>
-      self:_recordItemResult(self._pendingResultAction or request.kind, self._pendingResultItem, result)
+      local resultAction = self._pendingResultAction or request.kind
+      self:_recordItemResult(resultAction, self._pendingResultItem, result)
       self._pendingIntent = nil
       self._pendingResultAction, self._pendingResultItem = nil, nil
+      if resultAction == "bagItem" or resultAction == "takeItem" then
+        self:_restoreAfterTakeItem(resultAction, result)
+      end
     elseif self._carry ~= nil then
       self:_confirmCarry()
     elseif self._menu ~= nil then
@@ -3817,6 +3873,10 @@ function StorageScreenState:updateFixed(events)
       elseif acknowledged.outcome ~= "removed" then
         acknowledged.acknowledged = true
       end
+    end
+    if acknowledged ~= nil and acknowledged.acknowledged and not acknowledged.finished then
+      acknowledged.finished = true
+      self:_finishReleaseCheck(acknowledged)
     end
     if releaseMessageOpen then
       -- A release message owns this input: it only dismisses (or finishes)

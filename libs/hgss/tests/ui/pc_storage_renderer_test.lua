@@ -1079,6 +1079,49 @@ function T.top_screen_draws_the_portrait_types_and_move_rows()
   renderer:release()
 end
 
+function T.top_screen_draws_one_type_icon_for_a_duplicated_single_type()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = {
+    textWidth = function()
+      return 0
+    end,
+    drawText = function() end,
+  }
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = {},
+    party = {},
+    info = {
+      nickname = "CHIKO",
+      speciesName = "CHIKORITA",
+      level = 12,
+      dexNumber = 152,
+      -- A mono-type catalog form carries the same type in both slots.
+      types = { "grass", "grass" },
+      moves = { "TACKLE" },
+      portraitSelector = "CHIKORITA/f0/male/plain",
+    },
+    infoPanel = "moves",
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "upper", placement())
+  local grass = renderer._images["assets/generated/move-icons/type-grass.g4im"]
+  local draws = 0
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == grass then
+      draws = draws + 1
+      Assert.equal(draw.x, 144, "the single type icon sits at the first type anchor")
+      Assert.equal(draw.y, 40, "the single type icon sits at the first type anchor")
+    end
+  end
+  Assert.equal(draws, 1, "a duplicated single type draws one icon, not two identical badges")
+  renderer:release()
+end
+
 function T.box_tray_draws_its_panel_thumbnails_plate_and_dots()
   local renderer, graphics, manifest = rendererFixture()
   local drawn = {}

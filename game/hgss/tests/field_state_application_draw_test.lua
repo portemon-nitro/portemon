@@ -13,6 +13,7 @@ local Assert = require("tests.support.Assert")
 local FieldReflections = require("libs.hgss.src.world.FieldReflections")
 local FieldScriptSliceFixture = require("tests.support.FieldScriptSliceFixture")
 local FieldState = require("game.hgss.src.field.FieldState")
+local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local FieldBlackoutRenderer = require("game.hgss.src.field.FieldBlackoutRenderer")
 local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
@@ -739,8 +740,9 @@ function T.a_ringing_caller_draws_the_compiled_notice_on_the_field_tick()
 end
 
 -- The source money box is field-attached, non-modal presentation: it draws its
--- own 10x4-tile window at its source tile coordinates on the main display and
--- does not displace dialogue that is already open. Its second row shows the
+-- own 10x4-tile content inside the shared application frame at the native
+-- top-left corner, like the game-corner coin counter, and does not displace
+-- dialogue that is already open. Its second row shows the
 -- balance captured by the last show/update, so hiding it leaves no painted
 -- window behind, and the field map swap closes it like teardown does.
 local function anyMethodRecorder(sink, label)
@@ -822,20 +824,24 @@ local function drawsRect(call, x, y, width, height)
   return false
 end
 
-local function drawsSourceMoneyFrame(sink, tileX, tileY)
+local function drawsSourceMoneyFrame(sink)
+  local insets = ApplicationLayout.applicationFrameInsets()
   for _, call in ipairs(sink) do
-    -- A 10x4-tile source frame starting at the given tile of the 256x192 display.
-    if drawsRect(call, tileX * 8, tileY * 8, 80, 32) then
+    -- The 10x4-tile content box anchored at the native top-left inset
+    -- inside the shared application frame, like the coin counter.
+    if drawsRect(call, insets.left, insets.top, 80, 32) then
       return true
     end
   end
   return false
 end
 
--- The frame index the money window renderer was handed in one recorded frame.
+-- The frame index the money application frame was handed in one recorded
+-- frame: the drawApplicationFrame call carrying the 80x32 content box.
 local function moneyFrameIndex(calls)
+  local insets = ApplicationLayout.applicationFrameInsets()
   for _, call in ipairs(calls) do
-    if call.label == "window" and call.method == "drawWindow" then
+    if call.label == "window" and call.method == "drawApplicationFrame" and drawsRect(call, insets.left, insets.top, 80, 32) then
       return call[2]
     end
   end
@@ -870,6 +876,12 @@ function T.money_box_draws_its_source_frame_beside_dialogue_until_it_closes()
   })
   state.presentationResources.windowRenderer = anyMethodRecorder(sink, "window")
   state.presentationResources.textRenderer = anyMethodRecorder(sink, "text")
+  -- The framed indicator fills its content with the field window
+  -- background, like the coin counter; the recorder's text surface
+  -- answers that one read with a real color.
+  state.presentationResources.textRenderer.windowBackgroundColor = function()
+    return { 0.9, 0.8, 0.7, 1 }
+  end
   local scheduler = platform.scheduler
   local tick = 100
   local function step()
@@ -899,8 +911,8 @@ function T.money_box_draws_its_source_frame_beside_dialogue_until_it_closes()
   step() -- show at tile (3,5)
   local shown = drawAndClear()
   Assert.isTrue(
-    drawsSourceMoneyFrame(shown, 3, 5),
-    "the money box draws its 10x4-tile frame at the source tile position"
+    drawsSourceMoneyFrame(shown),
+    "the money box draws its 10x4-tile content inside the shared application frame at the top-left corner"
   )
   Assert.isTrue(
     sinkText(shown):find("MONEY", 1, true) ~= nil,
@@ -927,12 +939,12 @@ function T.money_box_draws_its_source_frame_beside_dialogue_until_it_closes()
 
   step() -- hide
   local closed = drawAndClear()
-  Assert.isFalse(drawsSourceMoneyFrame(closed, 3, 5), "a hidden money box paints no window")
+  Assert.isFalse(drawsSourceMoneyFrame(closed), "a hidden money box paints no window")
   Assert.isNil(sinkText(closed):find("MONEY", 1, true), "a hidden money box paints no label")
 
   step() -- show again at tile (1,2), never hidden by the script
   local reopened = drawAndClear()
-  Assert.isTrue(drawsSourceMoneyFrame(reopened, 1, 2), "the reopened window draws at its new source tile position")
+  Assert.isTrue(drawsSourceMoneyFrame(reopened), "the reopened window draws at the same top-left corner")
   -- A frame change while the window is open reaches the next draw: the box
   -- reads the live frame instead of a captured one.
   state.presentationResources.applicationFrameIndex = 6
@@ -946,7 +958,7 @@ function T.money_box_draws_its_source_frame_beside_dialogue_until_it_closes()
   )
   Assert.isFalse(moneyBox:snapshot().visible, "the map swap closes the money box")
   local swapped = drawAndClear()
-  Assert.isFalse(drawsSourceMoneyFrame(swapped, 1, 2), "a swapped field paints no stale money window")
+  Assert.isFalse(drawsSourceMoneyFrame(swapped), "a swapped field paints no stale money window")
   Assert.isNil(sinkText(swapped):find("MONEY", 1, true), "a swapped field paints no stale money label")
 end
 

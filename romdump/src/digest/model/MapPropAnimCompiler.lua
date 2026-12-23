@@ -24,6 +24,8 @@
 --
 --   *door_op  -> door.open    *door_cl  -> door.close
 --   *door_mop -> door.open    *door_mcl -> door.close
+--   ele_door1_op/cl, kn_door2_op/cl, poke_c_op/cl, psentry_d_op/cl -> door.open/close
+--     (the sole door pairs of those models, elevator doors included)
 --   stair_pc_u01u -> escalator   stair_pc_u01d -> escalator
 --
 -- Every other clip keeps its name as the addressable id (prop.play("wind")).
@@ -69,6 +71,17 @@ local ROLE_PATTERNS = {
   door_mcl = AnimationClip.ROLES.DOOR_CLOSE,
   pc04_op = AnimationClip.ROLES.DOOR_OPEN,
   pc04_cl = AnimationClip.ROLES.DOOR_CLOSE,
+  -- The sole door pair of the department-store elevator doors (indoor
+  -- build model 63) and of the other single-pair door models whose clip
+  -- names carry a stem the patterns above do not end with.
+  ele_door1_op = AnimationClip.ROLES.DOOR_OPEN,
+  ele_door1_cl = AnimationClip.ROLES.DOOR_CLOSE,
+  kn_door2_op = AnimationClip.ROLES.DOOR_OPEN,
+  kn_door2_cl = AnimationClip.ROLES.DOOR_CLOSE,
+  poke_c_op = AnimationClip.ROLES.DOOR_OPEN,
+  poke_c_cl = AnimationClip.ROLES.DOOR_CLOSE,
+  psentry_d_op = AnimationClip.ROLES.DOOR_OPEN,
+  psentry_d_cl = AnimationClip.ROLES.DOOR_CLOSE,
   stair_pc_u01u = AnimationClip.ROLES.ESCALATOR,
   stair_pc_u01d = AnimationClip.ROLES.ESCALATOR,
 }

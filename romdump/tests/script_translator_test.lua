@@ -572,12 +572,14 @@ T["field menu commands lower with exact semantics"] = function()
   Assert.equal(lowered.items[3].op, "context_choice")
   Assert.deepEqual(lowered.items[3].result, { value = "var", id = "VAR_0x4001" })
   Assert.equal(#lowered.unsupported, 0)
+  -- The list family carries no cancellation value: B selects the last row
+  -- at runtime (the mart Buy/Sell/Cancel menu's Cancel row), so only the
+  -- multichoice family below keeps the source -2 cancellation result.
   Assert.deepEqual(lowered.items[4], {
     op = "menu_begin",
     messageSource = "standard",
     initialCursor = 2,
     cancellable = true,
-    cancelValue = 0xFFFE,
     result = { value = "var", id = "VAR_0x4002" },
     provenance = { offsets = { 40 }, opcodes = { 749 } },
   })
@@ -586,7 +588,6 @@ T["field menu commands lower with exact semantics"] = function()
     messageSource = { kind = "script", bank = 543 },
     initialCursor = 7,
     cancellable = false,
-    cancelValue = 0xFFFE,
     result = { value = "var", id = "VAR_0x4003" },
     provenance = { offsets = { 48 }, opcodes = { 750 } },
   })

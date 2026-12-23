@@ -1618,6 +1618,17 @@ function FieldBattleCoordinator:_captureTransitionContext(request, environment)
     if species == nil and type(mon) == "table" then
       species = mon.species
     end
+    -- Scripted static encounters author the native numeric species
+    -- identity: resolve it through the mon catalog exactly like
+    -- scenario materialization, so selection reads the living species.
+    -- An unresolvable identity stays unresolved (the explicit fallback
+    -- below) instead of fabricating a name.
+    if type(species) == "number" then
+      local catalog = fieldRuntime(self).monCatalog
+      if type(catalog) == "table" and type(catalog.speciesKeyByNativeId) == "function" then
+        species = catalog:speciesKeyByNativeId(species)
+      end
+    end
     context.wildSpecies = species
     local fallback = payload.wildSetupFallback
     if fallback == nil then

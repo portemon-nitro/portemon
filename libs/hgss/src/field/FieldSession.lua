@@ -2996,8 +2996,19 @@ function FieldSession:updateFixed(inputSnapshot)
   -- modal/field-ready gates through admitsTrainerSight plus the
   -- coordinator's script/battle guards; a held tick keeps its
   -- higher-priority owner. Thrown invariant failures propagate: a missing
-  -- trainer encounter must never masquerade as a refused sighting.
-  if not inputSuppressedThisTick and self._trainerSightClaim ~= nil then
+  -- trainer encounter must never masquerade as a refused sighting. A player
+  -- with a step or jump in flight is not claimed here: the script lock would
+  -- freeze that motion mid-tile while locomotion stays active and the
+  -- trainer approach waits for it to end, stranding the engagement (the
+  -- rider crossing a ray at speed hits this every tile). The
+  -- completed-step claim below owns the arrival tile instead, once the
+  -- motion has settled idle on it.
+  if
+    not inputSuppressedThisTick
+    and self._trainerSightClaim ~= nil
+    and self.player.motion ~= "walking"
+    and self.player.motion ~= "jumping"
+  then
     if self._trainerSightClaim() == true then
       self:cancelNavigation()
       self:_advanceTick()
