@@ -709,13 +709,8 @@ function IncomingCalls:advanceDays(days)
   assert(type(waitDays) == "number" and waitDays % 1 == 0, "kenji errands carry integral wait days")
   local setErrand = self._state.setKenjiErrand
   assert(type(setErrand) == "function", "kenji errands write durable companion state")
-  if waitDays >= days then
-    setErrand(self._state, waitDays - days, false)
-    return
-  end
-  local draw = self._random.lc --[[@as fun(self: table<string, unknown>, label: string): integer]]
-  local reroll = draw(self._random, "kenji-wait") % 6 + 1
-  setErrand(self._state, reroll, false)
+  -- Every day pass clears the staged invitation and gift first (the
+  -- source UpdateWaitDays shape), then decrements or rerolls the wait.
   local key = nil
   for _, entry in ipairs(self._catalog.contacts) do
     if type(entry) == "table" and entry.family == "kenji" then
@@ -726,12 +721,19 @@ function IncomingCalls:advanceDays(days)
   local contacts = phone.contacts
   if type(key) == "string" and type(contacts) == "table" and contacts[key] ~= nil then
     local clearRematch = self._state.setRematch
-    assert(type(clearRematch) == "function", "kenji expiry clears the staged invitation")
+    assert(type(clearRematch) == "function", "a day pass clears the staged invitation")
     clearRematch(self._state, key, nil)
     local clearReward = self._state.setContactReward
-    assert(type(clearReward) == "function", "kenji expiry clears the staged gift")
+    assert(type(clearReward) == "function", "a day pass clears the staged gift")
     clearReward(self._state, key, nil)
   end
+  if waitDays >= days then
+    setErrand(self._state, waitDays - days, false)
+    return
+  end
+  local draw = self._random.lc --[[@as fun(self: table<string, unknown>, label: string): integer]]
+  local reroll = draw(self._random, "kenji-wait") % 6 + 1
+  setErrand(self._state, reroll, false)
 end
 
 -- Advances the source ring task one field tick (SysTask_RingGearPhone):

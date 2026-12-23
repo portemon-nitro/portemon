@@ -14,6 +14,7 @@ local Assert = require("tests.support.Assert")
 local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
 local BroadcastFixture = require("tests.support.PokegearBroadcastFixture")
 local Music = require("game.hgss.src.pokegear.radio.Music")
+local Episodes = require("game.hgss.src.pokegear.radio.Episodes")
 local Special = require("game.hgss.src.pokegear.radio.Special")
 
 local T = {
@@ -161,6 +162,9 @@ local function freshProgram(seed)
     end,
     dex = BroadcastFixture.newDexReader(false),
     bag = BroadcastFixture.newBagReader({}),
+    badges = BroadcastFixture.newBadgeReader(0),
+    talkMaps = BroadcastFixture.newTalkMaps(),
+    region = "johto",
   })
   local civil = BroadcastFixture.newCivilCell({ year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
   local audio = BroadcastFixture.newAudioStandIn()
@@ -281,6 +285,7 @@ function T.tests.gameboy_card_tracks_replay_their_counterpart_effects()
   )
   Assert.equal(Effects.fromSequence("radio.music.card.21"), "march", "the twenty-first card replays march")
   Assert.equal(Effects.fromSequence("radio.music.card.22"), "lullaby", "the twenty-second card replays lullaby")
+  Assert.equal(Effects.fromSequence("radio.music.card.23"), "pokeflute", "the twenty-third card replays the pokeflute" )
   for _, card in ipairs({ "radio.music.card.01", "radio.music.card.03", "radio.music.card.25" }) do
     Assert.equal(Effects.fromSequence(card), "none", card .. " carries no gameplay effect")
   end
@@ -291,7 +296,7 @@ function T.tests.unknown_and_missing_latches_read_as_no_effect()
     "game.hgss.src.pokegear.PokegearRadioEffects",
     "live broadcast music has no shared sequence-to-effect mapping yet: silence has no answer"
   )
-  Assert.equal(Effects.fromSequence(Music.JINGLE_SEQUENCE), "none", "the tune-in jingle plays no effect")
+  Assert.equal(Effects.fromSequence(Episodes.JINGLE_SEQUENCE), "none", "the outro jingle plays no effect")
   Assert.equal(Effects.fromSequence(nil), "none", "an absent latch plays no effect")
   Assert.equal(Effects.fromSequence("radio.music.unknown-track"), "none", "an unknown latch plays no effect")
   Assert.equal(Effects.fromSequence(42), "none", "a numeric latch outside the semantic vocabulary plays no effect")
@@ -313,7 +318,7 @@ function T.tests.paused_and_finished_playback_keeps_the_latched_effect()
   audio:complete()
   Assert.isFalse(audio:radioIsPlaying(), "a finished handle goes silent")
   Assert.equal(Effects.fromSequence(audio:currentRadioSequence()), "march", "a finished latch keeps its effect")
-  audio:playRadio(Music.JINGLE_SEQUENCE)
+  audio:playRadio(Episodes.JINGLE_SEQUENCE)
   Assert.equal(Effects.fromSequence(audio:currentRadioSequence()), "none", "the jingle latch reads no effect")
   audio:stopRadio()
   Assert.isNil(audio:currentRadioSequence(), "stopping clears the audio latch")
@@ -1003,7 +1008,7 @@ function T.tests.admitted_radio_identity_drives_the_actual_field_effect()
   Assert.equal(controller:currentRadioSequence(), marchId, "resuming keeps the numeric latch")
   Assert.equal(currentEffect(), "march", "resuming keeps the admitted march effect")
 
-  local canonicalJingle = binding[Music.JINGLE_SEQUENCE]
+  local canonicalJingle = binding["radio.talk.jingle"]
   local jingleId =
     assert(index.sequenceBySymbol[canonicalJingle], "the jingle role names an indexed canonical sequence")
   Assert.isTrue(controller:playRadio(canonicalJingle), "the finite jingle is admitted")

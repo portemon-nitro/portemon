@@ -3,8 +3,8 @@
 -- station-versus-signal lifecycle against the broadcast program, and tuner
 -- persistence at unload. The controller owns input and selection state and
 -- asks its private reception policy plus the program; it never draws.
--- Tuning coordinates persist only at the source commit point (dispose); the
--- remembered cursor is not a playing station until input tunes one. Pure
+-- Tuning coordinates persist only at the source commit point (dispose);
+-- entry resolves the remembered cursor like the source Radio_Start. Pure
 -- input owner: no love, no I/O.
 
 local RadioAudioBindings = require("game.hgss.src.pokegear.RadioAudioBindings")
@@ -25,6 +25,7 @@ local RadioAudioBindings = require("game.hgss.src.pokegear.RadioAudioBindings")
 ---@field _signal integer the tuned signal: 2 clear, 1 weak, 0 none
 ---@field _tuned boolean whether this session initiated or changed a tuning
 ---@field _settled boolean whether this session's audio was already settled
+---@field _fadedFieldMusic boolean whether an untuned entry faded the field BGM out
 ---@field _effect fun(sequence: string)? source UI sound effect boundary
 ---@field _disposed boolean
 local RadioController = {}
@@ -101,7 +102,7 @@ end
 local function insideTuningRim(x, y)
   local dx = x - TUNING_CENTER_X
   local dy = y - TUNING_CENTER_Y
-  return dx * dx + dy * dy <= TUNING_RADIUS * TUNING_RADIUS
+  return dx * dx + dy * dy < TUNING_RADIUS * TUNING_RADIUS
 end
 
 ---@param value unknown
@@ -227,6 +228,7 @@ function RadioController.new(opts)
     assert(
       type(fieldAudio) == "table"
         and type(fieldAudio.effectiveMusic) == "function"
+        and type(fieldAudio.fadeMusicOut) == "function"
         and type(fieldAudio.finishRadioUi) == "function",
       "the radio card settles through the field audio owner"
     )
@@ -240,14 +242,11 @@ function RadioController.new(opts)
     "the radio card reads its remembered tuner position"
   )
   assert(saved.x % 1 == 0 and saved.y % 1 == 0, "the saved tuner position stays integral")
-  -- The remembered cursor is not a playing station: the channel table is
-  -- known from construction, but the tracked selection stays silent until
-  -- input moves the tuner or the table itself changes.
   local flags = type(opts.flags) == "function" and opts.flags() or opts.flags
   assert(type(flags) == "table", "channel selection reads its live story flags")
   local initialKey = opts.reception.forContext(opts.map, flags)
   assert(type(initialKey) == "string", "channel selection names its reception table")
-  return setmetatable({
+  local controller = setmetatable({
     _state = opts.state,
     _catalog = opts.catalog,
     _program = opts.program,
@@ -266,8 +265,21 @@ function RadioController.new(opts)
     _signal = 0,
     _tuned = false,
     _settled = false,
+    _fadedFieldMusic = false,
     _disposed = false,
   }, RadioController)
+  -- Entering the card resolves the remembered cursor exactly like the
+  -- source Radio_Start: a cursor inside a station opens that station at
+  -- once (its setup stops the field BGM). A stationless cursor fades
+  -- the field BGM out over six frames like the source FadeIn, and the
+  -- exit settlement below restores it unless a station takes over.
+  controller._moved = true
+  controller:_refreshReception()
+  if controller._station == NO_STATION and fieldAudio ~= nil then
+    fieldAudio:fadeMusicOut({ target = 0, durationTicks = 6 })
+    controller._fadedFieldMusic = true
+  end
+  return controller
 end
 
 -- Settles the field audio policy after an actual station loss through
@@ -299,7 +311,22 @@ end
 -- interruptions, and cleared/silent transients restore the effective field
 -- music exactly once. Untouched sessions never disturb pre-existing audio.
 function RadioController:_settleOnExit()
-  if self._settled or not self._tuned then
+  if self._settled then
+    return
+  end
+  if not self._tuned then
+    -- An untuned browse faded the field BGM out on entry: restore it
+    -- unless a tuned station already settled the audio policy.
+    local fieldAudio = self._fieldAudio
+    if self._fadedFieldMusic == true and fieldAudio ~= nil then
+      self._settled = true
+      fieldAudio:finishRadioUi({
+        tuned = true,
+        kind = "transient",
+        mapMusic = fieldAudio:effectiveMusic(),
+        restore = true,
+      })
+    end
     return
   end
   self._settled = true
@@ -310,6 +337,15 @@ function RadioController:_settleOnExit()
   end
   local latch = audio:currentRadioSequence()
   if latch == nil then
+    -- A failed begin may already have stopped the audible BGM while
+    -- leaving no latch: restore the effective field music explicitly
+    -- instead of leaving the field silent.
+    fieldAudio:finishRadioUi({
+      tuned = true,
+      kind = "transient",
+      mapMusic = fieldAudio:effectiveMusic(),
+      restore = true,
+    })
     return
   end
   local role = audio:currentRadioRole()
@@ -363,7 +399,13 @@ function RadioController:_recompute(key)
   if self._station ~= NO_STATION then
     program:endProgram()
   end
-  program:begin(station, signalName)
+  local began, beginErr = pcall(program.begin, program, station, signalName)
+  if not began then
+    self._station = NO_STATION
+    self._signal = 0
+    self._tuned = true
+    error(beginErr, 0)
+  end
   self._station = station
   self._signal = signal
   self._tuned = true
@@ -387,40 +429,20 @@ local function keySpeed(direction)
   return dx, dy
 end
 
--- One held-key update: two source pixels per axis, X first with per-axis
--- rim gating where each pixel step is checked separately and the vertical
--- check reads the updated horizontal position. A blocked axis never drags
--- the other one along.
+-- One held-key update: two source pixels per axis, X first. Each axis
+-- tests its full endpoint once (the source Radio_HandleKeyInput shape):
+-- an endpoint outside the rim blocks that axis entirely, and the vertical
+-- check reads the updated horizontal position.
 ---@param dx integer
 ---@param dy integer
 function RadioController:_walk(dx, dy)
   local cursor = self._cursor
   assert(type(cursor) == "table", "key motion reads the tuner position")
-  local stepX = 0
-  if dx > 0 then
-    stepX = 1
-  elseif dx < 0 then
-    stepX = -1
+  if dx ~= 0 and insideStrict(cursor.x + dx, cursor.y, TUNING_CENTER_X, TUNING_CENTER_Y, TUNING_RADIUS) then
+    cursor.x = cursor.x + dx
   end
-  for _ = 1, math.abs(dx) do
-    if insideStrict(cursor.x + stepX, cursor.y, TUNING_CENTER_X, TUNING_CENTER_Y, TUNING_RADIUS) then
-      cursor.x = cursor.x + stepX
-    else
-      break
-    end
-  end
-  local stepY = 0
-  if dy > 0 then
-    stepY = 1
-  elseif dy < 0 then
-    stepY = -1
-  end
-  for _ = 1, math.abs(dy) do
-    if insideStrict(cursor.x, cursor.y + stepY, TUNING_CENTER_X, TUNING_CENTER_Y, TUNING_RADIUS) then
-      cursor.y = cursor.y + stepY
-    else
-      break
-    end
+  if dy ~= 0 and insideStrict(cursor.x, cursor.y + dy, TUNING_CENTER_X, TUNING_CENTER_Y, TUNING_RADIUS) then
+    cursor.y = cursor.y + dy
   end
 end
 
@@ -438,11 +460,12 @@ local function playEffect(self, sequence)
   end
 end
 
--- Semantic pad operation: a press inside the admitted dial places the
--- cursor at that logical-domain point and voices the grab cue. Aim outside
--- the dial is rejected without mutating the tuner. The admitted control
--- geometry owns press ownership; no pointer identity or host coordinate
--- reaches the tuner.
+-- Semantic pad operation: a press grabs the cursor only when it lands
+-- strictly within eight pixels of it (the source touch-new shape), snaps
+-- the cursor to the tapped point, and voices no tone. A press anywhere
+-- else in the dial is ignored without mutating the tuner. The admitted
+-- control geometry owns press ownership; no pointer identity or host
+-- coordinate reaches the tuner.
 ---@param x number logical-domain dial coordinate
 ---@param y number logical-domain dial coordinate
 ---@return boolean accepted
@@ -452,11 +475,17 @@ function RadioController:beginPad(x, y)
   if not insideTuningRim(x, y) then
     return false
   end
+  local cursor = self._cursor
+  assert(type(cursor) == "table", "the tuner keeps its cursor")
+  local dx = x - cursor.x
+  local dy = y - cursor.y
+  if dx * dx + dy * dy >= 64 then
+    return false
+  end
   local cursorX, cursorY = quantizeCursor(x, y)
   self._cursor = { x = cursorX, y = cursorY }
   self._moved = true
   self:_refreshReception()
-  playEffect(self, CURSOR_SOUND)
   return true
 end
 
@@ -479,9 +508,9 @@ function RadioController:movePad(x, y)
   return true
 end
 
--- Semantic pad release: the interaction capture owns release identity, so
--- ending a drag never activates a strip action. A release point inside the
--- dial settles the same way a drag destination does.
+-- Semantic pad release: releasing the stylus only ends the drag. The
+-- release point never retunes (the source Radio_HandleDragCursor shape);
+-- the cursor stays exactly where the last held drag left it.
 ---@param x number? logical-domain dial coordinate
 ---@param y number? logical-domain dial coordinate
 function RadioController:endPad(x, y)
@@ -490,29 +519,33 @@ function RadioController:endPad(x, y)
     return
   end
   assert(isFiniteCoordinate(x) and isFiniteCoordinate(y), "radio pad input needs finite coordinates")
-  if not insideTuningRim(x, y) then
-    return
-  end
-  local cursorX, cursorY = quantizeCursor(x, y)
-  if self._cursor.x ~= cursorX or self._cursor.y ~= cursorY then
-    self._cursor = { x = cursorX, y = cursorY }
-    self._moved = true
-    self:_refreshReception()
-  end
 end
 
--- Semantic preset step: selects the next fixed preset center in source
--- order, voices the cursor cue, and lets the domain commit its legal
--- integer cursor through the same reception refresh.
-function RadioController:stepPreset()
+-- Semantic preset selection: one of the four fixed preset buttons sets
+-- the remembered button directly, snaps the cursor through the fixed
+-- Johto centers, voices the cursor cue, and refreshes reception. The
+-- keyboard step cycles through this same operation.
+---@param index integer the preset button, 0..3
+function RadioController:setPreset(index)
   assert(not self._disposed, "a disposed radio card tunes nothing")
-  self._selectedButton = (self._selectedButton + 1) % 4
-  local center = PRESET_CENTERS[self._selectedButton + 1]
+  assert(
+    type(index) == "number" and index % 1 == 0 and index >= 0 and index < 4,
+    "preset buttons name one of four channels"
+  )
+  self._selectedButton = index
+  local center = PRESET_CENTERS[index + 1]
   assert(type(center) == "table", "preset buttons snap through the fixed center table")
   self._cursor = { x = center.x, y = center.y }
   self._moved = true
   playEffect(self, CURSOR_SOUND)
   self:_refreshReception()
+end
+
+-- Semantic preset step: the A key selects the next fixed preset center in
+-- source order through the same direct-selection operation.
+function RadioController:stepPreset()
+  assert(not self._disposed, "a disposed radio card tunes nothing")
+  self:setPreset((self._selectedButton + 1) % 4)
 end
 
 -- Semantic fine step: one keyboard/controller direction moves the tuner
@@ -549,6 +582,8 @@ function RadioController:_handle(event)
     self:beginPad(event.x --[[@as number]], event.y --[[@as number]])
   elseif eventType == "radio_tune_move" then
     self:movePad(event.x --[[@as number]], event.y --[[@as number]])
+  elseif eventType == "radio_preset" then
+    self:setPreset(event.index --[[@as integer]])
   elseif eventType == "radio_tune_end" then
     self:endPad(event.x --[[@as number]], event.y --[[@as number]])
   elseif eventType == "cancel" then

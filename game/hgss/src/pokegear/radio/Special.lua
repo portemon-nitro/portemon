@@ -1,7 +1,8 @@
 -- The five special broadcasts: flute, unown, rocket, mahogany, and the
--- bounded commercial handoff. Each carries its native text and audio
--- sequence with its own return and completion rules; no broadcast mutates
--- unrelated story state.
+-- bounded commercial segment. The signal shows print only their title
+-- (their retail Print returns FALSE forever), the rocket show loops its
+-- single message, and commercials are silent text picked from the
+-- gated thirty-six entry table (commercials.c).
 
 local Errors = require("libs.errors.src.Errors")
 
@@ -11,6 +12,7 @@ local Errors = require("libs.errors.src.Errors")
 ---@field host string?
 ---@field printer table<string, unknown>
 ---@field episodeId integer
+---@field loopsForever boolean
 ---@field update fun(self: RadioSpecialShow)
 local Special = {}
 
@@ -24,33 +26,66 @@ Special.ERROR = {
   SEQUENCE_UNAVAILABLE = "POKEGEAR_RADIO_SEQUENCE_UNAVAILABLE",
 }
 
-local FLUTE_TITLE_BANK, FLUTE_TITLE_ENTRY = 507, 1
-local FLUTE_LINES_BANK, FLUTE_FIRST_ENTRY, FLUTE_LINE_COUNT = 507, 2, 2
+local FLUTE_BANK = 417
 local FLUTE_SEQUENCE = "radio.flute"
-local UNOWN_TITLE_BANK, UNOWN_TITLE_ENTRY = 508, 1
-local UNOWN_LINES_BANK, UNOWN_FIRST_ENTRY, UNOWN_LINE_COUNT = 508, 2, 2
+local UNOWN_BANK = 410
 local UNOWN_SEQUENCE = "radio.unown"
-local ROCKET_TITLE_BANK, ROCKET_TITLE_ENTRY = 509, 1
-local ROCKET_LINES_BANK, ROCKET_FIRST_ENTRY, ROCKET_LINE_COUNT = 509, 2, 2
-local ROCKET_TAKEOVER_FIRST_ENTRY = 4
+local ROCKET_BANK = 418
 local ROCKET_SEQUENCE = "radio.rocket"
-local MAHOGANY_TITLE_BANK, MAHOGANY_TITLE_ENTRY = 510, 1
-local MAHOGANY_LINES_BANK, MAHOGANY_FIRST_ENTRY, MAHOGANY_LINE_COUNT = 510, 2, 2
+local MAHOGANY_BANK = 409
 local MAHOGANY_SEQUENCE = "radio.mahogany"
+local COMMERCIAL_BANK = 412
 
 -- The latched audio sequence identities behind the flute and unown shows.
 -- Gameplay effects and the script music query resolve through these, never
 -- through the show keys above.
 Special.FLUTE_SEQUENCE = FLUTE_SEQUENCE
 Special.UNOWN_SEQUENCE = UNOWN_SEQUENCE
-
-local COMMERCIAL_TITLE_BANK, COMMERCIAL_TITLE_ENTRY = 511, 1
-local COMMERCIAL_LINES_BANK, COMMERCIAL_FIRST_ENTRY, COMMERCIAL_LINE_COUNT = 511, 2, 2
-local COMMERCIAL_SEQUENCE = "radio.commercial"
-
 Special.ROCKET_SEQUENCE = ROCKET_SEQUENCE
 Special.MAHOGANY_SEQUENCE = MAHOGANY_SEQUENCE
-Special.COMMERCIAL_SEQUENCE = COMMERCIAL_SEQUENCE
+
+-- The retail commercial table (commercials.c sCommercialsData): unlock
+-- class, region bitmask (Johto 1, Kanto 2), and station restriction
+-- (0xFF = any station). One unlocked entry plays per commercial segment.
+local COMMERCIAL_ANY_STATION = 0xFF
+local COMMERCIAL_TABLE = {
+  { "always", 3, COMMERCIAL_ANY_STATION },
+  { "always", 3, COMMERCIAL_ANY_STATION },
+  { "always", 3, COMMERCIAL_ANY_STATION },
+  { "always", 3, COMMERCIAL_ANY_STATION },
+  { "always", 3, COMMERCIAL_ANY_STATION },
+  { "always", 1, COMMERCIAL_ANY_STATION },
+  { "always", 1, COMMERCIAL_ANY_STATION },
+  { "always", 1, COMMERCIAL_ANY_STATION },
+  { "always", 1, COMMERCIAL_ANY_STATION },
+  { "always", 3, 2 },
+  { "always", 3, 2 },
+  { "pokedex", 3, COMMERCIAL_ANY_STATION },
+  { "pokedex", 3, COMMERCIAL_ANY_STATION },
+  { "pokedex", 3, COMMERCIAL_ANY_STATION },
+  { "pokedex", 3, COMMERCIAL_ANY_STATION },
+  { "ecruteak", 1, 3 },
+  { "ecruteak", 1, 3 },
+  { "ecruteak", 1, 3 },
+  { "ecruteak", 1, 2 },
+  { "ecruteak", 1, 2 },
+  { "ecruteak", 3, 2 },
+  { "cianwood", 3, 2 },
+  { "cianwood", 1, 3 },
+  { "olivine", 3, 1 },
+  { "olivine", 3, 1 },
+  { "olivine", 3, 1 },
+  { "olivine", 3, 1 },
+  { "olivine", 3, 1 },
+  { "olivine", 3, 1 },
+  { "gameClear", 3, 3 },
+  { "vermilion", 2, 3 },
+  { "vermilion", 2, 3 },
+  { "vermilion", 2, 3 },
+  { "vermilion", 2, 3 },
+  { "vermilion", 2, 3 },
+  { "restoredPower", 3, 3 },
+}
 
 ---@param lineText unknown
 ---@return string
@@ -59,9 +94,6 @@ local function originalText(lineText)
   return lineText.text
 end
 
--- Starts one native audio sequence through the facade. A rejected start is
--- an attributed broadcast failure with its show context, never a silent
--- text-only broadcast.
 ---@param audio table<string, unknown>
 ---@param showKey string
 ---@param sequence string
@@ -77,16 +109,57 @@ local function startSequence(audio, showKey, sequence)
   end
 end
 
--- Opens one special broadcast: its sequence starts at once while its
--- lines print in order. The commercial completes back to its caller; the
--- other specials complete quiescently with their sequence surviving.
+---@param messages table<string, unknown>
+---@param printer table<string, unknown>
+---@param audio table<string, unknown>
 ---@param showKey string
----@param services table<string, unknown>
----@param titleRef { bank: integer, entry: integer }
----@param lineSpecs table<integer, { bank: integer, entry: integer, params: table<string, unknown>? }>
----@param sequence string
+---@param bank integer
+---@param hostEntry integer?
+---@param lineEntry integer?
+---@param sequence string?
+---@param loopsForever boolean
 ---@return RadioSpecialShow
-local function openSpecial(showKey, services, titleRef, lineSpecs, sequence)
+local function openSpecial(showKey, messages, printer, audio, bank, hostEntry, lineEntry, sequence, loopsForever)
+  local title = originalText(messages:line(bank, 0))
+  local host = nil
+  if hostEntry ~= nil then
+    host = originalText(messages:line(bank, hostEntry))
+  end
+  local firstLineText = nil
+  if lineEntry ~= nil then
+    firstLineText = originalText(messages:line(bank, lineEntry))
+    printer:push(firstLineText)
+  end
+  if sequence ~= nil then
+    startSequence(audio, showKey, sequence)
+  end
+  local show = {
+    key = showKey,
+    title = title,
+    host = host,
+    printer = printer,
+    episodeId = 0,
+    loopsForever = loopsForever,
+  }
+  function show.update(self)
+    if self.loopsForever ~= true or firstLineText == nil then
+      return
+    end
+    local state = printer.state
+    assert(type(state) == "function", "the line printer reports its progress")
+    if state(printer).complete ~= true then
+      return
+    end
+    local restart = printer.restart
+    assert(type(restart) == "function", "the line printer restarts its held line")
+    restart(printer, firstLineText)
+  end
+  return show --[[@as RadioSpecialShow]]
+end
+
+---@param services table<string, unknown>
+---@return table<string, unknown> messages, table<string, unknown> printer, table<string, unknown> audio
+local function specialServices(services)
   local messages = assert(services.messages, "special broadcasts need a message formatter")
   assert(type(messages) == "table", "special broadcasts keep a message formatter")
   assert(type(messages.line) == "function", "the message formatter answers line requests")
@@ -95,36 +168,21 @@ local function openSpecial(showKey, services, titleRef, lineSpecs, sequence)
   local printer = assert(services.printer, "special broadcasts need a line printer")
   assert(type(printer) == "table", "special broadcasts keep a line printer")
   assert(type(printer.push) == "function", "the line printer queues originals")
-
-  local titleLine = messages:line(titleRef.bank, titleRef.entry)
-  local title = originalText(titleLine)
-  for _, spec in ipairs(lineSpecs) do
-    printer:push(originalText(messages:line(spec.bank, spec.entry, spec.params)))
-  end
-  startSequence(audio, showKey, sequence)
-
-  local show = {
-    key = showKey,
-    title = title,
-    host = nil,
-    printer = printer,
-    episodeId = 0,
-  }
-  function show.update(_) end
-  return show --[[@as RadioSpecialShow]]
+  return messages, printer, audio
 end
 
+---@param showKey string
+---@param services table<string, unknown>
 ---@param bank integer
----@param firstEntry integer
----@param lineCount integer
----@return table<integer, { bank: integer, entry: integer, params: table<string, unknown>? }>
-local function bodyLines(bank, firstEntry, lineCount)
-  ---@type table<integer, { bank: integer, entry: integer, params: table<string, unknown>? }>
-  local specs = {}
-  for line = 1, lineCount do
-    specs[#specs + 1] = { bank = bank, entry = firstEntry + line - 1, params = nil }
-  end
-  return specs
+---@param sequence string
+---@return RadioSpecialShow
+local function newSignalShow(showKey, services, bank, sequence)
+  assert(
+    showKey == Special.POKE_FLUTE_KEY or showKey == Special.UNOWN_KEY or showKey == Special.MAHOGANY_KEY,
+    "signal broadcasts open only their own shows"
+  )
+  local messages, printer, audio = specialServices(services)
+  return openSpecial(showKey, messages, printer, audio, bank, nil, nil, sequence, true)
 end
 
 ---@param showKey string
@@ -132,13 +190,7 @@ end
 ---@return RadioSpecialShow
 local function newPokeFlute(showKey, services)
   assert(showKey == Special.POKE_FLUTE_KEY, "the flute broadcast opens its own show")
-  return openSpecial(
-    showKey,
-    services,
-    { bank = FLUTE_TITLE_BANK, entry = FLUTE_TITLE_ENTRY },
-    bodyLines(FLUTE_LINES_BANK, FLUTE_FIRST_ENTRY, FLUTE_LINE_COUNT),
-    FLUTE_SEQUENCE
-  )
+  return newSignalShow(showKey, services, FLUTE_BANK, FLUTE_SEQUENCE)
 end
 
 ---@param showKey string
@@ -146,34 +198,7 @@ end
 ---@return RadioSpecialShow
 local function newUnown(showKey, services)
   assert(showKey == Special.UNOWN_KEY, "the unown broadcast opens its own show")
-  return openSpecial(
-    showKey,
-    services,
-    { bank = UNOWN_TITLE_BANK, entry = UNOWN_TITLE_ENTRY },
-    bodyLines(UNOWN_LINES_BANK, UNOWN_FIRST_ENTRY, UNOWN_LINE_COUNT),
-    UNOWN_SEQUENCE
-  )
-end
-
----@param showKey string
----@param services table<string, unknown>
----@return RadioSpecialShow
-local function newRocket(showKey, services)
-  assert(showKey == Special.ROCKET_KEY, "the rocket broadcast opens its own show")
-  local world = assert(services.world, "the rocket broadcast needs its world facts")
-  assert(type(world) == "table", "the rocket broadcast keeps its world projection")
-  assert(type(world.rocketTakeover) == "function", "the world projection answers the takeover state")
-  local firstEntry = ROCKET_FIRST_ENTRY
-  if world:rocketTakeover() == true then
-    firstEntry = ROCKET_TAKEOVER_FIRST_ENTRY
-  end
-  return openSpecial(
-    showKey,
-    services,
-    { bank = ROCKET_TITLE_BANK, entry = ROCKET_TITLE_ENTRY },
-    bodyLines(ROCKET_LINES_BANK, firstEntry, ROCKET_LINE_COUNT),
-    ROCKET_SEQUENCE
-  )
+  return newSignalShow(showKey, services, UNOWN_BANK, UNOWN_SEQUENCE)
 end
 
 ---@param showKey string
@@ -181,13 +206,40 @@ end
 ---@return RadioSpecialShow
 local function newMahogany(showKey, services)
   assert(showKey == Special.MAHOGANY_KEY, "the mahogany broadcast opens its own show")
-  return openSpecial(
-    showKey,
-    services,
-    { bank = MAHOGANY_TITLE_BANK, entry = MAHOGANY_TITLE_ENTRY },
-    bodyLines(MAHOGANY_LINES_BANK, MAHOGANY_FIRST_ENTRY, MAHOGANY_LINE_COUNT),
-    MAHOGANY_SEQUENCE
-  )
+  return newSignalShow(showKey, services, MAHOGANY_BANK, MAHOGANY_SEQUENCE)
+end
+
+---@param showKey string
+---@param services table<string, unknown>
+---@return RadioSpecialShow
+local function newRocket(showKey, services)
+  assert(showKey == Special.ROCKET_KEY, "the rocket broadcast opens its own show")
+  local messages, printer, audio = specialServices(services)
+  return openSpecial(showKey, messages, printer, audio, ROCKET_BANK, 1, 2, ROCKET_SEQUENCE, true)
+end
+
+---@param world table<string, unknown>
+---@param unlockClass string
+---@return boolean
+local function commercialUnlockSatisfied(world, unlockClass)
+  if unlockClass == "always" then
+    return true
+  elseif unlockClass == "pokedex" then
+    return world:hasPokedex() == true
+  elseif unlockClass == "ecruteak" then
+    return world:flypointVisited("ECRUTEAK") == true
+  elseif unlockClass == "cianwood" then
+    return world:flypointVisited("CIANWOOD") == true
+  elseif unlockClass == "olivine" then
+    return world:flypointVisited("OLIVINE") == true
+  elseif unlockClass == "vermilion" then
+    return world:flypointVisited("VERMILION") == true
+  elseif unlockClass == "gameClear" then
+    return world:flagSet("FLAG_GAME_CLEAR") == true
+  elseif unlockClass == "restoredPower" then
+    return world:flagSet("FLAG_RESTORED_POWER") == true
+  end
+  error("unknown commercial unlock class " .. tostring(unlockClass), 0)
 end
 
 ---@param showKey string
@@ -195,13 +247,35 @@ end
 ---@return RadioSpecialShow
 local function newCommercial(showKey, services)
   assert(showKey == Special.COMMERCIAL_KEY, "the commercial handoff opens its own show")
-  return openSpecial(
-    showKey,
-    services,
-    { bank = COMMERCIAL_TITLE_BANK, entry = COMMERCIAL_TITLE_ENTRY },
-    bodyLines(COMMERCIAL_LINES_BANK, COMMERCIAL_FIRST_ENTRY, COMMERCIAL_LINE_COUNT),
-    COMMERCIAL_SEQUENCE
+  local messages, printer, audio = specialServices(services)
+  local world = assert(services.world, "commercial broadcasts need their world facts")
+  assert(type(world) == "table", "commercial broadcasts keep their world projection")
+  assert(type(world.region) == "function", "the world projection answers the reception region")
+  local region = world:region()
+  assert(region == "johto" or region == "kanto", "commercial regions name a native region")
+  local regionBit = region == "johto" and 1 or 2
+  local station = assert(services.station, "commercial broadcasts know their tuned station")
+  assert(
+    type(station) == "number" and station % 1 == 0 and station >= 0 and station <= 7,
+    "tuning names a native station"
   )
+  local random = assert(services.random, "commercial broadcasts need their draw stream")
+  assert(type(random) == "table" and type(random.lc) == "function", "the draw stream answers labelled draws")
+
+  local unlocked = {}
+  for index, row in ipairs(COMMERCIAL_TABLE) do
+    local unlockClass, regions, rowStation = row[1], row[2], row[3]
+    if commercialUnlockSatisfied(world, unlockClass) then
+      if rowStation == COMMERCIAL_ANY_STATION or rowStation == station then
+        if regions == 3 or regions == regionBit then
+          unlocked[#unlocked + 1] = index - 1
+        end
+      end
+    end
+  end
+  assert(#unlocked > 0, "the always-unlocked commercials cover every reception")
+  local pick = unlocked[(random:lc("commercial-pick") % #unlocked) + 1]
+  return openSpecial(showKey, messages, printer, audio, COMMERCIAL_BANK, nil, 2 + pick, nil, false)
 end
 
 -- Opens one of the five special broadcasts by its semantic show key. The

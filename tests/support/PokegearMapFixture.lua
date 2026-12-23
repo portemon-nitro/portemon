@@ -52,7 +52,9 @@ end
 
 -- The synthetic source tables: location A (a 2x2 map with a preview, an
 -- overlay highlight, and a flavor entry), B (one cell beside it), a hidden
--- Sinjoh Ruins entry placed first, and two flypoints.
+-- Sinjoh Ruins entry placed first, and two flypoints. Filler records pad
+-- the tables to their source sizes (100 locations, 27 flypoints) behind
+-- the named entries, clear of every fixture coordinate.
 ---@return table regionMap
 function PokegearMapFixture.regionMap()
   local function location(fields)
@@ -72,26 +74,35 @@ function PokegearMapFixture.regionMap()
     }
     return record
   end
-  return {
-    locations = {
-      location({ mapId = 521, mapSymbol = "MAP_SINJOH_RUINS_EXTERIOR", x = 19, y = 2, width = 3, height = 3 }),
-      location({
-        mapId = 10,
-        mapSymbol = "MAP_A",
-        x = 12,
-        y = 10,
-        width = 2,
-        height = 2,
-        flavorEntry = 6,
-        previewBlock = 3,
-        sectionEntry = 41,
-        overlay = { srcX = 10, srcY = 30, width = 3, height = 3 },
-      }),
-      location({ mapId = 11, mapSymbol = "MAP_B", x = 14, y = 10, flavorEntry = 7, sectionEntry = 42 }),
-      location({ mapId = 12, mapSymbol = "MAP_KANTO", x = 30, y = 12, flavorEntry = 8, sectionEntry = 43 }),
-    },
-    flypoints = {
-      {
+  local locations = {
+    location({ mapId = 521, mapSymbol = "MAP_SINJOH_RUINS_EXTERIOR", x = 19, y = 2, width = 3, height = 3 }),
+    location({
+      mapId = 10,
+      mapSymbol = "MAP_A",
+      x = 12,
+      y = 10,
+      width = 2,
+      height = 2,
+      flavorEntry = 6,
+      previewBlock = 3,
+      sectionEntry = 41,
+      overlay = { srcX = 10, srcY = 30, width = 3, height = 3 },
+    }),
+    location({ mapId = 11, mapSymbol = "MAP_B", x = 14, y = 10, flavorEntry = 7, sectionEntry = 42 }),
+    location({ mapId = 12, mapSymbol = "MAP_KANTO", x = 30, y = 12, flavorEntry = 8, sectionEntry = 43 }),
+  }
+  for index = 5, 100 do
+    local offset = index - 5
+    locations[index] = location({
+      mapId = 1000 + index,
+      mapSymbol = "MAP_FIXTURE_FILLER_" .. index,
+      x = offset % 47,
+      y = 19 - math.floor(offset / 47),
+      sectionEntry = 100 + index,
+    })
+  end
+  local flypoints = {
+    {
         nameMapId = 10,
         nameSectionEntry = 41,
         warpMapId = 10,
@@ -115,8 +126,22 @@ function PokegearMapFixture.regionMap()
         height = 2,
         overlay = { srcX = 30, srcY = 24, destX = 1, destY = 1, width = 3, height = 4 },
       },
-    },
   }
+  for index = 3, 27 do
+    flypoints[index] = {
+      nameMapId = 2000 + index,
+      nameSectionEntry = 200 + index,
+      warpMapId = 2000 + index,
+      key = "test.fly.filler" .. index,
+      flypoint = 100 + index,
+      x = (index - 3) % 47,
+      y = 19,
+      width = 1,
+      height = 1,
+      overlay = { srcX = 0, srcY = 0, destX = 0, destY = 0, width = 0, height = 0 },
+    }
+  end
+  return { locations = locations, flypoints = flypoints }
 end
 
 -- Synthetic phone call-dim roles beside the panel stub: the map and fly
@@ -178,7 +203,12 @@ function PokegearMapFixture.manifest()
     schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
+    configure = {
+      panel = visualRef("assets/generated/pokegear/configure-panel.g4im"),
+      foreground = { [0] = visualRef("assets/generated/pokegear/configure-foreground-skin-0.g4im") },
+      patch = { [0] = visualRef("assets/generated/pokegear/configure-patch-skin-0.g4im") },
+      sprites = { configure = { [1] = { frames = { { image = "assets/generated/pokegear/configure-sprite-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     phone = phoneDimSection(),
     map = {
       foreground = foreground,
@@ -205,7 +235,13 @@ function PokegearMapFixture.manifest()
       menuPalette = paletteBank(16),
       textPalette = { upper = paletteBank(16), lower = paletteBank(16) },
     },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
+    radio = {
+      dial = visualRef("assets/generated/pokegear/radio-dial.g4im"),
+      main = { [0] = visualRef("assets/generated/pokegear/radio-main-skin-0.g4im") },
+      second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
+      sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     catalog = {
       contacts = { { key = "test.caller.falkner", sortWeight = 10 } },
       contactOrder = { "test.caller.falkner" },
@@ -232,6 +268,7 @@ function PokegearMapFixture.manifest()
       radioAudio = {},
       outbreakMaps = {},
       outbreakOrder = {},
+      talkMaps = {},
     },
     text = {},
     sequences = {},

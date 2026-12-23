@@ -1198,10 +1198,9 @@ function FieldAudioController:finishRadioUi(args)
     self:playMusic(effective)
     return
   end
-  if self._sound:radioIsPlaying() then
-    self._sound:fadeMusicOut({ target = 0, durationTicks = 4 })
-  end
-  self._sound:stopRadio(4)
+  -- The radio stops hard, simultaneously with the BGM restore below
+  -- (the source PlayBGM shape); no fade tail overlaps the new music.
+  self._sound:stopRadio()
   if effective == nil then
     if self._sound:currentMusic() ~= nil then
       self._sound:stopMusic()

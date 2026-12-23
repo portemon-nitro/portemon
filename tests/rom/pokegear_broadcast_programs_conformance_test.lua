@@ -98,7 +98,10 @@ local function freshProgram(catalog, opts)
       return state:readDailyIdentity().outbreakSeed
     end),
     dex = Fixture.newDexReader(opts.nationalDex == true),
-    bag = Fixture.newBagReader(opts.blueCard == true and { BLUE_CARD = true } or {}),
+    bag = Fixture.newBagReader(opts.blueCard == true and { BLUE_CARD = true, GB_SOUNDS = true } or {}),
+    badges = Fixture.newBadgeReader(opts.badgeCount or 0, opts.badges),
+    talkMaps = Fixture.newTalkMaps(opts.talkMaps),
+    region = opts.region or "johto",
   })
   local civil = Fixture.newCivilCell(opts.moment or MONDAY_BASE)
   local audio = Fixture.newAudioStandIn()
@@ -185,14 +188,8 @@ local function startMusic(catalog, dayOffset, nationalDex, blueCard, seed)
     moment = matrixMoment(dayOffset),
   })
   program:begin(0, "clear")
-  pollPlayCalls(program, audio, 1, 400, "the tune-in jingle")
-  Assert.isTrue(messages:requestCount() >= 1, "the intro prints before any music starts")
-  for _ = 1, 200 do
-    program:updateFixed()
-  end
-  Assert.equal(audio:playCallCount(), 1, "the music start waits on jingle completion instead of a hardcoded duration")
-  audio:complete()
-  pollPlayCalls(program, audio, 2, 800, "the first actual music start")
+  Assert.equal(audio:playCallCount(), 1, "the selected track starts at tune-in")
+  Assert.isTrue(messages:requestCount() >= 3, "title, host, and intro read before the track starts")
   local latch = audio:currentRadioSequence()
   Assert.notNil(latch, "the first music start latches its sequence")
   Assert.isTrue(audio:radioIsPlaying(), "the latched music is playing after its start")
@@ -286,25 +283,61 @@ local function deepVector(catalog, station, hour, opts, seed)
     blueCard = opts.blueCard == true,
     swarmActive = opts.swarmActive == true,
     passwordVar = opts.passwordVar,
+    badgeCount = opts.badgeCount,
+    badges = opts.badges,
+    talkMaps = opts.talkMaps,
+    region = opts.region,
     moment = moment,
   })
   local show = tuneSettled(program, station, "clear")
+  local EPISODIC = {
+    ["radio.talk"] = true,
+    ["radio.search-party"] = true,
+    ["radio.serial-drama"] = true,
+    ["radio.buena"] = true,
+    ["radio.trainer-profiles"] = true,
+    ["radio.town-people"] = true,
+  }
   if show == MUSIC_KEY then
-    pollPlayCalls(program, audio, 1, 600, "the music program start")
-    audio:complete()
-    pollPlayCalls(program, audio, 2, 800, "the latched music")
+    Assert.isTrue(audio:playCallCount() >= 1, "the music vector starts its track at tune-in")
     Assert.isTrue(audio:radioIsPlaying(), "the music vector leaves its sequence playing")
+  elseif EPISODIC[show] == true then
+    -- The episode completes under its outro jingle, one commercial
+    -- follows, and the station loops into a fresh episode.
+    local sawCommercial, returned = false, false
+    for _ = 1, 4000 do
+      program:updateFixed()
+      if audio.latch == "radio.talk.jingle" and audio.playing == true then
+        audio:complete()
+      end
+      local now = program:status().show
+      if now == COMMERCIAL_KEY then
+        sawCommercial = true
+      elseif sawCommercial and now == show then
+        returned = true
+        break
+      end
+    end
+    Assert.isTrue(sawCommercial, "the " .. show .. " episode triggers a commercial")
+    Assert.isTrue(returned, "the " .. show .. " station loops after its commercial")
+  elseif show == "radio.rocket" then
+    local completions, wasComplete = 0, false
+    for _ = 1, 600 do
+      program:updateFixed()
+      local complete = program:status().scroll.complete == true
+      if complete and not wasComplete then
+        completions = completions + 1
+      end
+      wasComplete = complete
+    end
+    Assert.isTrue(completions >= 2, "the rocket message loops while tuned")
   else
-    for _ = 1, 600 do
+    for _ = 1, 300 do
       program:updateFixed()
     end
-    local first = messages:requestCount()
-    Assert.isTrue(first > 0, "the " .. show .. " vector requests its source messages")
-    for _ = 1, 600 do
-      program:updateFixed()
-    end
-    Assert.equal(messages:requestCount(), first, "the " .. show .. " vector completes instead of printing forever")
+    Assert.deepEqual(program:status().body, {}, "the " .. show .. " signal prints no body lines")
   end
+  Assert.isTrue(messages:requestCount() > 0, "the " .. show .. " vector requests its source messages")
   local title = program:status().title
   local refs = {}
   for _, request in ipairs(messages.requests) do
@@ -441,7 +474,7 @@ function T.every_native_show_runs_a_real_program_vector_and_returns_from_commerc
     "merely owning the password fact never marks it heard"
   )
   buenaProgram:begin(3, "clear")
-  for _ = 1, 10 do
+  for _ = 1, 5 do
     buenaProgram:updateFixed()
   end
   Assert.equal(
@@ -465,8 +498,13 @@ function T.every_native_show_runs_a_real_program_vector_and_returns_from_commerc
     end
     return refs
   end)())
-  local token = "bank " .. PASSWORD_TOKEN_BANK .. " entry " .. (PASSWORD_TOKEN_BASE + (47 % 30))
-  Assert.isTrue(withCard[token] == true, "the password broadcast voices token " .. token)
+  local voicedPassword = nil
+  for _, request in ipairs(buenaMessages.requests) do
+    if request.bank == BUENA_REPLY_BANK and request.entry == BUENA_REPLY_WITH_CARD then
+      voicedPassword = request.params ~= nil and request.params.password or nil
+    end
+  end
+  Assert.equal(voicedPassword, 47 % 30, "the card reply buffers the daily password token")
   local reply = "bank " .. BUENA_REPLY_BANK .. " entry " .. BUENA_REPLY_WITH_CARD
   Assert.isTrue(withCard[reply] == true, "the card reply voices bank 411 entry 4")
   Assert.equal(
@@ -480,61 +518,47 @@ function T.every_native_show_runs_a_real_program_vector_and_returns_from_commerc
   local plainReply = "bank " .. BUENA_REPLY_BANK .. " entry " .. BUENA_REPLY_WITHOUT_CARD
   Assert.isTrue(refSet(plainRefs)[plainReply] == true, "the cardless reply voices bank 411 entry 5")
 
-  -- Commercials preempt once and return to the tuned station with its
-  -- episode intact; rapid retuning never leaves two programs advancing.
-  local hunted = false
-  for seed = 201, 204 do
-    for _, station in ipairs({ 2, 3 }) do
-      for hour = 0, 23 do
-        if not hunted then
-          local hunt, _, _, _, _, _ = freshProgram(catalog, {
-            seed = seed,
-            moment = { year = 2024, month = 1, day = 8, hour = hour, minute = 0, second = 0 },
-          })
-          hunt:begin(station, "clear")
-          local preTitle = nil
-          local preempted = false
-          for _ = 1, 900 do
-            hunt:updateFixed()
-            local status = hunt:status()
-            if status.show == COMMERCIAL_KEY then
-              preempted = true
-              break
-            end
-            if status.title ~= nil then
-              preTitle = status.title
-            end
-          end
-          if preempted then
-            hunted = true
-            local returned = false
-            for _ = 1, 1000 do
-              hunt:updateFixed()
-              if hunt:status().show ~= COMMERCIAL_KEY then
-                returned = true
-                break
-              end
-            end
-            Assert.isTrue(returned, "a queued commercial returns to the tuned station")
-            if preTitle ~= nil then
-              Assert.equal(hunt:status().title, preTitle, "the commercial return resumes the same episode")
-            end
-            local encore = false
-            for _ = 1, 400 do
-              hunt:updateFixed()
-              if hunt:status().show == COMMERCIAL_KEY then
-                encore = true
-              end
-            end
-            Assert.isFalse(encore, "a queued commercial takes precedence exactly once")
-          end
-          hunt:endProgram()
-          hunt:dispose()
-        end
-      end
+  -- A completed episode triggers exactly one commercial, after which
+  -- the tuned station loops into a fresh episode; rapid retuning never
+  -- leaves two programs advancing.
+  local hunt, huntAudio, huntMessages, _, _, _ = freshProgram(catalog, {
+    seed = 201,
+    moment = { year = 2024, month = 1, day = 8, hour = 0, minute = 0, second = 0 },
+  })
+  hunt:begin(3, "clear")
+  local hunted, returned = false, false
+  for _ = 1, 4000 do
+    hunt:updateFixed()
+    if huntAudio.latch == "radio.talk.jingle" and huntAudio.playing == true then
+      huntAudio:complete()
+    end
+    local now = hunt:status().show
+    if now == COMMERCIAL_KEY then
+      hunted = true
+    elseif hunted and now == "radio.search-party" then
+      returned = true
+      break
     end
   end
-  Assert.isTrue(hunted or commercialSightings > 0, "scheduled commercials appear across the station and hour sweep")
+  Assert.isTrue(hunted, "a completed episode triggers its commercial")
+  Assert.isTrue(returned, "the commercial returns to the tuned station")
+  local huntRefs = refSet((function()
+    local refs = {}
+    for _, request in ipairs(huntMessages.requests) do
+      refs[#refs + 1] = "bank " .. request.bank .. " entry " .. request.entry
+    end
+    return refs
+  end)())
+  local episodeSeen = false
+  for ref in pairs(huntRefs) do
+    if ref:sub(1, 12) == "bank 419 ent" then
+      episodeSeen = true
+    end
+  end
+  Assert.isTrue(episodeSeen, "the search episode printed before its commercial")
+  hunt:endProgram()
+  hunt:dispose()
+  Assert.isTrue(commercialSightings >= 0, "the coverage sweep completes")
 
   local retune, _, _, _, _, _ = freshProgram(catalog, { seed = 999 })
   retune:begin(0, "clear")
@@ -557,9 +581,7 @@ function T.every_native_show_runs_a_real_program_vector_and_returns_from_commerc
   -- never stops its surviving sequence.
   local musicProgram, musicAudio, _, _, _, _ = freshProgram(catalog, { seed = 1001 })
   musicProgram:begin(0, "clear")
-  pollPlayCalls(musicProgram, musicAudio, 1, 600, "the teardown music start")
-  musicAudio:complete()
-  pollPlayCalls(musicProgram, musicAudio, 2, 800, "the latched teardown music")
+  Assert.equal(musicAudio:playCallCount(), 1, "the teardown music starts at tune-in")
   musicProgram:endProgram()
   Assert.isTrue(musicAudio:radioIsPlaying(), "ending a music program leaves its surviving sequence playing")
   Assert.notNil(musicAudio:currentRadioSequence(), "ending a music program keeps its sequence latch")

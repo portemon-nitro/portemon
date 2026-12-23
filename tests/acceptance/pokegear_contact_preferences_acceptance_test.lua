@@ -137,6 +137,9 @@ function T.tests.field_phonebook_preferences_and_strip_focus_persist_through_sav
     confirm(game)
     Assert.isTrue(application(game).child.menuOpen, "skin five opens its normal Configure selection menu")
     confirm(game)
+    for _ = 1, 8 do
+      game:step()
+    end
     Assert.isFalse(application(game).child.menuOpen, "the commit closes the menu before the swap fade")
     game:advanceUntil("the skin swap fade completes", function()
       return state:readPreferences().skin == 5

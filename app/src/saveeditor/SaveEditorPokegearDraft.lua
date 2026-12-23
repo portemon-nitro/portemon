@@ -129,7 +129,7 @@ local PRESET_OPS = {
   },
   ["kanto-after-power"] = {
     { op = "registerCard", args = { "map" } },
-    { op = "setPreference", args = { "mapUnlockLevel", 3 } },
+    { op = "setPreference", args = { "mapUnlockLevel", 2 } },
   },
   ["kanto-expn-spotlight"] = {
     { op = "registerCard", args = { "radio" } },

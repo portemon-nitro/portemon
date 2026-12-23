@@ -164,7 +164,7 @@ local function drawMarking(graphics, images, text, content, view)
       drawSprite(graphics, images, sprites, OBJECTS, 5 + index, 1, point[1], point[2])
     end
   end
-  if slide == 0 and view.mode == "marking" then
+  if view.mode == "marking" then
     drawSprite(graphics, images, sprites, OBJECTS, 4, 1, 128, 108)
   end
 end

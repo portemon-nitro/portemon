@@ -552,10 +552,22 @@ local function shellContent(assets, skin, view)
       main = menuVisual(mainVisual, "main"),
       second = menuVisual(secondVisual, "second"),
       upper = menuVisual(upperVisual, "upper"),
+      sprites = radio.sprites,
     }
     appendImagePath(paths, seen, radioVisuals.main.image)
     appendImagePath(paths, seen, radioVisuals.second.image)
     appendImagePath(paths, seen, radioVisuals.upper.image)
+    if type(radio.sprites) == "table" then
+      local group = radio.sprites.radio
+      if type(group) == "table" then
+        for sequence = 1, 5 do
+          local clip = group[sequence]
+          if type(clip) == "table" then
+            appendFrames((clip --[[@as table<string, unknown>]]).frames, paths, seen)
+          end
+        end
+      end
+    end
   end
 
   if (tab == "map" or tab == "phone") and type(child) == "table" then
@@ -743,7 +755,9 @@ local function mapControlsInput(event, view, plan)
       if event.y >= STRIP_TOP and event.y < STRIP_BOTTOM then
         return slotTabAt(slots, event.x, event.y) ~= nil and event or nil
       end
-      return nil
+      -- Content touches pass through: the shell leaves its switch zone
+      -- silently and the card receives the touch, like the source.
+      return event
     end
     if event.y >= STRIP_TOP and event.y < STRIP_BOTTOM then
       return slotTabAt(slots, event.x, event.y) ~= nil and event or nil

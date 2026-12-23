@@ -135,11 +135,39 @@ function Fixture.fixtureManifest()
     schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
+    configure = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/configure-foreground-skin-0.g4im") },
+      patch = { [0] = visualRef("assets/generated/pokegear/configure-patch-skin-0.g4im") },
+      sprites = { configure = { [1] = { frames = { { image = "assets/generated/pokegear/configure-sprite-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
+    map = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/map-foreground-skin-0.g4im") },
+      world = { [0] = visualRef("assets/generated/pokegear/map-world-skin-0.g4im") },
+      markingPanel = { [0] = visualRef("assets/generated/pokegear/map-marking-panel-skin-0.g4im") },
+      markingBackdrop = { [0] = visualRef("assets/generated/pokegear/map-marking-backdrop-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/map-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/map-previews-skin-0.g4im") },
+      sprites = { markers = { [1] = { frames = { { image = "assets/generated/pokegear/map-sprite-markers-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+      wordPalette = { { r = 0, g = 0, b = 0 } },
+    },
+    fly = {
+      world = { [0] = visualRef("assets/generated/pokegear/fly-world-skin-0.g4im") },
+      foreground = { [0] = visualRef("assets/generated/pokegear/fly-foreground-skin-0.g4im") },
+      top = { [0] = visualRef("assets/generated/pokegear/fly-top-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/fly-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/fly-previews-skin-0.g4im") },
+      menuTiles = { [0] = visualRef("assets/generated/pokegear/fly-menu-tiles-skin-0.g4im") },
+      menuPalette = { { r = 0, g = 0, b = 0 } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+    },
+    radio = {
+      main = { [0] = visualRef("assets/generated/pokegear/radio-main-skin-0.g4im") },
+      second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
+      sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     catalog = {
       contacts = {
         { key = "custom.elm", sortWeight = 10 },
@@ -167,6 +195,7 @@ function Fixture.fixtureManifest()
       radioAudio = {},
       outbreakMaps = {},
       outbreakOrder = {},
+      talkMaps = {},
     },
     text = {},
     sequences = {},
@@ -363,14 +392,65 @@ end
 -- are recorded so scenarios can prove the unlock gates were actually read.
 ---@param hasNational boolean
 ---@return table<string, unknown>
-function Fixture.newDexReader(hasNational)
-  local dex = { national = hasNational, consultations = 0 }
+function Fixture.newDexReader(hasNational, hasPokedex)
+  local dex = { national = hasNational, pokedex = hasPokedex == true, consultations = 0 }
   ---@return boolean
   function dex:hasNationalDex()
     self.consultations = assert(self.consultations, "dex reader counts its consultations") + 1
     return self.national == true
   end
+  ---@return boolean
+  function dex:hasPokedex()
+    return self.pokedex == true
+  end
   return dex
+end
+
+-- Badge facts standing in for the profile badge reader: an explicit
+-- count plus the owned key set behind the search-party gates.
+---@param count integer
+---@param owned table<string, boolean>?
+---@return { count: fun(): integer, has: fun(key: string): boolean }
+function Fixture.newBadgeReader(count, owned)
+  local ownedKeys = owned or {}
+  return {
+    count = function()
+      return count
+    end,
+    has = function(key)
+      return ownedKeys[key] == true
+    end,
+  }
+end
+
+-- Talk candidate maps standing in for the encounter-catalog projection:
+-- six maps in region order with deduped species and uncaught subsets.
+---@param candidates table<integer, { section: integer, species: table<integer, string>, uncaught: table<integer, string> }>?
+---@return fun(region: string, includeRoutes4748: boolean): table<integer, unknown>
+function Fixture.newTalkMaps(candidates)
+  local defaults = candidates
+    or {
+      { section = 10, species = { "PIDGEY", "RATTATA" }, uncaught = { "PIDGEY" } },
+      { section = 20, species = { "CHIKORITA" }, uncaught = {} },
+      { section = 30, species = { "GEODUDE", "ONIX" }, uncaught = { "GEODUDE", "ONIX" } },
+      { section = 40, species = { "MAGIKARP" }, uncaught = { "MAGIKARP" } },
+      { section = 50, species = { "ZUBAT", "GOLBAT" }, uncaught = {} },
+      { section = 60, species = { "ABRA" }, uncaught = { "ABRA" } },
+    }
+  return function(_, _)
+    local out = {}
+    for index, candidate in ipairs(defaults) do
+      local species, uncaught = {}, {}
+      for slot, key in ipairs(candidate.species) do
+        species[slot] = key
+      end
+      for slot, key in ipairs(candidate.uncaught) do
+        uncaught[slot] = key
+      end
+      out[index] = { section = candidate.section, species = species, uncaught = uncaught }
+    end
+    return out
+  end
 end
 
 -- Bag predicate exposing the real bag service's lookup surface over an

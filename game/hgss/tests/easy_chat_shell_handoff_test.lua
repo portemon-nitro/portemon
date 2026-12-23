@@ -82,6 +82,9 @@ local function stubState()
     capture = function()
       return { registeredCards = { map = true } }
     end,
+    readRegisteredCards = function()
+      return { map = true }
+    end,
   }
 end
 

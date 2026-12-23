@@ -15,6 +15,7 @@ local RadioMenuSurface = {}
 ---@field main MenuVisualRecord radio main plane visual
 ---@field second MenuVisualRecord radio second plane visual
 ---@field upper MenuVisualRecord radio upper information plane visual
+---@field sprites table<string, unknown>? compiled radio sprite sets by set name
 
 ---@class RadioMenuSurface.BuildOptions
 ---@field visuals RadioMenuSurface.Visuals? the admitted radio visual records
@@ -27,12 +28,19 @@ local PAD_CENTER_X = PAD_RECT.x + PAD_RECT.width / 2
 local PAD_CENTER_Y = PAD_RECT.y + PAD_RECT.height / 2
 local SECOND_CLIP = { x = 56, y = 24, width = 144, height = 136 }
 local BODY_CLIP = { x = 4, y = 56, width = 248, height = 128 }
-local PROGRESS_BAR = { x = 8, y = 176, width = 240, height = 6 }
 local PRESET_POINTS = {
   { x = 112, y = 76 },
   { x = 152, y = 76 },
   { x = 96, y = 108 },
   { x = 136, y = 116 },
+}
+-- The four channel-selection button hit rects in source order
+-- (sTuningButtonHitboxes: top, bottom, left, right on the touch grid).
+local PRESET_RECTS = {
+  { x = 16, y = 48, width = 32, height = 28 },
+  { x = 208, y = 48, width = 32, height = 28 },
+  { x = 16, y = 112, width = 32, height = 28 },
+  { x = 208, y = 112, width = 32, height = 28 },
 }
 
 RadioMenuSurface.LAYERS = { "radioControls", "radioInformation" }
@@ -61,6 +69,12 @@ end
 
 local function validateRadioPreset(action, id)
   assert(type(action) == "table" and action.kind == "radioPreset", id .. " needs the preset action")
+  if action.index ~= nil then
+    assert(
+      type(action.index) == "number" and action.index % 1 == 0 and action.index >= 0 and action.index < 4,
+      id .. " names one of the four preset buttons"
+    )
+  end
 end
 
 local DIRECTIONS = { up = true, down = true, left = true, right = true }
@@ -146,9 +160,6 @@ end
 
 local WHITE = { 1, 1, 1 }
 local DIM = { 0.25, 0.25, 0.3 }
-local CLEAR = { 0.35, 0.9, 0.4 }
-local WEAK = { 0.95, 0.8, 0.25 }
-local NONE = { 0.55, 0.55, 0.6 }
 local HIGHLIGHT = { 0.95, 0.95, 0.55 }
 
 ---@param value unknown
@@ -293,11 +304,50 @@ function RadioMenuSurface.build(view, opts)
       })
     end
     if cursor.x >= 0 and cursor.x <= 256 and cursor.y >= 0 and cursor.y <= 192 then
-      nodes[#nodes + 1] = MenuSurface.fill({
-        layer = "radioControls",
-        rect = { x = cursor.x - 2, y = cursor.y - 2, width = 4, height = 4 },
-        color = color(WHITE, 1),
-      })
+      local spriteVisual = nil
+      local spriteGroups = visuals.sprites
+      local radioSet = type(spriteGroups) == "table" and spriteGroups.radio or nil
+      local cursorSequence = type(radioSet) == "table" and radioSet[5] or nil
+      if type(cursorSequence) == "table" and type(cursorSequence.frames) == "table" then
+        local frames = cursorSequence.frames --[[@as table<integer, table<string, unknown>>]]
+        local total = 0
+        for _, frame in ipairs(frames) do
+          local duration = type(frame.duration) == "number" and frame.duration or 1
+          total = total + math.max(1, duration)
+        end
+        if total > 0 then
+          local tick = type(view.ticks) == "number" and view.ticks or 0
+          local at = cursorSequence.playMode == "forward" and math.min(tick, total - 1) or tick % total
+          local elapsed = 0
+          for _, frame in ipairs(frames) do
+            local duration = math.max(1, type(frame.duration) == "number" and frame.duration or 1)
+            if at < elapsed + duration and type(frame.image) == "string" then
+              spriteVisual = {
+                image = frame.image,
+                width = frame.width or 16,
+                height = frame.height or 16,
+                offsetX = frame.anchorX or 0,
+                offsetY = frame.anchorY or 0,
+              }
+              break
+            end
+            elapsed = elapsed + duration
+          end
+        end
+      end
+      if spriteVisual ~= nil then
+        nodes[#nodes + 1] = MenuSurface.image({
+          layer = "radioControls",
+          visual = spriteVisual,
+          at = { x = cursor.x, y = cursor.y },
+        })
+      else
+        nodes[#nodes + 1] = MenuSurface.fill({
+          layer = "radioControls",
+          rect = { x = cursor.x - 2, y = cursor.y - 2, width = 4, height = 4 },
+          color = color(WHITE, 1),
+        })
+      end
     end
     if view.entered == true then
       local corners = {
@@ -324,25 +374,6 @@ function RadioMenuSurface.build(view, opts)
       visual = visuals.upper,
       at = { x = 0, y = 0 },
     })
-    -- Reception bars on the upper-right corner answer clear/weak/none.
-    local bars = signal == 2 and 3 or (signal == 1 and 2 or 0)
-    local barColors = signal == 2 and CLEAR or (signal == 1 and WEAK or NONE)
-    for index = 1, 3 do
-      local barHeight = 4 + index * 4
-      nodes[#nodes + 1] = MenuSurface.fill({
-        layer = "radioInformation",
-        rect = { x = 224 + (index - 1) * 8, y = 28 - barHeight, width = 6, height = barHeight },
-        color = index <= bars and color(barColors, 1) or color(NONE, 0.35),
-      })
-    end
-    if station ~= 255 then
-      nodes[#nodes + 1] = MenuSurface.text({
-        layer = "radioInformation",
-        value = tostring(station + 1),
-        role = "radioStatus",
-        placement = { mode = "point", at = { x = 8, y = 12 } },
-      })
-    end
     if program ~= nil then
       if type(program.title) == "string" and program.title ~= "" then
         nodes[#nodes + 1] = MenuSurface.text({
@@ -360,41 +391,27 @@ function RadioMenuSurface.build(view, opts)
           placement = { mode = "point", at = { x = 8, y = 44 } },
         })
       end
-      local bodyRow = 0
+      -- The information pane shows the latest rows only, like the
+      -- source scrolling script window: long episodes scroll instead
+      -- of clipping their newest lines away.
+      local rows = {}
       for _, line in ipairs(program.body) do
         for _, rowText in ipairs(textRows(line)) do
           if rowText ~= "" then
-            nodes[#nodes + 1] = MenuSurface.text({
-              layer = "radioInformation",
-              value = rowText,
-              role = "radioBody",
-              placement = { mode = "point", at = { x = 8, y = 56 + bodyRow * 16 } },
-              clip = BODY_CLIP,
-            })
+            rows[#rows + 1] = rowText
           end
-          bodyRow = bodyRow + 1
         end
       end
-      local scroll = program.scroll
-      if scroll ~= nil and scroll.total > 0 then
-        local ratio = math.max(0, math.min(1, scroll.emitted / scroll.total))
-        nodes[#nodes + 1] = MenuSurface.fill({
+      local firstRow = math.max(1, #rows - 7)
+      for rowIndex = firstRow, #rows do
+        local bodyRow = rowIndex - firstRow
+        nodes[#nodes + 1] = MenuSurface.text({
           layer = "radioInformation",
-          rect = PROGRESS_BAR,
-          color = color(DIM, 0.75),
+          value = rows[rowIndex],
+          role = "radioBody",
+          placement = { mode = "point", at = { x = 8, y = 56 + bodyRow * 16 } },
+          clip = BODY_CLIP,
         })
-        if ratio > 0 then
-          nodes[#nodes + 1] = MenuSurface.fill({
-            layer = "radioInformation",
-            rect = {
-              x = PROGRESS_BAR.x,
-              y = PROGRESS_BAR.y,
-              width = math.max(1, math.floor(PROGRESS_BAR.width * ratio)),
-              height = PROGRESS_BAR.height,
-            },
-            color = color(WHITE, 0.9),
-          })
-        end
       end
     end
 
@@ -419,12 +436,23 @@ function RadioMenuSurface.build(view, opts)
         focusable = true,
         action = { kind = "radioPreset" },
       })
+      for index, rect in ipairs(PRESET_RECTS) do
+        nodes[#nodes + 1] = MenuSurface.control({
+          id = "radio:preset-" .. (index - 1),
+          identity = "radio:preset-" .. (index - 1),
+          layer = "radioControls",
+          rect = rect,
+          hitRect = rect,
+          touchable = true,
+          focusable = false,
+          action = { kind = "radioPreset", index = index - 1 },
+        })
+      end
     end
   end
   return MenuSurface.build(RadioMenuSurface.LAYERS, MenuSurface.group({ children = MenuSurface.list(nodes) }), {
     commands = opts.commands,
     textRoles = {
-      radioStatus = true,
       radioTitle = true,
       radioHost = true,
       radioBody = true,

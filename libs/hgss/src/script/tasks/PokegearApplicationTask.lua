@@ -195,10 +195,12 @@ end
 function PokegearApplicationTask.cancel(state, reason, ctx)
   assert(validShape(state), "phone application cancellation requires a valid state")
   assert(type(reason) == "string" and reason ~= "", "phone application cancellation requires a reason")
-  if state.completed or ctx == nil then
+  if state.completed then
     return
   end
-  applicationHost(ctx):cancel(reason)
+  if ctx ~= nil then
+    applicationHost(ctx):cancel(reason)
+  end
   state.cancelled = true
   state.completed = true
 end

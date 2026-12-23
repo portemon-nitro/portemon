@@ -202,8 +202,9 @@ function MotherPhoneProgram.stepDynamic(session, input)
     return { status = "done", entry = MotherPhoneProgram.resultEntry(choice) }
   end
   -- Gift-full ends with no choice; the flag check happens after the
-  -- intro in retail order, so the intro still prints first.
-  if facts.momGiftFull == true then
+  -- intro in retail order, so the intro still prints first. Scripted
+  -- calls skip both the intro and this branch entirely.
+  if facts.momGiftFull == true and facts.scriptedCall ~= 2 then
     session.effectDone = true
     session.dynamicPhase = "giftFull"
     return { status = "done", entry = 21 }

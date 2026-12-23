@@ -123,6 +123,7 @@ function PhoneWorldContext:callFacts(contact)
     -- set reads as zero exactly like a fresh profile.
     local badges = playerData.profile.badges
     if type(badges) == "table" then
+      facts.plainBadge = badges.plain == true
       local count = 0
       for _, owned in pairs(badges) do
         if owned == true then
@@ -147,6 +148,8 @@ function PhoneWorldContext:callFacts(contact)
       facts.weekday = weekday
       local hour = math.floor(sample.hour)
       facts.hour = hour
+      -- Buena's password hour: hour % 3 == 2 (phone_scripts_buena.c).
+      facts.passwordKnown = (hour % 3) == 2
       facts.timeOfDay = hour >= 4 and hour < 10 and 0 or (hour >= 20 or hour < 4) and 2 or 1
     end
   end
@@ -194,6 +197,8 @@ function PhoneWorldContext:callFacts(contact)
     facts.kurtMaking = readFlag(events, flagNames.FLAG_DAILY_KURT_MAKING_BALLS) == true
     -- The Oak johto acknowledgement behind the dynamic menu identity.
     facts.oakJohtoAcked = readFlag(events, flagNames.FLAG_SYS_OAK_ACKNOWLEDGED_JOHTO_DEX_COMPLETION) == true
+    -- The national-dex acknowledgement behind Oak's static closer.
+    facts.acknowledged = readFlag(events, flagNames.FLAG_SYS_OAK_ACKNOWLEDGED_NATIONAL_DEX_COMPLETION) == true
     -- The region-1 flypoint behind friend outgoing region messages.
     facts.flypoint25 = readFlag(events, flagNames.FLAG_UNK_9C9) == true
     if type(events.getVar) == "function" then
@@ -933,6 +938,75 @@ function PhoneWorldContext:applyBaobaTrigger(scriptId)
     zone:addUnlockLevel(4)
   end
   setVar(flags, var4057 --[[@as integer]], 7)
+end
+
+-- Irwin's incoming progress chain (phone_scripts_juggler_irwin.c
+-- PhoneCall_Irwin_GetProgressScriptId): only an armed UNK_998 entry
+-- runs the chain, and running it always disarms that entry. Each
+-- milestone branch fires at most once via its UNK_9Ax flag; a spent
+-- branch yields no progress script instead of falling through.
+---@return integer? the progress script id, or nil for the tail selection
+function PhoneWorldContext:applyIrwinProgress()
+  local runtime = self._owners.runtime
+  local events = self._owners.flags or (type(runtime) == "table" and runtime.eventState or nil)
+  if type(events) ~= "table" or type(events.isFlagSet) ~= "function" then
+    missingOwner("flags", "no live world flag owner stages the irwin progress chain")
+  end
+  assert(type(events) == "table", "irwin progress reads the live event state")
+  local symbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local flagNames = symbols.flagsByName
+  local function isSet(name)
+    return events.isFlagSet(events, flagNames[name]) == true
+  end
+  local function once(name, scriptId)
+    if isSet(name) then
+      return nil
+    end
+    events.setFlag(events, flagNames[name])
+    return scriptId
+  end
+  if not isSet("FLAG_UNK_998") then
+    return nil
+  end
+  events.clearFlag(events, flagNames.FLAG_UNK_998)
+  local badges = {}
+  local badgeCount = 0
+  local playerData = type(runtime) == "table" and runtime.playerData or nil
+  local profile = type(playerData) == "table" and playerData.profile or nil
+  if type(profile) == "table" and type(profile.badges) == "table" then
+    badges = profile.badges
+    for _, owned in pairs(badges) do
+      if owned == true then
+        badgeCount = badgeCount + 1
+      end
+    end
+  end
+  if badgeCount >= 16 then
+    return once("FLAG_UNK_9A4", 168)
+  elseif badges.marsh == true then
+    return once("FLAG_UNK_9A3", 167)
+  elseif isSet("FLAG_SNORLAX_MEET") then
+    return once("FLAG_UNK_9A2", 166)
+  elseif isSet("FLAG_UNK_087") then
+    return once("FLAG_UNK_9A1", 165)
+  elseif isSet("FLAG_SYS_FLYPOINT_VERMILION") then
+    return 164
+  elseif isSet("FLAG_GAME_CLEAR") then
+    return once("FLAG_UNK_9A5", 163)
+  elseif badges.rising == true then
+    return 162
+  elseif isSet("FLAG_BEAT_RADIO_TOWER_ROCKETS") then
+    return 161
+  elseif isSet("FLAG_ROCKET_HIDEOUT_CLEARED") then
+    return once("FLAG_UNK_9A0", 160)
+  elseif isSet("FLAG_UNK_96A") then
+    return once("FLAG_UNK_99F", 159)
+  elseif badges.fog == true then
+    return 158
+  elseif badges.plain == true then
+    return 157
+  end
+  return nil
 end
 
 -- Writes one story flag through the event-state owner behind static

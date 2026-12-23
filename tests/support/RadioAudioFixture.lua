@@ -48,26 +48,28 @@ local ROLE_BANK_SYMBOL = {
 -- shares the radio jingle classification; every other role is a continuing
 -- track.
 local ROLE_ORDER = {
-  Music.JINGLE_SEQUENCE,
   Music.MARCH_SEQUENCE,
   Music.LULLABY_SEQUENCE,
   Music.HOENN_SEQUENCE,
   Music.SINNOH_SEQUENCE,
   Episodes.JINGLE_SEQUENCE,
+  "radio.talk.program",
+  "radio.search-party.program",
+  "radio.serial-drama.program",
+  "radio.buena.program",
+  "radio.trainer-profiles.program",
+  "radio.town-people.program",
   Special.FLUTE_SEQUENCE,
   Special.UNOWN_SEQUENCE,
   "radio.rocket",
   "radio.mahogany",
-  "radio.commercial",
 }
 for index = 1, 25 do
   ROLE_ORDER[#ROLE_ORDER + 1] = string.format("radio.music.card.%02d", index)
 end
 
 local FINITE_ROLES = {
-  [Music.JINGLE_SEQUENCE] = true,
   [Episodes.JINGLE_SEQUENCE] = true,
-  ["radio.commercial"] = true,
 }
 
 local SPECIAL_ROLES = {
@@ -75,7 +77,6 @@ local SPECIAL_ROLES = {
   [Special.UNOWN_SEQUENCE] = true,
   ["radio.rocket"] = true,
   ["radio.mahogany"] = true,
-  ["radio.commercial"] = true,
 }
 
 local ROLE_SEQUENCE_ID = {}

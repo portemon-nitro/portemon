@@ -1,9 +1,10 @@
 -- Twelve-show broadcast dispatcher and show lifecycle: executable
--- station translation, commercial override with episode-preserving return,
--- line-as-line print progression, and a pure status snapshot. Exactly one
--- program advances at a time; the audio facade owns any surviving sequence
--- across teardown. Reads and draws never advance, draw, or mutate
--- broadcast state.
+-- station translation, segment looping with the post-episode scroll-off
+-- and delay, one silent commercial after each completed episode with
+-- episode-preserving return, and a pure status snapshot. Exactly one
+-- program advances at a time; the audio facade owns any surviving
+-- sequence across teardown. Reads and draws never advance, draw, or
+-- mutate broadcast state.
 
 local Episodes = require("game.hgss.src.pokegear.radio.Episodes")
 local Music = require("game.hgss.src.pokegear.radio.Music")
@@ -18,28 +19,29 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field private _audio table<string, unknown>
 ---@field private _messages table<string, unknown>
 ---@field private _signal string
+---@field private _station integer
 ---@field private _active table<string, unknown>?
----@field private _suspended table<string, unknown>?
+---@field private _transition integer?
+---@field private _nextSegment string?
 ---@field private _lastShow string?
 ---@field private _lastEpisodeId integer?
 ---@field private _disposed boolean
 local RadioProgram = {}
 RadioProgram.__index = RadioProgram
 
--- Native print progression: the first line waits out the tune-in delay,
--- following lines scroll at the in-episode cadence, and a completed
--- episode settles through its post-episode tail before going quiescent.
-local INITIAL_DELAY_FRAMES = 45
+-- Native print progression: the first line prints at setup, following
+-- lines scroll at the in-episode cadence, and a completed segment
+-- settles through its post-episode tail before the dispatcher scrolls
+-- the window off and delays into the next segment.
 local SCROLL_FRAMES = 8
 local POST_EPISODE_DELAY_FRAMES = 15
+local SCROLL_OFF_FRAMES = 16
 -- Weak reception corrupts the display copy of each printed line under this
 -- parameter while the original stays immutable.
 local STATIC_PARAMETER = 70
 
 local SIGNAL_CLEAR, SIGNAL_WEAK = "clear", "weak"
 local STATION_FIRST, STATION_LAST = 0, 7
-local COMMERCIAL_STATIONS = { [2] = true, [3] = true }
-local COMMERCIAL_PERIOD, COMMERCIAL_QUOTA = 4, 2
 
 local EPISODE_KEYS = {
   [Episodes.TALK_KEY] = true,
@@ -73,10 +75,12 @@ local function applyStatic(text)
   for glyph in Utf8Glyphs.iter(text) do
     index = index + 1
     local corrupt = glyph ~= "*"
+      and glyph ~= " "
+      and glyph ~= "\t"
       and glyph ~= "\n"
       and glyph ~= "\r"
       and glyph ~= "\f"
-      and (index == 1 or ((index * STATIC_PARAMETER) % 100) < STATIC_PARAMETER)
+      and ((index * STATIC_PARAMETER) % 100) < STATIC_PARAMETER
     parts[#parts + 1] = corrupt and "*" or glyph
   end
   return table.concat(parts)
@@ -94,8 +98,9 @@ end
 
 -- Shared line printer: queues original lines at setup, emits one display
 -- line per print event at the native cadence, and retains every display
--- line for later reads. Emission is the only path that creates display
--- lines; signal changes only recorrupt the retained originals.
+-- line for later reads. Static corruption applies destructively at
+-- emission time only; already-emitted lines never change when the
+-- signal level moves.
 local Printer = {}
 Printer.__index = Printer
 
@@ -106,7 +111,7 @@ local function newPrinter(signal)
     _originals = {},
     _display = {},
     _emitted = 0,
-    _wait = INITIAL_DELAY_FRAMES,
+    _wait = 0,
     _tail = 0,
     _complete = false,
     _signal = signal,
@@ -126,15 +131,27 @@ function Printer:push(text)
   end
 end
 
+-- Changes the static level for future emissions only. Lines already on
+-- the window keep the garble (or clarity) they printed with.
 ---@param signal string
 function Printer:setSignal(signal)
   assert(signal == SIGNAL_CLEAR or signal == SIGNAL_WEAK, "reception names a native signal")
   self._signal = signal
-  local originals = assert(self._originals, "the line printer retains its originals")
-  local display = assert(self._display, "the line printer retains its display lines")
-  for index = 1, assert(self._emitted, "the line printer counts its emissions") do
-    display[index] = renderLine(originals[index], signal)
-  end
+end
+
+-- Clears the window and queues one held line for immediate reprint: the
+-- looping day and rocket lines reprint in place without growing the
+-- retained display copy.
+---@param text string
+function Printer:restart(text)
+  assert(type(text) == "string", "restarted lines carry their original text")
+  self._originals = {}
+  self._display = {}
+  self._emitted = 0
+  self._wait = 0
+  self._tail = 0
+  self._complete = false
+  self:push(text)
 end
 
 function Printer:tick()
@@ -283,8 +300,10 @@ function RadioProgram.new(opts)
     _audio = audio,
     _messages = opts.messages,
     _signal = SIGNAL_CLEAR,
+    _station = 0,
     _active = nil,
-    _suspended = nil,
+    _transition = nil,
+    _nextSegment = nil,
     _lastShow = nil,
     _lastEpisodeId = nil,
     _disposed = false,
@@ -306,6 +325,8 @@ function RadioProgram:_startShow(showKey, signal)
     world = self._world,
     clock = self._clock,
     printer = printer,
+    station = self._station,
+    lastEpisodeId = self._lastEpisodeId,
   })
   assert(type(show) == "table" and show.key == showKey, "show lifecycles open their own program")
   assert(type(show.printer) == "table", "show lifecycles print through the shared printer")
@@ -316,49 +337,85 @@ function RadioProgram:_startShow(showKey, signal)
   end
 end
 
--- Tunes one physical station: samples the civil moment once, observes it
--- into the shared daily identity, and opens the scheduled show. A queued
--- commercial takes precedence exactly once before the tuned station
--- returns with its episode intact. Retuning tears the previous program
--- down exactly once and never stops surviving audio.
+-- Tunes one physical station: samples the civil hour once and opens the
+-- scheduled show. Tuning never observes the civil moment into the shared
+-- daily identity: the field clock owns day advancement and applies the
+-- whole delta when the gear closes (the source field_time_events.c
+-- shape). A changed show resets the no-repeat episode memory; retuning
+-- tears the previous program down exactly once and never stops
+-- surviving audio.
 ---@param station integer
 ---@param signal string
 function RadioProgram:begin(station, signal)
   assert(self._disposed ~= true, "tuning after disposal is a programming error")
   assert(signal == SIGNAL_CLEAR or signal == SIGNAL_WEAK, "tuning names a native signal")
+  assert(
+    type(station) == "number" and station % 1 == 0 and station >= STATION_FIRST and station <= STATION_LAST,
+    "tuning names a native station"
+  )
   self:_clearActive()
-  self._suspended = nil
+  self._transition = nil
+  self._nextSegment = nil
   self._signal = signal
+  self._station = station
   local now = self._clock:nowLocal(self._clock)
   assert(type(now) == "table" and type(now.hour) == "number", "civil samples carry their hour")
-  local observe = self._world.observeCivilMoment
-  assert(type(observe) == "function", "the world projection observes start boundaries")
-  observe(self._world, now)
-  self:_startStation(station, signal, now.hour, true)
-end
-
----@param station integer
----@param signal string
----@param hour integer
----@param allowCommercial boolean
-function RadioProgram:_startStation(station, signal, hour, allowCommercial)
-  self._signal = signal
-  local showKey = translateStation(station, hour)
-  if allowCommercial == true and COMMERCIAL_STATIONS[station] == true then
-    local draw = self._random:lc("commercial-schedule")
-    assert(type(draw) == "number", "the commercial schedule draws its source stream")
-    if draw % COMMERCIAL_PERIOD < COMMERCIAL_QUOTA then
-      self._suspended = { station = station, signal = signal, hour = hour }
-      self:_startShow(Special.COMMERCIAL_KEY, signal)
-      return
-    end
+  local showKey = translateStation(station, now.hour)
+  if showKey ~= self._lastShow then
+    self._lastEpisodeId = nil
   end
   self:_startShow(showKey, signal)
 end
 
+-- Whether the active show's segment ended this tick: episodic shows end
+-- when their outro jingle completes, commercials when their line
+-- settles, and the music show only when its day changed. Signal shows
+-- and looping shows never end a segment from inside the dispatcher.
+---@param show table<string, unknown>
+---@return boolean
+function RadioProgram:_segmentFinished(show)
+  if show.loopsForever == true then
+    return false
+  end
+  if EPISODE_KEYS[show.key] == true or show.key == Music.SHOW_KEY then
+    return show.segmentDone == true
+  end
+  local printer = show.printer
+  assert(type(printer) == "table" and type(printer.state) == "function", "show lifecycles print through the printer")
+  return printer.state(printer).complete == true
+end
+
+-- Opens the next segment after the scroll-off and delay: a pending
+-- commercial, otherwise the tuned station retranslated at the current
+-- civil hour (the source RadioShow_BeginSegment shape, which re-reads
+-- the clock every segment).
+---@param nextSegment string
+function RadioProgram:_advanceSegment(nextSegment)
+  self:_clearActive()
+  if nextSegment == Special.COMMERCIAL_KEY then
+    self:_startShow(Special.COMMERCIAL_KEY, self._signal)
+    return
+  end
+  local now = self._clock:nowLocal(self._clock)
+  assert(type(now) == "table" and type(now.hour) == "number", "civil samples carry their hour")
+  self:_startShow(translateStation(self._station, now.hour), self._signal)
+end
+
 -- Advances one source tick for the active program only. Render reads never
--- arrive here.
+-- arrive here. A finished segment scrolls off and delays before the next
+-- segment opens on the same station; the completed episode triggers
+-- exactly one commercial first.
 function RadioProgram:updateFixed()
+  if self._transition ~= nil then
+    self._transition = self._transition - 1
+    if self._transition <= 0 then
+      local nextSegment = assert(self._nextSegment, "transitions name their next segment")
+      self._transition = nil
+      self._nextSegment = nil
+      self:_advanceSegment(nextSegment)
+    end
+    return
+  end
   local show = self._active
   if show == nil then
     return
@@ -370,25 +427,21 @@ function RadioProgram:updateFixed()
   local printer = show.printer
   assert(type(printer) == "table" and type(printer.tick) == "function", "show lifecycles print through the printer")
   printer:tick()
-  if show.key ~= Special.COMMERCIAL_KEY then
+  if not self:_segmentFinished(show) then
     return
   end
-  local state = printer.state
-  assert(type(state) == "function", "the line printer reports its progress")
-  if state(printer).complete ~= true then
-    return
+  if EPISODE_KEYS[show.key] == true then
+    self._nextSegment = Special.COMMERCIAL_KEY
+  else
+    -- Music day rollovers and finished commercials both reopen the
+    -- tuned station as a fresh segment.
+    self._nextSegment = "station"
   end
-  local suspended = self._suspended
-  self._suspended = nil
-  self:_clearActive()
-  if suspended ~= nil then
-    assert(type(suspended) == "table", "commercials resume their tuned station")
-    self:_startStation(suspended.station, self._signal, suspended.hour, false)
-  end
+  self._transition = SCROLL_OFF_FRAMES + POST_EPISODE_DELAY_FRAMES
 end
 
 -- Changes reception on the same tuned station without restarting the show
--- or drawing randomness: only the retained display copy recorrupts.
+-- or drawing randomness: only future emissions take the new static level.
 ---@param signal string
 function RadioProgram:setSignal(signal)
   assert(signal == SIGNAL_CLEAR or signal == SIGNAL_WEAK, "reception names a native signal")
@@ -445,7 +498,8 @@ end
 -- audio service owns the sequence latch. Idempotent.
 function RadioProgram:endProgram()
   self:_clearActive()
-  self._suspended = nil
+  self._transition = nil
+  self._nextSegment = nil
 end
 
 -- Closes the tuned station the way leaving every station does: the show
@@ -453,7 +507,8 @@ end
 -- Idempotent.
 function RadioProgram:closeStation()
   self:_clearActive()
-  self._suspended = nil
+  self._transition = nil
+  self._nextSegment = nil
   local audio = self._audio
   assert(type(audio) == "table", "station teardown keeps its audio facade")
   local stopRadio = audio.stopRadio
@@ -468,7 +523,8 @@ function RadioProgram:dispose()
     return
   end
   self:_clearActive()
-  self._suspended = nil
+  self._transition = nil
+  self._nextSegment = nil
   self._disposed = true
 end
 

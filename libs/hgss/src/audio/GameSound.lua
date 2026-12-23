@@ -179,6 +179,9 @@ end
 -- timeline key 9 below is exclusively the radio stop tail.
 local RADIO_PLAYER_ID = 9
 local RADIO_PLAYER_PRIORITY = 65
+-- The source radio player starts every sequence at player volume 65
+-- (SndRadio_StartSeq's NNS_SndArcPlayerStartSeqEx volume operand).
+local RADIO_PLAYER_VOLUME = 65
 
 ---@param opts { provider: AudioAssetProvider, player: SequencePlayer, completionAvailable: boolean?, cry: table<string, unknown>?, mapMusic: fun(): integer|string|nil? }
 ---@return GameSound
@@ -336,6 +339,7 @@ function GameSound:_replaceFaderRamp(playerId, target, durationFrames, kind, sto
     then
       local destinationId = self._queuedMusicReplacement.destinationId
       self._queuedMusicReplacement = nil
+      self:_stopRadioForBgm(destinationId)
       self:_stopBgmPlayer()
       local destination = self:_startSequence(destinationId)
       self._currentMusic = destination.id
@@ -542,10 +546,22 @@ function GameSound:playFanfare(idOrSymbol, tempoRatio)
   local ratio = checkTempoRatio(tempoRatio)
   local sequence = self._provider:sequence(idOrSymbol)
   local frames = math.ceil(FANFARE_POST_WAIT_FRAMES * DEFAULT_TEMPO_RATIO / ratio)
-  self._fanfare = { playerId = sequence.player.id, frames = frames }
+  local fanfare = { playerId = sequence.player.id, frames = frames, pausedRadioSequenceId = nil }
+  self._fanfare = fanfare
+  local bgmPlaying = false
   if self._currentMusic ~= nil then
     local bgm = self._provider:sequence(self._currentMusic)
-    self._player:pauseHandle(self:_handleForPlayer(bgm.player.id))
+    bgmPlaying = self._player:isPlayerPlaying(bgm.player.id)
+    if bgmPlaying then
+      self._player:pauseHandle(self:_handleForPlayer(bgm.player.id))
+    end
+  end
+  if not bgmPlaying and self._radioSequenceId ~= nil then
+    -- With no audible BGM (the radio owns the music slot), the fanfare
+    -- pauses the radio player instead, mirroring the source
+    -- PlayFanfare branch; completion resumes it.
+    fanfare.pausedRadioSequenceId = self._radioSequenceId
+    self:pauseRadio()
   end
   self:_startResolvedSequence(sequence, ratio)
   return true
@@ -574,6 +590,7 @@ function GameSound:queueMusicReplacement(idOrSymbol, durationTicks)
   end
 
   if self._currentMusic == nil then
+    self:_stopRadioForBgm(destination.id)
     self:_startResolvedSequence(destination)
     self._currentMusic = destination.id
     return
@@ -786,10 +803,16 @@ end
 -- Releases the fanfare handle and lifts the current BGM's transport pause.
 -- Resume never resurrects a previous current-music handle.
 function GameSound:_completeFanfare()
-  local playerId = self._fanfare.playerId
+  local fanfare = self._fanfare
+  local playerId = fanfare.playerId
+  local pausedRadioSequenceId = fanfare.pausedRadioSequenceId
   self._fanfare = nil
   self._player:stopHandle(self:_handleForPlayer(playerId))
-  if self._currentMusic ~= nil then
+  if pausedRadioSequenceId ~= nil then
+    if self._radioSequenceId == pausedRadioSequenceId then
+      self:resumeRadio()
+    end
+  elseif self._currentMusic ~= nil then
     local bgm = self._provider:sequence(self._currentMusic)
     self._player:resumeHandle(self:_handleForPlayer(bgm.player.id))
   end
@@ -853,12 +876,12 @@ function GameSound:playWithBankOverride(sequenceRef, bankRef, initialVolume, tem
   end
 end
 
--- Stops the radio when an incoming BGM identity replaces it. Starting the
--- BGM already latched as radio keeps the radio handle: the ordinary path
--- plays the same base sequence on its own player without stealing it.
----@param sequenceId integer
-function GameSound:_stopRadioForBgm(sequenceId)
-  if self._radioSequenceId ~= nil and self._radioSequenceId ~= sequenceId then
+-- Stops the radio when an incoming BGM replaces it, unconditionally:
+-- PlayBGM always stops the radio sequence first, even when the
+-- incoming BGM is the same base sequence the radio latched.
+---@param _ integer incoming BGM identity (the stop is unconditional)
+function GameSound:_stopRadioForBgm(_)
+  if self._radioSequenceId ~= nil then
     self:stopRadio()
   end
 end
@@ -870,10 +893,11 @@ end
 -- its ordinary player binding and is never mutated. Required assets resolve
 -- before any live change, so an unknown sequence or a missing bank leaves
 -- committed playback intact. The audible BGM stops first while its
--- reference is retained for later policy comparisons; retuning the already
--- playing station is a no-op and never restarts it. The radio handle is
--- created once per audio-runtime lifetime and reused across retunes; only
--- an accepted start latches the sequence.
+-- reference is retained for later policy comparisons; every explicit
+-- start restarts the sequence (the source SndRadio_StartSeq shape),
+-- including a same-sequence retune. The radio handle is created once
+-- per audio-runtime lifetime and reused across retunes; only an
+-- accepted start latches the sequence.
 ---@param sequenceKey integer|string
 ---@return boolean
 function GameSound:playRadio(sequenceKey)
@@ -881,10 +905,6 @@ function GameSound:playRadio(sequenceKey)
   local bank = self._provider:bank(sequence.bankId)
   if self._radioHandle == nil then
     self._radioHandle = self._player:createHandle()
-  end
-  if self._radioSequenceId == sequence.id and self._player:isHandlePlaying(self._radioHandle) then
-    self._radioSymbol = sequence.symbol
-    return true
   end
   self._faderTimeline:cancel(RADIO_PLAYER_ID)
   self._faderTimeline:reset(RADIO_PLAYER_ID, PLAYER_FADER_FULL)
@@ -895,7 +915,7 @@ function GameSound:playRadio(sequenceKey)
     player = {
       id = RADIO_PLAYER_ID,
       playerPriority = RADIO_PLAYER_PRIORITY,
-      initialVolume = sequence.player.initialVolume,
+      initialVolume = RADIO_PLAYER_VOLUME,
       channelPriority = sequence.player.channelPriority,
     },
     program = sequence.program,

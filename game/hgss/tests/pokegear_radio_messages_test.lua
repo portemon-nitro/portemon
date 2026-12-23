@@ -125,22 +125,16 @@ local function syntheticBanks()
   for id = 0, 20 do
     music[id + 1] = plain("MUSIC " .. id)
   end
-  music[2] = message(glyph("TUNE:"), FieldMessageFixture.trainerName({}))
-  banks[500] = music
+  music[1] = message(glyph("TUNE:"), FieldMessageFixture.trainerName({}))
+  banks[416] = music
 
   local talk = {}
-  for id = 0, 10 do
+  for id = 0, 40 do
     talk[id + 1] = plain("TALK " .. id)
   end
-  talk[4] = withSpeciesAndLandmark("OUTBREAK ")
-  talk[6] = withSpeciesAndLandmark("DETAIL ")
-  banks[501] = talk
-
-  local pairsBank = {}
-  for id = 0, 10 do
-    pairsBank[id + 1] = plain("PAIR " .. id)
-  end
-  pairsBank[2] = message(
+  talk[33] = withSpeciesAndLandmark("OUTBREAK ")
+  talk[5] = withSpeciesAndLandmark("PAIR ")
+  talk[6] = message(
     glyph("PAIR "),
     FieldMessageFixture.control(FieldMessageText.STRVAR_1, { 1, 0 }),
     glyph("@"),
@@ -150,11 +144,11 @@ local function syntheticBanks()
     glyph("/"),
     FieldMessageFixture.control(FieldMessageText.STRVAR_1 + 28, { 3, 0 })
   )
-  banks[502] = pairsBank
+  banks[414] = talk
 
-  for bankId = 503, 511 do
+  for _, bankId in ipairs({ 409, 410, 412, 413, 415, 417, 418, 419, 420 }) do
     local bank = {}
-    for id = 0, 10 do
+    for id = 0, 40 do
       bank[id + 1] = plain("SHOW" .. bankId .. "_" .. id)
     end
     banks[bankId] = bank
@@ -176,12 +170,12 @@ local function syntheticBanks()
   banks[66] = answers
 
   local landmarks = {}
-  for id = 0, 30 do
+  for id = 0, 60 do
     landmarks[id + 1] = plain("PLACE " .. id)
   end
   landmarks[11] = plain(LANDMARK_LABEL)
   banks[279] = landmarks
-  local fallback = { [1] = plain("FARAWAY"), [3] = plain("Remote") }
+  local fallback = { plain("FARAWAY"), plain("Remote"), plain("Elsewhere") }
   banks[280] = fallback
   return banks
 end
@@ -230,15 +224,15 @@ function T.tests.formatter_resolves_each_supported_parameter_and_releases_its_ba
   local messages = PokegearComposition.radioMessages(runtime, catalog)
   local baseline = provider:stats()
 
-  local title = messages:line(500, 1)
+  local title = messages:line(416, 0)
   Assert.equal(title.text, "TUNE:" .. PLAYER_NAME, "TRNAME resolves from the live player profile")
-  local outbreak = messages:line(501, 3, { species = SPECIES_KEY, landmark = 10 })
+  local outbreak = messages:line(414, 32, { species = SPECIES_KEY, landmark = 10 })
   Assert.equal(
     outbreak.text,
     "OUTBREAK CHIKORITA/" .. LANDMARK_LABEL,
     "species and landmark resolve through their owners"
   )
-  local pair = messages:line(502, 1, { species = 152, landmark = 10, phrase1 = 3, phrase2 = 4 })
+  local pair = messages:line(414, 5, { species = 152, landmark = 10, phrase1 = 3, phrase2 = 4 })
   Assert.equal(
     pair.text,
     "PAIR CHIKORITA@" .. LANDMARK_LABEL .. "/3/4",
@@ -250,8 +244,8 @@ function T.tests.formatter_resolves_each_supported_parameter_and_releases_its_ba
     "SAY " .. PASSWORD_LABEL .. "!",
     "the dynamic password answer label resolves through its provider bank"
   )
-  local episode = messages:line(503, 2, { episode = 5 })
-  Assert.equal(episode.text, "SHOW503_2", "episode lines still resolve their supplied reference")
+  local episode = messages:line(419, 2, { episode = 5 })
+  Assert.equal(episode.text, "SHOW419_2", "episode lines still resolve their supplied reference")
 
   local formatted = provider:stats()
   Assert.equal(formatted.references, baseline.references, "every broadcast read releases its message bank")
@@ -271,15 +265,15 @@ end
 
 function T.tests.formatter_failures_name_the_reference_and_release_banks()
   local banks = syntheticBanks()
-  banks[501] = nil
+  banks[414] = nil
   local runtime, catalog, provider = newRuntime(banks)
   local messages = PokegearComposition.radioMessages(runtime, catalog)
   local baseline = provider:stats()
   local missingOk, missingErr = pcall(function()
-    messages:line(501, 3, { species = SPECIES_KEY, landmark = 10 })
+    messages:line(414, 32, { species = SPECIES_KEY, landmark = 10 })
   end)
   Assert.isFalse(missingOk, "a missing required bank fails")
-  Assert.isTrue(tostring(missingErr):find("501", 1, true) ~= nil, "the failure names the missing bank and entry")
+  Assert.isTrue(tostring(missingErr):find("414", 1, true) ~= nil, "the failure names the missing bank and entry")
   Assert.equal(provider:stats().references, baseline.references, "a failed bank acquisition leaks no reference")
 
   local banks2 = syntheticBanks()
@@ -287,10 +281,10 @@ function T.tests.formatter_failures_name_the_reference_and_release_banks()
   local messages2 = PokegearComposition.radioMessages(runtime2, catalog2)
   local baseline2 = provider2:stats()
   local paramsOk, paramsErr = pcall(function()
-    messages2:line(501, 3, { landmark = 10 })
+    messages2:line(414, 32, { landmark = 10 })
   end)
   Assert.isFalse(paramsOk, "a missing supplied substitution parameter fails")
-  Assert.isTrue(tostring(paramsErr):find("501", 1, true) ~= nil, "the failure attributes the message reference")
+  Assert.isTrue(tostring(paramsErr):find("414", 1, true) ~= nil, "the failure attributes the message reference")
   Assert.equal(
     provider2:stats().references,
     baseline2.references,
@@ -304,7 +298,7 @@ function T.tests.formatter_failures_name_the_reference_and_release_banks()
   local messages3 = PokegearComposition.radioMessages(runtime3, catalog3)
   local baseline3 = provider3:stats()
   local labelOk, labelErr = pcall(function()
-    messages3:line(501, 3, { species = SPECIES_KEY, landmark = 10 })
+    messages3:line(414, 32, { species = SPECIES_KEY, landmark = 10 })
   end)
   Assert.isFalse(labelOk, "a missing landmark label bank fails")
   Assert.isTrue(tostring(labelErr):find("279", 1, true) ~= nil, "the failure names the label bank")
@@ -356,6 +350,33 @@ function T.tests.every_broadcast_show_opens_with_formatted_current_references()
     rocketTakeover = function()
       return true
     end,
+    flagSet = function()
+      return false
+    end,
+    flypointVisited = function()
+      return false
+    end,
+    hasBadge = function()
+      return false
+    end,
+    badgeCount = function()
+      return 0
+    end,
+    hasPokedex = function()
+      return false
+    end,
+    region = function()
+      return "johto"
+    end,
+    talkCandidates = function()
+      return {
+        { section = 10, species = { SPECIES_KEY }, uncaught = { SPECIES_KEY } },
+        { section = 20, species = { SPECIES_KEY }, uncaught = {} },
+        { section = 30, species = { SPECIES_KEY }, uncaught = {} },
+        { section = 40, species = { SPECIES_KEY }, uncaught = {} },
+        { section = 50, species = { SPECIES_KEY }, uncaught = {} },
+      }
+    end,
   }
   local showKeys = {
     Music.SHOW_KEY,
@@ -388,6 +409,7 @@ function T.tests.every_broadcast_show_opens_with_formatted_current_references()
       world = world,
       clock = clock,
       printer = printer,
+      station = 1,
     }
     local show
     if showKey == Music.SHOW_KEY then
@@ -409,7 +431,15 @@ function T.tests.every_broadcast_show_opens_with_formatted_current_references()
     if show.host ~= nil then
       assertNoRawMarker(show.host, showKey .. " host")
     end
-    Assert.isTrue(#pushed > 0 or showKey == Music.SHOW_KEY, showKey .. " queues its body lines")
+    if
+      showKey == Special.POKE_FLUTE_KEY
+      or showKey == Special.UNOWN_KEY
+      or showKey == Special.MAHOGANY_KEY
+    then
+      Assert.equal(#pushed, 0, showKey .. " queues no body lines")
+    else
+      Assert.isTrue(#pushed > 0, showKey .. " queues its body lines")
+    end
     for index, line in ipairs(pushed) do
       assertNoRawMarker(line, showKey .. " body " .. index)
     end

@@ -50,6 +50,7 @@ local CATALOG_FIELDS = {
   regionMap = true,
   outbreakMaps = true,
   outbreakOrder = true,
+  talkMaps = true,
 }
 
 local PLAY_MODES = {
@@ -274,9 +275,18 @@ local function checkSkins(value)
     return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "skins must list the six source skins", {})
   end
   local count, seen = 0, {}
+  local visualKeys, numericKeys = {}, {}
   for key, entry in pairs(value) do
     count = count + 1
     if type(entry) == "number" then
+      if not isInteger(key) or key < 1 or key > 6 then
+        return fail(
+          PokegearAssetSchema.ERROR.SHAPE_INVALID,
+          "skins numeric keys must be the dense 1..6 list",
+          { key = key }
+        )
+      end
+      numericKeys[key] = true
       if not isInteger(entry) or entry < 0 or entry > 5 or seen[entry] then
         return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "skins carries an invalid skin identity", { key = key })
       end
@@ -286,9 +296,17 @@ local function checkSkins(value)
       if visualError then
         return visualError
       end
+      if not isInteger(key) or key < 0 or key > 5 then
+        return fail(
+          PokegearAssetSchema.ERROR.SHAPE_INVALID,
+          "skins visual keys must be the source identities 0..5",
+          { key = key }
+        )
+      end
       if seen[key] then
         return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "skins carries a duplicate skin", { key = key })
       end
+      visualKeys[key] = true
       seen[key] = true
     else
       return fail(
@@ -300,6 +318,23 @@ local function checkSkins(value)
   end
   if count ~= 6 then
     return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "skins must list exactly six source skins", { count = count })
+  end
+  -- One branch only: dense numeric list keys 1..6, or visual keys
+  -- exactly the source identities 0..5. Mixed shapes are corrupt.
+  local function keySetComplete(set, first, last)
+    for expected = first, last do
+      if set[expected] ~= true then
+        return false
+      end
+    end
+    return true
+  end
+  if next(visualKeys) ~= nil then
+    if next(numericKeys) ~= nil or not keySetComplete(visualKeys, 0, 5) then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "skins visual keys must be exactly 0..5", {})
+    end
+  elseif not keySetComplete(numericKeys, 1, 6) then
+    return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "skins numeric keys must be exactly 1..6", {})
   end
   return nil
 end
@@ -371,20 +406,47 @@ local function checkBoundedRecord(record, fields, label)
   return nil
 end
 
-local function checkRegionMapList(list, fields, overlayFields, label)
+local function checkRegionMapList(list, fields, overlayFields, label, expectedCount)
   if type(list) ~= "table" or #list == 0 then
     return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. " must be a non-empty record list", {})
+  end
+  if expectedCount ~= nil and #list ~= expectedCount then
+    return fail(
+      PokegearAssetSchema.ERROR.SHAPE_INVALID,
+      label .. " must carry exactly " .. tostring(expectedCount) .. " source records",
+      { count = #list }
+    )
   end
   for key in pairs(list) do
     if not isInteger(key) or key < 1 or key > #list then
       return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. " must be a dense list", {})
     end
   end
+  local seenFlypointKeys, seenLocationCells = {}, {}
   for index, record in ipairs(list) do
     local recordLabel = label .. "[" .. index .. "]"
     local recordError = checkBoundedRecord(record, fields, recordLabel)
     if recordError then
       return recordError
+    end
+    -- World-plane bounds: the map plane is 47x20 tiles and every
+    -- record rect sits inside it with a positive size.
+    if record.width < 1 or record.height < 1 or record.x + record.width > 47 or record.y + record.height > 20 then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, recordLabel .. " rect escapes the 47x20 world plane", {})
+    end
+    if fields == LOCATION_FIELDS then
+      if record.previewBlock > 20 then
+        return fail(
+          PokegearAssetSchema.ERROR.SHAPE_INVALID,
+          recordLabel .. ".previewBlock escapes the preview atlas",
+          {}
+        )
+      end
+      local cell = tostring(record.mapId) .. "@" .. tostring(record.x) .. "," .. tostring(record.y)
+      if seenLocationCells[cell] == true then
+        return fail(PokegearAssetSchema.ERROR.DUPLICATE_KEY, recordLabel .. " repeats a location cell", { key = cell })
+      end
+      seenLocationCells[cell] = true
     end
     if fields.mapSymbol == false and (type(record.mapSymbol) ~= "string" or record.mapSymbol == "") then
       return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, recordLabel .. ".mapSymbol must be a string", {})
@@ -394,6 +456,14 @@ local function checkRegionMapList(list, fields, overlayFields, label)
       if keyError then
         return keyError
       end
+      if seenFlypointKeys[record.key] == true then
+        return fail(
+          PokegearAssetSchema.ERROR.DUPLICATE_KEY,
+          recordLabel .. ".key repeats a flypoint key",
+          { key = record.key }
+        )
+      end
+      seenFlypointKeys[record.key] = true
     end
     local overlayError = checkBoundedRecord(record.overlay, overlayFields, recordLabel .. ".overlay")
     if overlayError then
@@ -412,8 +482,21 @@ local function checkRegionMap(value)
       return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.regionMap has unexpected key " .. tostring(key), {})
     end
   end
-  return checkRegionMapList(value.locations, LOCATION_FIELDS, LOCATION_OVERLAY_FIELDS, "catalog.regionMap.locations")
-    or checkRegionMapList(value.flypoints, FLYPOINT_FIELDS, FLYPOINT_OVERLAY_FIELDS, "catalog.regionMap.flypoints")
+  -- The source tables are fixed-size: 100 locations, 27 flypoints
+  -- (PGMAP_NUM_LOCATIONS / PGMAP_NUM_FLYPOINTS).
+  return checkRegionMapList(
+    value.locations,
+    LOCATION_FIELDS,
+    LOCATION_OVERLAY_FIELDS,
+    "catalog.regionMap.locations",
+    100
+  ) or checkRegionMapList(
+    value.flypoints,
+    FLYPOINT_FIELDS,
+    FLYPOINT_OVERLAY_FIELDS,
+    "catalog.regionMap.flypoints",
+    27
+  )
 end
 
 local REMATCH_ENTRIES = 6
@@ -530,6 +613,82 @@ local function checkOutbreakMaps(value)
       end
       if record.mapId < previousMapId then
         return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.outbreakMaps must be sorted by mapId", {})
+      end
+    end
+    previousMapId = record.mapId
+  end
+  return nil
+end
+
+-- The talk broadcast candidate maps: ordinary encounter headers sorted
+-- uniquely by map id, carrying their region, landmark section, and
+-- encounter member for the runtime species projection.
+local function checkTalkMaps(value)
+  if type(value) ~= "table" then
+    return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.talkMaps must be a record list", {})
+  end
+  local count = 0
+  for key in pairs(value) do
+    if not isInteger(key) or key < 1 then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        "catalog.talkMaps must be a dense list",
+        { key = tostring(key) }
+      )
+    end
+    count = count + 1
+  end
+  for index = 1, count do
+    if value[index] == nil then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.talkMaps must be a dense list", { index = index })
+    end
+  end
+  local previousMapId = nil
+  for index = 1, count do
+    local record = value[index]
+    local label = "catalog.talkMaps[" .. index .. "]"
+    if type(record) ~= "table" then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. " must be a record", {})
+    end
+    for key in pairs(record) do
+      if key ~= "mapId" and key ~= "mapSymbol" and key ~= "region" and key ~= "sectionEntry" and key ~= "memberId" then
+        return fail(
+          PokegearAssetSchema.ERROR.SHAPE_INVALID,
+          label .. " has unexpected key " .. tostring(key),
+          { label = label }
+        )
+      end
+    end
+    for _, key in ipairs({ "mapId", "mapSymbol", "region", "sectionEntry", "memberId" }) do
+      if record[key] == nil then
+        return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. " is missing " .. key, { label = label })
+      end
+    end
+    if not isInteger(record.mapId) or record.mapId < 0 then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".mapId must be a non-negative integer", {})
+    end
+    if type(record.mapSymbol) ~= "string" or record.mapSymbol == "" then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".mapSymbol must be a non-empty string", {})
+    end
+    if record.region ~= "JOHTO" and record.region ~= "KANTO" then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".region must name a native region", {})
+    end
+    if not isInteger(record.memberId) or record.memberId < 0 or record.memberId >= 255 then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        label .. ".memberId must name an ordinary encounter member",
+        {}
+      )
+    end
+    if not isInteger(record.sectionEntry) or record.sectionEntry < 0 then
+      return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".sectionEntry must be a non-negative integer", {})
+    end
+    if previousMapId ~= nil then
+      if record.mapId == previousMapId then
+        return fail(PokegearAssetSchema.ERROR.DUPLICATE_KEY, label .. " repeats map id " .. tostring(record.mapId), {})
+      end
+      if record.mapId < previousMapId then
+        return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.talkMaps must be sorted by mapId", {})
       end
     end
     previousMapId = record.mapId
@@ -677,6 +836,10 @@ local function checkCatalog(value)
   local outbreakOrderError = checkOutbreakOrder(value.outbreakOrder, value.outbreakMaps)
   if outbreakOrderError then
     return outbreakOrderError
+  end
+  local talkMapsError = checkTalkMaps(value.talkMaps)
+  if talkMapsError then
+    return talkMapsError
   end
   if type(value.contacts) ~= "table" then
     return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "catalog.contacts must be a record list", {})
@@ -956,6 +1119,49 @@ end
 -- and the dimmed sprite set. Each role resolves per skin (or per set)
 -- exactly like its bright counterpart; a missing role or skin is a
 -- malformed family, never a reason to draw the bright original.
+-- The plane/sprite roles the runtime draw paths actually assert on,
+-- per section: a manifest missing one is corrupt at load, not at
+-- render time.
+local REQUIRED_SECTION_ROLES = {
+  map = {
+    "foreground",
+    "world",
+    "markingPanel",
+    "markingBackdrop",
+    "upper",
+    "previews",
+    "sprites",
+    "textPalette",
+    "wordPalette",
+  },
+  fly = { "world", "foreground", "top", "upper", "previews", "menuTiles", "menuPalette", "textPalette" },
+  configure = { "foreground", "patch", "sprites" },
+  radio = { "main", "second", "upper" },
+}
+
+---@param sectionName string
+---@param section unknown
+---@return Errors.Error? err
+local function checkRequiredSectionRoles(sectionName, section)
+  local roles = REQUIRED_SECTION_ROLES[sectionName]
+  if roles == nil then
+    return nil
+  end
+  if type(section) ~= "table" then
+    return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, sectionName .. " must be a record", {})
+  end
+  for _, role in ipairs(roles) do
+    if section[role] == nil then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        sectionName .. "." .. role .. " is required by the runtime draw paths",
+        {}
+      )
+    end
+  end
+  return nil
+end
+
 local function checkPhoneDimRoles(phone)
   for _, role in ipairs({ "foregroundDim", "foregroundDimChoice", "dimShellForeground" }) do
     local section = phone[role]
@@ -1067,6 +1273,10 @@ function PokegearAssetSchema.validate(manifest)
     local sectionError = checkSectionVisuals(manifest[section], section)
     if sectionError then
       return nil, sectionError
+    end
+    local roleError = checkRequiredSectionRoles(section, manifest[section])
+    if roleError then
+      return nil, roleError
     end
   end
   local phone = manifest.phone --[[@as table<string, unknown>]]

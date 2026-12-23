@@ -140,7 +140,7 @@ function T.tests.restore_migrates_v1_flat_history_into_chunks()
     { "custom.g0a", "custom.g0b", "custom.plain" },
     "group-zero and ungrouped callers land in chunk zero in stable order"
   )
-  Assert.equal(restored:capture().stateVersion, 3, "the migrated save chains to the current version")
+  Assert.equal(restored:capture().stateVersion, 4, "the migrated save chains to the current version")
 end
 
 -- The Kenji errand wait and activity commit exactly once with revision
@@ -150,10 +150,10 @@ end
 function T.tests.kenji_errand_wait_and_activity_commit_with_revision_currency()
   local state = PokegearState.new({ seed = 902 }, { catalog = contactCatalog() })
   local kenji = state:readPhone().kenji
-  Assert.equal(kenji.waitDays, 0, "a fresh errand waits zero days")
+  Assert.equal(kenji.waitDays, 7, "a fresh errand waits seven days (source init)")
   Assert.isFalse(kenji.active, "a fresh errand starts inactive")
   local revisionStaged = state:revision()
-  state:setKenjiErrand(0, false)
+  state:setKenjiErrand(7, false)
   Assert.equal(state:revision(), revisionStaged, "an identical errand write keeps the revision still")
   state:setKenjiErrand(4, true)
   Assert.equal(state:revision(), revisionStaged + 1, "a changed errand write advances the revision once")
@@ -179,33 +179,33 @@ end
 -- entry, so unaudited wording can never read as proven fidelity.
 local AUDITED_TEXT = {
   ["radio.music"] = {
-    bank = 500,
+    bank = 416,
     progressions = {
-      { name = "monday-march", day = 1, dex = false, card = false, entries = { 1, 2, 2, 10 } },
-      { name = "tuesday-lullaby", day = 2, dex = false, card = false, entries = { 1, 2, 2, 11 } },
-      { name = "wednesday-hoenn", day = 3, dex = true, card = false, entries = { 1, 2, 2, 12 } },
-      { name = "thursday-sinnoh", day = 4, dex = true, card = false, entries = { 1, 2, 2, 13 } },
-      { name = "sunday-card", day = 7, dex = false, card = true, entries = { 1, 2, 2, 14 } },
-      { name = "sunday-alternate", day = 7, dex = false, card = false, entries = { 1, 2, 2, 15 } },
+      { name = "monday-march", day = 1, dex = false, card = false, entries = { 0, 1, 2, 4 } },
+      { name = "tuesday-lullaby", day = 2, dex = false, card = false, entries = { 0, 1, 2, 5 } },
+      { name = "wednesday-hoenn", day = 3, dex = true, card = false, entries = { 0, 1, 2, 10 } },
+      { name = "thursday-sinnoh", day = 4, dex = true, card = false, entries = { 0, 1, 2, 11 } },
+      { name = "sunday-card", day = 7, dex = false, card = true, entries = { 0, 1, 2, 3 } },
+      { name = "sunday-alternate", day = 7, dex = false, card = false, entries = { 0, 1, 2, 12 } },
     },
   },
   ["radio.talk"] = {
-    bank = 501,
+    bank = 414,
     progressions = {
-      { name = "quiet", swarm = false, entries = { 1, 2, 2 }, pairs = { 1, 2, 3, 4, 5 } },
-      { name = "outbreak", swarm = true, entries = { 1, 2, 2, 3, 5 }, pairs = { 1, 2, 3, 4, 5 } },
+      { name = "quiet", swarm = false, pairs = 5 },
+      { name = "outbreak", swarm = true, pairs = 5 },
     },
   },
   ["radio.search-party"] = {
-    bank = 503,
+    bank = 419,
     progressions = {
-      { name = "lines", hour = 9, episode = 0, entries = { 1, 2, 2, 3, 4, 5 } },
+      { name = "lines", hour = 9 },
     },
   },
   ["radio.serial-drama"] = {
-    bank = 504,
+    bank = 413,
     progressions = {
-      { name = "lines", hour = 10, episode = 2, entries = { 1, 2, 2, 3, 4, 5 } },
+      { name = "lines", hour = 10 },
     },
   },
   ["radio.buena"] = {
@@ -215,50 +215,48 @@ local AUDITED_TEXT = {
         name = "with-card",
         passwordVar = 47,
         card = true,
-        entries = { 1, 2, 1, 2, 3, 4 },
-        token = { 66, 57 },
+        entries = { 0, 1, 2, 4, 3 },
         reply = 4,
       },
       {
         name = "without-card",
         passwordVar = 47,
         card = false,
-        entries = { 1, 2, 1, 2, 3, 5 },
-        token = { 66, 57 },
+        entries = { 0, 1, 2, 5, 3 },
         reply = 5,
       },
     },
   },
   ["radio.trainer-profiles"] = {
-    bank = 505,
+    bank = 420,
     progressions = {
-      { name = "lines", hour = 10, episode = 0, entries = { 1, 2, 2, 3, 4, 5 } },
+      { name = "lines", hour = 10 },
     },
   },
   ["radio.town-people"] = {
-    bank = 506,
+    bank = 415,
     progressions = {
-      { name = "lines", hour = 11, episode = 0, entries = { 1, 2, 2, 3, 4, 5 } },
+      { name = "lines", hour = 11 },
     },
   },
-  ["radio.poke-flute"] = { bank = 507, progressions = {
-    { name = "lines", entries = { 1, 2, 3 } },
+  ["radio.poke-flute"] = { bank = 417, progressions = {
+    { name = "lines", entries = { 0 } },
   } },
-  ["radio.unown"] = { bank = 508, progressions = {
-    { name = "lines", entries = { 1, 2, 3 } },
+  ["radio.unown"] = { bank = 410, progressions = {
+    { name = "lines", entries = { 0 } },
   } },
   ["radio.rocket"] = {
-    bank = 509,
+    bank = 418,
     progressions = {
-      { name = "lines", takeover = false, entries = { 1, 2, 3 } },
-      { name = "takeover", takeover = true, entries = { 1, 4, 5 } },
+      { name = "lines", takeover = false, entries = { 0, 1, 2 } },
+      { name = "takeover", takeover = true, entries = { 0, 1, 2 } },
     },
   },
-  ["radio.mahogany"] = { bank = 510, progressions = {
-    { name = "lines", entries = { 1, 2, 3 } },
+  ["radio.mahogany"] = { bank = 409, progressions = {
+    { name = "lines", entries = { 0 } },
   } },
-  ["radio.commercial"] = { bank = 511, progressions = {
-    { name = "lines", entries = { 1, 2, 3 } },
+  ["radio.commercial"] = { bank = 412, progressions = {
+    { name = "lines" },
   } },
 }
 
@@ -312,7 +310,10 @@ local function freshBroadcast(opts)
       return state:readDailyIdentity().outbreakSeed
     end),
     dex = BroadcastFixture.newDexReader(opts.dex == true),
-    bag = BroadcastFixture.newBagReader(opts.card == true and { BLUE_CARD = true } or {}),
+    bag = BroadcastFixture.newBagReader(opts.card == true and { BLUE_CARD = true, GB_SOUNDS = true } or {}),
+    badges = BroadcastFixture.newBadgeReader(opts.badgeCount or 0, opts.badges),
+    talkMaps = BroadcastFixture.newTalkMaps(opts.talkMaps),
+    region = opts.region or "johto",
   })
   local civil =
     BroadcastFixture.newCivilCell(opts.moment or { year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
@@ -392,7 +393,7 @@ end
 -- sampled weekday behind its dex and card gates.
 function T.tests.broadcast_wording_audit_covers_the_music_day_matrix()
   local row = assert(AUDITED_TEXT["radio.music"], "the ledger carries the music wording")
-  Assert.equal(row.bank, 500, "the music wording stays on its compiled bank")
+  Assert.equal(row.bank, 416, "the music wording stays on its compiled bank")
   for _, progression in ipairs(assert(row.progressions, "the music wording carries its day matrix")) do
     local program, audio, messages = freshBroadcast({
       seed = 7000 + progression.day,
@@ -401,10 +402,8 @@ function T.tests.broadcast_wording_audit_covers_the_music_day_matrix()
       card = progression.card,
     })
     program:begin(0, "clear")
-    audio:complete()
-    program:updateFixed()
     Assert.deepEqual(
-      entriesOnly(bankRequests(messages, 500)),
+      entriesOnly(bankRequests(messages, 416)),
       progression.entries,
       "the music " .. progression.name .. " progression voices its compiled entries"
     )
@@ -425,26 +424,40 @@ function T.tests.broadcast_wording_audit_covers_talk_quiet_and_outbreak_lines()
     for _ = 1, 400 do
       program:updateFixed()
     end
-    Assert.deepEqual(
-      entriesOnly(bankRequests(messages, 501)),
-      progression.entries,
-      "the talk " .. scenario.name .. " progression voices its compiled entries"
-    )
-    local pairs = bankRequests(messages, 502)
-    Assert.deepEqual(
-      entriesOnly(pairs),
-      progression.pairs,
-      "the talk " .. scenario.name .. " progression voices all five pairs in order"
-    )
-    for _, pair in ipairs(pairs) do
-      local params = assert(pair.params, "talk pair lines carry landmark and species tokens")
-      Assert.isTrue(type(params.landmark) == "number", "pair landmarks stay numeric token references")
-      Assert.isTrue(type(params.species) == "number", "pair species stay numeric token references")
-      Assert.isTrue(
-        params.step == 2 or params.step == 4 or params.step == 6,
-        "pair flavor steps follow the source cadence"
-      )
+    -- Flavor phrase reads (entries 6..31) interleave the progression;
+    -- the voiced shape is title, host, intro, [outbreak], five
+    -- species/flavor line pairs, outro.
+    local voiced = {}
+    local speciesLines, flavorLines = 0, 0
+    for _, request in ipairs(bankRequests(messages, 414)) do
+      if request.entry == 4 then
+        speciesLines = speciesLines + 1
+        local params = assert(request.params, "talk pair lines carry landmark and species tokens")
+        Assert.isTrue(type(params.landmark) == "number", "pair landmarks stay numeric section references")
+        Assert.isTrue(type(params.species) == "string", "pair species stay mon keys")
+        voiced[#voiced + 1] = request.entry
+      elseif request.entry == 5 then
+        flavorLines = flavorLines + 1
+        local params = assert(request.params, "flavor lines carry their buffered phrases")
+        Assert.isTrue(type(params.phrase1) == "string", "flavor phrases carry buffered text")
+        Assert.isTrue(type(params.phrase2) == "string", "flavor phrases carry buffered text")
+        voiced[#voiced + 1] = request.entry
+      elseif request.entry < 6 or request.entry == 32 then
+        voiced[#voiced + 1] = request.entry
+      end
     end
+    local expected = { 0, 1, 2 }
+    if scenario.swarm then
+      expected[#expected + 1] = 32
+    end
+    for _ = 1, progression.pairs do
+      expected[#expected + 1] = 4
+      expected[#expected + 1] = 5
+    end
+    expected[#expected + 1] = 3
+    Assert.deepEqual(voiced, expected, "the talk " .. scenario.name .. " progression voices its compiled entries")
+    Assert.equal(speciesLines, 5, "talk voices five species lines")
+    Assert.equal(flavorLines, 5, "talk voices five flavor lines")
     messages:verifyIntact()
     program:endProgram()
     program:dispose()
@@ -456,10 +469,10 @@ end
 -- carried as a token on every body line.
 function T.tests.broadcast_wording_audit_covers_episodic_serial_lines()
   local cases = {
-    { key = "radio.search-party", station = 3, seed = 8101 },
-    { key = "radio.serial-drama", station = 3, seed = 8102 },
-    { key = "radio.trainer-profiles", station = 2, seed = 8103 },
-    { key = "radio.town-people", station = 2, seed = 8104 },
+    { key = "radio.search-party", station = 3, seed = 8101, episodes = 1 },
+    { key = "radio.serial-drama", station = 3, seed = 8102, episodes = 1 },
+    { key = "radio.trainer-profiles", station = 2, seed = 8103, episodes = 3 },
+    { key = "radio.town-people", station = 2, seed = 8104, episodes = 3 },
   }
   for _, case in ipairs(cases) do
     local progression = ledgerProgression(case.key, "lines")
@@ -470,12 +483,18 @@ function T.tests.broadcast_wording_audit_covers_episodic_serial_lines()
     })
     tuneShow(program, case.station, case.key)
     local found = bankRequests(messages, row.bank)
-    Assert.deepEqual(entriesOnly(found), progression.entries, case.key .. " voices its compiled entries")
-    for index, request in ipairs(found) do
-      if index > 2 then
-        local params = assert(request.params, case.key .. " body lines carry their episode token")
-        Assert.equal(params.episode, progression.episode, case.key .. " voices its compiled episode")
-      end
+    local entries = entriesOnly(found)
+    Assert.equal(entries[1], 0, case.key .. " voices its title")
+    Assert.equal(entries[2], 1, case.key .. " voices its host")
+    Assert.equal(entries[3], 2, case.key .. " voices its intro")
+    Assert.equal(entries[#entries], 3, case.key .. " voices its outro last")
+    Assert.equal(#entries, 3 + case.episodes + 1, case.key .. " voices its episode lines")
+    local seenEpisodes = {}
+    for index = 4, #entries - 1 do
+      local entry = entries[index]
+      Assert.isTrue(entry >= 4, case.key .. " episode lines read episode entries")
+      Assert.isTrue(seenEpisodes[entry] ~= true, case.key .. " episode lines stay distinct")
+      seenEpisodes[entry] = true
     end
     messages:verifyIntact()
     program:endProgram()
@@ -503,17 +522,18 @@ function T.tests.broadcast_wording_audit_covers_password_token_and_card_gated_re
       progression.entries,
       "the password " .. progression.name .. " progression voices its compiled entries"
     )
-    local token = bankRequests(messages, progression.token[1])
-    Assert.deepEqual(
-      entriesOnly(token),
-      { progression.token[2] },
-      "the password " .. progression.name .. " progression voices its compiled token"
-    )
     local voiced = bankRequests(messages, 411)
+    local replyRequest = nil
+    for _, request in ipairs(voiced) do
+      if request.entry == progression.reply then
+        replyRequest = request
+      end
+    end
+    Assert.notNil(replyRequest, "the password " .. progression.name .. " progression voices its gated reply")
     Assert.equal(
-      voiced[#voiced].entry,
-      progression.reply,
-      "the password " .. progression.name .. " progression voices its gated reply"
+      assert(replyRequest.params, "the reply buffers the password token").password,
+      progression.passwordVar % 30,
+      "the password " .. progression.name .. " progression voices its compiled token"
     )
     messages:verifyIntact()
     program:endProgram()
@@ -546,30 +566,32 @@ function T.tests.broadcast_wording_audit_covers_standalone_takeover_and_commerci
     program:endProgram()
     program:dispose()
   end
-  local commercial = ledgerProgression("radio.commercial", "lines")
-  local commercialRow = assert(AUDITED_TEXT["radio.commercial"], "the ledger carries the commercial wording")
-  local found = false
-  for seed = 1, 40 do
-    if not found then
-      local program, _, messages = freshBroadcast({
-        seed = seed,
-        moment = { year = 2024, month = 1, day = 8, hour = 0, minute = 0, second = 0 },
-      })
-      program:begin(3, "clear")
-      if program:status().show == "radio.commercial" then
-        found = true
-        Assert.deepEqual(
-          entriesOnly(bankRequests(messages, commercialRow.bank)),
-          commercial.entries,
-          "the queued commercial voices its compiled entries"
-        )
-        messages:verifyIntact()
-      end
-      program:endProgram()
-      program:dispose()
+  -- One silent commercial follows a completed search episode: title
+  -- entry 0, then exactly one picked line entry (2 + table index).
+  local program, audio, messages = freshBroadcast({
+    seed = 201,
+    moment = { year = 2024, month = 1, day = 8, hour = 0, minute = 0, second = 0 },
+  })
+  program:begin(3, "clear")
+  local commercialSeen = false
+  for _ = 1, 4000 do
+    program:updateFixed()
+    if audio.latch == "radio.talk.jingle" and audio.playing == true then
+      audio:complete()
+    end
+    if program:status().show == "radio.commercial" then
+      commercialSeen = true
+      break
     end
   end
-  Assert.isTrue(found, "the scheduled commercial appears across the seed sweep")
+  Assert.isTrue(commercialSeen, "the completed episode triggers its commercial")
+  local commercialEntries = entriesOnly(bankRequests(messages, 412))
+  Assert.equal(commercialEntries[1], 0, "the commercial voices its title")
+  Assert.equal(#commercialEntries, 2, "the commercial voices exactly one picked line")
+  Assert.isTrue(commercialEntries[2] >= 2, "the commercial line reads the gated table")
+  messages:verifyIntact()
+  program:endProgram()
+  program:dispose()
 end
 
 return T

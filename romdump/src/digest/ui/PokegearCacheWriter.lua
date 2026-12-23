@@ -27,6 +27,9 @@ local function validateBundle(bundle)
   if type(bundle.manifest) ~= "table" then
     Errors.raise(PokegearCacheWriter.ERROR.BUNDLE_INVALID, "pokegear bundle carries no manifest", {})
   end
+  if type(bundle.provenance) ~= "table" then
+    Errors.raise(PokegearCacheWriter.ERROR.BUNDLE_INVALID, "pokegear bundle carries no provenance record", {})
+  end
   local assets = bundle.assets ~= nil and bundle.assets or bundle.files
   if type(assets) ~= "table" then
     Errors.raise(PokegearCacheWriter.ERROR.BUNDLE_INVALID, "pokegear bundle carries no assets", {})
@@ -60,7 +63,7 @@ local function stageBundle(stage, bundle, cacheFs)
     stage:write(path, assets[path])
   end
   stage:writeLua(PokegearCache.manifestPath(), bundle.manifest)
-  stage:writeLua(PokegearCache.provenancePath(), bundle.provenance or bundle.dependencies or {})
+  stage:writeLua(PokegearCache.provenancePath(), bundle.provenance)
   local manifest = stage:loadLua(PokegearCache.manifestPath())
   local ok, err = pcall(PokegearAssetSchema.assertManifest, manifest)
   if not ok then

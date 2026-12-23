@@ -243,6 +243,13 @@ function FieldMessageCompiler.requiredBankIds()
   for _, bankId in ipairs(PokegearSources.phoneMessageBankIds()) do
     set[bankId] = true
   end
+  -- The twelve radio broadcast banks (409-420) are addressed only by
+  -- the radio show sources (pokegear_radio shows/*.c load
+  -- NARC_msg_msg_0409_bin through _0420_bin); no map header or field
+  -- script bank names them.
+  for bankId = 409, 420 do
+    set[bankId] = true
+  end
   -- The generic time-of-day phone greeting lives in bank 640 behind
   -- the source sGreetingMsgIDs table, addressed through the contact
   -- greeting set rather than any caller bank.

@@ -726,6 +726,28 @@ local function _compile(romFs, versionId)
     end
   end
 
+  local radioSprites = {}
+  for setName, selection in pairs(PokegearSources.radioSprites) do
+    selections["radio.sprites." .. setName] = {
+      path = PokegearSources.archives.radio.path,
+      members = {
+        char = selection.char,
+        cell = selection.cell,
+        anim = selection.anim,
+        palette = PokegearSources.radioSpritePalette,
+        banks = selection.banks,
+      },
+    }
+    radioSprites[setName] = compileSpriteSet(
+      radioArchive,
+      assets,
+      "radio.sprites." .. setName,
+      "radio-sprite-" .. setName,
+      selection,
+      PokegearSources.radioSpritePalette
+    )
+  end
+
   local skins = {}
   for _, skin in ipairs(PokegearSources.skins) do
     skins[skin] = assert(shellForeground[skin])
@@ -765,7 +787,7 @@ local function _compile(romFs, versionId)
       ),
     },
     fly = fly,
-    radio = { main = radioMain, second = radioSecond, upper = radioUpper },
+    radio = { main = radioMain, second = radioSecond, upper = radioUpper, sprites = radioSprites },
     catalog = catalogBundle.catalog,
     text = catalogBundle.text,
     sequences = sequences,

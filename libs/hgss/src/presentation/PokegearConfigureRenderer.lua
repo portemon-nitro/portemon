@@ -80,19 +80,32 @@ function PokegearConfigureRenderer.drawPane(graphics, images, text, content, chi
     cursor = childView.selectedSkin
   end
   -- The six skin previews are background art: locked cells take the
-  -- source lock patch over their cell, nothing else paints over them.
+  -- source lock patch over their cell, and the current skin's preview
+  -- patch (the source SetNewSkin tile copy) marks the saved cell.
   for skin = 0, 5 do
     if unlocked[skin] ~= true then
       local rect = assert(childView.thumbnails[skin], "the setup view carries all six thumbnail cells")
       local cell = rect --[[@as table<string, number>]]
       if patch ~= nil then
         graphics.setColor(1, 1, 1, 1)
-        patch:draw(graphics, cell.x, cell.y)
+        -- The source lock patch copies the 6x5-tile lock rect at
+        -- source (48, 0) of the patch plane onto the locked cell.
+        local quad = graphics.newQuad(48, 0, 48, 40, patch.width, patch.height)
+        patch:drawQuad(graphics, quad, cell.x, cell.y)
       else
         graphics.setColor(0.35, 0.35, 0.38, 1)
         graphics.rectangle("fill", cell.x, cell.y, cell.width, cell.height)
       end
     end
+  end
+  local currentSkin = childView.currentSkin
+  if patch ~= nil and type(currentSkin) == "number" and currentSkin >= 0 and currentSkin <= 5 then
+    -- Source dest: 9x7 tiles at (10*col+2, 9*row+2) of the patch plane.
+    local destX = 80 * (currentSkin % 3) + 16
+    local destY = 72 * math.floor(currentSkin / 3) + 16
+    graphics.setColor(1, 1, 1, 1)
+    local quad = graphics.newQuad(0, 0, 72, 56, patch.width, patch.height)
+    patch:drawQuad(graphics, quad, destX, destY)
   end
   -- The focus cursor answers card focus, never the card alone: while the
   -- shell strip owns focus the strip paints its own corners at the focused

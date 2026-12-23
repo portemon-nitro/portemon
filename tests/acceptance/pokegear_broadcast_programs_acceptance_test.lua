@@ -57,6 +57,9 @@ local function setup(catalog, opts)
     end),
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({ BLUE_CARD = true }),
+    badges = Fixture.newBadgeReader(opts.badgeCount or 0, opts.badges),
+    talkMaps = Fixture.newTalkMaps(opts.talkMaps),
+    region = opts.region or "johto",
   })
   local civil = Fixture.newCivilCell(opts.moment or MONDAY)
   local audio = Fixture.newAudioStandIn()
@@ -217,6 +220,9 @@ function T.tests.daily_broadcast_and_field_answers_share_one_identity_across_sav
     end),
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({ BLUE_CARD = true }),
+    badges = Fixture.newBadgeReader(0),
+    talkMaps = Fixture.newTalkMaps(),
+    region = "johto",
   })
   local civil2 = Fixture.newCivilCell(MONDAY)
   local RadioProgram = Fixture.requireFeature(
@@ -267,6 +273,9 @@ function T.tests.daily_broadcast_and_field_answers_share_one_identity_across_sav
   -- calendar contract: the group advances, the outbreak follows the
   -- stepped group, and a second crossing moves the outbreak itself.
   local groupBefore = state2:readDailyIdentity().dailyGroupSeed
+  -- The field clock owns the checkpoint: establish the day-8 checkpoint
+  -- the field would have observed, then cross midnight through it.
+  calendar2:observeField({ year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
   local crossed = calendar2:observeField({ year = 2024, month = 1, day = 9, hour = 10, minute = 0, second = 0 })
   Assert.equal(crossed.dayAdvance, 1, "crossing midnight advances exactly one daily identity")
   local stepped = state2:readDailyIdentity()

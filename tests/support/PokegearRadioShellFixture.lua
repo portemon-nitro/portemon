@@ -15,6 +15,7 @@ local PokegearComposition = require("game.hgss.src.pokegear.PokegearComposition"
 local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
 local PokegearState = require("libs.hgss.src.save.PokegearState")
 local RadioAudioFixture = require("tests.support.RadioAudioFixture")
+local BroadcastFixture = require("tests.support.PokegearBroadcastFixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
 local Fixture = {}
@@ -114,6 +115,28 @@ local function phoneSection()
 end
 
 ---@return table<string, unknown>
+local function spriteSet(prefix, count)
+  local sequences = {}
+  for sequence = 1, count do
+    sequences[sequence] = {
+      frames = {
+        {
+          image = "assets/generated/pokegear/" .. prefix .. "-" .. sequence .. "-1.g4im",
+          width = 16,
+          height = 16,
+          anchorX = -8,
+          anchorY = -8,
+          duration = 1,
+        },
+      },
+      playMode = "forward",
+      loopStartFrameIdx = 0,
+    }
+  end
+  return sequences
+end
+
+
 local function mapSection()
   local foreground = perSkin("map-foreground", 256, 296)
   local world = perSkin("map-world", 512, 512)
@@ -127,26 +150,6 @@ local function mapSection()
       upper = { { r = 1, g = 1, b = 1 } },
       lower = { { r = 1, g = 1, b = 1 } },
     }
-  end
-  local function spriteSet(prefix, count)
-    local sequences = {}
-    for sequence = 1, count do
-      sequences[sequence] = {
-        frames = {
-          {
-            image = "assets/generated/pokegear/" .. prefix .. "-" .. sequence .. "-1.g4im",
-            width = 16,
-            height = 16,
-            anchorX = -8,
-            anchorY = -8,
-            duration = 1,
-          },
-        },
-        playMode = "forward",
-        loopStartFrameIdx = 0,
-      }
-    end
-    return sequences
   end
   return {
     foreground = foreground,
@@ -261,6 +264,7 @@ function Fixture.manifest()
       main = perSkin("radio-main", 256, 192),
       second = perSkin("radio-second", 256, 192),
       upper = perSkin("radio-upper", 256, 192),
+      sprites = { radio = spriteSet("radio-sprite-radio", 5) },
     },
     catalog = {
       contacts = {
@@ -287,6 +291,7 @@ function Fixture.manifest()
       radioAudio = RadioAudioFixture.binding(),
       outbreakMaps = {},
       outbreakOrder = {},
+      talkMaps = {},
     },
     text = {},
     sequences = {},
@@ -431,8 +436,17 @@ function Fixture.compose(opts)
     currentOutbreak = opts.currentOutbreak or function()
       return nil
     end,
+    radioTalkMaps = function(_, _)
+      return BroadcastFixture.newTalkMaps()("johto", false)
+    end,
     dexKnowledge = {
       hasNationalDex = function()
+        return false
+      end,
+      hasPokedex = function()
+        return false
+      end,
+      isCaught = function()
         return false
       end,
     },
@@ -444,7 +458,7 @@ function Fixture.compose(opts)
         return 0
       end,
     },
-    playerData = { profile = { name = "GOLD", gender = 0 } },
+    playerData = { profile = { name = "GOLD", gender = 0, badges = {} } },
     monCatalog = {
       species = function()
         return { name = "EEVEE" }
@@ -470,6 +484,9 @@ function Fixture.compose(opts)
     audio = require("tests.support.PokegearBroadcastFixture").newAudioStandIn()
     audio.effectiveMusic = function()
       return 0
+    end
+    audio.fadeMusicOut = function(self, _spec)
+      self.fades = (self.fades or 0) + 1
     end
     audio.finishRadioUi = function(self)
       self.finishCalls = (self.finishCalls or 0) + 1

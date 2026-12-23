@@ -5485,15 +5485,17 @@ function FieldRuntime:_composePokegear(loadedGame, cacheFs)
   )
   local refs = { catalog = manifest.catalog }
   local bucket = loadedGame ~= nil and loadedGame.pokegear or nil
+  -- Both draw streams seed from the RTC at every boot and are never
+  -- persisted, exactly like the source InitializeMainRNG: a restored
+  -- game resumes its companion state but draws fresh streams.
+  local seed = self:_pokegearRtcSeed()
   if bucket ~= nil then
-    assert(type(bucket) == "table" and type(bucket.random) == "table", "saved companion state carries its draw seeds")
+    assert(type(bucket) == "table", "saved companion state carries its companion record")
     self.pokegearState = PokegearState.restore(bucket, refs)
-    self.pokegearRandom = PokegearRandom.restore(bucket.random)
   else
-    local seed = self:_pokegearSeed()
     self.pokegearState = PokegearState.new({ seed = seed }, refs)
-    self.pokegearRandom = PokegearRandom.new(seed)
   end
+  self.pokegearRandom = PokegearRandom.new(seed)
   local contacts = assert(manifest.catalog.contacts, "companion composition reads its compiled contacts")
   local momKey = nil
   for _, entry in
@@ -5799,8 +5801,9 @@ local function phoneGreetingRefs(catalog, provider, profile, fontDef, runtime)
   ---@param _ table<string, unknown>
   ---@param contactKey string
   ---@param scriptId integer native script index
+  ---@param entryOffset integer? generic2 entry offset inside the definition run
   ---@return table<string, unknown> formatted message text
-  local function resolveLine(_, contactKey, scriptId)
+  local function resolveLine(_, contactKey, scriptId, entryOffset)
     local contact = assert(contactsByKey[contactKey], "phone dialogue resolves a catalog contact")
     local definitions = catalog.callDefinitions
     assert(type(definitions) == "table", "phone dialogue reads the compiled native script table")
@@ -5816,7 +5819,7 @@ local function phoneGreetingRefs(catalog, provider, profile, fontDef, runtime)
       )
       error({ code = failure.code, message = failure.message, context = failure.context, domain = "phone" })
     end
-    return resolve(message.bank, message.entry, contactKey)
+    return resolve(message.bank, message.entry + (entryOffset or 0), contactKey)
   end
   messages.resolveLine = resolveLine
   -- The source time-of-day greeting behind static calls: bank 640
@@ -6125,22 +6128,23 @@ function FieldRuntime:_pokegearTriggerContact(slot)
   return contact
 end
 
--- The companion seed boundary: the validated trainer identity when the
--- profile carries one, otherwise a deterministic hash of the save id.
--- Never host time, so the same game always resumes the same streams.
+-- The companion seed: the source RngSeedFromRTC packing of the
+-- current civil moment plus the boot frame counter (gf_rtc.h):
+--   year + month*0x100*day*0x10000 + hour*0x10000
+--     + (minute + second) * 0x1000000 + vblankCounter   (mod 2^32)
+-- with the year since 2000. The host frame counter stands in for
+-- gSystem.vblankCounter; os.clock is the process elapsed time.
 ---@return integer
-function FieldRuntime:_pokegearSeed()
-  local profile = self.playerData ~= nil and self.playerData.profile or nil
-  local trainerId = type(profile) == "table" and profile.trainerId or nil
-  if type(trainerId) == "number" and trainerId % 1 == 0 and trainerId >= 0 then
-    return math.floor(trainerId % 4294967296)
-  end
-  local saveId = type(self.saveId) == "string" and self.saveId or ""
-  local hash = 0
-  for index = 1, #saveId do
-    hash = (hash * 31 + saveId:byte(index)) % 4294967296
-  end
-  return hash
+function FieldRuntime:_pokegearRtcSeed()
+  local clock = assert(self.localClock, "companion seeding reads the host clock")
+  local sample = clock:nowLocal()
+  local vblank = math.floor(os.clock() * 60) % 4294967296
+  local seed = (sample.year - 2000)
+    + sample.month * 0x100 * sample.day * 0x10000
+    + sample.hour * 0x10000
+    + (sample.minute + sample.second) * 0x1000000
+    + vblank
+  return math.floor(seed % 4294967296)
 end
 
 -- Attaches the presentation port used by field-owned battles.
@@ -7741,6 +7745,47 @@ function FieldRuntime:currentOutbreak()
     memberId = selected.memberId,
     methods = methods,
   }
+end
+
+-- The talk broadcast's candidate maps for one region
+-- (pokemon_talk.c sampling): every compiled talk map in the region
+-- contributes its landmark section and factual species list from the
+-- encounter catalog, split by the live dex caught facts. Routes 47
+-- and 48 join only when the caller allows them behind their flypoint.
+---@param regionName string "johto" or "kanto"
+---@param includeRoutes4748 boolean
+---@return table<integer, { section: integer, species: table<integer, string>, uncaught: table<integer, string> }>
+function FieldRuntime:radioTalkMaps(regionName, includeRoutes4748)
+  assert(regionName == "johto" or regionName == "kanto", "talk candidates name a native region")
+  local catalog = self.pokegearCatalog
+  local encounters = self._encounterCatalog
+  local dex = self.dexKnowledge
+  assert(type(catalog) == "table" and type(catalog.talkMaps) == "table", "the pokegear catalog carries talk maps")
+  assert(
+    type(encounters) == "table" and type(encounters.talkSpecies) == "function",
+    "the encounter catalog answers talk species"
+  )
+  assert(type(dex) == "table" and type(dex.isCaught) == "function", "the dex knowledge answers caught facts")
+  local wanted = regionName:upper()
+  local out = {}
+  for _, entry in ipairs(catalog.talkMaps) do
+    if entry.region == wanted then
+      local gated = entry.mapSymbol == "MAP_ROUTE_47" or entry.mapSymbol == "MAP_ROUTE_48"
+      if not gated or includeRoutes4748 == true then
+        local species = encounters:talkSpecies(entry.memberId, self.versionId)
+        if #species > 0 then
+          local uncaught = {}
+          for _, key in ipairs(species) do
+            if dex:isCaught(key) ~= true then
+              uncaught[#uncaught + 1] = key
+            end
+          end
+          out[#out + 1] = { section = entry.sectionEntry, species = species, uncaught = uncaught }
+        end
+      end
+    end
+  end
+  return out
 end
 
 -- Whether one field method admits the swarm: the outbreak-active flag

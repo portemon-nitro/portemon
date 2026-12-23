@@ -21,7 +21,7 @@ local T = {
 }
 
 local DRAMA_TITLE = "DRAMA TITLE"
-local DRAMA_LINES = { "café", "naïve", "garçon", "résumé" }
+local DRAMA_LINES = { "café", "naïve", "résumé" }
 local COMMERCIAL_TITLE = "COMMERCIAL TITLE"
 local COMMERCIAL_LINES = { "spot one", "spot two" }
 
@@ -48,23 +48,29 @@ end
 ---@return table messages, table requests
 local function syntheticProvider()
   local glyph = glyphFactory()
-  local bank511 = {}
-  for id = 0, 4 do
-    bank511[id + 1] = message(glyph, id == 1 and COMMERCIAL_TITLE or COMMERCIAL_LINES[id - 1] or "spot extra")
+  local bank412 = {}
+  for id = 0, 40 do
+    bank412[id + 1] = message(glyph, id == 0 and COMMERCIAL_TITLE or "spot " .. id)
   end
-  local bank504 = {}
-  for id = 0, 5 do
+  local bank413 = {}
+  for id = 0, 25 do
     local text
-    if id == 1 then
+    if id == 0 then
       text = DRAMA_TITLE
-    elseif id >= 2 and id <= 5 then
-      text = DRAMA_LINES[id - 1]
+    elseif id == 1 then
+      text = "DRAMA HOST"
+    elseif id == 2 then
+      text = DRAMA_LINES[1]
+    elseif id == 3 then
+      text = DRAMA_LINES[3]
+    elseif id >= 4 then
+      text = DRAMA_LINES[2]
     else
       text = "unused"
     end
-    bank504[id + 1] = message(glyph, text)
+    bank413[id + 1] = message(glyph, text)
   end
-  local provider = FieldMessageFixture.provider({ [504] = bank504, [511] = bank511 })
+  local provider = FieldMessageFixture.provider({ [413] = bank413, [412] = bank412 })
   local requests = {}
   local function line(_, bank, entry, params)
     requests[#requests + 1] = { bank = bank, entry = entry, params = params }
@@ -102,6 +108,24 @@ local function freshProgram(seed, signal)
     catalog = manifest.catalog,
     world = {
       observeCivilMoment = function() end,
+      flagSet = function()
+        return false
+      end,
+      flypointVisited = function()
+        return false
+      end,
+      hasBadge = function()
+        return false
+      end,
+      badgeCount = function()
+        return 0
+      end,
+      hasPokedex = function()
+        return false
+      end,
+      region = function()
+        return "johto"
+      end,
     },
     clock = civil.clock,
     random = random,
@@ -109,7 +133,7 @@ local function freshProgram(seed, signal)
     messages = messages,
   })
   program:begin(3, signal)
-  return program, civil, random, requests
+  return program, civil, random, requests, audio
 end
 
 ---@param text string
@@ -161,22 +185,46 @@ local function joined(body)
 end
 
 function T.tests.interrupted_show_resumes_on_the_latest_reception()
-  local program, _, random, requests = freshProgram(2, "clear")
-  Assert.equal(program:status().show, "radio.commercial", "a seeded commercial interrupts the tuned station")
+  local program, _, random, requests, audio = freshProgram(2, "clear")
+  Assert.equal(program:status().show, "radio.serial-drama", "the tuned drama opens directly")
 
-  -- Reception improves while the interruption owns the display.
+  -- Run the episode to its outro jingle, then let the commercial own the
+  -- display while reception drops to weak.
+  local function drive(budget)
+    for _ = 1, budget do
+      program:updateFixed()
+      if audio.latch == "radio.talk.jingle" and audio.playing == true then
+        audio:complete()
+      end
+    end
+  end
+  local commercial = false
+  for _ = 1, 2000 do
+    program:updateFixed()
+    if audio.latch == "radio.talk.jingle" and audio.playing == true then
+      audio:complete()
+    end
+    if program:status().show == "radio.commercial" then
+      commercial = true
+      break
+    end
+  end
+  Assert.isTrue(commercial, "the completed episode reaches its commercial")
   program:setSignal("weak")
   local requestsAtWeak = #requests
   local resumed = false
-  for _ = 1, 500 do
+  for _ = 1, 2000 do
     program:updateFixed()
+    if audio.latch == "radio.talk.jingle" and audio.playing == true then
+      audio:complete()
+    end
     if program:status().show == "radio.serial-drama" then
       resumed = true
       break
     end
   end
   Assert.isTrue(resumed, "the interrupted station returns after the commercial")
-  Assert.equal(#requests, requestsAtWeak + 6, "returning requests the show title, host and four bodies once")
+  Assert.equal(#requests, requestsAtWeak + 5, "returning requests the show title, host and three bodies once")
   for _ = 1, 200 do
     program:updateFixed()
     if #program:status().body == #DRAMA_LINES then
@@ -184,7 +232,7 @@ function T.tests.interrupted_show_resumes_on_the_latest_reception()
     end
   end
   local weakBody = program:status().body
-  Assert.equal(#weakBody, #DRAMA_LINES, "the returned show prints all four lines")
+  Assert.equal(#weakBody, #DRAMA_LINES, "the returned show prints all three lines")
   Assert.isTrue(isValidUtf8(joined(weakBody)), "weak reception keeps every returned line valid UTF-8")
   Assert.isTrue(
     joined(weakBody) ~= joined(DRAMA_LINES),
@@ -200,17 +248,18 @@ function T.tests.interrupted_show_resumes_on_the_latest_reception()
   Assert.equal(#requests, requestsAfterReturn, "reading status never requests new lines")
   Assert.deepEqual(random:capture(), rngBefore, "reading status never draws randomness")
 
+  -- Clearing reception never rewrites what already printed.
   program:setSignal("clear")
   for _ = 1, 5 do
     program:updateFixed()
   end
-  Assert.deepEqual(program:status().body, DRAMA_LINES, "clear reception restores the original text exactly")
+  Assert.deepEqual(program:status().body, weakBody, "clear reception leaves printed garble in place")
   Assert.equal(#requests, requestsAfterReturn, "improving reception never re-requests lines")
   Assert.deepEqual(random:capture(), rngBefore, "changing reception never draws randomness")
   program:dispose()
 end
 
-function T.tests.weak_static_corrupts_whole_glyphs_and_clear_restores_the_original()
+function T.tests.weak_static_corrupts_whole_glyphs_at_emission_clear_never_rewrites()
   local program, _, random, requests = freshProgram(1, "weak")
   Assert.equal(program:status().show, "radio.serial-drama", "the tuned station opens directly without interruption")
   for _ = 1, 300 do
@@ -245,7 +294,7 @@ function T.tests.weak_static_corrupts_whole_glyphs_and_clear_restores_the_origin
   Assert.deepEqual(random:capture(), rngBefore, "weak display reads draw no randomness")
 
   program:setSignal("clear")
-  Assert.deepEqual(program:status().body, DRAMA_LINES, "clear reception restores the uncorrupted original text")
+  Assert.deepEqual(program:status().body, weakBody, "clear reception never rewrites already-printed lines")
   Assert.equal(#requests, requestsBefore, "clearing reception requests no new lines")
   Assert.deepEqual(random:capture(), rngBefore, "clearing reception draws no randomness")
   program:dispose()

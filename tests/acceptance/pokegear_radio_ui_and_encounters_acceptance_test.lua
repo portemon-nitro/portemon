@@ -19,6 +19,7 @@ local EncounterSave = require("libs.hgss.src.save.EncounterSave")
 local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
 local BroadcastFixture = require("tests.support.PokegearBroadcastFixture")
 local Music = require("game.hgss.src.pokegear.radio.Music")
+local Episodes = require("game.hgss.src.pokegear.radio.Episodes")
 local Special = require("game.hgss.src.pokegear.radio.Special")
 
 local T = {
@@ -121,7 +122,7 @@ local function checkEffectMapping(Effects)
     { key = Music.LULLABY_SEQUENCE, want = "lullaby" },
     { key = Music.HOENN_SEQUENCE, want = "hoenn" },
     { key = Music.SINNOH_SEQUENCE, want = "sinnoh" },
-    { key = Music.JINGLE_SEQUENCE, want = "none" },
+    { key = Episodes.JINGLE_SEQUENCE, want = "none" },
     { key = "radio.music.card.21", want = "march" },
     { key = "radio.music.card.22", want = "lullaby" },
     { key = "radio.music.card.03", want = "none" },

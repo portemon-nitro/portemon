@@ -1104,17 +1104,25 @@ end
 ---@param region string the map header's native region
 ---@param setFlags integer[]
 ---@return table
-local function radioRuntime(mapSymbol, region, setFlags)
+local function radioRuntime(mapSymbol, region, setFlags, takeoverScene)
   local set = {}
   for _, id in ipairs(setFlags) do
     set[id] = true
   end
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local takeoverVariable = FieldScriptSymbols.variablesByName.VAR_SCENE_ROCKET_TAKEOVER
   return {
     session = { currentMap = { mapSymbol = mapSymbol, fieldData = { region = region } } },
     scripts = {
       worldState = {
         isFlagSet = function(_, id)
           return set[id] == true
+        end,
+        getVar = function(_, id)
+          if id == takeoverVariable then
+            return takeoverScene or 0
+          end
+          return 0
         end,
       },
     },
@@ -1150,14 +1158,13 @@ function T.tests.radio_facts_resolve_region_and_story_flags_from_the_map_header(
   local cleared = PokegearComposition.radioFacts(
     radioRuntime("MAP_VIOLET_POKECENTER_1F", "JOHTO", {
       flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED,
-      flagsByName.FLAG_ROCKET_TAKEOVER_ACTIVE,
-    }),
+    }, 3),
     receptionCatalog()
   )
   Assert.equal(cleared.map.region, "johto", "an interior resolves its own header region")
   Assert.isFalse(cleared.flags.powerRestored, "an unset power flag reads clear")
   Assert.isTrue(cleared.flags.hideoutCleared, "the cleared hideout reads its field flag")
-  Assert.isTrue(cleared.flags.rocketTakeover, "the active takeover reads its field flag")
+  Assert.isTrue(cleared.flags.rocketTakeover, "the active takeover reads its scene variable")
   local route = PokegearComposition.radioFacts(radioRuntime("MAP_ROUTE_28", "KANTO", {}), receptionCatalog())
   Assert.equal(route.map.region, "kanto", "a Kanto route outside the region-map catalog still reads Kanto")
 end
@@ -1436,7 +1443,8 @@ function T.tests.radio_facts_reach_every_reception_table_in_production_resolutio
     },
     {
       map = "MAP_MAHOGANY",
-      flags = { flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED, flagsByName.FLAG_ROCKET_TAKEOVER_ACTIVE },
+      flags = { flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED },
+      takeoverScene = 3,
       key = "rocket",
       why = "a cleared-hideout takeover tunes its table",
     },
@@ -1444,7 +1452,10 @@ function T.tests.radio_facts_reach_every_reception_table_in_production_resolutio
   }
   local seen = {}
   for _, case in ipairs(cases) do
-    local facts = PokegearComposition.radioFacts(radioRuntime(case.map, regions[case.map] or "JOHTO", case.flags), catalog)
+    local facts = PokegearComposition.radioFacts(
+      radioRuntime(case.map, regions[case.map] or "JOHTO", case.flags, case.takeoverScene),
+      catalog
+    )
     Assert.equal(RadioReception.forContext(facts.map, facts.flags), case.key, case.why .. " (" .. case.map .. ")")
     seen[case.key] = true
   end

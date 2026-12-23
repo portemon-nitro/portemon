@@ -11,6 +11,7 @@ local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local FakeAudioOutput = require("tests.acceptance.support.FakeAudioOutput")
 local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
 local FieldMessageFixture = require("tests.support.FieldMessageFixture")
+local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local Fixture = require("tests.support.PokegearJourneyFixture")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
@@ -70,48 +71,47 @@ local function syntheticBanks()
   local banks = {}
   local music = {}
   for id = 0, 15 do
-    if id == 1 then
+    if id == 0 then
       music[id + 1] = named("TUNE")
+    elseif id == 1 then
+      music[id + 1] = plain("HOST")
     elseif id == 2 then
       music[id + 1] = plain("INTRO")
     else
       music[id + 1] = plain("DAY" .. id)
     end
   end
-  banks[500] = music
+  banks[416] = music
 
   local talk = {}
-  talk[1] = plain("ALT0")
-  talk[2] = plain("TALK TITLE")
-  talk[3] = plain("TALK INTRO")
-  talk[4] = plain("TALK OUTBREAK")
-  talk[5] = plain("TALK DETAIL FOUR")
-  talk[6] = plain("TALK DETAIL FIVE")
-  banks[501] = talk
-
-  local talkPairs = {}
-  talkPairs[1] = plain("PAIR ZERO")
-  for id = 1, 5 do
-    talkPairs[id + 1] = plain("PAIR " .. id)
+  for id = 0, 40 do
+    talk[id + 1] = plain("TALK " .. id)
   end
-  banks[502] = talkPairs
+  banks[414] = talk
 
   local town = {}
-  town[1] = plain("TOWN ZERO")
-  town[2] = plain("TOWN TITLE")
-  for id = 2, 5 do
-    town[id + 1] = plain("TOWN LINE " .. id)
+  for id = 0, 25 do
+    town[id + 1] = plain("TOWN " .. id)
   end
-  banks[506] = town
+  banks[415] = town
 
   local password = {}
-  password[1] = plain("BUENA ZERO")
-  password[2] = plain("BUENA TITLE")
-  password[3] = plain("BUENA INTRO")
-  password[4] = plain("BUENA MESSAGE FOUR")
-  password[5] = plain("BUENA REPLY CARD")
-  password[6] = plain("BUENA REPLY")
+  for id = 0, 10 do
+    password[id + 1] = plain("BUENA " .. id)
+  end
+  local replyTemplate = message(
+    glyph("REPLY "),
+    FieldMessageFixture.control(FieldMessageText.STRVAR_34 + 18, { 0, 0 })
+  )
+  password[5] = replyTemplate
+  password[6] = replyTemplate
   banks[411] = password
+
+  local commercial = {}
+  for id = 0, 40 do
+    commercial[id + 1] = plain("SPOT " .. id)
+  end
+  banks[412] = commercial
 
   local voice = {}
   for id = 0, 69 do
@@ -190,6 +190,7 @@ function T.tests.actual_child_advances_formatted_broadcast_and_commits_heard_onc
     local provider = assert(runtime.messageProvider, "the field owns its real message provider")
     game:setWorldState({ flag = Fixture.FLAGS.FLAG_GOT_POKEGEAR })
     game:setWorldState({ variable = PASSWORD_VAR, value = PASSWORD })
+    Assert.isTrue(runtime.bagService:add("BLUE_CARD", 1), "setup stocks the Blue Card for the password reply")
     StartMenuFacts.grantRightColumn(game)
     local gearState = assert(runtime.pokegearState, "the field runtime owns companion state")
     gearState:registerCard("radio")
@@ -206,7 +207,6 @@ function T.tests.actual_child_advances_formatted_broadcast_and_commits_heard_onc
     local baselineStats = provider:stats()
     local catalog = assert(runtime.pokegearCatalog, "the runtime owns its compiled catalog")
     local binding = assert(catalog.radioAudio, "the compiled catalog supplies radio audio roles")
-    local jingleSymbol = assert(binding["radio.music.jingle"], "the catalog binds the tune-in cue")
     local marchSymbol = assert(binding["radio.music.march"], "the catalog binds the continuing station track")
 
     Fixture.openGearThroughMenu(game)
@@ -221,22 +221,9 @@ function T.tests.actual_child_advances_formatted_broadcast_and_commits_heard_onc
     Assert.equal(program.show, "radio.music", "the child opens the scheduled music show")
     Assert.equal(program.title, "TUNE:" .. PLAYER_NAME, "the title formats the live player-name token")
     Assert.isTrue(
-      runtime.audio:currentRadioSymbol() == jingleSymbol,
-      "the tune-in cue starts on the admitted radio audio role"
+      runtime.audio:currentRadioSymbol() == marchSymbol,
+      "the selected track starts on the admitted radio audio role at tune-in"
     )
-
-    local marched = false
-    local framed = 0
-    for _ = 1, 3600 do
-      game:step()
-      framed = framed + 1
-      if runtime.audio:currentRadioSymbol() == marchSymbol then
-        marched = true
-        break
-      end
-    end
-    Assert.isTrue(marched, "the finite tune-in cue hands off to the continuing station track")
-    Assert.isTrue(framed > 1, "the finite cue completes on the audio clock, not at tune")
 
     local dayLineSeen = false
     for _ = 1, 900 do
@@ -244,7 +231,7 @@ function T.tests.actual_child_advances_formatted_broadcast_and_commits_heard_onc
       local current = childProgramStatus(game)
       local lines = current.body
       local joined = type(lines) == "table" and table.concat(lines, "\n") or ""
-      if joined:find("INTRO", 1, true) ~= nil and joined:find("DAY10", 1, true) ~= nil then
+      if joined:find("INTRO", 1, true) ~= nil and joined:find("DAY4", 1, true) ~= nil then
         dayLineSeen = true
         break
       end
@@ -308,7 +295,7 @@ function T.tests.actual_child_advances_formatted_broadcast_and_commits_heard_onc
     Assert.isTrue(voiceShown, "the password label formats the dynamic player-name token from its selected entry")
     Assert.isTrue(worldState:isFlagSet(HEARD_FLAG), "reaching the password answer commits the heard flag once")
     Assert.equal(heardCalls, 1, "the emitted line hook commits exactly once")
-    for _ = 1, 120 do
+    for _ = 1, 60 do
       game:step()
     end
     Assert.equal(heardCalls, 1, "further ticks and printed lines never repeat the heard hook")

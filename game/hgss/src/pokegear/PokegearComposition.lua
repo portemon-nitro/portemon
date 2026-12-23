@@ -195,8 +195,9 @@ end
 ---@param runtime table<string, unknown>
 ---@param state table<string, unknown>
 ---@param calendar table<string, unknown>
+---@param region string the reception region name ("johto" or "kanto")
 ---@return table<string, unknown> the broadcast world projection
-function PokegearComposition.radioWorld(runtime, state, calendar)
+function PokegearComposition.radioWorld(runtime, state, calendar, region)
   local RadioWorldContext = require("game.hgss.src.pokegear.RadioWorldContext")
   local scripts = checkOwner(runtime.scripts, "the live field scripts")
   local currentOutbreak = runtime.currentOutbreak
@@ -206,6 +207,29 @@ function PokegearComposition.radioWorld(runtime, state, calendar)
   local function currentOutbreakProjection()
     return currentOutbreak(runtime)
   end
+  local PlayerProgression = require("libs.hgss.src.save.PlayerProgression")
+  local playerData = checkOwner(runtime.playerData, "the live player data")
+  local profile = checkOwner(playerData.profile, "the live player profile")
+  local progression = PlayerProgression.new(profile)
+  local function badgeCount()
+    local count = 0
+    for _, key in ipairs(PlayerProgression.BADGE_ORDER) do
+      if progression:hasBadge(key) then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  local function hasBadge(key)
+    return progression:hasBadge(key)
+  end
+  local badges = { count = badgeCount, has = hasBadge }
+  local function projectTalkMaps(regionName, includeRoutes4748)
+    local project = runtime.radioTalkMaps
+    assert(type(project) == "function", "the field runtime projects talk candidate maps")
+    return project(runtime, regionName, includeRoutes4748)
+  end
+  local talkMaps = projectTalkMaps
   local world = RadioWorldContext.new({
     state = state,
     calendar = calendar,
@@ -213,6 +237,9 @@ function PokegearComposition.radioWorld(runtime, state, calendar)
     currentOutbreak = currentOutbreakProjection,
     dex = checkOwner(runtime.dexKnowledge, "the live dex knowledge"),
     bag = checkOwner(runtime.bagService, "the live bag service"),
+    badges = badges,
+    talkMaps = talkMaps,
+    region = region,
   })
   return world
 end
@@ -265,12 +292,17 @@ function PokegearComposition.radioFacts(runtime, catalog)
   local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
   local flagsByName = FieldScriptSymbols.flagsByName
   assert(type(flagsByName) == "table", "channel selection reads its field flag identities")
+  local getVar = events.getVar --[[@as fun(self: table<string, unknown>, variable: integer): integer]]
+  assert(type(getVar) == "function", "channel selection reads the takeover scene through the field event store")
+  local takeoverVariable = FieldScriptSymbols.variablesByName.VAR_SCENE_ROCKET_TAKEOVER --[[@as integer]]
+  assert(type(takeoverVariable) == "number", "the takeover scene variable carries its field identity")
   local function readFlags()
+    local scene = getVar(events, takeoverVariable)
     return {
       powerRestored = isFlagSet(events, flagsByName.FLAG_RESTORED_POWER) == true,
       kantoExpansion = isFlagSet(events, flagsByName.FLAG_GOT_EXPN_CARD) == true,
       hideoutCleared = isFlagSet(events, flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED) == true,
-      rocketTakeover = isFlagSet(events, flagsByName.FLAG_ROCKET_TAKEOVER_ACTIVE) == true,
+      rocketTakeover = type(scene) == "number" and scene >= 2 and scene <= 4,
     }
   end
   return {
@@ -927,19 +959,20 @@ local function cardFactories(runtime, shared)
     local bindings = RadioAudioBindings.new(catalog.radioAudio)
     local radioAudio = bindRadioAudio(audio --[[@as table<string, unknown> ]], bindings)
     local lineMessages = PokegearComposition.radioMessages(runtime, catalog)
+    local facts = PokegearComposition.radioFacts(runtime, catalog)
     local program = RadioProgram.new({
       catalog = catalog,
       world = PokegearComposition.radioWorld(
         runtime,
         state,
-        checkOwner(runtime.pokegearCalendar, "the companion civil calendar")
+        checkOwner(runtime.pokegearCalendar, "the companion civil calendar"),
+        facts.map.region
       ),
       clock = clock,
       random = random,
       audio = radioAudio,
       messages = lineMessages,
     })
-    local facts = PokegearComposition.radioFacts(runtime, catalog)
     local PokegearInterface = require("game.hgss.src.pokegear.PokegearInterface")
     local radioPlay = nil
     if type(audio) == "table" and type(audio.play) == "function" then

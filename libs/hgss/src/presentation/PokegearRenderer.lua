@@ -314,7 +314,7 @@ local function drawChild(graphics, images, text, nameText, content, view)
       text,
       content,
       child.view --[[@as table<string, unknown>]],
-      view.unlockedSkins --[[@as table<integer, integer>]],
+      child.view.unlockedSkins --[[@as table<integer, integer>]],
       view
     )
     return

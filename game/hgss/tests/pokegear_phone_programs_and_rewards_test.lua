@@ -181,11 +181,39 @@ local function fixtureManifest()
     schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
+    configure = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/configure-foreground-skin-0.g4im") },
+      patch = { [0] = visualRef("assets/generated/pokegear/configure-patch-skin-0.g4im") },
+      sprites = { configure = { [1] = { frames = { { image = "assets/generated/pokegear/configure-sprite-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
+    map = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/map-foreground-skin-0.g4im") },
+      world = { [0] = visualRef("assets/generated/pokegear/map-world-skin-0.g4im") },
+      markingPanel = { [0] = visualRef("assets/generated/pokegear/map-marking-panel-skin-0.g4im") },
+      markingBackdrop = { [0] = visualRef("assets/generated/pokegear/map-marking-backdrop-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/map-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/map-previews-skin-0.g4im") },
+      sprites = { markers = { [1] = { frames = { { image = "assets/generated/pokegear/map-sprite-markers-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+      wordPalette = { { r = 0, g = 0, b = 0 } },
+    },
+    fly = {
+      world = { [0] = visualRef("assets/generated/pokegear/fly-world-skin-0.g4im") },
+      foreground = { [0] = visualRef("assets/generated/pokegear/fly-foreground-skin-0.g4im") },
+      top = { [0] = visualRef("assets/generated/pokegear/fly-top-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/fly-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/fly-previews-skin-0.g4im") },
+      menuTiles = { [0] = visualRef("assets/generated/pokegear/fly-menu-tiles-skin-0.g4im") },
+      menuPalette = { { r = 0, g = 0, b = 0 } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+    },
+    radio = {
+      main = { [0] = visualRef("assets/generated/pokegear/radio-main-skin-0.g4im") },
+      second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
+      sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     catalog = {
       contacts = {
         { key = "custom.mom", family = "mother", sortWeight = 10 },
@@ -217,6 +245,7 @@ local function fixtureManifest()
       radioAudio = {},
       outbreakMaps = {},
       outbreakOrder = {},
+      talkMaps = {},
     },
     text = {},
     sequences = {},
@@ -2197,10 +2226,10 @@ function T.tests.scripted_mother_call_forces_dynamic_on_the_local_map()
 end
 
 -- Dynamic Mother end-to-end through PhoneCall with scriptedCall==2 on a
--- local map: intro (7+param) → prompt 22 → choice menu 2 → save writes
--- the flag → result 25 → hangup. Bank entries resolve through
--- resolveContactEntry with the Mom balance; the intro splits pages on
--- line breaks and never pre-flattens Bank 664 multi-page copy.
+-- local map: the scripted branch skips the intro entirely (source
+-- case 0 -> case 2): prompt 22 → choice menu 2 → save writes the flag
+-- → result 25 → hangup. Bank entries resolve through
+-- resolveContactEntry with the Mom balance.
 function T.tests.dynamic_mother_call_completes_through_intro_prompt_choice_and_result()
   local PhoneCall = require("game.hgss.src.pokegear.PhoneCall")
   local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
@@ -2258,13 +2287,13 @@ function T.tests.dynamic_mother_call_completes_through_intro_prompt_choice_and_r
   })
   settleDial(call, handle)
   local greeting = call:view(handle)
-  Assert.equal(greeting.stage, "message", "intro prints before the program stage")
+  Assert.equal(greeting.stage, "message", "prompt prints before the program stage")
   Assert.equal(
     tostring((greeting.lines --[[@as table]])[1].text),
-    "intro-7+10",
-    "scripted local call prints the intro, not script 23"
+    "prompt-22",
+    "scripted local call skips the intro straight to the prompt"
   )
-  -- The intro page types: the first edge completes its single glyph
+  -- The prompt page types: the first edge completes its single glyph
   -- and the next turns the completed page toward the program.
   call:step(handle, { advance = true })
   call:step(handle, { advance = true })
@@ -2397,6 +2426,212 @@ function T.tests.static_script_side_effects_stage_through_their_owners()
   call:step(handle, {})
   call:step(handle, {})
   Assert.isTrue(world.rematchReady["custom.rematch-man"] == true, "rematch kind stages readiness")
+end
+
+-- Item-kind gifts stage bare bag keys (the compiled table carries
+-- ITEM_-prefixed names), and word picks stage before the entry that
+-- speaks them resolves.
+function T.tests.item_gifts_stage_bare_keys_and_word_picks_stage_before_resolve()
+  local PhoneCall = require("game.hgss.src.pokegear.PhoneCall")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local function run(scriptId, definition, stub)
+    local manifest = fixtureManifest()
+    manifest.catalog.callDefinitions[scriptId] = definition
+    manifest.catalog.contacts[#manifest.catalog.contacts + 1] =
+      { key = "custom.gifter", family = "trainer", sortWeight = 60 }
+    manifest.catalog.contactOrder[#manifest.catalog.contactOrder + 1] = "custom.gifter"
+    local record = PokegearAssetSchema.validate(manifest)
+    assert(record ~= nil, "side-effect catalog validated above")
+    local state = PokegearState.new({ seed = 7 }, catalogRefs(record))
+    state:registerContact("custom.gifter")
+    local world = {
+      flags = {},
+      rematchReady = {},
+      nativeSelectorFacts = function()
+        return { localMap = false }
+      end,
+      callFacts = function()
+        return { predefinedScript = scriptId }
+      end,
+    }
+    local messages = phoneMessages()
+    messages.resolveLine = stub
+    local call = PhoneCall.new({
+      state = state,
+      catalog = record.catalog,
+      messages = messages,
+      world = world,
+      audio = instantAudio(),
+      random = PokegearRandom.new(7),
+    })
+    local handle = call:begin({ id = "gift-" .. scriptId, contact = "custom.gifter", direction = "incoming", kind = "ordinary" })
+    call:step(handle, {})
+    call:step(handle, {})
+    return state, messages, call, handle
+  end
+
+  local itemState = run(40, { male = { bank = 1, entry = 1 }, female = { bank = 1, entry = 1 }, kind = "item", param0 = 0, param1 = "ITEM_PROTEIN" }, function(_, _, scriptId)
+    Assert.equal(scriptId, 40, "item script resolves")
+    return { tokens = { { kind = "glyph", code = 1, text = "gift", raw = { 1 } } } }
+  end)
+  local reward = assert(itemState:readPhone().contacts["custom.gifter"].reward, "item kind stages a reward")
+  Assert.equal(reward.item, "PROTEIN", "staged gift items drop the ITEM_ prefix")
+
+  local stagedAtResolve = false
+  local wordState, wordMessages = run(41, { male = { bank = 1, entry = 1 }, female = { bank = 1, entry = 1 }, kind = "word", param0 = 9, param1 = 23 }, function(self, _, scriptId)
+    Assert.equal(scriptId, 41, "word script resolves")
+    stagedAtResolve = self.wordStaging ~= nil and self.wordStaging["custom.gifter"] ~= nil
+    return { tokens = { { kind = "glyph", code = 1, text = "word", raw = { 1 } } } }
+  end)
+  Assert.isTrue(stagedAtResolve, "the word pick stages before its entry resolves")
+  local staging = assert(wordMessages.wordStaging["custom.gifter"], "word staging records the pick")
+  Assert.isTrue(staging.pick >= 0 and staging.pick < 9, "word pick stays inside its source count")
+  Assert.equal(staging.base, 23, "word staging carries the source base entry")
+  local _ = wordState
+end
+
+-- A menu rematch call to a gym leader reaches the gym handler instead
+-- of the generic trainer path.
+function T.tests.gym_rematch_kind_reaches_the_gym_handler()
+  local PhoneCall = require("game.hgss.src.pokegear.PhoneCall")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local manifest = fixtureManifest()
+  manifest.catalog.contacts[#manifest.catalog.contacts + 1] =
+    { key = "custom.gym", family = "gym", sortWeight = 60 }
+  manifest.catalog.contactOrder[#manifest.catalog.contactOrder + 1] = "custom.gym"
+  local record = PokegearAssetSchema.validate(manifest)
+  assert(record ~= nil, "gym catalog validated above")
+  local state = PokegearState.new({ seed = 11 }, catalogRefs(record))
+  state:registerContact("custom.gym")
+  local world = {
+    flags = {},
+    rematchReady = {},
+    nativeSelectorFacts = function()
+      return { localMap = false }
+    end,
+    callFacts = function()
+      return { badges = 0, playerGender = 0 }
+    end,
+    queryRematch = function()
+      return nil
+    end,
+  }
+  local messages = phoneMessages()
+  local resolvedEntries = {}
+  messages.resolveContactEntry = function(_, _, entry)
+    resolvedEntries[#resolvedEntries + 1] = entry
+    return { tokens = { { kind = "glyph", code = 1, text = "gym", raw = { 1 } } } }
+  end
+  local call = PhoneCall.new({
+    state = state,
+    catalog = record.catalog,
+    messages = messages,
+    world = world,
+    audio = instantAudio(),
+    random = PokegearRandom.new(11),
+  })
+  local handle = call:begin({ id = "gym-rematch", contact = "custom.gym", direction = "outgoing", kind = "rematch" })
+  settleDial(call, handle)
+  Assert.isTrue(#resolvedEntries >= 1, "the gym handler voices its opener and branch entries")
+  Assert.isNil(call:result(handle), "the gym rematch call does not fail into the generic path")
+end
+
+-- Generic2 scripts draw their entry offset from the shared stream:
+-- ungendered runs shift by the draw, gendered pairs by twice it
+-- (female one further).
+function T.tests.generic2_scripts_offset_their_entry_by_the_draw()
+  local PhoneCall = require("game.hgss.src.pokegear.PhoneCall")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local function run(definition, gender, seed)
+    local manifest = fixtureManifest()
+    manifest.catalog.callDefinitions[59] = definition
+    manifest.catalog.contacts[#manifest.catalog.contacts + 1] = {
+      key = "custom.generic2",
+      family = "trainer",
+      sortWeight = 60,
+      genericHeaders = { outgoing = { { 1, 100, 2, 59 } }, incoming = {} },
+    }
+    manifest.catalog.contactOrder[#manifest.catalog.contactOrder + 1] = "custom.generic2"
+    local record = PokegearAssetSchema.validate(manifest)
+    assert(record ~= nil, "generic2 catalog validated above")
+    local state = PokegearState.new({ seed = seed }, catalogRefs(record))
+    state:registerContact("custom.generic2")
+    local world = {
+      flags = {},
+      rematchReady = {},
+      nativeSelectorFacts = function()
+        return { localMap = false }
+      end,
+      callFacts = function()
+        return { playerGender = gender }
+      end,
+    }
+    local messages = phoneMessages()
+    local seenOffset, seenScript = nil, nil
+    messages.resolveLine = function(_, _, scriptId, offset)
+      seenScript = scriptId
+      seenOffset = offset
+      return { tokens = { { kind = "glyph", code = 1, text = "generic2", raw = { 1 } } } }
+    end
+    local call = PhoneCall.new({
+      state = state,
+      catalog = record.catalog,
+      messages = messages,
+      world = world,
+      audio = instantAudio(),
+      random = PokegearRandom.new(seed),
+    })
+    local handle = call:begin({ id = "generic2-" .. tostring(gender) .. "-" .. seed, contact = "custom.generic2", direction = "outgoing", kind = "ordinary" })
+    settleDial(call, handle)
+    Assert.equal(seenScript, 59, "generic2 resolves its header script")
+    return seenOffset
+  end
+  local ungendered = { male = { bank = 680, entry = 8 }, female = { bank = 680, entry = 8 }, kind = "word", param0 = 9, param1 = 23 }
+  local offset = run(ungendered, 0, 31)
+  Assert.isTrue(type(offset) == "number" and offset >= 0 and offset <= 10, "ungendered offset stays inside the eleven-entry run")
+  Assert.equal(run(ungendered, 0, 31), offset, "the same seed replays the same generic2 offset")
+  local gendered = { male = { bank = 680, entry = 8 }, female = { bank = 680, entry = 9 }, kind = "none", param0 = 0, param1 = 0 }
+  local maleOffset = run(gendered, 0, 32)
+  Assert.isTrue(maleOffset % 2 == 0 and maleOffset >= 0 and maleOffset <= 20, "male gendered offsets step by two")
+  local femaleOffset = run(gendered, 1, 32)
+  Assert.isTrue(femaleOffset % 2 == 1 and femaleOffset >= 1 and femaleOffset <= 21, "female gendered offsets step by two from one")
+end
+
+-- Irwin's incoming progress chain fires each milestone once, in
+-- source order, and only while its entry flag is armed.
+function T.tests.irwin_progress_chain_fires_each_milestone_once()
+  local PhoneWorldContext = require("game.hgss.src.pokegear.PhoneWorldContext")
+  local FieldEventState = require("libs.hgss.src.field.FieldEventState")
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local flags = FieldScriptSymbols.flagsByName
+  local events = FieldEventState.new()
+  local badges = { plain = true }
+  local world = PhoneWorldContext.new({
+    state = {},
+    flags = events,
+    runtime = { playerData = { profile = { badges = badges } } },
+  })
+  Assert.isNil(world:applyIrwinProgress(), "an unarmed entry yields no progress script")
+  events:setFlag(flags.FLAG_UNK_998)
+  Assert.equal(world:applyIrwinProgress(), 157, "the plain badge milestone fires first")
+  Assert.isFalse(events:isFlagSet(flags.FLAG_UNK_998), "running the chain disarms the entry")
+  badges.fog = true
+  events:setFlag(flags.FLAG_UNK_998)
+  Assert.equal(world:applyIrwinProgress(), 158, "the fog badge milestone fires next")
+  events:setFlag(flags.FLAG_ROCKET_HIDEOUT_CLEARED)
+  events:setFlag(flags.FLAG_UNK_998)
+  Assert.equal(world:applyIrwinProgress(), 160, "the hideout milestone fires its once script")
+  events:setFlag(flags.FLAG_UNK_998)
+  Assert.isNil(world:applyIrwinProgress(), "a spent milestone yields no progress script")
+  events:setFlag(flags.FLAG_SYS_FLYPOINT_VERMILION)
+  events:setFlag(flags.FLAG_UNK_998)
+  Assert.equal(world:applyIrwinProgress(), 164, "the vermilion flypoint milestone fires")
 end
 
 -- Gift-full dynamic Mother ends with no choice: intro → gift-full 21 →

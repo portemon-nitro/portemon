@@ -219,6 +219,50 @@ local function compileOutbreakMaps()
   return maps
 end
 
+-- The talk broadcast's landmark filter list
+-- (pokemon_talk.c sFilterLandmarks): event and interior maps the
+-- Pokemon Talk sampling never names.
+local TALK_FILTERED_MAPS = {
+  ["MAP_MOUNT_MOON_SQUARE"] = true,
+  ["MAP_MOUNT_MOON_SQUARE_CLEFAIRY_EVENT"] = true,
+  ["MAP_NATIONAL_PARK_BUG_CATCHING_CONTEST"] = true,
+  ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL"] = true,
+  ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT"] = true,
+  ["MAP_RUINS_OF_ALPH_HALL_ENTRANCE_SINJOH_EVENT"] = true,
+  ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT_2"] = true,
+  ["MAP_ICE_PATH_B1F"] = true,
+  ["MAP_ICE_PATH_B2F"] = true,
+  ["MAP_ICE_PATH_B3F"] = true,
+  ["MAP_WHIRL_ISLANDS_B1F"] = true,
+  ["MAP_WHIRL_ISLANDS_B2F"] = true,
+  ["MAP_TOHJO_FALLS_HIDDEN_ROOM"] = true,
+  ["MAP_SAFARI_ZONE_ENTRANCE_EXTERIOR"] = true,
+}
+
+-- Talk candidate maps: every header with a wild encounter member outside
+-- the filter list, in map-id order. Routes 47/48 keep their entries;
+-- the runtime gates them on their flypoint fact like the source.
+---@return table<integer, { mapId: integer, mapSymbol: string, region: string, sectionEntry: integer, memberId: integer }>
+local function compileTalkMaps()
+  local maps = {}
+  for id = 0, MapReference.count - 1 do
+    local header = assert(MapReference.byId[id], "the frozen map reference covers header " .. tostring(id))
+    local memberId =
+      assert(header.wildEncounterMemberId, "map header " .. tostring(id) .. " names its encounter member")
+    local symbol = assert(header.symbol, "map header " .. tostring(id) .. " names its symbol")
+    if type(memberId) == "number" and memberId >= 0 and memberId < 255 and TALK_FILTERED_MAPS[symbol] ~= true then
+      maps[#maps + 1] = {
+        mapId = id,
+        mapSymbol = symbol,
+        region = assert(header.region, "map header " .. tostring(id) .. " names its region"),
+        sectionEntry = assert(header.mapSectionNativeId, "map header " .. tostring(id) .. " names its section"),
+        memberId = memberId,
+      }
+    end
+  end
+  return maps
+end
+
 local OUTBREAK_METHODS = { land = true, surf = true, fish = true }
 
 -- Dense source-ordered daily outbreak selection over the supplied retail
@@ -796,6 +840,7 @@ function PokegearCatalogCompiler.compile(romFs, versionId)
     regionMap = compileRegionMap(),
     outbreakMaps = outbreakMaps,
     outbreakOrder = outbreakOrder,
+    talkMaps = compileTalkMaps(),
     reception = PokegearSources.radioReceptionRecords(versionId),
     shows = PokegearSources.broadcastShowRecords(versionId),
     radioEffects = {},

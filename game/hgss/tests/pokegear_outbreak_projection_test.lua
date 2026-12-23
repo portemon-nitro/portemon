@@ -155,6 +155,7 @@ function T.tests.empty_special_foreign_and_malformed_bindings_behave_distinctly(
         { mapId = 62, mapSymbol = "MAP_SPECIAL", memberId = 12, sectionEntry = 12 },
       },
       outbreakOrder = { { mapId = 62, method = "land" } },
+      talkMaps = {},
     },
   })
   Assert.isNil(empty.runtime:currentOutbreak(), "no applicable replacement yields no event")
@@ -178,6 +179,7 @@ function T.tests.empty_special_foreign_and_malformed_bindings_behave_distinctly(
       { mapId = 60, mapSymbol = "MAP_WRONG", memberId = 11, sectionEntry = 10 },
     },
     outbreakOrder = { { mapId = 60, method = "land" } },
+    talkMaps = {},
   }
   local symbolOk, symbolErr = pcall(function()
     wrongSymbol.runtime:currentOutbreak()
@@ -189,6 +191,7 @@ function T.tests.empty_special_foreign_and_malformed_bindings_behave_distinctly(
     catalog = {
       outbreakMaps = catalog().outbreakMaps,
       outbreakOrder = { { mapId = 999, method = "land" } },
+      talkMaps = {},
     },
   })
   local orderOk, orderErr = pcall(function()

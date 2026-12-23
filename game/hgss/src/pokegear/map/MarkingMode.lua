@@ -114,6 +114,7 @@ end
 ---@class MarkingMode.Options
 ---@field marking MarkingMode.Marking? the location's saved marking, or nil
 ---@field wordSlot integer? zero-based word slot to focus, after a word hand-off
+---@field inputMode string? entry modality ("buttons" leaves the key cursor visible)
 ---@field effect fun(sequence: string)? source UI sound effect boundary
 
 ---@param opts MarkingMode.Options
@@ -136,6 +137,8 @@ function MarkingMode.new(opts)
   }, MarkingMode)
   if opts.wordSlot ~= nil then
     self._mainPos = opts.wordSlot * 2 + 1
+    self._touchMode = false
+  elseif opts.inputMode == "buttons" then
     self._touchMode = false
   end
   return self
@@ -294,15 +297,15 @@ function MarkingMode:_handleKey(event)
       end
       local slot = self._mainPos
       if self:_slotIsSet(slot) then
+        playEffect(self, DECIDE_SOUND)
         self._dragType = "set"
         self._group = "trash"
         self._trashOpen = true
-        playEffect(self, GRAB_SOUND)
       elseif slot % 2 == 0 then
+        playEffect(self, DECIDE_SOUND)
         self._dragType = "pool"
         self._group = "pool"
         self._poolPos = 0
-        playEffect(self, GRAB_SOUND)
       else
         return "word", math.floor(slot / 2)
       end
@@ -311,8 +314,8 @@ function MarkingMode:_handleKey(event)
     if direction == "left" or direction == "right" then
       self:_move(direction)
     elseif pressedConfirm then
+      playEffect(self, DECIDE_SOUND)
       self:_setIcon(math.floor(self._mainPos / 2) + 1, self._poolPos + 1)
-      playEffect(self, STAMP_SOUND)
     elseif pressedCancel then
       self:_returnToTop()
       playEffect(self, CANCEL_SOUND)
@@ -417,12 +420,14 @@ end
 ---@param x number
 ---@param y number
 function MarkingMode:_drop(x, y)
+  -- Every touch release stamps, hit or miss (the source drag handlers
+  -- play GEARSEALHAMERU on release before the hit test).
+  playEffect(self, STAMP_SOUND)
   if self._dragType == "pool" then
     local targets = { { 24, 44, 24, 40 }, { 24, 44, 128, 144 }, { 44, 64, 24, 40 }, { 44, 64, 128, 144 } }
     for index, rect in ipairs(targets) do
       if inRect(rect, x, y) then
         self:_setIcon(index, self._dragIcon + 1)
-        playEffect(self, STAMP_SOUND)
         break
       end
     end
@@ -452,7 +457,6 @@ function MarkingMode:_drop(x, y)
       playEffect(self, TRASH_SOUND)
     elseif hit ~= nil and math.floor(hit / 4) == sourceGroup and hit ~= source then
       self:_swap(sourceGroup == 0 and "icon" or "word", sourceIndex + 1, hit % 4 + 1)
-      playEffect(self, STAMP_SOUND)
     end
   end
   self._dragType = "none"
@@ -469,13 +473,21 @@ function MarkingMode:updateFixed(events)
   for _, event in ipairs(events) do
     local kind = event.type
     local result, slot
-    if kind == "pointer_down" or kind == "pointer_move" or kind == "pointer_up" then
+    if kind == "pointer_cancel" then
+      -- Host touch cancellation abandons any held drag without
+      -- stamping or deleting, leaving no stuck ghost behind.
+      self._dragType = "none"
+      self._touch = nil
+      self._trashOpen = false
+    elseif kind == "pointer_down" or kind == "pointer_move" or kind == "pointer_up" then
       self._touchMode = true
       result, slot = self:_handlePointer(event)
     elseif kind == "navigate" or kind == "confirm" or kind == "cancel" then
       if self._touchMode then
-        -- The first key press after touching only reveals the cursor.
+        -- The first key press after touching only reveals the cursor,
+        -- with the cursor tone, like the source mode-change handler.
         self._touchMode = false
+        playEffect(self, CURSOR_SOUND)
       else
         result, slot = self:_handleKey(event)
       end

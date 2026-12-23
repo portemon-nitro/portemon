@@ -15,17 +15,21 @@ local Special = require("game.hgss.src.pokegear.radio.Special")
 local CARD_SELECTION_ENTRIES = 25
 
 local REQUIRED_ROLES = {
-  Music.JINGLE_SEQUENCE,
   Music.MARCH_SEQUENCE,
   Music.LULLABY_SEQUENCE,
   Music.HOENN_SEQUENCE,
   Music.SINNOH_SEQUENCE,
   Episodes.JINGLE_SEQUENCE,
+  Episodes.TALK_PROGRAM_SEQUENCE,
+  Episodes.SEARCH_PARTY_PROGRAM_SEQUENCE,
+  Episodes.SERIAL_DRAMA_PROGRAM_SEQUENCE,
+  Episodes.BUENA_PROGRAM_SEQUENCE,
+  Episodes.TRAINER_PROFILES_PROGRAM_SEQUENCE,
+  Episodes.TOWN_PEOPLE_PROGRAM_SEQUENCE,
   Special.FLUTE_SEQUENCE,
   Special.UNOWN_SEQUENCE,
   Special.ROCKET_SEQUENCE,
   Special.MAHOGANY_SEQUENCE,
-  Special.COMMERCIAL_SEQUENCE,
 }
 for index = 1, CARD_SELECTION_ENTRIES do
   REQUIRED_ROLES[#REQUIRED_ROLES + 1] = string.format("radio.music.card.%02d", index)
@@ -36,13 +40,11 @@ for _, role in ipairs(REQUIRED_ROLES) do
   REQUIRED_ROLE_SET[role] = true
 end
 
--- The finite cues are the radio jingles whose natural completion drives a
--- show and the bounded commercial cue, which shares the radio jingle's
--- finite playback classification; every other role is a continuing track.
+-- The finite cue is the shared episodic outro jingle, whose natural
+-- completion ends a broadcast episode; every other role is a continuing
+-- track. Commercials are silent and bind no role.
 local FINITE_ROLES = {
-  [Music.JINGLE_SEQUENCE] = true,
   [Episodes.JINGLE_SEQUENCE] = true,
-  [Special.COMMERCIAL_SEQUENCE] = true,
 }
 
 ---@class RadioAudioBindings

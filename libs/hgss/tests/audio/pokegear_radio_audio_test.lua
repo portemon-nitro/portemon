@@ -128,7 +128,7 @@ function T.radio_routes_through_dedicated_player_without_mutating_cached_assets(
   Assert.equal(routed.player.id, RADIO_PLAYER_ID, "radio starts on the dedicated radio player")
   Assert.equal(routed.player.playerPriority, RADIO_PRIORITY, "radio starts at radio priority")
   Assert.equal(routed.bankId, cachedBankId, "radio keeps the original sequence bank identity")
-  Assert.equal(routed.player.initialVolume, cachedVolume, "radio keeps the original initial volume")
+  Assert.equal(routed.player.initialVolume, 65, "radio starts at the source radio player volume")
   Assert.deepEqual(routed.program, cached.program, "radio keeps the immutable program")
 
   local fresh = provider:sequence(RADIO_SEQUENCE_SYMBOL)
@@ -146,12 +146,13 @@ function T.radio_routes_through_dedicated_player_without_mutating_cached_assets(
     player:isPlayerPlaying(cachedPlayerId),
     "the ordinary path for the same base sequence still uses its own player"
   )
-  Assert.isTrue(player:isPlayerPlaying(RADIO_PLAYER_ID), "ordinary playback does not steal the radio handle")
+  Assert.isFalse(player:isPlayerPlaying(RADIO_PLAYER_ID), "ordinary playback stops the radio handle like PlayBGM")
+  Assert.isNil(sound:currentRadioSequence(), "ordinary playback clears the radio latch even for the same sequence")
   local afterOrdinary = provider:sequence(RADIO_SEQUENCE_SYMBOL)
   Assert.equal(afterOrdinary.player.id, cachedPlayerId, "ordinary playback leaves cached metadata unchanged")
 end
 
-function T.radio_retune_to_the_same_station_keeps_playing_without_restart()
+function T.radio_explicit_restart_restarts_the_engine_sequence()
   local sound, player = newComposition()
 
   local starts = 0
@@ -167,8 +168,8 @@ function T.radio_retune_to_the_same_station_keeps_playing_without_restart()
 
   sound:playRadio(RADIO_SEQUENCE_SYMBOL)
   player:render(250)
-  Assert.equal(starts, 1, "retuning the same station never restarts the engine sequence")
-  Assert.isTrue(sound:radioIsPlaying(), "the same station keeps playing across the retune")
+  Assert.equal(starts, 2, "an explicit same-sequence start restarts the engine sequence")
+  Assert.isTrue(sound:radioIsPlaying(), "the same station keeps playing across the restart")
   Assert.equal(sound:currentRadioSequence(), RADIO_SEQUENCE_ID, "the same station keeps its latch")
 end
 

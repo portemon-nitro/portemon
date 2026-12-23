@@ -55,6 +55,9 @@ local function freshProgram(seed)
     end,
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({}),
+    badges = Fixture.newBadgeReader(0),
+    talkMaps = Fixture.newTalkMaps(),
+    region = "johto",
   })
   local civil = Fixture.newCivilCell({ year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
   local audio = Fixture.newAudioStandIn()
@@ -182,9 +185,9 @@ end
 
 function T.tests.retained_lines_survive_repeated_reads_and_weak_signal_without_new_draws()
   local program, _, messages, random, _ = freshProgram(777)
-  local show = tuneSettled(program, 1, "weak")
-  Assert.equal(show, Fixture.SHOW_KEYS.talk, "the weak-signal scenario listens to the multi-line talk show")
-  for _ = 1, 300 do
+  program:begin(1, "weak")
+  Assert.equal(program:status().show, Fixture.SHOW_KEYS.talk, "the weak-signal scenario listens to the multi-line talk show")
+  for _ = 1, 60 do
     program:updateFixed()
   end
   messages:verifyIntact()
@@ -194,43 +197,50 @@ function T.tests.retained_lines_survive_repeated_reads_and_weak_signal_without_n
   local body = program:status().body
   local requestCount = messages:requestCount()
   Assert.isTrue(title ~= nil, "the talk show has printed its title before the read sequence")
+  Assert.isTrue(#body >= 2 and #body < 12, "the episode is still mid-print during the read sequence")
 
   -- Repeated reads between ticks change nothing observable.
   for _ = 1, 25 do
     local reread = program:status()
     Assert.deepEqual(reread.body, body, "repeated reads retain identical display lines")
     Assert.equal(reread.title, title, "repeated reads advance no episode")
-    Assert.equal(reread.show, show, "repeated reads keep the running show")
+    Assert.equal(reread.show, Fixture.SHOW_KEYS.talk, "repeated reads keep the running show")
   end
   Assert.deepEqual(random:capture(), snapshot, "repeated reads draw no randomness")
   Assert.equal(messages:requestCount(), requestCount, "only print ticks generate display lines, never reads")
   messages:verifyIntact()
 
-  -- A same-station signal change never restarts the show.
+  -- Weak reception corrupted the display copies at emission time, spaces
+  -- intact, while the issued originals stayed pristine.
+  local corrupted = false
+  for _, line in ipairs(body) do
+    Assert.isTrue(line:find("bank", 1, true) ~= nil or line:find("*", 1, true) ~= nil, "weak lines keep their shape")
+    if line:find("*", 1, true) ~= nil then
+      corrupted = true
+    end
+  end
+  Assert.isTrue(corrupted, "weak reception visibly corrupts emitted display lines")
+
+  -- A same-station signal change never restarts the show and never
+  -- recorrupts what already printed; only future lines take the new
+  -- level.
   program:setSignal("clear")
-  Assert.equal(program:status().show, show, "changing signal on the same station never restarts the show")
+  Assert.equal(program:status().show, Fixture.SHOW_KEYS.talk, "changing signal on the same station never restarts the show")
   Assert.equal(program:status().title, title, "changing signal advances no episode")
+  Assert.deepEqual(random:capture(), snapshot, "signal changes draw no randomness")
+  for _ = 1, 300 do
+    program:updateFixed()
+  end
   local clearBody = program:status().body
+  Assert.equal(#clearBody, 12, "the episode printed every line under the clear level")
+  for index = 1, #body do
+    Assert.equal(clearBody[index], body[index], "already-printed lines keep their emission-time garble")
+  end
+  Assert.equal(clearBody[#clearBody], "bank 414 entry 3", "lines emitted after clearing print pristine")
   for _ = 1, 25 do
     Assert.deepEqual(program:status().body, clearBody, "clear-signal reads stay retained")
   end
-  Assert.deepEqual(random:capture(), snapshot, "signal changes draw no randomness")
-
-  -- Weak reception corrupts only the retained display copy.
-  program:setSignal("weak")
-  local weakBody = program:status().body
-  Assert.isTrue(#weakBody == #clearBody, "weak reception keeps the line count while corrupting the display copy")
-  local differs = false
-  for index, line in ipairs(weakBody) do
-    if line ~= clearBody[index] then
-      differs = true
-    end
-  end
-  Assert.isTrue(differs, "weak reception visibly corrupts at least one retained display line")
-  for _ = 1, 25 do
-    Assert.deepEqual(program:status().body, weakBody, "weak-signal reads stay retained")
-  end
-  Assert.deepEqual(random:capture(), snapshot, "weak-signal reads draw no randomness")
+  Assert.deepEqual(random:capture(), snapshot, "clear-signal reads draw no randomness")
   Assert.equal(program:status().title, title, "reception changes advance no episode")
   messages:verifyIntact()
 

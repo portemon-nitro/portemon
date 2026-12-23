@@ -57,7 +57,10 @@ local function freshProgram(seed, opts)
       return state:readDailyIdentity().outbreakSeed
     end),
     dex = Fixture.newDexReader(opts.nationalDex == true),
-    bag = Fixture.newBagReader(opts.blueCard == true and { BLUE_CARD = true } or {}),
+    bag = Fixture.newBagReader(opts.blueCard == true and { BLUE_CARD = true, GB_SOUNDS = true } or {}),
+    badges = Fixture.newBadgeReader(opts.badgeCount or 0, opts.badges),
+    talkMaps = Fixture.newTalkMaps(opts.talkMaps),
+    region = opts.region or "johto",
   })
   local civil =
     Fixture.newCivilCell(opts.moment or { year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
@@ -100,7 +103,7 @@ function T.tests.tuner_shapes_outside_the_native_dial_are_rejected()
 end
 
 function T.tests.midnight_inside_an_episode_holds_the_show_to_completion()
-  local program, _, _, _, _, messages, _, civil = freshProgram(12, {
+  local program, _, _, _, audio, messages, _, civil = freshProgram(12, {
     moment = { year = 2024, month = 1, day = 8, hour = 23, minute = 50, second = 0 },
     swarmActive = true,
   })
@@ -108,17 +111,32 @@ function T.tests.midnight_inside_an_episode_holds_the_show_to_completion()
   for _ = 1, 60 do
     program:updateFixed()
   end
+  local atMidnight = messages:requestCount()
   Fixture.setCivil(civil.cell, { year = 2024, month = 1, day = 9, hour = 0, minute = 5, second = 0 })
-  for _ = 1, 600 do
+  -- The half-printed episode keeps its tune-in identity across midnight:
+  -- no new lines are sampled while it prints.
+  for _ = 1, 30 do
     program:updateFixed()
   end
-  Assert.equal(program:status().show, Fixture.SHOW_KEYS.talk, "midnight never resamples a half-printed show")
-  Assert.isTrue(program:status().scroll.complete, "the episode still plays to completion across midnight")
-  local frozen = messages:requestCount()
-  for _ = 1, 200 do
+  Assert.equal(messages:requestCount(), atMidnight, "midnight never resamples a half-printed show")
+  Assert.equal(program:status().show, Fixture.SHOW_KEYS.talk, "the tune-in show holds across midnight")
+  -- Once the episode and its outro jingle complete, the segment loops:
+  -- a commercial, then a fresh episode on the same station.
+  local sawCommercial, sawSecondEpisode = false, false
+  for _ = 1, 3000 do
     program:updateFixed()
+    if audio.latch == "radio.talk.jingle" and audio.playing == true then
+      audio:complete()
+    end
+    if program:status().show == COMMERCIAL_KEY then
+      sawCommercial = true
+    elseif sawCommercial and program:status().show == Fixture.SHOW_KEYS.talk then
+      sawSecondEpisode = true
+      break
+    end
   end
-  Assert.equal(messages:requestCount(), frozen, "a completed episode stays quiescent")
+  Assert.isTrue(sawCommercial, "a completed episode triggers its commercial")
+  Assert.isTrue(sawSecondEpisode, "the station loops into a fresh episode after the commercial")
   program:endProgram()
   program:dispose()
 end
@@ -135,26 +153,8 @@ local function startMusicLatch(catalogDay, nationalDex, blueCard, seed)
     blueCard = blueCard,
   })
   program:begin(0, "clear")
-  for _ = 1, 400 do
-    program:updateFixed()
-    if audio:playCallCount() >= 1 then
-      break
-    end
-  end
-  Assert.isTrue(audio:playCallCount() >= 1, "the tune-in jingle starts")
-  for _ = 1, 60 do
-    program:updateFixed()
-  end
-  Assert.equal(audio:playCallCount(), 1, "the music start waits on jingle completion")
-  audio:complete()
-  local latch = nil
-  for _ = 1, 800 do
-    program:updateFixed()
-    if audio:playCallCount() >= 2 then
-      latch = audio:currentRadioSequence()
-      break
-    end
-  end
+  Assert.equal(audio:playCallCount(), 1, "the selected track starts at tune-in, before any tick")
+  local latch = audio:currentRadioSequence()
   Assert.notNil(latch, "the first music start latches its sequence")
   program:endProgram()
   program:dispose()
@@ -173,7 +173,7 @@ function T.tests.weekday_music_gates_follow_dex_and_card_facts()
   Assert.equal(startMusicLatch(6, false, false, 304), lullabyTuesday, "Tuesday and Saturday share the Lullaby track")
   Assert.equal(startMusicLatch(3, false, false, 305), marchMonday, "Wednesday without the dex falls back to March")
   Assert.equal(startMusicLatch(4, false, false, 306), lullabyTuesday, "Thursday without the dex falls back to Lullaby")
-  Assert.equal(startMusicLatch(7, false, false, 307), marchMonday, "Sunday without the card falls back to March")
+  Assert.equal(startMusicLatch(7, false, false, 307), marchMonday, "Sunday without the GB Sounds falls back to March")
   Assert.isTrue(
     startMusicLatch(3, true, false, 308) ~= marchMonday,
     "Wednesday opens its gated track behind the national dex"
@@ -184,7 +184,7 @@ function T.tests.weekday_music_gates_follow_dex_and_card_facts()
   )
   Assert.isTrue(
     startMusicLatch(7, false, true, 310) ~= marchMonday,
-    "Sunday opens its card selection behind the card item"
+    "Sunday opens its card selection behind the GB Sounds item"
   )
   Assert.equal(
     startMusicLatch(1, false, false, 301),
@@ -193,60 +193,58 @@ function T.tests.weekday_music_gates_follow_dex_and_card_facts()
   )
 end
 
-function T.tests.commercials_preempt_once_and_return_with_the_episode_intact()
-  local found = false
-  for seed = 1, 40 do
-    for _, hour in ipairs({ 0, 3, 6 }) do
-      if not found then
-        local program, _, _, _, _, _, _, civil = freshProgram(seed, {
-          moment = { year = 2024, month = 1, day = 8, hour = hour, minute = 0, second = 0 },
-        })
-        Fixture.setCivil(civil.cell, { year = 2024, month = 1, day = 8, hour = hour, minute = 0, second = 0 })
-        program:begin(3, "clear")
-        local preempted = false
-        for _ = 1, 300 do
-          program:updateFixed()
-          if program:status().show == COMMERCIAL_KEY then
-            preempted = true
-            break
-          end
-        end
-        if preempted then
-          found = true
-          local returned = false
-          for _ = 1, 1000 do
-            program:updateFixed()
-            if program:status().show ~= COMMERCIAL_KEY then
-              returned = true
-              break
-            end
-          end
-          Assert.isTrue(returned, "a queued commercial returns to the tuned station")
-          local title = program:status().title
-          Assert.notNil(title, "the returned show resumes its episode")
-          local encore = false
-          for _ = 1, 400 do
-            program:updateFixed()
-            if program:status().show == COMMERCIAL_KEY then
-              encore = true
-            end
-          end
-          Assert.isFalse(encore, "a queued commercial takes precedence exactly once")
-        end
-        program:endProgram()
-        program:dispose()
+function T.tests.commercials_follow_completed_episodes_and_return_with_a_fresh_one()
+  local program, _, _, _, audio, messages, _, _ = freshProgram(42, {
+    moment = { year = 2024, month = 1, day = 8, hour = 0, minute = 0, second = 0 },
+  })
+  program:begin(3, "clear")
+  -- No commercial may interrupt the first episode: the episode entry
+  -- (bank 419, entries 4+) prints before any commercial appears.
+  local episodePrinted, commercialCount, returned = false, 0, false
+  local lastShow = nil
+  for _ = 1, 6000 do
+    program:updateFixed()
+    if audio.latch == "radio.talk.jingle" and audio.playing == true then
+      audio:complete()
+    end
+    for _, request in ipairs(messages.requests) do
+      if request.bank == 419 and request.entry >= 4 then
+        episodePrinted = true
       end
     end
+    local show = program:status().show
+    if show == COMMERCIAL_KEY and lastShow ~= COMMERCIAL_KEY then
+      commercialCount = commercialCount + 1
+      Assert.isTrue(episodePrinted, "a commercial only follows a completed episode")
+    end
+    if commercialCount >= 1 and show == Fixture.SHOW_KEYS.searchParty then
+      returned = true
+    end
+    if commercialCount >= 2 then
+      break
+    end
+    lastShow = show
   end
-  Assert.isTrue(found, "scheduled commercials appear across the seed sweep")
+  Assert.isTrue(returned, "the tuned station returns after its commercial")
+  Assert.equal(commercialCount, 2, "each completed episode triggers exactly one commercial")
+  program:endProgram()
+  program:dispose()
 end
 
-function T.tests.takeover_state_selects_the_rocket_broadcast_variant()
-  local function rocketRefs(takeover)
+function T.tests.rocket_broadcast_loops_its_single_message()
+  local function rocketRun(takeover)
     local program, _, _, _, _, messages, _, _ = freshProgram(500 + (takeover and 1 or 0), { takeover = takeover })
     program:begin(6, "clear")
+    -- The single message prints, completes, and reprints: count the
+    -- falling edges of scroll.complete over a long tune.
+    local completions, wasComplete = 0, false
     for _ = 1, 600 do
       program:updateFixed()
+      local complete = program:status().scroll.complete == true
+      if complete and not wasComplete then
+        completions = completions + 1
+      end
+      wasComplete = complete
     end
     local refs = {}
     for _, request in ipairs(messages.requests) do
@@ -255,21 +253,19 @@ function T.tests.takeover_state_selects_the_rocket_broadcast_variant()
     local title = program:status().title
     program:endProgram()
     program:dispose()
-    return refs, title
+    return refs, title, completions
   end
-  local plainRefs, plainTitle = rocketRefs(false)
-  local takeoverRefs, takeoverTitle = rocketRefs(true)
-  Assert.equal(plainTitle, takeoverTitle, "both variants share the takeover show title")
-  local plain, taken = {}, {}
+  local plainRefs, plainTitle, plainLoops = rocketRun(false)
+  local takenRefs, takenTitle, takenLoops = rocketRun(true)
+  Assert.equal(plainTitle, takenTitle, "both story states share the rocket show title")
+  Assert.isTrue(plainLoops >= 3, "the rocket message loops while tuned")
+  Assert.equal(takenLoops, plainLoops, "the takeover state never changes the rocket broadcast")
   for _, ref in ipairs(plainRefs) do
-    plain[ref] = true
+    Assert.isTrue(ref ~= "bank 418 entry 4", "the rocket broadcast never voices invented takeover lines")
   end
-  for _, ref in ipairs(takeoverRefs) do
-    taken[ref] = true
+  for _, ref in ipairs(takenRefs) do
+    Assert.isTrue(ref ~= "bank 418 entry 4", "the takeover state voices no takeover variant text")
   end
-  Assert.isTrue(plain["bank 509 entry 2"] == true, "the ordinary broadcast voices its native lines")
-  Assert.isTrue(taken["bank 509 entry 4"] == true, "the takeover broadcast voices its takeover lines")
-  Assert.isTrue(plain["bank 509 entry 4"] == nil, "the ordinary broadcast never voices takeover lines")
 end
 
 ---@param seed integer
@@ -297,6 +293,9 @@ local function talkTune(seed)
     end),
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({}),
+    badges = Fixture.newBadgeReader(0),
+    talkMaps = Fixture.newTalkMaps(),
+    region = "johto",
   })
   local civil = Fixture.newCivilCell({ year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
   local messages = Fixture.newMessageLog()
@@ -339,25 +338,27 @@ function T.tests.message_parameters_carry_token_references()
   for _ = 1, 400 do
     program:updateFixed()
   end
-  local pairs = 0
+  local speciesLines, flavorLines, flavorTexts = 0, 0, 0
+  local seenSections = {}
   for _, request in ipairs(messages.requests) do
-    if request.bank == 502 then
-      pairs = pairs + 1
+    if request.bank == 414 and request.entry == 4 then
+      speciesLines = speciesLines + 1
       local params = assert(request.params, "talk pair lines carry landmark and species tokens")
-      assert(type(params.landmark) == "number", "landmark selections stay numeric token references")
-      assert(type(params.species) == "number", "species selections stay numeric token references")
-      assert(
-        type(params.phrase1) == "number" and params.phrase1 >= 0 and params.phrase1 < 13,
-        "flavor phrases stay modulo thirteen"
-      )
-      assert(
-        type(params.phrase2) == "number" and params.phrase2 >= 0 and params.phrase2 < 13,
-        "flavor phrases stay modulo thirteen"
-      )
-      Assert.isTrue(params.step == 2 or params.step == 4 or params.step == 6, "flavor steps follow the source cadence")
+      assert(type(params.landmark) == "number", "landmark selections stay numeric section references")
+      assert(type(params.species) == "string", "species selections stay mon keys from the candidate maps")
+      Assert.isTrue(seenSections[params.landmark] ~= true, "talk landmarks stay unique across the five pairs")
+      seenSections[params.landmark] = true
+    elseif request.bank == 414 and request.entry == 5 then
+      flavorLines = flavorLines + 1
+      local params = assert(request.params, "talk flavor lines carry their buffered phrases")
+      assert(type(params.phrase1) == "string", "flavor phrases carry buffered phrase text")
+      assert(type(params.phrase2) == "string", "flavor phrases carry buffered phrase text")
+      flavorTexts = flavorTexts + 1
     end
   end
-  Assert.equal(pairs, 5, "the talk broadcast voices exactly five pairs")
+  Assert.equal(speciesLines, 5, "the talk broadcast voices exactly five species lines")
+  Assert.equal(flavorLines, 5, "the talk broadcast voices exactly five flavor lines")
+  Assert.equal(flavorTexts, 5, "every flavor line buffers both phrases")
   local firstRefs = requestRefs(messages)
   program:endProgram()
   program:dispose()
@@ -370,16 +371,17 @@ function T.tests.message_parameters_carry_token_references()
   )
 end
 
-function T.tests.start_boundaries_observe_the_shared_calendar_without_rerolling_it()
+function T.tests.tuning_never_observes_the_shared_calendar()
   local program, _, state, _, _, _, _, civil = freshProgram(717)
   Assert.isTrue(state:readCalendar().checkpoint == nil, "tuning starts from an unobserved calendar")
   local seed = state:readDailyIdentity().outbreakSeed
   Fixture.setCivil(civil.cell, { year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
   program:begin(1, "clear")
-  local checkpoint = state:readCalendar().checkpoint
-  Assert.notNil(checkpoint, "tuning observes its start boundary into the shared calendar")
-  Assert.equal(checkpoint.day, 8, "the observed checkpoint matches the civil sample")
-  Assert.equal(state:readDailyIdentity().outbreakSeed, seed, "observing the same day never rerolls the identity")
+  Assert.isTrue(
+    state:readCalendar().checkpoint == nil,
+    "tuning reads the civil hour without committing the shared calendar"
+  )
+  Assert.equal(state:readDailyIdentity().outbreakSeed, seed, "tuning never rerolls the daily identity")
   program:endProgram()
   program:dispose()
 end
@@ -433,8 +435,11 @@ function T.tests.missing_world_facts_fail_with_the_broadcast_identity()
     end,
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({}),
+    badges = Fixture.newBadgeReader(0),
+    talkMaps = Fixture.newTalkMaps(),
+    region = "johto",
   }
-  for _, missing in ipairs({ "state", "calendar", "eventState", "currentOutbreak", "dex", "bag" }) do
+  for _, missing in ipairs({ "state", "calendar", "eventState", "currentOutbreak", "dex", "bag", "badges", "talkMaps", "region" }) do
     local opts = {}
     for key, value in pairs(good) do
       opts[key] = value
@@ -460,6 +465,203 @@ function T.tests.missing_world_facts_fail_with_the_broadcast_identity()
     type(err) == "table" and err.code == "POKEGEAR_RADIO_FACT_UNAVAILABLE",
     "malformed facts fail with the broadcast identity"
   )
+end
+
+---@param bank integer
+---@param entry integer
+---@param messages table<string, unknown>
+---@return boolean
+local function requested(messages, bank, entry)
+  for _, request in ipairs(messages.requests) do
+    if request.bank == bank and request.entry == entry then
+      return true
+    end
+  end
+  return false
+end
+
+---@param program table<string, unknown>
+---@param audio table<string, unknown>
+---@param wantedShow string
+---@param budget integer
+---@return boolean
+local function runUntilShow(program, audio, wantedShow, budget)
+  for _ = 1, budget do
+    program:updateFixed()
+    if audio.latch == "radio.talk.jingle" and audio.playing == true then
+      audio:complete()
+    end
+    if program:status().show == wantedShow then
+      return true
+    end
+  end
+  return false
+end
+
+function T.tests.episode_selection_honors_unlocks_and_no_repeat()
+  -- Drama: 22 episodes, never the previous segment's pick.
+  local dramaFirst = nil
+  for seed = 1, 6 do
+    local program, _, _, _, audio, messages, _, _ = freshProgram(seed, {
+      moment = { year = 2024, month = 1, day = 8, hour = 1, minute = 0, second = 0 },
+    })
+    program:begin(3, "clear")
+    Assert.isTrue(runUntilShow(program, audio, COMMERCIAL_KEY, 3000), "drama completes into its commercial")
+    local firstEpisode = nil
+    for _, request in ipairs(messages.requests) do
+      if request.bank == 413 and request.entry >= 4 and request.entry <= 25 then
+        firstEpisode = request.entry
+        break
+      end
+    end
+    Assert.notNil(firstEpisode, "the drama episode prints")
+    Assert.isTrue(runUntilShow(program, audio, "radio.serial-drama", 3000), "drama loops its next episode")
+    local secondEpisode = nil
+    for _, request in ipairs(messages.requests) do
+      if request.bank == 413 and request.entry >= 4 and request.entry <= 25 and request.entry ~= firstEpisode then
+        secondEpisode = request.entry
+      end
+    end
+    Assert.isTrue(secondEpisode ~= nil, "the next drama episode differs from the previous")
+    if dramaFirst == nil then
+      dramaFirst = firstEpisode
+    end
+    program:endProgram()
+    program:dispose()
+  end
+
+  -- Search Party without badges or flypoints only unlocks the always
+  -- episodes (values 0 and 1): no episode above entry 5 may print.
+  local locked, _, _, _, lockedAudio, lockedMessages, _, _ = freshProgram(77, {
+    moment = { year = 2024, month = 1, day = 8, hour = 0, minute = 0, second = 0 },
+  })
+  locked:begin(3, "clear")
+  Assert.isTrue(runUntilShow(locked, lockedAudio, COMMERCIAL_KEY, 3000), "search party completes")
+  for _, request in ipairs(lockedMessages.requests) do
+    if request.bank == 419 and request.entry >= 4 then
+      Assert.isTrue(request.entry <= 5, "locked search episodes never print")
+    end
+  end
+  locked:endProgram()
+  locked:dispose()
+
+  -- With 16 badges the top episodes unlock: over a seed sweep an entry
+  -- past the always pair prints.
+  local sawTop = false
+  for seed = 1, 12 do
+    if not sawTop then
+      local open, _, _, _, openAudio, openMessages, _, _ = freshProgram(900 + seed, {
+        badgeCount = 16,
+        moment = { year = 2024, month = 1, day = 8, hour = 0, minute = 0, second = 0 },
+      })
+      open:begin(3, "clear")
+      Assert.isTrue(runUntilShow(open, openAudio, COMMERCIAL_KEY, 3000), "badge search completes")
+      for _, request in ipairs(openMessages.requests) do
+        if request.bank == 419 and request.entry >= 14 then
+          sawTop = true
+        end
+      end
+      open:endProgram()
+      open:dispose()
+    end
+  end
+  Assert.isTrue(sawTop, "sixteen badges unlock the top search episodes")
+end
+
+function T.tests.buena_heard_flag_commits_only_with_the_blue_card()
+  local function buenaRun(blueCard)
+    local program, _, _, events, audio, messages, _, _ = freshProgram(5150, {
+      blueCard = blueCard,
+      passwordVar = 47,
+      moment = { year = 2024, month = 1, day = 8, hour = 2, minute = 0, second = 0 },
+    })
+    program:begin(3, "clear")
+    local heard = false
+    for _ = 1, 3000 do
+      program:updateFixed()
+      if audio.latch == "radio.talk.jingle" and audio.playing == true then
+        audio:complete()
+      end
+      if events:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_DAILY_HEARD_BUENAS_PASSWORD) then
+        heard = true
+        break
+      end
+      if program:status().show == COMMERCIAL_KEY then
+        break
+      end
+    end
+    local refs = {}
+    for _, request in ipairs(messages.requests) do
+      refs[#refs + 1] = request
+    end
+    program:endProgram()
+    program:dispose()
+    return heard, refs
+  end
+  local heardWithCard, withRefs = buenaRun(true)
+  Assert.isTrue(heardWithCard, "the reply with the card commits the heard flag")
+  Assert.isTrue(requested({ requests = withRefs }, 411, 4), "the card reply prints")
+  local heardWithout, withoutRefs = buenaRun(false)
+  Assert.isFalse(heardWithout, "the cardless reply never commits the heard flag")
+  Assert.isTrue(requested({ requests = withoutRefs }, 411, 5), "the cardless reply prints")
+  Assert.isFalse(requested({ requests = withoutRefs }, 411, 4), "the card reply stays silent without the card")
+end
+
+function T.tests.signal_shows_print_no_body_lines()
+  for _, station in ipairs({ 4, 5, 7 }) do
+    local program, _, _, _, _, messages, _, _ = freshProgram(600 + station, {
+      moment = { year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 },
+    })
+    program:begin(station, "clear")
+    for _ = 1, 300 do
+      program:updateFixed()
+    end
+    Assert.deepEqual(program:status().body, {}, "signal station " .. station .. " prints no body lines")
+    Assert.isTrue(messages:requestCount() == 1, "signal station " .. station .. " reads only its title")
+    program:endProgram()
+    program:dispose()
+  end
+end
+
+function T.tests.commercials_are_silent_and_station_gated()
+  -- Station 1 (talk) commercials are Olivine-gated: without the flypoint
+  -- the picked line stays inside the always/pokedex rows for station 1,
+  -- and no audio starts for the commercial segment itself.
+  local program, _, _, _, audio, messages, _, _ = freshProgram(424, {
+    moment = { year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 },
+  })
+  program:begin(1, "clear")
+  local playsAtCommercial = nil
+  for _ = 1, 4000 do
+    program:updateFixed()
+    if audio.latch == "radio.talk.jingle" and audio.playing == true then
+      audio:complete()
+    end
+    if program:status().show == COMMERCIAL_KEY then
+      playsAtCommercial = audio:playCallCount()
+      break
+    end
+  end
+  Assert.notNil(playsAtCommercial, "the talk episode reaches its commercial")
+  for _ = 1, 400 do
+    program:updateFixed()
+    if program:status().show == COMMERCIAL_KEY then
+      Assert.equal(audio:playCallCount(), playsAtCommercial, "the commercial segment starts no audio")
+    else
+      break
+    end
+  end
+  local commercialEntry = nil
+  for _, request in ipairs(messages.requests) do
+    if request.bank == 412 and request.entry >= 2 then
+      commercialEntry = request.entry
+    end
+  end
+  Assert.notNil(commercialEntry, "the commercial prints one picked line")
+  -- Station-1 rows without Olivine: always rows 0-8 (entries 2-10) only.
+  Assert.isTrue(commercialEntry >= 2 and commercialEntry <= 10, "station-gated rows stay locked")
+  program:endProgram()
+  program:dispose()
 end
 
 return T

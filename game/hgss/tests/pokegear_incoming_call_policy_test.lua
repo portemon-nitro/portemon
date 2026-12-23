@@ -98,11 +98,39 @@ local function fixtureManifest(contacts, triggers)
     schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
+    configure = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/configure-foreground-skin-0.g4im") },
+      patch = { [0] = visualRef("assets/generated/pokegear/configure-patch-skin-0.g4im") },
+      sprites = { configure = { [1] = { frames = { { image = "assets/generated/pokegear/configure-sprite-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
+    map = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/map-foreground-skin-0.g4im") },
+      world = { [0] = visualRef("assets/generated/pokegear/map-world-skin-0.g4im") },
+      markingPanel = { [0] = visualRef("assets/generated/pokegear/map-marking-panel-skin-0.g4im") },
+      markingBackdrop = { [0] = visualRef("assets/generated/pokegear/map-marking-backdrop-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/map-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/map-previews-skin-0.g4im") },
+      sprites = { markers = { [1] = { frames = { { image = "assets/generated/pokegear/map-sprite-markers-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+      wordPalette = { { r = 0, g = 0, b = 0 } },
+    },
+    fly = {
+      world = { [0] = visualRef("assets/generated/pokegear/fly-world-skin-0.g4im") },
+      foreground = { [0] = visualRef("assets/generated/pokegear/fly-foreground-skin-0.g4im") },
+      top = { [0] = visualRef("assets/generated/pokegear/fly-top-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/fly-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/fly-previews-skin-0.g4im") },
+      menuTiles = { [0] = visualRef("assets/generated/pokegear/fly-menu-tiles-skin-0.g4im") },
+      menuPalette = { { r = 0, g = 0, b = 0 } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+    },
+    radio = {
+      main = { [0] = visualRef("assets/generated/pokegear/radio-main-skin-0.g4im") },
+      second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
+      sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     catalog = {
       contacts = contacts,
       contactOrder = order,
@@ -122,6 +150,7 @@ local function fixtureManifest(contacts, triggers)
       radioAudio = {},
       outbreakMaps = {},
       outbreakOrder = {},
+      talkMaps = {},
     },
     text = {},
     sequences = {},
@@ -652,8 +681,8 @@ function T.tests.a_civil_day_advance_drives_the_kenji_errand_wait()
   local covered = rig.state:readPhone()
   Assert.equal(covered.kenji.waitDays, 2, "a covering wait decrements by the elapsed day")
   Assert.isFalse(covered.kenji.active, "the daily update always clears the activity flag")
-  Assert.notNil(covered.rematches[KENJI_KEY], "a covering wait keeps the staged invitation")
-  Assert.notNil(covered.contacts[KENJI_KEY].reward, "a covering wait keeps the staged gift")
+  Assert.isNil(covered.rematches[KENJI_KEY], "every day pass clears the staged invitation")
+  Assert.isNil(covered.contacts[KENJI_KEY].reward, "every day pass clears the staged gift")
   rig.state:setKenjiErrand(1, true)
   rig.calls:advanceDays(2)
   local expired = rig.state:readPhone()
@@ -926,10 +955,9 @@ function T.tests.saved_companions_keep_triggers_and_history_but_drop_the_ring()
   rig.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
   Assert.notNil(rig.calls:notification(), "the event trigger rings before the save")
   local bucket = rig.state:capture()
-  bucket.random = random:capture()
   local restored = PokegearState.restore(bucket, { catalog = rig.record.catalog })
   Assert.isTrue(restored:readPhone().triggers[MOM_TRIGGER] == true, "the restore keeps the pending trigger")
-  local live = PokegearRandom.restore(bucket.random)
+  local live = PokegearRandom.restore(random:capture())
   local host = recordingHost()
   local returned = IncomingCalls.new({
     state = restored,

@@ -119,6 +119,9 @@ local function freshProgram(seed)
     end,
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({}),
+    badges = Fixture.newBadgeReader(0),
+    talkMaps = Fixture.newTalkMaps(),
+    region = "johto",
   })
   local civil = Fixture.newCivilCell({ year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
   local audio = Fixture.newAudioStandIn()
@@ -338,7 +341,7 @@ function T.tests.tuning_selects_source_channels_and_resolves_exact_circular_boun
   dragTo(rocket, 166, 92)
   checkSelection(rocket, 6, 1, 166, 92)
   dragTo(rocket, 180, 92)
-  checkSelection(rocket, 255, 0, 180, 92)
+  checkSelection(rocket, 6, 1, 166, 92)
   local mahogany = openController(15, mapFacts({ key = "mahogany", mahogany = true }), worldFlags())
   dragTo(mahogany, 128, 92)
   checkSelection(mahogany, 7, 2, 128, 92)
@@ -379,28 +382,28 @@ function T.tests.tuning_selects_source_channels_and_resolves_exact_circular_boun
   hold(walk, "right", 1)
   checkSelection(walk, 3, 1, 130, 128)
   hold(walk, "right", 40)
-  checkSelection(walk, 255, 0, 165, 128)
+  checkSelection(walk, 255, 0, 164, 128)
   hold(walk, "up", 28)
-  checkSelection(walk, 1, 1, 165, 72)
+  checkSelection(walk, 1, 1, 164, 72)
   hold(walk, "right", 10)
-  checkSelection(walk, 255, 0, 175, 72)
+  checkSelection(walk, 255, 0, 174, 72)
   hold(walk, "right", 1)
-  checkSelection(walk, 255, 0, 175, 72)
+  checkSelection(walk, 255, 0, 174, 72)
   hold(walk, "down", 14)
-  checkSelection(walk, 255, 0, 175, 100)
+  checkSelection(walk, 255, 0, 174, 100)
   hold(walk, "right", 4)
-  checkSelection(walk, 255, 0, 179, 100)
+  checkSelection(walk, 255, 0, 178, 100)
   hold(walk, "right", 1)
-  checkSelection(walk, 255, 0, 179, 100)
+  checkSelection(walk, 255, 0, 178, 100)
   hold(walk, "down", 1)
-  checkSelection(walk, 255, 0, 179, 102)
+  checkSelection(walk, 255, 0, 178, 102)
 
   -- Semantic pad drags follow only inside the tuning circle; aim outside
   -- the rim is rejected and keeps the cursor.
   local touch = openController(20, mapFacts(), worldFlags())
   touch.controller:updateFixed({ { type = "radio_tune_begin", x = 200, y = 100 } })
   touch.controller:updateFixed({ { type = "radio_tune_end", x = 200, y = 100 } })
-  checkSelection(touch, 255, 0, 128, 128)
+  checkSelection(touch, 3, 1, 128, 128)
   dragTo(touch, 135, 128)
   checkSelection(touch, 3, 1, 135, 128)
   touch.controller:updateFixed({ { type = "radio_tune_begin", x = 135, y = 128 } })
@@ -408,25 +411,27 @@ function T.tests.tuning_selects_source_channels_and_resolves_exact_circular_boun
   touch.controller:updateFixed({ { type = "radio_tune_end", x = 200, y = 100 } })
   checkSelection(touch, 3, 1, 135, 128)
 
-  -- Station lifecycle on a fresh tuner. The remembered cursor is not a
-  -- playing station: nothing starts before input, and idle ticks tune
-  -- nothing. A same-station signal change keeps the show and its audio
-  -- while a changed station reopens, leaving every station closes the
-  -- show with a stopped latch, cancel reports no close, and unloading
-  -- persists the cursor.
+  -- Station lifecycle on a fresh tuner. Entry resolves the remembered
+  -- cursor like the source Radio_Start: the fresh-save center sits in
+  -- station 3's weak circle, so the scheduled drama opens at once and
+  -- idle ticks never retune it. A same-station signal change keeps the
+  -- show and its audio while a changed station reopens, leaving every
+  -- station closes the show with a stopped latch, cancel reports no
+  -- close, and unloading persists the cursor.
   local live = openController(21, mapFacts(), worldFlags())
   local station, signal, cursor = selectionOf(live)
-  Assert.equal(station, 255, "the remembered cursor starts tuned to no station")
-  Assert.equal(signal, 0, "the remembered cursor starts with no signal")
+  Assert.equal(station, 3, "the remembered cursor opens its station on entry")
+  Assert.equal(signal, 1, "the remembered cursor reads weak reception")
   Assert.deepEqual({ x = cursor.x, y = cursor.y }, { x = 128, y = 128 }, "a fresh save remembers the dial center")
-  Assert.isNil(live.program:status().show, "no show runs before input")
-  Assert.equal(live.audio:playCallCount(), 0, "no audio starts before input")
+  Assert.equal(live.program:status().show, "radio.serial-drama", "entry opens the scheduled show")
+  Assert.isTrue(live.audio:playCallCount() >= 1, "entry starts the show audio")
+  local playsAtEntry = live.audio:playCallCount()
   for _ = 1, 5 do
     live.controller:updateFixed({})
   end
   station = selectionOf(live)
-  Assert.equal(station, 255, "idle ticks tune nothing")
-  Assert.equal(live.audio:playCallCount(), 0, "idle ticks start no audio")
+  Assert.equal(station, 3, "idle ticks retune nothing")
+  Assert.equal(live.audio:playCallCount(), playsAtEntry, "idle ticks start no audio")
 
   live.controller:updateFixed({ { type = "confirm" } })
   checkSelection(live, 0, 2, 112, 76)
@@ -488,9 +493,9 @@ function T.tests.radio_card_plays_its_source_tones()
   Assert.equal(#effects, walked, "walking the dial plays no card tone")
   local cursor = live.controller:status().cursor
   live.controller:updateFixed({ { type = "radio_tune_begin", x = cursor.x, y = cursor.y } })
-  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARCURSOR", "touching the tuner plays the cursor tone")
+  Assert.equal(#effects, walked, "grabbing the tuner plays no tone")
   live.controller:updateFixed({ { type = "radio_tune_end", x = cursor.x, y = cursor.y } })
-  Assert.equal(#effects, walked + 1, "releasing the drag plays nothing further")
+  Assert.equal(#effects, walked, "releasing the drag plays nothing further")
   live.controller:dispose()
 end
 
@@ -728,7 +733,7 @@ function T.tests.keyboard_preset_back_and_saved_cursor_round_trip()
   local box, pool, shell = openRadioShell(RadioShellFixture.displayFacts(512, 192))
   enterRadio(shell, "keyboard radio")
   local entered = shell:status()
-  Assert.equal(entered.child.station, 255, "entering the card performs no duplicate preset command")
+  Assert.equal(entered.child.station, 0, "entering the card opens the saved station without a preset command")
   shell:updateFixed({ { type = "confirm" } })
   local tuned = shell:status()
   Assert.equal(tuned.child.station, 0, "controller confirm selects the next preset")
@@ -780,7 +785,7 @@ function T.tests.keyboard_preset_back_and_saved_cursor_round_trip()
   end
   local reopenedCursor = assert(reopened:status().child.cursor, "reopening restores the tuner cursor")
   Assert.deepEqual(reopenedCursor, persisted, "reopening restores the saved integral cursor")
-  Assert.equal(reopened:status().child.station, 255, "reopening starts untuned until input")
+  Assert.equal(reopened:status().child.station, 1, "reopening restores the saved station")
   reopened:dispose()
   pool:dispose()
 end

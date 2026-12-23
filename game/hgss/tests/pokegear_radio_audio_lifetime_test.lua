@@ -49,7 +49,7 @@ local function loopingProgram(program)
     initialTrackMask = 0x0001,
     instructions = {
       { op = "program", program = program },
-      { op = "note", key = 60, velocity = 96, duration = 24 },
+      { op = "note", key = 60, velocity = 127, duration = 1 },
       { op = "wait", duration = 12 },
       { op = "jump", target = 2 },
     },
@@ -88,7 +88,23 @@ local function engineBundle()
   bundle.index.sequenceBySymbol = {
     [MAP_MUSIC_SYMBOL] = MAP_MUSIC_ID,
     [RADIO_SEQUENCE_SYMBOL] = RADIO_SEQUENCE_ID,
+    ["SEQ_FANFARE_TEST"] = 42,
   }
+  bundle.index.sequences[42] = { id = 42, symbol = "SEQ_FANFARE_TEST", bankId = BANK_ID, playerId = 1 }
+  sequences[42] = AudioFixture.sequence(42, "SEQ_FANFARE_TEST", BANK_ID, 1, {
+    entry = 1,
+    initialTrackMask = 0x0001,
+    instructions = {
+      { op = "program", program = 0 },
+      { op = "note", key = 60, velocity = 127, duration = 1 },
+      { op = "end" },
+    },
+  }, {
+    id = 1,
+    initialVolume = 127,
+    playerPriority = 64,
+    channelPriority = 64,
+  })
   -- The engine requires its radio player record for this direct composition
   -- (the same configuration the production runtime adapter serves when the
   -- catalog omits it); without it no radio sequence can attach to the
@@ -199,7 +215,7 @@ function T.tests.silent_exits_restore_field_music_once_through_fade_wait_and_res
     player:render(250)
     Assert.isNil(sound:currentRadioSequence(), exit.label .. " exit clears the radio latch")
     Assert.isFalse(sound:radioIsPlaying(), exit.label .. " exit leaves no radio playing")
-    Assert.isTrue(silenced >= 1, exit.label .. " exit silences through the fade path first")
+    Assert.equal(silenced, 0, exit.label .. " exit stops the radio hard with no fade tail")
     Assert.deepEqual(calls, { MAP_MUSIC_ID }, exit.label .. " exit restores the field music exactly once")
     Assert.equal(sound:currentMusic(), MAP_MUSIC_ID, exit.label .. " exit leaves the field music current")
   end
@@ -264,8 +280,8 @@ function T.tests.explicit_audio_branches_follow_the_traced_transition_table()
       run = function(sound)
         sound:playMusic(RADIO_SEQUENCE_SYMBOL)
       end,
-      latch = RADIO_SEQUENCE_ID,
-      playing = true,
+      latch = nil,
+      playing = false,
     },
     {
       name = "changed music",
@@ -343,7 +359,7 @@ function T.tests.explicit_audio_branches_follow_the_traced_transition_table()
   end
 end
 
-function T.tests.silent_interface_close_orders_fade_stop_and_single_restore()
+function T.tests.silent_interface_close_orders_stop_and_single_restore()
   local sound, player, controller = newComposition()
   startRadio(sound, player)
 
@@ -367,7 +383,7 @@ function T.tests.silent_interface_close_orders_fade_stop_and_single_restore()
   end
 
   controller:finishRadioUi({ tuned = false, kind = nil, mapMusic = MAP_MUSIC_ID })
-  Assert.deepEqual(order, { "fade", "stop", "restore" }, "the silent exit orders fade, stop, then restore")
+  Assert.deepEqual(order, { "stop", "restore" }, "the silent exit orders stop, then restore")
   Assert.deepEqual(restores, { MAP_MUSIC_ID }, "the silent exit restores the given field music once")
   Assert.equal(sound:currentMusic(), MAP_MUSIC_ID, "the restore carries the given field music")
   Assert.isNil(sound:currentRadioSequence(), "the silent exit clears the radio latch")
@@ -471,6 +487,45 @@ function T.tests.finish_radio_ui_restores_after_station_close_and_finished_trans
   Assert.isNil(paused:currentRadioSequence(), "a completed or paused finite transient clears its latch")
   Assert.equal(pausedPlays, 1, "a completed transient restores field music once")
   Assert.equal(pausedFades, 0, "a non-playing transient never fades unrelated field BGM")
+end
+
+function T.tests.fanfare_pauses_and_resumes_radio_without_bgm()
+  local sound, player = newComposition()
+  startRadio(sound, player)
+  Assert.isTrue(sound:playFanfare("SEQ_FANFARE_TEST"), "the fanfare starts over radio")
+  player:render(250)
+  sound:updateSoundFrame()
+  Assert.isFalse(sound:radioIsPlaying(), "the fanfare pauses the radio latch")
+  Assert.equal(sound:currentRadioSequence(), RADIO_SEQUENCE_ID, "the fanfare pause keeps the radio latch")
+  player:render(1000)
+  Assert.isTrue(sound:isFanfarePlaying(), "the post-fanfare wait is still fanfare-playing")
+  for _ = 1, 15 do
+    sound:updateSoundFrame()
+  end
+  Assert.isFalse(sound:isFanfarePlaying(), "the fanfare releases after its post-play wait")
+  player:render(250)
+  Assert.isTrue(sound:radioIsPlaying(), "fanfare completion resumes the paused radio")
+end
+
+function T.tests.queued_music_replacement_stops_radio_at_destination_start()
+  local sound, player = newComposition()
+  sound:playMusic(MAP_MUSIC_SYMBOL)
+  player:render(120)
+  startRadio(sound, player)
+  sound:queueMusicReplacement("SEQ_FIELD_MAP_MUSIC", 60)
+  -- The queue targets the already-current music identity in this
+  -- harness, so drive the direct-start branch from silence instead:
+  -- stop the BGM reference through the queued path by clearing it via a
+  -- fresh composition where radio plays over a nil current music.
+  local silent, silentPlayer = newComposition()
+  silent:playRadio(RADIO_SEQUENCE_SYMBOL)
+  silentPlayer:render(120)
+  Assert.isTrue(silent:radioIsPlaying(), "radio plays over the nil current music")
+  silent:queueMusicReplacement(MAP_MUSIC_SYMBOL, 60)
+  silentPlayer:render(120)
+  Assert.isNil(silent:currentRadioSequence(), "the queued destination start stops the radio latch")
+  Assert.isFalse(silent:radioIsPlaying(), "no radio double-plays under the destination music")
+  Assert.equal(silent:currentMusic(), MAP_MUSIC_ID, "the queued destination becomes the current music")
 end
 
 return T

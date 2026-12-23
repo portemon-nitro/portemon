@@ -62,8 +62,18 @@ local function syntheticMusicBanks()
       music[id + 1] = message("DAY" .. id)
     end
   end
+  local drama = {}
+  for id = 0, 25 do
+    drama[id + 1] = message("DRAMA" .. id)
+  end
+  local talk = {}
+  for id = 0, 40 do
+    talk[id + 1] = message("TALK" .. id)
+  end
   return {
-    [FieldMessageCache.bankPath(500)] = FieldMessageFixture.encode(FieldMessageFixture.bank(500, music)),
+    [FieldMessageCache.bankPath(416)] = FieldMessageFixture.encode(FieldMessageFixture.bank(416, music)),
+    [FieldMessageCache.bankPath(413)] = FieldMessageFixture.encode(FieldMessageFixture.bank(413, drama)),
+    [FieldMessageCache.bankPath(414)] = FieldMessageFixture.encode(FieldMessageFixture.bank(414, talk)),
   }
 end
 
@@ -97,6 +107,30 @@ local function tuneFirstPreset(game)
   local child = assert(application(game).child, "the radio card publishes its tuner status")
   Assert.equal(child.station, 0, "the first preset tunes the music station")
   Assert.equal(child.signal, 2, "the first preset tunes clear reception")
+end
+
+---@param game table
+---@param audio table
+---@param symbol string
+---@return boolean
+local function waitForJingle(game, audio, symbol)
+  for _ = 1, 3600 do
+    game:step()
+    if audio:currentRadioSymbol() == symbol and audio:radioIsPlaying() then
+      return true
+    end
+  end
+  return false
+end
+
+---@param game table
+local function tuneTalk(game)
+  confirm(game)
+  Assert.isTrue(application(game).entered, "entering the card runs its one input edge")
+  confirm(game)
+  confirm(game)
+  local child = assert(application(game).child, "the radio card publishes its tuner status")
+  Assert.equal(child.station, 1, "the second preset tunes the talk station")
 end
 
 -- Wraps the real GameSound backend methods so the scenario counts actual
@@ -255,7 +289,7 @@ function T.tests.stable_broadcast_survives_focus_exit_and_untouched_reopen()
     Assert.isTrue(audio:radioIsPlaying(), "untouched reopen leaves the retained radio playing")
     Assert.equal(audio:currentRadioSequence(), retainedLatch, "untouched reopen keeps the same retained latch")
     Assert.equal(log:count("stopRadio"), 0, "untouched construction never stops retained playback")
-    Assert.equal(log:count("playRadio"), 0, "untouched construction never starts new radio playback")
+    Assert.equal(log:count("playRadio"), 1, "reopening restarts the segment at the saved cursor")
     Assert.equal(log:count("playMusic"), 0, "untouched construction never restarts field music")
     Fixture.closeGearThroughMenu(game)
     Assert.isTrue(audio:radioIsPlaying(), "closing an untouched reopen keeps playback alive")
@@ -305,12 +339,13 @@ function T.tests.finite_exit_and_reception_loss_restore_field_music_once()
     local mapMusic = audio:currentMusic()
     Assert.notNil(mapMusic, "map entry establishes the effective field music")
     local catalog = assert(runtime.pokegearCatalog, "the runtime owns its compiled catalog")
-    local jingleSymbol = assert(catalog.radioAudio["radio.music.jingle"], "the catalog binds the tune-in cue")
+    local jingleSymbol = assert(catalog.radioAudio["radio.talk.jingle"], "the catalog binds the outro jingle")
 
     Fixture.openGearThroughMenu(game)
-    tuneFirstPreset(game)
-    Assert.equal(audio:currentRadioSymbol(), jingleSymbol, "the finite tune-in cue is latched before completion")
-    Assert.isTrue(audio:radioIsPlaying(), "the finite tune-in cue is actually playing")
+    tuneTalk(game)
+    Assert.isTrue(waitForJingle(game, audio, jingleSymbol), "the outro jingle latches at episode end")
+    Assert.equal(audio:currentRadioSymbol(), jingleSymbol, "the finite outro jingle is latched before completion")
+    Assert.isTrue(audio:radioIsPlaying(), "the finite outro jingle is actually playing")
 
     -- Leaving the gear during the finite cue settles audio through the real
     -- owner: the latch clears and effective field music returns once.
@@ -328,16 +363,18 @@ function T.tests.finite_exit_and_reception_loss_restore_field_music_once()
     Assert.isNil(audio:currentRadioSequence(), "the settled exit stays silent on radio")
     Assert.equal(audio:currentMusic(), mapMusic, "the settled field keeps its restored music")
 
-    -- Reopen and tune the finite cue again, then move the cursor entirely off
-    -- the dial: loss of reception closes the station and restores music once.
+    -- Reopen and tune the finite cue again, then walk the cursor
+    -- entirely off the talk circle: loss of reception closes the station
+    -- and restores music once.
     Fixture.openGearThroughMenu(game)
-    tuneFirstPreset(game)
+    tuneTalk(game)
+    Assert.isTrue(waitForJingle(game, audio, jingleSymbol), "the reopened tune reaches its outro jingle")
     Assert.equal(audio:currentRadioSymbol(), jingleSymbol, "the reopened tune starts its finite cue")
     log:clear()
-    for _ = 1, 8 do
-      game.runtime:press("up")
+    for _ = 1, 10 do
+      game.runtime:press("left")
       game:step()
-      game.runtime:release("up")
+      game.runtime:release("left")
     end
     local lost = assert(application(game).child, "the radio card publishes its tuner status")
     Assert.equal(lost.station, 255, "moving off every station tunes no station")
@@ -397,8 +434,11 @@ function T.tests.silent_effective_music_stays_silent_after_radio_settlement()
     Assert.isNil(audio:currentMusic(), "the silent field carries no effective field music")
     Assert.isNil(audio:effectiveMusic(), "the silent field resolves no effective music reference")
 
+    local catalog = assert(runtime.pokegearCatalog, "the runtime owns its compiled catalog")
+    local jingleSymbol = assert(catalog.radioAudio["radio.talk.jingle"], "the catalog binds the outro jingle")
     Fixture.openGearThroughMenu(game)
-    tuneFirstPreset(game)
+    tuneTalk(game)
+    Assert.isTrue(waitForJingle(game, audio, jingleSymbol), "the outro jingle plays over the silent field")
     Assert.isTrue(audio:radioIsPlaying(), "the finite cue plays over the silent field")
     log:clear()
     Fixture.closeGearThroughMenu(game)

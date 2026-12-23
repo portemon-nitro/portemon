@@ -384,15 +384,12 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
     pokewalker = assert(runtime.pokewalkerState, "field runtime has no walker state"):capture(),
   }
   -- The runtime-owned companion bucket rides alongside the existing
-  -- domains. The owner is required: capture never manufactures a default
-  -- bucket, and the live draw streams merge into the detached capture so
-  -- saving advances neither stream nor revision.
+  -- domains. The owner is required: capture never manufactures a
+  -- default bucket. Draw streams are never persisted (retail seeds
+  -- them from the RTC at boot), so saving only snapshots durable
+  -- companion state and advances neither stream nor revision.
   local gearOwner = assert(runtime.pokegearState, "field runtime has no companion state")
-  local gearBucket = gearOwner:capture()
-  if runtime.pokegearRandom ~= nil then
-    gearBucket.random = runtime.pokegearRandom:capture()
-  end
-  snapshot.pokegear = gearBucket
+  snapshot.pokegear = gearOwner:capture()
   if runtime.playerAvatar then
     snapshot.avatar = runtime.playerAvatar:capture()
   end

@@ -18,12 +18,14 @@ local bit = require("bit")
 local PokegearState = {}
 PokegearState.__index = PokegearState
 
-PokegearState.SCHEMA = "hgss-pokegear-v3"
-PokegearState.STATE_VERSION = 3
+PokegearState.SCHEMA = "hgss-pokegear-v4"
+PokegearState.STATE_VERSION = 4
 
 -- The previous schema pair, accepted only by the restore migrations.
 local PREVIOUS_SCHEMA = "hgss-pokegear-v2"
 local PREVIOUS_STATE_VERSION = 2
+local SCHEMA_V3 = "hgss-pokegear-v3"
+local STATE_VERSION_V3 = 3
 
 -- The ordered recent-caller journal behind SaveMisc (save_misc.c
 -- _020F677C): one caller list per random-call group, sized 4/2/2.
@@ -70,7 +72,6 @@ local TOP_FIELDS = {
   markings = true,
   phone = true,
   calendar = true,
-  random = true,
 }
 
 local PHONE_FIELDS = {
@@ -494,8 +495,8 @@ local function checkMom(mom)
       fail("pokegear savings state contains an unknown field", { field = key })
     end
   end
-  if type(mom.balance) ~= "number" or mom.balance % 1 ~= 0 or mom.balance < 0 then
-    fail("pokegear savings balance must be a non-negative integer", {})
+  if type(mom.balance) ~= "number" or mom.balance % 1 ~= 0 or mom.balance < 0 or mom.balance > 999999 then
+    fail("pokegear savings balance must stay within the source maximum", {})
   end
   local purchases = mom.purchases
   if type(purchases) ~= "table" then
@@ -636,6 +637,53 @@ local function checkPhoneContacts(phone, contactOrder, contacts)
   end
 end
 
+---@param history unknown
+---@return table<integer, string[]> the canonical per-chunk caller lists
+local function checkCallHistory(history)
+  if type(history) ~= "table" then
+    fail("pokegear call history must be a per-chunk caller record", {})
+  end
+  assert(type(history) == "table", "history writes read the chunk record")
+  local clean = {}
+  for chunk = 0, 2 do
+    local list = (history --[[@as table<string, unknown>]])[chunk]
+    if type(list) ~= "table" then
+      fail("pokegear call history carries every chunk list", { chunk = chunk })
+    end
+    local size = PokegearState.HISTORY_CHUNK_SIZES[chunk]
+    assert(type(size) == "number", "history writes read the chunk size")
+    local staged = list --[[@as table<integer, unknown>]]
+    local dense = 0
+    for _ in pairs(staged) do
+      dense = dense + 1
+    end
+    if dense ~= #staged then
+      fail("pokegear call history carries dense caller lists", { chunk = chunk })
+    end
+    clean[chunk] = {}
+    local seen = {}
+    for index, contactKey in ipairs(staged) do
+      if type(contactKey) ~= "string" or contactKey == "" then
+        fail("pokegear call history carries only called contact keys", { key = contactKey })
+      end
+      if seen[contactKey] == true then
+        fail("pokegear call history lists every caller once per chunk", { key = contactKey })
+      end
+      seen[contactKey] = true
+      clean[chunk][index] = contactKey
+    end
+    if #clean[chunk] > size then
+      fail("pokegear call history respects its chunk size", { chunk = chunk, size = size })
+    end
+  end
+  for key in pairs(history) do
+    if key ~= 0 and key ~= 1 and key ~= 2 then
+      fail("pokegear call history carries only source chunks", { key = key })
+    end
+  end
+  return clean
+end
+
 ---@param phone table<string, unknown>
 ---@param contacts table<string, boolean>
 local function checkPhoneJournals(phone, contacts)
@@ -652,6 +700,7 @@ local function checkPhoneJournals(phone, contacts)
     fail("pokegear phone history and rematch state must be records", {})
   end
   assert(type(phone.history) == "table" and type(phone.rematches) == "table", "restoration reads phone journals")
+  phone.history = checkCallHistory(phone.history)
   for key, entry in pairs(phone.rematches) do
     if type(key) ~= "string" or key == "" or contacts[key] ~= true or type(entry) ~= "table" then
       fail("pokegear rematch state carries challenger records", { key = key })
@@ -690,12 +739,11 @@ local function checkKenji(kenji)
     fail("pokegear caller counters must be non-negative integers", {})
   end
   -- The errand wait and activity are optional so saves written before
-  -- the Kenji errand tracking restore as the source zero state: no
-  -- wait, no active errand. Retail zero-inits the same persistent
-  -- record.
+  -- the Kenji errand tracking restore with the source initial wait of
+  -- seven days and no active errand.
   if kenji.waitDays ~= nil then
-    if type(kenji.waitDays) ~= "number" or kenji.waitDays % 1 ~= 0 or kenji.waitDays < 0 then
-      fail("pokegear kenji wait must be a non-negative integer", {})
+    if type(kenji.waitDays) ~= "number" or kenji.waitDays % 1 ~= 0 or kenji.waitDays < 0 or kenji.waitDays > 127 then
+      fail("pokegear kenji wait must be a seven-bit day count", {})
     end
   end
   if kenji.active ~= nil and type(kenji.active) ~= "boolean" then
@@ -816,8 +864,13 @@ local function checkRestorable(data, contacts, locations)
   end
   data.unlockedSkins = checkUnlockedSkins(data.unlockedSkins)
   checkRegisteredCards(data.registeredCards)
-  if type(data.mapUnlockLevel) ~= "number" or data.mapUnlockLevel % 1 ~= 0 or data.mapUnlockLevel < 0 then
-    fail("pokegear map tier must be a non-negative integer", {})
+  if
+    type(data.mapUnlockLevel) ~= "number"
+    or data.mapUnlockLevel % 1 ~= 0
+    or data.mapUnlockLevel < 0
+    or data.mapUnlockLevel > 2
+  then
+    fail("pokegear map tier must be a source tier (0..2)", {})
   end
   if type(data.mapZoomed) ~= "boolean" then
     fail("pokegear map zoom must be a boolean", {})
@@ -827,7 +880,6 @@ local function checkRestorable(data, contacts, locations)
   checkMarkings(data.markings, locations)
   checkPhone(data.phone, data.contactOrder, contacts)
   checkCalendar(data.calendar)
-  data.random = PokegearState.validateRandomBucket(data.random)
 end
 
 ---@param data table<string, unknown>
@@ -896,7 +948,7 @@ local function defaultCalendar(seed, dailyGroupSeed, outbreakSeed)
   end
   local outbreak = outbreakSeed
   if outbreak == nil then
-    outbreak = U32.add(U32.mul(group, PRANDOM_MULTIPLIER), 1)
+    outbreak = group
   end
   return {
     checkpoint = nil,
@@ -927,11 +979,10 @@ local function defaults(seed)
       history = { [0] = {}, {}, {} },
       rematches = {},
       mom = { balance = 0, purchases = {}, gifts = {} },
-      kenji = { calls = 0, waitDays = 0, active = false },
+      kenji = { calls = 0, waitDays = 7, active = false },
       safariAreas = {},
     },
     calendar = defaultCalendar(seed),
-    random = PokegearState.freshRandom(seed),
   }
 end
 
@@ -1056,6 +1107,20 @@ local function migrateSafariArrangementV2(data)
       triggers[SAFARI_ARRANGEMENT_TRIGGER] = nil
     end
   end
+  data.schema = SCHEMA_V3
+  data.stateVersion = STATE_VERSION_V3
+end
+
+-- Migrates a version-three bucket in place: the persisted draw-stream
+-- bucket is dropped. Retail seeds both streams from the RTC at every
+-- boot and never persists them, so restored games start fresh streams
+-- exactly like a power cycle; every other field survives untouched.
+---@param data table<string, unknown> detached persisted bucket
+local function migrateDropRandomV3(data)
+  if data.schema ~= SCHEMA_V3 or data.stateVersion ~= STATE_VERSION_V3 then
+    return
+  end
+  data.random = nil
   data.schema = PokegearState.SCHEMA
   data.stateVersion = PokegearState.STATE_VERSION
 end
@@ -1079,6 +1144,7 @@ function PokegearState.restore(bucket, refs)
   assert(type(data) == "table", "restoration validates a detached copy")
   migrateHistoryV1(data, refs --[[@as table<string, unknown>]])
   migrateSafariArrangementV2(data)
+  migrateDropRandomV3(data)
   checkRestorable(data, contacts, locations)
   return build(data, contacts, locations)
 end
@@ -1128,6 +1194,15 @@ function PokegearState:readPreferences()
     mapZoomed = data.mapZoomed,
     radioCursor = detach(data.radioCursor),
   }
+end
+
+-- The detached registered-card set: the narrow projection card
+-- availability reads every tick without copying the whole bucket.
+---@return table<string, boolean>
+function PokegearState:readRegisteredCards()
+  local data = self._data
+  assert(type(data) == "table" and type(data.registeredCards) == "table", "card reads require restored state")
+  return detach(data.registeredCards)
 end
 
 -- The detached calendar record: checkpoint, last processed day, and both
@@ -1288,8 +1363,8 @@ local function applySetPreference(data, name, value)
     data.unlockedSkins = clean
     return true
   elseif name == "mapUnlockLevel" then
-    if type(value) ~= "number" or value % 1 ~= 0 or value < 0 then
-      fail("pokegear map tier must be a non-negative integer", {})
+    if type(value) ~= "number" or value % 1 ~= 0 or value < 0 or value > 2 then
+      fail("pokegear map tier must be a source tier (0..2)", {})
     end
     if data.mapUnlockLevel == value then
       return false
@@ -1316,53 +1391,6 @@ local function applySetPreference(data, name, value)
     data.radioCursor = clean
     return true
   end
-end
-
----@param history unknown
----@return table<integer, string[]> the canonical per-chunk caller lists
-local function checkCallHistory(history)
-  if type(history) ~= "table" then
-    fail("pokegear call history must be a per-chunk caller record", {})
-  end
-  assert(type(history) == "table", "history writes read the chunk record")
-  local clean = {}
-  for chunk = 0, 2 do
-    local list = (history --[[@as table<string, unknown>]])[chunk]
-    if type(list) ~= "table" then
-      fail("pokegear call history carries every chunk list", { chunk = chunk })
-    end
-    local size = PokegearState.HISTORY_CHUNK_SIZES[chunk]
-    assert(type(size) == "number", "history writes read the chunk size")
-    local staged = list --[[@as table<integer, unknown>]]
-    local dense = 0
-    for _ in pairs(staged) do
-      dense = dense + 1
-    end
-    if dense ~= #staged then
-      fail("pokegear call history carries dense caller lists", { chunk = chunk })
-    end
-    clean[chunk] = {}
-    local seen = {}
-    for index, contactKey in ipairs(staged) do
-      if type(contactKey) ~= "string" or contactKey == "" then
-        fail("pokegear call history carries only called contact keys", { key = contactKey })
-      end
-      if seen[contactKey] == true then
-        fail("pokegear call history lists every caller once per chunk", { key = contactKey })
-      end
-      seen[contactKey] = true
-      clean[chunk][index] = contactKey
-    end
-    if #clean[chunk] > size then
-      fail("pokegear call history respects its chunk size", { chunk = chunk, size = size })
-    end
-  end
-  for key in pairs(history) do
-    if key ~= 0 and key ~= 1 and key ~= 2 then
-      fail("pokegear call history carries only source chunks", { key = key })
-    end
-  end
-  return clean
 end
 
 ---@param data table<string, unknown>
@@ -1778,8 +1806,8 @@ end
 ---@param active boolean errand activity
 ---@return table<string, unknown>
 function PokegearState:setKenjiErrand(waitDays, active)
-  if type(waitDays) ~= "number" or waitDays % 1 ~= 0 or waitDays < 0 then
-    fail("pokegear kenji wait must be a non-negative integer", {})
+  if type(waitDays) ~= "number" or waitDays % 1 ~= 0 or waitDays < 0 or waitDays > 127 then
+    fail("pokegear kenji wait must be a seven-bit day count", {})
   end
   assert(type(waitDays) == "number", "kenji errand writes carry integral wait days")
   if type(active) ~= "boolean" then

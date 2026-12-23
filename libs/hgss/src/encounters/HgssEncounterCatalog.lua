@@ -336,6 +336,67 @@ function HgssEncounterCatalog:swarmOptions(memberId, game)
   return options
 end
 
+-- The talk broadcast's factual species list for one member
+-- (pokemon_talk.c SampleSpeciesFromMapEncounters): deduped species keys
+-- in source order — land morning/day/night slots, surf, rock smash, the
+-- three rods, then the night-fish species — each method gated on its
+-- nonzero encounter rate, the NONE sentinel skipped.
+---@param memberId integer
+---@param game string?
+---@return string[]
+function HgssEncounterCatalog:talkSpecies(memberId, game)
+  local tables = self._compiled.tables
+  assert(type(tables) == "table", "the catalog carries its member tables")
+  local member = tables[memberId]
+  if type(member) ~= "table" then
+    Errors.raise("ENCOUNTER_MISSING_TABLE", "no encounter table for member " .. tostring(memberId), {
+      memberId = memberId,
+    })
+  end
+  assert(type(member) == "table", "talk species resolve a present member")
+  local rates = member.rates
+  assert(type(rates) == "table", "the member carries its encounter rates")
+  local out, seen = {}, {}
+  local function add(species)
+    if type(species) == "string" and species ~= HgssEncounterCatalog.NONE_SPECIES and seen[species] ~= true then
+      seen[species] = true
+      out[#out + 1] = species
+    end
+  end
+  local function addSlots(slots)
+    if type(slots) ~= "table" then
+      return
+    end
+    for _, slot in ipairs(slots) do
+      if type(slot) == "table" then
+        add(slot.species)
+      end
+    end
+  end
+  if type(rates.walking) == "number" and rates.walking > 0 and type(member.land) == "table" then
+    addSlots(member.land.morning)
+    addSlots(member.land.day)
+    addSlots(member.land.night)
+  end
+  if type(rates.surfing) == "number" and rates.surfing > 0 then
+    addSlots(member.surf)
+  end
+  if type(rates.rockSmash) == "number" and rates.rockSmash > 0 then
+    addSlots(member.rockSmash)
+  end
+  for _, rod in ipairs({ "oldRod", "goodRod", "superRod" }) do
+    local rate = rates[rod]
+    if type(rate) == "number" and rate > 0 then
+      addSlots(member[rod])
+    end
+  end
+  local replacements = member.replacements
+  if type(replacements) == "table" and replacementIsActive(replacements.nightFish, game) then
+    add(replacements.nightFish.species)
+  end
+  return out
+end
+
 -- Resolves one special encounter context without inventing slots: safari,
 -- bug contest, unown, and roaming sources travel as records, never as
 -- campaigns.

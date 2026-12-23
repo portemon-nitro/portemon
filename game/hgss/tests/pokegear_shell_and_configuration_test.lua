@@ -80,11 +80,39 @@ local function fixtureManifest()
     schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
+    configure = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/configure-foreground-skin-0.g4im") },
+      patch = { [0] = visualRef("assets/generated/pokegear/configure-patch-skin-0.g4im") },
+      sprites = { configure = { [1] = { frames = { { image = "assets/generated/pokegear/configure-sprite-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
+    map = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/map-foreground-skin-0.g4im") },
+      world = { [0] = visualRef("assets/generated/pokegear/map-world-skin-0.g4im") },
+      markingPanel = { [0] = visualRef("assets/generated/pokegear/map-marking-panel-skin-0.g4im") },
+      markingBackdrop = { [0] = visualRef("assets/generated/pokegear/map-marking-backdrop-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/map-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/map-previews-skin-0.g4im") },
+      sprites = { markers = { [1] = { frames = { { image = "assets/generated/pokegear/map-sprite-markers-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+      wordPalette = { { r = 0, g = 0, b = 0 } },
+    },
+    fly = {
+      world = { [0] = visualRef("assets/generated/pokegear/fly-world-skin-0.g4im") },
+      foreground = { [0] = visualRef("assets/generated/pokegear/fly-foreground-skin-0.g4im") },
+      top = { [0] = visualRef("assets/generated/pokegear/fly-top-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/fly-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/fly-previews-skin-0.g4im") },
+      menuTiles = { [0] = visualRef("assets/generated/pokegear/fly-menu-tiles-skin-0.g4im") },
+      menuPalette = { { r = 0, g = 0, b = 0 } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+    },
+    radio = {
+      main = { [0] = visualRef("assets/generated/pokegear/radio-main-skin-0.g4im") },
+      second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
+      sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     catalog = {
       contacts = {
         { key = "custom.elm", family = "elm", sortWeight = 10 },
@@ -107,6 +135,7 @@ local function fixtureManifest()
       radioAudio = {},
       outbreakMaps = {},
       outbreakOrder = {},
+      talkMaps = {},
     },
     text = {},
     sequences = {},
@@ -603,8 +632,12 @@ function T.tests.fixed_strip_slots_focus_and_remembered_cards()
     end
     Assert.isTrue(reachedSet.configure, "keyboard focus reaches the setup card")
     Assert.isTrue(reachedSet.phone, "keyboard focus reaches the phone card")
+    Assert.isTrue(reachedSet.cancel, "keyboard focus reaches the cancel cell")
     for _, focus in ipairs(seen) do
-      Assert.isTrue(focus == "configure" or focus == "phone", "keyboard focus skips masked slots")
+      Assert.isTrue(
+        focus == "configure" or focus == "phone" or focus == "cancel",
+        "keyboard focus skips masked slots"
+      )
     end
     local period = nil
     for candidate = 1, #seen do
@@ -620,7 +653,7 @@ function T.tests.fixed_strip_slots_focus_and_remembered_cards()
         break
       end
     end
-    Assert.equal(period, 2, "strip focus wraps over exactly the two available slots")
+    Assert.equal(period, 3, "strip focus wraps over the two available slots plus cancel")
     local parked = assert(keys.log.children.phone, "the parked phone card exists")
     for _, eventType in ipairs(parked.events) do
       Assert.isTrue(eventType ~= "navigate", "strip keys never leak into the parked card")
@@ -1144,8 +1177,8 @@ end
 
 ---@param controller table
 local function settleSwap(controller)
-  for _ = 1, 30 do
-    if not controller:status().busy then
+  for _ = 1, 80 do
+    if not controller:status().busy and not controller:status().menuOpen then
       return
     end
     controller:updateFixed({})
@@ -1202,7 +1235,7 @@ function T.tests.configuration_touch_opens_the_menu_and_plays_sounds()
   Assert.equal(effects[#effects], "SEQ_SE_GS_GEARCURSOR", "cursor moves play the cursor tone")
   controller:updateFixed({ { type = "pointer_down", x = 48, y = 44 } })
   Assert.isTrue(controller:status().menuOpen, "a tap on an unlocked cell opens its menu at once")
-  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARDECIDE", "opening the menu plays the decide tone")
+  Assert.equal(effects[#effects], "SEQ_SE_DP_SELECT", "opening the menu plays the select tone")
   Assert.equal(controller:status().view.menuOptions.cursor, 0, "the menu starts on CHANGE")
   controller:updateFixed({ { type = "navigate", direction = "down" } })
   Assert.equal(controller:status().view.menuOptions.cursor, 1, "the menu cursor reaches QUIT")
@@ -1222,11 +1255,17 @@ function T.tests.configuration_touch_opens_the_menu_and_plays_sounds()
     Assert.equal(frame.width % 1, 0, "the frame width spans whole tiles")
   end
   controller:updateFixed({ { type = "confirm" } })
-  Assert.isFalse(controller:status().menuOpen, "QUIT closes the menu")
+  for _ = 1, 8 do
+    controller:updateFixed({})
+  end
+  Assert.isFalse(controller:status().menuOpen, "QUIT closes the menu after its blink")
   Assert.equal(state:readPreferences().skin, 0, "QUIT writes nothing")
   controller:updateFixed({ { type = "pointer_down", x = 208, y = 116 } })
   Assert.isTrue(controller:status().menuOpen, "a tap on skin five opens its menu")
   controller:updateFixed({ { type = "confirm" } })
+  for _ = 1, 8 do
+    controller:updateFixed({})
+  end
   Assert.isFalse(controller:status().menuOpen, "committing closes the menu before the swap")
   Assert.equal(state:readPreferences().skin, 0, "the swap writes nothing before its fade-out")
   settleSwap(controller)
@@ -1418,6 +1457,7 @@ local function skinAwareManifest()
   manifest.configure = {
     foreground = skinVisuals("configure-foreground"),
     patch = skinVisuals("configure-patch"),
+    sprites = { configure = { [1] = cursorSequence("assets/generated/pokegear/configure-sprite-1-1.g4im") } },
   }
   manifest.sequences = sequences
   return manifest
@@ -1518,6 +1558,9 @@ function T.tests.configuration_change_fades_out_writes_then_fades_in()
   controller:updateFixed({ { type = "confirm" } })
   Assert.isTrue(controller:status().menuOpen, "confirming an unlocked skin opens its context menu")
   controller:updateFixed({ { type = "confirm" } })
+  for _ = 1, 8 do
+    controller:updateFixed({})
+  end
   Assert.isFalse(controller:status().menuOpen, "the commit closes the menu before the swap")
   Assert.isTrue(controller:status().busy, "the commit latches a busy swap")
   Assert.equal(controller:status().fade, 0, "the swap fade starts uncovered")
@@ -1553,7 +1596,7 @@ end
 -- that same card slot must enter it rather than being ignored, so a
 -- touch-only player can reach the phone list and place a call. Once
 -- entered, a non-strip tap reaches the card.
-function T.tests.tapping_the_active_card_slot_enters_it_for_touch_play()
+function T.tests.tapping_the_active_card_slot_does_nothing_content_touch_enters_silently()
   local host = openShell({ manifest = fixtureManifest() })
   settle(host.shell)
   Assert.equal(host.shell:status().tab, "phone", "the shell opens on the remembered phone card")
@@ -1562,20 +1605,17 @@ function T.tests.tapping_the_active_card_slot_enters_it_for_touch_play()
   local effectsBefore = #host.log.effects
   local buildsBefore = #host.log.builds
   tap(host.shell, x, y)
-  Assert.isTrue(host.shell:status().entered, "tapping the active slot enters its card")
-  Assert.equal(host.shell:status().tab, "phone", "entering the active slot keeps its card")
-  Assert.equal(#host.log.effects, effectsBefore + 1, "entering the active slot answers audibly")
-  Assert.equal(
-    host.log.effects[#host.log.effects],
-    "SEQ_SE_GS_GEARAPPLICHANGE",
-    "entering the active slot plays the application-change tone"
-  )
-  Assert.equal(#host.log.builds, buildsBefore, "entering the active slot reuses its child")
+  Assert.isFalse(host.shell:status().entered, "tapping the active slot never enters its card")
+  Assert.equal(host.shell:status().tab, "phone", "tapping the active slot keeps its card")
+  Assert.equal(#host.log.effects, effectsBefore, "tapping the active slot plays no sound")
+  Assert.equal(#host.log.builds, buildsBefore, "tapping the active slot reuses its child")
   local child = assert(host.log.children.phone, "the active phone child exists")
   local eventsBefore = #child.events
   local placement = assert(controlsPane(host.shell:status()).placement, "the controls pane is published")
   local rowX, rowY = toHost(placement, 60, 30)
   tap(host.shell, rowX, rowY)
+  Assert.isTrue(host.shell:status().entered, "a content touch enters its card silently")
+  Assert.equal(#host.log.effects, effectsBefore, "content-touch entry plays no apply tone")
   Assert.equal(child.events[eventsBefore + 1], "pointer_down", "an entered card receives the touch press")
   Assert.equal(child.events[eventsBefore + 2], "pointer_up", "an entered card receives the touch release")
   host.shell:dispose()

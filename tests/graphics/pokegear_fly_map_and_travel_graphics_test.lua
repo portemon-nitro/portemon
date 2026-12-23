@@ -78,7 +78,7 @@ local function openFly(mode)
     mode = mode,
     operationId = "op-" .. mode,
     context = Fixture.context(),
-    destinations = {},
+    destinations = { "test.fly.violet", "test.fly.new-bark" },
     assets = record,
     facts = Fixture.facts(),
     messages = Fixture.messages(),

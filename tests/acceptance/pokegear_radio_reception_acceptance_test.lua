@@ -32,7 +32,7 @@ local T = {
   tests = {},
 }
 
-local TAKEOVER_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_ROCKET_TAKEOVER_ACTIVE)
+local TAKEOVER_VARIABLE = assert(FieldScriptSymbols.variablesByName.VAR_SCENE_ROCKET_TAKEOVER)
 
 ---@return table<string, love.Data>
 local function syntheticBanks()
@@ -57,9 +57,20 @@ local function syntheticBanks()
   for id = 0, 5 do
     rocket[id + 1] = line("ROCKET " .. id)
   end
+  local function generic(prefix, count)
+    local bank = {}
+    for id = 0, count do
+      bank[id + 1] = line(prefix .. " " .. id)
+    end
+    return bank
+  end
   return {
-    [FieldMessageCache.bankPath(500)] = FieldMessageFixture.encode(FieldMessageFixture.bank(500, music)),
-    [FieldMessageCache.bankPath(509)] = FieldMessageFixture.encode(FieldMessageFixture.bank(509, rocket)),
+    [FieldMessageCache.bankPath(416)] = FieldMessageFixture.encode(FieldMessageFixture.bank(416, music)),
+    [FieldMessageCache.bankPath(418)] = FieldMessageFixture.encode(FieldMessageFixture.bank(418, rocket)),
+    [FieldMessageCache.bankPath(413)] = FieldMessageFixture.encode(FieldMessageFixture.bank(413, generic("DRAMA", 25))),
+    [FieldMessageCache.bankPath(419)] = FieldMessageFixture.encode(FieldMessageFixture.bank(419, generic("SEARCH", 25))),
+    [FieldMessageCache.bankPath(411)] = FieldMessageFixture.encode(FieldMessageFixture.bank(411, generic("BUENA", 25))),
+    [FieldMessageCache.bankPath(412)] = FieldMessageFixture.encode(FieldMessageFixture.bank(412, generic("SPOT", 40))),
   }
 end
 
@@ -114,9 +125,11 @@ function T.tests.live_story_flags_refresh_reception_while_the_card_is_parked()
     Assert.equal(initial.signal, 2, "the regular Johto table reads clear reception")
     Assert.equal(initial.program.show, "radio.music", "the regular table opens the music show")
 
-    -- Toggling the live story fact changes the map's table from Johto to the
-    -- Rocket takeover table while the same parked cursor lands on station six.
-    game:setWorldState({ flag = TAKEOVER_FLAG })
+    -- Setting the live takeover scene variable changes the map's table
+    -- from Johto to the Rocket takeover table while the same parked
+    -- cursor lands on station six.
+    local takeoverState = assert(runtime.scripts and runtime.scripts.worldState, "the field owns its world state")
+    takeoverState:setVar(TAKEOVER_VARIABLE, 2)
     game:step()
     local takeover = assert(application(game).child, "the radio card keeps its tuner status")
     Assert.equal(takeover.station, 6, "the live takeover flag refreshes the admitted station table")
@@ -133,9 +146,9 @@ function T.tests.live_story_flags_refresh_reception_while_the_card_is_parked()
     Assert.equal(provider:stats().loads, statsBefore.loads, "status reads load no new message banks")
     Assert.equal(provider:stats().references, statsBefore.references, "status reads leak no message lease")
 
-    -- Clearing the story fact returns the live table to Johto and station zero.
-    local worldState = assert(runtime.scripts and runtime.scripts.worldState, "the field owns its world state")
-    worldState:clearFlag(TAKEOVER_FLAG)
+    -- Clearing the scene variable returns the live table to Johto and
+    -- station zero.
+    takeoverState:setVar(TAKEOVER_VARIABLE, 0)
     game:step()
     local regular = assert(application(game).child, "the radio card keeps its tuner status")
     Assert.equal(regular.station, 0, "clearing the live flag restores the regular Johto table")

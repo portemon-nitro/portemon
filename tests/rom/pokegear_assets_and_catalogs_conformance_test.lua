@@ -115,8 +115,8 @@ local function compileFamily(romFs, versionId)
   if cached == nil then
     local loaded, PokegearAssetCompiler = pcall(require, "romdump.src.digest.ui.PokegearAssetCompiler")
     Assert.isTrue(loaded, "the pokegear family compiler must be published")
-    cached =
-      assert(PokegearAssetCompiler.compile(romFs, versionId), "the pokegear family must compile from the owned dump")
+    local compiled, compileErr = PokegearAssetCompiler.compile(romFs, versionId)
+    cached = assert(compiled, "the pokegear family must compile from the owned dump: " .. tostring(compileErr and compileErr.message or compileErr))
     compiledByVersion[versionId] = cached
   end
   return cached

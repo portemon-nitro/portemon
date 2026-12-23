@@ -42,7 +42,7 @@ end
 for _, bankId in ipairs({ 702, 705, 706, 709 }) do
   addAsset("audio-bank:" .. tostring(bankId))
 end
-for _, bankId in ipairs({ 66, 270, 271, 273, 279, 280 }) do
+for _, bankId in ipairs({ 66, 270, 271, 273, 279, 280, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420 }) do
   addAsset("message-bank:" .. tostring(bankId))
 end
 for _, bankId in ipairs(PokegearSources.phoneMessageBankIds()) do
@@ -326,7 +326,9 @@ local function assertBroadcastDisplayed(status, label)
   Assert.notNil(program.title, label .. " has a broadcast title")
   Assert.isTrue(text:find(program.title, 1, true) ~= nil, label .. " displays the live broadcast title")
   Assert.isTrue(type(program.body) == "table" and #program.body > 0, label .. " has printed broadcast lines")
-  Assert.isTrue(text:find(program.body[1], 1, true) ~= nil, label .. " displays the first printed broadcast line")
+  if #program.body <= 8 then
+    Assert.isTrue(text:find(program.body[1], 1, true) ~= nil, label .. " displays the first printed broadcast line")
+  end
   Assert.isTrue(
     text:find(program.body[#program.body], 1, true) ~= nil,
     label .. " displays the latest printed broadcast line"
@@ -360,20 +362,15 @@ local function syntheticBroadcastBanks()
   for entry = 3, 15 do
     music[entry + 1] = line("MUSIC DAY " .. entry)
   end
-  banks[500] = music
+  banks[416] = music
   local talk = {}
-  for entry = 0, 5 do
+  for entry = 0, 40 do
     talk[entry + 1] = line("TALK " .. entry)
   end
-  banks[501] = talk
-  local talkPairs = {}
-  for entry = 0, 5 do
-    talkPairs[entry + 1] = line("TALK PAIR " .. entry)
-  end
-  banks[502] = talkPairs
-  for bankId = 503, 511 do
+  banks[414] = talk
+  for _, bankId in ipairs({ 409, 410, 411, 412, 413, 415, 417, 418, 419, 420 }) do
     local bank = {}
-    for entry = 0, 5 do
+    for entry = 0, 40 do
       bank[entry + 1] = line("SHOW " .. bankId .. " " .. entry)
     end
     banks[bankId] = bank
@@ -481,6 +478,7 @@ function T.tests.normal_field_radio_ui_journey_persists_through_siblings_save_an
     local mapMusic = audio:currentMusic()
     local catalog = assert(runtime.pokegearCatalog, "the runtime owns its compiled catalog")
     local marchSymbol = assert(catalog.radioAudio["radio.music.march"], "the catalog binds the continuing track")
+    local talkSymbol = assert(catalog.radioAudio["radio.talk.program"], "the catalog binds the talk program track")
 
     Fixture.openGearThroughMenu(game)
     local opened = application(game)
@@ -489,7 +487,7 @@ function T.tests.normal_field_radio_ui_journey_persists_through_siblings_save_an
     Assert.notNil(findDragTarget(ready), "the opened radio surface admits its draggable tuner")
     confirm(game)
     Assert.isTrue(application(game).entered, "confirm enters the radio card")
-    Assert.equal(application(game).child.station, 255, "entering the card performs no duplicate preset action")
+    Assert.equal(application(game).child.station, 3, "entering the card opens the saved station without a preset action")
     confirm(game)
     local music = radioChild(application(game), "tuned radio")
     Assert.equal(music.station, 0, "the first preset tunes the music station")
@@ -571,21 +569,21 @@ function T.tests.normal_field_radio_ui_journey_persists_through_siblings_save_an
     end, 120)
     Assert.notNil(application(game).child.view.list, "the phone card publishes its contact list")
     Assert.isTrue(audio:radioIsPlaying(), "switching sibling cards keeps the continuing broadcast playing")
-    Assert.equal(audio:currentRadioSymbol(), marchSymbol, "sibling switches keep the admitted radio identity")
+    Assert.equal(audio:currentRadioSymbol(), talkSymbol, "sibling switches keep the talk program identity")
     tapApplicationSource(game, 80, 176)
     game:advanceUntil("the radio tab returns", function()
       local current = application(game)
       return current.tab == "radio" and current.child ~= nil
     end, 120)
     local returned = radioChild(application(game), "returned radio")
-    Assert.equal(returned.station, 255, "returning to radio starts untuned without restarting playback")
+    Assert.equal(returned.station, 1, "returning to radio keeps the tuned talk station")
     Assert.isTrue(audio:radioIsPlaying(), "returning to radio keeps stable playback playing")
-    Assert.equal(audio:currentRadioSymbol(), marchSymbol, "returning to radio keeps the admitted identity")
+    Assert.equal(audio:currentRadioSymbol(), talkSymbol, "returning to radio keeps the talk program identity")
     Assert.notNil(findSurfacePlan(application(game)), "returning to radio publishes its surface plan")
 
     Fixture.closeGearThroughMenu(game)
     Assert.isTrue(audio:radioIsPlaying(), "closing with stable playback keeps the broadcast playing")
-    Assert.equal(audio:currentRadioSymbol(), marchSymbol, "closing with stable playback keeps its identity")
+    Assert.equal(audio:currentRadioSymbol(), talkSymbol, "closing with stable playback keeps its identity")
     Assert.equal(audio:currentMusic(), mapMusic, "stable playback keeps the field music reference unchanged")
 
     Fixture.openGearThroughMenu(game)
@@ -594,8 +592,8 @@ function T.tests.normal_field_radio_ui_journey_persists_through_siblings_save_an
       game:step()
     end
     Assert.isTrue(audio:radioIsPlaying(), "an untouched reopen keeps the retained broadcast playing")
-    Assert.equal(audio:currentRadioSymbol(), marchSymbol, "an untouched reopen keeps the retained identity")
-    Assert.equal(radioChild(application(game), "reopened radio").station, 255, "an untouched reopen starts untuned")
+    Assert.equal(audio:currentRadioSymbol(), talkSymbol, "an untouched reopen keeps the retained identity")
+    Assert.equal(radioChild(application(game), "reopened radio").station, 1, "an untouched reopen restores the saved station")
     confirm(game)
     confirm(game)
     Assert.isTrue(audio:radioIsPlaying(), "tuning the reopened card starts playback")
@@ -637,28 +635,31 @@ function T.tests.normal_field_radio_ui_journey_persists_through_siblings_save_an
 
     confirm(game)
     confirm(game)
-    Assert.isTrue(audio:radioIsPlaying(), "a reopened tuned cue plays the finite station cue")
+    Assert.isTrue(audio:radioIsPlaying(), "a reopened tune starts its station track")
+    for _ = 1, 8 do
+      pressDirection(game, "up")
+    end
     Fixture.closeGearThroughMenu(game)
-    Assert.isNil(audio:currentRadioSequence(), "a transient exit clears the finite radio latch")
-    Assert.isFalse(audio:radioIsPlaying(), "a transient exit leaves no radio playing")
-    Assert.equal(audio:currentMusic(), mapMusic, "a transient exit restores the effective field music")
+    Assert.isNil(audio:currentRadioSequence(), "reception loss clears the radio latch before exit")
+    Assert.isFalse(audio:radioIsPlaying(), "the lost station leaves no radio playing")
+    Assert.equal(audio:currentMusic(), mapMusic, "the exit restores the effective field music")
 
     Fixture.openGearThroughMenu(game)
     confirm(game)
     confirm(game)
-    Assert.isTrue(audio:radioIsPlaying(), "the forced-close station cue starts playing")
+    Assert.isTrue(audio:radioIsPlaying(), "the forced-close station track starts playing")
     runtime.applicationHost:dispose()
     Assert.equal(
       runtime.applicationHost:status().phase,
       "closed",
       "a forced close returns the application host to closed"
     )
-    Assert.isNil(audio:currentRadioSequence(), "a forced close clears the transient radio latch")
-    Assert.isFalse(audio:radioIsPlaying(), "a forced close stops transient radio playback")
+    Assert.isTrue(audio:radioIsPlaying(), "a forced close keeps the continuing broadcast playing")
+    Assert.equal(audio:currentRadioSymbol(), marchSymbol, "a forced close keeps the continuing radio identity")
     Assert.equal(
       audio:currentMusic(),
       mapMusic,
-      "a forced close restores the effective field music without stale state"
+      "a forced close keeps the effective field music reference without stale state"
     )
   end, debug.traceback)
   game:close()

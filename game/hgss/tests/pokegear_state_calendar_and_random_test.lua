@@ -90,11 +90,39 @@ local function fixtureManifest()
     schema = "g4-pokegear-assets-v8",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
+    configure = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/configure-foreground-skin-0.g4im") },
+      patch = { [0] = visualRef("assets/generated/pokegear/configure-patch-skin-0.g4im") },
+      sprites = { configure = { [1] = { frames = { { image = "assets/generated/pokegear/configure-sprite-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
+    map = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/map-foreground-skin-0.g4im") },
+      world = { [0] = visualRef("assets/generated/pokegear/map-world-skin-0.g4im") },
+      markingPanel = { [0] = visualRef("assets/generated/pokegear/map-marking-panel-skin-0.g4im") },
+      markingBackdrop = { [0] = visualRef("assets/generated/pokegear/map-marking-backdrop-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/map-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/map-previews-skin-0.g4im") },
+      sprites = { markers = { [1] = { frames = { { image = "assets/generated/pokegear/map-sprite-markers-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+      wordPalette = { { r = 0, g = 0, b = 0 } },
+    },
+    fly = {
+      world = { [0] = visualRef("assets/generated/pokegear/fly-world-skin-0.g4im") },
+      foreground = { [0] = visualRef("assets/generated/pokegear/fly-foreground-skin-0.g4im") },
+      top = { [0] = visualRef("assets/generated/pokegear/fly-top-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/fly-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/fly-previews-skin-0.g4im") },
+      menuTiles = { [0] = visualRef("assets/generated/pokegear/fly-menu-tiles-skin-0.g4im") },
+      menuPalette = { { r = 0, g = 0, b = 0 } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+    },
+    radio = {
+      main = { [0] = visualRef("assets/generated/pokegear/radio-main-skin-0.g4im") },
+      second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
+      sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+    },
     catalog = {
       contacts = {
         { key = "custom.elm", family = "elm", sortWeight = 10 },
@@ -118,6 +146,7 @@ local function fixtureManifest()
       radioAudio = {},
       outbreakMaps = {},
       outbreakOrder = {},
+      talkMaps = {},
     },
     text = {},
     sequences = {},
@@ -428,7 +457,7 @@ function T.tests.field_time_advances_in_whole_minutes_with_local_weekdays()
       "the checkpoint advance matches independent civil arithmetic"
     )
     local nextMinute = calendar:observeField(civilSample(shiftSeconds(base, 120)))
-    Assert.equal(nextMinute.minuteAdvance, 1, "the discarded remainder carries into the next minute")
+    Assert.equal(nextMinute.minuteAdvance, 0, "the new checkpoint discards the sub-minute remainder like the source")
   end
 
   -- Midnight, leap-day, and year boundaries advance whole days.
@@ -508,6 +537,8 @@ function T.tests.field_time_advances_in_whole_minutes_with_local_weekdays()
         and before.dailyGroupSeed <= U32.MAX,
       "the daily group seed starts as an unsigned 32-bit seed"
     )
+    Assert.equal(before.outbreakSeed, before.dailyGroupSeed, "a fresh outbreak seed starts at the group seed")
+    Assert.equal(state:readPhone().kenji.waitDays, 7, "a fresh kenji errand waits seven days (source init)")
     local base = { year = 2024, month = 1, day = 1, hour = 0, minute = 0, second = 0 }
     calendar:observeField(civilSample(base))
     local advanced = calendar:observeField(civilSample(shiftSeconds(base, 86400 + 60)))

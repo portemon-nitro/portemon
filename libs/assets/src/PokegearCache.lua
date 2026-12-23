@@ -101,14 +101,16 @@ function PokegearCache.validateManifest(manifest)
   return PokegearAssetSchema.assertManifest(manifest)
 end
 
--- Trusted runtime load: presence plus the current schema identity is
--- sufficient. Whole-manifest validation stays with the producer writers,
--- schema tests, and explicit audit (see isReady/referencedPaths).
+-- Runtime load: presence, the current schema identity, and full
+-- schema validation. A schema-matching but structurally corrupt
+-- manifest fails here with attribution instead of surfacing as a
+-- downstream render-time assert.
 ---@param cacheFs CacheFs
 ---@return table<string, unknown>
 function PokegearCache.loadManifest(cacheFs)
   local manifest = cacheFs:loadLua(PokegearCache.manifestPath())
   assert(type(manifest) == "table" and manifest.schema == PokegearCache.SCHEMA, "pokegear manifest is unavailable")
+  PokegearAssetSchema.assertManifest(manifest)
   return manifest --[[@as table<string, unknown>]]
 end
 

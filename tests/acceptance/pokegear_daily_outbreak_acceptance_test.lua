@@ -52,14 +52,10 @@ local function talkBanks()
     return { glyph(text), FieldMessageFixture.eos() }
   end
   local talk = {}
-  for id = 0, 5 do
+  for id = 0, 40 do
     talk[id + 1] = line("TALK " .. id)
   end
-  local pairsBank = {}
-  for id = 0, 5 do
-    pairsBank[id + 1] = line("PAIR " .. id)
-  end
-  return { [501] = talk, [502] = pairsBank }
+  return { [414] = talk }
 end
 
 ---@param provider table
@@ -90,10 +86,12 @@ end
 ---@return table params, table requests
 local function captureTalkBulletin(game)
   local runtime = game.runtime
+  local region = assert(runtime.session.currentMap.fieldData.region, "the live map carries its header region"):lower()
   local world = PokegearComposition.radioWorld(
     runtime,
     assert(runtime.pokegearState, "the runtime owns companion state"),
-    assert(runtime.pokegearCalendar, "the runtime owns its calendar")
+    assert(runtime.pokegearCalendar, "the runtime owns its calendar"),
+    region
   )
   local messages, requests = providerLineAdapter(assert(runtime.messageProvider, "the runtime owns its provider"))
   local program = RadioProgram.new({
@@ -107,7 +105,7 @@ local function captureTalkBulletin(game)
   program:begin(1, "clear")
   local outbreakParams = nil
   for _, request in ipairs(requests) do
-    if request.bank == 501 and request.entry == 3 then
+    if request.bank == 414 and request.entry == 32 then
       outbreakParams = assert(request.params, "the outbreak line carries its selected values")
     end
   end

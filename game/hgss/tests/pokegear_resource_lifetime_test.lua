@@ -530,13 +530,21 @@ end
 ---@param skin integer
 ---@return table<string, boolean>
 local function radioClosure(manifest, skin)
-  return {
+  local closure = {
     [assert(manifest.shell.foreground[skin].image)] = true,
     [assert(manifest.shell.information[skin].image)] = true,
     [assert(manifest.radio.main[skin].image)] = true,
     [assert(manifest.radio.second[skin].image)] = true,
     [assert(manifest.radio.upper[skin].image)] = true,
   }
+  for sequence = 1, 5 do
+    local clip = manifest.radio.sprites.radio[sequence]
+    assert(type(clip) == "table", "the fixture radio closure carries its sprite sequences")
+    for _, frame in ipairs(clip.frames) do
+      closure[frame.image] = true
+    end
+  end
+  return closure
 end
 
 function T.tests.radio_shell_prepares_only_its_active_closure_and_commits_after_ready()
@@ -566,7 +574,11 @@ function T.tests.radio_shell_prepares_only_its_active_closure_and_commits_after_
   for path in pairs(expected) do
     Assert.isTrue(seen[path] == true, "the active radio closure enrolls " .. tostring(path))
   end
-  Assert.equal(#pool.events.requests, 5, "preparation enrolls one finite active closure")
+  local expectedCount = 0
+  for _ in pairs(expected) do
+    expectedCount = expectedCount + 1
+  end
+  Assert.equal(#pool.events.requests, expectedCount, "preparation enrolls one finite active closure")
   Assert.isTrue(pool:outstandingTickets() > 0, "withheld loads keep the candidate pending")
   Assert.equal(pool:outstandingLeases(), 0, "pending candidates hold no public borrows")
 
@@ -609,6 +621,10 @@ function T.tests.radio_shell_switch_keeps_committed_generation_until_ready_then_
     facts = RadioShellFixture.displayFacts(512, 192),
     skin = 0,
     lastApp = "radio",
+    -- A stationless saved cursor keeps the committed child still, so
+    -- plan identity measures generation preservation rather than live
+    -- broadcast advancement.
+    radioCursor = { x = 128, y = 92 },
   })
   local shell = box.bundle.screenFactory({ kind = "browse" })
   advanceUntilRequests(shell, pool, 0, "initial radio open")
@@ -768,6 +784,10 @@ function T.tests.radio_shell_candidate_failure_preserves_committed_generation_an
     facts = RadioShellFixture.displayFacts(512, 192),
     skin = 0,
     lastApp = "radio",
+    -- A stationless saved cursor keeps the committed child still, so
+    -- plan identity measures generation preservation rather than live
+    -- broadcast advancement.
+    radioCursor = { x = 128, y = 92 },
   })
   local shell = box.bundle.screenFactory({ kind = "browse" })
   advanceUntilRequests(shell, pool, 0, "initial radio open")
