@@ -45,16 +45,10 @@
       "inputs": ["soulsilver"]
     }
   ],
-  "saves": ["{data}/portemon/saves", "{data}/Library/Application Support/portemon/saves"],
+  "saves": ["{data}/portemon/saves"],
   "folders": {
-    "game": [
-      { "path": "{data}/portemon", "if": "{data}/portemon" },
-      { "path": "{data}/Library/Application Support/portemon" }
-    ],
-    "saves": [
-      { "path": "{data}/portemon/saves", "if": "{data}/portemon" },
-      { "path": "{data}/Library/Application Support/portemon/saves" }
-    ]
+    "game": [{ "path": "{data}/portemon/roms" }],
+    "saves": [{ "path": "{data}/portemon/saves" }]
   },
   "actions": [{ "id": "saves", "label": "Saves", "help": "The saves of both games.", "open": "saves" }],
   "system": { "macos": { "version": "12.0" }, "linux": { "glibc": "2.35" } }
