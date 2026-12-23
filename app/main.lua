@@ -3,9 +3,9 @@
 -- resolves libs and sibling apps by their full repo-relative path (libs.*,
 -- game.src.*, data.*) independent of the working directory. Flags: --test runs
 -- the recursively discovered, layer-selectable test suite and exits; --dev enables
--- the playtest HUD and the F1/F2 developer binds; without
--- it the app runs in product mode; otherwise App drives the normal
--- boot/import/Main Menu flow. Options.parse owns strictness: unknown options and
+-- the playtest HUD and the F1/F2 developer binds; --play=<game> boots into that
+-- game instead of the most recently saved one. Without it App drives the normal
+-- product boot/import/Main Menu flow. Options.parse owns strictness: unknown options and
 -- stray arguments are rejected with a message on
 -- stderr and exit status 2, and everything after the exact --test token is
 -- left to the test command.
