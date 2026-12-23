@@ -1935,6 +1935,10 @@ local function openBagChild(intent, services)
       return
     end
     if self._move ~= nil then
+      -- Empty ticks still advance the move picker's own clocks (button
+      -- flashes, transitions): freezing it here would strand a confirm
+      -- or cancel whose result only publishes once its flash settles.
+      self._move:updateFixed({})
       return
     end
     if self._target ~= nil then

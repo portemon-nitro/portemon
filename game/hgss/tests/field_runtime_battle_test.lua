@@ -2914,6 +2914,11 @@ function T.direct_battle_blocks_the_first_tick_and_releases_the_next()
       gate = active == true
       events[#events + 1] = gate and "gate-true" or "gate-false"
     end,
+    mapEntryController = {
+      isActive = function()
+        return false
+      end,
+    },
     updateFixed = function()
       events[#events + 1] = gate and "tick-blocked" or "tick-initiated"
     end,
@@ -3215,6 +3220,11 @@ function T.field_tick_keeps_battle_gate_positions()
     setBattleActive = function(_, active)
       events[#events + 1] = active and "gate-true" or "gate-false"
     end,
+    mapEntryController = {
+      isActive = function()
+        return false
+      end,
+    },
     updateFixed = function()
       events[#events + 1] = "tick"
     end,

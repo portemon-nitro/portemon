@@ -410,7 +410,6 @@ function T.composed_party_take_offers_and_sends_the_authored_letter_to_mailbox()
   update(flow, { { type = "confirm" } })
   chooseMenuEntry(flow, "mail")
   chooseMenuEntry(flow, "take_mail")
-  update(flow, { { type = "navigate", direction = "up" } })
   update(flow, { { type = "confirm" } })
   local offer = waitFor(flow, "the send-to-PC offer", function(value)
     return value.page == "mail_confirm"
@@ -437,7 +436,6 @@ function T.production_composition_sends_gives_and_reads_the_same_authored_letter
   update(flow, { { type = "confirm" } })
   chooseMenuEntry(flow, "mail")
   chooseMenuEntry(flow, "take_mail")
-  update(flow, { { type = "navigate", direction = "up" } })
   update(flow, { { type = "confirm" } })
   waitFor(flow, "the send-to-PC offer", function(value)
     return value.page == "mail_confirm"
@@ -506,7 +504,6 @@ function T.composed_party_declining_send_requires_a_separate_confirmed_mail_loss
   update(flow, { { type = "confirm" } })
   chooseMenuEntry(flow, "mail")
   chooseMenuEntry(flow, "take_mail")
-  update(flow, { { type = "navigate", direction = "up" } })
   update(flow, { { type = "confirm" } })
   waitFor(flow, "the send-to-PC offer", function(value)
     return value.page == "mail_confirm"
@@ -543,7 +540,6 @@ function T.composed_party_declining_both_mail_prompts_preserves_the_letter()
   update(flow, { { type = "confirm" } })
   chooseMenuEntry(flow, "mail")
   chooseMenuEntry(flow, "take_mail")
-  update(flow, { { type = "navigate", direction = "up" } })
   update(flow, { { type = "confirm" } })
   waitFor(flow, "the send-to-PC offer", function(value)
     return value.page == "mail_confirm"

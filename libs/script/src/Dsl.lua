@@ -956,6 +956,10 @@ function M.random(spec)
   return op("random", spec)
 end
 
+function M.randomChance(spec)
+  return op("random_chance", spec)
+end
+
 -- Mon and party constructors. Each takes the single canonical spec table
 -- named by the schema fields; slots are zero-based party positions.
 function M.giveMon(spec)

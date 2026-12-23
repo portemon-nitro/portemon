@@ -4321,6 +4321,8 @@ return {
       },
     },
     [553] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_RandomChance",
       widths = {
         [1] = 1,

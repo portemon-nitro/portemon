@@ -53,6 +53,12 @@ local function sourceReferenceBankIds()
   -- GetStdMsgNaix addresses these msgdata banks by immediate std index;
   -- bank 211 already rides a member association.
   ids[752] = true
+  -- The common receive-accessory / receive-background std scripts print
+  -- dress-up fashion messages from banks 216-218; see
+  -- FieldMessageCompiler's explicit std bank set.
+  ids[216] = true
+  ids[217] = true
+  ids[218] = true
   -- The Report book prints bank 1 by native id through the overlay-113
   -- task; see FieldMessageCompiler's Report bank set.
   ids[1] = true

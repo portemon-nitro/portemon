@@ -75,6 +75,10 @@ local T = {}
 ---@field clear fun(...)
 ---@field getScissor fun(): integer?, integer?, integer?, integer?
 ---@field setScissor fun(x: integer?, y: integer?, w: integer?, h: integer?)
+---@field push fun(...: string?)
+---@field pop fun(): boolean?
+---@field origin fun()
+---@field transformPoint fun(x: number, y: number): number, number
 ---@field setFailOnScissor fun(value: integer|nil)
 
 -- Eight zero-based RGB555-packed edge colors, the shape
@@ -204,6 +208,8 @@ local function fakeGraphics(opts)
     scissor = opts.scissor,
     stencilTest = opts.stencilTest,
     inStencil = nil,
+    transform = { tx = 0, ty = 0, sx = 1, sy = 1 },
+    transformStack = {},
   }
   local graphics = {
     shaders = shaders,
@@ -354,6 +360,26 @@ local function fakeGraphics(opts)
       end
       state.scissor = x and { x, y, w, h } or nil
       calls.scissor[#calls.scissor + 1] = state.scissor
+    end,
+    push = function()
+      local saved = state.transform
+      state.transformStack[#state.transformStack + 1] = { tx = saved.tx, ty = saved.ty, sx = saved.sx, sy = saved.sy }
+    end,
+    pop = function()
+      local saved = state.transformStack[#state.transformStack]
+      if saved == nil then
+        return false
+      end
+      state.transformStack[#state.transformStack] = nil
+      state.transform = saved
+      return true
+    end,
+    origin = function()
+      state.transform = { tx = 0, ty = 0, sx = 1, sy = 1 }
+    end,
+    transformPoint = function(x, y)
+      local transform = state.transform
+      return x * transform.sx + transform.tx, y * transform.sy + transform.ty
     end,
     stencil = function(stencilFunction, action, value, keepvalues)
       calls.stencil[#calls.stencil + 1] = { action = action, value = value, keepvalues = keepvalues }

@@ -37,6 +37,16 @@ function FieldRuntimeFixture.withApricornDateOwner(runtime)
   runtime.actors.activeMap = runtime.actors.activeMap or function()
     return runtime.session.currentMap
   end
+  -- The fixed tick brackets the session tick with the map-entry settle
+  -- edge; a double that models no entry rests inactive (doubles that own
+  -- entry state provide their controller and keep it).
+  if runtime.session ~= nil and runtime.session.mapEntryController == nil then
+    runtime.session.mapEntryController = {
+      isActive = function()
+        return false
+      end,
+    }
+  end
   return runtime
 end
 

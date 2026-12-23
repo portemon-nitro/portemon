@@ -4532,7 +4532,7 @@ end
 -- lease paints its cover over black.
 ---@param status table<string, unknown> live capture host status
 ---@param mainPlacement table<string, unknown> resolved main logical placement
----@param lowerPlacement table<string, unknown> resolved lower logical placement
+---@param lowerPlacement table<string, unknown>? resolved lower logical placement, absent on a single display
 function FieldPresentationResources:drawPhotoCapture(status, mainPlacement, lowerPlacement)
   assert(type(status) == "table", "the capture application presents its status")
   local graphics = assert(love and love.graphics, "capture drawing requires its host graphics namespace")
@@ -4564,17 +4564,19 @@ function FieldPresentationResources:drawPhotoCapture(status, mainPlacement, lowe
     end
     graphics.setColor(1, 1, 1, 1)
   end)
-  LogicalSurface.draw(graphics, lowerPlacement, function()
-    graphics.setColor(1, 1, 1, 1)
-    if lease ~= nil and lease._idlePrepared ~= nil then
-      PreparedMenuVisual.drawPrepared(graphics, lease._idlePrepared, { x = 0, y = 0 })
-    end
-    if cover > 0 then
-      graphics.setColor(0, 0, 0, cover)
-      graphics.rectangle("fill", 0, 0, 256, 192)
-    end
-    graphics.setColor(1, 1, 1, 1)
-  end)
+  if lowerPlacement ~= nil then
+    LogicalSurface.draw(graphics, lowerPlacement, function()
+      graphics.setColor(1, 1, 1, 1)
+      if lease ~= nil and lease._idlePrepared ~= nil then
+        PreparedMenuVisual.drawPrepared(graphics, lease._idlePrepared, { x = 0, y = 0 })
+      end
+      if cover > 0 then
+        graphics.setColor(0, 0, 0, cover)
+        graphics.rectangle("fill", 0, 0, 256, 192)
+      end
+      graphics.setColor(1, 1, 1, 1)
+    end)
+  end
 end
 
 -- Draws the inscription overlay inside the native field pane placement:

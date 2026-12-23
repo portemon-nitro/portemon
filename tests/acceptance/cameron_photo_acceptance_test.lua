@@ -380,7 +380,10 @@ function T.tests.an_accepted_offer_captures_saves_and_returns_to_the_field()
   local clockState = { minute = 10 }
   local game = bootTown(clockState)
   local ok, err = xpcall(function()
-    local _, scriptId = talkToPhotographer(game)
+    local photographerId, scriptId = talkToPhotographer(game)
+    -- New Bark's photo script moves no actor at all: the
+    -- photographer must end exactly where the interaction found him.
+    local photographerBefore = assert(game:actor(photographerId), "the photographer is resident at the offer")
     local sawGuardedCapture = false
     local sawShutter = false
     driveToScriptEnd(game, scriptId, false, function()
@@ -417,6 +420,10 @@ function T.tests.an_accepted_offer_captures_saves_and_returns_to_the_field()
     Assert.equal(record.party[1].species, "CHIKORITA", "the record stages the living party lead")
 
     settleToIdle(game)
+    local photographerAfter = assert(game:actor(photographerId), "the photographer stays resident after the capture")
+    Assert.equal(photographerAfter.fieldX, photographerBefore.fieldX, "the New Bark photographer never moves")
+    Assert.equal(photographerAfter.fieldZ, photographerBefore.fieldZ, "the New Bark photographer never moves")
+    Assert.equal(photographerAfter.facing, photographerBefore.facing, "the New Bark photographer keeps his facing")
     game:advanceUntil("ordinary saving resumes after the return tail", function()
       return game.runtime:captureGameSave() ~= nil
     end, 600)

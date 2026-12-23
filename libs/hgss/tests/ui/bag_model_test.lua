@@ -35,6 +35,7 @@ local SLOT_KEYS = {
   "description",
   "icon",
   "registrationSlot",
+  "isHm",
 }
 
 local function service()
@@ -243,6 +244,7 @@ function T.projects_machine_move_facts_without_publishing_native_identity()
     moveByNativeId = function(_, nativeId)
       Assert.equal(nativeId, 264, "the item catalog supplies the move lookup identity")
       return {
+        name = "Pound",
         moveType = "normal",
         category = "physical",
         basePp = 35,
@@ -255,6 +257,7 @@ function T.projects_machine_move_facts_without_publishing_native_identity()
 
   local machine = BagModel.build(bag, cursor, monCatalog)
   Assert.deepEqual(machine.selected.moveSummary, {
+    name = "Pound",
     moveType = "normal",
     category = "physical",
     pp = 35,

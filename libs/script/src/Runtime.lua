@@ -2355,9 +2355,28 @@ local function handleApplyAvatarTransitions(_, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
+-- One roll owner for both random nodes: `random` writes the modulo
+-- draw itself, while `random_chance` writes whether the modulo-101
+-- draw is at most its clamped inclusive limit. This chunk is at Lua's
+-- local limit, so the second registration below reuses this handler
+-- instead of borrowing another local binding.
 local function handleRandom(node, run)
+  local semantics = semanticsFor(run)
+  if node.op == "random_chance" then
+    local chance = semantics.evaluateValue(node.chance, run)
+    assert(
+      type(chance) == "number" and chance % 1 == 0 and chance >= 0,
+      "random chance limit must be a nonnegative integer"
+    )
+    if chance > 100 then
+      chance = 100
+    end
+    local roll = run.services.world.rng:nextInt(101)
+    semantics.writeRef(node.result, roll <= chance and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
   local roll = run.services.world.rng:nextInt(node.maxExclusive)
-  semanticsFor(run).writeRef(node.result, roll, run)
+  semantics.writeRef(node.result, roll, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
@@ -4395,6 +4414,7 @@ HANDLERS.get_player_facing = handleGetPlayerFacing
 HANDLERS.queue_avatar_transition = handleQueueAvatarTransition
 HANDLERS.apply_avatar_transitions = handleApplyAvatarTransitions
 HANDLERS.random = handleRandom
+HANDLERS.random_chance = handleRandom
 HANDLERS.apply_movement = handleApplyMovement
 HANDLERS.wait_ticks = handleWaitTicks
 HANDLERS.wait_input = handleWaitInput

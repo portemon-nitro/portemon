@@ -1277,6 +1277,34 @@ T["random uses script rng"] = function()
   Assert.equal(assert(h2.scheduler:instances()[1]).locals.roll, 71)
 end
 
+-- 35b. random_chance rolls modulo 101 through the script RNG and
+-- compares inclusively against its clamped limit.
+T["random chance uses script rng"] = function()
+  local cases = { { chance = 94, expected = 1 }, { chance = 93, expected = 0 }, { chance = 200, expected = 1 } }
+  for _, case in ipairs(cases) do
+    local h = harness()
+    h.services:withRng(1)
+    startForeground(
+      h,
+      script("test.rng-chance", {
+        locals = { hit = "integer" },
+        steps = {
+          S.randomChance({ chance = case.chance, result = S.local_("hit") }),
+          S.waitTicks({ ticks = 1 }),
+          S.stop(),
+        },
+      }),
+      100
+    )
+    h.scheduler:step(100, nil)
+    Assert.equal(
+      assert(h.scheduler:instances()[1]).locals.hit,
+      case.expected,
+      "seed 1 rolls 94 modulo 101 against chance " .. case.chance
+    )
+  end
+end
+
 -- --- Cross-script references ( rows 22/26/28/29) ------------
 -- Shared script tails are same-context jumps resolved through the
 -- composition registry at runtime, mirroring the raw-Lua escape hatch.

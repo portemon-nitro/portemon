@@ -3003,37 +3003,32 @@ function FieldState:_retentionInputForFrame(worldParts)
   return input
 end
 
--- The capture panes mirror the photo album's one-display and dual
--- topology pair: the scene pane above, the idle choice pane below,
--- resolved from the measured display surfaces so a single display
--- still carries two distinct rects (stacked or side-by-side) instead
--- of one rect anchored inside the main surface. A sub-1x single
--- display falls back to the alph puzzle's fractional envelope pair.
+-- The capture panes follow the genuine topology: a dual-display pair
+-- carries the scene pane above and the idle choice pane below,
+-- while a single display (no secondary surface) shows just the top
+-- capture pane fit to the one surface -- the idle pane is never
+-- invented as a second rect on the same surface. A sub-1x single
+-- display falls back to a fractional envelope fit of the upper pane.
 local CAPTURE_UPPER = { id = "upper", width = 256, height = 192 }
 local CAPTURE_LOWER = { id = "lower", width = 256, height = 192 }
 
 ---@param context table<string, unknown> measured layout context
----@param horizontal boolean side-by-side when true, stacked otherwise
 ---@return table<string, unknown> upper placement
----@return table<string, unknown> lower placement
-local function fractionalCapturePair(context, horizontal)
-  local primary = assert(context.primary, "the capture pair requires its primary surface")
-  local usable = assert(primary.usableBounds, "the capture pair requires drawable space")
-  local envelopeWidth = horizontal and 512 or 256
-  local envelopeHeight = horizontal and 192 or 384
-  local envelope = LayoutGeometry.centeredFit(usable, envelopeWidth, envelopeHeight, {
+local function fractionalCaptureUpper(context)
+  local primary = assert(context.primary, "the capture pane requires its primary surface")
+  local usable = assert(primary.usableBounds, "the capture pane requires drawable space")
+  local envelope = LayoutGeometry.centeredFit(usable, 256, 192, {
     pixelRatio = context.measurement.pixelRatio,
   })
-  local upperRect = { x = 0, y = 0, width = 256, height = 192 }
-  local lowerRect = horizontal and { x = 256, y = 0, width = 256, height = 192 }
-    or { x = 0, y = 192, width = 256, height = 192 }
-  return assert(LayoutGeometry.subPlacement(envelope, upperRect), "the capture upper pane fits its envelope"),
-    assert(LayoutGeometry.subPlacement(envelope, lowerRect), "the capture lower pane fits its envelope")
+  return assert(
+    LayoutGeometry.subPlacement(envelope, { x = 0, y = 0, width = 256, height = 192 }),
+    "the capture upper pane fits its envelope"
+  )
 end
 
 ---@param runtime FieldRuntime the presented field runtime
 ---@return table<string, unknown> upper placement carrying the capture scene
----@return table<string, unknown> lower placement carrying the idle background
+---@return table<string, unknown>? lower placement carrying the idle background, absent on a single display
 local function capturePanePlacements(runtime)
   local measurement = assert(runtime.presentationDisplay, "the capture panes require the measured display")
   local configuration = ApplicationLayout.classify(measurement)
@@ -3044,22 +3039,16 @@ local function capturePanePlacements(runtime)
     primary = selection.primary,
     secondary = selection.secondary,
   }
-  local geometry
-  if configuration == "dualDisplay" then
-    geometry = ApplicationLayout.nativeDual(context, CAPTURE_UPPER, CAPTURE_LOWER, {
-      lower = { maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 } },
-    })
-  elseif configuration == "wide" then
-    geometry = ApplicationLayout.sideBySide(context, CAPTURE_UPPER, CAPTURE_LOWER)
-    if geometry == nil or geometry.placements[CAPTURE_UPPER.id] == nil then
-      return fractionalCapturePair(context, true)
+  if selection.secondary == nil then
+    local geometry = ApplicationLayout.centered(context, CAPTURE_UPPER)
+    if geometry ~= nil and geometry.placements[CAPTURE_UPPER.id] ~= nil then
+      return geometry.placements[CAPTURE_UPPER.id], nil
     end
-  else
-    geometry = ApplicationLayout.stacked(context, CAPTURE_UPPER, CAPTURE_LOWER)
-    if geometry == nil or geometry.placements[CAPTURE_UPPER.id] == nil then
-      return fractionalCapturePair(context, false)
-    end
+    return fractionalCaptureUpper(context), nil
   end
+  local geometry = ApplicationLayout.nativeDual(context, CAPTURE_UPPER, CAPTURE_LOWER, {
+    lower = { maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 } },
+  })
   local upper = assert(geometry.placements[CAPTURE_UPPER.id], "the capture scene needs its upper pane")
   local lower = assert(geometry.placements[CAPTURE_LOWER.id], "the idle background needs its lower pane")
   return upper, lower

@@ -206,6 +206,14 @@ function FieldMessageCompiler.requiredBankIds()
   set[211] = true
   set[30] = true
   set[435] = true
+  -- The common receive-accessory / receive-background std scripts print
+  -- the dress-up fashion messages from banks 216-218 (src/message_format.c
+  -- reads NARC_msg_msg_0216_bin for fashion names, _0217_bin for the
+  -- article form, and _0218_bin for contest background names), which no
+  -- map header or script-member association names.
+  set[216] = true
+  set[217] = true
+  set[218] = true
   -- Trainer field speech is addressed by trainer/message-kind pair rather than
   -- any map header or script bank (src/trainer_data.c::GetTrainerMessageByIdPair
   -- reads msgdata bank 728 through the trainer message table).

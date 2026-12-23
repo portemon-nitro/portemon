@@ -567,6 +567,8 @@ function T.tests.box_summary_moves_publish_to_the_selected_box(context)
     {},
     {},
     {},
+    {},
+    {}, -- arming waits for the Switch-button flash to settle
     { { type = "navigate", direction = "down" } },
     { { type = "confirm" } },
   }) do

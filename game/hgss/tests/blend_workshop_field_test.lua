@@ -765,6 +765,7 @@ function T.tests.kurt_selector_keeps_its_legacy_mode_and_submits_once()
       host:step(handle, {})
     end
     Assert.equal(host:status().phase, "confirm", "the legacy selector enters its confirmation prompt")
+    host:step(handle, { { type = "navigate", direction = "down" } }) -- retail opens the prompt on No; toggle to Yes
     host:step(handle, { { type = "confirm" } })
     local result
     for _ = 1, 40 do

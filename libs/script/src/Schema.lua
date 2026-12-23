@@ -1773,6 +1773,12 @@ Schema.OPERATIONS = {
       result = { type = "value", required = true },
     },
   },
+  random_chance = {
+    fields = {
+      chance = { type = "scalar_or_value", required = true },
+      result = { type = "value", required = true },
+    },
+  },
   -- Mon and party operations. Every node names a semantic service behavior;
   -- no node carries a source opcode, and slot positions are zero-based party
   -- slots. Search results write the zero-based slot or 6 when no mon
@@ -3562,6 +3568,11 @@ Schema.CONSTRUCTORS = {
     section = "Random and diagnostic constructors",
     rows = {
       { signature = "S.random(spec)", canonical = "op=random", notes = "spec={maxExclusive,result}." },
+      {
+        signature = "S.randomChance(spec)",
+        canonical = "op=random_chance",
+        notes = "spec={chance,result}; writes 1 when the modulo-101 roll is at most the clamped chance.",
+      },
       {
         signature = "S.unsupported(spec)",
         canonical = "op=unsupported",

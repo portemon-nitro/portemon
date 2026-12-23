@@ -875,6 +875,9 @@ function T.machine_picker_round_trip_preserves_result_semantics_over_the_binding
     refusing:updateFixed({ { type = "confirm" } })
     Assert.isNil(refusing:takeResult(), "the first confirm only opens the forget confirm")
     refusing:updateFixed({ { type = "confirm" } })
+    for _ = 1, 12 do -- the confirmed pick waits for its button flash to settle
+      refusing:updateFixed({})
+    end
     local picked = assert(refusing:takeResult(), "an ordinary row completes the pick")
     Assert.equal(picked.kind, "move_selected", "the pick selects")
     Assert.equal(picked.slot, 0, "the pick carries its member")
@@ -884,6 +887,9 @@ function T.machine_picker_round_trip_preserves_result_semantics_over_the_binding
     local cancelling = openPicker({ context = "replace_machine" })
     settlePicker(cancelling, SETTLE_UPDATES)
     cancelling:updateFixed({ { type = "dismiss" } })
+    for _ = 1, 12 do -- the picker cancel waits for its button flash to settle
+      cancelling:updateFixed({})
+    end
     local cancelled = assert(cancelling:takeResult(), "dismissal reports its result")
     Assert.equal(cancelled.kind, "cancelled", "cancellation stays explicit")
     Assert.equal(service:partyRevision(), revision, "cancellation publishes nothing")

@@ -25,6 +25,7 @@ local T = {
       "audio-bank:700",
       "audio-bank:702",
       "audio-bank:709",
+      "message-bank:30",
       "message-bank:47",
       "message-bank:59",
       "message-bank:117",
@@ -544,6 +545,13 @@ function T.tests.rocket_disguise_is_worn_for_photo_10_and_restored_after()
       "the source tail clears the costume flag after the capture"
     )
     Assert.equal(shutterEffectCount(game), 1, "the shutter sound plays exactly once")
+    -- Retail moves the player back after the exposure but never
+    -- moves Cameron back: he stays at (18,10) facing north (the
+    -- defined return movement is unused) until the map reloads.
+    local middleman = assert(game:actor(actorId), "the middleman stays resident after the capture")
+    Assert.equal(middleman.fieldX, 18, "Cameron ends on his photo tile, never moved back")
+    Assert.equal(middleman.fieldZ, 10, "Cameron ends on his photo tile, never moved back")
+    Assert.equal(middleman.facing, "north", "Cameron keeps his photo facing")
     Assert.equal(game:renderAttempts(), 0, "the journey stops before GPU rendering")
   end)
 end
@@ -556,6 +564,15 @@ function T.tests.sabrina_registered_monday_captures_the_special_row()
   runJourney(game, function()
     giveEggThenLivingLead(game, "TOGEPI", "CHIKORITA")
     registerAndReinit(game, PHONE_SABRINA, "vanilla.hgss.scr_seq.0153.script_005")
+    -- Sabrina was hidden at entry (unregistered), and retail flag
+    -- writes never create live map objects mid-map: her actor only
+    -- becomes resident when a fresh boot enters the map with the
+    -- cleared flag already saved, exactly as after a warp re-entry.
+    -- Restarting captures that saved state and re-enters the map.
+    game:restart()
+    bindHeadlessCapture(game.runtime)
+    game:waitForFieldEntry()
+    settleToIdle(game)
     Assert.isFalse(
       game.runtime.scripts.worldState:isFlagSet(FLAG_SABRINA_HIDDEN),
       "the registered Monday init branch shows the leader"

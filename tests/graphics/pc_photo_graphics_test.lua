@@ -40,6 +40,17 @@ local GameVersion = require("romdump.src.source.GameVersion")
 local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
 local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
 local RomImporter = require("romdump.src.source.RomImporter")
+local FieldGrid = require("libs.hgss.src.world.FieldGrid")
+
+local function centeredPosition(tileX, tileZ)
+  local worldX, worldZ = FieldGrid.tileCenterToWorld(tileX, tileZ)
+  return worldX, worldZ
+end
+
+local function centeredKey(tileX, tileZ)
+  local worldX, worldZ = centeredPosition(tileX, tileZ)
+  return worldX .. ":" .. worldZ
+end
 
 local T = {}
 
@@ -635,19 +646,21 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
     for _, item in ipairs(view.subjects) do
       if item.spriteId == follower.visualId then
         savedPokemonDrawn = true
-        Assert.equal(item.world.x, 6.5, "the saved NPC follower uses its source +1 X offset")
-        Assert.equal(item.world.z, 6.5, "the saved NPC follower uses its source -1 Z offset")
+        local followerX, followerZ = centeredPosition(6, 6)
+        Assert.equal(item.world.x, followerX, "the saved NPC follower uses its source +1 X offset")
+        Assert.equal(item.world.z, followerZ, "the saved NPC follower uses its source -1 Z offset")
       elseif item.spriteId == npcSpriteId then
         savedNpcDrawn = true
-        Assert.equal(item.world.x, 7.5, "the saved NPC subject uses its source +2 X offset")
-        Assert.equal(item.world.z, 7.5, "the saved NPC subject uses its source zero Z offset")
+        local subjectX, subjectZ = centeredPosition(7, 7)
+        Assert.equal(item.world.x, subjectX, "the saved NPC subject uses its source +2 X offset")
+        Assert.equal(item.world.z, subjectZ, "the saved NPC subject uses its source zero Z offset")
       end
     end
     Assert.isTrue(savedPokemonDrawn, "the actual MonCatalog follower selector resolves the saved NPC Pokemon")
     Assert.isTrue(savedNpcDrawn, "the saved subjectSprite resolves through the real actor cache")
-    Assert.isTrue(positions["7.5:7.5"], "the NPC subject uses the source (+2,0) placement")
-    Assert.isTrue(positions["6.5:6.5"], "the NPC subject's Pokemon uses the source (+1,-1) placement")
-    Assert.isTrue(positions["5.5:7.5"], "the saved player remains at the photographed location")
+    Assert.isTrue(positions[centeredKey(7, 7)], "the NPC subject uses the source (+2,0) placement")
+    Assert.isTrue(positions[centeredKey(6, 6)], "the NPC subject's Pokemon uses the source (+1,-1) placement")
+    Assert.isTrue(positions[centeredKey(5, 7)], "the saved player remains at the photographed location")
     local keys = {}
     for _, lane in ipairs(view.worldParts) do
       for _, draw in ipairs(lane) do
@@ -1542,9 +1555,9 @@ function T.slow_subject_atlases_keep_viewer_responsive_then_draw_source_scene(sc
       positions[item.world.x .. ":" .. item.world.z] = true
       Assert.equal(item.facing, "south", "saved subjects face the source direction")
     end
-    Assert.isTrue(positions["7.5:7.5"], "the NPC subject uses the source (+2,0) placement")
-    Assert.isTrue(positions["6.5:6.5"], "the NPC subject's Pokemon uses the source (+1,-1) placement")
-    Assert.isTrue(positions["5.5:7.5"], "the saved player remains at the photographed location")
+    Assert.isTrue(positions[centeredKey(7, 7)], "the NPC subject uses the source (+2,0) placement")
+    Assert.isTrue(positions[centeredKey(6, 6)], "the NPC subject's Pokemon uses the source (+1,-1) placement")
+    Assert.isTrue(positions[centeredKey(5, 7)], "the saved player remains at the photographed location")
     local keys = {}
     for _, lane in ipairs(view.worldParts) do
       for _, draw in ipairs(lane) do

@@ -188,6 +188,17 @@ local function random(ins)
   }
 end
 
+local function randomChance(ins)
+  -- RandomChance arg0, arg1: arg0 is the one-byte inclusive limit and
+  -- arg1 is the destination variable pointer (ScrCmd_RandomChance reads
+  -- the limit first).
+  return {
+    op = "random_chance",
+    chance = Operands.operandValue(ins.operands[1]),
+    result = Operands.varRef(ins.operands[2]),
+  }
+end
+
 local function getPlayerFacing(ins)
   return { op = "get_player_facing", result = Operands.varRef(ins.operands[1]) }
 end
@@ -224,5 +235,6 @@ return {
   [280] = setSpawn,
   [281] = setPlayerGender,
   [380] = random,
+  [553] = randomChance,
   [386] = getPlayerFacing,
 }

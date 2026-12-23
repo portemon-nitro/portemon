@@ -478,6 +478,7 @@ end
 -- the current viewport and caller scissor. Returns nil when nothing is
 -- visible.
 local function spriteCompositeClip(
+  lg,
   rectangle,
   visibleW,
   visibleH,
@@ -490,12 +491,25 @@ local function spriteCompositeClip(
   callerScissorW,
   callerScissorH
 )
-  local clipX, clipY = rectangle.x + x0, rectangle.y + y0
-  local clipRight, clipBottom = rectangle.x + x1, rectangle.y + y1
-  clipX = math.max(clipX, rectangle.x)
-  clipY = math.max(clipY, rectangle.y)
-  clipRight = math.min(clipRight, rectangle.x + visibleW)
-  clipBottom = math.min(clipBottom, rectangle.y + visibleH)
+  -- The dirty rect and viewport rect are presentation-logical; the
+  -- caller scissor is device-space. The caller transform (active when
+  -- this runs, after the isolation pop) maps logical corners to device
+  -- space, so both rects are bounded there before intersecting.
+  local function deviceBounds(minX, minY, maxX, maxY)
+    local ax, ay = lg.transformPoint(minX, minY)
+    local bx, by = lg.transformPoint(maxX, minY)
+    local cx, cy = lg.transformPoint(maxX, maxY)
+    local dx, dy = lg.transformPoint(minX, maxY)
+    return math.min(ax, bx, cx, dx), math.min(ay, by, cy, dy), math.max(ax, bx, cx, dx), math.max(ay, by, cy, dy)
+  end
+  local clipX, clipY, clipRight, clipBottom =
+    deviceBounds(rectangle.x + x0, rectangle.y + y0, rectangle.x + x1, rectangle.y + y1)
+  local viewX0, viewY0, viewX1, viewY1 =
+    deviceBounds(rectangle.x, rectangle.y, rectangle.x + visibleW, rectangle.y + visibleH)
+  clipX = math.max(clipX, viewX0)
+  clipY = math.max(clipY, viewY0)
+  clipRight = math.min(clipRight, viewX1)
+  clipBottom = math.min(clipBottom, viewY1)
   if callerScissorX ~= nil then
     clipX = math.max(clipX, callerScissorX)
     clipY = math.max(clipY, callerScissorY)
@@ -547,6 +561,10 @@ end
 ---@field setWireframe fun(enabled: boolean)
 ---@field getScissor fun(): integer?, integer?, integer?, integer?
 ---@field setScissor fun(x: integer?, y: integer?, width: integer?, height: integer?)
+---@field push fun(...: string?)
+---@field pop fun(): boolean?
+---@field origin fun()
+---@field transformPoint fun(x: number, y: number): number, number
 ---@class GxRenderer
 ---@field _graphics GxRenderer.Graphics
 ---@field clearColor number[]
@@ -1878,6 +1896,16 @@ local function drawFrame(
 )
   local lg = assert(self._graphics)
   lg.setScissor()
+  -- Internal stages render in their own target space: the caller's
+  -- transform (a logical placement may scale and translate the whole
+  -- frame) applies only to the presentation blits below, never to the
+  -- MRT, resolve, or sprite targets. The pushed identity is popped for
+  -- each presentation blit and re-pushed after it; `transformIsolated`
+  -- tracks whether the identity is currently on top so every return
+  -- pops it exactly once.
+  lg.push()
+  lg.origin()
+  local transformIsolated = true
   local spriteItems = frame.spriteItems
   -- Host-space pick facts for this draw only: capture/transition draws
   -- keep the previous normal frame's facts, and a failed draw publishes
@@ -2258,6 +2286,8 @@ local function drawFrame(
     lg.setDepthMode()
     lg.setBlendMode("replace", "premultiplied")
     lg.setColor(1, 1, 1, 1)
+    lg.pop()
+    transformIsolated = false
     lg.setCanvas(presentationCanvas)
     if callerScissorX == nil then
       lg.setScissor()
@@ -2267,6 +2297,9 @@ local function drawFrame(
     lg.setShader()
     lg.draw(activeColor, rectangle.x, rectangle.y, 0, rectangle.width / colorW, rectangle.height / colorH)
     stats.presentationWorldBlits = stats.presentationWorldBlits + 1
+    lg.push()
+    lg.origin()
+    transformIsolated = true
     resolvedWorld = activeColor
   else
     if resolveHit then
@@ -2299,6 +2332,8 @@ local function drawFrame(
     -- resolution. Presentation is only a nearest-filtered scale of that result.
     -- Every ordinary draw re-presents the current valid world, even on a
     -- full stage hit.
+    lg.pop()
+    transformIsolated = false
     lg.setCanvas(presentationCanvas)
     if callerScissorX == nil then
       lg.setScissor()
@@ -2318,6 +2353,9 @@ local function drawFrame(
       rectangle.height / colorH
     )
     stats.presentationWorldBlits = stats.presentationWorldBlits + 1
+    lg.push()
+    lg.origin()
+    transformIsolated = true
   end
 
   -- The world is now present at presentation resolution. Ordinary billboards
@@ -2436,7 +2474,16 @@ local function drawFrame(
       end
     end
     if dirtyX0 ~= nil then
+      -- The dirty clip belongs to the sprite target: drop it before
+      -- returning to the presentation target, then clip the composite there.
+      -- The isolation pop comes first so the clip bounds are computed
+      -- under the caller transform that the composite blit draws through.
+      lg.setScissor()
+      lg.setCanvas(presentationCanvas)
+      lg.pop()
+      transformIsolated = false
       local clipX, clipY, clipRight, clipBottom = spriteCompositeClip(
+        lg,
         rectangle,
         visibleW,
         visibleH,
@@ -2450,10 +2497,6 @@ local function drawFrame(
         callerScissorH
       )
       if clipX ~= nil then
-        -- The dirty clip belongs to the sprite target: drop it before
-        -- returning to the presentation target, then clip the composite there.
-        lg.setScissor()
-        lg.setCanvas(presentationCanvas)
         lg.setScissor(clipX, clipY, clipRight - clipX, clipBottom - clipY)
         lg.setDepthMode()
         lg.setBlendMode("replace", "premultiplied")
@@ -2489,6 +2532,10 @@ local function drawFrame(
         self:_releaseSpriteTargets()
       end
     end
+    if transformIsolated then
+      lg.pop()
+      transformIsolated = false
+    end
     return {
       world = resolvedWorld,
       objects = self._spriteColor,
@@ -2517,6 +2564,9 @@ local function drawFrame(
       self:_clearSpriteKey()
     end
     self._stageIsRaw = false
+  end
+  if transformIsolated then
+    lg.pop()
   end
 end
 

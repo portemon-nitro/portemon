@@ -20,6 +20,7 @@ local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeF
 local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
 local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
 local TerrainFixture = require("tests.support.TerrainFixture")
+local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 
 local T = {}
 
@@ -773,13 +774,26 @@ function T.pending_subject_atlases_keep_advance_responsive_until_ready()
     Assert.equal(subject.facing, "south", "saved subjects face the source direction")
   end
   Assert.equal(byActor["photo-player"].spriteId, AVATAR_SPRITE, "the saved player resolves its avatar visual")
-  Assert.deepEqual({ byActor["photo-player"].world.x, byActor["photo-player"].world.z }, { 5.5, 7.5 })
+  Assert.deepEqual(
+    { byActor["photo-player"].world.x, byActor["photo-player"].world.z },
+    { FieldGrid.tileCenterToWorld(5, 7) },
+    "the saved player stands in the centred geometry frame at its photographed tile"
+  )
   Assert.equal(byActor["photo-party-1"].spriteId, 21, "party order determines the first follower visual")
-  Assert.deepEqual({ byActor["photo-party-1"].world.x, byActor["photo-party-1"].world.z }, { 7.5, 7.5 })
+  Assert.deepEqual(
+    { byActor["photo-party-1"].world.x, byActor["photo-party-1"].world.z },
+    { FieldGrid.tileCenterToWorld(7, 7) }
+  )
   Assert.equal(byActor["photo-party-2"].spriteId, 22, "party order determines the second follower visual")
-  Assert.deepEqual({ byActor["photo-party-2"].world.x, byActor["photo-party-2"].world.z }, { 6.5, 6.5 })
+  Assert.deepEqual(
+    { byActor["photo-party-2"].world.x, byActor["photo-party-2"].world.z },
+    { FieldGrid.tileCenterToWorld(6, 6) }
+  )
   Assert.equal(byActor["photo-party-3"].spriteId, 23, "party order determines the third follower visual")
-  Assert.deepEqual({ byActor["photo-party-3"].world.x, byActor["photo-party-3"].world.z }, { 4.5, 6.5 })
+  Assert.deepEqual(
+    { byActor["photo-party-3"].world.x, byActor["photo-party-3"].world.z },
+    { FieldGrid.tileCenterToWorld(4, 6) }
+  )
   Assert.equal(view.mapSectionNativeId, 1, "the snapshot keeps its source map-section identity")
   Assert.equal(view.renderEnvironment.fieldTimeSeconds, 67020, "saved hour and minute set only the private clock")
   Assert.equal(view.camera.profile.projectionType, "perspective", "the source camera uses perspective projection")
@@ -1202,19 +1216,19 @@ function T.viewer_and_capture_share_camera_formation_and_terrain_but_not_clock_o
     "the current profile gender selects the avatar visual for the saved costume"
   )
   local expectedOffsets = {
-    ["photo-player"] = { 5.5, 7.5 },
-    ["photo-party-1"] = { 7.5, 7.5 },
-    ["photo-party-3"] = { 4.5, 6.5 },
-    ["photo-party-4"] = { 8.5, 6.5 },
-    ["photo-party-5"] = { 5.5, 5.5 },
-    ["photo-party-6"] = { 7.5, 5.5 },
+    ["photo-player"] = { 5, 7 },
+    ["photo-party-1"] = { 7, 7 },
+    ["photo-party-3"] = { 4, 6 },
+    ["photo-party-4"] = { 8, 6 },
+    ["photo-party-5"] = { 5, 5 },
+    ["photo-party-6"] = { 7, 5 },
   }
   for actorId, expected in pairs(expectedOffsets) do
     local subject = assert(byActor[actorId], actorId .. " stands in the photo")
     Assert.deepEqual(
       { subject.world.x, subject.world.z },
-      expected,
-      actorId .. " keeps its source formation offset"
+      { FieldGrid.tileCenterToWorld(expected[1], expected[2]) },
+      actorId .. " keeps its source formation offset in the centred geometry frame"
     )
     Assert.isTrue(
       math.abs(subject.world.y - 2.5) <= 2 / 16 + 1e-9,
@@ -1239,7 +1253,8 @@ function T.viewer_and_capture_share_camera_formation_and_terrain_but_not_clock_o
     { x = 1, y = 2, z = 3 },
     "building the photo camera never mutates the borrowed destination profile"
   )
-  Assert.deepEqual({ camera.sourceTarget.x, camera.sourceTarget.y, camera.sourceTarget.z }, { 5.5, 2.5, 7.5 })
+  local anchorX, anchorZ = FieldGrid.tileCenterToWorld(5, 7)
+  Assert.deepEqual({ camera.sourceTarget.x, camera.sourceTarget.y, camera.sourceTarget.z }, { anchorX, 2.5, anchorZ })
   Assert.equal(view.viewport.x, 4, "the viewer crop keeps the source inset origin")
   Assert.equal(view.viewport.y, 3, "the viewer crop keeps the source inset origin")
   Assert.equal(view.viewport.x + view.viewport.width - 1, 252, "the viewer crop ends at the source GX endpoint")

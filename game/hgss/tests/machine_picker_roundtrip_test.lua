@@ -118,6 +118,7 @@ function T.machine_picker_shows_hm_rejects_it_and_returns_an_ordinary_slot()
   state:updateFixed({ { type = "confirm" } })
   Assert.isNil(state:takeResult(), "the first confirm only opens the forget-move confirm")
   state:updateFixed({ { type = "confirm" } })
+  settle(state) -- the confirmed pick waits for its button flash to settle
   local result = assert(state:takeResult(), "an ordinary row completes the pick")
   Assert.equal(result.kind, "move_selected", "the pick selects")
   Assert.equal(result.slot, 0, "the pick carries its member")
@@ -136,6 +137,7 @@ function T.machine_picker_cancellation_stays_explicit()
   }))
   settle(state)
   state:updateFixed({ { type = "dismiss" } })
+  settle(state) -- the picker cancel waits for its button flash to settle
   local result = assert(state:takeResult(), "dismissal reports its result")
   Assert.equal(result.kind, "cancelled", "cancellation stays explicit")
   Assert.equal(service:partyRevision(), revision, "cancellation publishes nothing")
@@ -347,6 +349,7 @@ function T.machine_picker_through_the_production_owner_preserves_result_semantic
   refusing:updateFixed({ { type = "confirm" } })
   Assert.isNil(refusing:takeResult(), "the first confirm only opens the forget-move confirm")
   refusing:updateFixed({ { type = "confirm" } })
+  settle(refusing) -- the confirmed pick waits for its button flash to settle
   local picked = assert(refusing:takeResult(), "an ordinary row completes the pick")
   Assert.equal(picked.kind, "move_selected", "the pick selects")
   Assert.equal(picked.slot, 0, "the pick carries its member")
@@ -356,6 +359,7 @@ function T.machine_picker_through_the_production_owner_preserves_result_semantic
   local cancelling = openOwnedPicker({ context = "replace_machine" })
   settleOwnerPicker(cancelling)
   cancelling:updateFixed({ { type = "dismiss" } })
+  settle(cancelling) -- the picker cancel waits for its button flash to settle
   local cancelled = assert(cancelling:takeResult(), "dismissal reports its result")
   Assert.equal(cancelled.kind, "cancelled", "cancellation stays explicit")
   Assert.equal(service:partyRevision(), revision, "cancellation publishes nothing")

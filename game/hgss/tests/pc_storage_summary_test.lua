@@ -248,7 +248,7 @@ function T.summary_reorders_whole_entries_at_the_box_subject_address()
   end
   Assert.equal(state:status().phase, "move_detail", "the detail settles after its transition")
   state:updateFixed({ { type = "confirm" } })
-  for _ = 1, 6 do
+  for _ = 1, 8 do -- arming waits for the Switch-button flash to settle
     state:updateFixed({})
   end
   state:updateFixed({ { type = "navigate", direction = "down" } })
@@ -276,6 +276,9 @@ function T.boxed_summary_opens_returns_and_leaves_party_and_box_untouched()
   Assert.equal(status.facts.moves[1].key, "TACKLE", "the boxed summary projects the boxed mon")
   Assert.isTrue(status.facts.indicators.leaves[1], "the displayed facts belong to the boxed mon")
   state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 8 do -- the close waits for the Cancel-button flash to settle
+    state:updateFixed({})
+  end
   local result = state:takeResult()
   Assert.notNil(result, "closing the boxed summary reports its child result")
   assert(result ~= nil, "closing reports above")

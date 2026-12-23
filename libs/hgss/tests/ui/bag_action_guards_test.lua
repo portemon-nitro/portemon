@@ -99,6 +99,7 @@ local function monCatalog()
     moveByNativeId = function(_, nativeId)
       assert(nativeId == 264 or nativeId == 15, "the fixture uses a catalogued machine move")
       return {
+        name = "Pound",
         moveType = "normal",
         category = "physical",
         basePp = 35,

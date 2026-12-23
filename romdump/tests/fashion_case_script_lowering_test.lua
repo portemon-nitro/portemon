@@ -7,6 +7,7 @@
 -- ScrCmd_GetRandomGiftAccessory, ScrCmd_CheckGiftAccessoriesFull,
 -- ScrCmd_GetRandomMissingBackdrop, ScrCmd_CheckHasAllBackdrops, and
 -- src/scrcmd_strbuf.c::ScrCmd_BufferFashionName, ScrCmd_BufferFashionNameIndef.
+-- The accessory drawing vendor also rolls through src/scrcmd_c.c::ScrCmd_RandomChance.
 
 local Assert = require("tests.support.Assert")
 local CommandCatalog = require("romdump.src.digest.script.CommandCatalog")
@@ -385,6 +386,51 @@ function T.fashion_commands_fault_without_the_live_fashion_case_service()
     Runtime.executeNode(lowered.items[1], run)
   end)
   Assert.equal(err.code, "SCRIPT_SERVICE_MISSING", "missing Fashion Case service is an attributed fault")
+end
+
+function T.random_chance_lowers_to_the_closed_roll_and_drives_the_world_rng()
+  local catalogued = assert(ScriptCommands.byOpcode[553], "opcode 553 is catalogued")
+  Assert.deepEqual(catalogued.widths, { 1, 2 }, "RandomChance consumes its byte limit and result pointer")
+  Assert.equal(catalogued.classification, "continue_same_tick")
+  Assert.equal(catalogued.disposition, "supported", "RandomChance has a closed semantic lowering")
+
+  local script, member, lowered = lower({
+    command(553, { 5, 0x8004 }),
+    command(553, { 94, 0x8005 }),
+    command(553, { 95, 0x8006 }),
+    command(553, { 200, 0x8007 }),
+    { opcode = 2, operands = {}, offset = 0x4000 },
+  })
+  local items = lowered.items
+  Assert.deepEqual(
+    { items[1].op, items[1].chance, items[1].result },
+    { "random_chance", 5, { value = "var", id = 0x8004 } },
+    "RandomChance reads its byte limit and writes its result pointer"
+  )
+  Assert.equal(#lowered.unsupported, 0, "no RandomChance step stays unsupported")
+  local report = Verifier.verifyScript(items, script, member, lowered.omissions)
+  Assert.isTrue(report.ok, "the verifier accepts every translated RandomChance operand")
+  Assert.isTrue(report.complete, "the RandomChance script verifies complete")
+
+  local rng = {
+    nextInt = function(_, maxExclusive)
+      Assert.equal(maxExclusive, 101, "the source roll draws modulo 101")
+      return 94
+    end,
+  }
+  local vars = {}
+  local run = runWith(fashionService(), vars, rng)
+  for index = 1, 4 do
+    Assert.equal(
+      Runtime.executeNode(items[index], run),
+      Runtime.OUTCOME_CONTINUE,
+      "lowered RandomChance step " .. index .. " continues in the same tick"
+    )
+  end
+  Assert.equal(vars[0x8004], 0, "a roll above the limit writes FALSE")
+  Assert.equal(vars[0x8005], 1, "a roll equal to the limit writes TRUE")
+  Assert.equal(vars[0x8006], 1, "a roll below the limit writes TRUE")
+  Assert.equal(vars[0x8007], 1, "a limit above 100 clamps to the source maximum")
 end
 
 return { tests = T }

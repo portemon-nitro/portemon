@@ -118,6 +118,24 @@ local function changedInFrame(before, after, placement)
   return changed, total
 end
 
+-- Samples in the placement frame that are not near-black: the live
+-- capture scene itself, as opposed to its black clear or the
+-- viewfinder chrome drawn over it.
+local function litInFrame(frame, placement)
+  local rect = assert(placement.frame, "the capture placement carries its frame")
+  local lit, total = 0, 0
+  for y = rect.y, rect.y + rect.height - 1, 2 do
+    for x = rect.x, rect.x + rect.width - 1, 2 do
+      total = total + 1
+      local r, g, b = frame:getPixel(x, y)
+      if math.max(r, g, b) > 0.08 then
+        lit = lit + 1
+      end
+    end
+  end
+  return lit, total
+end
+
 -- Fraction of the authored image's fully opaque logical pixels whose
 -- rendered frame pixel (sampled at the logical pixel's center through
 -- the placement) carries the authored color.
@@ -144,27 +162,13 @@ local function opaqueMatchFraction(frame, imageData, placement)
   return matched, sampled
 end
 
--- The topology-resolved capture panes, mirroring the photo album's
--- ApplicationLayout dispatch (nativeDual on a genuine pair,
--- side-by-side on wide, stacked otherwise) so a single display still
--- reads back two distinct pane rects.
+-- The topology-resolved capture panes: a genuine dual-display pair
+-- resolves both panes (nativeDual); a single display (no secondary
+-- surface) resolves only the top capture pane, fit to the one surface.
+-- The lower idle-choice pane exists only on a real second surface.
 local CAPTURE_UPPER = { id = "upper", width = 256, height = 192 }
 local CAPTURE_LOWER = { id = "lower", width = 256, height = 192 }
 
-local function fractionalCapturePair(context, horizontal)
-  local primary = assert(context.primary, "the capture pair requires its primary surface")
-  local usable = assert(primary.usableBounds, "the capture pair requires drawable space")
-  local envelopeWidth = horizontal and 512 or 256
-  local envelopeHeight = horizontal and 192 or 384
-  local envelope = LayoutGeometry.centeredFit(usable, envelopeWidth, envelopeHeight, {
-    pixelRatio = context.measurement.pixelRatio,
-  })
-  local upperRect = { x = 0, y = 0, width = 256, height = 192 }
-  local lowerRect = horizontal and { x = 256, y = 0, width = 256, height = 192 }
-    or { x = 0, y = 192, width = 256, height = 192 }
-  return assert(LayoutGeometry.subPlacement(envelope, upperRect), "the capture upper pane fits its envelope"),
-    assert(LayoutGeometry.subPlacement(envelope, lowerRect), "the capture lower pane fits its envelope")
-end
 
 local function capturePanePlacements(runtime)
   local measurement = assert(runtime.presentationDisplay, "the capture panes require the measured display")
@@ -176,25 +180,27 @@ local function capturePanePlacements(runtime)
     primary = selection.primary,
     secondary = selection.secondary,
   }
-  local geometry
-  if configuration == "dualDisplay" then
-    geometry = ApplicationLayout.nativeDual(context, CAPTURE_UPPER, CAPTURE_LOWER, {
-      lower = { maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 } },
+  if selection.secondary == nil then
+    local geometry = ApplicationLayout.centered(context, CAPTURE_UPPER)
+    if geometry ~= nil and geometry.placements[CAPTURE_UPPER.id] ~= nil then
+      return geometry.placements[CAPTURE_UPPER.id], nil
+    end
+    local usable = assert(context.primary and context.primary.usableBounds, "the single capture pane requires drawable space")
+    local envelope = LayoutGeometry.centeredFit(usable, 256, 192, {
+      pixelRatio = context.measurement.pixelRatio,
     })
-  elseif configuration == "wide" then
-    geometry = ApplicationLayout.sideBySide(context, CAPTURE_UPPER, CAPTURE_LOWER)
-    if geometry == nil or geometry.placements[CAPTURE_UPPER.id] == nil then
-      return fractionalCapturePair(context, true)
-    end
-  else
-    geometry = ApplicationLayout.stacked(context, CAPTURE_UPPER, CAPTURE_LOWER)
-    if geometry == nil or geometry.placements[CAPTURE_UPPER.id] == nil then
-      return fractionalCapturePair(context, false)
-    end
+    return assert(
+      LayoutGeometry.subPlacement(envelope, { x = 0, y = 0, width = 256, height = 192 }),
+      "the capture upper pane fits its envelope"
+    ), nil
   end
+  local geometry = ApplicationLayout.nativeDual(context, CAPTURE_UPPER, CAPTURE_LOWER, {
+    lower = { maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 } },
+  })
   return assert(geometry.placements[CAPTURE_UPPER.id], "the capture scene needs its upper pane"),
     assert(geometry.placements[CAPTURE_LOWER.id], "the idle background needs its lower pane")
 end
+
 
 local function captureImageData(cacheFs, visual)
   local bytes = assert(cacheFs:read(visual.image), "the compiled capture art is present")
@@ -305,11 +311,7 @@ function T.the_capture_paints_viewfinder_and_idle_lower_screen(scope)
 
       local mainPlacement, lowerPlacement = capturePanePlacements(runtime)
       local mainFrame = assert(mainPlacement.frame, "the main capture pane carries its frame")
-      local lowerFrame = assert(lowerPlacement.frame, "the lower capture pane carries its frame")
-      Assert.isTrue(
-        mainFrame.x ~= lowerFrame.x or mainFrame.y ~= lowerFrame.y,
-        "the capture panes resolve to distinct rects on one display"
-      )
+      Assert.isNil(lowerPlacement, "a single display capture resolves only the top pane")
       local mainChanged, mainTotal = changedInFrame(before, frame, mainPlacement)
       Assert.isTrue(
         mainChanged >= mainTotal * 0.25,
@@ -319,14 +321,24 @@ function T.the_capture_paints_viewfinder_and_idle_lower_screen(scope)
           .. mainTotal
           .. " changed samples"
       )
-      local lowerChanged, lowerTotal = changedInFrame(before, frame, lowerPlacement)
+      local lit, litTotal = litInFrame(frame, mainPlacement)
       Assert.isTrue(
-        lowerChanged >= lowerTotal * 0.25,
-        "the idle choice background replaces the lower field surface, got "
-          .. lowerChanged
+        lit >= litTotal * 0.25,
+        "the capture scene paints lit pixels on the main surface, got "
+          .. lit
           .. "/"
-          .. lowerTotal
-          .. " changed samples"
+          .. litTotal
+          .. " lit samples"
+      )
+      -- The rect the old stacked pair would have given the lower pane:
+      -- on a single display the idle background must NOT paint there.
+      local stackedLower = assert(
+        ApplicationLayout.stacked({
+          measurement = assert(runtime.presentationDisplay),
+          configuration = ApplicationLayout.classify(assert(runtime.presentationDisplay)),
+          primary = assert(ApplicationLayout.selectSurfaces(assert(runtime.presentationDisplay)).primary),
+        }, CAPTURE_UPPER, CAPTURE_LOWER).placements[CAPTURE_LOWER.id],
+        "the stacked lower rect resolves for the negative sampling"
       )
 
       local manifest = PcCache.loadManifest(cacheFs)
@@ -345,11 +357,11 @@ function T.the_capture_paints_viewfinder_and_idle_lower_screen(scope)
           .. " opaque pixels"
       )
       local idleData = captureImageData(cacheFs, capture.idleChoiceBackground)
-      local idleMatched, idleSampled = opaqueMatchFraction(frame, idleData, lowerPlacement)
+      local idleMatched, idleSampled = opaqueMatchFraction(frame, idleData, stackedLower)
       Assert.isTrue(idleSampled >= 500, "the idle background authors opaque pixels, got " .. idleSampled)
       Assert.isTrue(
-        idleMatched >= idleSampled * 0.9,
-        "the idle choice background paints the lower surface, matched "
+        idleMatched < idleSampled * 0.5,
+        "the idle choice background stays off a single display, matched "
           .. idleMatched
           .. "/"
           .. idleSampled

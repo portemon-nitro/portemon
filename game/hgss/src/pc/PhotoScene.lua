@@ -8,6 +8,7 @@ local FieldActorAssetProvider = require("libs.hgss.src.presentation.FieldActorAs
 local FieldActorDraw = require("libs.hgss.src.presentation.FieldActorDraw")
 local FieldCamera = require("libs.hgss.src.field.FieldCamera")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
+local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
 local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 local TimeOfDayProps = require("libs.hgss.src.presentation.TimeOfDayProps")
@@ -277,13 +278,14 @@ local function planSubjects(self)
       orderedIds[#orderedIds + 1] = spriteId
     end
     local height = sampleHeight(terrain, origin, fieldX, fieldZ)
+    local worldX, worldZ = FieldGrid.tileCenterToWorld(fieldX - origin.x, fieldZ - origin.z)
     return {
       actorId = actorId,
       spriteId = spriteId,
       world = {
-        x = fieldX - origin.x + 0.5,
+        x = worldX,
         y = height + FACING_DRAW_OFFSET_Y,
-        z = fieldZ - origin.z + 0.5,
+        z = worldZ,
       },
       facing = "south",
       pose = pose or "idle",
@@ -294,10 +296,11 @@ local function planSubjects(self)
   local playerSprite = avatarSprite(avatars, self.profile.gender, photo.avatarState)
   local player, playerHeight = add(playerSprite, "photo-player", global.x, global.z, photo.avatarState)
   records[#records + 1] = player
+  local anchorX, anchorZ = FieldGrid.tileCenterToWorld(global.x - origin.x, global.z - origin.z)
   self._playerAnchor = {
-    x = global.x - origin.x + 0.5,
+    x = anchorX,
     y = playerHeight,
-    z = global.z - origin.z + 0.5,
+    z = anchorZ,
   }
 
   local monCatalog = assert(self.monCatalog, "photo scene requires the shared MonCatalog")

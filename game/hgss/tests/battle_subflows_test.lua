@@ -467,6 +467,9 @@ function T.bag_pp_serving_selects_its_move_before_sealing()
   Assert.equal(view.focusId, "move:0", "the picker opens on the first move")
 
   drive(flows, { type = "cancel" })
+  for _ = 1, 8 do -- Back waits for the picker Cancel flash to settle
+    flows:tick()
+  end
   Assert.isNil(flows:takeResult(), "Back seals no reply")
   Assert.equal(flows:status().kind, "target", "Back returns to the target list")
 
