@@ -10,6 +10,7 @@
 -- Requires the shared window reference. love.conf runs before main.lua, so the
 -- repo-root package.path it installs is not available yet; the module resolves
 -- through the launch working directory instead.
+local DataRoot = require("app.src.DataRoot")
 local WindowConfig = require("game.src.WindowConfig")
 
 local function isTest()
@@ -25,6 +26,21 @@ function love.conf(t)
   t.identity = "portemon"
   t.version = "11.5"
   t.modules.physics = false
+
+  if DataRoot.redirect() then
+    -- The save directory of this LÖVE state is already fixed: restart before
+    -- a window opens or anything is written.
+    t.modules.audio = false
+    t.modules.joystick = false
+    t.modules.graphics = false
+    t.modules.window = false
+    love.run = function()
+      return function()
+        return "restart"
+      end
+    end
+    return
+  end
 
   if isTest() then
     t.modules.audio = false
