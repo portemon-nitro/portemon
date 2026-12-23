@@ -13,14 +13,17 @@
 -- of the modules under test.
 
 local Assert = require("tests.support.Assert")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
 local PokegearState = require("libs.hgss.src.save.PokegearState")
 local PokegearCalendar = require("game.hgss.src.pokegear.PokegearCalendar")
 local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local RadioProgram = require("game.hgss.src.pokegear.RadioProgram")
+local RadioShellFixture = require("tests.support.PokegearRadioShellFixture")
 local RadioWorldContext = require("game.hgss.src.pokegear.RadioWorldContext")
 local Fixture = require("tests.support.PokegearBroadcastFixture")
+local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local T = {
   metadata = {
@@ -182,16 +185,16 @@ local function checkSelection(box, station, signal, x, y)
   Assert.equal(cursor.y, y, "the cursor keeps its vertical position")
 end
 
--- Drags the cursor to one dial point: press at the cursor, move once,
--- release. The press lands exactly on the cursor so the drag always starts.
+-- Drags the cursor to one dial point through the admitted semantic pad
+-- events: begin at the cursor, move once, release.
 ---@param box table
 ---@param x integer
 ---@param y integer
 local function dragTo(box, x, y)
   local _, _, cursor = selectionOf(box)
-  box.controller:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = cursor.x, y = cursor.y } })
-  box.controller:updateFixed({ { type = "pointer_move", pointerId = "touch:1", x = x, y = y } })
-  box.controller:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = x, y = y } })
+  box.controller:updateFixed({ { type = "radio_tune_begin", x = cursor.x, y = cursor.y } })
+  box.controller:updateFixed({ { type = "radio_tune_move", x = x, y = y } })
+  box.controller:updateFixed({ { type = "radio_tune_end", x = x, y = y } })
 end
 
 ---@param box table
@@ -392,17 +395,17 @@ function T.tests.tuning_selects_source_channels_and_resolves_exact_circular_boun
   hold(walk, "down", 1)
   checkSelection(walk, 255, 0, 179, 102)
 
-  -- Touch drags start only within eight source pixels of the cursor and
-  -- follow only inside the tuning circle; anything else keeps the cursor.
+  -- Semantic pad drags follow only inside the tuning circle; aim outside
+  -- the rim is rejected and keeps the cursor.
   local touch = openController(20, mapFacts(), worldFlags())
-  touch.controller:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = 136, y = 128 } })
-  touch.controller:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = 136, y = 128 } })
+  touch.controller:updateFixed({ { type = "radio_tune_begin", x = 200, y = 100 } })
+  touch.controller:updateFixed({ { type = "radio_tune_end", x = 200, y = 100 } })
   checkSelection(touch, 255, 0, 128, 128)
   dragTo(touch, 135, 128)
   checkSelection(touch, 3, 1, 135, 128)
-  touch.controller:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = 135, y = 128 } })
-  touch.controller:updateFixed({ { type = "pointer_move", pointerId = "touch:1", x = 200, y = 100 } })
-  touch.controller:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = 200, y = 100 } })
+  touch.controller:updateFixed({ { type = "radio_tune_begin", x = 135, y = 128 } })
+  touch.controller:updateFixed({ { type = "radio_tune_move", x = 200, y = 100 } })
+  touch.controller:updateFixed({ { type = "radio_tune_end", x = 200, y = 100 } })
   checkSelection(touch, 3, 1, 135, 128)
 
   -- Station lifecycle on a fresh tuner. The remembered cursor is not a
@@ -484,11 +487,331 @@ function T.tests.radio_card_plays_its_source_tones()
   live.controller:updateFixed({ { type = "navigate", direction = "up" } })
   Assert.equal(#effects, walked, "walking the dial plays no card tone")
   local cursor = live.controller:status().cursor
-  live.controller:updateFixed({ { type = "pointer_down", pointerId = "t", x = cursor.x, y = cursor.y } })
+  live.controller:updateFixed({ { type = "radio_tune_begin", x = cursor.x, y = cursor.y } })
   Assert.equal(effects[#effects], "SEQ_SE_GS_GEARCURSOR", "touching the tuner plays the cursor tone")
-  live.controller:updateFixed({ { type = "pointer_up", pointerId = "t", x = cursor.x, y = cursor.y } })
+  live.controller:updateFixed({ { type = "radio_tune_end", x = cursor.x, y = cursor.y } })
   Assert.equal(#effects, walked + 1, "releasing the drag plays nothing further")
   live.controller:dispose()
+end
+
+-- Production shell pointer, focus, and persistence checks for the radio
+-- card: the real composed shell and its admitted interaction route host
+-- coordinates through the fractional placement, keep one gesture owner
+-- across the strip and child surface, cancel held drags on host/child
+-- cancellation, and serialize only integral legal tuner positions.
+---@param facts table
+---@return table box, table pool, table shell
+local function openRadioShell(facts)
+  local manifest = RadioShellFixture.validatedManifest()
+  local pool = SharedImagePoolFake.new()
+  local box = RadioShellFixture.compose({
+    manifest = manifest,
+    pool = pool,
+    facts = facts,
+    skin = 0,
+    lastApp = "radio",
+    radioCursor = { x = 112, y = 76 },
+  })
+  local shell = box.bundle.screenFactory({ kind = "browse" })
+  for _ = 1, 60 do
+    if pool:stats().outstandingLeases > 0 then
+      break
+    end
+    shell:updateFixed({})
+  end
+  return box, pool, shell
+end
+
+---@param shell table
+---@return table placement
+local function controlsPlacement(shell)
+  for _ = 1, 60 do
+    local status = shell:status()
+    local plan = status.presentation
+    if plan ~= nil then
+      for _, pane in ipairs(assert(plan.panes, "the shell plan publishes its panes")) do
+        if pane.id == "controls" and pane.placement ~= nil then
+          return pane.placement
+        end
+      end
+    end
+    if status.transition ~= nil or plan ~= nil then
+      shell:updateFixed({})
+    end
+  end
+  error("the shell never published its controls pane placement", 0)
+end
+
+---@param placement table
+---@param sourceX number
+---@param sourceY number
+---@return number x
+---@return number y
+local function hostPoint(placement, sourceX, sourceY)
+  local frame = assert(placement.frame, "the pane placement carries its frame")
+  local scale = assert(placement.scale, "the pane placement carries its scale")
+  local origin = placement.origin or frame
+  return origin.x + sourceX * scale, origin.y + sourceY * scale
+end
+
+---@param shell table
+---@param sourceX number
+---@param sourceY number
+---@param pointerId string?
+local function tapSource(shell, sourceX, sourceY, pointerId)
+  local pointer = pointerId or "touch:1"
+  local placement = controlsPlacement(shell)
+  local x, y = hostPoint(placement, sourceX, sourceY)
+  shell:updateFixed({ { type = "pointer_down", pointerId = pointer, x = x, y = y } })
+  shell:updateFixed({ { type = "pointer_up", pointerId = pointer, x = x, y = y } })
+end
+
+---@param shell table
+---@param label string
+local function enterRadio(shell, label)
+  for _ = 1, 30 do
+    if shell:status().entered then
+      return
+    end
+    shell:updateFixed({ { type = "confirm" } })
+    shell:updateFixed({})
+  end
+  Assert.isTrue(shell:status().entered, label .. " confirm enters the focused card")
+end
+
+---@param status table
+---@return table?
+local function findDragTarget(status)
+  local seen = {}
+  local found = nil
+  local function walk(value, depth)
+    if found ~= nil or type(value) ~= "table" or seen[value] or depth > 12 then
+      return
+    end
+    seen[value] = true
+    if MenuSurface.isPlan(value) then
+      for _, target in ipairs(MenuSurface.targets(value)) do
+        if target.touchable == true and target.gesture == "drag" then
+          found = target
+          return
+        end
+      end
+      return
+    end
+    for _, child in pairs(value) do
+      walk(child, depth + 1)
+    end
+  end
+  walk(status, 0)
+  return found
+end
+
+---@param status table
+---@param placement table
+---@return number downX
+---@return number downY
+---@return number moveX
+---@return number moveY
+local function dragPoints(status, placement)
+  local target = findDragTarget(status)
+  if target ~= nil then
+    local rect = assert(target.hitRect or target.dropRect, "the tuned drag control carries admitted geometry")
+    local startX, startY = hostPoint(placement, rect.x + rect.width / 2, rect.y + rect.height / 2)
+    local endX, endY = hostPoint(placement, rect.x + rect.width * 0.2, rect.y + rect.height * 0.8)
+    return startX, startY, endX, endY
+  end
+  local cursor = assert(status.child.cursor, "the radio card publishes its cursor")
+  local startX, startY = hostPoint(placement, cursor.x, cursor.y)
+  local endX, endY = hostPoint(placement, 152, 76)
+  return startX, startY, endX, endY
+end
+
+---@param cursor table
+local function assertLegalCursor(cursor)
+  Assert.isTrue(cursor.x % 1 == 0 and cursor.y % 1 == 0, "the tuner cursor stays integral")
+  local dx, dy = cursor.x - 128, cursor.y - 92
+  Assert.isTrue(dx * dx + dy * dy <= 52 * 52, "the tuner cursor stays inside the dial rim")
+end
+
+function T.tests.fractional_host_drag_keeps_integral_cursor_and_crossing_strip_never_selects_tab()
+  local _, pool, shell = openRadioShell(RadioShellFixture.displayFacts(400, 150))
+  enterRadio(shell, "fractional host")
+  local placement = controlsPlacement(shell)
+  Assert.isTrue(math.abs(placement.scale - 1) > 0.0001, "the fractional host placement scales the surface")
+
+  local status = shell:status()
+  local startX, startY, endX, endY = dragPoints(status, placement)
+  local initialCursor = assert(status.child.cursor, "radio shell publishes its saved cursor")
+  shell:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = startX, y = startY } })
+  shell:updateFixed({ { type = "pointer_move", pointerId = "touch:1", x = endX, y = endY } })
+  shell:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = endX, y = endY } })
+  local dragged = shell:status()
+  Assert.equal(dragged.tab, "radio", "a host drag keeps the radio card active")
+  local cursor = assert(dragged.child.cursor, "the dragged radio card publishes its cursor")
+  assertLegalCursor(cursor)
+  Assert.isTrue(cursor.x ~= initialCursor.x or cursor.y ~= initialCursor.y, "host drag updates the tuner cursor")
+
+  -- A drag entering the strip and releasing over the setup slot stays with
+  -- the drag owner and never switches tabs.
+  local current = shell:status()
+  local downX, downY = dragPoints(current, placement)
+  local stripX, stripY = hostPoint(placement, 32, 176)
+  shell:updateFixed({ { type = "pointer_down", pointerId = "touch:2", x = downX, y = downY } })
+  shell:updateFixed({ { type = "pointer_move", pointerId = "touch:2", x = stripX, y = stripY } })
+  shell:updateFixed({ { type = "pointer_up", pointerId = "touch:2", x = stripX, y = stripY } })
+  Assert.equal(shell:status().tab, "radio", "releasing a tuner drag over the strip never selects a tab")
+  Assert.isTrue(shell:status().entered, "the radio card stays entered after a crossing release")
+
+  -- A second pointer id cannot move or end the held gesture; the matching
+  -- id still owns it.
+  local moveX, moveY = dragPoints(shell:status(), placement)
+  shell:updateFixed({ { type = "pointer_down", pointerId = "touch:3", x = moveX, y = moveY } })
+  local heldCursor = shell:status().child.cursor
+  shell:updateFixed({ { type = "pointer_move", pointerId = "touch:4", x = stripX, y = stripY } })
+  shell:updateFixed({ { type = "pointer_up", pointerId = "touch:4", x = stripX, y = stripY } })
+  Assert.equal(shell:status().tab, "radio", "a mismatched pointer release never selects the strip")
+  local afterMismatch = shell:status().child.cursor
+  Assert.equal(afterMismatch.x, heldCursor.x, "a mismatched pointer move leaves the tuner cursor unchanged")
+  Assert.equal(afterMismatch.y, heldCursor.y, "a mismatched pointer move leaves the tuner cursor unchanged")
+  shell:updateFixed({ { type = "pointer_up", pointerId = "touch:3", x = moveX, y = moveY } })
+  assertLegalCursor(shell:status().child.cursor)
+
+  -- A matched strip press and release still selects its tab.
+  tapSource(shell, 32, 176, "strip:matched")
+  Assert.equal(shell:status().tab, "configure", "a matched strip press and release selects setup")
+  tapSource(shell, 80, 176, "strip:matched")
+  Assert.equal(shell:status().tab, "radio", "a matched strip press and release returns to radio")
+  shell:dispose()
+  pool:dispose()
+end
+
+function T.tests.pointer_cancel_clears_held_drag_and_ignores_stale_move_and_up()
+  local _, pool, shell = openRadioShell(RadioShellFixture.displayFacts(400, 150))
+  enterRadio(shell, "cancel host")
+  local placement = controlsPlacement(shell)
+  local status = shell:status()
+  local downX, downY, moveX, moveY = dragPoints(status, placement)
+  local staleX, staleY = hostPoint(placement, 96, 108)
+
+  shell:updateFixed({ { type = "pointer_down", pointerId = "touch:7", x = downX, y = downY } })
+  shell:updateFixed({ { type = "pointer_move", pointerId = "touch:7", x = moveX, y = moveY } })
+  local beforeCancel = assert(shell:status().child.cursor, "the drag publishes its cursor before cancellation")
+  shell:updateFixed({ { type = "pointer_cancel", pointerId = "touch:7" } })
+  local cancelled = assert(shell:status().child.cursor, "cancellation keeps a coherent cursor")
+  Assert.equal(cancelled.x, beforeCancel.x, "host pointer cancellation keeps the cursor position")
+  Assert.equal(cancelled.y, beforeCancel.y, "host pointer cancellation keeps the cursor position")
+  shell:updateFixed({ { type = "pointer_move", pointerId = "touch:7", x = staleX, y = staleY } })
+  shell:updateFixed({ { type = "pointer_up", pointerId = "touch:7", x = staleX, y = staleY } })
+  local afterStale = assert(shell:status().child.cursor, "the cancelled drag publishes its cursor")
+  Assert.equal(afterStale.x, cancelled.x, "stale move after cancellation never tunes")
+  Assert.equal(afterStale.y, cancelled.y, "stale move after cancellation never tunes")
+  Assert.equal(shell:status().tab, "radio", "cancelled drag never crosses into the strip")
+  assertLegalCursor(afterStale)
+
+  -- Capture clearing on focus loss also ends the child drag before any
+  -- stale release can act.
+  local freshDownX, freshDownY, freshMoveX, freshMoveY = dragPoints(shell:status(), placement)
+  shell:updateFixed({ { type = "pointer_down", pointerId = "touch:8", x = freshDownX, y = freshDownY } })
+  shell:updateFixed({ { type = "pointer_move", pointerId = "touch:8", x = freshMoveX, y = freshMoveY } })
+  local beforeBlur = assert(shell:status().child.cursor, "focus loss starts from a held drag")
+  shell:cancelPointerCapture()
+  shell:updateFixed({ { type = "pointer_move", pointerId = "touch:8", x = staleX, y = staleY } })
+  shell:updateFixed({ { type = "pointer_up", pointerId = "touch:8", x = staleX, y = staleY } })
+  local afterBlur = assert(shell:status().child.cursor, "focus loss keeps the cursor")
+  Assert.equal(afterBlur.x, beforeBlur.x, "stale move after focus loss never tunes")
+  Assert.equal(afterBlur.y, beforeBlur.y, "stale move after focus loss never tunes")
+  shell:dispose()
+  pool:dispose()
+end
+
+function T.tests.keyboard_preset_back_and_saved_cursor_round_trip()
+  local box, pool, shell = openRadioShell(RadioShellFixture.displayFacts(512, 192))
+  enterRadio(shell, "keyboard radio")
+  local entered = shell:status()
+  Assert.equal(entered.child.station, 255, "entering the card performs no duplicate preset command")
+  shell:updateFixed({ { type = "confirm" } })
+  local tuned = shell:status()
+  Assert.equal(tuned.child.station, 0, "controller confirm selects the next preset")
+  Assert.equal(tuned.child.signal, 2, "the selected preset reads clear reception")
+  Assert.equal(tuned.child.program.show, "radio.music", "the preset starts its scheduled show")
+  shell:updateFixed({ { type = "cancel" } })
+  Assert.isFalse(shell:status().entered, "back returns focus to the strip")
+  Assert.equal(shell:status().child.station, 0, "back keeps the running station")
+  Assert.equal(shell:status().child.program.show, "radio.music", "back keeps the running show")
+  shell:updateFixed({ { type = "confirm" } })
+  Assert.isTrue(shell:status().entered, "confirm re-enters the radio card")
+  Assert.equal(shell:status().child.station, 0, "re-entering performs no duplicate preset command")
+  shell:updateFixed({ { type = "confirm" } })
+  Assert.equal(shell:status().child.station, 1, "the next preset tunes the talk station")
+  local selected = assert(shell:status().child.cursor, "the selected preset publishes its cursor")
+  assertLegalCursor(selected)
+
+  tapSource(shell, 32, 176, "strip:matched")
+  Assert.equal(shell:status().tab, "configure", "a matched strip tap switches to setup")
+  tapSource(shell, 80, 176, "strip:matched")
+  Assert.equal(shell:status().tab, "radio", "a matched strip tap returns to radio")
+  local finalCursor = assert(shell:status().child.cursor, "returning to radio restores the saved cursor")
+  Assert.deepEqual(finalCursor, selected, "switching cards keeps the saved cursor")
+  shell:dispose()
+  local persisted = assert(box.state:readPreferences().radioCursor, "unloading persists the tuner cursor")
+  Assert.deepEqual(
+    persisted,
+    { x = finalCursor.x, y = finalCursor.y },
+    "the saved tuner cursor keeps the integral selection"
+  )
+  local restored = PokegearState.restore(box.state:capture(), { catalog = box.catalog })
+  Assert.deepEqual(
+    restored:readPreferences().radioCursor,
+    persisted,
+    "a strict save/restore round trip retains the tuner cursor"
+  )
+  local restoredBox = RadioShellFixture.compose({
+    manifest = box.manifest,
+    pool = pool,
+    facts = RadioShellFixture.displayFacts(512, 192),
+    state = restored,
+  })
+  local reopened = restoredBox.bundle.screenFactory({ kind = "browse" })
+  for _ = 1, 60 do
+    if pool:stats().outstandingLeases > 0 then
+      break
+    end
+    reopened:updateFixed({})
+  end
+  local reopenedCursor = assert(reopened:status().child.cursor, "reopening restores the tuner cursor")
+  Assert.deepEqual(reopenedCursor, persisted, "reopening restores the saved integral cursor")
+  Assert.equal(reopened:status().child.station, 255, "reopening starts untuned until input")
+  reopened:dispose()
+  pool:dispose()
+end
+
+function T.tests.unregistered_radio_stays_unavailable_in_the_production_shell()
+  local manifest = RadioShellFixture.validatedManifest()
+  local pool = SharedImagePoolFake.new()
+  local box = RadioShellFixture.compose({
+    manifest = manifest,
+    pool = pool,
+    facts = RadioShellFixture.displayFacts(512, 192),
+    skin = 0,
+    lastApp = "configure",
+    radioRegistered = false,
+  })
+  local shell = box.bundle.screenFactory({ kind = "browse" })
+  for _ = 1, 60 do
+    if pool:stats().outstandingLeases > 0 then
+      break
+    end
+    shell:updateFixed({})
+  end
+  Assert.equal(shell:status().tab, "configure", "an unavailable remembered radio falls back to setup")
+  local placement = controlsPlacement(shell)
+  local hostX, hostY = hostPoint(placement, 80, 176)
+  shell:updateFixed({ { type = "pointer_down", pointerId = "touch:locked", x = hostX, y = hostY } })
+  shell:updateFixed({ { type = "pointer_up", pointerId = "touch:locked", x = hostX, y = hostY } })
+  Assert.equal(shell:status().tab, "configure", "tapping the locked radio slot keeps the current card")
+  Assert.isNil(findDragTarget(shell:status()), "an unregistered radio publishes no tuner controls")
+  shell:dispose()
+  pool:dispose()
 end
 
 return T

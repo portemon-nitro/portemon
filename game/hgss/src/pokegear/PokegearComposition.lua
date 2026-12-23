@@ -17,6 +17,7 @@
 local Errors = require("libs.errors.src.Errors")
 local ScriptErrors = require("libs.script.src.errors")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
+local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
 local ScriptIdentity = require("libs.assets.src.ScriptIdentity")
 
 ---@class PokegearCompositionBundle
@@ -1208,7 +1209,11 @@ function PokegearComposition.compose(runtime, owners)
       assert(type(request) == "table", "word edits open through their typed request")
       return EasyChatComposition.open(runtime, request)
     end
-    return PokegearScreenState.new({
+    local imageScope = nil
+    if runtime.imageAssets ~= nil then
+      imageScope = MenuImageScope.new(runtime.imageAssets)
+    end
+    local okScreen, screen = pcall(PokegearScreenState.new, {
       state = state,
       assets = assets,
       clock = clock,
@@ -1219,7 +1224,20 @@ function PokegearComposition.compose(runtime, owners)
       measureDisplay = measurePresentationDisplay,
       signal = outgoingCallSignal(),
       openEasyChat = openEasyChat,
+      imageScope = imageScope,
     })
+    if not okScreen then
+      if imageScope ~= nil then
+        local released, failure = pcall(imageScope.release, imageScope)
+        if not released then
+          error(tostring(screen) .. "; image scope release: " .. tostring(failure), 0)
+        elseif failure ~= nil then
+          error(tostring(screen) .. "; image scope release: " .. tostring(failure), 0)
+        end
+      end
+      error(screen, 0)
+    end
+    return screen
   end
 
   local function dispose()

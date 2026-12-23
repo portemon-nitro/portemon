@@ -7,6 +7,7 @@
 -- no love globals, the host graphics namespace arrives through resources.
 
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local PokegearAtlas = require("libs.hgss.src.presentation.PokegearAtlas")
 local PokegearConfigureRenderer = require("libs.hgss.src.presentation.PokegearConfigureRenderer")
 local PokegearPhoneRenderer = require("libs.hgss.src.presentation.PokegearPhoneRenderer")
@@ -210,6 +211,90 @@ local function drawStrip(graphics, images, content, view)
   end
 end
 
+-- Draws one admitted radio paint layer from the shared menu surface plan
+-- using the borrowed prepared image map: supplied planes paint through
+-- the existing pooled-lease adapter, text through the shared field text
+-- renderer, and fills through the host graphics primitive. Ops stay
+-- read-only and no resource is requested or allocated.
+---@param graphics love.graphics
+---@param images table<string, unknown>
+---@param textRenderer table<string, unknown>?
+---@param surface MenuSurface.Plan
+---@param layer string
+local function drawRadioLayer(graphics, images, textRenderer, surface, layer)
+  local function clipped(op, draw)
+    if op.clip ~= nil then
+      LogicalSurface.clip(graphics, op.clip, draw)
+    else
+      draw()
+    end
+  end
+  local function drawImage(op)
+    local visual = assert(op.visual, "radio image operations carry their prepared visual")
+    local lease = images[visual.image]
+    assert(lease ~= nil, "the radio render needs its prepared image " .. tostring(visual.image))
+    local anchor = assert(op.anchor, "radio image operations carry their anchor")
+    graphics.setColor(1, 1, 1, 1)
+    lease:draw(graphics, anchor.x + visual.offsetX, anchor.y + visual.offsetY)
+  end
+  local function drawFill(op)
+    local rect = assert(op.rect, "radio fill operations carry their rectangle")
+    local color = assert(op.color, "radio fill operations carry their color")
+    graphics.setColor(color.r, color.g, color.b, color.a)
+    graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
+  end
+  local function drawText(op)
+    if textRenderer == nil then
+      return
+    end
+    local value = op.value
+    assert(type(value) == "string", "radio text values are readable strings")
+    local placement = assert(op.placement, "radio text operations carry their placement")
+    local x, y
+    if placement.mode == "box" then
+      local box = assert(placement.box, "box text placement carries its box")
+      x = box.x + box.textX
+      y = box.y + box.textY
+    else
+      local at = assert(placement.at, "point text placement carries its anchor")
+      x = at.x
+      y = at.y
+    end
+    if placement.alignment == "center" or placement.alignment == "right" then
+      if type(textRenderer.textWidth) == "function" then
+        local measured = textRenderer:textWidth(value)
+        x = MenuSurface.alignedTextX(placement, measured, math.floor)
+      end
+    end
+    if type(textRenderer.drawText) == "function" then
+      graphics.setColor(1, 1, 1, 1)
+      textRenderer:drawText(value, x, y)
+    end
+  end
+  local function drawImageOp(op)
+    clipped(op, function()
+      drawImage(op)
+    end)
+  end
+  local function drawFillOp(op)
+    clipped(op, function()
+      drawFill(op)
+    end)
+  end
+  local function drawTextOp(op)
+    clipped(op, function()
+      drawText(op)
+    end)
+  end
+  local sink = {
+    image = drawImageOp,
+    fill = drawFillOp,
+    text = drawTextOp,
+  }
+  MenuSurface.emitTrusted(surface, layer, sink)
+  graphics.setColor(1, 1, 1, 1)
+end
+
 -- The active child inside the controls pane: the setup card through its
 -- exact frame renderer, every other card as its resolved compiled plane
 -- beneath the shared strip.
@@ -234,6 +319,11 @@ local function drawChild(graphics, images, text, nameText, content, view)
     )
     return
   end
+  if tab == "radio" then
+    local surface = assert(content.menuSurface, "the radio render needs its admitted menu surface")
+    drawRadioLayer(graphics, images, text, surface --[[@as MenuSurface.Plan]], "radioControls")
+    return
+  end
   local presentation = child ~= nil and type(child) == "table" and child.presentation or nil
   if
     type(presentation) == "table" and type((presentation --[[@as table<string, unknown>]]).render) == "function"
@@ -247,17 +337,6 @@ local function drawChild(graphics, images, text, nameText, content, view)
       view
     )
     return
-  end
-  local visuals = content.childVisuals
-  local path = type(visuals) == "table" and visuals[
-    tab --[[@as string]]
-  ]
-  if type(path) == "string" then
-    local lease = images[path]
-    if lease ~= nil then
-      graphics.setColor(1, 1, 1, 1)
-      lease:draw(graphics, 0, 0)
-    end
   end
 end
 
@@ -291,17 +370,28 @@ function PokegearRenderer.draw(resources, view, plan)
     LogicalSurface.draw(graphics, placement --[[@as LayoutGeometry.Placement]], function()
       drawPrepared(graphics, images --[[@as table<string, unknown>]], content.shellInformation, "shell information")
       local child = view.child
-      local published = type(child) == "table" and (child --[[@as table<string, unknown>]]).presentation or nil
-      local renderInformation = type(published) == "table"
-          and (published --[[@as table<string, unknown>]]).renderInformation
-        or nil
-      if type(renderInformation) == "function" then
-        (renderInformation --[[@as fun(resources: table, child: table, plan: table, shell: table)]])({
-          graphics = graphics,
-          images = images,
-          textRenderer = text,
-          phoneNameTextRenderer = phoneNameText,
-        }, child --[[@as table<string, unknown>]], published --[[@as table<string, unknown>]], view)
+      if view.tab == "radio" then
+        local surface = assert(content.menuSurface, "the radio render needs its admitted menu surface")
+        drawRadioLayer(
+          graphics,
+          images --[[@as table<string, unknown>]],
+          text,
+          surface --[[@as MenuSurface.Plan]],
+          "radioInformation"
+        )
+      else
+        local published = type(child) == "table" and (child --[[@as table<string, unknown>]]).presentation or nil
+        local renderInformation = type(published) == "table"
+            and (published --[[@as table<string, unknown>]]).renderInformation
+          or nil
+        if type(renderInformation) == "function" then
+          (renderInformation --[[@as fun(resources: table, child: table, plan: table, shell: table)]])({
+            graphics = graphics,
+            images = images,
+            textRenderer = text,
+            phoneNameTextRenderer = phoneNameText,
+          }, child --[[@as table<string, unknown>]], published --[[@as table<string, unknown>]], view)
+        end
       end
       local clock = view.clock
       local sprites = content.clockSprites

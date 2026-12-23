@@ -240,16 +240,16 @@ local function checkSelection(box, station, signal, x, y)
   Assert.equal(cursor.y, y, "the cursor keeps its vertical position")
 end
 
--- Drags the cursor to one dial point: press at the cursor, move once,
--- release. The press lands exactly on the cursor so the drag always starts.
+-- Drags the cursor to one dial point through the admitted semantic pad
+-- events: begin at the cursor, move once, release.
 ---@param box table
 ---@param x integer
 ---@param y integer
 local function dragTo(box, x, y)
   local _, _, cursor = selectionOf(box)
-  box.controller:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = cursor.x, y = cursor.y } })
-  box.controller:updateFixed({ { type = "pointer_move", pointerId = "touch:1", x = x, y = y } })
-  box.controller:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = x, y = y } })
+  box.controller:updateFixed({ { type = "radio_tune_begin", x = cursor.x, y = cursor.y } })
+  box.controller:updateFixed({ { type = "radio_tune_move", x = x, y = y } })
+  box.controller:updateFixed({ { type = "radio_tune_end", x = x, y = y } })
 end
 
 function T.tests.tuned_music_tracks_resolve_their_gameplay_effect()

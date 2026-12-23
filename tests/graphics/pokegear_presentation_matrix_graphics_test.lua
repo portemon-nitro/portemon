@@ -11,12 +11,16 @@
 local Assert = require("tests.support.Assert")
 local StubLease = require("tests.support.StubLease")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
+local FieldState = require("game.hgss.src.field.FieldState")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local LocalClock = require("game.src.LocalClock")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
 local PokegearState = require("libs.hgss.src.save.PokegearState")
+local RadioShellFixture = require("tests.support.PokegearRadioShellFixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
+local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local T = {}
 
@@ -227,6 +231,18 @@ local function stubSiblings(log)
         assert(type(mapped) == "table", "card input must be an event list")
       end
       function child:status()
+        if tab == "radio" then
+          return {
+            open = true,
+            tab = tab,
+            busy = false,
+            dismissible = true,
+            station = 255,
+            signal = 0,
+            cursor = { x = 128, y = 128 },
+            program = nil,
+          }
+        end
         return { open = true, tab = tab, busy = false, dismissible = true }
       end
       function child:takeResult()
@@ -594,6 +610,270 @@ function T.drawn_plan_paints_opaque_source_content(scope)
     end
     Assert.isTrue(opaque > 0, named.kind .. " must paint opaque source content")
   end
+end
+
+local PREPARED_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
+
+---@param scope table
+---@param manifest table
+---@return table pool
+local function stagedPreparedPool(scope, manifest)
+  local inner = SharedImagePoolFake.new()
+  local seed = 0
+  for path, visual in pairs(collectVisuals(manifest)) do
+    seed = seed + 1
+    local image = solidImage(scope, visual.width, visual.height, seed)
+    inner:seedPhysical(path, PREPARED_SAMPLER, {
+      image = image,
+      width = visual.width,
+      height = visual.height,
+      kind = "rgba8",
+    })
+  end
+  local pool = {
+    inner = inner,
+    blocked = true,
+    requests = 0,
+    polls = 0,
+    acquires = 0,
+    cancels = 0,
+    releases = 0,
+    tokenPath = {},
+  }
+  function pool:request(path, sampler, priority)
+    self.requests = self.requests + 1
+    local token = inner:request(path, sampler, priority)
+    self.tokenPath[token] = path
+    return token
+  end
+  function pool:poll(token)
+    self.polls = self.polls + 1
+    if self.blocked then
+      return "pending"
+    end
+    return inner:poll(token)
+  end
+  function pool:acquire(token)
+    self.acquires = self.acquires + 1
+    self.tokenPath[token] = nil
+    return inner:acquire(token)
+  end
+  function pool:cancel(token)
+    self.cancels = self.cancels + 1
+    self.tokenPath[token] = nil
+    return inner:cancel(token)
+  end
+  function pool:release(lease)
+    self.releases = self.releases + 1
+    return inner:release(lease)
+  end
+  function pool:stats()
+    return inner:stats()
+  end
+  function pool:dispose()
+    return inner:dispose()
+  end
+  return pool
+end
+
+---@param status table
+---@return MenuSurface.Plan?
+local function findSurfacePlan(status)
+  local seen = {}
+  local found = nil
+  local function walk(value, depth)
+    if found ~= nil or type(value) ~= "table" or seen[value] or depth > 12 then
+      return
+    end
+    seen[value] = true
+    if MenuSurface.isPlan(value) then
+      found = value
+      return
+    end
+    for _, child in pairs(value) do
+      walk(child, depth + 1)
+    end
+  end
+  walk(status, 0)
+  return found
+end
+
+---@param scope table
+---@param painter table
+---@param status table
+---@param text table
+---@param width integer
+---@param height integer
+---@return table data
+local function drawFieldApplication(scope, painter, status, text, width, height)
+  local canvas = scope:own(love.graphics.newCanvas(width, height))
+  love.graphics.setCanvas(canvas)
+  love.graphics.clear(0, 0, 0, 0)
+  love.graphics.setColor(1, 1, 1, 1)
+  local ok, err = pcall(FieldState._drawPokegearApplication, painter, {
+    graphics = love.graphics,
+    textRenderer = text,
+    windowRenderer = {
+      drawApplicationFrame = function() end,
+    },
+    applicationFrameIndex = 0,
+  }, status)
+  love.graphics.setCanvas()
+  if not ok then
+    error(err, 0)
+  end
+  return scope:own(canvas:newImageData())
+end
+
+---@param data table
+---@param frame table
+---@return integer opaque
+local function opaquePixels(data, frame)
+  local opaque = 0
+  local x0 = math.max(0, math.floor(frame.x))
+  local y0 = math.max(0, math.floor(frame.y))
+  local x1 = math.min(data:getWidth() - 1, math.ceil(frame.x + frame.width) - 1)
+  local y1 = math.min(data:getHeight() - 1, math.ceil(frame.y + frame.height) - 1)
+  for y = y0, y1 do
+    for x = x0, x1 do
+      local _, _, _, alpha = data:getPixel(x, y)
+      if alpha > 0.5 then
+        opaque = opaque + 1
+      end
+    end
+  end
+  return opaque
+end
+
+-- The normal field painter consumes the shell's committed image bundle:
+-- while the first generation is pending the painter requests and polls
+-- nothing, after commit it paints both panes without acquiring or sleeping,
+-- and a real sibling setup tab paints through the same committed pipeline.
+function T.real_radio_shell_draws_committed_resources_through_the_field_painter(scope)
+  local manifest = RadioShellFixture.validatedManifest()
+  local pool = stagedPreparedPool(scope, manifest)
+  local box = RadioShellFixture.compose({
+    manifest = manifest,
+    pool = pool,
+    facts = RadioShellFixture.displayFacts(512, 192),
+    skin = 0,
+    lastApp = "radio",
+  })
+  local shell = box.bundle.screenFactory({ kind = "browse" })
+  for _ = 1, 30 do
+    shell:updateFixed({})
+  end
+  Assert.isTrue(pool.requests > 0, "opening the shell enrolls its active image demand before any paint")
+  Assert.equal(pool.acquires, 0, "withheld images keep the first shell generation pending")
+  Assert.isFalse(shell:status().entered, "pending first open gates semantic entry")
+
+  local text = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
+  local painter = setmetatable({ runtime = box.runtime }, { __index = FieldState })
+  local pendingStatus = shell:status()
+  local requestsBeforePendingDraw = pool.requests
+  local pollsBeforePendingDraw = pool.polls
+  local acquiresBeforePendingDraw = pool.acquires
+  local sleeps = 0
+  local hostTimer = love.timer
+  local originalSleep = hostTimer.sleep
+  hostTimer.sleep = function(seconds)
+    sleeps = sleeps + 1
+    return originalSleep(seconds)
+  end
+  local pendingOk, pendingErr = pcall(function()
+    if pendingStatus.presentation ~= nil then
+      drawFieldApplication(scope, painter, pendingStatus, text, 512, 192)
+    end
+  end)
+  hostTimer.sleep = originalSleep
+  if not pendingOk then
+    error(pendingErr, 0)
+  end
+  Assert.equal(pool.requests, requestsBeforePendingDraw, "painting a pending shell requests no images")
+  Assert.equal(pool.polls, pollsBeforePendingDraw, "painting a pending shell polls no images")
+  Assert.equal(pool.acquires, acquiresBeforePendingDraw, "painting a pending shell borrows no images")
+  Assert.equal(sleeps, 0, "painting a pending shell never sleeps")
+
+  pool.blocked = false
+  for _ = 1, 90 do
+    shell:updateFixed({})
+    local status = shell:status()
+    if pool:stats().outstandingLeases > 0 and findSurfacePlan(status) ~= nil then
+      break
+    end
+  end
+  local committed = shell:status()
+  Assert.isTrue(pool:stats().outstandingLeases > 0, "prepared active visuals commit before drawing")
+  Assert.notNil(findSurfacePlan(committed), "the committed radio generation publishes its admitted surface")
+
+  local requestsBeforeDraw = pool.requests
+  local pollsBeforeDraw = pool.polls
+  local acquiresBeforeDraw = pool.acquires
+  local releasesBeforeDraw = pool.releases
+  local leasesBeforeDraw = pool:stats().outstandingLeases
+  sleeps = 0
+  hostTimer.sleep = function(seconds)
+    sleeps = sleeps + 1
+    return originalSleep(seconds)
+  end
+  local drawOk, drawn = pcall(function()
+    return drawFieldApplication(scope, painter, committed, text, 512, 192)
+  end)
+  hostTimer.sleep = originalSleep
+  if not drawOk then
+    error(drawn, 0)
+  end
+  Assert.equal(pool.requests, requestsBeforeDraw, "the field painter requests no image while drawing")
+  Assert.equal(pool.polls, pollsBeforeDraw, "the field painter polls no image while drawing")
+  Assert.equal(pool.acquires, acquiresBeforeDraw, "the field painter borrows no image while drawing")
+  Assert.equal(pool.releases, releasesBeforeDraw, "the field painter releases no committed borrow")
+  Assert.equal(pool:stats().outstandingLeases, leasesBeforeDraw, "drawing leaves the committed borrow census unchanged")
+  Assert.equal(sleeps, 0, "the field painter never sleeps while drawing")
+  local infoFrame = assert(findPane(committed, "information").placement.frame, "information pane has a frame")
+  local controlsFrame = assert(findPane(committed, "controls").placement.frame, "controls pane has a frame")
+  Assert.isTrue(opaquePixels(drawn, infoFrame) > 100, "the field painter paints the information pane")
+  Assert.isTrue(opaquePixels(drawn, controlsFrame) > 100, "the field painter paints the controls pane")
+
+  -- A real sibling setup tab prepares through the same shell scope and
+  -- paints through the same normal field painter without draw acquisition.
+  local controlsPlacement = assert(findPane(shell:status(), "controls").placement, "controls pane is placed")
+  local slotX, slotY = toHost(controlsPlacement, 32, 176)
+  shell:updateFixed({ { type = "pointer_down", pointerId = "strip:1", x = slotX, y = slotY } })
+  shell:updateFixed({ { type = "pointer_up", pointerId = "strip:1", x = slotX, y = slotY } })
+  for _ = 1, 60 do
+    shell:updateFixed({})
+    local status = shell:status()
+    if status.tab == "configure" and pool:stats().outstandingLeases > 0 and findSurfacePlan(status) ~= nil then
+      break
+    end
+  end
+  local sibling = shell:status()
+  Assert.equal(sibling.tab, "configure", "the sibling setup tab commits through the shell")
+  local siblingRequests = pool.requests
+  local siblingPolls = pool.polls
+  local siblingAcquires = pool.acquires
+  sleeps = 0
+  hostTimer.sleep = function(seconds)
+    sleeps = sleeps + 1
+    return originalSleep(seconds)
+  end
+  local siblingOk, siblingDraw = pcall(function()
+    return drawFieldApplication(scope, painter, sibling, text, 512, 192)
+  end)
+  hostTimer.sleep = originalSleep
+  if not siblingOk then
+    error(siblingDraw, 0)
+  end
+  Assert.equal(pool.requests, siblingRequests, "the sibling draw requests no images")
+  Assert.equal(pool.polls, siblingPolls, "the sibling draw polls no images")
+  Assert.equal(pool.acquires, siblingAcquires, "the sibling draw borrows no images")
+  Assert.equal(sleeps, 0, "the sibling draw never sleeps")
+  local siblingControls = assert(findPane(sibling, "controls").placement.frame, "sibling controls pane has a frame")
+  Assert.isTrue(opaquePixels(siblingDraw, siblingControls) > 100, "the sibling setup card paints its pane")
+
+  shell:dispose()
+  Assert.equal(pool:stats().outstandingLeases, 0, "disposing the shell returns every borrowed image")
+  pool:dispose()
 end
 
 local suite = GraphicsSmoke.suite(T, { tags = { "pokegear" } })

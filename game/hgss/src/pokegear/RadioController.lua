@@ -1,11 +1,11 @@
--- The radio card's exact tuner interaction: key, touch, drag, and preset
--- handling over the source circular hit areas, station-versus-signal
--- lifecycle against the broadcast program, and tuner persistence at unload.
--- The controller owns input and selection state and asks its private
--- reception policy plus the program; it never draws. Tuning coordinates
--- persist only at the source commit point (dispose); the remembered cursor
--- is not a playing station until input tunes one. Pure input owner: no
--- love, no I/O.
+-- The radio card's exact tuner interaction: semantic pad, preset, and
+-- fine-step handling over the source circular hit areas,
+-- station-versus-signal lifecycle against the broadcast program, and tuner
+-- persistence at unload. The controller owns input and selection state and
+-- asks its private reception policy plus the program; it never draws.
+-- Tuning coordinates persist only at the source commit point (dispose); the
+-- remembered cursor is not a playing station until input tunes one. Pure
+-- input owner: no love, no I/O.
 
 local RadioAudioBindings = require("game.hgss.src.pokegear.RadioAudioBindings")
 
@@ -26,14 +26,11 @@ local RadioAudioBindings = require("game.hgss.src.pokegear.RadioAudioBindings")
 ---@field _tuned boolean whether this session initiated or changed a tuning
 ---@field _settled boolean whether this session's audio was already settled
 ---@field _effect fun(sequence: string)? source UI sound effect boundary
----@field _dragging boolean whether a cursor drag is open
----@field _dragId unknown the pointer identity behind the open drag
 ---@field _disposed boolean
 local RadioController = {}
 RadioController.__index = RadioController
 
 local TUNING_CENTER_X, TUNING_CENTER_Y, TUNING_RADIUS = 128, 92, 52
-local PRESS_RADIUS = 8
 local NO_STATION = 255
 
 -- Paired clear/weak circles per reception table, in source flat order:
@@ -269,8 +266,6 @@ function RadioController.new(opts)
     _signal = 0,
     _tuned = false,
     _settled = false,
-    _dragging = false,
-    _dragId = nil,
     _disposed = false,
   }, RadioController)
 end
@@ -443,55 +438,123 @@ local function playEffect(self, sequence)
   end
 end
 
+-- Semantic pad operation: a press inside the admitted dial places the
+-- cursor at that logical-domain point and voices the grab cue. Aim outside
+-- the dial is rejected without mutating the tuner. The admitted control
+-- geometry owns press ownership; no pointer identity or host coordinate
+-- reaches the tuner.
+---@param x number logical-domain dial coordinate
+---@param y number logical-domain dial coordinate
+---@return boolean accepted
+function RadioController:beginPad(x, y)
+  assert(not self._disposed, "a disposed radio card tunes nothing")
+  assert(isFiniteCoordinate(x) and isFiniteCoordinate(y), "radio pad input needs finite coordinates")
+  if not insideTuningRim(x, y) then
+    return false
+  end
+  local cursorX, cursorY = quantizeCursor(x, y)
+  self._cursor = { x = cursorX, y = cursorY }
+  self._moved = true
+  self:_refreshReception()
+  playEffect(self, CURSOR_SOUND)
+  return true
+end
+
+-- Semantic pad drag: continuous drag motion moves the tuner only while the
+-- received logical-domain point remains inside the dial. Aim outside the
+-- rim is rejected and leaves the cursor and show untouched.
+---@param x number logical-domain dial coordinate
+---@param y number logical-domain dial coordinate
+---@return boolean accepted
+function RadioController:movePad(x, y)
+  assert(not self._disposed, "a disposed radio card tunes nothing")
+  assert(isFiniteCoordinate(x) and isFiniteCoordinate(y), "radio pad input needs finite coordinates")
+  if not insideTuningRim(x, y) then
+    return false
+  end
+  local cursorX, cursorY = quantizeCursor(x, y)
+  self._cursor = { x = cursorX, y = cursorY }
+  self._moved = true
+  self:_refreshReception()
+  return true
+end
+
+-- Semantic pad release: the interaction capture owns release identity, so
+-- ending a drag never activates a strip action. A release point inside the
+-- dial settles the same way a drag destination does.
+---@param x number? logical-domain dial coordinate
+---@param y number? logical-domain dial coordinate
+function RadioController:endPad(x, y)
+  assert(not self._disposed, "a disposed radio card tunes nothing")
+  if x == nil or y == nil then
+    return
+  end
+  assert(isFiniteCoordinate(x) and isFiniteCoordinate(y), "radio pad input needs finite coordinates")
+  if not insideTuningRim(x, y) then
+    return
+  end
+  local cursorX, cursorY = quantizeCursor(x, y)
+  if self._cursor.x ~= cursorX or self._cursor.y ~= cursorY then
+    self._cursor = { x = cursorX, y = cursorY }
+    self._moved = true
+    self:_refreshReception()
+  end
+end
+
+-- Semantic preset step: selects the next fixed preset center in source
+-- order, voices the cursor cue, and lets the domain commit its legal
+-- integer cursor through the same reception refresh.
+function RadioController:stepPreset()
+  assert(not self._disposed, "a disposed radio card tunes nothing")
+  self._selectedButton = (self._selectedButton + 1) % 4
+  local center = PRESET_CENTERS[self._selectedButton + 1]
+  assert(type(center) == "table", "preset buttons snap through the fixed center table")
+  self._cursor = { x = center.x, y = center.y }
+  self._moved = true
+  playEffect(self, CURSOR_SOUND)
+  self:_refreshReception()
+end
+
+-- Semantic fine step: one keyboard/controller direction moves the tuner
+-- through the same per-axis rim-gated walk.
+---@param direction string source direction name
+function RadioController:nudge(direction)
+  assert(not self._disposed, "a disposed radio card tunes nothing")
+  assert(type(direction) == "string", "radio fine steps name their direction")
+  local dx, dy = keySpeed(direction)
+  if dx == 0 and dy == 0 then
+    return
+  end
+  local cursor = self._cursor
+  assert(type(cursor) == "table", "key motion reads the tuner position")
+  local beforeX, beforeY = cursor.x, cursor.y
+  self:_walk(dx, dy)
+  if cursor.x ~= beforeX or cursor.y ~= beforeY then
+    self._moved = true
+  end
+  self:_refreshReception()
+end
+
+-- Sequential semantic inputs: keyboard speech events dispatch through the
+-- same domain commands, while legacy pointer event names are ignored here
+-- because the admitted menu interaction owns pointer capture.
 ---@param event table<string, unknown>
 function RadioController:_handle(event)
-  if event.type == "navigate" and type(event.direction) == "string" then
-    local dx, dy = keySpeed(event.direction)
-    if dx ~= 0 or dy ~= 0 then
-      local cursor = self._cursor
-      assert(type(cursor) == "table", "key motion reads the tuner position")
-      local beforeX, beforeY = cursor.x, cursor.y
-      self:_walk(dx, dy)
-      if cursor.x ~= beforeX or cursor.y ~= beforeY then
-        self._moved = true
-      end
-    end
-  elseif event.type == "confirm" then
-    self._selectedButton = (self._selectedButton + 1) % 4
-    local center = PRESET_CENTERS[self._selectedButton + 1]
-    assert(type(center) == "table", "preset buttons snap through the fixed center table")
-    self._cursor = { x = center.x, y = center.y }
-    self._moved = true
-    playEffect(self, CURSOR_SOUND)
-  elseif event.type == "cancel" then
+  local eventType = event.type
+  if eventType == "navigate" and type(event.direction) == "string" then
+    self:nudge(event.direction)
+  elseif eventType == "confirm" then
+    self:stepPreset()
+  elseif eventType == "radio_tune_begin" then
+    self:beginPad(event.x --[[@as number]], event.y --[[@as number]])
+  elseif eventType == "radio_tune_move" then
+    self:movePad(event.x --[[@as number]], event.y --[[@as number]])
+  elseif eventType == "radio_tune_end" then
+    self:endPad(event.x --[[@as number]], event.y --[[@as number]])
+  elseif eventType == "cancel" then
     -- The back key returns focus to the shell: the running show, latch,
     -- and tuner all survive. The shell owns dismissal.
     playEffect(self, CANCEL_SOUND)
-  elseif event.type == "pointer_down" and type(event.x) == "number" and type(event.y) == "number" then
-    local cursor = self._cursor
-    assert(type(cursor) == "table", "touch input reads the tuner position")
-    if
-      insideStrict(event.x, event.y, TUNING_CENTER_X, TUNING_CENTER_Y, TUNING_RADIUS)
-      and insideStrict(event.x, event.y, cursor.x, cursor.y, PRESS_RADIUS)
-    then
-      local x, y = quantizeCursor(event.x, event.y)
-      self._cursor = { x = x, y = y }
-      self._dragging = true
-      self._dragId = event.pointerId
-      self._moved = true
-      playEffect(self, CURSOR_SOUND)
-    end
-  elseif event.type == "pointer_move" and type(event.x) == "number" and type(event.y) == "number" then
-    if self._dragging and event.pointerId == self._dragId and insideTuningRim(event.x, event.y) then
-      local x, y = quantizeCursor(event.x, event.y)
-      self._cursor = { x = x, y = y }
-      self._moved = true
-    end
-  elseif event.type == "pointer_up" then
-    if self._dragging and event.pointerId == self._dragId then
-      self._dragging = false
-      self._dragId = nil
-    end
   end
 end
 

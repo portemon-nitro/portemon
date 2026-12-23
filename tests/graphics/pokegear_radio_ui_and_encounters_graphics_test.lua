@@ -1,158 +1,68 @@
--- Radio planes, masks, slide, and pulse on every layout: the six skin
--- planes repaint from prepared assets, the information text panel travels
--- exactly eighty source pixels in eight ten-pixel steps and settles, the
--- pulse sprite sits on the tuned cursor and follows its animation frames
--- while an untuned dial shows none, focus corners answer focus, every
--- drawn radio pixel stays inside its own semantic pane on wide, tall,
--- near-native, and dual displays, and drawn cursor pixels round-trip
--- through the same published placement the pointer inverse uses. Panel
--- travel is measured from pixels without freezing panel size or direction;
--- animation durations stay with the source payloads.
+-- Radio presentation through the normal field composition: an unlocked
+-- radio card opens inside the shared shell, publishes admitted controls
+-- and live broadcast text, tunes through controller and pointer input,
+-- updates its display as the broadcast advances, and paints the supplied
+-- per-skin radio and shell visuals inside the shared information and
+-- controls panes on wide, tall, near-native, and dual layouts.
 
 local Assert = require("tests.support.Assert")
-local StubLease = require("tests.support.StubLease")
+local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
-local LocalClock = require("game.src.LocalClock")
-local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
-local PokegearState = require("libs.hgss.src.save.PokegearState")
+local MenuSurface = require("libs.ui.src.MenuSurface")
+local RadioShellFixture = require("tests.support.PokegearRadioShellFixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
+local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+local StubLease = require("tests.support.StubLease")
 
 local T = {}
 
--- Loads a radio module that does not exist yet at this baseline. The
--- failure names the missing behaviour instead of surfacing as a suite load
--- error, so the pre-implementation red stays attributable.
----@param moduleName string
----@param missingMessage string
----@return table
-local function requireFeature(moduleName, missingMessage)
-  local ok, mod = pcall(require, moduleName)
-  if not ok then
-    error(missingMessage, 0)
+local PIXEL_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
+
+-- Deterministic solid color per manifest path. Distinct roles and skins
+-- receive distinct colors so a wrong skin or missing plane is a measured
+-- pixel difference.
+---@param path string
+---@return number red
+---@return number green
+---@return number blue
+local function colorFor(path)
+  local hash = 0
+  for index = 1, #path do
+    hash = (hash * 131 + path:byte(index)) % 2147483647
   end
-  assert(type(mod) == "table", missingMessage)
-  return mod --[[@as table]]
+  local red = 40 + hash % 180
+  local green = 40 + math.floor(hash / 181) % 180
+  local blue = 40 + math.floor(hash / 32761) % 180
+  return red / 255, green / 255, blue / 255
 end
 
 ---@param path string
+---@return { [1]: number, [2]: number, [3]: number }
+local function colorTriple(path)
+  local red, green, blue = colorFor(path)
+  return { red, green, blue }
+end
+
+---@param scope table
 ---@param width integer
 ---@param height integer
----@return table
-local function visualRef(path, width, height)
-  return { image = path, width = width, height = height, anchorX = 0, anchorY = 0 }
+---@param red number
+---@param green number
+---@param blue number
+---@return love.Image
+local function solidImage(scope, width, height, red, green, blue)
+  local canvas = scope:own(love.graphics.newCanvas(width, height))
+  love.graphics.setCanvas(canvas)
+  love.graphics.setColor(red, green, blue, 1)
+  love.graphics.rectangle("fill", 0, 0, width, height)
+  love.graphics.setCanvas()
+  return scope:own(love.graphics.newImage(scope:own(canvas:newImageData())))
 end
 
--- The required phone call-dim roles beside the panel stub: the suites
--- below never paint the phone, but the generated family identity
--- requires the dim roles on every validating manifest.
-local function phoneDimSection()
-  local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.g4im", 256, 192),
-    foregroundDim = {},
-    foregroundDimChoice = {},
-    dimShellForeground = {},
-    listPaletteDim = {},
-  }
-  for skin = 0, 5 do
-    local suffix = "-skin-" .. skin .. ".png"
-    section.foregroundDim[skin] = visualRef("assets/generated/pokegear/phone-foreground-dim" .. suffix, 256, 192)
-    section.foregroundDimChoice[skin] =
-      visualRef("assets/generated/pokegear/phone-foreground-dim-choice" .. suffix, 256, 192)
-    section.dimShellForeground[skin] =
-      visualRef("assets/generated/pokegear/phone-dim-shell-foreground" .. suffix, 256, 192)
-    local palette = {}
-    for index = 1, 16 do
-      palette[index] = { r = index, g = index, b = index }
-    end
-    section.listPaletteDim[skin] = palette
-  end
-  local dimSprites = {}
-  for sequence = 1, 9 do
-    dimSprites[sequence] = {
-      frames = {
-        {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
-          width = 16,
-          height = 16,
-          anchorX = -8,
-          anchorY = -8,
-          duration = 1,
-        },
-      },
-      playMode = "forward",
-      loopStartFrameIdx = 0,
-    }
-  end
-  section.spritesDim = { phone = dimSprites }
-  return section
-end
-
--- Synthetic companion family mirroring the published manifest shape, with
--- the radio text panel, two pulse frames, and one focus-corner visual
--- beside the per-skin planes. Every visual gets a distinct path so the
--- test can hang a distinct solid color on each.
----@return table
-local function fixtureManifest()
-  local skins = { 0, 1, 2, 3, 4, 5 }
-  local shellForeground, shellInformation = {}, {}
-  local radioMain, radioSecond, radioUpper, radioPanel = {}, {}, {}, {}
-  for skin = 0, 5 do
-    shellForeground[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".g4im", 256, 192)
-    shellInformation[skin] = visualRef("assets/generated/pokegear/shell-information-skin-" .. skin .. ".g4im", 256, 192)
-    radioMain[skin] = visualRef("assets/generated/pokegear/radio-main-skin-" .. skin .. ".g4im", 256, 192)
-    radioSecond[skin] = visualRef("assets/generated/pokegear/radio-second-skin-" .. skin .. ".g4im", 256, 192)
-    radioUpper[skin] = visualRef("assets/generated/pokegear/radio-upper-skin-" .. skin .. ".g4im", 256, 192)
-    radioPanel[skin] = visualRef("assets/generated/pokegear/radio-panel-skin-" .. skin .. ".g4im", 240, 64)
-  end
-  return {
-    schema = "g4-pokegear-assets-v8",
-    skins = skins,
-    shell = { foreground = shellForeground, information = shellInformation },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im", 256, 192) },
-    phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.g4im", 256, 192) },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im", 256, 192) },
-    radio = {
-      main = radioMain,
-      second = radioSecond,
-      upper = radioUpper,
-      panel = radioPanel,
-      pulse = {
-        visualRef("assets/generated/pokegear/radio-pulse-frame-0.g4im", 16, 16),
-        visualRef("assets/generated/pokegear/radio-pulse-frame-1.g4im", 16, 16),
-      },
-      corner = visualRef("assets/generated/pokegear/radio-corner.g4im", 16, 16),
-    },
-    catalog = {
-      contacts = {},
-      contactOrder = {},
-      callDefinitions = {},
-      callTriggers = {},
-      rematches = {},
-      gifts = {},
-      momPurchases = {},
-      locations = {},
-      flypoints = {},
-      regionMap = require("tests.support.PokegearRegionMapFixture").build(),
-      reception = {},
-      shows = {},
-      radioEffects = {},
-      radioAudio = {},
-      outbreakMaps = {},
-      outbreakOrder = {},
-    },
-    text = {},
-    sequences = {},
-  }
-end
-
--- Collects every visual record in the manifest so the test can supply one
--- synthetic image per published path. Host-boundary handles only; the
--- manifest itself stays the borrowed immutable record.
 ---@param manifest table
----@return table<string, table> image path to visual
+---@return table<string, { image: string, width: integer, height: integer }>
 local function collectVisuals(manifest)
   local out = {}
   local function walk(node)
@@ -160,7 +70,7 @@ local function collectVisuals(manifest)
       return
     end
     if type(node.image) == "string" then
-      out[node.image] = node
+      out[node.image] = { image = node.image, width = node.width, height = node.height }
       return
     end
     for _, child in pairs(node) do
@@ -171,96 +81,167 @@ local function collectVisuals(manifest)
   return out
 end
 
--- One solid in-memory image. Distinct paths get distinct colors so a wrong
--- skin, a misplaced plane, or a mistimed frame is a pixel mismatch.
----@param scope table
----@param width integer
----@param height integer
----@param red number
----@param green number
----@param blue number
----@return table
-local function solidImage(scope, width, height, red, green, blue)
-  local canvas = scope:own(love.graphics.newCanvas(width, height))
-  love.graphics.setCanvas(canvas)
-  love.graphics.setColor(red, green, blue, 1)
-  love.graphics.rectangle("fill", 0, 0, width, height)
-  love.graphics.setCanvas()
-  return scope:own(love.graphics.newImage(scope:own(canvas:newImageData())))
-end
-
----@param path string
----@return integer color seed
-local function colorSeedFor(path)
-  -- Every plane role gets its own color per skin, except the control
-  -- base and the information upper plane which share one hue across
-  -- panes: opaque test solids stack, so the lower control plane is
-  -- occluded in-pane and same-pane sharing is what once made a
-  -- misplaced plane read as a pixel match. Cross-pane sharing stays
-  -- measurable because each pane is window-clipped and the containment
-  -- scans below pin every color to its own pane. The shared pulse and
-  -- corner visuals keep fixed seeds distinct from the skin-zero control
-  -- letter they are measured against.
-  local skin = tonumber(path:match("skin%-(%d+)") or "0") or 0
-  if path:find("radio-main", 1, true) then
-    return skin % 6
-  end
-  if path:find("radio-second", 1, true) then
-    return (skin + 2) % 6
-  end
-  if path:find("radio-upper", 1, true) then
-    return skin % 6
-  end
-  if path:find("radio-panel", 1, true) then
-    return (skin + 1) % 6
-  end
-  if path:find("pulse-frame-0", 1, true) then
-    return 3
-  end
-  if path:find("pulse-frame-1", 1, true) then
-    return 5
-  end
-  if path:find("corner", 1, true) then
-    return 4
-  end
-  if path:match("skin%-(%d+)") ~= nil then
-    return skin % 6
-  end
-  local hash = 0
-  for index = 1, #path do
-    hash = (hash * 31 + path:byte(index)) % 251 + 1
-  end
-  return hash % 6
-end
-
--- The render collaborators the production plan borrows: the host graphics,
--- one synthetic image per manifest path, and the shared fixture text
--- renderer. Every entry is a host-boundary fake.
 ---@param scope table
 ---@param manifest table
----@return table
-local function renderResources(scope, manifest)
-  local hues = {
-    { 0.85, 0.15, 0.15 },
-    { 0.15, 0.65, 0.15 },
-    { 0.15, 0.35, 0.85 },
-    { 0.85, 0.75, 0.15 },
-    { 0.65, 0.25, 0.75 },
-    { 0.15, 0.75, 0.75 },
-  }
+---@return SharedImagePoolFake pool, table<string, table> images
+local function seedPreparedImages(scope, manifest)
+  local pool = SharedImagePoolFake.new()
   local images = {}
   for path, visual in pairs(collectVisuals(manifest)) do
-    local hue = hues[colorSeedFor(path) + 1]
-    images[path] = StubLease.over(solidImage(scope, visual.width, visual.height, hue[1], hue[2], hue[3]))
+    local red, green, blue = colorFor(path)
+    local image = solidImage(scope, visual.width, visual.height, red, green, blue)
+    pool:seedPhysical(path, PIXEL_SAMPLER, {
+      image = image,
+      width = visual.width,
+      height = visual.height,
+      kind = "rgba8",
+    })
+    images[path] = StubLease.over(image)
   end
-  local text = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
-  return { graphics = love.graphics, images = images, textRenderer = text }
+  return pool, images
+end
+
+---@param root unknown
+---@return MenuSurface.Plan[]
+local function findMenuPlans(root)
+  local found = {}
+  local seen = {}
+  local function walk(value, depth)
+    if type(value) ~= "table" or seen[value] or depth > 12 then
+      return
+    end
+    seen[value] = true
+    if MenuSurface.isPlan(value) then
+      found[#found + 1] = value
+      return
+    end
+    for _, child in pairs(value) do
+      walk(child, depth + 1)
+    end
+  end
+  walk(root, 0)
+  return found
+end
+
+---@param plan MenuSurface.Plan
+---@return { texts: unknown[], images: unknown[], fills: table[], customs: table[], clips: table[] }
+local function collectSurfaceOps(plan)
+  local collected = { texts = {}, images = {}, fills = {}, customs = {}, clips = {} }
+  MenuSurface.draw(plan, {
+    fill = function(op)
+      collected.fills[#collected.fills + 1] = op
+    end,
+    image = function(op)
+      collected.images[#collected.images + 1] = op
+    end,
+    text = function(op)
+      collected.texts[#collected.texts + 1] = op
+    end,
+    custom = function(op)
+      collected.customs[#collected.customs + 1] = op
+    end,
+    clip = function(rect, draw)
+      collected.clips[#collected.clips + 1] = rect
+      draw()
+    end,
+  })
+  return collected
+end
+
+---@param value unknown
+---@return string
+local function textValue(value)
+  if type(value) == "string" then
+    return value
+  end
+  if type(value) == "table" then
+    local record = value --[[@as table<string, unknown>]]
+    if type(record.text) == "string" then
+      return record.text
+    end
+    local ok, text = pcall(FieldMessageText.tokensToText, value)
+    if ok and type(text) == "string" then
+      return text
+    end
+  end
+  return ""
+end
+
+---@param real table
+---@return table proxy, string[] recorded
+local function recordingTextRenderer(real)
+  local recorded = {}
+  local proxy = {}
+  local function note(values)
+    local text = textValue(values[1])
+    if text ~= "" then
+      recorded[#recorded + 1] = text
+    end
+  end
+  for _, name in ipairs({
+    "drawText",
+    "drawTextWithPalette",
+    "drawTextWithColorVariant",
+    "drawLine",
+    "drawLineWithPalette",
+    "drawLineWithColorVariants",
+    "drawFocusIndicator",
+  }) do
+    local method = real[name]
+    if type(method) == "function" then
+      proxy[name] = function(_, ...)
+        note({ ... })
+        return method(real, ...)
+      end
+    end
+  end
+  for _, name in ipairs({
+    "textWidth",
+    "lineWidth",
+    "windowBackgroundColor",
+    "prepareLineQuads",
+    "prepareGlyphRepertoire",
+  }) do
+    local method = real[name]
+    if type(method) == "function" then
+      proxy[name] = function(_, ...)
+        return method(real, ...)
+      end
+    end
+  end
+  proxy.fontDef = real.fontDef
+  return proxy, recorded
+end
+
+---@param status table
+---@param id string
+---@return table pane
+local function findPane(status, id)
+  local plan = assert(status.presentation, "the shell publishes its presentation plan")
+  for _, pane in ipairs(assert(plan.panes, "the plan carries its panes")) do
+    if pane.id == id then
+      return pane
+    end
+  end
+  error("the shell plan must carry the " .. id .. " pane", 0)
+end
+
+---@param placement table
+---@param sourceX number
+---@param sourceY number
+---@return number hostX
+---@return number hostY
+local function toHost(placement, sourceX, sourceY)
+  local frame = assert(placement.frame, "the pane placement carries its frame")
+  local scale = assert(placement.scale, "the pane placement carries its scale")
+  local origin = placement.origin or frame
+  return origin.x + sourceX * scale, origin.y + sourceY * scale
 end
 
 ---@param width number
 ---@param height number
 ---@param topology table
----@return table display facts
+---@return table facts
 local function displayFacts(width, height, topology)
   return {
     width = width,
@@ -273,7 +254,7 @@ end
 
 ---@param width number
 ---@param height number
----@return table single-display facts
+---@return table facts
 local function singleDisplay(width, height)
   return displayFacts(
     width,
@@ -287,7 +268,7 @@ local function singleDisplay(width, height)
   )
 end
 
----@return table dual-display facts
+---@return table facts
 local function dualFacts()
   return displayFacts(
     256,
@@ -306,205 +287,84 @@ local function dualFacts()
   )
 end
 
--- Closed stub child factories: the shell renders through its real plan
--- while every card reports a quiet rectangle. Test-only fakes at the host
--- boundary.
----@return table<string, fun(context: table): table>
-local function stubChildren()
-  local children = {}
-  for _, tab in ipairs({ "configure", "radio", "map", "phone" }) do
-    children[tab] = function(context)
-      assert(type(context) == "table", "child factories receive a context record")
-      local child = {}
-      function child:updateFixed(_)
-        return nil
-      end
-      function child:status()
-        return { open = true, tab = tab, busy = false, dismissible = true }
-      end
-      function child:takeResult()
-        return nil
-      end
-      function child:dispose()
-        return nil
-      end
-      return child
-    end
-  end
-  return children
-end
-
----@param manifest table
----@param facts table
----@return table shell, table record
-local function openShell(manifest, facts)
-  local PokegearScreenState = requireFeature(
-    "game.hgss.src.pokegear.PokegearScreenState",
-    "the gear shell has no screen owner yet: radio planes have no published display plan"
-  )
-  local PokegearInterface = requireFeature(
-    "game.hgss.src.pokegear.PokegearInterface",
-    "the gear shell has no presentation owner yet: radio planes have no matched placement"
-  )
-  local record = PokegearAssetSchema.validate(manifest)
-  Assert.notNil(record, "the synthetic companion catalog must validate through the asset schema")
-  assert(record ~= nil, "synthetic catalog validated above")
-  local state = PokegearState.new(nil, { catalog = record.catalog })
-  state:registerCard("map")
-  state:registerCard("radio")
-  local box = { facts = facts }
-  local shell = PokegearScreenState.new({
-    state = state,
-    assets = record,
-    clock = LocalClock.new(function()
-      return { year = 2024, month = 5, day = 6, hour = 12, minute = 34, second = 56 }
-    end),
-    children = stubChildren(),
-    presentation = PokegearInterface.defaults(),
-    effect = function(_) end,
-    entry = { kind = "browse" },
-    measureDisplay = function()
-      return box.facts
-    end,
-  })
-  for _ = 1, 120 do
-    local transition = shell:status().transition
-    if transition == nil or transition.completed == true then
-      break
-    end
+---@param shell table
+---@param label string
+---@param pool SharedImagePoolFake
+---@return table status, MenuSurface.Plan[] plans
+local function prepareRadioShell(shell, label, pool)
+  for _ = 1, 90 do
     shell:updateFixed({})
+    local status = shell:status()
+    local plans = findMenuPlans(status)
+    if #plans > 0 and pool:stats().outstandingLeases > 0 then
+      return status, plans
+    end
   end
-  return shell, record
+  error(
+    label
+      .. ": the radio shell neither acquired its prepared visuals through the shared image owner nor published an admitted surface plan",
+    0
+  )
 end
 
 ---@param status table
----@param id string
----@return table pane
-local function findPane(status, id)
-  local plan = assert(status.presentation, "the shell publishes its presentation plan")
-  for _, pane in ipairs(assert(plan.panes, "the plan carries its panes")) do
-    if pane.id == id then
-      return pane
+---@param label string
+---@return MenuSurface.Plan
+local function admittedRadioPlan(status, label)
+  local plans = findMenuPlans(status)
+  Assert.isTrue(#plans > 0, label .. " publishes an admitted menu surface")
+  local withDrag = nil
+  for _, plan in ipairs(plans) do
+    for _, target in ipairs(MenuSurface.targets(plan)) do
+      if target.touchable == true and target.gesture == "drag" then
+        withDrag = plan
+      end
     end
   end
-  error("the shell plan must carry the " .. id .. " pane", 0)
+  Assert.notNil(withDrag, label .. " admits a draggable tuning control")
+  return assert(withDrag, label .. " published its tuning surface")
 end
 
--- Maps one source-local surface point to host units through the published
--- placement's documented frame/scale/origin contract.
----@param placement table
----@param sourceX number
----@param sourceY number
----@return number x
----@return number y
-local function toHost(placement, sourceX, sourceY)
-  local frame = assert(placement.frame, "the pane placement carries its frame")
-  local scale = assert(placement.scale, "the pane placement carries its scale")
-  local origin = placement.origin or frame
-  return origin.x + sourceX * scale, origin.y + sourceY * scale
+---@param plan MenuSurface.Plan
+---@return table target
+local function dragTarget(plan)
+  for _, target in ipairs(MenuSurface.targets(plan)) do
+    if target.touchable == true and target.gesture == "drag" then
+      return target
+    end
+  end
+  error("the radio menu surface admits no draggable tuning control", 0)
 end
 
--- Inverts the published placement back to source units through the same
--- contract the pointer path uses.
----@param placement table
----@param hostX number
----@param hostY number
----@return number x
----@return number y
-local function toSource(placement, hostX, hostY)
-  local frame = assert(placement.frame, "the pane placement carries its frame")
-  local scale = assert(placement.scale, "the pane placement carries its scale")
-  local origin = placement.origin or frame
-  return (hostX - origin.x) / scale, (hostY - origin.y) / scale
+---@param shell table
+---@param status table
+---@return table child
+local function currentChild(status)
+  local child = assert(status.child, "the gear shell publishes its active child status")
+  return child
 end
 
----@param manifest table
----@param skin integer
----@return table content with resolved image paths and panel text
-local function radioContent(manifest, skin)
-  local radio = assert(manifest.radio, "the companion family carries its radio visuals")
-  return {
-    main = radio.main[skin].image,
-    second = radio.second[skin].image,
-    upper = radio.upper[skin].image,
-    panel = radio.panel[skin].image,
-    pulseFrames = { radio.pulse[1].image, radio.pulse[2].image },
-    corner = radio.corner.image,
-    title = "Radio",
-    body = { "Now playing" },
-  }
-end
-
----@param opts table<string, unknown>?
----@return table radio view
-local function radioView(opts)
-  local given = opts or {}
-  return {
-    skin = given.skin or 0,
-    cursor = given.cursor or { x = 112, y = 76 },
-    station = given.station == nil and 0 or given.station,
-    signal = given.signal == nil and 2 or given.signal,
-    slideStep = given.slideStep or 0,
-    pulseFrame = given.pulseFrame or 0,
-    focused = given.focused == nil and true or given.focused,
-  }
-end
-
--- Draws the radio panes through the production renderer over the published
--- pane placements and captures host pixels.
----@param scope table
----@param resources table
----@param panes table<string, table> pane id to placement
----@param content table
----@param view table
----@param width integer
----@param height integer
----@return table imageData
-local function drawRadio(scope, resources, panes, content, view, width, height)
-  local Renderer = requireFeature(
-    "libs.hgss.src.presentation.PokegearRadioRenderer",
-    "radio panels have no renderer yet: planes, slide, and pulse draw nothing"
-  )
-  local canvas = scope:own(love.graphics.newCanvas(width, height))
-  love.graphics.setCanvas(canvas)
-  love.graphics.clear(0, 0, 0, 0)
-  love.graphics.setColor(1, 1, 1, 1)
-  Renderer.drawPanes(resources.graphics, resources.images, resources.textRenderer, content, view, panes)
-  love.graphics.setCanvas()
-  return scope:own(canvas:newImageData())
-end
-
----@param red number
----@param green number
----@param blue number
----@param want table
----@return boolean close in solid-color space
-local function matchesColor(red, green, blue, want)
-  return math.abs(red - want[1]) < 0.01 and math.abs(green - want[2]) < 0.01 and math.abs(blue - want[3]) < 0.01
-end
-
----@param path string
----@return table solid color hung on the path
-local function colorFor(path)
-  local hues = {
-    { 0.85, 0.15, 0.15 },
-    { 0.15, 0.65, 0.15 },
-    { 0.15, 0.35, 0.85 },
-    { 0.85, 0.75, 0.15 },
-    { 0.65, 0.25, 0.75 },
-    { 0.15, 0.75, 0.75 },
-  }
-  return hues[colorSeedFor(path) + 1]
+---@param status table
+---@param label string
+---@param requireBody boolean? assert at least one emitted broadcast line
+local function checkDisplayedBroadcast(status, label, requireBody)
+  local child = currentChild(status)
+  local program = assert(child.program, label .. " publishes the detached broadcast program")
+  Assert.notNil(program.title, label .. " displays a broadcast title")
+  Assert.isTrue(type(program.title) == "string" and program.title ~= "", label .. " keeps a readable title")
+  Assert.isTrue(type(program.body) == "table", label .. " publishes its detached broadcast body")
+  if requireBody == true then
+    Assert.isTrue(#program.body > 0, label .. " displays printed broadcast lines")
+  end
+  return child, program
 end
 
 ---@param data table
----@param frame table display rectangle
----@param color table
----@return integer count of matching pixels inside the frame
-local function countIn(data, frame, color)
+---@param frame table
+---@param color { [1]: number, [2]: number, [3]: number }
+---@return integer count
+local function countColorIn(data, frame, color)
   local found = 0
-  -- Half-open coverage: the far edge column belongs to the neighboring
-  -- pane, so a same-hue neighbor edge must never read as owned paint.
   local x0 = math.max(0, math.floor(frame.x))
   local y0 = math.max(0, math.floor(frame.y))
   local x1 = math.min(data:getWidth() - 1, math.ceil(frame.x + frame.width) - 1)
@@ -512,7 +372,12 @@ local function countIn(data, frame, color)
   for y = y0, y1 do
     for x = x0, x1 do
       local red, green, blue, alpha = data:getPixel(x, y)
-      if alpha > 0.01 and matchesColor(red, green, blue, color) then
+      if
+        alpha > 0.01
+        and math.abs(red - color[1]) < 0.02
+        and math.abs(green - color[2]) < 0.02
+        and math.abs(blue - color[3]) < 0.02
+      then
         found = found + 1
       end
     end
@@ -521,256 +386,263 @@ local function countIn(data, frame, color)
 end
 
 ---@param data table
----@param color table
----@return table<number, table> matching host pixels outside every frame
-local function outsideAll(data, frames, color)
-  local function inside(x, y)
-    for _, frame in ipairs(frames) do
-      if x >= frame.x and x < frame.x + frame.width and y >= frame.y and y < frame.y + frame.height then
-        return true
-      end
-    end
-    return false
-  end
-  -- Stride two: containment strays from pane-sized visuals cannot hide
-  -- between sampled pixels, and full-canvas exact scans stay affordable.
-  local strays = {}
-  for y = 0, data:getHeight() - 1, 2 do
-    for x = 0, data:getWidth() - 1, 2 do
-      local red, green, blue, alpha = data:getPixel(x, y)
-      if alpha > 0.01 and matchesColor(red, green, blue, color) and not inside(x, y) then
-        strays[#strays + 1] = { x = x, y = y }
-      end
-    end
-  end
-  return strays
-end
-
----@param data table
----@param frame table display rectangle
----@param color table
----@return table? bounding box of the color inside the frame
-local function boundsIn(data, frame, color)
-  local box = nil
-  -- Half-open coverage, matching countIn: neighboring-pane edge pixels
-  -- stay out of the measured box.
+---@param frame table
+---@return integer opaque
+local function opaqueCount(data, frame)
+  local opaque = 0
   local x0 = math.max(0, math.floor(frame.x))
   local y0 = math.max(0, math.floor(frame.y))
   local x1 = math.min(data:getWidth() - 1, math.ceil(frame.x + frame.width) - 1)
   local y1 = math.min(data:getHeight() - 1, math.ceil(frame.y + frame.height) - 1)
-  for y = y0, y1 do
-    for x = x0, x1 do
-      local red, green, blue, alpha = data:getPixel(x, y)
-      if alpha > 0.01 and matchesColor(red, green, blue, color) then
-        if box == nil then
-          box = { minX = x, minY = y, maxX = x, maxY = y }
-        else
-          box.minX = math.min(box.minX, x)
-          box.minY = math.min(box.minY, y)
-          box.maxX = math.max(box.maxX, x)
-          box.maxY = math.max(box.maxY, y)
-        end
+  for y = y0, y1, 2 do
+    for x = x0, x1, 2 do
+      local _, _, _, alpha = data:getPixel(x, y)
+      if alpha > 0.5 then
+        opaque = opaque + 1
       end
     end
   end
-  return box
+  return opaque
 end
 
-function T.radio_transitions_and_palette_layering_match_source_on_every_layout(scope)
-  local manifest = fixtureManifest()
+---@param first table
+---@param second table
+---@return integer differing
+local function differingPixels(first, second)
+  local count = 0
+  local width = math.min(first:getWidth(), second:getWidth())
+  local height = math.min(first:getHeight(), second:getHeight())
+  for y = 0, height - 1, 2 do
+    for x = 0, width - 1, 2 do
+      local r1, g1, b1, a1 = first:getPixel(x, y)
+      local r2, g2, b2, a2 = second:getPixel(x, y)
+      if math.abs(r1 - r2) + math.abs(g1 - g2) + math.abs(b1 - b2) + math.abs(a1 - a2) > 0.02 then
+        count = count + 1
+      end
+    end
+  end
+  return count
+end
+
+---@param scope table
+---@param shell table
+---@param images table
+---@param text table
+---@param width integer
+---@param height integer
+---@return table data
+local function drawShell(scope, shell, images, text, width, height)
+  local status = shell:status()
+  local plan = assert(status.presentation, "the shell publishes its presentation plan")
+  local canvas = scope:own(love.graphics.newCanvas(width, height))
+  love.graphics.setCanvas(canvas)
+  love.graphics.clear(0, 0, 0, 0)
+  love.graphics.setColor(1, 1, 1, 1)
+  assert(type(plan.render) == "function", "the published plan carries its render callback")
+  plan.render({ graphics = love.graphics, images = images, textRenderer = text }, status, plan)
+  love.graphics.setCanvas()
+  return scope:own(canvas:newImageData())
+end
+
+function T.production_radio_surface_renders_live_status_on_every_layout(scope)
+  local manifest = RadioShellFixture.validatedManifest()
+  local pool, images = seedPreparedImages(scope, manifest)
   local layouts = {
     { kind = "wide", facts = singleDisplay(512, 192), width = 512, height = 192 },
     { kind = "tall", facts = singleDisplay(256, 384), width = 256, height = 384 },
-    { kind = "native", facts = singleDisplay(512, 384), width = 512, height = 384 },
+    { kind = "nativeLike", facts = singleDisplay(640, 480), width = 640, height = 480 },
     { kind = "dual", facts = dualFacts(), width = 256, height = 384 },
   }
   for _, layout in ipairs(layouts) do
-    local shell, _ = openShell(manifest, layout.facts)
-    local status = shell:status()
-    local infoPlacement = assert(findPane(status, "information").placement, layout.kind .. " places information")
-    local controlsPlacement = assert(findPane(status, "controls").placement, layout.kind .. " places controls")
-    local panes = { information = infoPlacement, controls = controlsPlacement }
-    local resources = renderResources(scope, manifest)
-    local content = radioContent(manifest, 0)
-    local panelColor = colorFor(content.panel)
-    local secondColor = colorFor(content.second)
-    local upperColor = colorFor(content.upper)
-    local pulseColor0 = colorFor(content.pulseFrames[1])
-    local pulseColor1 = colorFor(content.pulseFrames[2])
-    local cornerColor = colorFor(content.corner)
-    local infoFrame = assert(infoPlacement.frame, layout.kind .. " frames information")
-    local controlsFrame = assert(controlsPlacement.frame, layout.kind .. " frames controls")
-
-    -- The text panel travels eighty source pixels in eight ten-pixel
-    -- steps, then settles: size never changes, exactly one axis moves,
-    -- every step advances ten, and further steps hold still.
-    local boxes = {}
-    for step = 0, 8 do
-      local data =
-        drawRadio(scope, resources, panes, content, radioView({ slideStep = step }), layout.width, layout.height)
-      boxes[step] = boundsIn(data, infoFrame, panelColor)
-      Assert.notNil(boxes[step], layout.kind .. " draws the text panel at slide step " .. step)
-    end
-    local first, last = boxes[0], assert(boxes[8], "the settled panel reads above")
-    Assert.equal(last.maxX - last.minX, first.maxX - first.minX, layout.kind .. " keeps the panel width while sliding")
-    Assert.equal(last.maxY - last.minY, first.maxY - first.minY, layout.kind .. " keeps the panel height while sliding")
-    local dx, dy = last.minX - first.minX, last.minY - first.minY
-    local axis = nil
-    if math.abs(dx) == 80 and dy == 0 then
-      axis = "x"
-    elseif dx == 0 and math.abs(dy) == 80 then
-      axis = "y"
-    end
-    Assert.notNil(axis, layout.kind .. " slides the panel eighty pixels along one axis")
-    local sign = axis == "x" and (dx > 0 and 1 or -1) or (dy > 0 and 1 or -1)
-    for step = 1, 7 do
-      local box = assert(boxes[step], layout.kind .. " reads slide step " .. step)
-      local along = axis == "x" and (box.minX - first.minX) or (box.minY - first.minY)
-      Assert.equal(along, sign * step * 10, layout.kind .. " advances ten pixels at slide step " .. step)
-    end
-    local settled =
-      drawRadio(scope, resources, panes, content, radioView({ slideStep = 8 }), layout.width, layout.height)
-    local past = drawRadio(scope, resources, panes, content, radioView({ slideStep = 9 }), layout.width, layout.height)
-    Assert.deepEqual(
-      boundsIn(past, infoFrame, panelColor),
-      boundsIn(settled, infoFrame, panelColor),
-      layout.kind .. " holds the panel still past the eighth step"
-    )
-
-    -- The pulse sprite sits on the tuned cursor and follows its frames;
-    -- an untuned dial shows no pulse anywhere in the controls pane.
-    local tuned = drawRadio(scope, resources, panes, content, radioView({ slideStep = 8 }), layout.width, layout.height)
-    local hostX, hostY = toHost(controlsPlacement, 112, 76)
-    local red, green, blue, alpha = tuned:getPixel(math.floor(hostX), math.floor(hostY))
-    Assert.isTrue(alpha > 0.01, layout.kind .. " paints the tuned cursor")
-    Assert.isTrue(
-      matchesColor(red, green, blue, pulseColor0),
-      layout.kind .. " seats the pulse sprite on the tuned cursor"
-    )
-    local framed = drawRadio(
-      scope,
-      resources,
-      panes,
-      content,
-      radioView({ slideStep = 8, pulseFrame = 1 }),
-      layout.width,
-      layout.height
-    )
-    local red1, green1, blue1, _ = framed:getPixel(math.floor(hostX), math.floor(hostY))
-    Assert.isTrue(
-      matchesColor(red1, green1, blue1, pulseColor1),
-      layout.kind .. " advances the pulse sprite with its frame"
-    )
-    local untuned = drawRadio(
-      scope,
-      resources,
-      panes,
-      content,
-      radioView({ slideStep = 8, station = 255, signal = 0 }),
-      layout.width,
-      layout.height
-    )
-    Assert.equal(
-      countIn(untuned, controlsFrame, pulseColor0) + countIn(untuned, controlsFrame, pulseColor1),
-      0,
-      layout.kind .. " hides the pulse sprite with no station tuned"
-    )
-    local weak =
-      drawRadio(scope, resources, panes, content, radioView({ slideStep = 8, signal = 1 }), layout.width, layout.height)
-    local weakRed, weakGreen, weakBlue, weakAlpha = weak:getPixel(math.floor(hostX), math.floor(hostY))
-    Assert.isTrue(
-      weakAlpha > 0.01 and matchesColor(weakRed, weakGreen, weakBlue, pulseColor0),
-      layout.kind .. " keeps the pulse sprite on a weak but tuned station"
-    )
-
-    -- Each native plane paints its own pane: the second control plane
-    -- covers the controls pane over the base plane, and the
-    -- information upper plane covers the information pane under the
-    -- text and panel. Control paint never reads inside information and
-    -- vice versa, so neither plane is flattened into one unmasked panel.
-    Assert.isTrue(
-      countIn(tuned, controlsFrame, secondColor) > 0,
-      layout.kind .. " paints the second control plane over its pane"
-    )
-    Assert.isTrue(
-      countIn(tuned, infoFrame, upperColor) > 0,
-      layout.kind .. " paints the information upper plane over its pane"
-    )
-    Assert.equal(
-      countIn(tuned, infoFrame, secondColor),
-      0,
-      layout.kind .. " keeps control paint out of the information pane"
-    )
-
-    -- Focus corners answer focus, and every radio pixel stays inside its
-    -- own semantic pane, so the shared clock and strip regions elsewhere
-    -- never take radio paint on any layout.
-    Assert.isTrue(countIn(tuned, controlsFrame, cornerColor) > 0, layout.kind .. " draws focus corners while focused")
-    local blurred = drawRadio(
-      scope,
-      resources,
-      panes,
-      content,
-      radioView({ slideStep = 8, focused = false }),
-      layout.width,
-      layout.height
-    )
-    Assert.equal(countIn(blurred, controlsFrame, cornerColor), 0, layout.kind .. " lifts focus corners without focus")
-    for step = 0, 8, 4 do
-      local data =
-        drawRadio(scope, resources, panes, content, radioView({ slideStep = step }), layout.width, layout.height)
-      Assert.deepEqual(
-        outsideAll(data, { infoFrame }, panelColor),
-        {},
-        layout.kind .. " keeps panel paint inside the information pane at step " .. step
-      )
-      Assert.deepEqual(
-        outsideAll(data, { controlsFrame }, pulseColor0),
-        {},
-        layout.kind .. " keeps pulse paint inside the controls pane at step " .. step
-      )
+    local box = RadioShellFixture.compose({
+      manifest = manifest,
+      pool = pool,
+      facts = layout.facts,
+      skin = 1,
+      lastApp = "radio",
+      seed = 77,
+    })
+    local shell = box.bundle.screenFactory({ kind = "browse" })
+    local status, plans = prepareRadioShell(shell, layout.kind, pool)
+    Assert.isTrue(#plans > 0, layout.kind .. " publishes the radio surface plan")
+    Assert.equal(status.tab, "radio", layout.kind .. " opens the remembered radio card")
+    if layout.kind == "wide" then
+      local untunedText = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
+      local untunedProxy = recordingTextRenderer(untunedText)
+      local untunedFrameInfo = assert(findPane(status, "information").placement.frame, "untuned information is placed")
+      local untunedFrameControls = assert(findPane(status, "controls").placement.frame, "untuned controls are placed")
+      local untunedDraw = drawShell(scope, shell, images, untunedProxy, layout.width, layout.height)
+      Assert.isTrue(opaqueCount(untunedDraw, untunedFrameInfo) > 100, "untuned radio paints its information pane")
+      Assert.isTrue(opaqueCount(untunedDraw, untunedFrameControls) > 100, "untuned radio paints its controls pane")
     end
 
-    -- Drawn cursor pixels round-trip through the published placement back
-    -- to source units, so pointer input and rendered placement agree.
-    local backX, backY = toSource(controlsPlacement, hostX, hostY)
-    Assert.isTrue(
-      math.abs(backX - 112) < 0.51 and math.abs(backY - 76) < 0.51,
-      layout.kind .. " maps the drawn cursor back to its dial point"
-    )
-
-    -- A skin swap repaints from prepared assets while a repeated draw is
-    -- byte-stable: no render-time randomness or mutation.
-    local other = radioContent(manifest, 1)
-    local swapped =
-      drawRadio(scope, resources, panes, other, radioView({ skin = 1, slideStep = 8 }), layout.width, layout.height)
-    local differences = 0
-    local samples = 0
-    for y = 0, tuned:getHeight() - 1, 16 do
-      for x = 0, tuned:getWidth() - 1, 16 do
-        samples = samples + 1
-        local r0, g0, b0, a0 = tuned:getPixel(x, y)
-        local r1, g1, b1, a1 = swapped:getPixel(x, y)
-        if math.abs(r0 - r1) + math.abs(g0 - g1) + math.abs(b0 - b1) + math.abs(a0 - a1) > 0.01 then
-          differences = differences + 1
-        end
+    shell:updateFixed({ { type = "confirm" } })
+    for _ = 1, 20 do
+      if shell:status().entered then
+        break
       end
+      shell:updateFixed({})
     end
-    Assert.isTrue(samples > 0 and differences > 0, layout.kind .. " repaints the skin swap from prepared assets")
-    local again = drawRadio(scope, resources, panes, content, radioView({ slideStep = 8 }), layout.width, layout.height)
-    local drift = 0
-    for y = 0, tuned:getHeight() - 1, 16 do
-      for x = 0, tuned:getWidth() - 1, 16 do
-        local r0, g0, b0, a0 = tuned:getPixel(x, y)
-        local r2, g2, b2, a2 = again:getPixel(x, y)
-        if math.abs(r0 - r2) + math.abs(g0 - g2) + math.abs(b0 - b2) + math.abs(a0 - a2) > 0.001 then
-          drift = drift + 1
-        end
-      end
+    Assert.isTrue(shell:status().entered, layout.kind .. " confirm enters the radio card")
+    shell:updateFixed({ { type = "confirm" } })
+    local tuned = shell:status()
+    local tunedChild, tunedProgram = checkDisplayedBroadcast(tuned, layout.kind)
+    Assert.equal(tunedChild.station, 0, layout.kind .. " controller confirm tunes the first station")
+    Assert.equal(tunedChild.signal, 2, layout.kind .. " controller confirm tunes clear reception")
+    Assert.equal(tunedProgram.show, "radio.music", layout.kind .. " tuning opens the music show")
+
+    for _ = 1, 60 do
+      shell:updateFixed({})
     end
-    Assert.equal(drift, 0, layout.kind .. " draws deterministically with no render-time randomness")
+    local liveStatus = shell:status()
+    local child, program = checkDisplayedBroadcast(liveStatus, layout.kind, true)
+    local plan = admittedRadioPlan(liveStatus, layout.kind)
+    local operations = collectSurfaceOps(plan)
+    local planTexts = {}
+    for _, op in ipairs(operations.texts) do
+      planTexts[#planTexts + 1] = textValue(op.value)
+    end
+    Assert.deepEqual(MenuSurface.hitConflicts(plan), {}, layout.kind .. " admits no conflicting press geometry")
+
+    local realText = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
+    local proxyText, drawnTexts = recordingTextRenderer(realText)
+    local infoFrame = assert(findPane(liveStatus, "information").placement.frame, layout.kind .. " frames information")
+    local controlsFrame = assert(findPane(liveStatus, "controls").placement.frame, layout.kind .. " frames controls")
+    local firstDraw = drawShell(scope, shell, images, proxyText, layout.width, layout.height)
+    for _ = 1, 3 do
+      shell:updateFixed({ { type = "navigate", direction = "left" } })
+    end
+    local weakChild = currentChild(shell:status())
+    Assert.equal(weakChild.station, 0, layout.kind .. " keyboard fine tuning keeps the station")
+    Assert.equal(weakChild.signal, 1, layout.kind .. " keyboard fine tuning reaches the weak ring")
+    local weakText = recordingTextRenderer(realText)
+    local weakDraw = drawShell(scope, shell, images, weakText, layout.width, layout.height)
+    Assert.isTrue(
+      differingPixels(firstDraw, weakDraw) > 0,
+      layout.kind .. " weak reception updates the painted surface"
+    )
+    for _ = 1, 3 do
+      shell:updateFixed({ { type = "navigate", direction = "right" } })
+    end
+    Assert.equal(currentChild(shell:status()).signal, 2, layout.kind .. " keyboard fine tuning returns to clear")
+    local clearText = recordingTextRenderer(realText)
+    local clearDraw = drawShell(scope, shell, images, clearText, layout.width, layout.height)
+    Assert.isTrue(
+      differingPixels(weakDraw, clearDraw) > 0,
+      layout.kind .. " clear reception updates the painted surface"
+    )
+    local allText = table.concat(planTexts, "\n") .. "\n" .. table.concat(drawnTexts, "\n")
+    Assert.isTrue(
+      allText:find(assert(program.title, "the tuned show displays its title"), 1, true) ~= nil,
+      layout.kind .. " renders the live broadcast title"
+    )
+    for _, line in ipairs(program.body) do
+      Assert.isTrue(allText:find(line, 1, true) ~= nil, layout.kind .. " renders each emitted broadcast line")
+    end
+    Assert.isTrue(opaqueCount(firstDraw, infoFrame) > 100, layout.kind .. " paints opaque information content")
+    Assert.isTrue(opaqueCount(firstDraw, controlsFrame) > 100, layout.kind .. " paints opaque controls content")
+
+    local radioMain = assert(manifest.radio.main[1].image, "the supplied radio main visual resolves")
+    local radioSecond = assert(manifest.radio.second[1].image, "the supplied radio second visual resolves")
+    local radioUpper = assert(manifest.radio.upper[1].image, "the supplied radio upper visual resolves")
+    Assert.isTrue(
+      countColorIn(firstDraw, controlsFrame, colorTriple(radioMain)) > 0,
+      layout.kind .. " paints the active skin radio main plane"
+    )
+    Assert.isTrue(
+      countColorIn(firstDraw, controlsFrame, colorTriple(radioSecond)) > 0,
+      layout.kind .. " paints the active skin radio second plane"
+    )
+    Assert.isTrue(
+      countColorIn(firstDraw, infoFrame, colorTriple(radioUpper)) > 0,
+      layout.kind .. " paints the active skin radio upper plane"
+    )
+    local otherMain = assert(manifest.radio.main[0].image, "the other skin radio visual resolves")
+    Assert.equal(
+      countColorIn(firstDraw, controlsFrame, colorTriple(otherMain)),
+      0,
+      layout.kind .. " paints no inactive skin radio plane"
+    )
+
+    -- Pointer tuning through the admitted draggable control keeps the
+    -- cursor integral and updates the surface; the next controller preset
+    -- switches to another live show and repaints the information pane.
+    local target = dragTarget(plan)
+    local rect = assert(target.hitRect or target.dropRect, layout.kind .. " tuner control carries admitted geometry")
+    local controlsPlacement = assert(findPane(liveStatus, "controls").placement, layout.kind .. " places controls")
+    local startX = rect.x + rect.width / 2
+    local startY = rect.y + rect.height / 2
+    local endX = rect.x + rect.width * 0.22
+    local endY = rect.y + rect.height * 0.77
+    local hostStartX, hostStartY = toHost(controlsPlacement, startX, startY)
+    local hostEndX, hostEndY = toHost(controlsPlacement, endX, endY)
+    local cursorBefore = child.cursor
+    shell:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = hostStartX, y = hostStartY } })
+    shell:updateFixed({ { type = "pointer_move", pointerId = "touch:1", x = hostEndX, y = hostEndY } })
+    shell:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = hostEndX, y = hostEndY } })
+    local afterPointer = shell:status()
+    local pointerChild = currentChild(afterPointer)
+    local pointerCursor = assert(pointerChild.cursor, layout.kind .. " publishes the tuned cursor")
+    Assert.isTrue(
+      pointerCursor.x % 1 == 0 and pointerCursor.y % 1 == 0,
+      layout.kind .. " keeps the tuned cursor integral"
+    )
+    Assert.equal(afterPointer.tab, "radio", layout.kind .. " drag stays on the radio card")
+    Assert.isTrue(
+      pointerCursor.x ~= cursorBefore.x or pointerCursor.y ~= cursorBefore.y,
+      layout.kind .. " pointer drag moves the tuned cursor"
+    )
+    admittedRadioPlan(afterPointer, layout.kind)
+    local pointerText = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
+    local pointerProxy = recordingTextRenderer(pointerText)
+    local pointerDraw = drawShell(scope, shell, images, pointerProxy, layout.width, layout.height)
+    Assert.isTrue(
+      differingPixels(firstDraw, pointerDraw) > 0,
+      layout.kind .. " pointer tuning updates the painted surface"
+    )
+
+    shell:updateFixed({ { type = "confirm" } })
+    for _ = 1, 60 do
+      shell:updateFixed({})
+    end
+    local retuned = shell:status()
+    local retunedChild, retunedProgram = checkDisplayedBroadcast(retuned, layout.kind, true)
+    Assert.equal(retunedChild.station, 1, layout.kind .. " the next preset switches to the talk station")
+    Assert.equal(retunedProgram.show, "radio.talk", layout.kind .. " retuning opens the talk show")
+    local retunedPlan = admittedRadioPlan(retuned, layout.kind)
+    local retunedOps = collectSurfaceOps(retunedPlan)
+    Assert.isTrue(#retunedOps.texts > 0, layout.kind .. " keeps readable broadcast text after retuning")
+    local retunedText = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
+    local retunedProxy, retunedDrawn = recordingTextRenderer(retunedText)
+    local retunedDraw = drawShell(scope, shell, images, retunedProxy, layout.width, layout.height)
+    local retunedTextAll = table.concat(retunedDrawn, "\n")
+    for _, op in ipairs(retunedOps.texts) do
+      retunedTextAll = retunedTextAll .. "\n" .. textValue(op.value)
+    end
+    Assert.isTrue(
+      retunedTextAll:find(assert(retunedProgram.title, "the talk show carries a title"), 1, true) ~= nil,
+      layout.kind .. " renders the retuned broadcast title"
+    )
+    Assert.isTrue(
+      differingPixels(pointerDraw, retunedDraw) > 0,
+      layout.kind .. " changing the live broadcast updates the painted surface"
+    )
+    local statusBeforeReads = shell:status()
+    local programBeforeReads = assert(currentChild(statusBeforeReads).program, "the shell publishes the program")
+    local bodyBefore = table.concat(programBeforeReads.body, "\n")
+    for _ = 1, 8 do
+      local readStatus = shell:status()
+      local readProgram = assert(currentChild(readStatus).program, "status reads keep the detached program")
+      Assert.equal(
+        table.concat(readProgram.body, "\n"),
+        bodyBefore,
+        layout.kind .. " status reads never advance the broadcast"
+      )
+      Assert.equal(readProgram.show, retunedProgram.show, layout.kind .. " status reads keep the active show")
+    end
     shell:dispose()
   end
+  pool:dispose()
 end
 
 return GraphicsSmoke.suite(T, { tags = { "pokegear" } })

@@ -3,16 +3,22 @@
 -- transition, and teardown states behind the existing four-method
 -- application contract. Normal opens choose the remembered card with a
 -- locked-card fallback to setup; an answered call forces phone and starts
--- its phone card on that call; a completed
--- exit remembers the actual last card. New children are acquired before the
--- published owner is replaced and every child disposes exactly once; a
--- failed acquisition keeps the last valid owner and propagates the original
--- failure. Strip focus walks only available slots with wrap and never leaks
--- into the parked card; call and word-entry busy classification stays
--- authoritative in child status. Pure module: no love, no I/O.
+-- its phone card on that call; a completed exit remembers the actual last
+-- card. New children are acquired before the published owner is replaced
+-- and every child disposes exactly once; a failed acquisition keeps the
+-- last valid owner and propagates the original failure. Strip focus walks
+-- only available slots with wrap and never leaks into the parked card;
+-- call and word-entry busy classification stays authoritative in child
+-- status. Presented compositions prepare one active shell/card resource
+-- generation per open through the supplied image scope and publish only
+-- validated host/menu plans with their committed borrowed bundle; a
+-- pending candidate never displaces the committed generation.
+-- Pure module: no love, no I/O.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local PokegearCalendar = require("game.hgss.src.pokegear.PokegearCalendar")
+local RadioMenuSurface = require("game.hgss.src.pokegear.RadioMenuSurface")
 local StandardFade = require("libs.hgss.src.presentation.StandardFade")
 
 ---@class PokegearScreenState
@@ -24,6 +30,9 @@ local StandardFade = require("libs.hgss.src.presentation.StandardFade")
 ---@field _measureDisplay fun(): DisplayMeasurement the live display facts
 ---@field _signal boolean the outgoing-call reception flag
 ---@field _session ApplicationPresentation the per-open presentation session
+---@field _interaction MenuInteraction the one admitted shell/card interaction owner
+---@field _commands table<string, table<string, unknown>> the one bound executable command set
+---@field _imageScope table<string, unknown>? per-open MenuImageScope when presented composition owns a session image pool
 ---@field _child table<string, unknown> the active card controller
 ---@field _tab string the active card identity
 ---@field _focus string the strip focus identity
@@ -38,6 +47,11 @@ local StandardFade = require("libs.hgss.src.presentation.StandardFade")
 ---@field _ticks integer source ticks since open; drives the colon sequence only
 ---@field _pendingChild table<string, unknown>[] the child batch behind the current tick
 ---@field _callPointers table<string, boolean> live pointers a phone call already owns through release
+---@field _rawPointerOwners table<string, string> pointers currently owned by a legacy sibling raw route
+---@field _pendingSwitch { tab: string, child: table<string, unknown> }? candidate card awaiting its prepared generation
+---@field _committed table<string, unknown>? published generation snapshot: view, plan, images, child status, identity
+---@field _cleanupError string? latest post-publication retirement diagnostic
+---@field _candidateError string? latest discarded candidate diagnostic
 ---@field _disposed boolean
 local PokegearScreenState = {}
 PokegearScreenState.__index = PokegearScreenState
@@ -68,11 +82,24 @@ local WALK_SOUND = "SEQ_SE_GS_GEARCURSOR"
 -- map, which the shell owns.
 local CANCEL_SOUND = "SEQ_SE_GS_GEARCANCEL"
 
+local IMAGE_PREPARATION_ALLOWANCE = 64
+
+---@param action table<string, unknown>
+---@param id string
+local function validateGearSelectTab(action, id)
+  assert(type(action.tab) == "string" and KNOWN_TABS[action.tab] == true, id .. " names an unknown card tab")
+end
+
+---@param action table<string, unknown>
+---@param id string
+local function validateGearDismiss(action, id)
+  assert(action.kind == "gearDismiss", id .. " names the dismissal action")
+end
+
 ---@param child unknown
 ---@param tab string
 local function assertChild(child, tab)
   assert(type(child) == "table", "the " .. tab .. " card factory must return a controller")
-  assert(type(child) == "table", "card validation reads the " .. tab .. " controller")
   local record = child --[[@as table<string, unknown>]]
   for _, method in ipairs({ "updateFixed", "status", "takeResult", "dispose" }) do
     assert(type(record[method]) == "function", "the " .. tab .. " card controller needs " .. method)
@@ -95,6 +122,90 @@ local function isAvailable(state, tab)
   return type(cards) == "table" and (cards --[[@as table<string, boolean>]])[tab] == true
 end
 
+---@param left unknown
+---@param right unknown
+---@param seen table<table<unknown, unknown>, table<unknown, boolean>>?
+---@return boolean equal
+local function deepEqual(left, right, seen)
+  if left == right then
+    return true
+  end
+  if type(left) ~= "table" or type(right) ~= "table" then
+    return false
+  end
+  seen = seen or {}
+  local pairsSeen = seen[left]
+  if pairsSeen ~= nil and pairsSeen[right] == true then
+    return true
+  end
+  if pairsSeen == nil then
+    pairsSeen = {}
+    seen[left] = pairsSeen
+  end
+  pairsSeen[right] = true
+  for key, value in
+    pairs(left --[[@as table<unknown, unknown>]])
+  do
+    if
+      not deepEqual(value, (right --[[@as table<unknown, unknown>]])[key], seen)
+    then
+      return false
+    end
+  end
+  for key in
+    pairs(right --[[@as table<unknown, unknown>]])
+  do
+    if
+      (left --[[@as table<unknown, unknown>]])[key] == nil
+    then
+      return false
+    end
+  end
+  return true
+end
+
+---@param view table<string, unknown>
+---@return string signature
+local function viewSignature(view)
+  local cards = type(view.cards) == "table" and view.cards --[[@as table<string, unknown>]] or {}
+  local callKeys = {}
+  if type(view.callPointers) == "table" then
+    for key, value in
+      pairs(view.callPointers --[[@as table<unknown, unknown>]])
+    do
+      if value == true then
+        callKeys[#callKeys + 1] = tostring(key)
+      end
+    end
+  end
+  table.sort(callKeys)
+  return table.concat({
+    tostring(view.tab),
+    tostring(view.focus),
+    tostring(view.entered),
+    tostring(view.skin),
+    tostring(cards.radio),
+    tostring(cards.map),
+    tostring(view.dismissible),
+    tostring(view.nestedCancel),
+    tostring(view.strictAssets),
+    table.concat(callKeys, ","),
+  }, "|")
+end
+
+---@param measurement table<string, unknown>
+---@return string signature
+local function measurementSignature(measurement)
+  local base = type(measurement.signature) == "string" and measurement.signature or ""
+  return table.concat({
+    base,
+    tostring(measurement.width),
+    tostring(measurement.height),
+    tostring(measurement.pixelRatio),
+    tostring(measurement.menuScaleMode),
+  }, "|")
+end
+
 ---@class PokegearScreenState.Options
 ---@field state table<string, unknown> the durable companion owner
 ---@field assets table<string, unknown> the borrowed compiled asset family
@@ -106,6 +217,7 @@ end
 ---@field measureDisplay fun(): DisplayMeasurement the current display facts
 ---@field signal boolean? the outgoing-call reception flag
 ---@field openEasyChat (fun(request: table<string, unknown>): table<string, unknown>)? the word editor child factory
+---@field imageScope table<string, unknown>? per-open MenuImageScope over the shared session pool for presented composition
 
 ---@param opts PokegearScreenState.Options
 ---@return PokegearScreenState
@@ -140,6 +252,17 @@ function PokegearScreenState.new(opts)
     opts.openEasyChat == nil or type(opts.openEasyChat) == "function",
     "the gear shell word editor factory must be a function"
   )
+  if opts.imageScope ~= nil then
+    local scope = opts.imageScope --[[@as table<string, unknown>]]
+    assert(
+      type(scope) == "table"
+        and type(scope.prepare) == "function"
+        and type(scope.adopt) == "function"
+        and type(scope.discard) == "function"
+        and type(scope.release) == "function",
+      "the gear shell image scope must be a MenuImageScope"
+    )
+  end
   -- The source opens with the cursor in the app switch zone
   -- (cursorInAppSwitchZone = 1): a browse open focuses the strip while
   -- the remembered card waits underneath, and only a scripted call
@@ -154,6 +277,7 @@ function PokegearScreenState.new(opts)
     _effect = opts.effect,
     _measureDisplay = opts.measureDisplay,
     _signal = opts.signal == true,
+    _imageScope = opts.imageScope,
     _tab = "phone",
     _focus = "phone",
     _entered = entered,
@@ -163,6 +287,11 @@ function PokegearScreenState.new(opts)
     _ticks = 0,
     _pendingChild = {},
     _callPointers = {},
+    _rawPointerOwners = {},
+    _pendingSwitch = nil,
+    _committed = nil,
+    _cleanupError = nil,
+    _candidateError = nil,
     _openEasyChat = opts.openEasyChat,
     _easyChat = nil,
     _easyPhase = nil,
@@ -171,6 +300,23 @@ function PokegearScreenState.new(opts)
     _disposed = false,
     uiInput = nil,
   }, PokegearScreenState)
+
+  local function execute(action, origin, event)
+    return self:_executeMenuCommand(action, origin, event)
+  end
+  local commands = RadioMenuSurface.commandSpecs(execute)
+  commands.gearSelectTab = {
+    gestures = { sameTargetRelease = true },
+    validate = validateGearSelectTab,
+    execute = execute,
+  }
+  commands.gearDismiss = {
+    gestures = { sameTargetRelease = true },
+    validate = validateGearDismiss,
+    execute = execute,
+  }
+  self._commands = commands
+
   local preferences = self._state:readPreferences()
   assert(type(preferences) == "table", "the gear shell reads its saved preferences")
   local wanted = "phone"
@@ -180,34 +326,46 @@ function PokegearScreenState.new(opts)
   if not isAvailable(self._state, wanted) then
     wanted = "configure"
   end
-  local child
-  local session
+
+  local child = nil
+  local session = nil
+  local interaction = nil
   local built, buildErr = pcall(function()
     child = self:_buildChild(wanted, opts.entry.request)
     session = ApplicationPresentation.new(opts.presentation)
+    interaction = MenuInteraction.new({ commands = self._commands })
   end)
   if not built then
     if session ~= nil then
-      session:dispose()
+      pcall(session.dispose, session)
     end
     if child ~= nil then
-      (child --[[@as table<string, unknown>]]).dispose()
+      pcall((child --[[@as table<string, unknown>]]).dispose, child)
+    end
+    if opts.imageScope ~= nil then
+      pcall(opts.imageScope.release, opts.imageScope)
     end
     error(buildErr, 0)
   end
   self._child = assert(child, "the gear shell requires its opening card")
   self._session = assert(session, "the gear shell requires its presentation session")
+  self._interaction = assert(interaction, "the gear shell requires its presentation interaction")
   self._tab = wanted
   self._focus = wanted
-  local resolveOk, resolveErr = pcall(function()
-    self._session:resolve(self:_measured(), self:_resolveView())
+  local initialOk, initialErr = pcall(function()
+    local measurement = self:_measured()
+    self:_synchronize(measurement)
   end)
-  if not resolveOk then
-    self._child:dispose()
-    self._session:dispose()
-    error(resolveErr, 0)
+  if not initialOk then
+    self._disposed = true
+    pcall(self._interaction.publish, self._interaction, nil)
+    pcall(self._session.dispose, self._session)
+    pcall((self._child --[[@as table<string, unknown>]]).dispose, self._child)
+    if opts.imageScope ~= nil then
+      pcall(opts.imageScope.release, opts.imageScope)
+    end
+    error(initialErr, 0)
   end
-  self._transition = { kind = "open", fade = StandardFade.new({ direction = "out" }) }
   return self
 end
 
@@ -237,28 +395,399 @@ function PokegearScreenState:_measured()
   return assert(measurement, "the gear shell requires current display facts")
 end
 
----@return table<string, unknown> the snapshot resolvers and mappers read
-function PokegearScreenState:_resolveView()
-  local preferences = self._state:readPreferences()
-  assert(type(preferences) == "table", "the gear shell reads its saved preferences")
-  local childStatus = self._child:status()
-  assert(type(childStatus) == "table", "the gear shell reads its active card status")
-  local status = childStatus --[[@as table<string, unknown>]]
+---@param tab string
+---@param focus string
+---@param entered boolean
+---@param childStatus table<string, unknown>
+---@param preferences table<string, unknown>
+---@return table<string, unknown>
+function PokegearScreenState:_composeView(tab, focus, entered, childStatus, preferences)
   return {
-    tab = self._tab,
-    focus = self._focus,
-    entered = self._entered,
-    child = status,
-    dismissible = status.dismissible ~= false and status.busy ~= true,
-    nestedCancel = status.nestedCancel == true,
+    tab = tab,
+    focus = focus,
+    entered = entered,
+    child = childStatus,
+    dismissible = childStatus.dismissible ~= false and childStatus.busy ~= true,
+    nestedCancel = childStatus.nestedCancel == true,
     callPointers = self._callPointers,
     skin = preferences.skin,
     assets = self._assets,
+    cards = {
+      radio = isAvailable(self._state, "radio"),
+      map = isAvailable(self._state, "map"),
+    },
+    strictAssets = self._imageScope ~= nil,
+    menuCommands = self._commands,
     -- The fixed source tick behind every focus indicator: the shell owns
     -- the clock, so strip corners, card cursors, and scroll arrows blink
     -- in step instead of sticking on their opening frame.
     ticks = self._ticks,
   }
+end
+
+---@param measurement DisplayMeasurement
+---@param view table<string, unknown>
+---@param childStatus table<string, unknown>
+---@param pendingSwitch { tab: string, child: table<string, unknown> }?
+---@return table<string, unknown>? candidate
+---@return string kind
+---@return string? failure
+function PokegearScreenState:_prepareCandidate(measurement, view, childStatus, pendingSwitch)
+  local hostCandidate, adoptHost = self._session:prepare(measurement, view)
+  local content = assert(hostCandidate.content, "the gear shell candidate plan carries its content")
+  assert(type(content) == "table", "the gear shell candidate content must be a record")
+  local menuSurface = content.menuSurface
+  local menuKinds = content.menuKinds
+  if type(menuKinds) ~= "table" then
+    menuKinds = {}
+  end
+  local adoptMenu = nil
+  if menuSurface ~= nil or self._interaction:plan() ~= nil then
+    local publishOptions = { allowedKinds = menuKinds }
+    if type(content.menuFocusId) == "string" then
+      publishOptions.focusId = content.menuFocusId
+    end
+    adoptMenu = self._interaction:preparePublish(menuSurface, publishOptions)
+  end
+  local images = nil
+  local scopeCandidate = nil
+  if self._imageScope ~= nil then
+    local imagePaths = content.imagePaths
+    assert(type(imagePaths) == "table", "presented shell preparation requires its image path closure")
+    local outcome = self._imageScope:prepare(imagePaths, { remaining = IMAGE_PREPARATION_ALLOWANCE })
+    if outcome.kind == "pending" then
+      return nil, "pending", nil
+    elseif outcome.kind == "failed" then
+      return nil, "failed", outcome.error or "gear shell image preparation failed"
+    end
+    assert(outcome.kind == "ready", "image preparation reports pending, ready, or failed")
+    scopeCandidate = assert(outcome.candidate, "a ready image candidate carries its borrowed leases")
+    images = assert(scopeCandidate.images, "a ready image candidate carries its image map")
+  end
+  return {
+    view = view,
+    childStatus = childStatus,
+    hostCandidate = hostCandidate,
+    adoptHost = adoptHost,
+    adoptMenu = adoptMenu,
+    menuSurface = menuSurface,
+    content = content,
+    images = images,
+    scopeCandidate = scopeCandidate,
+    pendingSwitch = pendingSwitch,
+    viewSignature = viewSignature(view),
+    measurementSignature = measurementSignature(measurement),
+  },
+    "ready",
+    nil
+end
+
+---@param candidate table<string, unknown>
+---@param pendingSwitch { tab: string, child: table<string, unknown> }?
+---@return string? firstFailure
+function PokegearScreenState:_discardCandidateInterests(candidate, pendingSwitch)
+  local firstFailure = nil
+  local function track(failure)
+    if failure ~= nil and firstFailure == nil then
+      firstFailure = failure
+    end
+  end
+  if self._imageScope ~= nil and candidate.scopeCandidate ~= nil then
+    local ok, failure = pcall(self._imageScope.discard, self._imageScope)
+    if not ok then
+      track(tostring(failure))
+    elseif failure ~= nil then
+      track(tostring(failure))
+    end
+  end
+  if pendingSwitch ~= nil and pendingSwitch.child ~= nil and pendingSwitch.child ~= self._child then
+    local child = pendingSwitch.child
+    pendingSwitch.child = nil --[[@as unknown]]
+    local ok, failure = pcall(child.dispose, child)
+    if not ok then
+      track(tostring(failure))
+    elseif type(failure) == "string" and failure ~= "" then
+      track(failure)
+    end
+  end
+  return firstFailure
+end
+
+---@param pendingSwitch { tab: string, child: table<string, unknown> }?
+---@return string? firstFailure
+function PokegearScreenState:_cancelPendingSwitch(pendingSwitch)
+  local pending = pendingSwitch or self._pendingSwitch
+  if pending == nil then
+    return nil
+  end
+  if self._pendingSwitch == pending then
+    self._pendingSwitch = nil
+  end
+  local firstFailure = nil
+  if self._imageScope ~= nil then
+    local ok, failure = pcall(self._imageScope.discard, self._imageScope)
+    if not ok then
+      firstFailure = tostring(failure)
+    elseif failure ~= nil then
+      firstFailure = tostring(failure)
+    end
+  end
+  local child = pending.child
+  if child ~= nil and child ~= self._child then
+    pending.child = nil --[[@as unknown]]
+    local ok, failure = pcall(child.dispose, child)
+    if not ok then
+      local text = tostring(failure)
+      if firstFailure == nil then
+        firstFailure = text
+      end
+    elseif type(failure) == "string" and failure ~= "" then
+      if firstFailure == nil then
+        firstFailure = failure
+      end
+    end
+  end
+  if firstFailure ~= nil then
+    self._cleanupError = firstFailure
+  end
+  return firstFailure
+end
+
+-- A replaced card that cannot retire leaves the shell unable to keep either
+-- generation coherent: both candidate interests and the old committed
+-- presentation are unwound and the shell terminates instead of resurrecting
+-- a partially disposed child. The old child's disposal already ran once.
+---@param message string primary cause
+---@param candidate table<string, unknown>
+---@param pendingSwitch { tab: string, child: table<string, unknown> }
+function PokegearScreenState:_terminateAfterRetirementFailure(message, candidate, pendingSwitch)
+  local failures = {}
+  local cleanup = self:_discardCandidateInterests(candidate, pendingSwitch)
+  if cleanup ~= nil then
+    failures[#failures + 1] = cleanup
+  end
+  self._pendingSwitch = nil
+  self._child = nil
+  self._committed = nil
+  self._disposed = true
+  self._result = nil
+  if self._easyChat ~= nil then
+    local editor = assert(self._easyChat, "the gear shell releases its active word editor")
+    self._easyChat = nil
+    local ok, failure = pcall(editor.dispose, editor)
+    if not ok then
+      failures[#failures + 1] = tostring(failure)
+    end
+  end
+  if self._interaction ~= nil then
+    local ok, failure = pcall(self._interaction.publish, self._interaction, nil)
+    if not ok then
+      failures[#failures + 1] = tostring(failure)
+    end
+  end
+  if self._session ~= nil then
+    local ok, failure = pcall(self._session.dispose, self._session)
+    if not ok then
+      failures[#failures + 1] = tostring(failure)
+    end
+  end
+  if self._imageScope ~= nil then
+    local ok, failure = pcall(self._imageScope.release, self._imageScope)
+    if not ok then
+      failures[#failures + 1] = tostring(failure)
+    elseif failure ~= nil then
+      failures[#failures + 1] = tostring(failure)
+    end
+  end
+  self._easyPhase = nil
+  self._easyFade = nil
+  self._easyRequest = nil
+  self._callPointers = {}
+  self._rawPointerOwners = {}
+  self._pendingChild = {}
+  local final = message
+  if #failures > 0 then
+    final = final .. "; cleanup: " .. table.concat(failures, "; ")
+  end
+  error(final, 0)
+end
+
+---@param measurement DisplayMeasurement
+---@return boolean
+function PokegearScreenState:_invalidateCapturesOnGeometryChange(measurement)
+  local committed = self._committed
+  if committed == nil or committed.measurementSignature == measurementSignature(measurement) then
+    return false
+  end
+  self._session:cancelPointers()
+  self._interaction:invalidate()
+  self._rawPointerOwners = {}
+  self._callPointers = {}
+  if self._child ~= nil and type(self._child.cancelPointerCapture) == "function" then
+    self._child:cancelPointerCapture()
+  end
+  return true
+end
+
+---@param candidate table<string, unknown>
+---@param pendingSwitch { tab: string, child: table<string, unknown> }?
+function PokegearScreenState:_commitGeneration(candidate, pendingSwitch)
+  local previous = self._committed
+  local oldChild = self._child
+  local newChild = pendingSwitch ~= nil and pendingSwitch.child or self._child
+  local newTab = pendingSwitch ~= nil and pendingSwitch.tab or self._tab
+  local newFocus = pendingSwitch ~= nil and pendingSwitch.tab or self._focus
+  local newEntered = pendingSwitch ~= nil and true or self._entered
+  if pendingSwitch ~= nil and oldChild ~= nil and oldChild ~= newChild then
+    self._session:cancelPointers()
+    self._interaction:invalidate()
+    self._rawPointerOwners = {}
+    if type(oldChild.cancelPointerCapture) == "function" then
+      oldChild:cancelPointerCapture()
+    end
+    local ok, failure = pcall(oldChild.dispose, oldChild)
+    if not ok or (type(failure) == "string" and failure ~= "") then
+      self:_terminateAfterRetirementFailure(
+        "gear shell retiring the replaced card failed: " .. tostring(failure),
+        candidate,
+        pendingSwitch
+      )
+    end
+  end
+
+  local retire = nil
+  if self._imageScope ~= nil then
+    retire =
+      self._imageScope:adopt(assert(candidate.scopeCandidate, "a committed generation carries its scope candidate"))
+  end
+  local plan = candidate.adoptHost()
+  if candidate.adoptMenu ~= nil then
+    candidate.adoptMenu()
+  end
+  local newCommitted = {
+    tab = newTab,
+    focus = newFocus,
+    entered = newEntered,
+    skin = candidate.view.skin,
+    childStatus = candidate.childStatus,
+    view = candidate.view,
+    plan = plan,
+    images = candidate.images,
+    content = candidate.content,
+    viewSignature = candidate.viewSignature,
+    measurementSignature = candidate.measurementSignature,
+  }
+  if pendingSwitch ~= nil then
+    self._child = newChild
+    self._tab = newTab
+    self._focus = newFocus
+    self._entered = newEntered
+    self._pendingSwitch = nil
+  end
+  self._committed = newCommitted
+  self._candidateError = nil
+  local retirementFailure = nil
+  if retire ~= nil then
+    retirementFailure = retire()
+  end
+  if retirementFailure ~= nil then
+    self._cleanupError = tostring(retirementFailure)
+  end
+  if pendingSwitch ~= nil then
+    self:_beginTransition("switch")
+    self:_playSound(APPLY_SOUND)
+  elseif previous == nil then
+    self:_beginTransition("open")
+  end
+end
+
+---@param measurement DisplayMeasurement
+---@return boolean committed
+function PokegearScreenState:_synchronizeCurrent(measurement)
+  local preferences = self._state:readPreferences()
+  assert(type(preferences) == "table", "the gear shell reads its saved preferences")
+  local childStatus = self._child:status()
+  assert(type(childStatus) == "table", "the gear shell reads its active card status")
+  local view = self:_composeView(self._tab, self._focus, self._entered, childStatus, preferences)
+  local baseSignature = viewSignature(view)
+  local measureSignature = measurementSignature(measurement)
+  local committed = self._committed
+  if
+    committed ~= nil
+    and committed.viewSignature == baseSignature
+    and committed.measurementSignature == measureSignature
+    and deepEqual(childStatus, committed.childStatus)
+  then
+    return true
+  end
+  local ok, candidate, kind, failure = pcall(self._prepareCandidate, self, measurement, view, childStatus, nil)
+  if not ok then
+    if committed ~= nil then
+      self._candidateError = tostring(candidate)
+      return false
+    end
+    error(candidate, 0)
+  end
+  if candidate == nil then
+    if kind == "pending" then
+      return false
+    end
+    local message = failure or "gear shell candidate preparation failed"
+    if committed ~= nil then
+      self._candidateError = tostring(message)
+      return false
+    end
+    error(message, 0)
+  end
+  self:_commitGeneration(candidate --[[@as table<string, unknown>]], nil)
+  return true
+end
+
+---@param measurement DisplayMeasurement
+---@return boolean committed
+function PokegearScreenState:_synchronizePendingSwitch(measurement)
+  local pending = assert(self._pendingSwitch, "a pending switch owns its candidate card")
+  local preferences = self._state:readPreferences()
+  assert(type(preferences) == "table", "the gear shell reads its saved preferences")
+  local childStatus = pending.child:status()
+  assert(type(childStatus) == "table", "the gear shell reads its candidate card status")
+  local view = self:_composeView(pending.tab, pending.tab, true, childStatus, preferences)
+  local ok, candidate, kind, failure = pcall(self._prepareCandidate, self, measurement, view, childStatus, pending)
+  if not ok then
+    self:_cancelPendingSwitch()
+    if self._committed ~= nil then
+      self._candidateError = tostring(candidate)
+      return false
+    end
+    error(candidate, 0)
+  end
+  if candidate == nil then
+    if kind == "pending" then
+      return false
+    end
+    local message = failure or "gear shell candidate preparation failed"
+    self:_cancelPendingSwitch()
+    if self._committed ~= nil then
+      self._candidateError = tostring(message)
+      return false
+    end
+    error(message, 0)
+  end
+  self:_commitGeneration(candidate --[[@as table<string, unknown>]], pending)
+  return true
+end
+
+---@param measurement DisplayMeasurement
+---@return boolean committed
+function PokegearScreenState:_synchronize(measurement)
+  if self._disposed then
+    return false
+  end
+  self:_invalidateCapturesOnGeometryChange(measurement)
+  if self._pendingSwitch ~= nil then
+    return self:_synchronizePendingSwitch(measurement)
+  end
+  return self:_synchronizeCurrent(measurement)
 end
 
 ---@param sequence string
@@ -273,27 +802,42 @@ function PokegearScreenState:_beginTransition(kind)
   self._transition = { kind = kind, fade = StandardFade.new({ direction = "out" }) }
 end
 
--- Acquires the next card before replacing the published owner: a factory or
--- shape failure cancels the initiating press and propagates with the
--- previous owner, its transition, and its pending result untouched.
 ---@param tab string
-function PokegearScreenState:_switch(tab)
+function PokegearScreenState:_selectTab(tab)
+  if type(tab) ~= "string" or not KNOWN_TABS[tab] or not isAvailable(self._state, tab) then
+    return
+  end
+  local current = self._tab
+  if self._pendingSwitch ~= nil then
+    if self._pendingSwitch.tab == tab then
+      return
+    end
+    if tab == current then
+      self:_cancelPendingSwitch()
+    else
+      self:_cancelPendingSwitch()
+    end
+  end
+  if tab == current then
+    if not self._entered then
+      self._entered = true
+      self:_playSound(APPLY_SOUND)
+    end
+    return
+  end
   local ok, child = pcall(function()
     return self:_buildChild(tab)
   end)
   if not ok then
     self._session:cancelPointers()
+    self._interaction:invalidate()
     error(child, 0)
   end
   assert(child ~= nil, "the gear shell acquires its next card before replacing its owner")
-  local old = self._child
-  self._child = child
-  self._tab = tab
-  self._focus = tab
-  self._entered = true
-  old:dispose()
-  self:_beginTransition("switch")
-  self:_playSound(APPLY_SOUND)
+  self._pendingSwitch = {
+    tab = tab,
+    child = child --[[@as table<string, unknown>]],
+  }
 end
 
 -- Takes the map card's pending word request after its tick and parks the
@@ -316,6 +860,8 @@ function PokegearScreenState:_takeWordRequest()
   end
   assert(type(request) == "table", "word requests carry their typed record")
   self._session:cancelPointers()
+  self._interaction:invalidate()
+  self._rawPointerOwners = {}
   if type(child.cancelPointerCapture) == "function" then
     child:cancelPointerCapture()
   end
@@ -364,11 +910,6 @@ function PokegearScreenState:_openWordEditor()
   child:updateFixed({})
 end
 
--- Releases a failed editor open or step: disposes any partial child,
--- marks the pending map operation cancelled to unblock it without
--- touching the marking, restores shell ownership, and propagates the
--- original cause. A settlement failure accompanies but never replaces
--- the original cause.
 ---@param self PokegearScreenState
 ---@param cause unknown
 function PokegearScreenState:_failWordEdit(cause)
@@ -395,10 +936,6 @@ function PokegearScreenState:_failWordEdit(cause)
   error(cause, 0)
 end
 
--- Settles the exited editor child once: converts the accepted word to
--- its decimal identity, applies the detached terminal result through the
--- single map settlement path, then disposes the child and fades the
--- retained map back before ordinary map input resumes.
 ---@param self PokegearScreenState
 ---@param result table<string, unknown> detached terminal editor result
 function PokegearScreenState:_settleWordEditor(result)
@@ -443,8 +980,15 @@ function PokegearScreenState:_close()
     return
   end
   self._closed = true
+  if self._pendingSwitch ~= nil then
+    self:_cancelPendingSwitch()
+  end
   self._state:setPreference("lastApp", self._tab)
   self:_playSound(CANCEL_SOUND)
+  self._session:cancelPointers()
+  self._interaction:invalidate()
+  self._rawPointerOwners = {}
+  self._callPointers = {}
   self._result = { kind = "close" }
 end
 
@@ -486,112 +1030,285 @@ function PokegearScreenState:_forwardToChild(event)
   self._pendingChild[#self._pendingChild + 1] = event
 end
 
+---@return boolean
+function PokegearScreenState:_radioInteractive()
+  local committed = self._committed
+  if committed == nil then
+    return false
+  end
+  local view = committed.view --[[@as table<string, unknown>]]
+  if view.tab ~= "radio" or view.entered ~= true then
+    return false
+  end
+  local child = self._child
+  if type(child) ~= "table" or child.busy == true then
+    return false
+  end
+  if isAvailable(self._state, "radio") ~= true then
+    return false
+  end
+  return true
+end
+
+---@param x number
+---@param y number
+---@return number semanticX
+---@return number semanticY
+function PokegearScreenState:_radioSemanticPoint(x, y)
+  return RadioMenuSurface.toSemanticPad(x, y)
+end
+
+---@param outcome table<string, unknown>
+function PokegearScreenState:_applyPointerOutcome(outcome)
+  local action = outcome.action
+  if type(action) ~= "table" or action.kind ~= "radioPad" then
+    return
+  end
+  local outcomeType = outcome.type
+  if outcomeType == "move" or outcomeType == "end" then
+    if type(outcome.x) ~= "number" or type(outcome.y) ~= "number" then
+      if outcomeType == "end" then
+        self._pendingChild[#self._pendingChild + 1] = { type = "radio_tune_end" }
+      end
+      return
+    end
+    local semanticX, semanticY = self:_radioSemanticPoint(outcome.x, outcome.y)
+    self._pendingChild[#self._pendingChild + 1] = {
+      type = outcomeType == "move" and "radio_tune_move" or "radio_tune_end",
+      x = semanticX,
+      y = semanticY,
+    }
+  elseif outcomeType == "cancel" then
+    self._pendingChild[#self._pendingChild + 1] = { type = "radio_tune_end" }
+  end
+end
+
+---@param event table<string, unknown>
+---@param view table<string, unknown>
+function PokegearScreenState:_routePointerEvent(event, view)
+  local eventType = event.type
+  local pidRaw = event.pointerId
+  local pid = pidRaw ~= nil and tostring(pidRaw) or "default"
+  if eventType == "pointer_cancel" then
+    if pidRaw ~= nil then
+      self._callPointers[pidRaw] = nil
+    end
+    local rawOwner = self._rawPointerOwners[pid]
+    self._rawPointerOwners[pid] = nil
+    local outcome = self._interaction:pointer({ type = "cancel", pointerId = pid })
+    if outcome ~= nil then
+      self:_applyPointerOutcome(outcome)
+    end
+    if rawOwner ~= nil then
+      self:_forwardToChild(event)
+    end
+    return
+  end
+  if eventType == "pointer_scroll" then
+    if self._rawPointerOwners[pid] ~= nil or (view.entered == true and view.tab ~= "radio") then
+      self:_forwardToChild(event)
+    end
+    return
+  end
+  if eventType == "pointer_down" then
+    local child = view.child
+    local tab = view.tab --[[@as string]]
+    local callPointers = view.callPointers
+    local busyPhone = tab == "phone" and type(child) == "table" and child.busy == true
+    local heldCall = tab == "phone" and type(callPointers) == "table" and pidRaw ~= nil and callPointers[pidRaw] == true
+    if busyPhone or heldCall then
+      self._rawPointerOwners[pid] = tab
+      if busyPhone and pidRaw ~= nil then
+        self._callPointers[pidRaw] = true
+      end
+      self:_forwardToChild(event)
+      return
+    end
+    local outcome = self._interaction:pointer({ type = "down", pointerId = pid, x = event.x, y = event.y })
+    if outcome ~= nil then
+      self:_applyPointerOutcome(outcome)
+    end
+    if self._interaction:captureActive() then
+      return
+    end
+    if outcome ~= nil then
+      return
+    end
+    if view.entered == true and tab ~= "radio" then
+      self._rawPointerOwners[pid] = tab
+      if tab == "phone" and type(child) == "table" and child.busy == true and pidRaw ~= nil then
+        self._callPointers[pidRaw] = true
+      end
+      self:_forwardToChild(event)
+    end
+    return
+  end
+  if eventType == "pointer_move" then
+    local outcome = self._interaction:pointer({ type = "move", pointerId = pid, x = event.x, y = event.y })
+    if outcome ~= nil then
+      self:_applyPointerOutcome(outcome)
+    end
+    if self._interaction:captureActive() then
+      return
+    end
+    if self._rawPointerOwners[pid] ~= nil then
+      self:_forwardToChild(event)
+    end
+    return
+  end
+  if eventType == "pointer_up" then
+    if self._rawPointerOwners[pid] ~= nil then
+      self._rawPointerOwners[pid] = nil
+      if pidRaw ~= nil then
+        self._callPointers[pidRaw] = nil
+      end
+      self:_forwardToChild(event)
+      return
+    end
+    if pidRaw ~= nil then
+      self._callPointers[pidRaw] = nil
+    end
+    local outcome = self._interaction:pointer({ type = "up", pointerId = pid, x = event.x, y = event.y })
+    if outcome ~= nil then
+      self:_applyPointerOutcome(outcome)
+    end
+    return
+  end
+end
+
+---@param event table<string, unknown>
+---@param view table<string, unknown>
+function PokegearScreenState:_handleSemanticEvent(event, view)
+  local eventType = event.type
+  if eventType == "select_tab" then
+    if type(event.tab) == "string" then
+      self:_selectTab(event.tab)
+    end
+  elseif eventType == "dismiss" then
+    if view.dismissible == true then
+      self:_close()
+    end
+  elseif eventType == "navigate" then
+    if self._entered then
+      if self._tab == "radio" then
+        if self:_radioInteractive() then
+          self._interaction:executeCommand({
+            kind = "radioNudge",
+            direction = event.direction --[[@as string]],
+          }, "keyboard")
+        end
+      else
+        self:_forwardToChild(event)
+      end
+    elseif event.direction == "left" or event.direction == "right" then
+      self:_walkFocus(event.direction)
+    end
+  elseif eventType == "confirm" then
+    if self._entered then
+      if self._tab == "radio" then
+        if self:_radioInteractive() then
+          self._interaction:activateFocused()
+        end
+      else
+        self:_forwardToChild(event)
+      end
+    elseif self._focus == self._tab then
+      self._entered = true
+      self:_playSound(APPLY_SOUND)
+    else
+      self:_selectTab(self._focus)
+    end
+  elseif eventType == "cancel" then
+    local nested = view.nestedCancel == true
+    if nested then
+      self:_forwardToChild(event)
+    elseif self._entered then
+      self._entered = false
+      self._focus = self._tab
+      self:_playSound(CANCEL_SOUND)
+      self._session:cancelPointers()
+      self._interaction:invalidate()
+      self._rawPointerOwners = {}
+    else
+      self:_close()
+    end
+  elseif eventType == "menu" then
+    if self._entered then
+      self:_forwardToChild(event)
+    end
+  end
+end
+
+---@param action table<string, unknown>
+---@param _ string input origin
+---@param event table<string, unknown>?
+---@return unknown?
+function PokegearScreenState:_executeMenuCommand(action, _, event)
+  if self._disposed or self._committed == nil then
+    return nil
+  end
+  local kind = action.kind --[[@as string]]
+  if kind == "gearSelectTab" then
+    self:_selectTab(action.tab --[[@as string]])
+  elseif kind == "gearDismiss" then
+    if self._committed.view.dismissible == true then
+      self:_close()
+    end
+  elseif kind == "radioPad" then
+    if event ~= nil and event.type == "begin" and self:_radioInteractive() then
+      local x, y = event.x, event.y
+      assert(type(x) == "number" and type(y) == "number", "radio pad gestures carry logical aim")
+      local semanticX, semanticY = self:_radioSemanticPoint(x, y)
+      self._pendingChild[#self._pendingChild + 1] = { type = "radio_tune_begin", x = semanticX, y = semanticY }
+    end
+  elseif kind == "radioPreset" then
+    if self:_radioInteractive() then
+      self._pendingChild[#self._pendingChild + 1] = { type = "confirm" }
+    end
+  elseif kind == "radioNudge" then
+    if self:_radioInteractive() then
+      self._pendingChild[#self._pendingChild + 1] = {
+        type = "navigate",
+        direction = action.direction --[[@as string]],
+      }
+    end
+  end
+  return nil
+end
+
 ---@param mapped table<string, unknown>[]
 ---@param view table<string, unknown>
-function PokegearScreenState:_handle(mapped, view)
+function PokegearScreenState:_routeEvents(mapped, view)
   for _, event in ipairs(mapped) do
     if type(event) == "table" and type(event.type) == "string" then
       local eventType = event.type
-      if eventType == "select_tab" then
-        local tab = event.tab
-        if type(tab) == "string" and KNOWN_TABS[tab] and isAvailable(self._state, tab) then
-          if tab ~= self._tab then
-            self:_switch(tab)
-          elseif not self._entered then
-            -- The browsing open parks focus in the strip on the remembered
-            -- card. Tapping that active slot enters the card exactly like a
-            -- confirm press, so touch-only play can reach its controls.
-            self._entered = true
-            self:_playSound(APPLY_SOUND)
-          end
-        end
-      elseif eventType == "dismiss" then
-        if view.dismissible == true then
-          self:_close()
-        end
-      elseif eventType == "navigate" then
-        if self._entered then
-          self:_forwardToChild(event)
-        elseif event.direction == "left" or event.direction == "right" then
-          self:_walkFocus(event.direction)
-        end
-      elseif eventType == "confirm" then
-        if self._entered then
-          -- In-card confirms belong to the card alone: the source
-          -- app-switch handler never runs inside a card, so the shell
-          -- forwards without answering and the card voices the press.
-          self:_forwardToChild(event)
-        elseif self._focus == self._tab then
-          -- Confirming the focused current cell re-enters the card
-          -- without acting on it: focus transitions consume their
-          -- event, so returning from the strip never opens a menu or
-          -- starts a call as a side effect. Boundary navigation and the
-          -- cancel unfocus both land here.
-          self._entered = true
-          self:_playSound(APPLY_SOUND)
-        else
-          self:_switch(self._focus)
-        end
-      elseif eventType == "cancel" then
-        local nested = view.nestedCancel == true
-        if nested then
-          self:_forwardToChild(event)
-        elseif self._entered then
-          self._entered = false
-          self._focus = self._tab
-          self:_playSound(CANCEL_SOUND)
-        else
-          self:_close()
-        end
-      elseif eventType == "menu" then
-        -- The X button: cards that bind it (the region map's zoom) get it
-        -- while focus is inside the card.
-        if self._entered then
-          self:_forwardToChild(event)
-        end
-      elseif eventType == "pointer_cancel" then
-        -- A cancelled capture owns nothing: the stale release never fires.
-        if event.pointerId ~= nil then
-          self._callPointers[event.pointerId] = nil
-        end
-      elseif
-        eventType == "pointer_down"
-        or eventType == "pointer_move"
-        or eventType == "pointer_up"
-        or eventType == "pointer_scroll"
-      then
-        if eventType == "pointer_up" and event.pointerId ~= nil then
-          self._callPointers[event.pointerId] = nil
-        end
-        if self._entered then
-          if
-            eventType == "pointer_down"
-            and event.pointerId ~= nil
-            and self._tab == "phone"
-            and type(view.child) == "table"
-            and (view.child --[[@as table<string, unknown>]]).busy == true
-          then
-            -- A press the live call owns keeps its release even if the call
-            -- ends before the finger lifts.
-            self._callPointers[event.pointerId] = true
-          end
-          self:_forwardToChild(event)
-        end
+      if eventType:sub(1, 8) == "pointer_" then
+        self:_routePointerEvent(event, view)
+      else
+        self:_handleSemanticEvent(event, view)
       end
     end
   end
 end
 
--- One fixed tick: resolve, map once, advance shell selection and the active
--- card once, advance the presentation timeline, then resolve again for the
--- resulting snapshot. Status reads and draws never tick clocks, animations,
--- or draw streams. A word editor child over the retained map card owns the
--- raw batch exclusively while it is open or fading: the parked map takes
--- no input and renders underneath nothing until the child exits.
+-- One fixed tick: synchronize the committed generation with fresh display
+-- and live status, map input once through the published presentation plan,
+-- route pointer ownership through the admitted interaction, advance the
+-- active card once, advance the presentation timeline, and publish the
+-- resulting committed snapshot. Status reads and draws never tick clocks,
+-- animations, or draw streams. A word editor child over the retained map
+-- card owns the raw batch exclusively while it is open or fading: the
+-- parked map takes no input and renders underneath nothing until the child
+-- exits.
 ---@param uiInput table[]
 function PokegearScreenState:updateFixed(uiInput)
   assert(not self._disposed, "a disposed gear shell steps nothing")
   assert(type(uiInput) == "table", "the gear shell input must be an event list")
+  if self._committed == nil then
+    local initialMeasurement = self:_measured()
+    self:_synchronize(initialMeasurement)
+    return
+  end
   if self._easyPhase == "fadeout" then
     local fade = assert(self._easyFade, "the word editor handoff carries its fade")
     fade.t = fade.t + 1
@@ -600,7 +1317,7 @@ function PokegearScreenState:updateFixed(uiInput)
       self:_openWordEditor()
     end
     local measurement = self:_measured()
-    self._session:resolve(measurement, self:_resolveView())
+    self:_synchronize(measurement)
     return
   end
   if self._easyPhase == "open" then
@@ -612,18 +1329,18 @@ function PokegearScreenState:updateFixed(uiInput)
     end
     self._ticks = self._ticks + 1
     local measurement = self:_measured()
-    self._session:resolve(measurement, self:_resolveView())
+    self:_synchronize(measurement)
     return
   end
   if self._easyPhase == "fadein" then
     -- The retained map is already back: it steps and answers input
     -- while the return fade plays purely visually underneath.
     local measurement = self:_measured()
-    local view = self:_resolveView()
-    self._session:resolve(measurement, view)
+    self:_synchronize(measurement)
+    local view = self._committed.view --[[@as table<string, unknown>]]
     local mapped = self._session:mapInput(uiInput, view)
     self._pendingChild = {}
-    self:_handle(mapped, view)
+    self:_routeEvents(mapped, view)
     self._child:updateFixed(self._pendingChild)
     self._pendingChild = {}
     self._ticks = self._ticks + 1
@@ -641,15 +1358,15 @@ function PokegearScreenState:updateFixed(uiInput)
       end
     end
     self:_takeWordRequest()
-    self._session:resolve(measurement, self:_resolveView())
+    self:_synchronize(measurement)
     return
   end
   local measurement = self:_measured()
-  local view = self:_resolveView()
-  self._session:resolve(measurement, view)
+  self:_synchronize(measurement)
+  local view = self._committed.view --[[@as table<string, unknown>]]
   local mapped = self._session:mapInput(uiInput, view)
   self._pendingChild = {}
-  self:_handle(mapped, view)
+  self:_routeEvents(mapped, view)
   self._child:updateFixed(self._pendingChild)
   self._pendingChild = {}
   self._ticks = self._ticks + 1
@@ -661,21 +1378,24 @@ function PokegearScreenState:updateFixed(uiInput)
     end
   end
   self:_takeWordRequest()
-  self._session:resolve(measurement, self:_resolveView())
+  self:_synchronize(measurement)
 end
 
 -- The presentation snapshot: card and focus identities, the civil clock
 -- strip with its native colon phase, the active transition coefficients,
--- the child view, and the published plan. Fresh tables per call; status
--- performs no mutation.
+-- the committed detached child view and borrowed resource bundle, and the
+-- published host plan. Fresh tables per call; status performs no mutation.
 ---@return table<string, unknown>
 function PokegearScreenState:status()
-  local childStatus = self._child:status()
-  assert(type(childStatus) == "table", "the gear shell reads its active card status")
-  local childView = childStatus --[[@as table<string, unknown>]]
+  local committed = self._committed
   local preferences = self._state:readPreferences()
   assert(type(preferences) == "table", "the gear shell reads its saved preferences")
   local prefs = preferences --[[@as table<string, unknown>]]
+  local childStatus = committed ~= nil and committed.childStatus or nil
+  local tab = committed ~= nil and committed.tab or self._tab
+  local focus = committed ~= nil and committed.focus or self._focus
+  local entered = committed ~= nil and committed.entered or self._entered
+  local skin = committed ~= nil and committed.skin or prefs.skin
   local now = self._clock:nowLocal()
   local transition = nil
   if self._transition ~= nil then
@@ -691,13 +1411,18 @@ function PokegearScreenState:status()
     assert(type(easy) == "table", "the gear shell reads its word editor status")
   end
   local easyActive = easy ~= nil or self._easyPhase ~= nil
-  return {
+  local busy = childStatus ~= nil and childStatus.busy == true or easyActive
+  local dismissible = childStatus ~= nil
+    and childStatus.dismissible ~= false
+    and childStatus.busy ~= true
+    and not easyActive
+  local view = {
     open = not self._closed and not self._disposed,
     easyChat = easy,
-    tab = self._tab,
-    focus = self._focus,
-    entered = self._entered,
-    skin = prefs.skin,
+    tab = tab,
+    focus = focus,
+    entered = entered,
+    skin = skin,
     unlockedSkins = prefs.unlockedSkins,
     cards = { radio = isAvailable(self._state, "radio"), map = isAvailable(self._state, "map") },
     ticks = self._ticks,
@@ -709,11 +1434,19 @@ function PokegearScreenState:status()
       colon = math.floor(self._ticks / 30) % 2,
     },
     transition = transition,
-    child = childView,
-    busy = childView.busy == true or easyActive,
-    dismissible = childView.dismissible ~= false and childView.busy ~= true and not easyActive,
-    presentation = self._session:plan(),
+    child = childStatus,
+    busy = busy,
+    dismissible = dismissible,
+    presentation = committed ~= nil and committed.plan or nil,
+    images = committed ~= nil and committed.images or nil,
   }
+  if self._cleanupError ~= nil then
+    view.cleanupError = self._cleanupError
+  end
+  if self._candidateError ~= nil then
+    view.preparationError = self._candidateError
+  end
+  return view
 end
 
 -- The host result contract: the shell only ever closes, reported exactly
@@ -725,35 +1458,99 @@ function PokegearScreenState:takeResult()
   return result
 end
 
--- Drops the session capture so a stale release never activates after focus
--- loss or an input-mode change.
+-- Drops session and interaction captures so a stale release never activates
+-- after focus loss, resize, layout change, or an input-mode change.
 function PokegearScreenState:cancelPointerCapture()
   self._session:cancelPointers()
+  self._interaction:invalidate()
   self._callPointers = {}
-  if self._easyChat ~= nil then
+  self._rawPointerOwners = {}
+  if self._child ~= nil and type(self._child.cancelPointerCapture) == "function" then
+    self._child:cancelPointerCapture()
+  end
+  if self._easyChat ~= nil and type(self._easyChat.cancelPointerCapture) == "function" then
     self._easyChat:cancelPointerCapture()
   end
 end
 
--- Idempotent release of the logical lifetime: the session and the active
--- card release exactly once, a pending result is discarded and no close is
--- reported after disposal.
+-- Idempotent release of the logical lifetime: the active card and any
+-- pending candidate child release exactly once, the presentation session,
+-- interaction plan, and per-open image scope retire exactly once after
+-- child derivatives release, a pending result is discarded, and no close
+-- is reported after disposal.
+---@return string? cleanup failure
 function PokegearScreenState:dispose()
   if self._disposed then
-    return
+    return nil
   end
   self._disposed = true
-  self._session:dispose()
-  self._child:dispose()
-  if self._easyChat ~= nil then
-    self._easyChat:dispose()
-    self._easyChat = nil
+  local firstFailure = nil
+  local function track(failure)
+    if failure ~= nil and firstFailure == nil then
+      firstFailure = tostring(failure)
+    end
   end
+  local pending = self._pendingSwitch
+  self._pendingSwitch = nil
+  if pending ~= nil and pending.child ~= nil and pending.child ~= self._child then
+    local child = pending.child
+    pending.child = nil --[[@as unknown]]
+    local ok, failure = pcall(child.dispose, child)
+    if not ok then
+      track(failure)
+    elseif type(failure) == "string" and failure ~= "" then
+      track(failure)
+    end
+  end
+  local active = self._child
+  if active ~= nil then
+    local ok, failure = pcall(active.dispose, active)
+    if not ok then
+      track(failure)
+    elseif type(failure) == "string" and failure ~= "" then
+      track(failure)
+    end
+  end
+  if self._easyChat ~= nil then
+    local editor = assert(self._easyChat, "the gear shell releases its active word editor")
+    self._easyChat = nil
+    local ok, failure = pcall(editor.dispose, editor)
+    if not ok then
+      track(failure)
+    elseif type(failure) == "string" and failure ~= "" then
+      track(failure)
+    end
+  end
+  if self._interaction ~= nil then
+    local ok, failure = pcall(self._interaction.publish, self._interaction, nil)
+    if not ok then
+      track(failure)
+    end
+  end
+  if self._session ~= nil then
+    local ok, failure = pcall(self._session.dispose, self._session)
+    if not ok then
+      track(failure)
+    end
+  end
+  if self._imageScope ~= nil then
+    local ok, failure = pcall(self._imageScope.release, self._imageScope)
+    if not ok then
+      track(failure)
+    elseif failure ~= nil then
+      track(failure)
+    end
+  end
+  self._committed = nil
+  self._child = nil
   self._easyPhase = nil
   self._easyFade = nil
   self._easyRequest = nil
   self._callPointers = {}
+  self._rawPointerOwners = {}
+  self._pendingChild = {}
   self._result = nil
+  return firstFailure
 end
 
 return PokegearScreenState

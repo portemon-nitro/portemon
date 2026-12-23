@@ -1496,12 +1496,8 @@ function T.tests.busy_phone_keeps_strip_touches_while_idle_tabs_still_select()
     "the matching release reaches the busy call instead of switching tabs"
   )
   local idleView = { tab = "phone", dismissible = true, child = { busy = false } }
-  Assert.isNil(mapInput(down, idleView, plan), "an idle strip press still arms without selecting")
-  Assert.deepEqual(
-    mapInput(up, idleView, plan),
-    { type = "select_tab", tab = "phone", x = 170, y = 172 },
-    "an idle strip release still selects its card"
-  )
+  Assert.deepEqual(mapInput(down, idleView, plan), down, "an idle strip press proceeds to the admitted strip target")
+  Assert.deepEqual(mapInput(up, idleView, plan), up, "an idle strip release proceeds through the admitted strip target")
 end
 
 -- The live call owns the fixed tick: an empty batch still steps the

@@ -375,6 +375,18 @@ local function stubSiblings(log)
         assert(type(mapped) == "table", "card input must be an event list")
       end
       function child:status()
+        if tab == "radio" then
+          return {
+            open = true,
+            tab = tab,
+            busy = false,
+            dismissible = true,
+            station = 255,
+            signal = 0,
+            cursor = { x = 128, y = 128 },
+            program = nil,
+          }
+        end
         return { open = true, tab = tab, busy = false, dismissible = true }
       end
       function child:takeResult()
@@ -968,6 +980,7 @@ function T.live_phone_call_dims_the_strip_and_overlays_the_sprite(scope)
   controller:updateFixed({ { type = "confirm" } })
   controller:updateFixed({ { type = "confirm" } })
   Assert.notNil(controller:status().view.call, "the chosen menu call stays live")
+  host.shell:updateFixed({})
   local call = drawShell(scope, host.shell, resources, 512, 192)
 
   local placement = assert(findPane(host.shell:status(), "controls").placement, "the controls pane is placed")

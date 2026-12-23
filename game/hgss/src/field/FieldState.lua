@@ -2502,11 +2502,12 @@ function FieldState:_drawBankKeypad(resources)
   end)
 end
 
--- Realizes companion plan images through the shared image owner: one
--- lease per generated path, retained for the field lifetime and
--- returned exactly once at disposal. The realized table carries the
--- leases themselves so companion renderers draw through the lease
--- sampler surface with zero new imports.
+-- Realizes standalone script companion images through the shared image
+-- owner: one lease per generated path, retained for the field lifetime and
+-- returned exactly once at disposal. The normal gear shell no longer calls
+-- this helper; it draws its committed per-open scope bundle. The retained
+-- leases continue to serve the separate script phone-call and fly-map
+-- surfaces, whose draw paths stay independent of the gear shell.
 ---@param nodes table<integer, unknown> plan content nodes to realize
 ---@return table<string, unknown> images by generated path
 function FieldState:_realizeCompanionImages(nodes)
@@ -2558,48 +2559,46 @@ end
 
 -- Draws the open companion application through the shared shell renderer:
 -- the normal and scripted surfaces share this one draw owner, and the
--- status shape is validated before anything draws. Plan images realize
--- lazily from the generated asset paths on first draw and are retained
--- for the field lifetime; draw itself never parses ROM data. No game
--- logic lives here: input, ticks, and effects stay with the owners.
+-- status shape is validated before anything draws. The normal shell paints
+-- only the committed borrowed image bundle published on its status; it
+-- never realizes, polls, or borrows images during paint and leaves no
+-- durable field-lifetime lease. A pending first generation without a
+-- committed plan draws nothing while the host loading state owns the gate.
+-- No game logic lives here: input, ticks, and effects stay with the owners.
 ---@param resources FieldPresentationResources
 ---@param appStatus table<string, unknown> the shell status
 function FieldState:_drawPokegearApplication(resources, appStatus)
   assert(type(appStatus) == "table", "the companion application publishes its status")
   -- An active word editor child draws through its own committed bundle
   -- first: the retained map card underneath stays parked and no gear
-  -- texture realization, renderer, or application frame runs over it.
+  -- renderer or application frame runs over it. The parked map bundle
+  -- remains committed until the shell disposes.
   if type(appStatus.easyChat) == "table" then
     resources:drawEasyChat(appStatus.easyChat)
     return
   end
-  local plan = assert(appStatus.presentation, "the companion application publishes its plan")
+  local plan = appStatus.presentation --[[@as table<string, unknown>?]]
+  if plan == nil then
+    return
+  end
   assert(type(plan) == "table", "the companion plan stays a record")
   assert(
     type(appStatus.tab) == "string" and type(appStatus.focus) == "string",
     "the companion view carries its card identities"
   )
+  local images = assert(appStatus.images, "the committed companion shell publishes its borrowed images")
+  assert(type(images) == "table", "the committed companion shell images stay a record")
   local graphics = assert(love and love.graphics, "companion drawing requires its host graphics namespace")
-  local images = self:_realizeCompanionImages({ plan.content, plan.slots })
-  local child = appStatus.child
-  local childPresentation = type(child) == "table" and (child --[[@as table<string, unknown>]]).presentation or nil
-  if type(childPresentation) == "table" then
-    self:_realizeCompanionImages({
-      (childPresentation --[[@as table<string, unknown>]]).content,
-    })
-  end
-  -- Every other application draws through the shared presentation
-  -- pipeline: the leaf render callback borrows resources, then the
-  -- selected outer frame paints over it. The companion previously drew
-  -- its shell directly and skipped the frame; route it through the same
-  -- pipeline so it carries the frame all other apps have.
+  -- Every application draws through the shared presentation pipeline: the
+  -- leaf render callback borrows resources, then the selected outer frame
+  -- paints over it.
   local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
   ApplicationPresentation.draw(graphics, {
     graphics = graphics,
     images = images,
     textRenderer = resources.textRenderer,
     phoneNameTextRenderer = resources.phoneNameTextRenderer,
-  }, appStatus, plan --[[@as table<string, unknown>]])
+  }, appStatus, plan)
   local frames = plan.frames --[[@as table[] ]]
   if type(frames) == "table" and #frames > 0 then
     local window = assert(resources.windowRenderer, "companion frame drawing needs its window renderer")

@@ -227,6 +227,18 @@ local function stubChildren(log, options)
         end
       end
       function child:status()
+        if tab == "radio" then
+          return {
+            open = true,
+            tab = tab,
+            busy = false,
+            dismissible = true,
+            station = 255,
+            signal = 0,
+            cursor = { x = 128, y = 128 },
+            program = nil,
+          }
+        end
         return { open = true, tab = tab, busy = false, dismissible = true }
       end
       function child:takeResult()
@@ -1288,10 +1300,10 @@ function T.tests.cancelling_to_the_strip_plays_the_cancel_tone()
   host.shell:dispose()
 end
 
-function T.tests.shell_prepares_the_active_cards_presentation_images()
+function T.tests.shell_draws_only_committed_companion_images()
   local FieldState = require("game.hgss.src.field.FieldState")
   local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
-  local path = "assets/generated/pokegear/phone-upper-skin-0.g4im"
+  local committedImages = { ["assets/generated/pokegear/phone-upper-skin-0.g4im"] = { image = {} } }
   local requested = {}
   local pool = {
     request = function(_, imagePath)
@@ -1306,27 +1318,33 @@ function T.tests.shell_prepares_the_active_cards_presentation_images()
     end,
   }
   local oldDraw = ApplicationPresentation.draw
-  local observed
-  ApplicationPresentation.draw = function(_, _, _, plan)
-    observed = plan
+  local observedPlan, observedImages
+  ApplicationPresentation.draw = function(_, resources, _, plan)
+    observedImages = resources.images
+    observedPlan = plan
   end
+  local plan = { content = { slots = {} }, frames = {} }
   local ok, err = pcall(FieldState._drawPokegearApplication, {
     runtime = { imageAssets = pool },
-    _realizeCompanionImages = FieldState._realizeCompanionImages,
+    _realizeCompanionImages = function()
+      error("the normal shell painter never realizes field-lifetime images", 0)
+    end,
   }, { battleTextRenderers = { menu = {} }, windowRenderer = {}, applicationFrameIndex = 0 }, {
     tab = "phone",
     focus = "application",
-    presentation = { content = { slots = {} }, frames = {} },
+    presentation = plan,
+    images = committedImages,
     child = {
       presentation = {
-        content = { upper = path },
+        content = { upper = "assets/generated/pokegear/phone-upper-skin-0.g4im" },
       },
     },
   })
   ApplicationPresentation.draw = oldDraw
   assert(ok, tostring(err))
-  Assert.isTrue(requested[path], "the shell prepares the active phone card's upper image")
-  Assert.notNil(observed, "the shell publishes the resolved plan to its renderer")
+  Assert.equal(next(requested), nil, "drawing borrows no image from the shared pool")
+  Assert.equal(observedPlan, plan, "the shell publishes the committed plan to its renderer")
+  Assert.equal(observedImages, committedImages, "the shell paints only its committed borrowed image bundle")
 end
 
 -- Small resizes within and across the near-native hysteresis band change no
@@ -1624,6 +1642,163 @@ function T.tests.call_pointer_release_over_the_strip_never_selects_a_tab()
   local child = assert(log.children.phone, "the phone child stays active")
   Assert.equal(child.events[#child.events], "pointer_up", "the release stays with the call owner")
   host.shell:dispose()
+end
+
+-- The strict sibling path closure enrolls only the active map branch or
+-- phone call branch the renderer actually paints: inactive marking,
+-- preview, dim, choice and menu planes stay outside the per-open image
+-- scope while the shell roles remain shared.
+function T.tests.strict_shell_sibling_paths_follow_the_active_presentation_branch()
+  local PokegearScreenState = require("game.hgss.src.pokegear.PokegearScreenState")
+  local PokegearInterface = require("game.hgss.src.pokegear.PokegearInterface")
+  local RadioShellFixture = require("tests.support.PokegearRadioShellFixture")
+  local record = RadioShellFixture.validatedManifest()
+  local function phoneContent()
+    return {
+      foreground = "test/phone/foreground.g4im",
+      foregroundDim = "test/phone/foreground-dim.g4im",
+      foregroundDimChoice = "test/phone/foreground-choice.g4im",
+      dimShellForeground = "test/phone/dim-shell.g4im",
+      upper = "test/phone/upper.g4im",
+      menuTiles = "test/phone/menu-tiles.g4im",
+      sprites = { phone = { [1] = { frames = { { image = "test/phone/sprite.g4im" } } } } },
+      spritesDim = { phone = { [1] = { frames = { { image = "test/phone/sprite-dim.g4im" } } } } },
+    }
+  end
+  local function mapContent()
+    return {
+      foreground = "test/map/foreground.g4im",
+      world = "test/map/world.g4im",
+      upper = "test/map/upper.g4im",
+      previews = "test/map/previews.g4im",
+      markingPanel = "test/map/marking-panel.g4im",
+      markingBackdrop = "test/map/marking-backdrop.g4im",
+      sprites = {
+        markers = { [1] = { frames = { { image = "test/map/marker.g4im" } } } },
+        mapObjects = { [1] = { frames = { { image = "test/map/object.g4im" } } } },
+        wordPlate = { [1] = { frames = { { image = "test/map/word.g4im" } } } },
+      },
+    }
+  end
+  local function openSibling(tab, content, view)
+    local state = PokegearState.new(nil, catalogRefs(record))
+    state:registerCard("map")
+    state:setPreference("lastApp", tab)
+    local prepared = {}
+    local function childStub()
+      return {
+        updateFixed = function() end,
+        status = function()
+          return {
+            open = true,
+            tab = tab,
+            busy = false,
+            dismissible = true,
+            view = view,
+            presentation = { content = content },
+          }
+        end,
+        takeResult = function()
+          return nil
+        end,
+        dispose = function() end,
+      }
+    end
+    local scope = {
+      prepare = function(_, paths)
+        prepared = {}
+        for index, path in ipairs(paths) do
+          prepared[index] = path
+        end
+        return { kind = "ready", candidate = { images = {} } }
+      end,
+      adopt = function()
+        return function()
+          return nil
+        end
+      end,
+      discard = function() end,
+      release = function() end,
+    }
+    local children = {}
+    for _, name in ipairs({ "configure", "radio", "map", "phone" }) do
+      children[name] = function()
+        return childStub()
+      end
+    end
+    local shell = PokegearScreenState.new({
+      state = state,
+      assets = record,
+      clock = LocalClock.new(function()
+        return { year = 2024, month = 5, day = 6, hour = 12, minute = 34, second = 56 }
+      end),
+      children = children,
+      presentation = PokegearInterface.defaults(),
+      effect = function(_) end,
+      entry = { kind = "browse" },
+      measureDisplay = function()
+        return RadioShellFixture.displayFacts(512, 192)
+      end,
+      imageScope = scope,
+    })
+    shell:dispose()
+    local seen = {}
+    for _, path in ipairs(prepared) do
+      seen[path] = true
+    end
+    return seen
+  end
+  local function assertActive(seen, expected, inactive)
+    for _, path in ipairs(expected) do
+      Assert.isTrue(seen[path] == true, "the active closure enrolls " .. path)
+    end
+    for _, path in ipairs(inactive) do
+      Assert.isNil(seen[path], "the active closure omits inactive branch " .. path)
+    end
+  end
+
+  local phone = openSibling("phone", phoneContent(), {})
+  assertActive(phone, { "test/phone/foreground.g4im", "test/phone/upper.g4im", "test/phone/sprite.g4im" }, {
+    "test/phone/foreground-dim.g4im",
+    "test/phone/foreground-choice.g4im",
+    "test/phone/dim-shell.g4im",
+    "test/phone/menu-tiles.g4im",
+    "test/phone/sprite-dim.g4im",
+  })
+  local dimCall = openSibling("phone", phoneContent(), { call = { dim = true } })
+  assertActive(dimCall, {
+    "test/phone/foreground-dim.g4im",
+    "test/phone/dim-shell.g4im",
+    "test/phone/sprite-dim.g4im",
+    "test/phone/upper.g4im",
+  }, {
+    "test/phone/foreground.g4im",
+    "test/phone/foreground-choice.g4im",
+    "test/phone/menu-tiles.g4im",
+    "test/phone/sprite.g4im",
+  })
+  local choiceCall = openSibling("phone", phoneContent(), { call = { dim = true }, callMenu = {} })
+  assertActive(choiceCall, {
+    "test/phone/foreground-choice.g4im",
+    "test/phone/dim-shell.g4im",
+    "test/phone/sprite-dim.g4im",
+    "test/phone/menu-tiles.g4im",
+  }, { "test/phone/foreground.g4im", "test/phone/foreground-dim.g4im", "test/phone/sprite.g4im" })
+  local map = openSibling("map", mapContent(), { mode = "map" })
+  assertActive(map, {
+    "test/map/foreground.g4im",
+    "test/map/world.g4im",
+    "test/map/upper.g4im",
+    "test/map/previews.g4im",
+    "test/map/marker.g4im",
+  }, { "test/map/marking-panel.g4im", "test/map/marking-backdrop.g4im" })
+  local marking = openSibling("map", mapContent(), { mode = "marking" })
+  assertActive(marking, { "test/map/marking-panel.g4im", "test/map/marking-backdrop.g4im", "test/map/marker.g4im" }, {
+    "test/map/foreground.g4im",
+    "test/map/world.g4im",
+    "test/map/upper.g4im",
+    "test/map/previews.g4im",
+  })
 end
 
 return T
