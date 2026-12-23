@@ -375,6 +375,7 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
     battlePoints = assert(runtime.battlePoints, "field runtime has no Battle Point wallet"):capture(),
     encounters = EncounterSave.capture(assert(runtime.roamerState, "field runtime has no roamer state")),
     pokedex = assert(runtime.dexKnowledge, "field runtime has no dex knowledge"):bucket(),
+    battleFrontier = assert(runtime.battleFrontierRecords, "field runtime has no Battle Frontier records"):bucket(),
     gameStats = assert(runtime.gameStats, "field runtime has no game stats"):bucket(),
     berryPots = assert(runtime.berryPots, "field runtime has no berry pots"):capture(),
     easyChat = assert(runtime.easyChatState, "field runtime has no word state"):capture(),

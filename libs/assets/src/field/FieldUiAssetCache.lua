@@ -78,6 +78,9 @@ FieldUiAssetCache.GEOMETRY = {
   WAYFINDING_HEIGHT = 32,
   PROMPT_BUTTON_WIDTH = 48,
   PROMPT_BUTTON_HEIGHT = 32,
+  TRAINER_CARD_WIDTH = 256,
+  TRAINER_CARD_HEIGHT = 192,
+  TRAINER_CARD_STAR_STATES = 6,
 }
 
 -- The generated field-UI asset protocol ids: one constant table so the
@@ -375,7 +378,58 @@ local function checkSignposts(s, atlases)
 end
 
 local function checkTrainerCard(s, atlases)
-  checkAtlasRect(s.front, atlases, FieldUiAssetCache.ASSET.TRAINER_CARD_FRONT, "trainer card front")
+  local function checkSurface(rect, what)
+    checkAtlasRect(rect, atlases, FieldUiAssetCache.ASSET.TRAINER_CARD_FRONT, what)
+    if
+      rect.width ~= FieldUiAssetCache.GEOMETRY.TRAINER_CARD_WIDTH
+      or rect.height ~= FieldUiAssetCache.GEOMETRY.TRAINER_CARD_HEIGHT
+    then
+      reject("trainer card surface must be the 256x192 card screen", {
+        what = what,
+        width = rect.width,
+        height = rect.height,
+      })
+    end
+  end
+  if type(s.background) ~= "table" then
+    reject("trainerCard.background must be a table", {})
+  end
+  for key in pairs(s.background) do
+    if key ~= "stars" and key ~= "noDex" then
+      reject("trainerCard.background has an unknown key", { key = key })
+    end
+  end
+  local stars = s.background.stars
+  if type(stars) ~= "table" then
+    reject("trainerCard.background.stars must be a table", {})
+  end
+  for key in pairs(stars) do
+    if
+      type(key) ~= "number"
+      or key % 1 ~= 0
+      or key < 0
+      or key >= FieldUiAssetCache.GEOMETRY.TRAINER_CARD_STAR_STATES
+    then
+      reject("trainerCard.background.stars has an unknown star state", { key = key })
+    end
+  end
+  for star = 0, FieldUiAssetCache.GEOMETRY.TRAINER_CARD_STAR_STATES - 1 do
+    if stars[star] == nil then
+      reject("trainerCard.background.stars is missing a star state", { star = star })
+    end
+    checkSurface(stars[star], "trainer card background stars " .. star)
+  end
+  checkSurface(s.background.noDex, "trainer card background noDex")
+  if type(s.portrait) ~= "table" then
+    reject("trainerCard.portrait must be a table", {})
+  end
+  for key in pairs(s.portrait) do
+    if key ~= "male" and key ~= "female" then
+      reject("trainerCard.portrait has an unknown key", { key = key })
+    end
+  end
+  checkSurface(s.portrait.male, "trainer card portrait male")
+  checkSurface(s.portrait.female, "trainer card portrait female")
 end
 
 -- Normal naming chrome: one opaque 256x192 base plus exactly the three

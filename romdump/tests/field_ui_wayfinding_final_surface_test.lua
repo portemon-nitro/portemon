@@ -350,12 +350,31 @@ local function fixture(opts)
     signposts[i] = signpostMembers[i] or string.rep("\0", 4)
   end
   local card = {}
-  for i = 1, 48 do
+  for i = 1, 56 do
     card[i] = string.rep("\0", 4)
   end
-  card[42] = charData(128)
-  card[48] = fullScreen(0)
-  card[12] = paletteData({ 0x7FFF, 0x001F })
+  local function cardPalette(memberId)
+    local colors = {}
+    for i = 1, 256 do
+      colors[i] = (memberId * 512 + i * 33) % 0x8000
+    end
+    return paletteData(colors)
+  end
+  local function cardScreen(entry)
+    local entries = {}
+    for i = 1, 1024 do
+      entries[i] = entry
+    end
+    return screenDataWH(256, 256, entries)
+  end
+  card[42] = charData(16, 1, 4)
+  card[48] = cardScreen(1)
+  card[45] = charData(16, 3, 4)
+  card[55] = cardScreen(2)
+  card[56] = cardScreen(3)
+  for memberId = 0, 6 do
+    card[memberId + 1] = cardPalette(memberId)
+  end
   -- The naming archive the v8 contract requires: palette 0, char 2, base
   -- screen 4, and page screens 6/7/8. Tile 0 of the char bank stays blank so
   -- page holes remain transparent.

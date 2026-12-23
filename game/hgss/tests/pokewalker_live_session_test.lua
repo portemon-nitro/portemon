@@ -15,6 +15,7 @@ local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
 local BerryPotsSave = require("libs.hgss.src.save.BerryPotsSave")
 local SafariZone = require("libs.hgss.src.field.SafariZone")
 local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
+local BattleFrontierRecords = require("libs.hgss.src.save.BattleFrontierRecords")
 
 local T = {}
 
@@ -122,6 +123,11 @@ local function liveRuntime(world, monService, walkerState, saveId, services)
     fieldFriendship = inert({ steps = 0 }),
     daycare = stableDaycare(),
     battlePoints = inert(),
+    battleFrontierRecords = inert(BattleFrontierRecords.new():bucket(), {
+      bucket = function(self)
+        return Fixture.copy(self._captured)
+      end,
+    }),
     roamerState = inert(EncounterSave.initial()),
     dexKnowledge = services ~= nil and services.dex or {
       bucket = function()

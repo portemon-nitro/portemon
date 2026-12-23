@@ -405,6 +405,11 @@ function T.tests.production_trainer_card_service_counts_no_frontier_star()
           end,
         },
       },
+      battleFrontierRecords = {
+        qualifiesForTrainerCardStar = function()
+          return true
+        end,
+      },
       fashionCase = {},
     }
     local result = compose(runtime, {
@@ -435,7 +440,7 @@ function T.tests.production_trainer_card_service_counts_no_frontier_star()
     })
     Assert.notNil(result.scripts, "composition still yields its scripts")
     local service = assert(seen.opts and seen.opts.trainerCardStars, "composition wires the star service")
-    Assert.equal(service.count(), 4, "every flag plus a complete dex still counts no Frontier star")
+    Assert.equal(service.count(), 5, "the owned Frontier record qualifies the fifth star")
   end)
   package.loaded[targetModule] = savedTarget
   package.loaded[composeModule] = savedCompose

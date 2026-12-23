@@ -617,7 +617,11 @@ function T.tests.v3_record_migrates_through_store_load()
   local loaded = assert(store:load(saveId), "the migrated record must load")
 
   Assert.equal(loaded.schema, GameSave.SCHEMA, "load exposes the current migrated schema")
-  Assert.isNil(loaded.battleFrontier, "v3 migration carries no Frontier bucket")
+  Assert.equal(
+    loaded.battleFrontier.schema,
+    "hgss-battle-frontier-records-v1",
+    "v3 migration initializes the current Frontier bucket"
+  )
 
   Assert.deepEqual(loaded.playerData.profile.badges, {}, "migration starts with zero badges")
   Assert.deepEqual(loaded.fieldTravel, { lastHealSpawn = "SPAWN_NEW_BARK" }, "migration seeds the mother spawn")

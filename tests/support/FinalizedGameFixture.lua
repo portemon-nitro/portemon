@@ -22,6 +22,7 @@ local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
 local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
 local PlayTime = require("libs.hgss.src.save.PlayTime")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
+local BattleFrontierRecords = require("libs.hgss.src.save.BattleFrontierRecords")
 
 local FinalizedGameFixture = {}
 
@@ -85,6 +86,7 @@ function FinalizedGameFixture.build(versionId, options)
     pokeathlon = PokeathlonSave.initial(),
     berryPots = BerryPotsSave.initial(),
     sysInfo = SysInfoState.empty(),
+    battleFrontier = BattleFrontierRecords.new():bucket(),
     fieldPoison = FieldPoisonSave.initial(),
     fieldFriendship = FieldFriendshipSave.initial(),
     gymmick = GymMechanismState.restore(nil):capture(),

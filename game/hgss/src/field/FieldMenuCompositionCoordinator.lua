@@ -29,6 +29,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local StartMenuPolicy = require("libs.hgss.src.ui.StartMenuPolicy")
 local PlayerData = require("libs.hgss.src.save.PlayerData")
 local PlayerProgression = require("libs.hgss.src.save.PlayerProgression")
+local TrainerCardStars = require("libs.hgss.src.save.TrainerCardStars")
 local StartMenuState = require("game.hgss.src.field.StartMenuState")
 local TextSpeedPolicy = require("libs.hgss.src.ui.TextSpeedPolicy")
 local TimeOfDayProps = require("libs.hgss.src.presentation.TimeOfDayProps")
@@ -144,15 +145,30 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
   end
   local function trainerCardFactory()
     -- The Trainer Card factory wraps the close-input-only controller in
-    -- its presentation session, keeping the authoritative profile fields
-    -- with the existing controller ownership.
+    -- its presentation session, deriving the card's color, star, Pokedex,
+    -- score, and adventure-start facts from the authoritative live owners.
     local cardOverrides = runtime.presentationOverrides ~= nil and runtime.presentationOverrides.trainer_card or nil
     local function measureDisplay()
       return runtime.presentationDisplay
     end
+    local profile =
+      assert(runtime.playerData and runtime.playerData.profile, "the trainer card requires its player profile")
+    local dex = assert(runtime.dexKnowledge, "the trainer card requires dex knowledge")
+    local world = assert(runtime.scripts and runtime.scripts.worldState, "the trainer card requires the world state")
+    local frontier = assert(runtime.battleFrontierRecords, "the trainer card requires Battle Frontier records")
+    local gameStats = assert(runtime.gameStats, "the trainer card requires game stats")
+    local sysInfo = assert(runtime.sysInfo, "the trainer card requires sysInfo state")
+    local playTime = assert(runtime.playTime, "the trainer card requires its play-time owner")
+    local pokedexObtained = dex:hasPokedex() == true
+    local pokedexCount = dex:countCaught(dex:hasNationalDex() == true and "national" or "johto")
     return TrainerCardScreenState.new({
-      profile = runtime.playerData.profile,
-      playTimeSeconds = runtime.playTime:seconds(),
+      profile = profile,
+      playTime = playTime,
+      score = gameStats:score(),
+      pokedexObtained = pokedexObtained,
+      pokedexCount = pokedexCount,
+      stars = TrainerCardStars.count(world, dex, frontier),
+      adventureStartedAt = sysInfo:adventureStartedAt(),
       effect = playSequence,
       measureDisplay = measureDisplay,
       overrides = cardOverrides,

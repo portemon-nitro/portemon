@@ -6,6 +6,7 @@
 
 local Assert = require("tests.support.Assert")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
+local PlayTime = require("libs.hgss.src.save.PlayTime")
 local TrainerCardScreenState = require("game.hgss.src.field.TrainerCardScreenState")
 
 local T = {}
@@ -30,14 +31,19 @@ local function singleDisplay(width, height)
   return measurement(width, height, topology)
 end
 
-local PROFILE = { name = "GOLD", trainerId = 12345, money = 5000 }
+local PROFILE = { name = "GOLD", gender = 0, trainerId = 12345, money = 5000 }
 
 local function composition(overrides)
   overrides = overrides or {}
   local box = { topology = nil }
   local options = {
-    profile = { name = PROFILE.name, trainerId = PROFILE.trainerId, money = PROFILE.money },
-    playTimeSeconds = 3723,
+    profile = { name = PROFILE.name, gender = PROFILE.gender, trainerId = PROFILE.trainerId, money = PROFILE.money },
+    playTime = PlayTime.new(3723),
+    score = 42,
+    pokedexObtained = true,
+    pokedexCount = 123,
+    stars = 2,
+    adventureStartedAt = { year = 2026, month = 12, day = 16 },
     measureDisplay = function()
       return singleDisplay(640, 480)
     end,
@@ -56,6 +62,13 @@ function T.status_carries_profile_fields_and_a_presentation_plan()
   Assert.equal(status.name, "GOLD", "the wrapper publishes the copied name")
   Assert.equal(status.trainerId, 12345, "the wrapper publishes the copied trainer id")
   Assert.equal(status.money, 5000, "the wrapper publishes the copied money")
+  Assert.equal(status.gender, 0, "the wrapper publishes the copied gender")
+  Assert.equal(status.playTimeSeconds, 3723, "the wrapper publishes the live play time")
+  Assert.equal(status.playTimeColonVisible, true, "the opening frame shows the play-time colon")
+  Assert.equal(status.score, 42, "the wrapper publishes the saved score")
+  Assert.equal(status.pokedexObtained, true, "the wrapper publishes the Pokedex flag")
+  Assert.equal(status.pokedexCount, 123, "the wrapper publishes the Pokedex count")
+  Assert.equal(status.stars, 2, "the wrapper publishes the star count")
   local plan = assert(status.presentation, "the wrapper publishes its presentation plan")
   Assert.equal(plan.inputKey, "trainer-card", "the plan names the card input geometry")
   Assert.equal(#plan.panes, 1, "the native-like card shows one content pane")
@@ -127,14 +140,24 @@ end
 
 function T.missing_capabilities_fail_at_construction()
   local withoutDisplay = {
-    profile = { name = "GOLD", trainerId = 1, money = 0 },
-    playTimeSeconds = 0,
+    profile = { name = "GOLD", gender = 0, trainerId = 1, money = 0 },
+    playTime = PlayTime.new(0),
+    score = 0,
+    pokedexObtained = false,
+    pokedexCount = 0,
+    stars = 0,
+    adventureStartedAt = false,
   }
   Assert.throws(function()
     TrainerCardScreenState.new(withoutDisplay --[[@as TrainerCardScreenState.Options]])
   end, "a card without display facts fails")
   local withoutProfile = {
-    playTimeSeconds = 0,
+    playTime = PlayTime.new(0),
+    score = 0,
+    pokedexObtained = false,
+    pokedexCount = 0,
+    stars = 0,
+    adventureStartedAt = false,
     measureDisplay = function()
       return singleDisplay(640, 480)
     end,

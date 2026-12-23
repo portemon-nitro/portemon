@@ -1551,25 +1551,119 @@ end
 local function compileTrainerCard(romFs, sha1hex, deps, assets, manifestAssets)
   local archive, archiveBytes = loadArchive(romFs, manifestConfig.trainerCard.alias)
   local cfg = manifestConfig.trainerCard
-  local charBytes = decodeMember(archive, cfg.frontCharMember, "card char")
-  local charData, charErr = G2dDecoder.decodeChar(charBytes, { label = "card char" })
-  charData = must(charData, charErr)
-  local screenBytes = decodeMember(archive, cfg.frontScreenMember, "card screen")
-  local screen, screenErr = G2dDecoder.decodeScreen(screenBytes, { label = "card screen" })
-  screen = must(screen, screenErr)
-  local palBytes = decodeMember(archive, cfg.frontPaletteMember, "card palette")
-  local pal, palErr = G2dDecoder.decodePalette(palBytes, { label = "card palette" })
-  pal = must(pal, palErr)
+  local geometry = FieldUiAssetCache.GEOMETRY
+  local width, height = geometry.TRAINER_CARD_WIDTH, geometry.TRAINER_CARD_HEIGHT
+
+  ---@param kind "decodeChar"|"decodeScreen"|"decodePalette"
+  ---@param memberId integer
+  ---@param label string
+  ---@return FieldUiCompiler.CharData|FieldUiCompiler.ScreenData|FieldUiCompiler.PaletteData
+  local function decodeMemberAs(kind, memberId, label)
+    local bytes = decodeMember(archive, memberId, label)
+    local decoded, err = G2dDecoder[kind](bytes, { label = label })
+    return must(decoded, err)
+  end
+
+  local backgroundChar = decodeMemberAs("decodeChar", cfg.backgroundCharMember, "card background char") --[[@as FieldUiCompiler.CharData]]
+  local backgroundScreen = decodeMemberAs("decodeScreen", cfg.backgroundScreenMember, "card background screen") --[[@as FieldUiCompiler.ScreenData]]
+  if backgroundScreen.width ~= width or backgroundScreen.height < height then
+    Errors.raise(
+      FieldUiCompiler.ERROR.SOURCE_INVALID,
+      "the trainer card background screen must cover the 256x192 card screen",
+      { member = cfg.backgroundScreenMember, width = backgroundScreen.width, height = backgroundScreen.height }
+    )
+  end
+  local function decodePalette(memberId, label)
+    local palette = decodeMemberAs("decodePalette", memberId, label) --[[@as FieldUiCompiler.PaletteData]]
+    return palette.colors
+  end
+  local function renderCropped(charData, colors, screen, source)
+    local image = G2dRasterizer.renderScreen(charData, { colors = colors }, screen, source)
+    if image.width ~= width or image.height < height then
+      Errors.raise(
+        FieldUiCompiler.ERROR.SOURCE_INVALID,
+        "a trainer card layer must cover the 256x192 card screen",
+        { source = source, width = image.width, height = image.height }
+      )
+    end
+    return image.pixels:sub(1, width * height * 4)
+  end
+
+  local paletteMembers = cfg.backgroundPaletteMembers
+  assert(
+    type(paletteMembers) == "table"
+      and type(paletteMembers.stars) == "table"
+      and #paletteMembers.stars == geometry.TRAINER_CARD_STAR_STATES
+      and type(paletteMembers.noDex) == "number",
+    "trainer card source palettes cover every star state and the no-dex look"
+  )
+  local starColorTables = {}
+  local rows = {}
+  local function pushRow(pixels)
+    rows[#rows + 1] = pixels
+  end
+  for star = 0, geometry.TRAINER_CARD_STAR_STATES - 1 do
+    local memberId = assert(paletteMembers.stars[star + 1], "trainer card star palette member is missing") --[[@as integer]]
+    local colors = decodePalette(memberId, "card color palette " .. star)
+    starColorTables[star] = colors
+    pushRow(
+      renderCropped(
+        backgroundChar,
+        colors,
+        backgroundScreen,
+        { asset = "trainer card background", member = cfg.backgroundScreenMember }
+      )
+    )
+  end
+  local noDexColors = decodePalette(paletteMembers.noDex --[[@as integer]], "card color palette noDex")
+  pushRow(
+    renderCropped(
+      backgroundChar,
+      noDexColors,
+      backgroundScreen,
+      { asset = "trainer card background", member = cfg.backgroundScreenMember }
+    )
+  )
+
+  local portraitChar = decodeMemberAs("decodeChar", cfg.portraitCharMember, "card portrait char") --[[@as FieldUiCompiler.CharData]]
+  -- The portrait character palette is identical across every HGSS card
+  -- colour palette; the shared first palette colors its pixels.
+  local portraitColors = assert(starColorTables[0], "trainer card portrait palette is available")
+  for _, gender in ipairs({ "male", "female" }) do
+    local memberId = assert(cfg.portraitScreenMembers[gender], "trainer card portrait screen is missing") --[[@as integer]]
+    local portraitScreen = decodeMemberAs("decodeScreen", memberId, "card portrait screen " .. gender) --[[@as FieldUiCompiler.ScreenData]]
+    pushRow(
+      renderCropped(
+        portraitChar,
+        portraitColors,
+        portraitScreen,
+        { asset = "trainer card portrait " .. gender, member = memberId }
+      )
+    )
+  end
+  assert(#rows == geometry.TRAINER_CARD_STAR_STATES + 3, "trainer card atlas rows cover every variant")
+
   local path = FieldUiAssetCache.assetDir() .. "/trainer-card.g4im"
-  assets[path] = renderScreen(charData, pal.colors, screen, {
-    asset = "trainer card front",
-    member = cfg.frontScreenMember,
-  })
-  manifestAssets[FieldUiAssetCache.ASSET.TRAINER_CARD_FRONT] =
-    { image = path, width = screen.width, height = screen.height }
+  assets[path] = RasterEncoder.encode(width, height * #rows, table.concat(rows))
+  manifestAssets[FieldUiAssetCache.ASSET.TRAINER_CARD_FRONT] = { image = path, width = width, height = height * #rows }
   deps[#deps + 1] = { name = manifestConfig.trainerCard.alias .. ":narc", sha1 = sha1hex(archiveBytes) }
+
+  local function rect(row)
+    return { x = 0, y = row * height, width = width, height = height }
+  end
+  local starRects = {}
+  for star = 0, geometry.TRAINER_CARD_STAR_STATES - 1 do
+    starRects[star] = rect(star)
+  end
   return {
-    front = { x = 0, y = 0, width = screen.width, height = screen.height },
+    background = {
+      stars = starRects,
+      noDex = rect(geometry.TRAINER_CARD_STAR_STATES),
+    },
+    portrait = {
+      male = rect(geometry.TRAINER_CARD_STAR_STATES + 1),
+      female = rect(geometry.TRAINER_CARD_STAR_STATES + 2),
+    },
   }
 end
 

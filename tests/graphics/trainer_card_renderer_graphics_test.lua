@@ -1,11 +1,11 @@
 -- Graphics smoke tests for the Trainer Card renderer: the canonical 256x192
 -- front viewer renders pixel-exact against an independently composed
--- reference (the fixture card art with the audited label/value glyphs at the
--- source anchors, and the real generated assets from the shared derived
--- cache when a UI class is present), every graphics state the draw touched
--- is proven restored against the real driver, and release frees the owned
--- images. The construction/draw failure paths are injected fakes and stay in
--- trainer_card_renderer_test.lua.
+-- reference (the fixture atlas's selected background and portrait rows plus
+-- the audited label/value glyphs at the source anchors, and the real
+-- generated assets from the shared derived cache when a UI class is present),
+-- every graphics state the draw touched is proven restored against the real
+-- driver, and release frees the owned images. The construction/draw failure
+-- paths are injected fakes and stay in trainer_card_renderer_test.lua.
 
 local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
@@ -16,11 +16,13 @@ local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local TrainerCardRenderer = require("libs.hgss.src.ui.TrainerCardRenderer")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
+local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 
 local T = {}
 
 local CANONICAL_WIDTH = 256
 local CANONICAL_HEIGHT = 192
+local NARROW = TrainerCardRenderer.NARROW_SPACE
 
 local function canonicalPlacement()
   local PixelScale = require("libs.ui.src.PixelScale")
@@ -34,22 +36,28 @@ local function canonicalPlacement()
   )
 end
 
--- The demo presentation: the implemented profile fields only.
+-- The demo presentation: every implemented front-card fact, including the
+-- live-time colon and the source-selected background/portrait.
 local function demoPresentation()
   return {
     open = true,
     name = "GOLD",
+    gender = 0,
     trainerId = 0,
     visibleTrainerId = 0,
     money = 0,
     playTimeSeconds = 0,
+    playTimeColonVisible = true,
+    score = 0,
+    pokedexObtained = true,
+    pokedexCount = 0,
+    stars = 2,
+    adventureStartedAt = { year = 2026, month = 12, day = 16 },
   }
 end
 
 -- Renders one canonical card presentation into a real canvas and returns its
--- ImageData. The manifest drives the front rect and asset path, so the caller
--- passes the manifest the cache belongs to (the fixture manifest for fixture
--- caches, the real generated manifest for the shared derived cache).
+-- ImageData. The manifest drives the atlas rects and asset path.
 ---@param scope GraphicsScope
 ---@param cacheFs CacheFs
 ---@param manifest table
@@ -110,24 +118,23 @@ local function assertPixelsEqual(expected, actual, label)
   end
 end
 
--- Pastes one text string's glyph pixels into the reference at the given
--- origin using the fixture font def and the per-code solid glyph colors.
----@param reference love.ImageData
----@param fontDef table
----@param text string
----@param originX number
----@param originY number
----@return integer
-local function pasteText(reference, fontDef, text, originX, originY)
+local function measureWithGlyphs(text, glyphFor)
+  local width = 0
+  for char in Utf8Glyphs.iter(text) do
+    width = width + glyphFor(char).advance
+  end
+  return width
+end
+
+local function pasteFixtureText(reference, fontDef, text, originX, originY)
   local x = originX
-  for i = 1, #text do
-    local char = text:sub(i, i)
+  for char in Utf8Glyphs.iter(text) do
     local code = fontDef.charmap[char] or 0
     local glyph = fontDef.glyphs[code] or fontDef.glyphs[0]
     local r, g, b = FieldUiFixture.cardGlyphColor(code)
-    for y = 0, glyph.h - 1 do
+    for gy = 0, glyph.h - 1 do
       for gx = 0, glyph.w - 1 do
-        reference:setPixel(math.floor(x + gx), math.floor(originY + y), r / 255, g / 255, b / 255, 1)
+        reference:setPixel(math.floor(x + gx), math.floor(originY + gy), r / 255, g / 255, b / 255, 1)
       end
     end
     x = x + glyph.advance
@@ -135,46 +142,94 @@ local function pasteText(reference, fontDef, text, originX, originY)
   return x
 end
 
--- The independent fixture reference: the card art pixels plus the audited
--- labels and the two authoritative values at the source anchors. Built
--- without the renderer, so a draw regression (wrong rect, wrong anchor,
--- wrong alignment, wrong glyph) is a mismatch.
+-- Blends one atlas row into the reference at the card origin.
+local function blendSurface(target, source, rect, originX, originY)
+  for y = 0, rect.height - 1 do
+    for x = 0, rect.width - 1 do
+      local r, g, b, a = source:getPixel(rect.x + x, rect.y + y)
+      if a > 0 then
+        target:setPixel(originX + x, originY + y, r, g, b, a)
+      end
+    end
+  end
+end
+
+local function cardSurfaces(section, presentation)
+  local background = presentation.pokedexObtained and section.background.stars[presentation.stars]
+    or section.background.noDex
+  local portrait = presentation.gender == 0 and section.portrait.male or section.portrait.female
+  return background, portrait
+end
+
+local function dateText(presentation)
+  if presentation.adventureStartedAt == false then
+    return nil
+  end
+  local date = presentation.adventureStartedAt
+  local month = assert(TrainerCardRenderer.MONTH_NAMES_ABBR[date.month])
+  return string.format("%s %02d, %04d", month, date.day, date.year)
+end
+
+-- Composes all text from the presentation using the same source layout and
+-- glyph metrics as the renderer, against a caller-supplied glyph lookup.
+local function composeText(reference, presentation, glyphFor, paste)
+  local function widthOf(text)
+    return measureWithGlyphs(text, glyphFor)
+  end
+  local function put(text, x, y)
+    paste(reference, text, x, y)
+  end
+  for _, anchor in ipairs(TrainerCardRenderer.LABEL_ANCHORS) do
+    if not anchor.pokedexOnly or presentation.pokedexObtained then
+      put(anchor.text, anchor.x, anchor.y)
+    end
+  end
+  local trainerId = string.format("%0" .. TrainerCardRenderer.TRAINER_ID_DIGITS .. "d", presentation.visibleTrainerId)
+  put(trainerId, TrainerCardRenderer.TRAINER_ID_RIGHT_EDGE - widthOf(trainerId), 24)
+  put(presentation.name, TrainerCardRenderer.NAME_RIGHT_EDGE - widthOf(presentation.name), 24)
+  local money = "$" .. tostring(presentation.money)
+  put(money, TrainerCardRenderer.MONEY_RIGHT_EDGE - widthOf(money), 48)
+  if presentation.pokedexObtained then
+    local count = tostring(presentation.pokedexCount)
+    put(count, TrainerCardRenderer.POKEDEX_RIGHT_EDGE - widthOf(count), 72)
+  end
+  local score = tostring(presentation.score)
+  put(score, TrainerCardRenderer.SCORE_RIGHT_EDGE - widthOf(score), 104)
+  local totalMinutes = math.floor(presentation.playTimeSeconds / 60)
+  local hours = math.floor(totalMinutes / 60)
+  local minutes = totalMinutes % 60
+  local hoursText = tostring(hours)
+  local hoursField = string.rep(NARROW, 3 - #hoursText) .. hoursText
+  local timeText = hoursField .. "  " .. string.format("%02d", minutes)
+  local timeX = TrainerCardRenderer.TIME_RIGHT_EDGE - widthOf(timeText)
+  put(timeText, timeX, 128)
+  if presentation.playTimeColonVisible then
+    put(":", timeX + widthOf(hoursField) + 1, 128)
+  end
+  local date = dateText(presentation)
+  if date ~= nil then
+    put(date, TrainerCardRenderer.ADVENTURE_RIGHT_EDGE - widthOf(date), 144)
+  end
+end
+
+-- The independent fixture reference: the selected card atlas rows plus the
+-- audited labels and values at the source anchors.
 ---@param presentation table
 ---@return love.ImageData
 local function fixtureReference(presentation)
   local reference = love.image.newImageData(CANONICAL_WIDTH, CANONICAL_HEIGHT)
   local art = ImageDerivative.imageDataFromBytes(FieldUiFixture.cardBytes(), FieldUiFixture.TRAINER_CARD_PATH)
-  local function blend(target, source, originX, originY)
-    for y = 0, source:getHeight() - 1 do
-      for x = 0, source:getWidth() - 1 do
-        local r, g, b, a = source:getPixel(x, y)
-        if a > 0 then
-          target:setPixel(originX + x, originY + y, r, g, b, a)
-        end
-      end
-    end
-  end
-  blend(reference, art, 0, 0)
+  local section = FieldUiFixture.trainerCardSection()
+  local background, portrait = cardSurfaces(section, presentation)
+  blendSurface(reference, art, background, 0, 0)
+  blendSurface(reference, art, portrait, 0, 0)
   local fontDef = FieldUiFixture.cardFontDef()
-  local function measure(text)
-    local width = 0
-    for i = 1, #text do
-      local code = fontDef.charmap[text:sub(i, i)] or 0
-      local glyph = fontDef.glyphs[code] or fontDef.glyphs[0]
-      width = width + glyph.advance
-    end
-    return width
-  end
-  for _, anchor in ipairs(TrainerCardRenderer.LABEL_ANCHORS) do
-    pasteText(reference, fontDef, anchor.text, anchor.x, anchor.y)
-  end
-  pasteText(reference, fontDef, presentation.name, TrainerCardRenderer.NAME_RIGHT_EDGE - measure(presentation.name), 24)
-  local trainerId = string.format("%05d", presentation.visibleTrainerId)
-  pasteText(reference, fontDef, trainerId, TrainerCardRenderer.TRAINER_ID_RIGHT_EDGE - measure(trainerId), 24)
-  pasteText(reference, fontDef, tostring(presentation.money), 152 - measure(tostring(presentation.money)), 48)
-  local minutes = math.floor(presentation.playTimeSeconds / 60)
-  local playTime = string.format("%d:%02d", math.floor(minutes / 60), minutes % 60)
-  pasteText(reference, fontDef, playTime, 240 - measure(playTime), 128)
+  composeText(reference, presentation, function(char)
+    local code = fontDef.charmap[char] or 0
+    return fontDef.glyphs[code] or fontDef.glyphs[0]
+  end, function(target, text, x, y)
+    pasteFixtureText(target, fontDef, text, x, y)
+  end)
   return reference
 end
 
@@ -186,54 +241,38 @@ function T.canonical_golden_matches_the_fixture_card_pixel_for_pixel(scope)
   assertPixelsEqual(fixtureReference(presentation), rendered, "fixture trainer card golden")
 end
 
--- The profile values are authoritative text placement: a boundary name and
--- trainer id render at their right-aligned anchors with the zero-padded id.
+-- The profile and value facts are authoritative: boundary values and the
+-- alternate background/portrait selection render at their source anchors.
 function T.profile_values_render_at_the_audited_anchors(scope)
   local presentation = demoPresentation()
   presentation.name = "ABCDEFG"
   presentation.visibleTrainerId = 65535
+  presentation.money = 999999
+  presentation.playTimeSeconds = 3599999
+  presentation.score = 99999999
+  presentation.pokedexCount = 493
+  presentation.adventureStartedAt = { year = 2026, month = 1, day = 5 }
   local rendered = canonicalRender(scope, FieldUiFixture.trainerCardCache(), FieldUiFixture.manifest(), presentation)
   assertPixelsEqual(fixtureReference(presentation), rendered, "boundary profile golden")
 end
 
--- The presentation carries only the implemented profile fields, so the card
--- never fabricates unowned values: a reference that fabricates a money value
--- must differ from the rendered card (the blank value rows are the contract,
--- never invented statistics).
-function T.unimplemented_value_rows_never_fabricate_values(scope)
+-- The no-dex and female variants select their own atlas rows and omit the
+-- Pokedex row entirely.
+function T.no_dex_and_female_selection_render_their_own_surfaces(scope)
   local presentation = demoPresentation()
+  presentation.pokedexObtained = false
+  presentation.stars = 5
+  presentation.gender = 1
+  presentation.playTimeColonVisible = false
+  presentation.adventureStartedAt = false
   local rendered = canonicalRender(scope, FieldUiFixture.trainerCardCache(), FieldUiFixture.manifest(), presentation)
-  local fabricated = fixtureReference(presentation)
-  -- Fabricate a money value glyph run at the money row (16,48) + the label
-  -- width: the reference must then differ from the render.
-  local fontDef = FieldUiFixture.cardFontDef()
-  pasteText(fabricated, fontDef, "123", 16 + 5 * 8, 48)
-  local quantize = function(v)
-    return math.floor(v * 255 + 0.5)
-  end
-  local differs = false
-  for y = 48, 63 do
-    for x = 56, 79 do
-      local er, eg, eb, ea = fabricated:getPixel(x, y)
-      local ar, ag, ab, aa = rendered:getPixel(x, y)
-      if
-        quantize(er) ~= quantize(ar)
-        or quantize(eg) ~= quantize(ag)
-        or quantize(eb) ~= quantize(ab)
-        or quantize(ea) ~= quantize(aa)
-      then
-        differs = true
-      end
-    end
-  end
-  Assert.isTrue(differs, "the render must stay blank where a fabricated value would appear")
+  assertPixelsEqual(fixtureReference(presentation), rendered, "no-dex female golden")
 end
 
 -- Canonical golden: the real generated Trainer Card assets render pixel-exact
--- against an independent reference decoded from the same compiled PNG and the
--- real font definition (the card art is baked at compile time; the renderer's
--- job is placement and composition). Skips explicitly when no UI class is
--- present in the shared derived cache.
+-- against an independent reference decoded from the same compiled atlas and
+-- the real font definition. Skips explicitly when no UI class is present in
+-- the shared derived cache.
 function T.canonical_golden_matches_the_real_generated_card_pixel_for_pixel(scope, context)
   local GameVersion = require("romdump.src.source.GameVersion")
   local RomImporter = require("romdump.src.source.RomImporter")
@@ -256,70 +295,49 @@ function T.canonical_golden_matches_the_real_generated_card_pixel_for_pixel(scop
   local manifest = assert(cache:loadLua(FieldUiAssetCache.manifestPath()), "the manifest must load")
   local front = manifest.assets[FieldUiAssetCache.ASSET.TRAINER_CARD_FRONT]
   Assert.notNil(front, "the generated class indexes the trainer card front")
-  local trainerCard = assert(manifest.trainerCard, "the generated class carries the trainer card section")
+  local section = assert(manifest.trainerCard, "the generated class carries the trainer card section")
   local fontDef = assert(cache:loadLua("data/generated/field/font/font-0.lua"), "the real font def must load")
   Assert.equal(fontDef.schema, FieldFontCache.SCHEMA, "the real font def schema")
 
+  local presentation = demoPresentation()
   local reference = love.image.newImageData(CANONICAL_WIDTH, CANONICAL_HEIGHT)
   local art = ImageDerivative.imageDataFromBytes(assert(cache:read(front.image)), front.image)
-  local function blend(target, source, originX, originY)
-    for y = 0, source:getHeight() - 1 do
-      for x = 0, source:getWidth() - 1 do
-        local r, g, b, a = source:getPixel(x, y)
-        if a > 0 then
-          target:setPixel(originX + x, originY + y, r, g, b, a)
-        end
-      end
-    end
-  end
-  blend(reference, art, trainerCard.front.x, trainerCard.front.y)
+  local background, portrait = cardSurfaces(section, presentation)
+  blendSurface(reference, art, background, 0, 0)
+  blendSurface(reference, art, portrait, 0, 0)
 
-  -- The audited text anchors, composed against the real font's advances.
-  local function measureText(text)
-    local width = 0
-    for i = 1, #text do
-      local code = fontDef.charmap[text:sub(i, i)]
-      local glyph = fontDef.glyphs[code] or fontDef.glyphs[0]
-      width = width + glyph.advance + (fontDef.letterSpacing or 0)
-    end
-    return width
-  end
-  local function pasteRealText(text, originX, originY)
+  local glyphData =
+    ImageDerivative.imageDataFromBytes(assert(cache:read("assets/generated/field/font/font-0.g4im")), "font-0.g4im")
+  local tileCache = {}
+  local function pasteRealText(target, text, originX, originY)
     local x = originX
-    for i = 1, #text do
-      local char = text:sub(i, i)
+    for char in Utf8Glyphs.iter(text) do
       local code = fontDef.charmap[char]
       local glyph = fontDef.glyphs[code] or fontDef.glyphs[0]
-      local glyphData =
-        ImageDerivative.imageDataFromBytes(assert(cache:read("assets/generated/field/font/font-0.g4im")), "font-0.g4im")
-      local width, height = glyph.w, glyph.h
-      local tile = love.image.newImageData(width, height)
-      tile:paste(glyphData, 0, 0, glyph.x, glyph.y, width, height)
-      for y = 0, height - 1 do
-        for gx = 0, width - 1 do
-          local r, g, b, a = tile:getPixel(gx, y)
+      local key = glyph.x .. ":" .. glyph.y .. ":" .. glyph.w .. ":" .. glyph.h
+      local tile = tileCache[key]
+      if tile == nil then
+        tile = love.image.newImageData(glyph.w, glyph.h)
+        tile:paste(glyphData, 0, 0, glyph.x, glyph.y, glyph.w, glyph.h)
+        tileCache[key] = tile
+      end
+      for gy = 0, glyph.h - 1 do
+        for gx = 0, glyph.w - 1 do
+          local r, g, b, a = tile:getPixel(gx, gy)
           if a > 0 then
-            reference:setPixel(x + gx, originY + y, r, g, b, a)
+            target:setPixel(math.floor(x + gx), math.floor(originY + gy), r, g, b, a)
           end
         end
       end
       x = x + glyph.advance + (fontDef.letterSpacing or 0)
     end
-    return x
   end
-  for _, anchor in ipairs(TrainerCardRenderer.LABEL_ANCHORS) do
-    pasteRealText(anchor.text, anchor.x, anchor.y)
-  end
-  local name = "GOLD"
-  pasteRealText(name, TrainerCardRenderer.NAME_RIGHT_EDGE - measureText(name), 24)
-  local money = "0"
-  pasteRealText(money, 152 - measureText(money), 48)
-  local playTime = "0:00"
-  pasteRealText(playTime, 240 - measureText(playTime), 128)
-  local trainerId = string.format("%05d", 0)
-  pasteRealText(trainerId, TrainerCardRenderer.TRAINER_ID_RIGHT_EDGE - measureText(trainerId), 24)
+  composeText(reference, presentation, function(char)
+    local code = fontDef.charmap[char]
+    return fontDef.glyphs[code] or fontDef.glyphs[0]
+  end, pasteRealText)
 
-  local rendered = canonicalRender(scope, cache, manifest, demoPresentation())
+  local rendered = canonicalRender(scope, cache, manifest, presentation)
   assertPixelsEqual(reference, rendered, "real generated trainer card golden")
 end
 
@@ -413,7 +431,7 @@ function T.near_fit_crop_keeps_all_profile_text_visible(scope)
       maxOverdraw = budget,
       protectedRect = protected,
     }),
-    "the 640x480 host must admit a card placement"
+    "the 640x480 host must admit a cropped card placement"
   )
   Assert.equal(exact.pixelScale, 2, "the exact-fit host stays doubled")
   Assert.deepEqual(exact.crop, { left = 0, right = 0, top = 0, bottom = 0 }, "exact-fit crop")
@@ -433,6 +451,8 @@ function T.near_fit_crop_keeps_all_profile_text_visible(scope)
   presentation.visibleTrainerId = 65535
   presentation.money = 12345
   presentation.playTimeSeconds = 3723
+  presentation.score = 12345
+  presentation.pokedexCount = 321
   local cacheFs = FieldUiFixture.trainerCardCache()
   local manifest = FieldUiFixture.manifest()
   local text = scope:own(FieldTextRenderer.new({ cacheFs = cacheFs }))
@@ -448,20 +468,21 @@ function T.near_fit_crop_keeps_all_profile_text_visible(scope)
   local function hostPoint(lx, ly)
     return near.origin.x + lx * near.scale, near.origin.y + ly * near.scale
   end
-  -- every audited text anchor (label origins plus the right-aligned value
-  -- edges) maps inside the visible clip, so no profile value hides in a
-  -- cropped margin
   local anchors = {
     { 16, 24 },
     { 136, 24 },
     { 16, 48 },
+    { 16, 72 },
     { 16, 104 },
     { 16, 128 },
     { 16, 144 },
     { 240, 24 },
     { 112, 24 },
     { 152, 48 },
+    { 152, 72 },
+    { 152, 104 },
     { 240, 128 },
+    { 240, 144 },
   }
   for _, anchor in ipairs(anchors) do
     local hx, hy = hostPoint(anchor[1], anchor[2])
@@ -470,8 +491,6 @@ function T.near_fit_crop_keeps_all_profile_text_visible(scope)
       string.format("anchor (%d,%d) stays inside the visible clip", anchor[1], anchor[2])
     )
   end
-  -- the full card paints inside the clip: its centre is opaque art, while
-  -- the cropped corners stay clear
   local cx, cy = hostPoint(128, 96)
   local _, _, _, ca = data:getPixel(math.floor(cx), math.floor(cy))
   Assert.isTrue(ca > 0, "the card art paints inside the visible clip")
@@ -488,4 +507,9 @@ function T.near_fit_crop_keeps_all_profile_text_visible(scope)
   assertClear(749, 559, "cropped bottom-right margin")
 end
 
-return GraphicsSmoke.suite(T)
+local suite = GraphicsSmoke.suite(T, {
+  capabilities = { "graphics", "rom_dump" },
+  tags = { "field", "trainer-card", "real-cache" },
+})
+suite.metadata.derivedAssets = { "field-ui:global", "field-font:global" }
+return suite

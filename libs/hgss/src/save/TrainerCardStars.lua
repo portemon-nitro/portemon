@@ -1,14 +1,11 @@
 -- Counts the five independent Trainer Card star predicates from HGSS.
 local TrainerCardStars = {}
 
----@class TrainerCardStarsWorld
----@field isFlagSet fun(self: TrainerCardStarsWorld, name: string): boolean
+---@alias TrainerCardStarsWorld { isFlagSet: fun(self: TrainerCardStarsWorld, name: string): boolean }
 
----@class TrainerCardStarsDex
----@field isNationalDexComplete fun(self: TrainerCardStarsDex): boolean
+---@alias TrainerCardStarsDex { isNationalDexComplete: fun(self: TrainerCardStarsDex): boolean }
 
----@class TrainerCardStarsFrontier
----@field qualifiesForTrainerCardStar fun(self: TrainerCardStarsFrontier): boolean
+---@alias TrainerCardStarsFrontier { qualifiesForTrainerCardStar: fun(self: TrainerCardStarsFrontier): boolean }
 
 ---@param world TrainerCardStarsWorld
 ---@param dex TrainerCardStarsDex

@@ -287,11 +287,22 @@ return {
     -- (the style catalogue owns their semantics).
     sourceTypes = { 0, 1, 2, 3 },
   },
+  -- Trainer Card source selection (overlay_trainer_card_main.c
+  -- TrainerCardMain_LoadBgGraphics and TrainerCardMain_LoadCardColorPalette).
+  -- The card background screen uses HGSS palettes 0..5 selected by star
+  -- count when the Pokedex is obtained, and palette 6 otherwise. The front
+  -- character portrait uses the shared background palette (identical across
+  -- the HGSS card palettes) on the source gender screen: male 54, female 55.
   trainerCard = {
     alias = "trainer_card_graphics",
-    frontCharMember = 41,
-    frontScreenMember = 47,
-    frontPaletteMember = 11,
+    backgroundCharMember = 41,
+    backgroundScreenMember = 47,
+    backgroundPaletteMembers = {
+      stars = { 0, 1, 2, 3, 4, 5 },
+      noDex = 6,
+    },
+    portraitCharMember = 44,
+    portraitScreenMembers = { male = 54, female = 55 },
   },
   namingScreen = {
     alias = "naming_screen",

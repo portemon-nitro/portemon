@@ -208,7 +208,19 @@ function T.odd_width_field_surfaces_start_on_whole_host_pixels(_)
     PixelScale.placeFixed({ x = 0, y = 0, width = 641, height = 480 }, 256, 192),
     "the probe host must admit a card placement"
   )
-  local probe = { name = "GOLD", visibleTrainerId = 0, money = 0, playTimeSeconds = 0 }
+  local probe = {
+    name = "GOLD",
+    gender = 0,
+    visibleTrainerId = 0,
+    money = 0,
+    playTimeSeconds = 0,
+    playTimeColonVisible = true,
+    score = 0,
+    pokedexObtained = true,
+    pokedexCount = 0,
+    stars = 2,
+    adventureStartedAt = false,
+  }
   local graphicsA, textA, cardA = cardOnFreshGraphics()
   cardA:draw(probe, placement)
   local graphicsB, textB, cardB = cardOnFreshGraphics()

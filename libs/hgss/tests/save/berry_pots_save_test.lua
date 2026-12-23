@@ -150,37 +150,100 @@ end
 function T.normalize_rejects_malformed_present_buckets()
   local catalog = ItemFixture.makeCatalog()
   local cases = {
-    function(record) record.schema = "hgss-berry-pots-v2" end,
-    function(record) record.stateVersion = 2 end,
-    function(record) record.extra = true end,
-    function(record) record.pots = nil end,
-    function(record) record.pots = { record.pots[1], record.pots[2], record.pots[3] } end,
-    function(record) record.pots[5] = clearedPot() end,
-    function(record) record.pots[2] = nil end,
-    function(record) record.pots[1].extra = true end,
-    function(record) record.pots[1].health = nil end,
-    function(record) record.pots[1].minutesToNextStage = 1.5 end,
-    function(record) record.pots[1].minutesToNextStage = 0 end,
-    function(record) record.pots[1].minutesToNextStage = 8641 end,
-    function(record) record.pots[1].drainMinutes = 60 end,
-    function(record) record.pots[1].moisture = 101 end,
-    function(record) record.pots[1].moisture = -1 end,
-    function(record) record.pots[1].health = 6 end,
-    function(record) record.pots[1].yield = 3 end,
-    function(record) record.pots[1].regrowthCount = 1 end,
-    function(record) record.pots[1].stage = 6 end,
-    function(record) record.pots[1].berryKey = false end,
-    function(record) record.pots[4].berryKey = record.pots[1].berryKey end,
-    function(record) record.pots[4].minutesToNextStage = 10 end,
-    function(record) record.pots[4].moisture = 100; record.pots[4].health = 1 end,
-    function(record) record.pots[3].yield = 1 end,
-    function(record) record.pots[3].yield = 16 end,
-    function(record) record.pots[3].regrowthCount = 10 end,
-    function(record) record.pots[1].mulchKey = 95 end,
-    function(record) record.pots[1].berryKey = 149 end,
-    function(record) record.lastRtcSeconds = -1 end,
-    function(record) record.lastRtcSeconds = 1.5 end,
-    function(record) record.lastRtcSeconds = nil end,
+    function(record)
+      record.schema = "hgss-berry-pots-v2"
+    end,
+    function(record)
+      record.stateVersion = 2
+    end,
+    function(record)
+      record.extra = true
+    end,
+    function(record)
+      record.pots = nil
+    end,
+    function(record)
+      record.pots = { record.pots[1], record.pots[2], record.pots[3] }
+    end,
+    function(record)
+      record.pots[5] = clearedPot()
+    end,
+    function(record)
+      record.pots[2] = nil
+    end,
+    function(record)
+      record.pots[1].extra = true
+    end,
+    function(record)
+      record.pots[1].health = nil
+    end,
+    function(record)
+      record.pots[1].minutesToNextStage = 1.5
+    end,
+    function(record)
+      record.pots[1].minutesToNextStage = 0
+    end,
+    function(record)
+      record.pots[1].minutesToNextStage = 8641
+    end,
+    function(record)
+      record.pots[1].drainMinutes = 60
+    end,
+    function(record)
+      record.pots[1].moisture = 101
+    end,
+    function(record)
+      record.pots[1].moisture = -1
+    end,
+    function(record)
+      record.pots[1].health = 6
+    end,
+    function(record)
+      record.pots[1].yield = 3
+    end,
+    function(record)
+      record.pots[1].regrowthCount = 1
+    end,
+    function(record)
+      record.pots[1].stage = 6
+    end,
+    function(record)
+      record.pots[1].berryKey = false
+    end,
+    function(record)
+      record.pots[4].berryKey = record.pots[1].berryKey
+    end,
+    function(record)
+      record.pots[4].minutesToNextStage = 10
+    end,
+    function(record)
+      record.pots[4].moisture = 100
+      record.pots[4].health = 1
+    end,
+    function(record)
+      record.pots[3].yield = 1
+    end,
+    function(record)
+      record.pots[3].yield = 16
+    end,
+    function(record)
+      record.pots[3].regrowthCount = 10
+    end,
+    function(record)
+      record.pots[1].mulchKey = 95
+    end,
+    function(record)
+      record.pots[1].berryKey = 149
+    end,
+    function(record)
+      record.lastRtcSeconds = -1
+    end,
+    function(record)
+      record.lastRtcSeconds = 1.5
+    end,
+    function(record)
+      record.lastRtcSeconds = nil
+    end,
   }
   for index, damage in ipairs(cases) do
     local record = mixedRecord(catalog)
@@ -296,13 +359,13 @@ end
 function T.current_envelope_carries_the_bucket_through_normalization()
   local catalog = ItemFixture.makeCatalog()
   local record = {
-    schema = "g4-game-save-v24",
+    schema = GameSave.SCHEMA,
     saveId = "save-00000001",
     versionId = "heartgold",
     berryPots = mixedRecord(catalog),
   }
   local normalized = assert(GameSave.normalize(record))
-  Assert.equal(normalized.schema, "g4-game-save-v24")
+  Assert.equal(normalized.schema, GameSave.SCHEMA)
   Assert.deepEqual(normalized.berryPots, record.berryPots, "the envelope preserves the pot bucket")
 end
 

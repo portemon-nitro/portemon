@@ -75,7 +75,11 @@ local function validManifest()
         width = 256,
         height = 256,
       },
-      ["hgss.trainer_card.front"] = { image = "assets/generated/field/ui/trainer-card.g4im", width = 256, height = 192 },
+      ["hgss.trainer_card.front"] = {
+        image = "assets/generated/field/ui/trainer-card.g4im",
+        width = 256,
+        height = 1728,
+      },
       ["hgss.dialogue_continue_cursor"] = {
         image = "assets/generated/field/ui/dialogue-continue-cursor.g4im",
         width = 48,
@@ -285,7 +289,19 @@ local function validManifest()
       },
       labelPalette = FieldUiFixture.startMenuLabelPalette(),
     },
-    trainerCard = { front = { x = 0, y = 0, width = 256, height = 192 } },
+    trainerCard = (function()
+      local function rect(row)
+        return { x = 0, y = row * 192, width = 256, height = 192 }
+      end
+      local stars = {}
+      for star = 0, 5 do
+        stars[star] = rect(star)
+      end
+      return {
+        background = { stars = stars, noDex = rect(6) },
+        portrait = { male = rect(7), female = rect(8) },
+      }
+    end)(),
     namingScreen = {
       base = { asset = "hgss.naming_screen.base", width = 256, height = 192 },
       pages = {

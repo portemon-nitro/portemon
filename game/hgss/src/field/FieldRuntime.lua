@@ -73,7 +73,7 @@ local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldWindowStyles = require("libs.hgss.src.field.FieldWindowStyles")
 local FieldMapNameBanner = require("libs.hgss.src.ui.FieldMapNameBanner")
 local FieldShortcutSlide = require("game.hgss.src.field.FieldShortcutSlide")
-local StartMenuRenderer = require("libs.hgss.src.ui.StartMenuRenderer")
+local FieldPresentationResources = require("game.hgss.src.field.FieldPresentationResources")
 local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapSceneLoader = require("libs.hgss.src.presentation.MapSceneLoader")
@@ -647,6 +647,7 @@ end
 ---@field npcTrade NpcTradeService? the one NPC exchange and loan owner (nil before composition / after teardown)
 ---@field moveTutor MoveTutorService? the ordered relearn query and teaching owner (nil before composition / after teardown)
 ---@field battlePoints BattlePointsState? the saved Battle Point wallet (nil before composition / after teardown)
+---@field battleFrontierRecords BattleFrontierRecords? the source-owned five-record Trainer Card counters (nil before composition / after teardown)
 ---@field pointsBox FieldPointsBox? the transient source points window the field draw renders
 ---@field followerInteractionCatalog table<string, unknown> generated follower interaction rules
 ---@field followerReactionTicks table<string, integer> follower reaction emote kind -> emote action duration
@@ -1668,10 +1669,10 @@ function FieldRuntime:_composeFieldUi(boot)
     styleByMapId = self.fieldEntryManifest.bannerStyleByMapId,
     resolveTitle = resolveSectionTitle,
   })
-  -- The closed-menu shortcut cluster rests against the screen's right edge,
-  -- so sliding it its own width hides it.
+  -- The closed HUD slides both ways along one shared offset; its travel clears
+  -- the wider of the right-edge shortcut cluster and the bottom-left MENU box.
   self.shortcutSlide =
-    FieldShortcutSlide.new(StartMenuRenderer.shortcutBounds(self.uiManifest.startMenu).width --[[@as integer]])
+    FieldShortcutSlide.new(FieldPresentationResources.closedHudSlideDistance(self.uiManifest, self.fontDef))
   local function actorAt(mapId, candidate)
     return self:_actorAt(mapId, candidate)
   end
@@ -5381,6 +5382,12 @@ function FieldRuntime:_composeBattleState(loadedGame, monRoot, world, compiledEn
       native = roamerData,
       mapIdBySymbol = mapIdBySymbol,
     })
+  end
+  local BattleFrontierRecords = require("libs.hgss.src.save.BattleFrontierRecords")
+  if loadedGame ~= nil then
+    self.battleFrontierRecords = BattleFrontierRecords.restore(assert(loadedGame.battleFrontier))
+  else
+    self.battleFrontierRecords = BattleFrontierRecords.new()
   end
   self.battleCoordinator = FieldBattleCoordinator.new(self)
   self.pendingEncounterId = nil
@@ -10027,6 +10034,7 @@ function FieldRuntime:_releaseAll()
   self.fieldFriendship = nil
   self.daycare, self.daycareState, self.careCatalog, self.npcTrade, self.moveTutor = nil, nil, nil, nil, nil
   self.battlePoints = nil
+  self.battleFrontierRecords = nil
   if self.pokegear ~= nil then
     self.pokegear:dispose()
   end

@@ -1,17 +1,16 @@
--- TrainerCardController contract tests: the close-input-only card
--- controller receives the authoritative player profile and copies the
--- required immutable fields (name/trainerId) at construction, so later
--- mutation of the caller's profile cannot change the open card. Gender is
--- not a card presentation field: the controller does not require it and the
--- status never carries it, even when the input profile does. Status exposes
--- exactly the implemented fields plus the open flag -- no future-card
--- placeholder keys -- and every call returns a fresh table. It owns no Start
--- Menu internals: a cancel edge records exactly one { kind = "close" }
--- result; every foreign input (directions/confirm/menu/pointers) changes
--- nothing; dispose is idempotent and discards a pending result; and
--- construction requires the profile. The controller requests no sound.
+-- TrainerCardController contract tests: the close-input-only card controller
+-- receives the authoritative player profile and audited card facts
+-- (gender, play time, score, Pokedex flag/count, star count, adventure start)
+-- and copies the immutable fields at construction, so later mutation of the
+-- caller's record cannot change the open card. Status exposes exactly the
+-- implemented front-card facts plus the open flag, fresh per call. Play time
+-- stays live through the injected PlayTime owner and the source colon phase
+-- advances once per fixed tick. It owns no Start Menu internals: a cancel
+-- edge records exactly one { kind = "close" } result; every foreign input
+-- changes nothing; dispose is idempotent and discards a pending result.
 
 local Assert = require("tests.support.Assert")
+local PlayTime = require("libs.hgss.src.save.PlayTime")
 local TrainerCardController = require("libs.hgss.src.ui.TrainerCardController")
 
 local T = {
@@ -26,58 +25,141 @@ local function demoProfile()
   return { name = "GOLD", gender = 0, trainerId = 0, money = 3000 }
 end
 
-local function fixture(profile)
-  return TrainerCardController.new({ profile = profile or demoProfile(), playTimeSeconds = 0 })
+local function makeOptions(overrides)
+  local options = {
+    profile = demoProfile(),
+    playTime = PlayTime.new(0),
+    score = 42,
+    pokedexObtained = true,
+    pokedexCount = 123,
+    stars = 2,
+    adventureStartedAt = { year = 2026, month = 12, day = 16 },
+  }
+  for key, value in pairs(overrides or {}) do
+    options[key] = value
+  end
+  return options
 end
 
-function T.tests.construction_requires_the_profile()
+local function fixture(overrides)
+  return TrainerCardController.new(makeOptions(overrides))
+end
+
+function T.tests.construction_requires_the_profile_and_card_facts()
   throws(function()
     TrainerCardController.new({})
   end)
   throws(function()
-    TrainerCardController.new({ profile = {} })
+    TrainerCardController.new(makeOptions({ profile = {} }))
   end)
   throws(function()
-    TrainerCardController.new({ profile = { name = "GOLD" } })
+    TrainerCardController.new(makeOptions({ profile = { name = "GOLD", trainerId = 0, money = 3000 } }))
   end)
   throws(function()
-    TrainerCardController.new({ profile = { gender = 0, trainerId = 0 } })
+    TrainerCardController.new(makeOptions({ profile = { name = "GOLD", gender = 0, trainerId = 0 } }))
   end)
-  -- Gender is not a card presentation field: a profile without it is a
-  -- valid construction input.
-  Assert.notNil(
-    TrainerCardController.new({ profile = { name = "GOLD", trainerId = 0, money = 3000 }, playTimeSeconds = 0 })
-  )
+  local missingPlayTime = makeOptions()
+  missingPlayTime.playTime = nil
+  throws(function()
+    TrainerCardController.new(missingPlayTime)
+  end)
+  throws(function()
+    TrainerCardController.new(makeOptions({ playTime = { seconds = "bad" } }))
+  end)
+  throws(function()
+    TrainerCardController.new(makeOptions({ score = -1 }))
+  end)
+  throws(function()
+    TrainerCardController.new(makeOptions({ pokedexObtained = "yes" }))
+  end)
+  throws(function()
+    TrainerCardController.new(makeOptions({ pokedexCount = -1 }))
+  end)
+  throws(function()
+    TrainerCardController.new(makeOptions({ stars = 6 }))
+  end)
+  throws(function()
+    TrainerCardController.new(makeOptions({ adventureStartedAt = { year = 2026, month = 13, day = 1 } }))
+  end)
+  Assert.notNil(fixture())
 end
 
--- The card must expose only the implemented profile fields: extra keys are
--- a contract violation even when their value is nil.
 function T.tests.status_exposes_exactly_the_implemented_profile_fields()
   local status = fixture():status()
   Assert.equal(status.open, true)
   Assert.equal(status.name, "GOLD")
   Assert.equal(status.trainerId, 0)
-  Assert.keySet(status, "money,name,open,playTimeSeconds,trainerId,visibleTrainerId")
+  Assert.equal(status.gender, 0)
+  Assert.keySet(
+    status,
+    "adventureStartedAt,gender,money,name,open,playTimeColonVisible,playTimeSeconds,pokedexCount,pokedexObtained,score,stars,trainerId,visibleTrainerId"
+  )
 end
 
 function T.tests.status_passes_boundary_profile_values_through()
   local controller = TrainerCardController.new({
-    profile = { name = "ABCDEFG", trainerId = 0x1234FFFF, money = 999999 },
-    playTimeSeconds = 3599999,
+    profile = { name = "ABCDEFG", gender = 1, trainerId = 0x1234FFFF, money = 999999 },
+    playTime = PlayTime.new(3599999),
+    score = 99999999,
+    pokedexObtained = true,
+    pokedexCount = 493,
+    stars = 5,
+    adventureStartedAt = { year = 2026, month = 12, day = 16 },
   })
   local status = controller:status()
   Assert.equal(status.name, "ABCDEFG")
   Assert.equal(status.trainerId, 0x1234FFFF)
   Assert.equal(status.visibleTrainerId, 65535)
+  Assert.equal(status.gender, 1)
   Assert.equal(status.money, 999999)
   Assert.equal(status.playTimeSeconds, 3599999)
+  Assert.equal(status.score, 99999999)
+  Assert.equal(status.pokedexObtained, true)
+  Assert.equal(status.pokedexCount, 493)
+  Assert.equal(status.stars, 5)
+  Assert.deepEqual(status.adventureStartedAt, { year = 2026, month = 12, day = 16 })
+end
+
+function T.tests.adventure_start_date_may_be_unknown_and_is_copied()
+  local unknown = fixture({ adventureStartedAt = false }):status()
+  Assert.equal(unknown.adventureStartedAt, false, "an unknown adventure start stays false")
+
+  local options = makeOptions()
+  local controller = TrainerCardController.new(options)
+  options.adventureStartedAt.year = 1999
+  local status = controller:status()
+  Assert.equal(status.adventureStartedAt.year, 2026, "the card keeps the construction-time date copy")
+  status.adventureStartedAt.year = 1998
+  Assert.equal(controller:status().adventureStartedAt.year, 2026, "caller mutation of status cannot change the card")
+end
+
+function T.tests.live_play_time_reads_the_owner_and_colon_blinks_on_fixed_ticks()
+  local playTime = PlayTime.new(0)
+  playTime:start()
+  local controller = fixture({ playTime = playTime })
+  Assert.equal(controller:status().playTimeSeconds, 0)
+  Assert.equal(controller:status().playTimeColonVisible, true, "the opening frame shows the colon")
+  playTime:advance(125)
+  Assert.equal(controller:status().playTimeSeconds, 125, "status samples the live play-time owner")
+  Assert.equal(controller:status().playTimeColonVisible, true, "the colon is unchanged before the first tick")
+  for _ = 1, 15 do
+    controller:updateFixed({})
+  end
+  Assert.equal(controller:status().playTimeColonVisible, true, "the first 15 fixed ticks keep the colon visible")
+  controller:updateFixed({})
+  Assert.equal(controller:status().playTimeColonVisible, false, "the 16th tick enters the hidden half-cycle")
+  for _ = 1, 14 do
+    controller:updateFixed({})
+  end
+  Assert.equal(controller:status().playTimeColonVisible, false, "the hidden half-cycle lasts 15 ticks")
+  controller:updateFixed({})
+  Assert.equal(controller:status().playTimeColonVisible, true, "the colon returns on the next cycle")
 end
 
 function T.tests.open_and_cancel_emit_card_effects()
   local effects = {}
-  local controller = TrainerCardController.new({
-    profile = { name = "GOLD", trainerId = 0, money = 3000 },
-    playTimeSeconds = 62,
+  local controller = fixture({
+    playTime = PlayTime.new(62),
     effect = function(sequence)
       effects[#effects + 1] = sequence
     end,
@@ -89,12 +171,16 @@ end
 
 function T.tests.construction_copies_the_required_fields()
   local profile = { name = "GOLD", gender = 0, trainerId = 0, money = 3000 }
-  local controller = TrainerCardController.new({ profile = profile, playTimeSeconds = 0 })
+  local controller = TrainerCardController.new(makeOptions({ profile = profile }))
   profile.name = "HIKARI"
   profile.trainerId = 1
+  profile.gender = 1
+  profile.money = 1
   local status = controller:status()
   Assert.equal(status.name, "GOLD", "the card keeps the construction-time profile copy")
   Assert.equal(status.trainerId, 0)
+  Assert.equal(status.gender, 0)
+  Assert.equal(status.money, 3000)
 end
 
 function T.tests.a_dismiss_edge_records_one_close_result()

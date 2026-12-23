@@ -652,9 +652,13 @@ DerivedAssetContract.fieldEmotes = {
 -- section (the native A/B badges, fallback X/Y and PlayStation symbols,
 -- and the bound keyboard keys as one PNG atlas with semantic rects), so a
 -- stale cache without it must fail readiness.
+-- fieldUi schema 33: the trainer card section carries the source-selected
+-- card color/star backgrounds and the gender portrait surfaces as semantic
+-- rects over one generated atlas, so a stale single-surface card cache must
+-- fail readiness.
 DerivedAssetContract.fieldUi = {
   cacheFormat = "field-ui-cache-v1",
-  schema = "g4-field-ui-v32",
+  schema = "g4-field-ui-v33",
 }
 
 -- The field-entry family carries the nine map-name banner skins and the

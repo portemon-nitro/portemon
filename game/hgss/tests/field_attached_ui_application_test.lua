@@ -63,8 +63,8 @@ function T.trainer_card_draw_placement_identical_across_zooms()
   local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
   local TrainerCardRenderer = require("libs.hgss.src.ui.TrainerCardRenderer")
   local FakeGraphics = require("tests.support.FakeGraphics")
-  local lgA = FakeGraphics.new({ imageSizes = { { 16, 16 }, { 16, 16 }, { 96, 32 }, { 256, 256 } } })
-  local lgB = FakeGraphics.new({ imageSizes = { { 16, 16 }, { 16, 16 }, { 96, 32 }, { 256, 256 } } })
+  local lgA = FakeGraphics.new({ imageSizes = { { 16, 16 }, { 16, 16 }, { 96, 32 }, { 256, 1728 } } })
+  local lgB = FakeGraphics.new({ imageSizes = { { 16, 16 }, { 16, 16 }, { 96, 32 }, { 256, 1728 } } })
   local cache = FieldUiFixture.trainerCardCache()
   local manifest = FieldUiFixture.manifest()
   local textA = FieldTextRenderer.new({ cacheFs = cache, graphics = lgA })
@@ -73,10 +73,17 @@ function T.trainer_card_draw_placement_identical_across_zooms()
   local rB = TrainerCardRenderer.new({ cacheFs = cache, manifest = manifest, text = textB, graphics = lgB })
   local presentation = {
     name = "RED",
+    gender = 0,
     trainerId = 12345,
     visibleTrainerId = 12345,
     money = 0,
     playTimeSeconds = 0,
+    playTimeColonVisible = true,
+    score = 0,
+    pokedexObtained = true,
+    pokedexCount = 0,
+    stars = 2,
+    adventureStartedAt = false,
   }
   rA:draw(presentation, placement)
   rB:draw(presentation, placement)

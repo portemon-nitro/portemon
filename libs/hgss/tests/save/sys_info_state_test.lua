@@ -30,6 +30,7 @@ function T.mystery_gift_lifecycle_starts_inactive_latches_once_and_round_trips()
     schema = SysInfoState.SCHEMA,
     stateVersion = SysInfoState.STATE_VERSION,
     mysteryGiftActive = true,
+    adventureStartedAt = false,
     firstClearAt = false,
   })
 
@@ -45,18 +46,59 @@ function T.malformed_records_are_reported_never_repaired()
     { schema = SysInfoState.SCHEMA },
     { schema = SysInfoState.SCHEMA, mysteryGiftActive = nil },
     { schema = SysInfoState.SCHEMA, stateVersion = SysInfoState.STATE_VERSION, mysteryGiftActive = false },
-    { schema = SysInfoState.SCHEMA, stateVersion = 1, mysteryGiftActive = false, firstClearAt = false },
-    { schema = SysInfoState.SCHEMA, stateVersion = SysInfoState.STATE_VERSION, mysteryGiftActive = false,
-      firstClearAt = { year = 2000, month = 0, day = 1 } },
-    { schema = SysInfoState.SCHEMA, stateVersion = SysInfoState.STATE_VERSION, mysteryGiftActive = false,
-      firstClearAt = { year = 2000, month = 1 } },
-    { schema = SysInfoState.SCHEMA, stateVersion = SysInfoState.STATE_VERSION, mysteryGiftActive = false,
-      firstClearAt = "2000-01-01" },
+    {
+      schema = SysInfoState.SCHEMA,
+      stateVersion = 1,
+      mysteryGiftActive = false,
+      adventureStartedAt = false,
+      firstClearAt = false,
+    },
+    {
+      schema = SysInfoState.SCHEMA,
+      stateVersion = SysInfoState.STATE_VERSION,
+      mysteryGiftActive = false,
+      adventureStartedAt = false,
+      firstClearAt = { year = 2000, month = 0, day = 1 },
+    },
+    {
+      schema = SysInfoState.SCHEMA,
+      stateVersion = SysInfoState.STATE_VERSION,
+      mysteryGiftActive = false,
+      adventureStartedAt = false,
+      firstClearAt = { year = 2000, month = 1 },
+    },
+    {
+      schema = SysInfoState.SCHEMA,
+      stateVersion = SysInfoState.STATE_VERSION,
+      mysteryGiftActive = false,
+      adventureStartedAt = false,
+      firstClearAt = "2000-01-01",
+    },
+    {
+      schema = SysInfoState.SCHEMA,
+      stateVersion = SysInfoState.STATE_VERSION,
+      mysteryGiftActive = false,
+      adventureStartedAt = false,
+    },
+    {
+      schema = SysInfoState.SCHEMA,
+      stateVersion = SysInfoState.STATE_VERSION,
+      mysteryGiftActive = false,
+      adventureStartedAt = { year = 2000, month = 13, day = 1 },
+      firstClearAt = false,
+    },
     { schema = SysInfoState.SCHEMA, mysteryGiftActive = 0 },
     { schema = SysInfoState.SCHEMA, mysteryGiftActive = 1 },
     { schema = SysInfoState.SCHEMA, mysteryGiftActive = "true" },
     { schema = "hgss-sys-info-v0", mysteryGiftActive = false },
-    { schema = SysInfoState.SCHEMA, mysteryGiftActive = false, extra = true },
+    {
+      schema = SysInfoState.SCHEMA,
+      stateVersion = SysInfoState.STATE_VERSION,
+      mysteryGiftActive = false,
+      adventureStartedAt = false,
+      firstClearAt = false,
+      extra = true,
+    },
   }
   for _, record in ipairs(cases) do
     local ok, err = pcall(SysInfoState.new, record)
@@ -83,6 +125,7 @@ function T.first_clear_stamp_is_stored_once_and_v1_migrates_unknown()
   Assert.equal(migrated.schema, SysInfoState.SCHEMA, "a v1 bucket migrates to the current schema")
   Assert.equal(migrated.stateVersion, SysInfoState.STATE_VERSION, "a v1 bucket migrates to the current state version")
   Assert.equal(migrated.mysteryGiftActive, true, "a v1 bucket keeps its mystery-gift flag")
+  Assert.equal(migrated.adventureStartedAt, false, "a v1 bucket cannot know when the adventure started")
   Assert.equal(migrated.firstClearAt, false, "a v1 bucket cannot know its first-clear moment")
   local restored = SysInfoState.new({ schema = "hgss-sys-info-v1", mysteryGiftActive = false })
   Assert.equal(restored:firstClearAt(), false, "a migrated v1 bucket reports no first clear")
@@ -93,6 +136,35 @@ function T.first_clear_stamp_is_stored_once_and_v1_migrates_unknown()
   local roundTrip = SysInfoState.new(restored:capture())
   Assert.deepEqual(roundTrip:firstClearAt(), { year = 2000, month = 3, day = 4 }, "the stamp round-trips")
   Assert.isFalse(roundTrip:setFirstClearAt({ year = 2002, month = 5, day = 6 }), "the stamp never moves again")
+end
+
+-- The adventure-start stamp is stored once and survives capture/restore; a
+-- v2 sysInfo bucket migrates without inventing the moment it predates.
+function T.adventure_start_is_stored_once_and_v2_migrates_unknown()
+  local state = SysInfoState.new(SysInfoState.empty())
+  Assert.equal(state:adventureStartedAt(), false, "a fresh bucket knows no adventure start")
+  Assert.isTrue(
+    state:setAdventureStartedAt({ year = 2026, month = 12, day = 16 }),
+    "the first adventure-start stamp stores its date"
+  )
+  Assert.deepEqual(state:adventureStartedAt(), { year = 2026, month = 12, day = 16 }, "the stored date reads back")
+  Assert.isFalse(
+    state:setAdventureStartedAt({ year = 2027, month = 1, day = 2 }),
+    "the adventure start never moves after it is recorded"
+  )
+  local roundTrip = SysInfoState.new(state:capture())
+  Assert.deepEqual(roundTrip:adventureStartedAt(), { year = 2026, month = 12, day = 16 }, "the date round-trips")
+
+  local migratedV2 = SysInfoState.migrate({
+    schema = SysInfoState.LEGACY_V2_SCHEMA,
+    stateVersion = SysInfoState.LEGACY_V2_STATE_VERSION,
+    mysteryGiftActive = true,
+    firstClearAt = { year = 2025, month = 4, day = 5 },
+  })
+  Assert.equal(migratedV2.schema, SysInfoState.SCHEMA, "a v2 bucket reaches the current schema")
+  Assert.equal(migratedV2.mysteryGiftActive, true, "the v2 mystery-gift flag survives")
+  Assert.deepEqual(migratedV2.firstClearAt, { year = 2025, month = 4, day = 5 }, "the v2 clear stamp survives")
+  Assert.equal(migratedV2.adventureStartedAt, false, "a v2 bucket cannot know when the adventure started")
 end
 
 return { tests = T }

@@ -55,12 +55,47 @@ function T.source_geometry_matches_the_strict_validation_rules(romFs, _)
   local signposts = manifestConfig.signposts
   local trainerCard = manifestConfig.trainerCard
   assertScreen(startMenu.alias, startMenu.backgroundScreenMember, "start menu background screen")
-  assertScreen(trainerCard.alias, trainerCard.frontScreenMember, "trainer card front screen")
+  assertScreen(trainerCard.alias, trainerCard.backgroundScreenMember, "trainer card background screen")
   assertChar(startMenu.alias, startMenu.backgroundCharMember, "start menu background char", 3, 128)
-  assertChar(trainerCard.alias, trainerCard.frontCharMember, "trainer card front char", 4, 416)
+  assertChar(trainerCard.alias, trainerCard.backgroundCharMember, "trainer card background char", 4, 416)
+  assertChar(trainerCard.alias, trainerCard.portraitCharMember, "trainer card portrait char", 4, 128)
+  assertScreen(trainerCard.alias, trainerCard.portraitScreenMembers.male, "trainer card male portrait screen")
+  assertScreen(trainerCard.alias, trainerCard.portraitScreenMembers.female, "trainer card female portrait screen")
   assertChar(frames.alias, frames.firstFrameMember, "dialogue frame char", 3, 18)
   assertChar(signposts.alias, signposts.frameMember, "signpost frame char", 3, 18)
   assertChar(signposts.alias, signposts.wayfinding[0].memberBase, "signpost wayfinding char", 3, 24)
+end
+
+-- Trainer Card source selection follows the HGSS overlay tables:
+-- background palettes 0..5 select the star count, palette 6 is the no-dex
+-- look, and the portrait uses char 44 with screen 54 (male) / 55 (female).
+-- The compiled atlas rows are distinct so a wrong palette or portrait row is
+-- visibly wrong rather than a coincidentally matching color family.
+function T.trainer_card_source_palettes_and_portrait_match_the_hgss_overlay(romFs, _)
+  local cfg = manifestConfig.trainerCard
+  Assert.deepEqual(cfg.backgroundPaletteMembers.stars, { 0, 1, 2, 3, 4, 5 })
+  Assert.equal(cfg.backgroundPaletteMembers.noDex, 6)
+  Assert.equal(cfg.portraitCharMember, 44)
+  Assert.deepEqual(cfg.portraitScreenMembers, { male = 54, female = 55 })
+
+  local bundle = assert(FieldUiCompiler.compile(romFs))
+  local entry = assert(bundle.manifest.assets[FieldUiAssetCache.ASSET.TRAINER_CARD_FRONT])
+  local width, height, rgba = PngReader.rgba(assert(bundle.assets[entry.image]))
+  Assert.equal(width, 256)
+  Assert.equal(height, 9 * 192, "six star backgrounds, no-dex background, and two portraits")
+  local rowBytes = width * 192 * 4
+  local rowHashes = {}
+  for row = 0, 8 do
+    rowHashes[row] = Hashing.sha1hex(rgba:sub(row * rowBytes + 1, (row + 1) * rowBytes))
+  end
+  for left = 0, 8 do
+    for right = left + 1, 8 do
+      Assert.isTrue(
+        rowHashes[left] ~= rowHashes[right],
+        "trainer card atlas rows " .. left .. " and " .. right .. " stay visually distinct"
+      )
+    end
+  end
 end
 
 function T.compiled_ui_assets_are_ready_and_stable(romFs, version)
@@ -93,7 +128,20 @@ function T.compiled_ui_assets_are_ready_and_stable(romFs, version)
   )
   Assert.isTrue(bundle.manifest.signposts.types[2].wayfinding == nil, "type 2 is full width")
   Assert.equal(bundle.manifest.startMenu.background.width, 256)
-  Assert.equal(bundle.manifest.trainerCard.front.width, 256)
+  local card = assert(bundle.manifest.trainerCard, "the compiled manifest carries the trainer card section")
+  for star = 0, 5 do
+    local rect = assert(card.background.stars[star], "star state " .. star .. " is published")
+    Assert.equal(rect.width, 256, "trainer card background width")
+    Assert.equal(rect.height, 192, "trainer card background height")
+  end
+  Assert.equal(card.background.noDex.width, 256)
+  Assert.equal(card.background.noDex.height, 192)
+  Assert.equal(card.background.noDex.y ~= card.background.stars[0].y, true, "no-dex look is its own row")
+  for _, gender in ipairs({ "male", "female" }) do
+    Assert.equal(card.portrait[gender].width, 256, gender .. " portrait width")
+    Assert.equal(card.portrait[gender].height, 192, gender .. " portrait height")
+  end
+  Assert.isTrue(card.portrait.male.y ~= card.portrait.female.y, "the two gender portraits are distinct atlas rows")
 
   -- Recompiling is deterministic and the published class is fully ready.
   local second = assert(FieldUiCompiler.compile(romFs))

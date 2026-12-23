@@ -236,6 +236,7 @@ local function captureRuntime(overrides)
       end,
     },
     battlePoints = require("libs.hgss.src.save.BattlePointsState").new(),
+    battleFrontierRecords = require("libs.hgss.src.save.BattleFrontierRecords").new(),
     mailbox = require("libs.hgss.src.save.Mailbox").new(),
     photoAlbum = require("libs.hgss.src.save.PhotoAlbum").new(),
     safariZone = require("libs.hgss.src.field.SafariZone").new({

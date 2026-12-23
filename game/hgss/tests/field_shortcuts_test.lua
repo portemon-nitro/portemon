@@ -8,6 +8,7 @@ local FieldMapNameBanner = require("libs.hgss.src.ui.FieldMapNameBanner")
 local FieldShortcutSlide = require("game.hgss.src.field.FieldShortcutSlide")
 local FieldPresentationResources = require("game.hgss.src.field.FieldPresentationResources")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local StartMenuInterface = require("game.hgss.src.field.StartMenuInterface")
@@ -101,6 +102,38 @@ function T.tests.tabs_follow_the_start_menu_scale()
   Assert.equal(tabAt(402, 134), 1)
   Assert.isNil(tabAt(398, 134), "left of the doubled tab misses")
   Assert.isNil(tabAt(402, 130), "above the doubled tab misses")
+end
+
+-- The closed-HUD slide travels far enough to clear every control it moves:
+-- the right cluster needs its own width past the right edge, while the
+-- bottom-left MENU button needs its margin plus its full button width past
+-- the left edge.
+function T.tests.closed_hud_slide_distance_clears_the_full_menu_button()
+  local manifest = FieldUiFixture.manifest()
+  FieldUiFixture.addStartMenuIconContract(manifest)
+  local fontDef = FieldUiFixture.cardFontDef()
+  local labelWidth = FieldDialogueTheme.measureText(fontDef)("MENU")
+  local resources = shortcutResources(256, 192)
+  resources.uiManifest = manifest
+  resources.textRenderer = {
+    textWidth = function()
+      return labelWidth
+    end,
+  }
+  local profile = { family = "keyboard" }
+  local bounds = { x = 0, y = 0, width = 256, height = 192 }
+  local rest = assert(FieldPresentationResources.closedHudPlan(resources, bounds, 2, true, 0, profile, true))
+  local menuRight = rest.menu.visual.x + rest.menu.visual.width
+  local distance = FieldPresentationResources.closedHudSlideDistance(manifest, fontDef)
+  Assert.isTrue(distance >= menuRight, "the slide distance clears the MENU button's full box from the left edge")
+  local slide = FieldShortcutSlide.new(distance)
+  while not slide:isHidden() do
+    slide:updateFixed(true)
+  end
+  local hidden = FieldPresentationResources.closedHudPlan(resources, bounds, 2, true, slide:offset(), profile, true)
+  Assert.isNil(hidden and hidden.menu, "the fully slid MENU button leaves no visible or hittable plan")
+  Assert.isNil(hidden and hidden.slots[1], "the fully slid shortcut cluster leaves no visible tab")
+  Assert.isNil(hidden and hidden.shoes, "the fully slid Running Shoes control leaves no visible plan")
 end
 
 return T

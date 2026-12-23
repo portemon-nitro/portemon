@@ -482,12 +482,31 @@ local function fixture(opts)
   end
 
   local card = {}
-  for i = 1, 48 do
+  for i = 1, 56 do
     card[i] = string.rep("\0", 4)
   end
-  card[42] = charData(128)
-  card[48] = fullScreen(0)
-  card[12] = paletteData({ 0x7FFF, 0x001F })
+  local function cardPalette(memberId)
+    local colors = {}
+    for i = 1, 256 do
+      colors[i] = (memberId * 512 + i * 33) % 0x8000
+    end
+    return paletteData(colors)
+  end
+  local function cardScreen(entry)
+    local entries = {}
+    for i = 1, 1024 do
+      entries[i] = entry
+    end
+    return screenDataWH(256, 256, entries)
+  end
+  card[42] = charData(16, 1, 4)
+  card[48] = cardScreen(1)
+  card[45] = charData(16, 3, 4)
+  card[55] = cardScreen(2)
+  card[56] = cardScreen(3)
+  for memberId = 0, 6 do
+    card[memberId + 1] = cardPalette(memberId)
+  end
 
   local namein = {}
   for i = 1, 15 do
@@ -2793,7 +2812,12 @@ function T.keyboard_badges_keep_white_ink_with_a_text_style_shadow()
       "opaque key pixels stay white ink or label shadow: " .. color
     )
   end
-  for _, corner in ipairs({ { 0, 0 }, { rect.width - 1, 0 }, { 0, rect.height - 1 }, { rect.width - 1, rect.height - 1 } }) do
+  for _, corner in ipairs({
+    { 0, 0 },
+    { rect.width - 1, 0 },
+    { 0, rect.height - 1 },
+    { rect.width - 1, rect.height - 1 },
+  }) do
     local _, _, _, a = PngReader.pixel(rgba, width, rect.x + corner[1], rect.y + corner[2])
     Assert.equal(a, 0, "the key corners stay transparent")
   end

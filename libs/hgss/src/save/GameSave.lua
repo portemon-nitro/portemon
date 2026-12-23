@@ -19,10 +19,12 @@ local DaycareState = require("libs.hgss.src.save.DaycareState")
 local SafariZoneSave = require("libs.hgss.src.save.SafariZoneSave")
 local PokeathlonSave = require("libs.hgss.src.save.PokeathlonSave")
 local BerryPotsSave = require("libs.hgss.src.save.BerryPotsSave")
+local BattleFrontierRecords = require("libs.hgss.src.save.BattleFrontierRecords")
 
 local GameSave = {}
 
-GameSave.SCHEMA = "g4-game-save-v24"
+GameSave.SCHEMA = "g4-game-save-v25"
+GameSave.LEGACY_V24_SCHEMA = "g4-game-save-v24"
 GameSave.LEGACY_V23_SCHEMA = "g4-game-save-v23"
 GameSave.LEGACY_V22_SCHEMA = "g4-game-save-v22"
 GameSave.LEGACY_V21_SCHEMA = "g4-game-save-v21"
@@ -50,6 +52,7 @@ local TOP_LEVEL_FIELDS = {
   audio = true,
   auxiliaryUi = true,
   bag = true,
+  battleFrontier = true,
   battlePoints = true,
   berryPots = true,
   daycare = true,
@@ -800,8 +803,27 @@ function GameSave.migrateV23(record)
     Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v23 save cannot contain a berry pot bucket", {})
   end
   local migrated = deepCopy(record)
-  migrated.schema = GameSave.SCHEMA
+  migrated.schema = GameSave.LEGACY_V24_SCHEMA
   migrated.berryPots = BerryPotsSave.initial()
+  return migrated
+end
+
+-- Pure v24 -> v25 conversion. Only the Battle Frontier record delta is
+-- applied: v24 records predate the five Trainer Card star counters, so
+-- they receive the owner's untouched initial bucket and every other field
+-- and bucket passes through copied. The source record is never mutated,
+-- and a predecessor that already carries the bucket is malformed rather
+-- than silently re-migrated.
+---@param record table<string, unknown> a v24 save record
+---@return table<string, unknown> the migrated v25 record
+function GameSave.migrateV24(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V24_SCHEMA, "GameSave.migrateV24 requires v24")
+  if record.battleFrontier ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v24 save cannot contain a Battle Frontier record bucket", {})
+  end
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.SCHEMA
+  migrated.battleFrontier = BattleFrontierRecords.new():bucket()
   return migrated
 end
 
@@ -838,6 +860,7 @@ local MIGRATIONS = {
   { schema = GameSave.LEGACY_V21_SCHEMA, migrate = "migrateV21" },
   { schema = GameSave.LEGACY_V22_SCHEMA, migrate = "migrateV22" },
   { schema = GameSave.LEGACY_V23_SCHEMA, migrate = "migrateV23" },
+  { schema = GameSave.LEGACY_V24_SCHEMA, migrate = "migrateV24" },
 }
 
 local MIGRATION_BY_SCHEMA = {}

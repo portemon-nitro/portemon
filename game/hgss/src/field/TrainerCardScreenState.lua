@@ -23,7 +23,12 @@ TrainerCardScreenState.__index = TrainerCardScreenState
 
 ---@class TrainerCardScreenState.Options
 ---@field profile TrainerCardController.Profile the authoritative player profile fields
----@field playTimeSeconds number the current play time
+---@field playTime TrainerCardController.PlayTime the live play-time owner
+---@field score integer the saved trainer-card score
+---@field pokedexObtained boolean whether the Pokedex is owned
+---@field pokedexCount integer the owned Pokedex count
+---@field stars integer the source Trainer Card star count (0..5)
+---@field adventureStartedAt TrainerCardController.Date|false the source adventure-start date
 ---@field effect fun(sequence: string)? source UI sound effect boundary
 ---@field measureDisplay fun(): DisplayMeasurement the current display facts
 ---@field overrides table<string, unknown>? per-case function overrides for this application
@@ -43,7 +48,12 @@ function TrainerCardScreenState.new(opts)
   local built, buildErr = pcall(function()
     controller = TrainerCardController.new({
       profile = opts.profile,
-      playTimeSeconds = opts.playTimeSeconds,
+      playTime = opts.playTime,
+      score = opts.score,
+      pokedexObtained = opts.pokedexObtained,
+      pokedexCount = opts.pokedexCount,
+      stars = opts.stars,
+      adventureStartedAt = opts.adventureStartedAt,
       effect = opts.effect,
     })
     session = ApplicationPresentation.new(TrainerCardInterface.defaults(), opts.overrides)

@@ -171,15 +171,25 @@ function NewGame.createCandidate(options)
   -- catalog (directly, or lazily through a loader) is accepted for backward
   -- compatibility and ignored: the bucket carries no catalog identity and
   -- candidate creation performs no catalog IO.
+  local nowSeconds = options.nowSeconds ~= nil and options.nowSeconds or os.time()
   local seed = options.monSeed
   if seed == nil then
-    seed = deriveMonSeed(saveId, options.nowSeconds ~= nil and options.nowSeconds or os.time())
+    seed = deriveMonSeed(saveId, nowSeconds)
   end
   assert(
     type(seed) == "number" and seed % 1 == 0 and seed >= 0 and seed <= 0xFFFFFFFF,
     "NewGame mon seed must be an unsigned 32-bit integer"
   )
   local mons = MonsSave.empty(seed)
+  local localDate = options.localDate
+  if localDate == nil then
+    local now = os.date("*t", nowSeconds)
+    localDate = { year = now.year, month = now.month, day = now.day }
+  end
+  assert(type(localDate) == "table", "a new game adventure start must be a civil date")
+  local dateStamp = localDate --[[@as { year: integer, month: integer, day: integer }]]
+  local sysInfo = SysInfoState.new(SysInfoState.empty())
+  assert(sysInfo:setAdventureStartedAt(dateStamp), "a new game begins at one adventure-start date")
 
   return {
     saveId = saveId,
@@ -209,7 +219,7 @@ function NewGame.createCandidate(options)
     daycare = DaycareState.initial(),
     bag = BagSave.empty(),
     fashionCase = FashionCaseState.empty(),
-    sysInfo = SysInfoState.empty(),
+    sysInfo = sysInfo:capture(),
     mart = MartSave.empty(),
     mailbox = Mailbox.new():capture(),
     photoAlbum = PhotoAlbum.new():capture(),

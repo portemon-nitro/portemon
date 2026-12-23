@@ -45,6 +45,7 @@ local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local FieldMenuRenderer = require("libs.hgss.src.ui.FieldMenuRenderer")
 local FieldSignpostRenderer = require("libs.hgss.src.ui.FieldSignpostRenderer")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
+local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
 local FieldStaticEffectRenderer = require("libs.hgss.src.presentation.FieldStaticEffectRenderer")
 local FieldActorEmoteRenderer = require("libs.hgss.src.presentation.FieldActorEmoteRenderer")
 local FieldTerrainEffectRenderer = require("libs.hgss.src.presentation.FieldTerrainEffectRenderer")
@@ -2282,6 +2283,42 @@ local function shortcutPlacement(self, slideOffset, bounds)
   }
 end
 
+-- The widest badge glyph slot reserves the badge section's space beside
+-- the closed-menu label.
+---@param uiManifest table<string, unknown>
+---@return integer
+local function menuBadgeSlotWidth(uiManifest)
+  local section = assert(uiManifest.inputGlyphs, "field UI manifest carries no badge section")
+  local slotWidth = 0
+  for _, glyph in pairs(section.glyphs) do
+    slotWidth = math.max(slotWidth, glyph.width)
+  end
+  return slotWidth
+end
+
+---@param uiManifest table<string, unknown>
+---@param labelWidth number
+---@return number
+local function closedHudMenuBoxWidth(uiManifest, labelWidth)
+  return MENU_LABEL_PAD * 2 + labelWidth + MENU_BADGE_GAP + menuBadgeSlotWidth(uiManifest)
+end
+
+-- The logical slide distance that carries the whole closed HUD off-screen:
+-- the right-edge shortcut cluster needs its own width, while the bottom-left
+-- MENU button needs its left margin plus its full box width.
+---@param uiManifest table<string, unknown>
+---@param fontDef FieldFontDef
+---@return integer
+function FieldPresentationResources.closedHudSlideDistance(uiManifest, fontDef)
+  local startMenu = assert(uiManifest.startMenu, "the field UI manifest carries no start menu section")
+  local clusterWidth = StartMenuRenderer.shortcutBounds(startMenu).width
+  local labelWidth = FieldDialogueTheme.measureText(fontDef)(MENU_LABEL)
+  local menuExtent = MENU_MARGIN + closedHudMenuBoxWidth(uiManifest, labelWidth)
+  local distance = math.max(clusterWidth, menuExtent)
+  assert(distance % 1 == 0 and distance > 0, "the closed-HUD slide distance must be a positive integer")
+  return distance --[[@as integer]]
+end
+
 -- The closed-field menu target: a compact bottom-left box with the native
 -- label and, only when the semantic badge resolves for the observed
 -- family, the reserved badge space beside it. Pointer-only families get
@@ -2299,12 +2336,7 @@ local function closedHudMenu(self, usable, scale, profile, origin, slideOffset)
   local offset = slideOffset or 0
   assert(type(offset) == "number" and offset % 1 == 0 and offset >= 0, "the menu slide needs a non-negative offset")
   local text = assert(self.textRenderer, "the closed menu needs its text renderer")
-  local section = assert(self.uiManifest.inputGlyphs, "field UI manifest carries no badge section")
-  local slotWidth = 0
-  for _, glyph in pairs(section.glyphs) do
-    slotWidth = math.max(slotWidth, glyph.width)
-  end
-  local boxWidth = MENU_LABEL_PAD * 2 + text:textWidth(MENU_LABEL) + MENU_BADGE_GAP + slotWidth
+  local boxWidth = closedHudMenuBoxWidth(self.uiManifest, text:textWidth(MENU_LABEL))
   local hint = profile ~= nil and self._inputGlyphs ~= nil and self._inputGlyphs:resolve("x", profile) or nil
   local visual = {
     x = usable.x + MENU_MARGIN * scale - offset * scale,

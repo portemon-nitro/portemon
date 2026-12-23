@@ -369,34 +369,62 @@ function FieldUiFixture.startMenuBackgroundBytes()
   return RasterEncoder.encode(256, 192, table.concat(bytes))
 end
 
--- The trainer card front art: a per-tile tinted surface (every 8x8 tile a
--- distinct color so a misplacement is a pixel mismatch), with the bottom 64
--- rows transparent exactly like the compiled class (the DS screen buffer is
--- 32x32 tiles but the visible card fills the 256x192 screen).
+FieldUiFixture.TRAINER_CARD_VARIANTS = 9
+FieldUiFixture.TRAINER_CARD_WIDTH = 256
+FieldUiFixture.TRAINER_CARD_HEIGHT = 192
+
+-- The trainer card front atlas: nine 256x192 variant rows (six star
+-- backgrounds, the no-dex background, and the two gender portraits), each
+-- row tinted distinctly per tile so selecting the wrong background or
+-- portrait is a pixel mismatch.
 ---@return string png
 function FieldUiFixture.cardBytes()
-  local bytes = {}
-  for y = 0, 255 do
-    for x = 0, 255 do
-      if y < 192 then
-        local tileX = math.floor(x / 8)
-        local tileY = math.floor(y / 8)
-        local r = (10 + tileX * 23 + tileY * 7) % 256
-        local g = (30 + tileY * 41 + tileX * 5) % 256
-        local b = (200 - tileX * 13 - tileY * 17) % 256
-        bytes[#bytes + 1] = string.char(r, g, b, 255)
-      else
-        bytes[#bytes + 1] = string.char(0, 0, 0, 0)
+  local rows = {}
+  for row = 0, FieldUiFixture.TRAINER_CARD_VARIANTS - 1 do
+    for tileY = 0, 23 do
+      local cells = {}
+      for tileX = 0, 31 do
+        local r = (10 + tileX * 23 + tileY * 7 + row * 29) % 256
+        local g = (30 + tileY * 41 + tileX * 5 + row * 47) % 256
+        local b = (200 - tileX * 13 - tileY * 17 - row * 31) % 256
+        cells[#cells + 1] = string.rep(string.char(r, g, b, 255), 8)
       end
+      rows[#rows + 1] = string.rep(table.concat(cells), 8)
     end
   end
-  return RasterEncoder.encode(256, 256, table.concat(bytes))
+  return RasterEncoder.encode(
+    FieldUiFixture.TRAINER_CARD_WIDTH,
+    FieldUiFixture.TRAINER_CARD_VARIANTS * FieldUiFixture.TRAINER_CARD_HEIGHT,
+    table.concat(rows)
+  )
+end
+
+-- The trainer card semantic surfaces over the one generated atlas.
+---@return table
+function FieldUiFixture.trainerCardSection()
+  local function rect(row)
+    return {
+      x = 0,
+      y = row * FieldUiFixture.TRAINER_CARD_HEIGHT,
+      width = FieldUiFixture.TRAINER_CARD_WIDTH,
+      height = FieldUiFixture.TRAINER_CARD_HEIGHT,
+    }
+  end
+  local stars = {}
+  for star = 0, 5 do
+    stars[star] = rect(star)
+  end
+  return {
+    background = { stars = stars, noDex = rect(6) },
+    portrait = { male = rect(7), female = rect(8) },
+  }
 end
 
 -- The trainer card label/value charset: the fixture font carries every
 -- character the audited front-side labels and values can draw (A-Z, a-z for
--- the "No." label, digits, space, period). Codes 1..64 in the first atlas
--- row; the fallback glyph 0 sits in the second row.
+-- the "No." label, digits, space, period, plus the currency sign, accented
+-- POKéDEX vowel, and narrow space in the second row). Codes 1..64 sit in
+-- the first atlas row; the extra glyphs and fallback share the second.
 FieldUiFixture.CARD_CHARSET = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789."
 
 -- The solid color of card glyph code i: distinct per code, so a wrong glyph
@@ -413,11 +441,20 @@ function FieldUiFixture.cardFontDef()
   for code = 1, #FieldUiFixture.CARD_CHARSET do
     glyphs[code] = { x = (code - 1) * 8, y = 0, w = 8, h = 16, advance = 8, bearingX = 0, bearingY = 0 }
   end
-  glyphs[0] = { x = 0, y = 16, w = 8, h = 16, advance = 8, bearingX = 0, bearingY = 0 }
   local charmap = {}
   for index = 1, #FieldUiFixture.CARD_CHARSET do
     charmap[FieldUiFixture.CARD_CHARSET:sub(index, index)] = index
   end
+  local extraChars = {
+    { char = "$", code = 65 },
+    { char = "é", code = 66 },
+    { char = "\226\128\137", code = 67 },
+  }
+  for _, entry in ipairs(extraChars) do
+    glyphs[entry.code] = { x = (entry.code - 65) * 8, y = 16, w = 8, h = 16, advance = 8, bearingX = 0, bearingY = 0 }
+    charmap[entry.char] = entry.code
+  end
+  glyphs[0] = { x = 24, y = 16, w = 8, h = 16, advance = 8, bearingX = 0, bearingY = 0 }
   local baseHeight = 32
   return {
     schema = FieldFontCache.SCHEMA,
@@ -426,7 +463,7 @@ function FieldUiFixture.cardFontDef()
     lineHeight = 16,
     maxLetterHeight = 16,
     letterSpacing = 0,
-    glyphCount = #FieldUiFixture.CARD_CHARSET,
+    glyphCount = #FieldUiFixture.CARD_CHARSET + 3,
     fallbackCode = 0,
     atlasPath = "assets/generated/field/font/font-0.g4im",
     source = {},
@@ -501,7 +538,21 @@ function FieldUiFixture.cardFontAtlasBytes()
   local bytes = {}
   for y = 0, 31 do
     for x = 0, 511 do
-      local code = y < 16 and (math.floor(x / 8) + 1) or 0
+      local cell = math.floor(x / 8)
+      local code
+      if y < 16 then
+        code = cell + 1
+      elseif cell == 0 then
+        code = 65
+      elseif cell == 1 then
+        code = 66
+      elseif cell == 2 then
+        code = 67
+      elseif cell == 3 then
+        code = 0
+      else
+        code = 0
+      end
       local r, g, b = FieldUiFixture.cardGlyphColor(code)
       bytes[#bytes + 1] = string.char(r, g, b, 255)
     end
@@ -606,8 +657,8 @@ function FieldUiFixture.manifest()
       },
       [FieldUiAssetCache.ASSET.TRAINER_CARD_FRONT] = {
         image = FieldUiFixture.TRAINER_CARD_PATH,
-        width = 256,
-        height = 256,
+        width = FieldUiFixture.TRAINER_CARD_WIDTH,
+        height = FieldUiFixture.TRAINER_CARD_VARIANTS * FieldUiFixture.TRAINER_CARD_HEIGHT,
       },
       ["hgss.yes_no_prompt.yes_normal"] = {
         image = FieldUiFixture.PROMPT_YES_NORMAL_PATH,
@@ -684,9 +735,7 @@ function FieldUiFixture.manifest()
       background = { x = 0, y = 0, width = 256, height = 192 },
       slots = FieldUiFixture.START_MENU_SLOTS,
     },
-    trainerCard = {
-      front = { x = 0, y = 0, width = 256, height = 256 },
-    },
+    trainerCard = FieldUiFixture.trainerCardSection(),
     yesNoPrompt = FieldUiFixture.promptCompactSection(),
   }
 end
