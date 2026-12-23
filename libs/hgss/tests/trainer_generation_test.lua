@@ -969,4 +969,23 @@ function T.catalog_requires_the_native_movement_inverse()
   Assert.isTrue(tostring(err):find("movement inverse", 1, true) ~= nil, "the failure names the missing inverse")
 end
 
+-- Symbolic classes without a numeric mapping fail closed under the
+-- native policy instead of silently generating with zero rolls and a
+-- default personality byte.
+function T.unknown_symbolic_trainer_class_fails_closed()
+  local Catalog = requirePresent(CATALOG_MODULE, "immutable trainer templates resolve runtime content keys")
+  requirePresent(FACTORY_MODULE, "source trainer generation builds native parties")
+  local monCatalog = vectorMonCatalog()
+  local catalog = Catalog.new(compiledInput({
+    [11] = trainerRecord("custom", {}),
+  }))
+  local factory = vectorFactory(catalog, monCatalog)
+  Assert.throws(function()
+    factory:buildNativeMon(
+      plainMember(),
+      buildContext(catalog, 11, spyStream(FIXED_SEED), { trainerClass = "LASS" })
+    )
+  end, "an unmapped symbolic class fails instead of generating silently")
+end
+
 return { tests = T }

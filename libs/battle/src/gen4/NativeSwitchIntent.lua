@@ -131,11 +131,61 @@ function M.forcedDeparture(state, intent, speciesFacts)
   if living <= activeCapacity(state, participantId) then
     return nil
   end
+  -- The native draw ranges over raw party slots, redrawing past the
+  -- departing and partner indices and dead slots; name them here.
+  local partySlots = {}
+  local excludedSlots = {}
+  for index, combatantId in
+    ipairs(participant.roster --[[@as integer[] ]])
+  do
+    local member = BattleState.combatant(state, combatantId)
+    local species = (member.mon --[[@as table<string, unknown>]]).species
+    partySlots[index] = {
+      combatant = combatantId,
+      valid = type(species) == "string" and species ~= "" and species ~= "EGG" and member.hp --[[@as integer]] > 0,
+    }
+    if combatantId == targetId then
+      excludedSlots[#excludedSlots + 1] = index
+    end
+  end
+  do
+    local partnerId = nil ---@type integer?
+    for _, positionId in
+      ipairs(state.positionOrder --[[@as integer[] ]])
+    do
+      local position = BattleState.position(state, positionId)
+      local occupant = position.occupant
+      if occupant ~= nil and occupant ~= targetId then
+        local okP, occupantCombatant = pcall(BattleState.combatant, state, occupant)
+        if okP and type(occupantCombatant) == "table" and occupantCombatant.active ~= nil then
+          local okSide, occupantParticipant =
+            pcall(BattleState.participant, state, occupantCombatant.participant --[[@as integer]])
+          if okSide and type(occupantParticipant) == "table" and occupantParticipant.side == participant.side then
+            partnerId = occupant
+            break
+          end
+        end
+      end
+    end
+    if partnerId ~= nil then
+      local partner = BattleState.combatant(state, partnerId)
+      local partnerParticipant = BattleState.participant(state, partner.participant --[[@as integer]])
+      for index, combatantId in
+        ipairs(partnerParticipant.roster --[[@as integer[] ]])
+      do
+        if combatantId == partnerId then
+          excludedSlots[#excludedSlots + 1] = index
+        end
+      end
+    end
+  end
   local frame = Switching.start({
     position = active.position,
     outgoing = { combatant = targetId, activation = active.activation },
     reason = "forced",
     reserves = reserves,
+    partySlots = partySlots,
+    excludedSlots = excludedSlots,
     stream = state.rng,
   })
   return { kind = "replace", target = targetId, incoming = frame.incoming }

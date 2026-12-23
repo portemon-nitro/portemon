@@ -147,8 +147,14 @@ local function classRolls(trainerClass)
     assert(trainerClass % 1 == 0 and trainerClass >= 0, "numeric trainer classes stay non-negative integers")
     return trainerClass
   end
-  if type(trainerClass) == "string" and CLASS_NUMBERS[trainerClass] ~= nil then
-    return CLASS_NUMBERS[trainerClass]
+  if type(trainerClass) == "string" then
+    local numeric = CLASS_NUMBERS[trainerClass]
+    if numeric ~= nil then
+      return numeric
+    end
+    Errors.raise("TRAINER_NATIVE_INPUTS_MISSING", "symbolic trainer classes name a numeric class identity", {
+      trainerClass = trainerClass,
+    })
   end
   return 0
 end

@@ -46,7 +46,7 @@ local function choiceScenario(contracts, holder, reserve)
     pack,
     trainerMons,
     { foe },
-    { "TACKLE", "GROWL", "TAIL_WHIP", "SAND_ATTACK", "U_TURN" },
+    { "TACKLE", "GROWL", "TAIL_WHIP", "SAND_ATTACK", "U_TURN", "SLEEP_TALK" },
     {
     passes = {},
     itemFacts = { CHOICE_BAND = CHOICE_BAND_FACTS },
@@ -404,6 +404,50 @@ function T.successful_pivot_never_relocks_the_choice()
     end
   end
   Assert.deepEqual(enabled, { 0 }, "the newcomer answers with its own usable slot")
+  session:dispose()
+end
+
+-- A called move still locks the selected move: the sleeping holder
+-- selects Sleep Talk, the called strike executes another move, and
+-- the lock stores the selected Sleep Talk like every other selection.
+function T.choice_lock_stores_the_selected_called_move()
+  local contracts = SessionFixture.sessionContracts()
+  local holder = holderWith({ "SLEEP_TALK", "TACKLE", "GROWL" }, "CHOICE_BAND")
+  local holderMon = holder.mon --[[@as table<string, unknown>]]
+  local holderCondition = holderMon.condition --[[@as table<string, unknown>]]
+  holderCondition.effects = { { key = "sleep", version = 1, state = { turns = 3 } } }
+  local foe = F.testMon(41, 41, "TOTODILE", 20, { ability = "TORRENT", moves = { "TACKLE" } })
+  local pack = SessionFixture.inventory("trainer-stock", { 2 }, {})
+  local scenario = F.trainerScenario(
+    pack,
+    { holder },
+    { foe },
+    { "TACKLE", "GROWL", "SLEEP_TALK" },
+    { passes = {}, itemFacts = { CHOICE_BAND = CHOICE_BAND_FACTS } }
+  )
+  -- Sleep Talk's banned-effect reference set resolves through the same
+  -- facts table; stub each reference off the candidates' effect.
+  for _, key in ipairs({ "BIDE", "RAZOR_WIND", "SKY_ATTACK", "SKULL_BASH", "SOLAR_BEAM", "FLY", "DIVE", "DIG", "BOUNCE", "SHADOW_FORCE" }) do
+    scenario.moveFacts[key] = { power = 0, accuracy = 100, category = "status", moveType = "normal", effect = 9999 }
+  end
+  local session = F.waitingSession(contracts, scenario)
+  local first = openFor(session, "trainer:1")
+  local ok, err = session:submit(SessionFixture.replyFor(first, { attackAt(session, first, 11, 0) }))
+  Assert.isTrue(ok, "the Sleep Talk selection submits: " .. tostring(err))
+  local foeReq = openFor(session, "player")
+  local foeActor = foeReq.actors[1]
+  local okFoe, foeErr = session:submit(SessionFixture.replyFor(
+    foeReq,
+    { { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } } }
+  ))
+  Assert.isTrue(okFoe, "the foe reply submits: " .. tostring(foeErr))
+  session:advance(512)
+  local live = session:_live()
+  Assert.equal(
+    live.choiceLocks[live.combatants[11].active.activation],
+    "SLEEP_TALK",
+    "the lock stores the selected calling move, not the called strike"
+  )
   session:dispose()
 end
 

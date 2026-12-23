@@ -90,6 +90,18 @@ local function resolveBattler(state, selector)
   end
   return tgt
 end
+---@param record table<string, unknown> battler facts under the read
+---@return integer effective ability identity (native GetBattlerAbility)
+local function effectiveAbilityOf(record)
+  local ability = record.effAbility --[[@as integer?]]
+  if type(ability) ~= "number" then
+    ability = record.ability --[[@as integer]]
+  end
+  if record.suppressed == true then
+    ability = 0
+  end
+  return ability
+end
 ---@param state TrainerAiProgramState command state under inspection
 ---@param battler integer battler identity under lookup
 ---@return table<string, unknown> battler facts, zeroed when the battler is absent
@@ -269,12 +281,14 @@ local function effectiveSpeed(state, battler)
     speed = math.floor(speed / 4)
   end
   if ability == 112 then
-    -- Slow Start halves speed for five turns after entry. The entry
-    -- word carries the arrival round; round - entry < 5 stays slowed.
+    -- Slow Start halves speed while totalTurns - entryStamp < 5. The
+    -- entry word carries the arrival round (entry totalTurns + 1) and
+    -- the live round is totalTurns + 1, so the native window compares
+    -- (round - 1) - entered < 5.
     local round = facts.round --[[@as integer]]
     local entered = record.w94
     if type(round) == "number" and type(entered) == "number" then
-      if round - entered < 5 then
+      if (round - 1) - entered < 5 then
         speed = math.floor(speed / 2)
       end
     else
@@ -359,7 +373,7 @@ function compareSpeed(state)
       if type(mods) == "table" and type(mods[item]) == "number" and mods[item] > 0 then
         extra = mods[item] --[[@as integer]]
       end
-      if record.ability == 82 then
+      if effectiveAbilityOf(record) == 82 then
         extra = math.floor(extra / 2)
         if extra <= 0 then
           extra = 1
@@ -388,8 +402,8 @@ function compareSpeed(state)
   local boostedSecond = boosted(tgt)
   local loweredFirst = lowered(atk)
   local loweredSecond = lowered(tgt)
-  local stallFirst = firstRecord.ability == 100
-  local stallSecond = secondRecord.ability == 100
+  local stallFirst = effectiveAbilityOf(firstRecord) == 100
+  local stallSecond = effectiveAbilityOf(secondRecord) == 100
   local first = effectiveSpeed(state, atk)
   local second = effectiveSpeed(state, tgt)
   local trick = facts.trickRoom --[[@as boolean]]

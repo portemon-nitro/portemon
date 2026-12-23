@@ -144,7 +144,7 @@ function T.last_resort_counts_distinct_moves_per_entry()
   local foe = F.testMon(41, 41, "EEVEE", 20, { ability = "RUN_AWAY", moves = { "GROWL" } })
   local pack = SessionFixture.inventory("trainer-stock", { 2 }, {})
   local scenario = F.trainerScenario(pack, { holder, reserve }, { foe }, { "TACKLE", "QUICK_ATTACK", "GROWL", "LAST_RESORT" }, {
-    passes = { "ai_pass_0", "ai_pass_1", "ai_pass_2", "ai_pass_3", "ai_pass_5", "ai_pass_6", "ai_pass_7", "ai_pass_9" },
+    passes = { "ai_pass_0", "ai_pass_2" },
   })
   local session = F.waitingSession(contracts, scenario)
   local function submitBoth(trainerSlot)

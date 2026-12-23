@@ -58,23 +58,28 @@ end
 
 -- Forced replacement without a named arrival spends exactly one labeled
 -- roll and lands on an eligible reserve.
-function T.forced_draw_spends_exactly_one_labeled_roll()
+function T.forced_draw_redraws_past_excluded_and_dead_slots()
   local Switching = SessionFixture.requirePresent(
     "libs.battle.src.gen4.Switching",
     "the source exchange continuation owns switch sequencing"
   )
-  local stream = scriptedStream({ 41 })
+  local stream = scriptedStream({ 0, 1, 6 })
   local frame = Switching.validateFrame(Switching.start({
     position = 1,
     outgoing = { combatant = 1, activation = 7 },
     reason = "forced",
     trap = { held = false },
-    reserves = { 2, 3, 4 },
-    fainted = { 2 },
+    partySlots = {
+      { combatant = 1, valid = true },
+      { combatant = 2, valid = false },
+      { combatant = 3, valid = true },
+      { combatant = 4, valid = true },
+    },
+    excludedSlots = { 1 },
     stream = stream,
   }))
-  Assert.isTrue(frame.incoming == 3 or frame.incoming == 4, "the forced pick lands on an eligible reserve")
-  Assert.deepEqual(stream:capture(), { used = 1 }, "the forced pick spends exactly one roll")
+  Assert.equal(frame.incoming, 3, "the forced pick lands on the first valid bench slot")
+  Assert.deepEqual(stream:capture(), { used = 3 }, "excluded and dead slots each spend a redraw")
   Assert.isTrue(type(stream.seen.label) == "string" and stream.seen.label ~= "", "forced draws carry their label")
 end
 
@@ -91,8 +96,12 @@ function T.forced_replacement_with_no_eligible_reserve_fails()
       outgoing = { combatant = 1, activation = 7 },
       reason = "forced",
       trap = { held = false },
-      reserves = { 2, 3 },
-      fainted = { 2, 3 },
+      partySlots = {
+        { combatant = 1, valid = true },
+        { combatant = 2, valid = false },
+        { combatant = 3, valid = false },
+      },
+      excludedSlots = { 1 },
       stream = BattleRng.new(287454020),
     })
   end)

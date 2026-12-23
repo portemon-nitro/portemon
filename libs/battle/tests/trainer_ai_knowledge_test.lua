@@ -323,4 +323,53 @@ function T.entry_reset_clears_and_snapshot_preserves_item_knowledge()
   session:dispose()
 end
 
+-- A failed strike teaches nothing: the foe's second-turn Fake Out
+-- fails at execution, so the trainer memory never records it, while
+-- the successful opening Tackle is learned on the first turn.
+function T.failed_strikes_teach_no_moves()
+  local contracts = SessionFixture.sessionContracts()
+  local holder = F.testMon(11, 23, "EEVEE", 20, { ability = "RUN_AWAY", moves = { "TACKLE" } })
+  local foe = F.testMon(41, 41, "EEVEE", 20, { ability = "RUN_AWAY", moves = { "TACKLE", "FAKE_OUT" } })
+  local pack = SessionFixture.inventory("trainer-stock", { 2 }, {})
+  local scenario = F.trainerScenario(pack, { holder }, { foe }, { "TACKLE", "FAKE_OUT" }, { passes = {} })
+  local session = F.waitingSession(contracts, scenario)
+  local function playTurn(foeSlot)
+    local opening = F.openRequest(session, "trainer:1")
+    local opener = opening.actors[1]
+    Assert.isTrue(
+      session:submit(SessionFixture.replyFor(opening, {
+        {
+          actor = opener,
+          kind = "attack",
+          payload = { moveSlot = 0, target = { kind = "position", position = 1 } },
+        },
+      })),
+      "the trainer strike submits"
+    )
+    local foeReq = F.openRequest(session, "player")
+    local foeActor = foeReq.actors[1]
+    Assert.isTrue(
+      session:submit(SessionFixture.replyFor(foeReq, {
+        {
+          actor = foeActor,
+          kind = "attack",
+          payload = { moveSlot = foeSlot, target = { kind = "position", position = 2 } },
+        },
+      })),
+      "the foe reply submits"
+    )
+    session:advance(512)
+  end
+  playTurn(0) -- Tackle succeeds and is learned.
+  playTurn(1) -- Fake Out fails off its first turn and teaches nothing.
+  local known = memoryOf(session:_live(), "trainer:1").knownMoves[foe.id] or {}
+  local learned = {}
+  for _, key in ipairs(known) do
+    learned[key] = true
+  end
+  Assert.isTrue(learned.TACKLE == true, "the successful strike is learned")
+  Assert.isTrue(learned.FAKE_OUT ~= true, "the failed strike records no move knowledge")
+  session:dispose()
+end
+
 return { tests = T }

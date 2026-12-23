@@ -66,19 +66,14 @@ local projectNaturalGifts
 -- flag, stamped by noteArrival on every entry path.
 TrainerAi.MEMORY_VERSION = 5
 
--- Native flag bits with program data, in dispatch order. The doubles bit
--- is forced by the live battle format in doubles rather than stored passes,
--- but its program is transcribed here like every other supported pass.
-local SUPPORTED_BITS = {
-  [0] = true,
-  [1] = true,
-  [2] = true,
-  [3] = true,
-  [5] = true,
-  [6] = true,
-  [7] = true,
-  [9] = true,
-}
+-- Native flag bits with program data, in dispatch order: the source table's
+-- 32 header entries (bits 11-28 carry the shared end-of-stream entry). The
+-- doubles bit is forced by the live battle format in doubles rather than
+-- stored passes, but its program is transcribed here like every other pass.
+local SUPPORTED_BITS = {}
+for bit = 0, 31 do
+  SUPPORTED_BITS[bit] = true
+end
 
 -- Live battle formats that route attack evaluation through the doubles
 -- selector. Singles spellings stay on the singles path.
@@ -312,6 +307,84 @@ end
 ---@param targetHold integer? defender hold-effect byte, nil when none
 ---@param defenderTypes string[] defending types in declared order
 ---@param gravity boolean true while gravity holds
+---@return { noEffect: boolean, notVery: boolean, super: boolean } native effectiveness flags
+local function effectivenessFlags(
+  chart,
+  moveKey,
+  moveType,
+  attackerAbility,
+  targetAbility,
+  targetHold,
+  defenderTypes,
+  gravity
+)
+  local flags = { noEffect = false, notVery = false, super = false }
+  if moveKey == "STRUGGLE" or moveKey == "" then
+    return flags
+  end
+  local attackType = moveType
+  if attackerAbility == "MOLD_BREAKER" then
+    -- Mold Breaker ignores the target ability below; fall through.
+  elseif attackerAbility == "NORMALIZE" then
+    attackType = "normal"
+  end
+  local mold = attackerAbility == "MOLD_BREAKER"
+  if not mold and targetAbility == "LEVITATE" and attackType == "ground" and gravity ~= true and targetHold ~= 106 then
+    flags.noEffect = true
+    return flags
+  end
+  local seen = {}
+  for _, defense in ipairs(defenderTypes) do
+    if not seen[defense] then
+      seen[defense] = true
+      -- The chart sentinel row stops Normal/Fighting rows against Ghost
+      -- for Scrappy attackers; every other pair keeps its chart value.
+      local sentinelSkips = attackerAbility == "SCRAPPY"
+        and defense == "ghost"
+        and (attackType == "normal" or attackType == "fighting")
+      if not sentinelSkips then
+        local num, den = combineMultiplier(chart, attackType, { defense })
+        if den == 0 then
+          den = 1
+        end
+        -- Gravity or Iron Ball lifts only the Flying no-effect pair.
+        local lifted = defense == "flying" and num == 0 and (gravity == true or targetHold == 106)
+        if not lifted then
+          if num == 0 then
+            flags.noEffect = true
+            flags.notVery = false
+            flags.super = false
+          elseif num > den then
+            if flags.notVery then
+              flags.notVery = false
+            else
+              flags.super = true
+            end
+          elseif num < den then
+            if flags.super then
+              flags.super = false
+            else
+              flags.notVery = true
+            end
+          end
+        end
+      end
+    end
+  end
+  if not mold and targetAbility == "WONDER_GUARD" and (not flags.super or (flags.super and flags.notVery)) then
+    flags.noEffect = true
+  end
+  return flags
+end
+
+---@param chart table<string, unknown> session chart resolving directed pairs
+---@param moveKey string executing move identity
+---@param moveType string dynamic semantic attack type
+---@param attackerAbility string? attacker battle ability, nil when unknown
+---@param targetAbility string? defender battle ability, nil when unknown
+---@param targetHold integer? defender hold-effect byte, nil when none
+---@param defenderTypes string[] defending types in declared order
+---@param gravity boolean true while gravity holds
 ---@return boolean true while the native flags carry SUPER_EFFECTIVE
 local function coverageIsSuper(
   chart,
@@ -323,84 +396,16 @@ local function coverageIsSuper(
   defenderTypes,
   gravity
 )
-  if moveKey == "STRUGGLE" or moveKey == "" then
-    return false
-  end
-  local attackType = moveType
-  if attackerAbility == "MOLD_BREAKER" then
-    -- Mold Breaker ignores the target ability below; fall through.
-  elseif attackerAbility == "NORMALIZE" then
-    attackType = "normal"
-  end
-  local mold = attackerAbility == "MOLD_BREAKER"
-  if not mold and targetAbility == "LEVITATE" and attackType == "ground" and gravity ~= true and targetHold ~= 106 then
-    return false
-  end
-  -- Grounded flying: gravity or Iron Ball lifts the chart immunity.
-  local types = defenderTypes
-  if attackType == "ground" and (gravity == true or targetHold == 106) then
-    local filtered = {}
-    for _, t in ipairs(defenderTypes) do
-      if t ~= "flying" then
-        filtered[#filtered + 1] = t
-      end
-    end
-    if #filtered == 0 then
-      types = {}
-    else
-      types = filtered
-    end
-  end
-  if #types == 0 then
-    -- Pure flying grounded by gravity/Iron Ball previews neutral.
-    if not mold and targetAbility == "WONDER_GUARD" then
-      return false
-    end
-    return false
-  end
-  local num, den = combineMultiplier(chart, attackType, types)
-  if den == 0 then
-    den = 1
-  end
-  -- Scrappy ignores Ghost immunity entries for Normal/Fighting: drop
-  -- the Ghost type and re-evaluate the remaining type (Fighting vs
-  -- Ghost/Dark stays super-effective via Dark; pure Ghost stays neutral,
-  -- never super). Do not collapse to neutral 1/1.
-  if attackerAbility == "SCRAPPY" and (attackType == "normal" or attackType == "fighting") then
-    local hasGhost = false
-    for _, defender in ipairs(types) do
-      if defender == "ghost" then
-        hasGhost = true
-        break
-      end
-    end
-    if hasGhost then
-      local filtered = {}
-      for _, defender in ipairs(types) do
-        if defender ~= "ghost" then
-          filtered[#filtered + 1] = defender
-        end
-      end
-      if #filtered == 0 then
-        -- Pure Ghost with Scrappy previews neutral, never super.
-        if not mold and targetAbility == "WONDER_GUARD" then
-          return false
-        end
-        return false
-      end
-      num, den = combineMultiplier(chart, attackType, filtered)
-      if den == 0 then
-        den = 1
-      end
-    end
-  end
-  if num == 0 then
-    return false
-  end
-  if not mold and targetAbility == "WONDER_GUARD" then
-    return num > den
-  end
-  return num > den
+  return effectivenessFlags(
+    chart,
+    moveKey,
+    moveType,
+    attackerAbility,
+    targetAbility,
+    targetHold,
+    defenderTypes,
+    gravity
+  ).super
 end
 
 ---@param value unknown candidate battle stat under evaluation
@@ -638,6 +643,7 @@ function buildEvaluationFacts(chart, slots, user, foe, foeHp, firstTurn, extra)
       spe = base.speed or 0,
       stages = stages,
       moves = extraBattler.moves or { 0, 0, 0, 0 },
+      speciesAbilities = extraBattler.speciesAbilities or { 0, 0 },
       pp = extraBattler.pp or {},
       gender = extraBattler.gender,
       weightHg = extraBattler.weightHg,
@@ -651,6 +657,9 @@ function buildEvaluationFacts(chart, slots, user, foe, foeHp, firstTurn, extra)
       roosted = extraBattler.roosted or false,
       miracleEye = extraBattler.miracleEye or false,
       foresight = extraBattler.foresight or false,
+      ingrain = extraBattler.ingrain or false,
+      transformed = extraBattler.transformed or false,
+      embargoed = extraBattler.embargoed or false,
       flingPower = extraBattler.flingPower,
       w88b1 = extraBattler.w88b1 or 0,
       w88neg = extraBattler.w88neg or false,
@@ -746,7 +755,7 @@ function buildEvaluationFacts(chart, slots, user, foe, foeHp, firstTurn, extra)
     quickClawRandom = context.quickClawRandom,
     lastMove = context.lastMove or { [0] = 0, [1] = 0 },
     usedIds = context.usedIds or {},
-    parties = context.parties or {},
+    parties = context.parties or { [0] = {}, [1] = {} },
     partyIndex = context.partyIndex or {},
     partyPartner = context.partyPartner or {},
     liveBattlers = context.liveBattlers or { [0] = true, [1] = true },
@@ -814,42 +823,10 @@ function TrainerAi.scoreSlots(chart, slots, user, foe, foeHp, bits, firstTurn, s
   end
   local thresholds = initThresholds(stream)
   local facts = buildEvaluationFacts(chart, slots, user, foe, foeHp, firstTurn, extra)
-  -- Native Last Resort admission for scoring (BtlCmd_TryLastResort): an
-  -- unusable finisher never contends, mirroring the execution gate.
-  -- Programs evaluate only usable slots, so masking here keeps the whole
-  -- evaluation consistent. Records built without the live ledger (fully
-  -- synthetic fixtures) keep historical behavior.
-  local scoring = slots
-  do
-    local atkRecord = facts.battlers[facts.atk]
-    local counter = type(atkRecord) == "table" and atkRecord.lastResortCount or nil
-    if type(counter) == "number" then
-      local known = 0
-      if type(atkRecord.moves) == "table" then
-        for _, id in ipairs(atkRecord.moves) do
-          if id ~= 0 then
-            known = known + 1
-          end
-        end
-      end
-      if not (known > 1 and counter >= known - 1) then
-        scoring = {}
-        for index, slot in ipairs(slots) do
-          if slot.key == "LAST_RESORT" then
-            local masked = {}
-            for key, value in pairs(slot) do
-              masked[key] = value
-            end
-            masked.usable = false
-            scoring[index] = masked
-          else
-            scoring[index] = slot
-          end
-        end
-      end
-    end
-  end
-  return executePrograms(facts, scoring, ordered, thresholds, stream)
+  -- Last Resort opens at the baseline and runs its programs like every
+  -- other PP-positive slot: the native invalid-move mask never excludes
+  -- it, and only the programs' own Last Resort gates score it down.
+  return executePrograms(facts, slots, ordered, thresholds, stream)
 end
 
 --- Selects the executing move from scored slots after the source singles
@@ -2018,23 +1995,13 @@ end
 ---@field id integer benched combatant identity
 ---@field stats TrainerAiStats battle stats and types under evaluation
 ---@field slots TrainerAiMove[] reserve moves in slot order
+---@field hold integer? reserve hold-effect byte, nil when none
 
 ---@class TrainerAiFoeFacts
 ---@field id integer opposing combatant identity
 ---@field position integer opposing position identity
 ---@field stats TrainerAiStats battle stats and types under evaluation
 ---@field hp integer opposing health bounding the knockout check
-
----@param slots TrainerAiMove[] candidate moves in slot order
----@return boolean true with at least one usable slot
-local function hasUsable(slots)
-  for _, move in ipairs(slots) do
-    if move.usable then
-      return true
-    end
-  end
-  return false
-end
 
 -- Answers the native switch gate (ov10_022203A4) in source order: the
 -- perish-song countdown exchanges through post-KO order, then the
@@ -2352,6 +2319,7 @@ end
 -- reserve's party ability against the user's live ability/hold/types.
 ---@param state table<string, unknown> live battle state for reserve party abilities
 ---@param chart table<string, unknown> session chart resolving directed pairs
+---@param hitMoveKey string striking move identity under the cover scan
 ---@param hitMoveType string striking move type under the cover scan
 ---@param hitPower integer striking move power bounding the power-zero early exit
 ---@param userId integer last-hit user combatant for the live reply contract
@@ -2367,6 +2335,7 @@ end
 local function effectTail(
   state,
   chart,
+  hitMoveKey,
   hitMoveType,
   hitPower,
   userId,
@@ -2390,13 +2359,24 @@ local function effectTail(
     label = "switch_resist_roll"
   end
   for _, reserve in ipairs(reserves) do
-    local numerator, denominator = combineMultiplier(chart, hitMoveType, reserve.stats.types)
-    local covered = numerator == 0
+    local reserveAbility = battleAbility(BattleState.combatant(state, reserve.id).mon)
+    -- The cover test runs the native flags contract: effective hit-user
+    -- ability against the reserve's raw ability, hold, and types.
+    local cover = effectivenessFlags(
+      chart,
+      hitMoveKey,
+      hitMoveType,
+      userAbility,
+      reserveAbility,
+      reserve.hold,
+      reserve.stats.types,
+      gravity
+    )
+    local covered = cover.noEffect
     if not immune then
-      covered = numerator > 0 and numerator < denominator
+      covered = cover.notVery
     end
     if covered then
-      local reserveAbility = battleAbility(BattleState.combatant(state, reserve.id).mon)
       local userLive = {
         types = userTypes,
         ability = userAbility,
@@ -3246,6 +3226,7 @@ function TrainerAi.selectPostKo(state, authorities, faintedId, reserves, opponen
   local foeRoosted = volatilePresent(state, opponentId, "roost")
   local foeMiracleEye = volatilePresent(state, opponentId, "miracleeye")
   local foeForesight = volatilePresent(state, opponentId, "foresight")
+  local foeIngrained = volatilePresent(state, opponentId, "ingrain")
   for _, reserveId in ipairs(reserves) do
     local member = BattleState.combatant(state, reserveId)
     local slots = resolveSlots(authorities, member.mon --[[@as table<string, unknown>]], shared)
@@ -3547,48 +3528,61 @@ function TrainerAi.selectPostKo(state, authorities, faintedId, reserves, opponen
               immune = true
             end
           end
-          -- Per-pair chart with grounded, Roost, gravity, Miracle Eye,
-          -- Foresight, and Scrappy gates (native IsTypeMatchupActive).
-          local num, den = 1, 1
-          local sawSuper = false
-          local sawResisted = false
+          -- Per-pair effectiveness applies sequentially with native
+          -- division at each type (IsTypeMatchupActive gates), and the
+          -- super/resisted flags toggle exactly like the pipeline.
+          local flagSuper = false
+          local flagNotVery = false
+          running = narrowed
           if not immune then
             local seenPair = {}
             for _, defense in ipairs(foeLiveTypes) do
               if not seenPair[defense] then
                 seenPair[defense] = true
                 local defenseId = typeIds[defense] or -1
-                local ghostOk = foeForesight
-                  or outgoingAbilityKey == "SCRAPPY"
-                  or dynamicId ~= 0 and dynamicId ~= 1
-                  or defenseId ~= 7
+                local pair = TypeEffectiveness.resolve(chart, dynamic, { defense }, {})
+                local noEffect = pair.numerator == 0
                 local pairApplies = true
-                if foeHoldEffect == 106 or gravityNow then
-                  if defenseId == 2 then
-                    pairApplies = false
-                  end
+                if (foeHoldEffect == 106 or gravityNow or foeIngrained) and defenseId == 2 and noEffect then
+                  pairApplies = false
                 end
                 if foeRoosted and defenseId == 2 then
                   pairApplies = false
                 end
-                if foeMiracleEye and defenseId == 17 then
+                if foeMiracleEye and defenseId == 17 and noEffect then
                   pairApplies = false
                 end
-                if not ghostOk and defenseId == 7 then
+                if
+                  (foeForesight or outgoingAbilityKey == "SCRAPPY")
+                  and defenseId == 7
+                  and (dynamicId == 0 or dynamicId == 1)
+                then
                   pairApplies = false
                 end
                 if pairApplies then
-                  local pair = TypeEffectiveness.resolve(chart, dynamic, { defense }, {})
-                  if pair.numerator == 0 then
+                  if noEffect then
                     immune = true
                     break
                   end
-                  num = num * pair.numerator
-                  den = den * pair.denominator
-                  if pair.numerator >= 2 * pair.denominator then
-                    sawSuper = true
-                  elseif pair.numerator < pair.denominator then
-                    sawResisted = true
+                  local product = running * pair.numerator
+                  running = math.floor(product / pair.denominator)
+                  if running == 0 and product > 0 then
+                    running = 1
+                  end
+                  if slot.power ~= 0 then
+                    if pair.numerator >= 2 * pair.denominator then
+                      if flagNotVery then
+                        flagNotVery = false
+                      else
+                        flagSuper = true
+                      end
+                    elseif pair.numerator < pair.denominator then
+                      if flagSuper then
+                        flagSuper = false
+                      else
+                        flagNotVery = true
+                      end
+                    end
                   end
                 end
               end
@@ -3596,15 +3590,14 @@ function TrainerAi.selectPostKo(state, authorities, faintedId, reserves, opponen
           end
           if not immune then
             -- Wonder Guard zeroes non-super-effective hits.
-            if foeEffAbility == "WONDER_GUARD" and not outgoingIsMold then
-              if not (num > den) then
+            if foeEffAbility == "WONDER_GUARD" and not outgoingIsMold and slot.power ~= 0 then
+              if not flagSuper then
                 immune = true
               end
             end
           end
           if not immune then
-            running = math.floor((narrowed * num) / (den == 0 and 1 or den))
-            if sawSuper then
+            if flagSuper and slot.power ~= 0 then
               if (foeEffAbility == "FILTER" or foeEffAbility == "SOLID_ROCK") and not outgoingIsMold then
                 running = math.floor((running * 3) / 4)
               end
@@ -3612,7 +3605,7 @@ function TrainerAi.selectPostKo(state, authorities, faintedId, reserves, opponen
                 running = math.floor((running * (100 + outgoingHoldMod)) / 100)
               end
             end
-            if sawResisted and outgoingAbilityKey == "TINTED_LENS" then
+            if flagNotVery and slot.power ~= 0 and outgoingAbilityKey == "TINTED_LENS" then
               running = running * 2
             end
             running = running % 256
@@ -3689,6 +3682,7 @@ local function selectReplacement(state, authorities, facts, stream, shared)
   local function liveUserOf(userId)
     local ability = nil ---@type string?
     local hold = nil ---@type integer?
+    local abilityAnswered = false
     do
       local okBridge, Bridge = pcall(require, "libs.battle.src.gen4.NativePassiveBridge")
       if okBridge and type(Bridge) == "table" and type(Bridge.wrap) == "function" then
@@ -3696,14 +3690,18 @@ local function selectReplacement(state, authorities, facts, stream, shared)
         if okW and type(bridge) == "table" then
           if type(bridge.abilityOf) == "function" then
             local okA, resolved = pcall(bridge.abilityOf, bridge, userId)
-            if okA and type(resolved) == "string" then
-              ability = resolved
+            if okA then
+              -- A valid nil answers suppressed: never revive raw.
+              abilityAnswered = true
+              if type(resolved) == "string" then
+                ability = resolved
+              end
             end
           end
         end
       end
     end
-    if ability == nil then
+    if not abilityAnswered then
       local okC, combatant = pcall(BattleState.combatant, state, userId)
       if okC and type(combatant) == "table" then
         ability = battleAbility(combatant.mon --[[@as table<string, unknown>]])
@@ -3776,11 +3774,8 @@ local function selectReplacement(state, authorities, facts, stream, shared)
     end
   end
   if facts.holderAsleep then
-    if facts.holderAbility == nil then
-      error(BattleErrors.missingBehavior("trainer switch reads its holder ability", {
-        combatant = facts.holderId,
-      }))
-    end
+    -- Natural Cure reads the effective ability: a suppressed holder
+    -- (nil from the live read) simply never qualifies.
     if facts.holderAbility == "NATURAL_CURE" and facts.holderHp >= math.floor(facts.holderCeiling / 2) then
       -- Relief branch (ov10_02220270): with never-struck history the
       -- opening and status-move coins decide first, the immunity and
@@ -3808,6 +3803,7 @@ local function selectReplacement(state, authorities, facts, stream, shared)
         local exchange = effectTail(
           state,
           chart,
+          hit.move,
           hit.moveType,
           hit.power,
           hit.user,
@@ -3826,6 +3822,7 @@ local function selectReplacement(state, authorities, facts, stream, shared)
         exchange = effectTail(
           state,
           chart,
+          hit.move,
           hit.moveType,
           hit.power,
           hit.user,
@@ -3863,6 +3860,7 @@ local function selectReplacement(state, authorities, facts, stream, shared)
     local exchange = effectTail(
       state,
       chart,
+      tail.move,
       tail.moveType,
       tail.power,
       tail.user,
@@ -3881,6 +3879,7 @@ local function selectReplacement(state, authorities, facts, stream, shared)
     exchange = effectTail(
       state,
       chart,
+      tail.move,
       tail.moveType,
       tail.power,
       tail.user,
@@ -4253,20 +4252,22 @@ local function selectItemSlot(state, authorities, participant, holderId, taken, 
   end
   local stock = trainerStock(state, participant)
   -- Embargo bars trainer-bag use; the AI partner in a
-  -- trainer-with-AI-partner battle never uses items. The partner case is
-  -- approximated by a third participant on the player side: without a
-  -- modeled battle-type flag, a player-side non-player controller in a
-  -- 3+ participant battle is treated as the AI partner.
+  -- trainer-with-AI-partner battle never uses items.
   local context = BattleContext.wrap(state)
   if context:hasBattleEffect(holderId, "embargo") then
     return nil
   end
-  -- Native bars the AI partner (trainer controller answering for the
-  -- player side) from ever using items. Trainers normally answer for the
-  -- enemy side, so any trainer controller on side 1 is the partner.
+  -- Native bars only the player-side slot-two battler, and only under
+  -- the multi battle type: a trainer controller answering for the
+  -- player side in multi is that partner; tag partners may serve.
   do
     local side = participant.side
-    if side == 1 and type(controller) == "string" and controller:sub(1, 8) == "trainer:" then
+    if
+      state.format == "multi"
+      and side == 1
+      and type(controller) == "string"
+      and controller:sub(1, 8) == "trainer:"
+    then
       return nil
     end
   end
@@ -4451,12 +4452,12 @@ function executePrograms(facts, slots, bits, thresholds, stream)
     end
   end
   local scratch = 0
-  local aborted = false
+  local broken = false
   for _, bit in ipairs(bits) do
-    if aborted then
-      break
-    end
     for index, move in ipairs(slots) do
+      if broken and index > 1 then
+        break
+      end
       -- Native runs programs only for populated PP-positive slots
       -- (move != NONE); vacant and spent slots stay at zero without
       -- execution. Struggle-invalid but PP-positive slots still execute.
@@ -4475,7 +4476,11 @@ function executePrograms(facts, slots, bits, thresholds, stream)
         local outcome = TrainerAiProgram.run(vm)
         scratch = vm.scratch
         if outcome == "abort" then
-          aborted = true
+          -- Native BREAK ends the current bit after this slot; later
+          -- bits still run their first slot. The session protocol
+          -- carries no trainer escape choice, so the escape outcome
+          -- itself never surfaces as an action here.
+          broken = true
           break
         end
       end
@@ -4969,6 +4974,9 @@ local function battlerProgramFacts(state, authorities, combatant, moveIdByKey, h
     roosted = hasVolatile("roost"),
     miracleEye = false,
     foresight = hasVolatile("foresight"),
+    ingrain = hasVolatile("ingrain"),
+    transformed = hasVolatile("TRANSFORM") or hasVolatile("transform"),
+    embargoed = hasVolatile("embargo"),
     flingPower = flingPower,
     tauntTurns = effectTurns(state, combatantId, "taunt"),
     flashFireActive = volatilePresent(state, combatantId, "flashfire"),
@@ -5799,6 +5807,12 @@ local function buildLiveExtra(state, authorities, combatant, foeCombatant, share
   foeRecord.miracleEye = volatilePresent(state, foeId, "miracleeye")
   atkRecord.foresight = volatilePresent(state, atkId, "foresight")
   foeRecord.foresight = volatilePresent(state, foeId, "foresight")
+  atkRecord.ingrain = volatilePresent(state, atkId, "ingrain")
+  foeRecord.ingrain = volatilePresent(state, foeId, "ingrain")
+  atkRecord.transformed = volatilePresent(state, atkId, "TRANSFORM") or volatilePresent(state, atkId, "transform")
+  foeRecord.transformed = volatilePresent(state, foeId, "TRANSFORM") or volatilePresent(state, foeId, "transform")
+  atkRecord.embargoed = volatilePresent(state, atkId, "embargo")
+  foeRecord.embargoed = volatilePresent(state, foeId, "embargo")
   atkRecord.moveFlags = 0
   foeRecord.moveFlags = 0
   local function flagFor(combatantId, record)
@@ -6086,10 +6100,7 @@ local function evaluateSingles(state, authorities, facts, opponents, bits, strea
     stream,
     live
   )
-  local moveSlot = 0
-  if hasUsable(facts.slots) then
-    moveSlot = TrainerAi.selectMove(scored, stream)
-  end
+  local moveSlot = TrainerAi.selectMove(scored, stream)
   return {
     kind = "attack",
     payload = { moveSlot = moveSlot, target = { kind = "position", position = foePosition } },
@@ -6729,17 +6740,14 @@ local function evaluateDoubles(authorities, facts, state, bits, stream, shared)
           stream,
           live
         )
-        local moveSlot = 0
+        local moveSlot = TrainerAi.selectMove(scored, stream)
         local top = nil
-        if hasUsable(facts.slots) then
-          moveSlot = TrainerAi.selectMove(scored, stream)
-          for _, entry in ipairs(scored) do
-            if entry.slot == moveSlot then
-              top = entry.score
-            end
+        for _, entry in ipairs(scored) do
+          if entry.slot == moveSlot then
+            top = entry.score
           end
         end
-        assert(top ~= nil or not hasUsable(facts.slots), "winning bids carry their native points")
+        assert(top ~= nil, "winning bids carry their native points")
         -- Native doubles bid (ov10_0221C038): an allied bid below 100 is
         -- set to -1 so the partner is effectively excluded. The ally is
         -- the attacker xor 2, i.e. (attacker + 2) % 4 over 0..3.
@@ -6768,12 +6776,12 @@ local function evaluateDoubles(authorities, facts, state, bits, stream, shared)
         key = chosen.key,
       }))
     end
-    -- Single-target user-side winners aimed across the field retarget to
-    -- the holder, as do non-ghost Curse winners.
+    -- Single-target user-side winners aimed at the player side retarget
+    -- to the holder (the native test names the fixed player side, not
+    -- the holder's own side), as do non-ghost Curse winners.
     if range == 512 then
-      local holderSide = BattleState.participant(state, facts.combatant.participant --[[@as integer]]).side --[[@as integer]]
       for id, position in pairs(positionOf) do
-        if position == target and sideOf[id] ~= holderSide then
+        if position == target and sideOf[id] == 1 then
           target = ownPosition --[[@as integer]]
         end
       end
@@ -6867,10 +6875,29 @@ local function answerActor(state, authorities, participant, actor, opponents, cl
       local reserves = {}
       for _, reserveId in ipairs(reserveIds) do
         local reserve = BattleState.combatant(state, reserveId)
+        local reserveHold = nil ---@type integer?
+        do
+          local heldKey = (reserve.mon --[[@as table<string, unknown>]]).heldItem
+          if type(heldKey) == "string" and heldKey ~= "" and heldKey ~= "NONE" then
+            local itemFacts = authorities.itemFacts[heldKey]
+            if type(itemFacts) == "table" then
+              local held = (itemFacts --[[@as table<string, unknown>]]).heldBehavior
+              if type(held) == "table" then
+                local params = (held --[[@as table<string, unknown>]]).params
+                if
+                  type(params) == "table" and type((params --[[@as table<string, unknown>]]).holdEffect) == "number"
+                then
+                  reserveHold = (params --[[@as table<string, unknown>]]).holdEffect --[[@as integer]]
+                end
+              end
+            end
+          end
+        end
         reserves[#reserves + 1] = {
           id = reserveId,
           stats = estimateFighter(authorities, reserve.mon --[[@as table<string, unknown>]], reserve.stages, shared),
           slots = resolveSlots(authorities, reserve.mon --[[@as table<string, unknown>]], shared),
+          hold = reserveHold,
         }
       end
       local foes = {}
@@ -7046,6 +7073,7 @@ local function answerActor(state, authorities, participant, actor, opponents, cl
         return {
           types = types,
           ability = ability,
+          rawAbility = rawAbility,
           hold = hold,
           magnetRise = volatilePresent(state, foeId, "magnetrise"),
         }
@@ -7065,19 +7093,25 @@ local function answerActor(state, authorities, participant, actor, opponents, cl
       -- Live holder ability for the holder-side scans (Normalize,
       -- Mold Breaker, Scrappy, Wonder Guard bypass read effective).
       local holderEffAbility = nil ---@type string?
+      local holderAbilityAnswered = false
       do
         local okBridge, Bridge = pcall(require, "libs.battle.src.gen4.NativePassiveBridge")
         if okBridge and type(Bridge) == "table" and type(Bridge.wrap) == "function" then
           local okW, bridge = pcall(Bridge.wrap, state)
           if okW and type(bridge) == "table" and type(bridge.abilityOf) == "function" then
             local okA, resolved = pcall(bridge.abilityOf, bridge, actor.combatant --[[@as integer]])
-            if okA and type(resolved) == "string" then
-              holderEffAbility = resolved
+            if okA then
+              -- A valid nil answers suppressed: never revive the raw
+              -- roster ability behind it.
+              holderAbilityAnswered = true
+              if type(resolved) == "string" then
+                holderEffAbility = resolved
+              end
             end
           end
         end
       end
-      if holderEffAbility == nil then
+      if not holderAbilityAnswered then
         holderEffAbility = battleAbility(combatant.mon)
       end
       local foesHealthy = true
@@ -7094,7 +7128,7 @@ local function answerActor(state, authorities, participant, actor, opponents, cl
         holderSlots = dynamicHolderSlots,
         holderHp = holderHp,
         holderCeiling = holderCeiling,
-        holderAbility = battleAbility(combatant.mon),
+        holderAbility = holderEffAbility,
         holderEffAbility = holderEffAbility,
         holderAsleep = conditions.sleep == true,
         holderStages = combatant.stages,
@@ -7107,7 +7141,9 @@ local function answerActor(state, authorities, participant, actor, opponents, cl
         foeFactsPair = foeFactsPair,
         foeFactsDoubled = foeFactsDoubled,
         gravityNow = gravityNow,
-        foeWonderGuard = foeFacts[1] ~= nil and foeFacts[1].ability == "WONDER_GUARD",
+        -- The native branch reads the raw ability field, bypassing
+        -- suppression: a Gastro-Acid'd Wonder Guard still opens it.
+        foeWonderGuard = foeFacts[1] ~= nil and foeFacts[1].rawAbility == "WONDER_GUARD",
         foesScanned = #foes,
         foesHealthy = foesHealthy,
       }, stream, shared)
@@ -7190,9 +7226,38 @@ function TrainerAi.answer(state, authorities, request, stream, taken)
   ] == true
   local claimed = {}
   local choices = {}
-  for _, actor in
+  -- Actors answer in battler (position) order like the native
+  -- per-battler controller tasks, never roster order: after a switch
+  -- scrambles the two, draw sequences would otherwise swap actors.
+  local positionRank = {}
+  if type(state.positionOrder) == "table" then
+    for rank, positionId in
+      ipairs(state.positionOrder --[[@as integer[] ]])
+    do
+      positionRank[positionId] = rank
+    end
+  end
+  local orderedActors = {}
+  for index, actor in
     ipairs(request.actors --[[@as table<integer, unknown>]])
   do
+    local entry = actor --[[@as table<string, unknown>]]
+    local combatant = BattleState.combatant(state, entry.combatant --[[@as integer]])
+    local active = combatant.active
+    local rank = 0
+    if type(active) == "table" and type(active.position) == "number" then
+      rank = positionRank[active.position] or 0
+    end
+    orderedActors[#orderedActors + 1] = { actor = entry, rank = rank, index = index }
+  end
+  table.sort(orderedActors, function(a, b)
+    if a.rank ~= b.rank then
+      return a.rank < b.rank
+    end
+    return a.index < b.index
+  end)
+  for _, ordered in ipairs(orderedActors) do
+    local actor = ordered.actor
     local entry = actor --[[@as table<string, unknown>]]
     local combatant = BattleState.combatant(state, entry.combatant --[[@as integer]])
     local participant = BattleState.participant(state, combatant.participant --[[@as integer]])

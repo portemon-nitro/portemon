@@ -872,16 +872,9 @@ end
 -- input is discovered by asking the production policy itself, never from
 -- a copied support list, and no dump data is read here.
 function T.rejected_pass_lists_fail_the_corpus_gate_while_production_stays_closed(_, versionId)
-  local rejected = nil
-  for candidateBit = 0, 31 do
-    local candidate = "ai_pass_" .. candidateBit
-    if not pcall(TrainerAi.parsePasses, { candidate }) then
-      rejected = candidate
-      break
-    end
-  end
-  Assert.notNil(rejected, "the production policy still rejects at least one pass name")
-  local probe = rejected --[[@as string]]
+  -- Every header bit 0..31 carries a transcribed program; rejection
+  -- remains for names outside the header's range.
+  local probe = "ai_pass_32"
   local unsupported = {} ---@type table<integer, table<string, string>>
   Assert.isFalse(
     classifyTrainerPasses("synthetic:" .. versionId, { probe }, unsupported),

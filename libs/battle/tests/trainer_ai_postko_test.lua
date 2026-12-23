@@ -727,4 +727,60 @@ function T.forced_replacement_answers_through_the_native_seam()
   revived:dispose()
 end
 
+-- Stage two applies effectiveness sequentially per defending type
+-- with native division at each step: a narrowed 5 into resisted then
+-- super-effective types reads 5 -> 2 -> 4, never the combined 5, so
+-- the plain neutral rival at 5 wins. The electric reserve hides from
+-- stage one behind its Normalize (its strike flags Normal there),
+-- while stage two scores the fainted battler's electric strike.
+-- Hand evaluation: outgoing CHIKORITA L5 atk 9, level factor 4, foe
+-- def 6, power 30: floor(9*30*4/6) = 180; floor(180/50) = 3; +2 = 5.
+function T.stage_two_applies_effectiveness_sequentially_per_type()
+  local grass = { hp = 45, attack = 49, defense = 65, speed = 45, specialAttack = 49, specialDefense = 65 }
+  local normal = { hp = 55, attack = 55, defense = 50, speed = 55, specialAttack = 45, specialDefense = 65 }
+  local dual = { hp = 50, attack = 65, defense = 64, speed = 43, specialAttack = 44, specialDefense = 48 }
+  local species = {
+    CHIKORITA = { [0] = speciesFactsFor(grass, { "grass" }, { "OVERGROW" }) },
+    FAKEE = { [0] = speciesFactsFor(normal, { "normal" }, { "RUN_AWAY" }) },
+    DUALMON = { [0] = speciesFactsFor(dual, { "grass", "water" }, { "TORRENT" }) },
+  }
+  local moveFacts = {
+    SPARK = {
+      nativeId = 85,
+      effect = 0,
+      power = 30,
+      moveType = "electric",
+      category = "physical",
+      accuracy = 100,
+      range = 0,
+    },
+    POUND = {
+      nativeId = 1,
+      effect = 0,
+      power = 30,
+      moveType = "normal",
+      category = "physical",
+      accuracy = 100,
+      range = 0,
+    },
+    TACKLE = TACKLE_FACTS,
+    STRUGGLE = STRUGGLE_FACTS,
+  }
+  local auths = authorities(moveFacts, species)
+  local outgoingMon = testMon("CHIKORITA", 5, { ability = "OVERGROW", moves = { "TACKLE" } })
+  local reserveA = testMon("FAKEE", 5, { ability = "NORMALIZE", moves = { "SPARK" } })
+  local reserveB = testMon("FAKEE", 5, { ability = "RUN_AWAY", moves = { "POUND" } })
+  local foeMon = testMon("DUALMON", 1, { ability = "TORRENT", moves = { "TACKLE" } })
+  local state, ids = singleState(
+    { mon = outgoingMon, hpBase = 45, level = 5, ability = "OVERGROW" },
+    {
+      { mon = reserveA, hpBase = 55, level = 5 },
+      { mon = reserveB, hpBase = 55, level = 5 },
+    },
+    { mon = foeMon, hpBase = 50, level = 1 }
+  )
+  local picked = pickSingle(state, ids.outgoing, ids.reserves, { ids.foe }, auths)
+  Assert.equal(picked, ids.reserves[2], "sequential division drops the electric ride below the neutral rival")
+end
+
 return { tests = T }

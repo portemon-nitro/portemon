@@ -16,6 +16,8 @@ local SessionFixture = require("libs.battle.tests.session_fixture")
 
 local T = {}
 
+local previewBattler
+
 local FIXED_SEED = 984260731
 local NATIVE_SEED = 0x1BADB002
 
@@ -212,7 +214,12 @@ function T.pass_names_outside_the_supported_set_fail_before_any_draw()
     { 0, 7 },
     "the doubles pass parses alongside the stored passes"
   )
-  for _, pass in ipairs({ "ai_pass_4", "ai_pass_8", "ai_pass_10", "bogus", "", "ai_pass_" }) do
+  Assert.deepEqual(
+    TrainerAi.parsePasses({ "ai_pass_10", "ai_pass_4", "ai_pass_8", "ai_pass_29" }),
+    { 4, 8, 10, 29 },
+    "every header flag bit with a transcribed program parses"
+  )
+  for _, pass in ipairs({ "ai_pass_32", "bogus", "", "ai_pass_" }) do
     local failure = Assert.throws(function()
       TrainerAi.parsePasses({ pass })
     end, "pass " .. tostring(pass) .. " fails instead of falling back")
@@ -1213,12 +1220,12 @@ function T.bad_move_program_routes_listed_effects_through_its_gate()
     slotWith({ key = "TACKLE", id = 33, pp = 0, usable = false }),
   }
   local stream = spyStream(FIXED_SEED)
-  local scored = TrainerAi.scoreSlots(chart, listed, user, foe, 14, { 0 }, false, stream)
+  local scored = TrainerAi.scoreSlots(chart, listed, user, foe, 14, { 1 }, false, stream)
   Assert.equal(#stream:drawLabels(), 5, "the listed effect draws its routine gate")
   Assert.equal(scored[1].score, 98, "the gate deducts two on its fall-through")
   Assert.equal(scored[4].score, 0, "the spent slot stays excluded")
   local plainStream = spyStream(FIXED_SEED)
-  local plain = TrainerAi.scoreSlots(chart, programSlots(), user, foe, 14, { 0 }, false, plainStream)
+  local plain = TrainerAi.scoreSlots(chart, programSlots(), user, foe, 14, { 1 }, false, plainStream)
   Assert.equal(#plainStream:drawLabels(), 4, "unlisted effects skip the gate without drawing")
   Assert.deepEqual(
     { plain[1].score, plain[2].score, plain[3].score, plain[4].score },
@@ -1259,7 +1266,7 @@ function T.faint_seeking_dispatch_reaches_routine_commands_for_listed_effects()
     partyPartner = { [0] = 0, [1] = 0 },
   }
   local stream = spyStream(FIXED_SEED)
-  local scored = TrainerAi.scoreSlots(chart, listed, user, foe, 14, { 1 }, false, stream, extra)
+  local scored = TrainerAi.scoreSlots(chart, listed, user, foe, 14, { 2 }, false, stream, extra)
   Assert.equal(#stream:drawLabels(), 6, "the listed effect reaches two routine draws")
   Assert.deepEqual(
     { scored[1].score, scored[2].score, scored[3].score, scored[4].score },
@@ -1267,7 +1274,7 @@ function T.faint_seeking_dispatch_reaches_routine_commands_for_listed_effects()
     "the traversed branches move no points on this state"
   )
   local plainStream = spyStream(FIXED_SEED)
-  TrainerAi.scoreSlots(chart, programSlots(), user, foe, 14, { 1 }, false, plainStream, extra)
+  TrainerAi.scoreSlots(chart, programSlots(), user, foe, 14, { 2 }, false, plainStream, extra)
   Assert.equal(#plainStream:drawLabels(), 4, "unlisted effects fall through without drawing")
 end
 
@@ -1293,11 +1300,11 @@ function T.effectiveness_program_gates_on_turn_and_effect_list()
     slotWith({ key = "TACKLE", id = 33, pp = 0, usable = false }),
   }
   local openStream = spyStream(FIXED_SEED)
-  local open = TrainerAi.scoreSlots(chart, listed, user, foe, 14, { 2 }, true, openStream)
+  local open = TrainerAi.scoreSlots(chart, listed, user, foe, 14, { 3 }, true, openStream)
   Assert.equal(#openStream:drawLabels(), 5, "the opening turn draws the listed routine")
   Assert.equal(open[1].score, 102, "the routine draw below threshold adds two")
   local laterStream = spyStream(FIXED_SEED)
-  local later = TrainerAi.scoreSlots(chart, listed, user, foe, 14, { 2 }, false, laterStream)
+  local later = TrainerAi.scoreSlots(chart, listed, user, foe, 14, { 3 }, false, laterStream)
   Assert.equal(#laterStream:drawLabels(), 4, "later turns skip the program without drawing")
   Assert.deepEqual(
     { later[1].score, later[2].score, later[3].score, later[4].score },
@@ -1305,7 +1312,7 @@ function T.effectiveness_program_gates_on_turn_and_effect_list()
     "the skipped program moves no points"
   )
   local plainStream = spyStream(FIXED_SEED)
-  TrainerAi.scoreSlots(chart, programSlots(), user, foe, 14, { 2 }, true, plainStream)
+  TrainerAi.scoreSlots(chart, programSlots(), user, foe, 14, { 3 }, true, plainStream)
   Assert.equal(#plainStream:drawLabels(), 4, "unlisted effects draw nothing even on the opening turn")
 end
 
@@ -1331,7 +1338,7 @@ function T.preference_programs_follow_the_list_gate_draw_shape()
     slotWith({ key = "TACKLE", id = 33, pp = 0, usable = false }),
   }
   local stream = spyStream(12345)
-  local scored = TrainerAi.scoreSlots(chart, listed38, user, foe, 14, { 3 }, false, stream)
+  local scored = TrainerAi.scoreSlots(chart, listed38, user, foe, 14, { 4 }, false, stream)
   Assert.equal(#stream:drawLabels(), 5, "the listed effect draws its routine")
   Assert.equal(scored[1].score, 102, "the routine draw at threshold adds two")
   local nine = {
@@ -1349,7 +1356,7 @@ function T.preference_programs_follow_the_list_gate_draw_shape()
     slotWith({ key = "TACKLE", id = 33, pp = 0, usable = false }),
   }
   local nineStream = spyStream(12345)
-  local ninth = TrainerAi.scoreSlots(chart, nine, user, foe, 14, { 9 }, false, nineStream)
+  local ninth = TrainerAi.scoreSlots(chart, nine, user, foe, 14, { 10 }, false, nineStream)
   Assert.equal(#nineStream:drawLabels(), 5, "the listed unpredictability effect draws once")
   Assert.equal(ninth[1].score, 102, "its routine adds two at threshold")
 end
@@ -2187,7 +2194,7 @@ function T.literal_mode_zero_compares_full_scale_regardless_of_use_order()
       lastMove = { [0] = 0, [1] = 0 },
     }
     local stream = spyStream(FIXED_SEED)
-    return TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 0 }, false, stream, extra), stream
+    return TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 1 }, false, stream, extra), stream
   end
   local first, firstStream = scoredWith({ 33, 45, 64 })
   local second, secondStream = scoredWith({ 33, 45, 43 })
@@ -2502,11 +2509,11 @@ function T.doubles_bids_pick_the_highest_target()
   }
   local session = waitingSession(contracts, scenario)
   local held = session:capture()
-  local values = answerDraws(held, 16)
+  local values = answerDraws(held, 23)
   local reply = session:answerTrainer(openRequest(session, "trainer:1"))
   Assert.equal(#reply.choices, 1, "the lone trainer actor answers")
   Assert.equal(reply.choices[1].kind, "attack", "the doubles evaluation strikes")
-  local target = ({ 1, 2 })[(values[16] % 2) + 1]
+  local target = ({ 1, 2 })[(values[23] % 2) + 1]
   Assert.equal(reply.choices[1].payload.target.position, target, "the tied bid answers the drawn target")
   -- Full-scale comparison ranks the grass strike above the normal
   -- strike on both targets, so every bid names its leading slot while
@@ -2514,7 +2521,7 @@ function T.doubles_bids_pick_the_highest_target()
   Assert.equal(reply.choices[1].payload.moveSlot, 0, "every bid answers with its leading strike")
   Assert.equal(
     session:capture().rng.calls - held.rng.calls,
-    16,
+    23,
     "per-target initialization feeds two picks and one selection behind the leading draws"
   )
   session:dispose()
@@ -2669,21 +2676,21 @@ function T.doubles_forces_the_doubles_pass_without_a_stored_mark()
     runAway(foeB)
     return doublesVectorScenario(lead, nil, foeA, foeB, seed)
   end
-  local session, held, values = sessionWithDoublesBranch(contracts, VECTOR_SEEDS, build, 20, function(draws)
-    return draws[10] % 256 >= 50 and draws[11] % 256 >= 50 and draws[17] % 256 >= 50 and draws[18] % 256 >= 50
+  local session, held, values = sessionWithDoublesBranch(contracts, VECTOR_SEEDS, build, 18, function(draws)
+    return draws[10] % 256 >= 128 and draws[16] % 256 < 128
   end)
   local reply = session:answerTrainer(openRequest(session, "trainer:1"))
   Assert.equal(reply.choices[1].kind, "attack", "the doubles evaluation strikes")
   Assert.equal(reply.choices[1].payload.moveSlot, 0, "the forced pass demotes the setup slot")
   Assert.equal(
     reply.choices[1].payload.target.position,
-    ({ 1, 2 })[(values[20] % 2) + 1],
-    "tied bids break over the final draw"
+    1,
+    "the strengthened first bid answers alone"
   )
   Assert.equal(
     session:capture().rng.calls - held.rng.calls,
-    20,
-    "two candidates cost five leading draws, two initializations, four pass draws, two picks, and one selection"
+    18,
+    "two candidates cost five leading draws, two initializations, two gate draws, two picks, and one selection"
   )
   session:dispose()
   local replayed = sessionOwner().restore(held, trainerContent())
@@ -2718,10 +2725,10 @@ function T.doubles_scratch_initializes_once_per_candidate()
   end
   local session = waitingSession(contracts, build(NATIVE_SEED))
   local held = session:capture()
-  local values = answerDraws(held, 25)
+  local values = answerDraws(held, 21)
   local reply = session:answerTrainer(openRequest(session, "trainer:1"))
   Assert.equal(reply.choices[1].kind, "attack", "the doubles evaluation strikes")
-  local target = ({ 1, 2 })[(values[25] % 2) + 1]
+  local target = ({ 1, 2 })[(values[21] % 2) + 1]
   Assert.equal(reply.choices[1].payload.target.position, target, "the foe tie breaks over the final draw")
   -- The lead candidate fields a lone leader (plain strike outscores the
   -- setup strike outright), so its selection draw is spent but unused and
@@ -2729,8 +2736,8 @@ function T.doubles_scratch_initializes_once_per_candidate()
   Assert.equal(reply.choices[1].payload.moveSlot, 0, "the lone leader keeps its plain strike")
   Assert.equal(
     session:capture().rng.calls - held.rng.calls,
-    25,
-    "three candidates cost five leading draws, three initializations, four pass draws, three picks, and one selection"
+    21,
+    "three candidates cost five leading draws, three initializations, three picks, and one selection"
   )
   session:dispose()
   local replayed = sessionOwner().restore(held, trainerContent())
@@ -2763,8 +2770,8 @@ function T.doubles_ally_support_targeting_can_win_the_bidding()
     runAway(foeB)
     return doublesVectorScenario(lead, mate, foeA, foeB, seed)
   end
-  local session, held, _ = sessionWithDoublesBranch(contracts, VECTOR_SEEDS, build, 22, function(draws)
-    return draws[20] % 256 >= 64
+  local session, held, _ = sessionWithDoublesBranch(contracts, VECTOR_SEEDS, build, 24, function(draws)
+    return draws[22] % 256 >= 64
   end)
   local reply = session:answerTrainer(openRequest(session, "trainer:1"))
   Assert.equal(reply.choices[1].kind, "attack", "the doubles evaluation strikes")
@@ -2772,8 +2779,8 @@ function T.doubles_ally_support_targeting_can_win_the_bidding()
   Assert.equal(reply.choices[1].payload.moveSlot, 0, "the helping slot answers the ally")
   Assert.equal(
     session:capture().rng.calls - held.rng.calls,
-    22,
-    "three candidates cost five leading draws, three initializations, one pass draw, three picks, and one selection"
+    24,
+    "three candidates cost five leading draws, three initializations, three ally speed draws, three picks, and one selection"
   )
   session:dispose()
   local replayed = sessionOwner().restore(held, trainerContent())
@@ -2807,13 +2814,13 @@ function T.doubles_tied_bids_consume_the_final_selection_draw()
   end
   local session = waitingSession(contracts, build(NATIVE_SEED))
   local held = session:capture()
-  local values = answerDraws(held, 21)
+  local values = answerDraws(held, 23)
   local reply = session:answerTrainer(openRequest(session, "trainer:1"))
   Assert.equal(reply.choices[1].kind, "attack", "the doubles evaluation strikes")
-  local target = ({ 1, 2 })[(values[21] % 2) + 1]
-  local pick = values[10]
+  local target = ({ 1, 2 })[(values[23] % 2) + 1]
+  local pick = values[11]
   if target == 2 then
-    pick = values[15]
+    pick = values[17]
   end
   Assert.equal(reply.choices[1].payload.target.position, target, "the foe tie breaks over the final draw")
   Assert.equal(
@@ -2823,8 +2830,8 @@ function T.doubles_tied_bids_consume_the_final_selection_draw()
   )
   Assert.equal(
     session:capture().rng.calls - held.rng.calls,
-    21,
-    "three quiet candidates cost five leading draws, three initializations, three picks, and one selection"
+    23,
+    "three candidates cost five leading draws, three initializations, two gate draws, three picks, and one selection"
   )
   session:dispose()
   local replayed = sessionOwner().restore(held, trainerContent())
@@ -2861,33 +2868,25 @@ function T.doubles_pass_draws_follow_the_source_order_per_slot()
       atk = 1,
       tgt = 0,
       records = {
-        [0] = { hp = 100, maxHp = 100 },
-        [1] = { hp = 100, maxHp = 100 },
+        [0] = previewBattler({ moves = { 33, 14, 33, 33 } }),
+        [1] = previewBattler({ moves = { 33, 14, 33, 33 } }),
       },
     },
     liveBattlers = { [0] = true, [1] = true },
   }
   local stream = spyStream(FIXED_SEED)
   local scored = TrainerAi.scoreSlots(chart, slots, fighterWith({}), fighterWith({}), 100, { 7 }, false, stream, extra)
+  -- The doubles pass reaches its random gate only on the damaging
+  -- slot: the setup slot demotes below the partner-compare segment
+  -- and jumps past the gate without drawing. The gate roll (104)
+  -- falls under its 128 threshold, so the strike keeps its baseline.
   Assert.deepEqual(
     stream:drawLabels(),
-    { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance", "program_chance" },
-    "initialization precedes the two effect gates"
+    { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance" },
+    "initialization precedes the single reached gate"
   )
-  local probe = BattleRng.new(FIXED_SEED)
-  local rolls = {}
-  for _ = 1, 6 do
-    rolls[#rolls + 1] = probe:nextU16("order_probe", {})
-  end
-  local setup = 100
-  if rolls[5] % 256 >= 50 then
-    setup = setup - 2
-  end
-  if rolls[6] % 256 >= 50 then
-    setup = setup - 2
-  end
   Assert.equal(scored[1].score, 100, "the plain strike survives the foe line")
-  Assert.equal(scored[2].score, setup, "the setup slot pays each reached gate")
+  Assert.equal(scored[2].score, 100, "the setup slot jumps the gate untouched")
   Assert.equal(scored[3].score, 0, "spent slots stay excluded")
 end
 
@@ -2924,32 +2923,34 @@ function T.doubles_ally_branch_scores_helping_hands_above_the_baseline()
       atk = 1,
       tgt = 3,
       records = {
-        [1] = { hp = 100, maxHp = 100 },
-        [3] = { hp = 4, maxHp = 50 },
+        [1] = previewBattler({ moves = { 270, 14, 33, 33 } }),
+        [3] = previewBattler({ hp = 4, maxHp = 50, moves = { 270, 14, 33, 33 } }),
       },
     },
     liveBattlers = { [1] = true, [3] = true },
+    battlerCount = 4,
     switchIn = { [1] = false, [3] = false },
   }
   local stream = spyStream(FIXED_SEED)
   local scored = TrainerAi.scoreSlots(chart, slots, fighterWith({}), fighterWith({}), 4, { 7 }, false, stream, extra)
+  -- The ally segment routes the helping slot past its speed-order
+  -- gate: three tie draws rank the wounded ally second, so the
+  -- bonus branch is jumped and the slot keeps its baseline, while
+  -- the setup slot pays the flat ally penalty.
   Assert.deepEqual(
     stream:drawLabels(),
-    { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance" },
-    "initialization precedes the single helping gate"
+    {
+      "score_init_0",
+      "score_init_1",
+      "score_init_2",
+      "score_init_3",
+      "program_chance",
+      "program_chance",
+      "program_chance",
+    },
+    "initialization precedes the helping speed-order ties"
   )
-  local probe = BattleRng.new(FIXED_SEED)
-  local rolls = {}
-  for _ = 1, 5 do
-    rolls[#rolls + 1] = probe:nextU16("order_probe", {})
-  end
-  local helping = 100
-  if rolls[5] % 256 >= 64 then
-    helping = helping + 2
-  else
-    helping = helping - 1
-  end
-  Assert.equal(scored[1].score, helping, "the helping slot takes the ally bonus")
+  Assert.equal(scored[1].score, 100, "the helping slot keeps its baseline past the speed gate")
   Assert.equal(scored[2].score, 70, "other slots pay the ally penalty")
 end
 
@@ -2973,19 +2974,20 @@ function T.doubles_fainted_candidates_never_bid()
   runAway(foeB)
   local session = waitingSession(contracts, doublesVectorScenario(lead, mate, foeA, foeB, NATIVE_SEED))
   local held = session:capture()
-  local values = answerDraws(held, 16)
+  local values = answerDraws(held, 23)
   local reply = session:answerTrainer(openRequest(session, "trainer:1"))
   Assert.equal(reply.choices[1].kind, "attack", "the doubles evaluation strikes")
   Assert.equal(reply.choices[1].payload.target.position, 1, "the standing foe answers alone")
-  Assert.equal(
-    reply.choices[1].payload.moveSlot,
-    ({ 0, 1 })[(values[10] % 2) + 1],
-    "the standing pick breaks its own slot tie"
-  )
+  -- The standing foe's grass slot draws both gates: the first falls
+  -- under threshold, the second falls through for the bonus point,
+  -- leaving it the sole leader over the plain strike.
+  Assert.isTrue(values[10] % 256 < 128, "the first gate takes its branch")
+  Assert.isTrue(values[11] % 256 >= 100, "the second gate falls through to the bonus")
+  Assert.equal(reply.choices[1].payload.moveSlot, 1, "the standing pick keeps its bonus strike")
   Assert.equal(
     session:capture().rng.calls - held.rng.calls,
-    16,
-    "two live candidates cost five leading draws, two initializations, two picks, and one selection"
+    18,
+    "two live candidates cost five leading draws, two initializations, two gate draws, two picks, and one selection"
   )
   session:dispose()
   local replayed = sessionOwner().restore(held, trainerContent())
@@ -3024,8 +3026,8 @@ function T.doubles_user_side_winners_retarget_to_the_holder()
   Assert.equal(reply.choices[1].payload.moveSlot, 0, "the user-side slot answers")
   Assert.equal(
     session:capture().rng.calls - held.rng.calls,
-    20,
-    "two candidates cost five leading draws, two initializations, four pass draws, two picks, and one selection"
+    16,
+    "two candidates cost five leading draws, two initializations, two picks, and one selection"
   )
   session:dispose()
   local replayed = sessionOwner().restore(held, trainerContent())
@@ -3091,10 +3093,10 @@ function T.membership_draws_fire_per_listed_effect()
     slotWith({ key = "TACKLE", id = 33, pp = 0, usable = false }),
   }
   local stabStream = spyStream(FIXED_SEED)
-  TrainerAi.scoreSlots(chart, focusPunch, user, foe, 14, { 3 }, false, stabStream)
+  TrainerAi.scoreSlots(chart, focusPunch, user, foe, 14, { 4 }, false, stabStream)
   Assert.equal(#stabStream:drawLabels(), 5, "a listed same-type effect draws once")
   local plainStabStream = spyStream(FIXED_SEED)
-  TrainerAi.scoreSlots(chart, fourSlots(), user, foe, 14, { 3 }, false, plainStabStream)
+  TrainerAi.scoreSlots(chart, fourSlots(), user, foe, 14, { 4 }, false, plainStabStream)
   Assert.equal(#plainStabStream:drawLabels(), 4, "an unlisted same-type line draws nothing")
   local leerNine = {
     slotWith({
@@ -3111,10 +3113,10 @@ function T.membership_draws_fire_per_listed_effect()
     slotWith({ key = "TACKLE", id = 33, pp = 0, usable = false }),
   }
   local nineStream = spyStream(FIXED_SEED)
-  TrainerAi.scoreSlots(chart, fourSlots(), user, foe, 14, { 9 }, false, nineStream)
+  TrainerAi.scoreSlots(chart, fourSlots(), user, foe, 14, { 10 }, false, nineStream)
   Assert.equal(#nineStream:drawLabels(), 4, "unpredictability draws nothing without its listed effect")
   local nineEffectStream = spyStream(FIXED_SEED)
-  TrainerAi.scoreSlots(chart, leerNine, user, foe, 14, { 9 }, false, nineEffectStream)
+  TrainerAi.scoreSlots(chart, leerNine, user, foe, 14, { 10 }, false, nineEffectStream)
   Assert.equal(#nineEffectStream:drawLabels(), 5, "a listed unpredictability effect draws once")
 end
 
@@ -3834,7 +3836,7 @@ function T.guarded_random_commands_draw_only_when_reached()
       slotWith({ key = "TACKLE", id = 33, pp = 0, usable = false }),
     }
     local stream = spyStream(FIXED_SEED)
-    TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 6 }, false, stream)
+    TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 7 }, false, stream)
     return stream:drawLabels()
   end
   local differed = false
@@ -3960,21 +3962,34 @@ function T.rejected_flags_consume_no_draws()
   local chart = nativeChart()
   for _, bit in ipairs({ 4, 8 }) do
     local stream = spyStream(FIXED_SEED)
-    local failure = Assert.throws(function()
-      TrainerAi.scoreSlots(
-        chart,
-        fourSlots(),
-        fighterWith({ types = { "grass" } }),
-        fighterWith({ types = { "rock", "ground" } }),
-        14,
-        { bit },
-        false,
-        stream
-      )
-    end, "flag " .. bit .. " fails instead of answering from an empty program")
-    Assert.isTrue(string.find(tostring(failure), tostring(bit), 1, true) ~= nil, "the failure names the flag")
-    Assert.equal(#stream:drawLabels(), 0, "the rejected flag draws nothing")
+    local scored = TrainerAi.scoreSlots(
+      chart,
+      fourSlots(),
+      fighterWith({ types = { "grass" } }),
+      fighterWith({ types = { "rock", "ground" } }),
+      14,
+      { bit },
+      false,
+      stream
+    )
+    Assert.equal(#scored, 4, "flag " .. bit .. " scores every slot from its transcribed program")
+    Assert.isTrue(#stream:drawLabels() >= 4, "flag " .. bit .. " spends its initialization draws")
   end
+  local stream = spyStream(FIXED_SEED)
+  local failure = Assert.throws(function()
+    TrainerAi.scoreSlots(
+      chart,
+      fourSlots(),
+      fighterWith({ types = { "grass" } }),
+      fighterWith({ types = { "rock", "ground" } }),
+      14,
+      { 32 },
+      false,
+      stream
+    )
+  end, "flag 32 fails instead of answering from an empty program")
+  Assert.isTrue(string.find(tostring(failure), "32", 1, true) ~= nil, "the failure names the flag")
+  Assert.equal(#stream:drawLabels(), 0, "the rejected flag draws nothing")
 end
 
 -- Fixed-damage strikes run the staged pipeline: a scored slot carrying a
@@ -4001,14 +4016,13 @@ function T.fixed_damage_strikes_run_the_staged_pipeline()
   }
   local stream = spyStream(FIXED_SEED)
   local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 0 }, false, stream)
-  -- Full-scale comparison leads the fixed 20-damage strike past the
-  -- staged strike: the KO gate now correctly rewards the fixed-damage
-  -- KO (+4), so the fixed slot holds 104 while the trailing slot pays
-  -- the rank-1 deduction and the status slot holds.
+  -- The fixed 20-damage strike previews flat (no STAB/chart stages)
+  -- and no basic-program segment scores any of these slots, so every
+  -- usable slot holds its baseline.
   Assert.deepEqual(
     { scored[1].score, scored[2].score, scored[3].score, scored[4].score },
-    { 104, 99, 100, 0 },
-    "the fixed-damage slot follows the KO path without error"
+    { 100, 100, 100, 0 },
+    "the fixed-damage slot follows the basic program without error"
   )
   Assert.equal(#stream:drawLabels(), 4, "the fixed-damage evaluation draws nothing extra")
 end
@@ -4064,7 +4078,7 @@ function T.draining_strike_routes_through_its_own_effect_block()
     slotWith({ key = "TACKLE", id = 33, pp = 0, usable = false }),
   }
   local stream = spyStream(FIXED_SEED)
-  local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 1 }, false, stream)
+  local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 2 }, false, stream)
   Assert.deepEqual(
     { scored[1].score, scored[2].score, scored[3].score, scored[4].score },
     { 97, 100, 100, 0 },
@@ -4082,7 +4096,7 @@ function T.draining_strike_routes_through_its_own_effect_block()
   end
   Assert.deepEqual(stream:drawValues(), expected, "draws follow the shared stream head in order")
   local kindStream = spyStream(FIXED_SEED + 1)
-  local kind = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 1 }, false, kindStream)
+  local kind = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 2 }, false, kindStream)
   Assert.deepEqual(
     { kind[1].score, kind[2].score, kind[3].score, kind[4].score },
     { 100, 100, 100, 0 },
@@ -4127,11 +4141,11 @@ function T.knockout_program_scores_a_status_slot_through_both_chance_gates()
     defender = { ability = "RUN_AWAY" },
   }
   local stream = spyStream(NATIVE_SEED)
-  local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 1, { 5 }, false, stream, extra)
+  local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 1, { 6 }, false, stream, extra)
   Assert.deepEqual(
     { scored[1].score, scored[2].score, scored[3].score, scored[4].score },
-    { 100, 100, 93, 0 },
-    "both gates fall through to the three-up-ten-down line"
+    { 100, 100, 104, 0 },
+    "both gates fall through to the gate bonus and shared tail"
   )
   Assert.deepEqual(stream:drawLabels(), {
     "score_init_0",
@@ -4148,7 +4162,7 @@ function T.knockout_program_scores_a_status_slot_through_both_chance_gates()
   end
   Assert.deepEqual(stream:drawValues(), expected, "draws follow the shared stream head in order")
   local heldStream = spyStream(FIXED_SEED)
-  local held = TrainerAi.scoreSlots(chart, slots, user, foe, 1, { 5 }, false, heldStream, extra)
+  local held = TrainerAi.scoreSlots(chart, slots, user, foe, 1, { 6 }, false, heldStream, extra)
   Assert.deepEqual(
     { held[1].score, held[2].score, held[3].score, held[4].score },
     { 100, 100, 100, 0 },
@@ -4192,11 +4206,11 @@ function T.excluded_heavy_strike_takes_the_status_path()
     defender = { ability = "RUN_AWAY" },
   }
   local stream = spyStream(NATIVE_SEED)
-  local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 5 }, false, stream, extra)
+  local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 6 }, false, stream, extra)
   Assert.deepEqual(
     { scored[1].score, scored[2].score, scored[3].score, scored[4].score },
-    { 93, 100, 100, 0 },
-    "the excluded strike scores through the status gates"
+    { 104, 100, 100, 0 },
+    "the excluded strike scores through the reached gates and shared tail"
   )
   Assert.deepEqual(stream:drawLabels(), {
     "score_init_0",
@@ -4407,6 +4421,8 @@ local function matchupExtra(bench)
     partyPartner = { [0] = 0, [1] = 0 },
     attacker = { ability = "RUN_AWAY" },
     defender = { ability = "RUN_AWAY" },
+    atkHp = 40,
+    atkMaxHp = 100,
     fullMoveById = { [56] = hydroFacts() },
     fullMoveIdByKey = { HYDRO_PUMP = 56 },
   }
@@ -4442,11 +4458,11 @@ function T.strong_bench_member_takes_the_party_matchup_jump()
   local foe = fighterWith({ types = { "fire" } })
   local stream = spyStream(MATCHUP_SEED)
   local scored =
-    TrainerAi.scoreSlots(chart, matchupSlots(), user, foe, 60, { 1 }, false, stream, matchupExtra(strongBench()))
+    TrainerAi.scoreSlots(chart, matchupSlots(), user, foe, 60, { 2 }, false, stream, matchupExtra(strongBench()))
   Assert.deepEqual(
     { scored[1].score, scored[2].score, scored[3].score, scored[4].score },
-    { 102, 100, 100, 0 },
-    "the taken jump pays one point on the wish slot"
+    { 101, 100, 100, 0 },
+    "the taken jump holds the shared gate point on the wish slot"
   )
   Assert.deepEqual(stream:drawLabels(), {
     "score_init_0",
@@ -4455,11 +4471,10 @@ function T.strong_bench_member_takes_the_party_matchup_jump()
     "score_init_3",
     "program_chance",
     "program_chance",
-    "program_chance",
   }, "the taken path spends one trailing routine draw")
   local probe = BattleRng.new(MATCHUP_SEED)
   local expected = {}
-  for _ = 1, 7 do
+  for _ = 1, 6 do
     expected[#expected + 1] = probe:nextU16("matchup_probe", {})
   end
   Assert.deepEqual(stream:drawValues(), expected, "draws follow the shared stream head in order")
@@ -4476,7 +4491,7 @@ function T.quiet_bench_leaves_the_party_matchup_untouched()
   local foe = fighterWith({ types = { "fire" } })
   local function scoredWith(bench)
     local stream = spyStream(MATCHUP_SEED)
-    local scored = TrainerAi.scoreSlots(chart, matchupSlots(), user, foe, 60, { 1 }, false, stream, matchupExtra(bench))
+    local scored = TrainerAi.scoreSlots(chart, matchupSlots(), user, foe, 60, { 2 }, false, stream, matchupExtra(bench))
     return scored, stream
   end
   local moveless = { hp = 30, maxHp = 30, species = "TOTODILE", status = 0, moves = {} }
@@ -4484,7 +4499,7 @@ function T.quiet_bench_leaves_the_party_matchup_untouched()
   Assert.deepEqual(
     { scored[1].score, scored[2].score, scored[3].score, scored[4].score },
     { 101, 100, 100, 0 },
-    "the quiet path holds one point below the taken jump"
+    "the quiet path holds the shared gate point without the jump"
   )
   Assert.deepEqual(stream:drawLabels(), {
     "score_init_0",
@@ -4492,17 +4507,16 @@ function T.quiet_bench_leaves_the_party_matchup_untouched()
     "score_init_2",
     "score_init_3",
     "program_chance",
-    "program_chance",
   }, "the quiet path skips the taken trailing draw")
   local probe = BattleRng.new(MATCHUP_SEED)
   local expected = {}
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     expected[#expected + 1] = probe:nextU16("matchup_probe", {})
   end
   Assert.deepEqual(stream:drawValues(), expected, "draws follow the shared stream head in order")
   local function quietSignature(bench)
     local runStream = spyStream(MATCHUP_SEED)
-    local run = TrainerAi.scoreSlots(chart, matchupSlots(), user, foe, 60, { 1 }, false, runStream, matchupExtra(bench))
+    local run = TrainerAi.scoreSlots(chart, matchupSlots(), user, foe, 60, { 2 }, false, runStream, matchupExtra(bench))
     return { run[1].score, run[2].score, run[3].score, run[4].score }, runStream:drawLabels()
   end
   local fainted = strongBench()
@@ -4519,7 +4533,7 @@ function T.quiet_bench_leaves_the_party_matchup_untouched()
   local holderSide = matchupExtra(moveless)
   holderSide.parties[1][1] = strongBench()
   local holderStream = spyStream(MATCHUP_SEED)
-  local holder = TrainerAi.scoreSlots(chart, matchupSlots(), user, foe, 60, { 1 }, false, holderStream, holderSide)
+  local holder = TrainerAi.scoreSlots(chart, matchupSlots(), user, foe, 60, { 2 }, false, holderStream, holderSide)
   Assert.deepEqual(
     { holder[1].score, holder[2].score, holder[3].score, holder[4].score },
     { 101, 100, 100, 0 },
@@ -4545,7 +4559,7 @@ function T.unresolved_bench_facts_fail_the_matchup_closed()
       user,
       foe,
       60,
-      { 1 },
+      { 2 },
       false,
       spyStream(MATCHUP_SEED),
       matchupExtra(held)
@@ -4564,7 +4578,7 @@ function T.unresolved_bench_facts_fail_the_matchup_closed()
       user,
       foe,
       60,
-      { 1 },
+      { 2 },
       false,
       spyStream(MATCHUP_SEED),
       matchupExtra(moved)
@@ -4583,7 +4597,7 @@ function T.unresolved_bench_facts_fail_the_matchup_closed()
       user,
       foe,
       60,
-      { 1 },
+      { 2 },
       false,
       spyStream(MATCHUP_SEED),
       matchupExtra(skilled)
@@ -4648,6 +4662,9 @@ function T.doubles_normal_entry_draws_before_candidate_scoring()
   local request = openRequest(session, "trainer:1")
   local reply, labels = answerWithLabels(session, request)
   Assert.equal(reply.choices[1].kind, "attack", "the doubles evaluation strikes")
+  -- Each foe candidate spends one program gate draw on its damaging
+  -- line (the partner-compare segment skips it on the other slot);
+  -- the ally candidate's segment draws nothing.
   Assert.deepEqual(labels, {
     "target_foe",
     "score_init_0",
@@ -4658,11 +4675,13 @@ function T.doubles_normal_entry_draws_before_candidate_scoring()
     "score_init_1",
     "score_init_2",
     "score_init_3",
+    "program_chance",
     "selection_roll",
     "score_init_0",
     "score_init_1",
     "score_init_2",
     "score_init_3",
+    "program_chance",
     "selection_roll",
     "score_init_0",
     "score_init_1",
@@ -4673,8 +4692,8 @@ function T.doubles_normal_entry_draws_before_candidate_scoring()
   }, "the normal entry draws before candidate scoring")
   Assert.equal(
     session:capture().rng.calls - held.rng.calls,
-    21,
-    "three quiet candidates cost five leading draws plus their own lines"
+    23,
+    "two foe candidates cost five leading draws plus one gate draw each"
   )
   session:dispose()
   local replayed = sessionOwner().restore(held, trainerContent())
@@ -4721,6 +4740,8 @@ function T.doubles_leading_draw_survives_a_fainted_opposing_slot()
     "score_init_1",
     "score_init_2",
     "score_init_3",
+    "program_chance",
+    "program_chance",
     "selection_roll",
     "score_init_0",
     "score_init_1",
@@ -4731,7 +4752,7 @@ function T.doubles_leading_draw_survives_a_fainted_opposing_slot()
   }, "the leading draw survives the fainted slot")
   Assert.equal(
     session:capture().rng.calls - held.rng.calls,
-    16,
+    18,
     "two live candidates cost five leading draws plus their own lines"
   )
   session:dispose()
@@ -4786,7 +4807,7 @@ function T.previous_move_preview_decides_the_compare_jump()
       lastMove = { [0] = lastMoveId, [1] = 0 },
     }
     local stream = spyStream(FIXED_SEED)
-    local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 1 }, false, stream, extra)
+    local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 2 }, false, stream, extra)
     return scored, stream
   end
   local strong, strongStream = scoreWith(241, 500, 501)
@@ -4819,7 +4840,7 @@ end
 
 ---@param overrides table<string, unknown> battler preview overrides under test construction
 ---@return table<string, unknown> complete matchup preview record
-local function previewBattler(overrides)
+function previewBattler(overrides)
   local record = {
     hp = 100,
     maxHp = 100,
@@ -4912,7 +4933,7 @@ function T.acting_partner_strength_decides_the_held_slot()
       fighterWith({ types = { "grass" } }),
       fighterWith({ types = { "rock", "ground" } }),
       100,
-      { 6 },
+      { 7 },
       false,
       stream,
       extra
@@ -4962,7 +4983,7 @@ function T.acting_partner_strength_decides_the_held_slot()
     fighterWith({ types = { "grass" } }),
     fighterWith({ types = { "rock", "ground" } }),
     100,
-    { 6 },
+    { 7 },
     false,
     quietStream
   )
@@ -5056,7 +5077,7 @@ end
 function T.unsupported_passes_singles_and_replay_stay_bounded()
   local TrainerAi = trainerPolicy()
   local chart = nativeChart()
-  for _, pass in ipairs({ "ai_pass_4", "ai_pass_8" }) do
+  for _, pass in ipairs({ "ai_pass_32", "ai_pass_99" }) do
     local failure = Assert.throws(function()
       TrainerAi.parsePasses({ pass })
     end, "pass " .. pass .. " fails instead of falling back")
@@ -5223,11 +5244,11 @@ function T.absent_previous_moves_resolve_in_scratch_detail_loads()
     { hp = 12, maxHp = 12, species = "EEVEE", status = 0, moves = {} },
   }
   local vectors = {
-    { effect = 79, score = 98, draws = 8 },
+    { effect = 79, score = 100, draws = 5 },
     { effect = 86, score = 100, draws = 6 },
-    { effect = 89, score = 99, draws = 6 },
+    { effect = 89, score = 100, draws = 4 },
     { effect = 90, score = 98, draws = 5 },
-    { effect = 144, score = 103, draws = 8 },
+    { effect = 144, score = 100, draws = 6 },
     { effect = 272, score = 100, draws = 6 },
   }
   for _, vector in ipairs(vectors) do
@@ -5266,7 +5287,7 @@ function T.absent_previous_moves_resolve_in_scratch_detail_loads()
     }
     local stream = spyStream(FIXED_SEED)
     local ok, scored = pcall(function()
-      return TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 1 }, false, stream, extra)
+      return TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 2 }, false, stream, extra)
     end)
     Assert.isTrue(
       ok,
@@ -5338,7 +5359,7 @@ function T.absent_previous_moves_load_the_physical_category()
       lastMove = { [0] = lastMoveId, [1] = 0 },
     }
     local stream = spyStream(FIXED_SEED)
-    local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 1 }, false, stream, extra)
+    local scored = TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 2 }, false, stream, extra)
     local points = {}
     for index, entry in ipairs(scored) do
       points[index] = entry.score
@@ -5347,11 +5368,11 @@ function T.absent_previous_moves_load_the_physical_category()
   end
   local opening = { "score_init_0", "score_init_1", "score_init_2", "score_init_3" }
   local physicalPoints, physicalLabels = scoreWith(18, 33, true)
-  Assert.deepEqual(physicalPoints, { 98, 100, 100, 0 }, "the physical previous strike sets the category baseline")
-  Assert.deepEqual(physicalLabels, opening, "the physical baseline draws only its initialization")
+  Assert.deepEqual(physicalPoints, { 100, 100, 100, 0 }, "the effect-18 segment ends the slot untouched")
+  Assert.deepEqual(physicalLabels, opening, "the effect-18 segment draws only its initialization")
   local drawnPoints, drawnLabels = scoreWith(21, 33, true)
   local gated = { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance" }
-  Assert.deepEqual(drawnPoints, { 98, 100, 100, 0 }, "the gated line matches its physical previous strike")
+  Assert.deepEqual(drawnPoints, { 100, 100, 100, 0 }, "the gated line keeps its baseline through the taken branch")
   Assert.deepEqual(drawnLabels, gated, "the gated line spends its single reached draw")
   for _, effect in ipairs({ 18, 21 }) do
     local slots = {
@@ -5382,7 +5403,7 @@ function T.absent_previous_moves_load_the_physical_category()
     }
     local stream = spyStream(FIXED_SEED)
     local ok, scored = pcall(function()
-      return TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 1 }, false, stream, extra)
+      return TrainerAi.scoreSlots(chart, slots, user, foe, 14, { 2 }, false, stream, extra)
     end)
     Assert.isTrue(
       ok,
@@ -5642,12 +5663,12 @@ function T.freshly_entered_duellists_take_the_recent_arrival_branch()
     fighterWith({ types = { "normal" } }),
     fighterWith({ types = { "normal" } }),
     14,
-    { 1 },
+    { 2 },
     true,
     stream,
     arrivalExtra(183, 1, nil)
   )
-  Assert.equal(scored[1].score, 100, "the freshly entered probe holds its score")
+  Assert.equal(scored[1].score, 99, "the freshly entered probe pays the hp gate point")
   Assert.deepEqual(
     { scored[2].score, scored[3].score, scored[4].score },
     { 0, 0, 0 },
@@ -5655,8 +5676,8 @@ function T.freshly_entered_duellists_take_the_recent_arrival_branch()
   )
   Assert.deepEqual(
     stream:drawLabels(),
-    { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance" },
-    "the taken branch spends its routine draw"
+    { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance", "program_chance" },
+    "the taken branch spends its routine draws"
   )
 end
 
@@ -5672,7 +5693,7 @@ function T.freshly_entered_duellists_preview_negative_turn_advantage()
     fighterWith({ types = { "normal" } }),
     fighterWith({ types = { "normal" } }),
     14,
-    { 1 },
+    { 2 },
     true,
     stream,
     arrivalExtra(28, 1, nil)
@@ -5693,8 +5714,8 @@ function T.later_arrivals_keep_their_entry_round_against_the_turn_clock()
   local chart = nativeChart()
   local user = fighterWith({ types = { "normal" } })
   local vectors = {
-    { word = 6, score = 100 },
-    { word = 5, score = 100 },
+    { word = 6, score = 99 },
+    { word = 5, score = 99 },
     { word = 4, score = 99 },
     { word = 1, score = 99 },
   }
@@ -5706,7 +5727,7 @@ function T.later_arrivals_keep_their_entry_round_against_the_turn_clock()
       user,
       user,
       14,
-      { 1 },
+      { 2 },
       false,
       stream,
       arrivalExtra(183, vector.word, 6)
@@ -5718,7 +5739,7 @@ function T.later_arrivals_keep_their_entry_round_against_the_turn_clock()
     )
     Assert.deepEqual(
       stream:drawLabels(),
-      { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance" },
+      { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance", "program_chance" },
       "the arrival counter " .. vector.word .. " draws its reached gates"
     )
   end
@@ -5746,7 +5767,7 @@ function T.turn_advantage_grows_with_time_since_entry()
       user,
       user,
       14,
-      { 1 },
+      { 2 },
       false,
       stream,
       arrivalExtra(28, vector.word, 6)
@@ -5778,7 +5799,7 @@ function T.unstamped_live_battlers_fail_closed_at_the_recency_check()
       fighterWith({ types = { "normal" } }),
       fighterWith({ types = { "normal" } }),
       14,
-      { 1 },
+      { 2 },
       true,
       spyStream(FIXED_SEED),
       extra
@@ -5803,7 +5824,7 @@ function T.unstamped_doubles_records_fail_closed_at_the_recency_check()
       fighterWith({ types = { "normal" } }),
       fighterWith({ types = { "normal" } }),
       14,
-      { 1 },
+      { 2 },
       true,
       spyStream(FIXED_SEED),
       arrivalDoubles(nil)
@@ -5845,7 +5866,7 @@ function T.absent_targets_preview_through_the_zeroed_battler_default()
     fighterWith({ types = { "normal" } }),
     fighterWith({ types = { "normal" } }),
     14,
-    { 1 },
+    { 2 },
     true,
     stream,
     extra
@@ -5887,15 +5908,15 @@ function T.doubles_records_share_the_same_arrival_counter_semantics()
   local chart = nativeChart()
   local user = fighterWith({ types = { "normal" } })
   local vectors = {
-    { word = 6, score = 100 },
-    { word = 5, score = 100 },
+    { word = 6, score = 99 },
+    { word = 5, score = 99 },
     { word = 4, score = 99 },
     { word = 1, score = 99 },
   }
   for _, vector in ipairs(vectors) do
     local stream = spyStream(FIXED_SEED)
     local scored =
-      TrainerAi.scoreSlots(chart, arrivalSlots(183), user, user, 14, { 1 }, false, stream, arrivalDoubles(vector.word))
+      TrainerAi.scoreSlots(chart, arrivalSlots(183), user, user, 14, { 2 }, false, stream, arrivalDoubles(vector.word))
     Assert.equal(
       scored[1].score,
       vector.score,
@@ -5903,7 +5924,7 @@ function T.doubles_records_share_the_same_arrival_counter_semantics()
     )
     Assert.deepEqual(
       stream:drawLabels(),
-      { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance" },
+      { "score_init_0", "score_init_1", "score_init_2", "score_init_3", "program_chance", "program_chance" },
       "the arrival counter " .. vector.word .. " draws its reached gates"
     )
   end
@@ -5999,7 +6020,7 @@ local function compareScores(chart, strike, user, foe, extra, cal, lasts, prev, 
     user,
     foe,
     hp or 14,
-    { 1 },
+    { 2 },
     false,
     spyStream(FIXED_SEED),
     extra
@@ -6651,10 +6672,13 @@ function T.trainer_program_tables_have_a_single_authority()
   Assert.equal(program.BASE, data.BASE, "the facade exposes the authoritative base")
   Assert.isTrue(program.ABILITY_IDS == data.ABILITY_IDS, "the facade exposes the authoritative ability names")
   Assert.isTrue(program.TYPE_IDS == data.TYPE_IDS, "the facade exposes the authoritative type names")
-  Assert.equal(program.BASE, 2504, "the base keeps its transcribed word numbering")
-  Assert.equal(data.ENTRY[0], 8355, "the opening entry keeps its transcribed position")
-  Assert.equal(data.ENTRY[9], 10520, "the closing entry keeps its transcribed position")
-  Assert.isTrue(data.ENTRY[4] == nil, "the untranscribed pass keeps no entry")
+  Assert.equal(program.BASE, 32, "the base is the first program word after the 32 header entries")
+  Assert.equal(data.ENTRY[0], 32, "the basic pass opens at the first program word")
+  Assert.equal(data.ENTRY[4], 8509, "pass four keeps its header position")
+  Assert.equal(data.ENTRY[7], 8646, "the doubles pass keeps its header position")
+  Assert.equal(data.ENTRY[9], 10470, "pass nine keeps its header position")
+  Assert.equal(data.ENTRY[29], 10567, "the roaming pass keeps its header position")
+  Assert.equal(data.WORDS[1], 81, "the word stream opens with the basic program's first command")
 end
 
 -- Command dispatch stays closed: the command owner answers through one
@@ -6713,7 +6737,7 @@ function T.native_preview_scores_survive_decomposition_unchanged()
     user,
     foe,
     14,
-    { 1 },
+    { 2 },
     false,
     stream,
     extra
@@ -6878,6 +6902,8 @@ function T.legal_clocks_and_orbs_score_without_failing()
     return Context.effectiveSpeed(state, 1)
   end
   Assert.equal(slowSpeed(3, 1), 10, "the active clock halves speed")
+  Assert.equal(slowSpeed(6, 1), 10, "five turns after entry the clock still halves")
+  Assert.equal(slowSpeed(7, 1), 20, "six turns after entry the clock runs full")
   Assert.equal(slowSpeed(10, 1), 20, "the expired clock runs full speed")
   -- Full scoring still covers all four slots for legal holdings.
   local extra = probePartyContext()
@@ -6920,6 +6946,476 @@ function T.party_counts_exclude_the_active_zero_based_slot()
   }
   commands.execute(state, 38, 2633)
   Assert.equal(state.scratch, 2, "only the two benched members count")
+end
+
+-- HP-percent gates jump on the native polarity: opcode 5 (less than)
+-- fires below the operand and opcode 6 (greater than) above it, never
+-- at equality. At pc 3109 the stream holds opcode 5 with operand 50;
+-- at pc 4176 opcode 6 with operand 50.
+function T.hp_percent_gates_jump_on_native_polarity()
+  local commands = requirePresent("libs.battle.src.gen4.TrainerAiCommands", "the command owner executes opcodes")
+  local function stateWithHp(hp)
+    return {
+      bit = 0,
+      facts = {
+        atk = 1,
+        tgt = 0,
+        battlers = {
+          [0] = previewBattler({ hp = hp, maxHp = 100 }),
+          [1] = previewBattler({}),
+        },
+      },
+    }
+  end
+  Assert.isTrue(commands.execute(stateWithHp(25), 5, 3109) ~= 3113, "below fifty percent fires the less-than gate")
+  Assert.equal(commands.execute(stateWithHp(75), 5, 3109), 3113, "above fifty percent falls through the less-than gate")
+  Assert.equal(commands.execute(stateWithHp(50), 5, 3109), 3113, "at fifty percent falls through the less-than gate")
+  Assert.isTrue(commands.execute(stateWithHp(75), 6, 4176) ~= 4180, "above fifty percent fires the greater-than gate")
+  Assert.equal(commands.execute(stateWithHp(25), 6, 4176), 4180, "below fifty percent falls through the greater-than gate")
+  Assert.equal(commands.execute(stateWithHp(50), 6, 4176), 4180, "at fifty percent falls through the greater-than gate")
+end
+
+-- Damaging-move gates follow the native table order: opcode 27 jumps
+-- when the attacker holds a damaging move and opcode 28 when it holds
+-- none. At pc 970 the stream holds opcode 27; at pc 1988 opcode 28.
+function T.damaging_move_gates_jump_on_native_polarity()
+  local commands = requirePresent("libs.battle.src.gen4.TrainerAiCommands", "the command owner executes opcodes")
+  local function stateWithMoves(moves, power)
+    return {
+      bit = 0,
+      facts = {
+        atk = 1,
+        tgt = 0,
+        battlers = {
+          [0] = previewBattler({}),
+          [1] = previewBattler({ moves = moves }),
+        },
+        moveById = { [33] = { power = power } },
+      },
+    }
+  end
+  Assert.isTrue(
+    commands.execute(stateWithMoves({ 33, 0, 0, 0 }, 40), 27, 970) ~= 972,
+    "a damaging move fires opcode 27"
+  )
+  Assert.equal(
+    commands.execute(stateWithMoves({ 33, 0, 0, 0 }, 0), 27, 970),
+    972,
+    "no damaging move falls through opcode 27"
+  )
+  Assert.isTrue(
+    commands.execute(stateWithMoves({ 33, 0, 0, 0 }, 0), 28, 1988) ~= 1990,
+    "no damaging move fires opcode 28"
+  )
+  Assert.equal(
+    commands.execute(stateWithMoves({ 33, 0, 0, 0 }, 40), 28, 1988),
+    1990,
+    "a damaging move falls through opcode 28"
+  )
+end
+
+-- Type loads read the named type slot: mode 8 (attacker partner type 2)
+-- loads the partner's second type, while mode 7 keeps the native
+-- first-type read. At pc 7075 the stream holds opcode 30 with mode 8.
+function T.type_loads_read_the_named_type_slot()
+  local commands = requirePresent("libs.battle.src.gen4.TrainerAiCommands", "the command owner executes opcodes")
+  local state = {
+    bit = 0,
+    scratch = 0,
+    facts = {
+      atk = 1,
+      tgt = 0,
+      battlers = {
+        [0] = previewBattler({ t1 = 1, t2 = 2 }),
+        [1] = previewBattler({ t1 = 3, t2 = 4 }),
+        [2] = previewBattler({ t1 = 5, t2 = 6 }),
+        [3] = previewBattler({ t1 = 7, t2 = 9 }),
+      },
+    },
+  }
+  commands.execute(state, 30, 7075)
+  Assert.equal(state.scratch, 9, "mode 8 loads the attacker partner's second type")
+end
+
+-- Scratch equality compares signed words: a scratch stored in unsigned
+-- form still equals its signed limit. At pc 72 the stream holds opcode
+-- 34 with limit 19.
+function T.scratch_equality_compares_signed_words()
+  local commands = requirePresent("libs.battle.src.gen4.TrainerAiCommands", "the command owner executes opcodes")
+  local state = { bit = 0, scratch = 19 - 4294967296, facts = { atk = 1, tgt = 0, battlers = {} } }
+  Assert.isTrue(commands.execute(state, 34, 72) ~= 75, "unsigned-stored scratch equals the signed limit")
+end
+
+-- Ability loads read the effective ability: a suppressed battler loads
+-- ability none, never its raw identity. At pc 10580 the stream holds
+-- opcode 108 with the attacker selector.
+function T.ability_loads_read_the_effective_ability()
+  local commands = requirePresent("libs.battle.src.gen4.TrainerAiCommands", "the command owner executes opcodes")
+  local state = {
+    bit = 0,
+    scratch = 0,
+    facts = {
+      atk = 1,
+      tgt = 0,
+      battlers = {
+        [0] = previewBattler({}),
+        [1] = previewBattler({ ability = 26, effAbility = 0 }),
+      },
+    },
+  }
+  commands.execute(state, 108, 10580)
+  Assert.equal(state.scratch, 0, "a suppressed ability loads as none")
+end
+
+-- Staged preview state over the shared battler fixture with a
+-- hand-rolled chart covering exactly the pairs these cases read.
+---@param attacker table<string, unknown> attacker battler record overrides
+---@param target table<string, unknown> target battler record overrides
+---@param extra table<string, unknown>? fact overrides beyond the battlers
+---@return table state ready for the preview owners
+local function pipelineState(attacker, target, extra)
+  local chart = {
+    ["10,11"] = { 1, 2 },
+    ["10,12"] = { 2, 1 },
+    ["13,2"] = { 2, 1 },
+    ["4,2"] = { 0, 1 },
+    ["4,13"] = { 1, 1 },
+    ["1,17"] = { 2, 1 },
+    ["0,7"] = { 0, 1 },
+    ["7,0"] = { 0, 1 },
+    ["10,0"] = { 1, 1 },
+    ["13,0"] = { 1, 1 },
+    ["1,0"] = { 1, 1 },
+    ["0,5"] = { 1, 2 },
+  }
+  local facts = {
+    atk = 1,
+    tgt = 0,
+    battlers = {
+      [0] = previewBattler(target),
+      [1] = previewBattler(attacker),
+    },
+    moveById = {
+      [69] = { power = 0, effect = 41, moveType = "fighting", category = "physical", range = 1 },
+      [222] = { power = 0, effect = 41, moveType = "ground", category = "physical", range = 1 },
+      [900] = { power = 60, effect = 0, moveType = "normal", category = "special", range = 1 },
+      [901] = { power = 100, effect = 0, moveType = "fire", category = "special", range = 1 },
+      [902] = { power = 100, effect = 0, moveType = "electric", category = "special", range = 1 },
+    },
+    pairEffectiveness = function(moveType, defense)
+      local pair = chart[moveType .. "," .. defense]
+      if pair == nil then
+        return 1, 1
+      end
+      return pair[1], pair[2]
+    end,
+    heldEffects = {},
+    heldMods = {},
+    weatherClass = 0,
+    battleType = 1,
+    round = 5,
+    gravity = false,
+    airLock = false,
+    trickRoom = false,
+    sideWords = { [0] = 0, [1] = 0 },
+  }
+  if extra ~= nil then
+    for key, value in pairs(extra) do
+      facts[key] = value
+    end
+  end
+  return { facts = facts, rng = { nextU16 = function() return 3 end }, bit = 0, slot = 0 }
+end
+
+-- The type pipeline ends with the native flag machine: a resisted pair
+-- after a super-effective pair clears the super flag (and with it the
+-- Filter cut), and Tinted Lens doubles resisted damage, never
+-- super-effective damage. Fire is type 10, Water 11, Grass 12.
+function T.pipeline_flags_toggle_and_lens_follow_native_effectiveness()
+  local Preview = requirePresent("libs.battle.src.gen4.TrainerAiPreview", "the preview owns the pipeline")
+  local lensState = pipelineState({ ability = 110 }, { t1 = 11, t2 = 11 })
+  local damage, immune = Preview.pipelinePreview(lensState, 901, 10, 40)
+  Assert.equal(damage, 40, "tinted lens restores resisted fire damage")
+  Assert.isTrue(immune == false, "resisted fire is not immune")
+  local superState = pipelineState({ ability = 110 }, { t1 = 12, t2 = 12 })
+  local superDamage = Preview.pipelinePreview(superState, 901, 10, 40)
+  Assert.equal(superDamage, 80, "tinted lens leaves super-effective fire alone")
+  local filterState = pipelineState({}, { t1 = 11, t2 = 12, ability = 111 })
+  local mixed, _, super = Preview.pipelinePreview(filterState, 901, 10, 40)
+  Assert.equal(mixed, 40, "mixed effectiveness cancels the filter cut")
+  Assert.isTrue(super == false, "mixed effectiveness clears the super flag")
+end
+
+-- Grounding gates deactivate only the native no-effect pair: Iron Ball
+-- and Miracle Eye leave super-effective pairs live, Ingrain and gravity
+-- neutralize only the Flying immunity, and Foresight neutralizes only
+-- Normal or Fighting strikes against Ghost (Ghost strikes against
+-- Normal stay immune either way).
+function T.pipeline_gates_only_skip_native_no_effect_pairs()
+  local Preview = requirePresent("libs.battle.src.gen4.TrainerAiPreview", "the preview owns the pipeline")
+  local ironState = pipelineState(
+    { t1 = 0, t2 = 0 },
+    { t1 = 2, t2 = 2, item = 999, effItem = 999 },
+    { heldEffects = { [999] = 106 } }
+  )
+  Assert.equal(Preview.pipelinePreview(ironState, 902, 13, 40), 80, "iron ball leaves the electric pair live")
+  local miracleState = pipelineState({}, { t1 = 17, t2 = 17, miracleEye = true })
+  Assert.equal(Preview.pipelinePreview(miracleState, 901, 1, 40), 80, "miracle eye leaves the fighting pair live")
+  local ingrainState = pipelineState({}, { t1 = 2, t2 = 2, ingrain = true })
+  local ingrainDamage, ingrainImmune = Preview.pipelinePreview(ingrainState, 901, 4, 40)
+  Assert.equal(ingrainDamage, 40, "ingrain neutralizes the flying immunity")
+  Assert.isTrue(ingrainImmune == false, "ingrained flying is not immune to ground")
+  local gravityState = pipelineState({}, { t1 = 2, t2 = 2 }, { gravity = true })
+  Assert.equal(Preview.pipelinePreview(gravityState, 901, 4, 40), 40, "gravity neutralizes the flying immunity")
+  local foresightState = pipelineState({ t1 = 2, t2 = 2 }, { t1 = 7, t2 = 7, foresight = true })
+  local seenDamage, seenImmune = Preview.pipelinePreview(foresightState, 901, 0, 40)
+  Assert.equal(seenDamage, 40, "foresight neutralizes a normal strike on ghost")
+  Assert.isTrue(seenImmune == false, "foreseen ghost is not immune to normal")
+  local blindState = pipelineState({}, { t1 = 0, t2 = 0 })
+  local _, blindImmune = Preview.pipelinePreview(blindState, 901, 7, 40)
+  Assert.isTrue(blindImmune == true, "ghost strikes stay immune to normal")
+end
+
+-- The pipeline and damage staging read effective abilities: suppressed
+-- Adaptability stages ordinary STAB, and a Mold Breaker attacker
+-- ignores Levitate and Heatproof instead of staging around them.
+function T.pipeline_reads_effective_abilities_and_mold_breaker()
+  local Preview = requirePresent("libs.battle.src.gen4.TrainerAiPreview", "the preview owns the pipeline")
+  local suppressedState = pipelineState({ t1 = 10, t2 = 10, ability = 91, effAbility = 0 }, { t1 = 0, t2 = 0 })
+  Assert.equal(Preview.pipelinePreview(suppressedState, 901, 10, 40), 60, "suppressed adaptability stages ordinary stab")
+  local moldState = pipelineState({ ability = 104 }, { t1 = 13, t2 = 13, ability = 26 })
+  local moldDamage, moldImmune = Preview.pipelinePreview(moldState, 901, 4, 40)
+  Assert.equal(moldDamage, 40, "mold breaker ignores levitate")
+  Assert.isTrue(moldImmune == false, "the mold breaker strike is not immune")
+  local function heatState(attackerAbility, targetAbility)
+    return pipelineState(
+      {
+        ability = attackerAbility,
+        level = 50,
+        atk = 100,
+        spa = 100,
+        t1 = 0,
+        t2 = 0,
+      },
+      { ability = targetAbility, level = 50, def = 100, spd = 100, t1 = 0, t2 = 0 }
+    )
+  end
+  Assert.equal(
+    Preview.calcPreview(heatState(104, 85), 901, 100, 10, 1),
+    46,
+    "mold breaker fire burns at full power through heatproof"
+  )
+  Assert.equal(
+    Preview.calcPreview(heatState(0, 85), 901, 100, 10, 1),
+    24,
+    "heatproof halves fire power without mold breaker"
+  )
+end
+
+-- Fixed-damage arms skip STAB and the chart entirely (Seismic Toss at
+-- level 50 reads 50 against anything), while Magnitude rolls as power
+-- through the ordinary staged calculation typed Normal.
+function T.fixed_damage_moves_ignore_type_effectiveness()
+  local Preview = requirePresent("libs.battle.src.gen4.TrainerAiPreview", "the preview owns the pipeline")
+  local seismicState = pipelineState(
+    { t1 = 1, t2 = 1, level = 50, atk = 100 },
+    { t1 = 0, t2 = 0, level = 50, def = 100 }
+  )
+  Assert.equal(Preview.previewMove(seismicState, 69, 100), 50, "seismic toss reads flat level damage")
+  local magnitudeState = pipelineState(
+    { t1 = 0, t2 = 0, level = 50, atk = 100 },
+    { t1 = 5, t2 = 5, level = 50, def = 100 }
+  )
+  Assert.equal(Preview.previewMove(magnitudeState, 222, 100), 4, "magnitude stages its rolled tier as normal power")
+end
+
+-- A charged attacker doubles electric move power before every other
+-- power stage (Technician included), leaving other types untouched.
+function T.charged_electric_doubles_preview_power()
+  local Preview = requirePresent("libs.battle.src.gen4.TrainerAiPreview", "the preview owns the pipeline")
+  local function chargeState(charged)
+    return pipelineState(
+      { level = 50, spa = 100, t1 = 11, t2 = 11 },
+      { level = 50, spd = 100, t1 = 11, t2 = 11 },
+      { chargeHit = charged }
+    )
+  end
+  Assert.equal(Preview.calcPreview(chargeState(true), 902, 100, 13, 1), 90, "charged electric power doubles")
+  Assert.equal(Preview.calcPreview(chargeState(false), 902, 100, 13, 1), 46, "uncharged electric power stays staged")
+end
+
+-- A bench member previews through the active battler's body: species-
+-- gated attacker items read the active species, so a benched Latios
+-- holding Soul Dew gains nothing behind a Garchomp lead and never
+-- beats the lead's own identical strike.
+function T.member_preview_reads_the_active_species()
+  local Preview = requirePresent("libs.battle.src.gen4.TrainerAiPreview", "the preview owns the pipeline")
+  local attacker = {
+    species = "GARCHOMP",
+    level = 50,
+    spa = 100,
+    spd = 100,
+    atk = 100,
+    def = 100,
+    moves = { 900, 0, 0, 0 },
+    effAbility = 0,
+    item = 901,
+    effItem = 901,
+  }
+  local member = {
+    hp = 10,
+    maxHp = 10,
+    species = "LATIOS",
+    item = 901,
+    moves = { { move = "PROBE" } },
+    ivs = { hp = 10, attack = 10, defense = 10, specialAttack = 10, specialDefense = 10 },
+  }
+  local active = { hp = 10, maxHp = 10, species = "GARCHOMP" }
+  local state = pipelineState(attacker, { t1 = 0, t2 = 0, level = 50, spd = 100, def = 100 }, {
+    parties = { [1] = { active, member } },
+    partyIndex = { [1] = 0 },
+    moveIdByKey = { PROBE = 900 },
+    heldEffects = { [901] = 60 },
+  })
+  Assert.equal(
+    Preview.partyMatchupGate(state, 0, 777),
+    nil,
+    "the benched member does not out-damage the lead through the lead's species"
+  )
+end
+
+-- Natural Gift and Judgment read the held item only through a usable
+-- holder: Klutz and Embargo fall back to the compiled power and type
+-- exactly like holding nothing.
+function T.held_item_arms_respect_klutz_and_embargo()
+  local Preview = requirePresent("libs.battle.src.gen4.TrainerAiPreview", "the preview owns the pipeline")
+  local gifts = { naturalGifts = { [555] = { power = 80, typeId = 10 } }, heldEffects = { [555] = 13 } }
+  local function giftState(attacker)
+    local merged = { level = 50, spa = 100, item = 555 }
+    for key, value in pairs(attacker) do
+      merged[key] = value
+    end
+    local state = pipelineState(merged, { t1 = 12, t2 = 12, level = 50, spd = 100 }, gifts)
+    state.facts.moveById[363] = { power = 0, effect = 41, moveType = "normal", category = "physical", range = 1 }
+    return state
+  end
+  local plainGift = Preview.previewMove(giftState({}), 363, 100)
+  Assert.isTrue(plainGift > 0, "the gift stages its berry power")
+  Assert.equal(Preview.previewMove(giftState({ ability = 103 }), 363, 100), Preview.previewMove(giftState({ item = 0 }), 363, 100), "klutz stages no gift power")
+  Assert.equal(Preview.previewMove(giftState({ embargoed = true }), 363, 100), Preview.previewMove(giftState({ item = 0 }), 363, 100), "embargo stages no gift power")
+  local plates = { heldEffects = { [777] = 126 }, heldMods = { [777] = 20 } }
+  local function judgmentState(attacker)
+    local merged = { level = 50, spa = 100, atk = 100, item = 777 }
+    for key, value in pairs(attacker) do
+      merged[key] = value
+    end
+    local state = pipelineState(merged, { t1 = 12, t2 = 12, level = 50, spd = 100, def = 100 }, plates)
+    state.facts.moveById[449] = { power = 100, effect = 0, moveType = "normal", category = "special", range = 1 }
+    return state
+  end
+  Assert.isTrue(Preview.previewMove(judgmentState({}), 449, 100) > Preview.previewMove(judgmentState({ item = 0 }), 449, 100), "the plate types judgment")
+  Assert.equal(Preview.previewMove(judgmentState({ embargoed = true }), 449, 100), Preview.previewMove(judgmentState({ item = 0 }), 449, 100), "embargo stages the compiled judgment type")
+end
+
+-- The selector draw is unconditional: with every slot spent, the
+-- native selector still draws once over the lone slot-zero candidate,
+-- so the shared stream never shifts for struggle-bound turns.
+function T.spent_slots_still_spend_the_selection_draw()
+  local contracts = SessionFixture.sessionContracts()
+  local lead = leveledCombatant(1, 23, "CHIKORITA", 5)
+  lead.mon.moves = {
+    { move = "GROWL", pp = 0, ppUps = 0 },
+    { move = "TAIL_WHIP", pp = 0, ppUps = 0 },
+  }
+  local foe = leveledCombatant(2, 41, "EEVEE", 5)
+  foe.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+  local session = waitingSession(
+    contracts,
+    trainerStockScenario(SessionFixture.inventory("trainer-stock", { 2 }, {}), { lead }, { foe }, { "TACKLE", "GROWL", "TAIL_WHIP" }, {})
+  )
+  local request = openRequest(session, "trainer:1")
+  local _, labels = answerWithLabels(session, request)
+  local selections = 0
+  for _, label in ipairs(labels) do
+    if label == "selection_roll" then
+      selections = selections + 1
+    end
+  end
+  Assert.equal(selections, 1, "the spent turn still spends its selection draw")
+  session:dispose()
+end
+
+-- The switch-in bit reads native: absent partner slots carry it from
+-- initialization, a fainted battler carries it only once its party is
+-- dead, and a live battler never does. Opcodes 106/107 jump on the bit
+-- being set/clear respectively (selectors: 0 target, 1 attacker,
+-- 2 target partner).
+function T.switch_in_gates_read_the_native_bit()
+  local Preview = requirePresent("libs.battle.src.gen4.TrainerAiPreview", "the preview owns the gates")
+  local function gateState(switchIn)
+    return {
+      facts = {
+        atk = 1,
+        tgt = 0,
+        battlers = { [0] = previewBattler({}), [1] = previewBattler({}) },
+        liveBattlers = { [0] = true, [1] = false },
+        switchIn = switchIn,
+      },
+    }
+  end
+  Assert.equal(Preview.switchInGate(gateState({}), 2, 31, true), 31, "an absent partner carries the bit")
+  Assert.equal(Preview.switchInGate(gateState({}), 2, 31, false), nil, "an absent partner never reads clear")
+  Assert.equal(Preview.switchInGate(gateState({ [1] = false }), 1, 31, true), nil, "a fainted battler with reserves reads clear")
+  Assert.equal(Preview.switchInGate(gateState({ [1] = false }), 1, 31, false), 31, "a fainted battler with reserves jumps clear")
+  Assert.equal(Preview.switchInGate(gateState({ [1] = true }), 1, 31, true), 31, "a party-dead battler carries the bit")
+  Assert.equal(Preview.switchInGate(gateState({}), 0, 31, true), nil, "a live battler reads clear")
+  Assert.equal(Preview.switchInGate(gateState({}), 0, 31, false), 31, "a live battler jumps clear")
+end
+
+-- Doubles actors answer in battler (position) order, not roster
+-- order: with the roster-second ride holding the first enemy-side
+-- position, its choice leads the reply so its draws spend first.
+function T.doubles_actors_answer_in_position_order()
+  local Executor = sessionOwner()
+  local contracts = SessionFixture.sessionContracts()
+  local lead = leveledCombatant(3, 23, "EEVEE", 20)
+  local mate = leveledCombatant(4, 24, "EEVEE", 20)
+  local foeA = leveledCombatant(1, 41, "TOTODILE", 5)
+  local foeB = leveledCombatant(2, 42, "TOTODILE", 5)
+  local seeds = { lead, mate, foeA, foeB }
+  local trainer = SessionFixture.participant(2, 2, "trainer:1", { lead, mate })
+  trainer.context = { aiPasses = {} }
+  local scenario = {
+    ruleset = Executor.RULESET,
+    format = "double",
+    sides = { SessionFixture.side(1, { 1 }), SessionFixture.side(2, { 2 }) },
+    participants = {
+      SessionFixture.participant(1, 1, "player", { foeA, foeB }),
+      trainer,
+    },
+    positions = {
+      SessionFixture.position(1, 1, { 1 }, foeA.id),
+      SessionFixture.position(2, 1, { 1 }, foeB.id),
+      SessionFixture.position(3, 2, { 2 }, mate.id),
+      SessionFixture.position(4, 2, { 2 }, lead.id),
+    },
+    inventories = {},
+    environment = { weather = "none" },
+    random = { seed = NATIVE_SEED },
+    formatState = {},
+    moveFacts = scenarioMoveFacts(),
+    speciesFacts = scenarioSpeciesFacts(seeds),
+    itemFacts = {},
+  }
+  local session = waitingSession(contracts, scenario)
+  local reply = session:answerTrainer(openRequest(session, "trainer:1"))
+  Assert.equal(#reply.choices, 2, "both trainer actors answer")
+  Assert.equal(
+    reply.choices[1].actor.combatant,
+    mate.id,
+    "the position-first actor answers before the roster-first ride"
+  )
+  session:dispose()
 end
 
 return { tests = T }

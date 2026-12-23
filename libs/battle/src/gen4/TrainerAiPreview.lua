@@ -64,6 +64,8 @@ local Preview = {}
 ---@field dialgaA integer 1 while the attacker is its own adamant-orb bearer
 ---@field palkiaA integer 1 while the attacker is its own lustrous-orb bearer
 ---@field giratinaA integer 1 while the attacker is its own griseous-orb bearer
+---@field transformedA integer 1 while the attacker is transformed
+---@field charged integer 1 while the attacker is charged
 ---@field latiosT integer 1 while the target is its own soul-dew bearer
 ---@field clamperlT integer 1 while the target is its own deep-sea bearer
 ---@field dittoT integer 1 while the target is its own metal-powder bearer
@@ -101,6 +103,7 @@ local Preview = {}
 ---@field gravity integer 1 while gravity grounds the target
 ---@field miracle integer 1 while miracle eye exposes psychics
 ---@field foresight integer 1 while foresight exposes ghosts
+---@field mold integer 1 while the attacker ignores target abilities
 ---@field compiledPower integer compiled move power, 0 when uncompiled
 ---@field apply1 integer 1 while the first pair shapes damage
 ---@field num1 integer first effectiveness numerator
@@ -133,6 +136,7 @@ local requireHeldEffect
 local moveTypeOf
 local matchupValue
 local effectiveMoveType
+local heldItemUsable
 local hiddenPowerType
 local armedPower
 local knockoutGate
@@ -154,6 +158,7 @@ local ppUseGate
 local previewDamageClass
 -- Forward declaration for the fixed-damage arm core defined below.
 local fixedPreview
+local magnitudePower
 -- Forward declaration for the pairwise speed comparator used below.
 local comparePair
 -- Forward declaration for the member preview core defined below.
@@ -238,7 +243,11 @@ local function ignoredByMold(state)
   local facts = state.facts --[[@as table<string, unknown>]]
   local atk = facts.atk --[[@as integer]]
   local record = Context.battlerFacts(state, atk)
-  return record.ability == 104
+  local ability = record.effAbility --[[@as integer?]]
+  if type(ability) ~= "number" then
+    ability = record.ability --[[@as integer]]
+  end
+  return ability == 104
 end
 -- Staged damage estimate (the ov10_0221F084 damage core): power
 -- normalization, the slowing-clock check, attacker and defender hold
@@ -253,6 +262,9 @@ local function stageNormalizePower(work)
   work.movePower = math.floor((work.movePower * 10) / 10)
   if work.abilityA == 96 then
     work.moveType = 0
+  end
+  if work.charged == 1 and work.moveType == 13 then
+    work.movePower = work.movePower * 2
   end
   if work.abilityA == 101 and work.moveId ~= 165 and work.movePower <= 60 then
     work.movePower = math.floor((work.movePower * 15) / 10)
@@ -270,7 +282,7 @@ local function stageSlowStart(work)
     -- staged; without turn context halve conservatively like the
     -- native active window rather than failing the decision.
     if work.round ~= nil and work.entered ~= nil then
-      if work.round - work.entered < 5 then
+      if (work.round - 1) - work.entered < 5 then
         work.monAtk = math.floor(work.monAtk / 2)
       end
     else
@@ -337,7 +349,12 @@ local function stageHeldAttack(work)
       orbApplies = true
     elseif work.effA == 4 and work.palkiaA == 1 and (work.moveType == 16 or work.moveType == 11) then
       orbApplies = true
-    elseif work.effA == 2 and work.giratinaA == 1 and (work.moveType == 16 or work.moveType == 7) then
+    elseif
+      work.effA == 2
+      and work.giratinaA == 1
+      and work.transformedA == 0
+      and (work.moveType == 16 or work.moveType == 7)
+    then
       orbApplies = true
     end
     if orbApplies then
@@ -407,7 +424,7 @@ local function stageAbilityAttack(work)
   if work.abilityA == 62 and work.status ~= 0 then
     work.monAtk = math.floor((work.monAtk * 150) / 100)
   end
-  if work.abilityT == 63 and work.targetStatus ~= 0 then
+  if work.abilityT == 63 and work.mold == 0 and work.targetStatus ~= 0 then
     work.monDef = math.floor((work.monDef * 150) / 100)
   end
 end
@@ -460,10 +477,10 @@ end
 
 ---@param work TrainerDamageWork per-preview numeric record under staging
 local function stageWard(work)
-  if work.abilityT == 85 and work.moveType == 10 then
+  if work.abilityT == 85 and work.mold == 0 and work.moveType == 10 then
     work.movePower = math.floor(work.movePower / 2)
   end
-  if work.abilityT == 87 and work.moveType == 10 then
+  if work.abilityT == 87 and work.mold == 0 and work.moveType == 10 then
     work.movePower = math.floor((work.movePower * 125) / 100)
   end
   if work.abilityT == 47 and work.mold == 0 and (work.moveType == 10 or work.moveType == 15) then
@@ -779,6 +796,12 @@ local function calcPreview(state, moveId, power, moveType, category)
     dialgaA = (attackerSpecies == "DIALGA") and 1 or 0,
     palkiaA = (attackerSpecies == "PALKIA") and 1 or 0,
     giratinaA = (attackerSpecies == "GIRATINA") and 1 or 0,
+    transformedA = (attacker.transformed == true) and 1 or 0,
+    charged = (
+      facts.chargeHit == true or math.floor((attacker.moveFlags or 0) --[[@as integer]] / 512) % 2 == 1
+    )
+        and 1
+      or 0,
     airLock = (facts.airLock == true) and 1 or 0,
     mudSport = (facts.mudSport == true) and 1 or 0,
     waterSport = (facts.waterSport == true) and 1 or 0,
@@ -966,7 +989,7 @@ end
 ---@param work TrainerPipelineWork per-preview numeric record under staging
 ---@return boolean true while a ground immunity forces zero
 local function stagePipelineGround(work)
-  if work.abilityT == 26 and work.working == 4 and work.grounded == 0 then
+  if work.abilityT == 26 and work.mold == 0 and work.working == 4 and work.grounded == 0 then
     return true
   end
   if work.magnet == 1 and work.working == 4 and work.grounded == 0 then
@@ -986,17 +1009,23 @@ local function stagePipelineChart(work)
       if pair.num == 0 then
         work.immune = 1
         return true
-      elseif work.compiledPower ~= 0 then
+      end
+      if work.compiledPower ~= 0 then
         if pair.num >= 2 * pair.den then
-          work.super = 1
-          work.damage = math.floor((work.damage * pair.num) / pair.den)
-        else
-          if pair.num < pair.den then
+          if work.resisted == 1 then
+            work.resisted = 0
+          else
+            work.super = 1
+          end
+        elseif pair.num < pair.den then
+          if work.super == 1 then
+            work.super = 0
+          else
             work.resisted = 1
           end
-          work.damage = math.floor((work.damage * pair.num) / pair.den)
         end
       end
+      work.damage = math.floor((work.damage * pair.num) / pair.den)
     end
   end
   return false
@@ -1005,7 +1034,7 @@ end
 ---@param work TrainerPipelineWork per-preview numeric record under staging
 ---@return boolean true while Wonder Guard forces zero
 local function stagePipelineWonder(work)
-  if work.abilityT == 25 then
+  if work.abilityT == 25 and work.mold == 0 then
     local charging = false
     if
       work.effect == 26
@@ -1036,13 +1065,18 @@ end
 
 ---@param work TrainerPipelineWork per-preview numeric record under staging
 local function stagePipelineFinal(work)
-  if work.super == 1 and (work.abilityT == 111 or work.abilityT == 116) then
+  if
+    work.super == 1
+    and work.compiledPower ~= 0
+    and work.mold == 0
+    and (work.abilityT == 111 or work.abilityT == 116)
+  then
     work.damage = math.floor((work.damage * 3) / 4)
   end
-  if work.super == 1 and work.abilityA == 110 then
+  if work.resisted == 1 and work.compiledPower ~= 0 and work.abilityA == 110 then
     work.damage = work.damage * 2
   end
-  if work.super == 1 then
+  if work.super == 1 and work.compiledPower ~= 0 then
     if work.itemA ~= 0 then
       if work.hasEffA == 0 then
         error(BattleErrors.missingBehavior("trainer evaluation reads its held item facts", { item = work.itemA }))
@@ -1058,22 +1092,20 @@ local function stagePipelineFinal(work)
 end
 
 ---@param defense integer defending type under the gate
----@param grounded integer 1 while an iron ball grounds flying types
+---@param noEffect boolean true while the chart pair reads no effect
+---@param grounded integer 1 while an iron ball or ingrain grounds flying types
 ---@param roosted integer 1 while roost grounds the target
 ---@param gravity integer 1 while gravity grounds the target
 ---@param miracle integer 1 while miracle eye exposes psychic types
 ---@return boolean true while the pair shapes damage
-local function pipelineGate(defense, grounded, roosted, gravity, miracle)
-  if grounded == 1 and defense == 2 then
+local function pipelineGate(defense, noEffect, grounded, roosted, gravity, miracle)
+  if (grounded == 1 or gravity == 1) and defense == 2 and noEffect then
     return false
   end
   if roosted == 1 and defense == 2 then
     return false
   end
-  if gravity == 1 and defense == 2 then
-    return false
-  end
-  if miracle == 1 and defense == 17 then
+  if miracle == 1 and defense == 17 and noEffect then
     return false
   end
   return true
@@ -1096,8 +1128,14 @@ local function pipelinePreview(state, moveId, moveType, damage)
   local tgt = facts.tgt --[[@as integer]]
   local attacker = Context.battlerFacts(state, atk)
   local target = Context.battlerFacts(state, tgt)
-  local abilityA = attacker.ability --[[@as integer]]
-  local abilityT = target.ability --[[@as integer]]
+  local abilityA = attacker.effAbility --[[@as integer?]]
+  if type(abilityA) ~= "number" then
+    abilityA = attacker.ability --[[@as integer]]
+  end
+  local abilityT = target.effAbility --[[@as integer?]]
+  if type(abilityT) ~= "number" then
+    abilityT = target.ability --[[@as integer]]
+  end
   if moveId == 165 then
     return damage, false, false
   end
@@ -1119,6 +1157,7 @@ local function pipelinePreview(state, moveId, moveType, damage)
   local roosted = (target.roosted == true) and 1 or 0
   local gravity = (facts.gravity == true) and 1 or 0
   local miracle = (target.miracleEye == true) and 1 or 0
+  local ingrain = (target.ingrain == true) and 1 or 0
   local foresight = (target.foresight == true or abilityA == 113) and 1 or 0
   local pair = facts.pairEffectiveness --[[@as fun(moveType: integer, defense: integer): (integer, integer)]]
   local flagById = facts.moveById --[[@as table<integer, table<string, unknown>>]]
@@ -1139,9 +1178,14 @@ local function pipelinePreview(state, moveId, moveType, damage)
   for _, defense in ipairs({ target.t1, target.t2 }) do
     if not seen[defense] then
       seen[defense] = true
-      local ghostOk = foresight == 1 or working ~= 7 or defense ~= 7
-      if ghostOk and pipelineGate(defense, grounded, roosted, gravity, miracle) then
-        local numerator, denominator = pair(working, defense)
+      local numerator, denominator = pair(working, defense)
+      -- Foreseen Ghost types neutralize only Normal and Fighting
+      -- strikes; every other pair keeps its chart value.
+      local foresightSkips = foresight == 1 and defense == 7 and (working == 0 or working == 1)
+      if
+        not foresightSkips
+        and pipelineGate(defense, numerator == 0, grounded == 1 and 1 or ingrain, roosted, gravity, miracle)
+      then
         staged = staged + 1
         apply[staged] = 1
         nums[staged] = numerator
@@ -1170,6 +1214,7 @@ local function pipelinePreview(state, moveId, moveType, damage)
     roosted = roosted,
     gravity = gravity,
     miracle = miracle,
+    mold = ignoredByMold(state) and 1 or 0,
     foresight = foresight,
     compiledPower = compiledPower,
     apply1 = apply[1],
@@ -1231,13 +1276,17 @@ local function previewMove(state, moveId, scale)
       return 0
     end
   end
-  local fixed = fixedPreview(state, moveId)
-  if fixed ~= nil then
-    local damage, immune = pipelinePreview(state, moveId, fixed.type, fixed.damage)
+  if moveId == 222 then
+    local base = calcPreview(state, moveId, magnitudePower(state), 0, 0)
+    local damage, immune = pipelinePreview(state, moveId, 0, base)
     if immune then
       return 0
     end
     return damageDivide(damage * scale, 100)
+  end
+  local fixed = fixedPreview(state, moveId)
+  if fixed ~= nil then
+    return damageDivide(fixed.damage * scale, 100)
   end
   local fly = detail --[[@as table<string, unknown>]]
   local workingPower = power
@@ -1355,7 +1404,7 @@ function effectiveMoveType(state, moveId)
   elseif moveId == 363 then
     local record = Context.battlerFacts(state, atk)
     local item = record.item --[[@as integer]]
-    if item == 0 then
+    if item == 0 or not heldItemUsable(record) then
       return 0
     end
     local gifts = facts.naturalGifts --[[@as table<integer, table<string, integer>>]]
@@ -1367,7 +1416,7 @@ function effectiveMoveType(state, moveId)
   elseif moveId == 449 then
     local record = Context.battlerFacts(state, atk)
     local item = record.item --[[@as integer]]
-    if item == 0 then
+    if item == 0 or not heldItemUsable(record) then
       return 0
     end
     local held = facts.heldEffects --[[@as table<integer, integer>]]
@@ -1384,12 +1433,11 @@ function effectiveMoveType(state, moveId)
 end
 -- Fixed-damage arms (handler ov10_0221F084 switch): Sonic Boom scores
 -- 20, Dragon Rage 40, Seismic Toss and Night Shade the attacker level,
--- Psywave a level-scaled random draw, and Magnitude a tiered random
--- draw. Anything else returns nil for the staged path. Each arm spends
--- its draws exactly where the source does.
+-- and Psywave a level-scaled random draw (one draw). Anything else
+-- returns nil for the staged path; Magnitude rolls as power instead.
 ---@param state TrainerAiProgramState command state under execution
 ---@param moveId integer numeric move identity under evaluation
----@return { type: integer, damage: integer }? staged fixed damage with its compiled move type, nil for the staged path
+---@return { damage: integer }? staged flat damage, nil for the staged path
 function fixedPreview(state, moveId)
   local facts = state.facts --[[@as table<string, unknown>]]
   local atk = facts.atk --[[@as integer]]
@@ -1405,29 +1453,45 @@ function fixedPreview(state, moveId)
     local level = record.level --[[@as integer]]
     local roll = Context.drawNow(state)
     damage = math.floor(((roll % 11) + 5) * level / 10)
-  elseif moveId == 222 then
-    local roll = Context.drawNow(state)
-    local tier = roll % 100
-    if tier < 5 then
-      damage = 10
-    elseif tier < 15 then
-      damage = 30
-    elseif tier < 35 then
-      damage = 50
-    elseif tier < 65 then
-      damage = 70
-    elseif tier < 85 then
-      damage = 90
-    elseif tier < 95 then
-      damage = 110
-    else
-      damage = 150
-    end
   end
   if damage == nil then
     return nil
   end
-  return { type = moveTypeOf(state, moveId), damage = damage }
+  return { damage = damage }
+end
+-- Magnitude rolls its tier as move power (typed Normal through the
+-- ordinary staged calculation), never as flat damage.
+---@param state TrainerAiProgramState command state under execution
+---@return integer rolled tier power
+function magnitudePower(state)
+  local roll = Context.drawNow(state)
+  local tier = roll % 100
+  if tier < 5 then
+    return 10
+  elseif tier < 15 then
+    return 30
+  elseif tier < 35 then
+    return 50
+  elseif tier < 65 then
+    return 70
+  elseif tier < 85 then
+    return 90
+  elseif tier < 95 then
+    return 110
+  end
+  return 150
+end
+-- Held-item arms read the item only through a usable holder: Klutz
+-- (ability 103) and Embargo read no gift power or plate type, exactly
+-- like holding nothing.
+---@param record table<string, unknown> attacker battler record under the read
+---@return boolean true while held-item arms stage
+function heldItemUsable(record)
+  local ability = record.effAbility --[[@as integer?]]
+  if type(ability) ~= "number" then
+    ability = record.ability --[[@as integer]]
+  end
+  return ability ~= 103 and record.embargoed ~= true
 end
 -- Power-override arms: Return and Frustration scale friendship,
 -- Low Kick and Grass Knot consult the target weight ladder, Gyro Ball
@@ -1503,7 +1567,7 @@ function armedPower(state, moveId, basePower)
     -- instead of guessing.
     local record = Context.battlerFacts(state, atk)
     local item = record.item --[[@as integer]]
-    if item == 0 then
+    if item == 0 or not heldItemUsable(record) then
       return 0
     end
     local gifts = facts.naturalGifts --[[@as table<integer, table<string, integer>>]]
@@ -1978,10 +2042,10 @@ end
 -- Staged best over one party member's moves (ov10_0221E2CC member loop
 -- through ov10_0221EF7C/ov10_0221F084): the member's four move identities
 -- resolve through the shared move maps, then the member runs the staged
--- pipeline over the attacker's record with its own moves, ability, held
--- item, and individual values. Members without a usable move preview
--- zero; anything the preview needs but the member lacks fails closed
--- exactly where the shared pipeline reads it.
+-- pipeline over the attacker's record with its own moves, effective
+-- ability, held item, and individual values. Members without a usable
+-- move preview zero; anything the preview needs but the member lacks
+-- fails closed exactly where the shared pipeline reads it.
 ---@param state TrainerAiProgramState command state under execution
 ---@param member table<string, unknown> party member under preview
 ---@param attacker table<string, unknown> live attacker record sharing its battlers
@@ -2035,11 +2099,12 @@ function memberPreview(state, member, attacker, moveIdByKey, abilityIds)
   record.moves = ids
   record.ability = ability
   record.item = member.item or 0
+  record.effAbility = ability
+  record.effItem = record.item
   record.ivs = member.ivs
-  -- The member preview substitutes the member's species alongside its
-  -- moves, ability, item, and values; otherwise species-gated previews
-  -- would read the attacker's species for the member's moves.
-  record.species = member.species
+  -- The member preview keeps the active battler's species: the native
+  -- calculation reads species-gated attacker facts from the active
+  -- battler while substituting only moves, ability, item, and IVs.
   local facts = state.facts --[[@as table<string, unknown>]]
   local atk = facts.atk --[[@as integer]]
   local battlers = {}
@@ -2211,15 +2276,17 @@ end
 function switchInGate(state, selector, jump, set)
   local facts = state.facts --[[@as table<string, unknown>]]
   local battler = Context.resolveBattler(state, selector)
-  local live = facts.liveBattlers --[[@as table<integer, boolean>]]
-  if live[battler] ~= true then
-    if set then
-      return nil
-    end
-    return jump
-  end
+  local battlers = facts.battlers --[[@as table<integer, table<string, unknown>>?]]
   local entered = facts.switchIn --[[@as table<integer, boolean>?]]
-  local bit = type(entered) == "table" and entered[battler] == true
+  -- Absent battler slots carry the bit from initialization (singles
+  -- partner slots) or party death; present battlers read the
+  -- producer's entry-turn map (party-dead only).
+  local bit
+  if type(battlers) == "table" and battlers[battler] == nil then
+    bit = true
+  else
+    bit = type(entered) == "table" and entered[battler] == true
+  end
   if bit == set then
     return jump
   end

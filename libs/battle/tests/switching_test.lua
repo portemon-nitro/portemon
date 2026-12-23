@@ -153,8 +153,13 @@ function T.forced_replacement_draws_only_eligible_reserves()
       outgoing = { combatant = 1, activation = 7 },
       reason = "forced",
       trap = { held = false },
-      reserves = { 2, 3, 4 },
-      fainted = { 2 },
+      partySlots = {
+        { combatant = 1, valid = true },
+        { combatant = 2, valid = false },
+        { combatant = 3, valid = true },
+        { combatant = 4, valid = true },
+      },
+      excludedSlots = { 1 },
       stream = fixedStream(),
     })
   end
@@ -320,6 +325,37 @@ function T.queued_actions_drain_when_nothing_is_pending()
   local due = HgssSchedule.step(queue, frame, fixedStream(), 64)
   Assert.notNil(due, "an unblocked schedule still yields its queued action")
   Assert.equal(due.id, 1, "the due action is the queued one")
+end
+
+-- Forced arrivals draw over the whole party like the native
+-- whirlwind roll: the stream picks a raw party slot and redraws
+-- while the slot is the departing battler's (or its partner's) index
+-- or holds no living mon, spending a draw per rejection.
+function T.forced_arrival_draws_over_the_whole_party_with_redraws()
+  local Switching = switchingOwner("the exchange owner draws forced arrivals")
+  local rolls = { 0, 1, 2 }
+  local draws = 0
+  local stream = {
+    nextU16 = function()
+      draws = draws + 1
+      return rolls[draws]
+    end,
+  }
+  local frame = Switching.start({
+    position = 1,
+    outgoing = { combatant = 10, activation = 3 },
+    reason = "forced",
+    partySlots = {
+      { combatant = 10, valid = true },
+      { combatant = 11, valid = false },
+      { combatant = 12, valid = true },
+      { combatant = 13, valid = true },
+    },
+    excludedSlots = { 1 },
+    stream = stream,
+  })
+  Assert.equal(frame.incoming, 12, "the third raw pick lands the first valid bench slot")
+  Assert.equal(draws, 3, "excluded and dead slots each spend a redraw")
 end
 
 return { tests = T }
