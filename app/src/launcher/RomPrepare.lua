@@ -14,18 +14,36 @@ RomPrepare.EXIT_FAILED = 1
 
 local POLL_SECONDS = 0.02
 
+---@alias RomPrepareStoredCopy "ready"|"damaged"
+
 ---@class RomPrepareHost
----@field installed fun(versionId: string): boolean
+---@field storedCopy fun(versionId: string): RomPrepareStoredCopy?
 ---@field newImporter fun(versionId: string): RomImporter
 ---@field sleep fun(seconds: number)
 ---@field write fun(line: string)
 
+-- Reads the whole stored copy: a file that is merely present can still be
+-- damaged, and the game would only find out after RecompLauncher called it set up.
+---@param versionId string
+---@return RomPrepareStoredCopy? state nil when nothing is stored
+function RomPrepare.storedCopy(versionId)
+  local romSha1 = GameVersion.info(versionId).sha1
+  if RomArchive.recoverablePath(romSha1) == nil then
+    return nil
+  end
+  local source = RomArchive.open(romSha1)
+  if source == nil then
+    return "damaged"
+  end
+  local intact = source:sha1() == romSha1
+  source:release()
+  return intact and "ready" or "damaged"
+end
+
 ---@return RomPrepareHost
 local function defaultHost()
   return {
-    installed = function(versionId)
-      return RomArchive.recoverablePath(GameVersion.info(versionId).sha1) ~= nil
-    end,
+    storedCopy = RomPrepare.storedCopy,
     newImporter = function(versionId)
       return RomImporter.new({ expectedVersionId = versionId })
     end,
@@ -86,8 +104,9 @@ local function import(host, versionId, path, report)
   return false
 end
 
--- Imports every named ROM that isn't installed yet. With none to import the
--- run succeeds as long as a game is already installed.
+-- Imports every named ROM whose game has no working stored copy yet. A run that
+-- names none succeeds when every stored copy works: it can't tell which game it
+-- is for, so a damaged one fails it and the player is asked for the ROM.
 ---@param roms table<string, string> ROM path by version id
 ---@param host RomPrepareHost?
 ---@return integer exitStatus
@@ -95,10 +114,16 @@ function RomPrepare.run(roms, host)
   host = host or defaultHost()
   local pending, ready = {}, false
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if host.installed(versionId) then
-      ready = true
-    elseif roms[versionId] ~= nil then
-      pending[#pending + 1] = versionId
+    if next(roms) == nil or roms[versionId] ~= nil then
+      local stored = host.storedCopy(versionId)
+      if stored == "ready" then
+        ready = true
+      elseif roms[versionId] ~= nil then
+        pending[#pending + 1] = versionId
+      elseif stored == "damaged" then
+        host.write(("The stored copy of %s is damaged."):format(GameVersion.info(versionId).displayName))
+        return RomPrepare.EXIT_FAILED
+      end
     end
   end
   if #pending == 0 then

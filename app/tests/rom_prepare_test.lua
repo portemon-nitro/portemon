@@ -4,6 +4,10 @@
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local RomPrepare = require("app.src.launcher.RomPrepare")
+local GameVersion = require("romdump.src.source.GameVersion")
+local RomArchive = require("romdump.src.source.RomArchive")
+local RomSource = require("romdump.src.source.RomSource")
+local ZipBuilder = require("tests.support.ZipBuilder")
 
 local T = {}
 
@@ -30,13 +34,13 @@ local function scriptedImporter(outcome, queued)
 end
 
 ---@param roms table<string, string>
----@param installed table<string, boolean>
+---@param stored table<string, RomPrepareStoredCopy>
 ---@param outcomes table<string, true|Errors.Error>
-local function run(roms, installed, outcomes)
+local function run(roms, stored, outcomes)
   local lines, queued = {}, {}
   local status = RomPrepare.run(roms, {
-    installed = function(versionId)
-      return installed[versionId] == true
+    storedCopy = function(versionId)
+      return stored[versionId]
     end,
     newImporter = function(versionId)
       return scriptedImporter(assert(outcomes[versionId], "unexpected import of " .. versionId), queued)
@@ -67,15 +71,62 @@ function T.imports_each_named_rom_and_reports_progress_over_all_of_them()
 end
 
 function T.an_installed_game_is_never_imported_again()
-  local installed = { heartgold = true }
-  local status, lines, queued = run({ heartgold = "h.nds" }, installed, {})
+  local stored = { heartgold = "ready" }
+  local status, lines, queued = run({ heartgold = "h.nds" }, stored, {})
   Assert.equal(status, 0)
   Assert.deepEqual(lines, { "progress 1 Already set up" })
   Assert.equal(#queued, 0)
 
-  status, lines = run({}, installed, {})
+  status, lines = run({}, stored, {})
   Assert.equal(status, 0, "a run after an update needs no ROM")
   Assert.deepEqual(lines, { "progress 1 Already set up" })
+end
+
+function T.one_stored_game_never_answers_for_the_other()
+  local status, _, queued = run({ soulsilver = "s.nds" }, { heartgold = "ready" }, { soulsilver = true })
+  Assert.equal(status, 0)
+  Assert.deepEqual(queued, { "s.nds" })
+
+  status = run({ soulsilver = "s.nds" }, { heartgold = "damaged", soulsilver = "ready" }, {})
+  Assert.equal(status, 0, "only the named game matters")
+end
+
+function T.a_damaged_stored_copy_is_imported_again_or_fails_the_run()
+  local status, lines, queued = run({ heartgold = "h.nds" }, { heartgold = "damaged" }, { heartgold = true })
+  Assert.equal(status, 0)
+  Assert.deepEqual(queued, { "h.nds" })
+  Assert.equal(lines[#lines], "progress 1 Ready to play")
+
+  status, lines = run({}, { heartgold = "ready", soulsilver = "damaged" }, {})
+  Assert.equal(status, 1)
+  Assert.deepEqual(lines, { "The stored copy of Pokemon SoulSilver is damaged." })
+end
+
+function T.a_stored_copy_is_ready_only_with_the_exact_rom_inside()
+  local rom = "SYNTHETIC-ROM"
+  local romSha1 = RomSource.fromString(rom):sha1()
+  local path = RomArchive.path(romSha1)
+  local realInfo = GameVersion.info
+  GameVersion.info = function()
+    return { sha1 = romSha1 }
+  end
+  local ok, err = pcall(function()
+    Assert.isTrue(love.filesystem.createDirectory("roms"))
+    Assert.isNil(RomPrepare.storedCopy("heartgold"))
+    for _, case in ipairs({
+      { bytes = ZipBuilder.build({ { name = "game.nds", data = rom } }), state = "ready" },
+      { bytes = ZipBuilder.build({ { name = "game.nds", data = "ANOTHER-ROM" } }), state = "damaged" },
+      { bytes = "not a zip", state = "damaged" },
+    }) do
+      Assert.isTrue(love.filesystem.write(path, case.bytes))
+      Assert.equal(RomPrepare.storedCopy("heartgold"), case.state)
+    end
+  end)
+  GameVersion.info = realInfo
+  love.filesystem.remove(path)
+  if not ok then
+    error(err, 0)
+  end
 end
 
 function T.a_run_with_nothing_to_import_and_no_game_fails()

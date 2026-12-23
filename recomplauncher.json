@@ -23,7 +23,8 @@
   "prepare": {
     "program": ["Portemon Nitro.exe", "portemon-nitro-linux-x86_64.AppImage", "Portemon Nitro.app"],
     "args": ["--prepare", "--heartgold={input:heartgold}", "--soulsilver={input:soulsilver}"],
-    "label": "Importing your game"
+    "label": "Importing your game",
+    "keeps_copy": true
   },
   "start": {
     "program": ["Portemon Nitro.exe", "portemon-nitro-linux-x86_64.AppImage", "Portemon Nitro.app"]
@@ -46,6 +47,10 @@
   ],
   "saves": ["{data}/portemon/saves", "{data}/Library/Application Support/portemon/saves"],
   "folders": {
+    "game": [
+      { "path": "{data}/portemon", "if": "{data}/portemon" },
+      { "path": "{data}/Library/Application Support/portemon" }
+    ],
     "saves": [
       { "path": "{data}/portemon/saves", "if": "{data}/portemon" },
       { "path": "{data}/Library/Application Support/portemon/saves" }
