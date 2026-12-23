@@ -1205,6 +1205,19 @@ Schema.OPERATIONS = {
       result = { type = "writable_value", required = true },
     },
   },
+  -- The Battle Tower record milestone (ScrCmd_BattleTowerGetRecordMilestone /
+  -- ScrCmd_BattleTowerClaimRecordMilestone): each writes its tier answer to
+  -- one result variable; claiming records the tier on the frontier owner.
+  battle_tower_milestone_read = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  battle_tower_milestone_claim = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
   -- The saved Game Corner wallet (src/overlay_22.c::ScrCmd_GetCoinAmount,
   -- ScrCmd_GiveCoins, ScrCmd_TakeCoins, ScrCmd_CheckCoinsImmediate,
   -- ScrCmd_CheckGiveCoins, ScrCmd_TakeCoinsVar, ScrCmd_CheckCoinsVar). Every

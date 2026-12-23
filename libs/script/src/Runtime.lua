@@ -4749,6 +4749,24 @@ function HANDLERS.battle_points_check(node, run)
   semanticsFor(run).writeRef(node.result, affordable and 1 or 0, run)
   return Runtime.OUTCOME_CONTINUE
 end
+
+-- The Battle Tower record-milestone capability (src/frontier_field_support.c:
+-- BattleTower_GetRecordMilestone / BattleTower_ClaimRecordMilestone): the
+-- generic runtime knows only these operations, while the streak counter and
+-- claim flags stay with the injected frontier-records owner.
+---@class ScriptBattleTowerMilestoneService
+---@field milestone fun(self: ScriptBattleTowerMilestoneService): integer
+---@field claimMilestone fun(self: ScriptBattleTowerMilestoneService): integer
+function HANDLERS.battle_tower_milestone_read(node, run)
+  local records = requireService(run, "battleTowerMilestone") --[[@as ScriptBattleTowerMilestoneService]]
+  semanticsFor(run).writeRef(node.result, records:milestone(), run)
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.battle_tower_milestone_claim(node, run)
+  local records = requireService(run, "battleTowerMilestone") --[[@as ScriptBattleTowerMilestoneService]]
+  semanticsFor(run).writeRef(node.result, records:claimMilestone(), run)
+  return Runtime.OUTCOME_CONTINUE
+end
 -- The saved Game Corner wallet capability the source coin commands borrow from
 -- the composed field platform: the generic runtime knows only these
 -- operations, while the live balance and its source u16 arithmetic stay with

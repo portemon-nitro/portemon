@@ -797,4 +797,43 @@ function T.a_second_scene_cannot_steal_the_field_from_a_running_one()
   Assert.equal(err.code, "FIELD_LEGEND_SCENE_BUSY")
 end
 
+-- The registration scene's completion must release its claim: the
+-- owning script continues into the game-clear transaction, and the
+-- field is saveable once the scene returned (a settled scene whose
+-- claim lingered would refuse every capture in the Hall of Fame room).
+function T.a_completed_hall_of_fame_scene_releases_the_field_for_save()
+  local foreground = "test.hof_script"
+  local scene = sceneWith({
+    hall_of_fame_machine = {
+      machineModelMemberId = 0,
+      ballPositions = { { offset = { x = 0, y = 0, z = 0 } }, { offset = { x = 1, y = 0, z = 0 } } },
+      models = { { key = "ball" } },
+      placementSound = "SEQ_SE_DP_501",
+      spawnIntervalSourceFrames = 2,
+      ballAnimation = "ball.open",
+      ballAnimationFrameCount = 3,
+    },
+  }, {
+    anchorOf = function()
+      return { x = 10, y = 20, z = 30 }
+    end,
+    foregroundScript = function()
+      return foreground
+    end,
+  })
+  scene:begin("hall_of_fame", { count = 2 })
+  Assert.isTrue(scene:isRunning())
+  Assert.isFalse(scene:isStableForSave(), "a running registration scene owns the field")
+  local status = "wait"
+  local ticks = 1
+  while status ~= "complete" do
+    Assert.isTrue(ticks < 100, "the registration scene settles")
+    status = scene:step()
+    ticks = ticks + 1
+  end
+  foreground = nil
+  Assert.isFalse(scene:isRunning(), "a completed registration scene releases its claim")
+  Assert.isTrue(scene:isStableForSave(), "a completed registration scene leaves the field saveable")
+end
+
 return { metadata = {}, tests = T }

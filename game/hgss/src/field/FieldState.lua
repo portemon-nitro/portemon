@@ -2282,12 +2282,15 @@ end
 -- border paints, and the caller's rows draw inside it. The money box,
 -- the game-corner coin counter, and every other points row share this
 -- one position and frame; the script tile coordinates a box opened at
--- stay snapshot facts, not draw positions.
+-- stay snapshot facts, not draw positions. An explicit origin keeps the
+-- same placement/background scaffolding for the one source window drawn
+-- at its tile position in the classic frame (the savings ledger).
 ---@param resources FieldPresentationResources
 ---@param width integer content width in logical pixels
 ---@param height integer content height in logical pixels
 ---@param drawContent fun(box: { x: integer, y: integer, width: integer, height: integer })
-function FieldState:_drawIndicatorBox(resources, width, height, drawContent)
+---@param origin { x: integer, y: integer, classicFrame: boolean }? explicit draw position overriding the corner anchor
+function FieldState:_drawIndicatorBox(resources, width, height, drawContent, origin)
   local runtime = assert(self.runtime, "field presentation needs its runtime")
   local windowRenderer = resources.windowRenderer
   local textRenderer = resources.textRenderer
@@ -2305,13 +2308,22 @@ function FieldState:_drawIndicatorBox(resources, width, height, drawContent)
   )
   local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
   local insets = ApplicationLayout.applicationFrameInsets()
-  local box = { x = insets.left, y = insets.top, width = width, height = height }
+  local box = {
+    x = origin ~= nil and origin.x or insets.left,
+    y = origin ~= nil and origin.y or insets.top,
+    width = width,
+    height = height,
+  }
   local background = textRenderer:windowBackgroundColor()
   local lg = love.graphics
   LogicalSurface.draw(lg, placement, function()
-    lg.setColor(background[1], background[2], background[3], background[4] or 1)
-    lg.rectangle("fill", box.x, box.y, box.width, box.height)
-    windowRenderer:drawApplicationFrame(box, frameIndex)
+    if origin ~= nil and origin.classicFrame then
+      windowRenderer:drawWindow(box, frameIndex, background)
+    else
+      lg.setColor(background[1], background[2], background[3], background[4] or 1)
+      lg.rectangle("fill", box.x, box.y, box.width, box.height)
+      windowRenderer:drawApplicationFrame(box, frameIndex)
+    end
     drawContent(box)
   end)
 end
@@ -2383,36 +2395,21 @@ function FieldState:_drawSavingsBox(resources)
   if not snapshot.visible then
     return
   end
-  local windowRenderer = resources.windowRenderer
   local textRenderer = resources.textRenderer
-  if windowRenderer == nil or textRenderer == nil then
+  if textRenderer == nil then
     return
   end
   local tileX = assert(snapshot.tileX, "an open savings window carries its source column")
   local tileY = assert(snapshot.tileY, "an open savings window carries its source row")
   local rows = assert(snapshot.rows, "an open savings window carries its two rows")
-  local viewport = assert(runtime.viewport, "field presentation needs its viewport")
-  local placement = assert(
-    runtime:fieldUiPlacement(
-      assert(viewport.referenceFrame, "the savings window draws in the canonical field frame"),
-      NativeDisplay.WIDTH,
-      NativeDisplay.HEIGHT
-    ),
-    "the savings window needs its resolved interface placement"
-  )
-  local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
   local FieldSavingsBox = require("game.hgss.src.field.FieldSavingsBox")
-  local box = { x = tileX * 8, y = tileY * 8, width = FieldSavingsBox.WIDTH, height = FieldSavingsBox.HEIGHT }
-  local background = textRenderer:windowBackgroundColor()
-  local lg = love.graphics
-  LogicalSurface.draw(lg, placement, function()
-    windowRenderer:drawWindow(box, frameIndex, background)
+  self:_drawIndicatorBox(resources, FieldSavingsBox.WIDTH, FieldSavingsBox.HEIGHT, function(box)
     for _, row in ipairs(rows) do
       textRenderer:drawText(row.label, box.x, box.y + row.labelY)
       local textWidth = textRenderer:textWidth(row.text) or 0
       textRenderer:drawText(row.text, box.x + FieldSavingsBox.WIDTH - textWidth, box.y + row.y)
     end
-  end)
+  end, { x = tileX * 8, y = tileY * 8, classicFrame = true })
 end
 
 -- The Mom bank keypad paints the source number-entry display on the lower

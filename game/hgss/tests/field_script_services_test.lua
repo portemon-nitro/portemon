@@ -621,6 +621,31 @@ function T.tests.script_battle_point_slice_saturates_floors_and_records_the_requ
   Assert.equal(flooredStats:revision(), 1, "a zero grant stages no change")
 end
 
+-- The Battle Tower record-milestone commands read and claim tiers against
+-- the frontier-records owner: the read reports the pending tier without
+-- recording it, the claim records it, and the next read moves on.
+function T.tests.script_battle_tower_milestone_slice_reads_and_claims_tiers()
+  local BattleFrontierRecords = require("libs.hgss.src.save.BattleFrontierRecords")
+  local records = BattleFrontierRecords.new()
+  records:record(1, 20)
+  local platform = composeSlice({ battleTowerMilestone = records }, "test.battle_tower_milestone", {
+    { op = "battle_tower_milestone_read", result = "VAR_TEMP_x4001" },
+    { op = "battle_tower_milestone_claim", result = "VAR_TEMP_x4002" },
+    { op = "battle_tower_milestone_read", result = "VAR_TEMP_x4003" },
+  })
+  platform.scheduler:createForeground(
+    assert(platform.composition:effective("test.battle_tower_milestone")),
+    nil,
+    100
+  )
+  platform.scheduler:step(100, nil)
+  local variables = require("libs.assets.src.field.FieldScriptSymbols").variablesByName
+  Assert.equal(platform.worldState:getVar(variables.VAR_TEMP_x4001), 1, "the read reports the pending twenty-win tier")
+  Assert.equal(platform.worldState:getVar(variables.VAR_TEMP_x4002), 1, "the claim returns the tier it recorded")
+  Assert.equal(platform.worldState:getVar(variables.VAR_TEMP_x4003), 0, "nothing waits below fifty wins after claiming")
+  Assert.equal(records:milestone(), 0)
+end
+
 -- The wallet the scripts moved is the wallet the mart transacts on and the
 -- wallet the save record carries; a restored profile answers the same money
 -- check the live one did.

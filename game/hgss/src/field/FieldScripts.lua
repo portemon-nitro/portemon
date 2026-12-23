@@ -521,6 +521,7 @@ end
 ---@field travel table<string, unknown>|nil the durable travel owner for spawn updates (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field gameStats table<string, unknown>|nil the live game-stats owner behind script score events and the Battle Point statistics (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field battlePoints table<string, unknown>|nil the saved Battle Point wallet behind its script commands and window (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field battleTowerMilestone table<string, unknown>|nil the frontier-records owner behind the Battle Tower record-milestone commands (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field athletePoints table<string, unknown>|nil the saved Athlete Point wallet behind the Pokéathlon commands (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field bank table<string, unknown>|nil the script-owned Mom bank host behind the transfer, savings window and balance queries (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field mailbox table<string, unknown>|nil the canonical mailbox behind the Kenya mailbox scan (absent -> the scan answers the party only)
@@ -1107,6 +1108,7 @@ function FieldScripts.new(opts)
       money = moneyService,
       coins = coinsService,
       battlePoints = battlePointsService,
+      battleTowerMilestone = opts.battleTowerMilestone,
       athletePoints = athletePointsService,
       bank = opts.bank,
       npcServices = npcServices,

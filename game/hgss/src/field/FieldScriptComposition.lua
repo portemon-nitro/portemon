@@ -944,6 +944,7 @@ function FieldScriptComposition.compose(runtime, options)
     travel = options.travel,
     gameStats = runtime.gameStats,
     battlePoints = runtime.battlePoints,
+    battleTowerMilestone = runtime.battleFrontierRecords,
     fieldMoves = options.fieldMoves,
     scriptMoveEffects = assert(
       runtime.fieldEffectAssets.effects.script_move_effects,

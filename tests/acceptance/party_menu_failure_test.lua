@@ -619,7 +619,7 @@ function T.tests.v3_record_migrates_through_store_load()
   Assert.equal(loaded.schema, GameSave.SCHEMA, "load exposes the current migrated schema")
   Assert.equal(
     loaded.battleFrontier.schema,
-    "hgss-battle-frontier-records-v1",
+    "hgss-battle-frontier-records-v2",
     "v3 migration initializes the current Frontier bucket"
   )
 

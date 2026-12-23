@@ -2333,6 +2333,12 @@ FieldHandlers[342] = FieldServiceHandlers.moveWarp
 FieldHandlers[242] = FieldServiceHandlers.elevatorCurFloorBox
 FieldHandlers[488] = FieldServiceHandlers.elevatorAnim
 FieldHandlers[522] = FieldServiceHandlers.getCurrentHour
+-- The Battle Tower record-milestone pair and the FLAG_UNK_975 setters ride
+-- the same leaf assignment form for the local-budget reason above.
+FieldHandlers[414] = FieldServiceHandlers.claimBattleTowerRecordMilestone
+FieldHandlers[415] = FieldServiceHandlers.getBattleTowerRecordMilestone
+FieldHandlers[520] = FieldServiceHandlers.setFlagUnk975
+FieldHandlers[521] = FieldServiceHandlers.clearFlagUnk975
 -- The Day Care family rides its own cohesive care leaf for the same budget
 -- reason: the buffer and selector operands are ScriptGetVar reads, the result
 -- and cost operands are output pointers, and the party-selection pair reuses

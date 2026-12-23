@@ -2290,6 +2290,65 @@ T["points window and battle point commands lower to their source operands"] = fu
   Assert.isTrue(report.complete, "the whole points and wallet slice is supported and verified")
 end
 
+-- The Battle Tower record-milestone pair and the FLAG_UNK_975 setters:
+-- each milestone command reads one result pointer, and the flag setters
+-- carry no operands.
+T["battle tower milestone and flag 975 commands lower to their source operands"] = function()
+  local bytes = ScriptFixture.member({
+    scripts = {
+      {
+        offset = 0x20,
+        instructions = {
+          -- 0x20: BattleTowerClaimRecordMilestone(VAR_SPECIAL_x8008) (4)
+          { op = 414, args = { { value = 0x8008, width = 2 } } },
+          -- 0x24: BattleTowerGetRecordMilestone(VAR_0x8000) (4)
+          { op = 415, args = { { value = 0x8000, width = 2 } } },
+          -- 0x28: SetFlagUnk975 (2)
+          { op = 520, args = {} },
+          -- 0x2A: ClearFlagUnk975 (2)
+          { op = 521, args = {} },
+          { op = 2, args = {} },
+        },
+      },
+    },
+  })
+  for _, opcode in ipairs({ 414, 415, 520, 521 }) do
+    Assert.equal(
+      CommandCatalog.classification(opcode),
+      CommandCatalog.CONTINUE,
+      "source command " .. opcode .. " runs in the same tick"
+    )
+    Assert.equal(CommandCatalog.disposition(opcode), "supported", "source command " .. opcode .. " owns its consumer")
+  end
+  local ir = assert(ScriptBinaryDecoder.parseMember(bytes, 843, "synthetic", { msgBank = 543, catalog = CATALOG }))
+  local lowered = SemanticLowering.lowerScript(ir.scripts[0], ir, { stdCatalog = SourceCatalog.catalog() })
+  Assert.equal(#lowered.unsupported, 0, "no milestone or flag command stays unsupported")
+  Assert.deepEqual(lowered.items[1], {
+    op = "battle_tower_milestone_claim",
+    result = { value = "var", id = "VAR_SPECIAL_x8008" },
+    provenance = { offsets = { 0x20 }, opcodes = { 414 } },
+  })
+  Assert.deepEqual(lowered.items[2], {
+    op = "battle_tower_milestone_read",
+    result = { value = "var", id = "VAR_0x8000" },
+    provenance = { offsets = { 0x24 }, opcodes = { 415 } },
+  })
+  Assert.deepEqual(lowered.items[3], {
+    op = "set_flag",
+    flag = "FLAG_UNK_975",
+    provenance = { offsets = { 0x28 }, opcodes = { 520 } },
+  })
+  Assert.deepEqual(lowered.items[4], {
+    op = "clear_flag",
+    flag = "FLAG_UNK_975",
+    provenance = { offsets = { 0x2A }, opcodes = { 521 } },
+  })
+  local steps = Structurer.structure(lowered, 0)
+  local report = Verifier.verifyScript(steps, ir.scripts[0], ir, lowered.omissions)
+  Assert.isTrue(report.ok, report.problems[1] and report.problems[1].message or "reported")
+  Assert.isTrue(report.complete, "the whole milestone slice is supported and verified")
+end
+
 -- The source operand *kind* is the contract for a lowered field command: a
 -- ScriptGetVar operand becomes a variable reference somewhere in the step,
 -- an immediate operand never does. Counting the references proves that

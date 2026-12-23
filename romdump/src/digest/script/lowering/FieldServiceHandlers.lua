@@ -732,6 +732,28 @@ function FieldServiceHandlers.checkBattlePoints(ins)
   }
 end
 
+-- The Battle Tower record-milestone commands
+-- (src/frontier_field_support.c): each reads one result pointer and
+-- returns in the same tick; the streak counter and claim flags stay
+-- with the frontier-records owner at runtime.
+function FieldServiceHandlers.getBattleTowerRecordMilestone(ins)
+  return { op = "battle_tower_milestone_read", result = Operands.varRef(ins.operands[1]) }
+end
+
+function FieldServiceHandlers.claimBattleTowerRecordMilestone(ins)
+  return { op = "battle_tower_milestone_claim", result = Operands.varRef(ins.operands[1]) }
+end
+
+-- ScrCmd_SetFlagUnk975 / ScrCmd_ClearFlagUnk975 take no operands: the
+-- source sets or clears FLAG_UNK_975 and returns FALSE.
+function FieldServiceHandlers.setFlagUnk975(_)
+  return { op = "set_flag", flag = "FLAG_UNK_975" }
+end
+
+function FieldServiceHandlers.clearFlagUnk975(_)
+  return { op = "clear_flag", flag = "FLAG_UNK_975" }
+end
+
 -- The saved Game Corner wallet (src/overlay_22.c): GetCoinAmount reads one
 -- result pointer, GiveCoins/TakeCoins read a ScriptGetVar amount,
 -- CheckCoinsImmediate reads its result pointer then a full u32 word,
