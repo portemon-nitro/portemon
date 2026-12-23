@@ -21,13 +21,13 @@
     }
   ],
   "prepare": {
-    "program": ["Portemon Nitro.exe", "portemon-nitro-linux-x86_64.AppImage", "Portemon Nitro.app"],
+    "program": ["Portemon Nitro.exe", "portemon-nitro-linux-x86_64.AppImage"],
     "args": ["--prepare", "--heartgold={input:heartgold}", "--soulsilver={input:soulsilver}"],
     "label": "Importing your game",
     "keeps_copy": true
   },
   "start": {
-    "program": ["Portemon Nitro.exe", "portemon-nitro-linux-x86_64.AppImage", "Portemon Nitro.app"]
+    "program": ["Portemon Nitro.exe", "portemon-nitro-linux-x86_64.AppImage"]
   },
   "games": [
     {
@@ -51,5 +51,5 @@
     "saves": [{ "path": "{data}/portemon/saves" }]
   },
   "actions": [{ "id": "saves", "label": "Saves", "help": "The saves of both games.", "open": "saves" }],
-  "system": { "macos": { "version": "12.0" }, "linux": { "glibc": "2.35" } }
+  "system": { "linux": { "glibc": "2.35" } }
 }

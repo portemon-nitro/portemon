@@ -1,0 +1,8 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "portemon-nitro/portemon",
+  "start": {
+    "program": ["Portemon Nitro.app"]
+  }
+}
