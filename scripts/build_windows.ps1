@@ -111,6 +111,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $nfd "nfd.dll") -Destination $native
   Copy-Item -LiteralPath (Join-Path $nfd "LICENSE") -Destination $native
   Copy-Item -LiteralPath (Join-Path $repo "LICENSE") -Destination $product
+  Copy-Item -LiteralPath (Join-Path $repo "recomplauncher.json") -Destination $product
 
   $helperSource = Join-Path $repo "scripts/packaging/windows/update_helper.cpp"
   $helperExe = Join-Path $product "portemon-update.exe"

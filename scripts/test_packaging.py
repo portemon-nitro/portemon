@@ -1243,6 +1243,17 @@ class DesktopPackageReplacementContractTest(unittest.TestCase):
             with self.subTest(fragment=required):
                 self.assertIn(required, builder)
 
+    def test_desktop_builders_ship_the_launcher_manifest_outside_the_payload(self) -> None:
+        manifest = json.loads((REPO_ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["prepare"]["program"], manifest["start"]["program"])
+        windows = (REPO_ROOT / "scripts" / "build_windows.ps1").read_text()
+        copied = windows.index('"recomplauncher.json") -Destination $product')
+        self.assertLess(copied, windows.index("install_manifest.py\") build"), "the install inventory must list the manifest")
+        linux = (REPO_ROOT / "scripts" / "build_linux.sh").read_text()
+        self.assertIn('cp recomplauncher.json "$appdir/recomplauncher.json"', linux)
+        macos = (REPO_ROOT / "scripts" / "build_macos.sh").read_text()
+        self.assertIn('cp "$repo/recomplauncher.json" "$release_root/recomplauncher.json"', macos)
+
     def test_linux_builder_keeps_the_single_appimage_product(self) -> None:
         builder = (REPO_ROOT / "scripts" / "build_linux.sh").read_text()
         self.assertIn(".AppImage", builder)

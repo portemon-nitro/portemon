@@ -144,6 +144,7 @@ mkdir -p "$native"
 cp "$nfd/libnfd.so" "$native/libnfd.so"
 cp "$nfd/LICENSE" "$native/LICENSE"
 cp LICENSE "$appdir/LICENSE"
+cp recomplauncher.json "$appdir/recomplauncher.json"
 generated_icon="$stage/portemon.png"
 python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform linux --output "$generated_icon" || {
   echo "build_linux: application icon generation failed" >&2
@@ -218,6 +219,7 @@ mkdir "$stage/verify"
 "$unsquashfs" -no-xattrs -o "$verify_offset" -d "$stage/verify" "$temporary_output" >/dev/null
 cmp "$love_payload" "$stage/verify/game.love"
 cmp "$nfd/libnfd.so" "$stage/verify/app/native/linux/x64/libnfd.so"
+cmp recomplauncher.json "$stage/verify/recomplauncher.json"
 
 smoke_root="$stage/smoke"
 smoke_cwd="$smoke_root/unrelated-cwd"
