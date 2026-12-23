@@ -35,7 +35,6 @@ local function planFor(layout, width, height, pixelScale)
 end
 
 local CARD_TONE = { r = 123, g = 45, b = 67 }
-local RETURN_ICON_SIZE = 20
 
 local INTRO_WIDGETS = {
   "ball_open",
@@ -831,7 +830,7 @@ local function captureFooterFrames(scope)
   end
 end
 
-function T.return_action_paints_only_a_centered_left_facing_icon(scope)
+function T.return_action_paints_the_flipped_pokegear_glyph_on_the_standard_card(scope)
   local globals = {
     { id = "new-game", kind = "new_game" },
     { id = "game-selection", kind = "game_selection" },
@@ -882,36 +881,63 @@ function T.return_action_paints_only_a_centered_left_facing_icon(scope)
       )
     end
     local pixels = scope:own(canvas:newImageData())
-    -- The doorway of the mirrored glyph spans more vertical ink than its
-    -- arrowhead; measure both halves of the actual raster through the
-    -- published placement, never against the source SVG text.
-    local function verticalInk(x0, x1, y0, y1)
-      local top, bottom = nil, nil
-      for y = y0, y1 do
-        for x = x0, x1 do
-          local hostX, hostY = LayoutGeometry.logicalToHost(placement, x, y)
-          local r, g, b, a = pixels:getPixel(hostX, hostY)
-          local face = math.abs(r - 0xFB / 255) < 0.05
-            and math.abs(g - 0xFB / 255) < 0.05
-            and math.abs(b - 0xFB / 255) < 0.05
-          if a > 0.5 and not face then
-            top = math.min(top or y, y)
-            bottom = math.max(bottom or y, y)
-          end
-        end
-      end
-      return top ~= nil and bottom - top + 1 or 0
+    local function pixelAt(x, y)
+      local hostX, hostY = LayoutGeometry.logicalToHost(placement, x, y)
+      return pixels:getPixel(hostX, hostY)
     end
-    local iconX = back.x + math.floor((back.width - RETURN_ICON_SIZE) / 2)
-    local iconY = back.y + math.floor((back.height - RETURN_ICON_SIZE) / 2)
-    local middle = iconX + math.floor(RETURN_ICON_SIZE / 2)
-    local leftInk = verticalInk(iconX, middle, iconY, iconY + RETURN_ICON_SIZE - 1)
-    local rightInk = verticalInk(middle + 1, iconX + RETURN_ICON_SIZE - 1, iconY, iconY + RETURN_ICON_SIZE - 1)
-    Assert.isTrue(leftInk > 0, "the icon must be visible inside Return at scale " .. scale)
-    Assert.isTrue(
-      rightInk > leftInk,
-      "the mirrored glyph's doorway side carries taller ink than its arrowhead side at scale " .. scale
+    local function isDark(x, y)
+      local r, g, b, a = pixelAt(x, y)
+      return a > 0.5 and r < 0.05 and g < 0.05 and b < 0.05
+    end
+    local function isFace(x, y)
+      local r, g, b, a = pixelAt(x, y)
+      return a > 0.5 and math.abs(r - 0xFB / 255) < 0.05 and math.abs(g - 0xFB / 255) < 0.05
+    end
+    Assert.equal(back.width, 48, "Return sits in the wide footer slot at scale " .. scale)
+    Assert.equal(
+      back.height,
+      assert(layout.global.actions["new-game"]).height,
+      "Return shares the footer height at scale " .. scale
     )
+    -- Standard card chrome, focused: face inside, selected rim at the edge.
+    Assert.isTrue(isFace(back.x + 18, back.y + 5), "the Return card face matches the other cards at scale " .. scale)
+    local rimR, rimG = pixelAt(back.x + 1, back.y + 18)
+    Assert.near(rimR, 1, 0.05, "the focused Return card paints the selected rim red at scale " .. scale)
+    Assert.near(rimG, 58 / 255, 0.05, "the focused Return card paints the selected rim green at scale " .. scale)
+    -- The flipped pokegear glyph is native 24x16, centered in the slot:
+    -- tail bars top-left, shaft on the right, arrowhead at the bottom-left.
+    local ix = back.x + math.floor((back.width - 24) / 2)
+    local iy = back.y + math.floor((back.height - 16) / 2)
+    -- Every pixel of the native 24x16 glyph, flipped: tail bars at the
+    -- top-left, shaft on the right, arrowhead stepping to the bottom-left.
+    local glyphRows = {
+      "..##.##.###############.",
+      "..##.##.################",
+      "..##.##.################",
+      ".....................###",
+      ".....................###",
+      ".....................###",
+      ".....................###",
+      ".....................###",
+      ".....................###",
+      ".....##..............###",
+      "....###..............###",
+      "...####..............###",
+      "..#####..............###",
+      ".#######################",
+      "########################",
+      "#######################.",
+    }
+    for row, line in ipairs(glyphRows) do
+      for col = 1, #line do
+        local painted = line:sub(col, col) == "#"
+        Assert.equal(
+          isDark(ix + col - 1, iy + row - 1),
+          painted,
+          "glyph pixel " .. col .. "," .. row .. " at scale " .. scale
+        )
+      end
+    end
   end
   captureFooterFrames(scope)
 end

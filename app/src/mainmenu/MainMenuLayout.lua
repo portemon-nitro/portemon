@@ -19,6 +19,9 @@ local BASE_REGION_GAP = 6
 local BASE_CARD_HEIGHT = 84
 local BASE_CARD_GAP = 6
 local BASE_NEW_GAME_HEIGHT = 36
+-- The Return glyph is native 24 wide; 48 gives it clear face around the
+-- glyph inside the standard card insets. Height stays the footer height.
+local BASE_BACK_WIDTH = 48
 local BASE_OVERFLOW_SIZE = 24
 local BASE_OVERFLOW_INSET = 6
 local BASE_CATALOG_ERROR_HEIGHT = 24
@@ -94,8 +97,9 @@ local function globalActionRects(actions, x, bottom, width, heightAvailable)
     assert(newGame ~= nil, "the Main Menu footer needs its New Game action")
     local cursor = x
     if gameSelection ~= nil then
-      rects[gameSelection.id] = { x = cursor, y = y, width = height, height = height }
-      cursor = cursor + height + BASE_REGION_GAP
+      local backWidth = math.max(1, math.min(BASE_BACK_WIDTH, width))
+      rects[gameSelection.id] = { x = cursor, y = y, width = backWidth, height = height }
+      cursor = cursor + backWidth + BASE_REGION_GAP
     end
     local remaining = math.max(1, width - (cursor - x))
     if pokewalker ~= nil then

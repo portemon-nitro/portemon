@@ -541,7 +541,7 @@ function T.tests.two_action_footer_keeps_exact_edges_and_direct_pointer_activati
     local back = assert(published.layout.global.actions["game-selection"])
     Assert.equal(newGame.y, back.y, "the footer keeps one row at the compact native size")
     Assert.equal(newGame.height, back.height, "the footer keeps one height")
-    Assert.equal(back.width, back.height, "Return is a square at the compact native size")
+    Assert.equal(back.width, 48, "Return is 48 wide at the compact native size")
     Assert.isTrue(back.x + back.width <= newGame.x, "Return sits left of New Game")
     Assert.isTrue(
       published.layout.saves.viewport.y + published.layout.saves.viewport.height <= newGame.y,
@@ -576,7 +576,7 @@ function T.tests.two_action_footer_keeps_exact_edges_and_direct_pointer_activati
     local back = assert(published.layout.global.actions["game-selection"])
     Assert.equal(newGame.y, back.y, "all footer actions stay on one row with saves")
     Assert.equal(walker.y, back.y, "the companion entry shares the footer row with saves")
-    Assert.equal(back.width, back.height, "Return stays square with saves")
+    Assert.equal(back.width, 48, "Return stays 48 wide with saves")
     Assert.isTrue(back.x + back.width <= walker.x, "the companion entry sits right of Return with saves")
     Assert.isTrue(walker.x + walker.width <= newGame.x, "New Game sits right of the companion entry with saves")
     local remembered = published.focusedId

@@ -93,11 +93,6 @@ LAUNCHER_FONT_FILES = (
 
 LAUNCHER_ICON_FILES: tuple[str, ...] = ()
 BOOT_LOGO_FILE = "assets/logo.png"
-MAIN_MENU_ICON_FILES = (
-    "assets/ui/mainmenu/sign-out-left.png",
-    "assets/ui/mainmenu/LICENSE.phosphor.txt",
-)
-MAIN_MENU_ICON_SOURCE = "assets/ui/mainmenu/sign-out.svg"
 INPUT_GLYPH_FILES = (
     "assets/ui/input/tilemap_white_packed.png",
     "assets/ui/input/LICENSE.kenney.txt",
@@ -169,15 +164,12 @@ def make_fixture(root: Path) -> None:
     for relative in FONT_FILES + OBSOLETE_LAUNCHER_FILES + CUSTOM_BRANDING_FILES:
         write_file(root, relative, b"isolated packaging fixture\n")
     write_file(root, BOOT_LOGO_FILE, fixture_png(451, 115))
-    for relative in MAIN_MENU_ICON_FILES:
-        write_file(root, relative, fixture_png(20, 20) if relative.endswith(".png") else b"MIT fixture notice\n")
     for relative in INPUT_GLYPH_FILES:
         write_file(
             root,
             relative,
             fixture_png(544, 384) if relative.endswith(".png") else b"CC0 fixture notice\n",
         )
-    write_file(root, MAIN_MENU_ICON_SOURCE, b"source-only fixture\n")
     for relative in AUDIO_FILES:
         write_file(root, relative, b"TEST FIXTURE; synthetic bytes; not release provenance\n")
     for relative in EXCLUDED_FILES:
@@ -319,7 +311,6 @@ def smoke_payload(payload: Path, listing: Path | None = None) -> None:
             *FONT_FILES,
             *AUDIO_FILES,
             BOOT_LOGO_FILE,
-            *MAIN_MENU_ICON_FILES,
             *INPUT_GLYPH_FILES,
         }
         missing = sorted(required.difference(names))
@@ -1286,11 +1277,9 @@ class PackagingContractTest(unittest.TestCase):
                     + FONT_FILES
                     + AUDIO_FILES
                     + (BOOT_LOGO_FILE,)
-                    + MAIN_MENU_ICON_FILES
                     + INPUT_GLYPH_FILES
                 ):
                     self.assertIn(relative, names)
-                self.assertNotIn(MAIN_MENU_ICON_SOURCE, names, "source artwork is not a runtime member")
                 self.assertEqual(
                     [name for name in names if name.startswith("assets/ui/launcher/icons/")],
                     list(LAUNCHER_ICON_FILES),
@@ -1442,30 +1431,6 @@ class PackagingContractTest(unittest.TestCase):
             self.assertIn(BOOT_LOGO_FILE, result.stderr + result.stdout)
             self.assertEqual(output.read_bytes(), previous_payload)
             self.assertEqual(listing.read_bytes(), previous_listing)
-
-    def test_main_menu_icon_members_are_required_before_publication(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            output = root / "portemon.love"
-            listing = root / "listing.txt"
-            for relative in MAIN_MENU_ICON_FILES:
-                with self.subTest(member=relative):
-                    make_fixture(root)
-                    result = run_packer(root, output, listing)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    with zipfile.ZipFile(output) as archive:
-                        self.assertIn(relative, archive.namelist(), "the licensed icon must join the payload")
-                    previous_payload = output.read_bytes()
-                    previous_listing = listing.read_bytes()
-
-                    (root / relative).unlink()
-
-                    result = run_packer(root, output, listing)
-
-                    self.assertNotEqual(result.returncode, 0, "a missing icon member must fail the build")
-                    self.assertIn(relative, result.stderr + result.stdout)
-                    self.assertEqual(output.read_bytes(), previous_payload)
-                    self.assertEqual(listing.read_bytes(), previous_listing)
 
     def test_missing_source_tree_or_aliased_listing_cannot_publish_a_payload(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
