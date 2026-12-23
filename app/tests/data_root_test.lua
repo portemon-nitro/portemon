@@ -42,50 +42,19 @@ function T.without_the_launcher_variable_nothing_is_moved()
   end
 end
 
--- A data folder of its own on the host, removed afterwards.
----@param fn fun(root: string, sh: fun(command: string): string)
-local function withHostFolder(fn)
-  local function sh(command)
-    local pipe = assert(io.popen(command))
-    local output = pipe:read("*a"):gsub("\n$", "")
-    pipe:close()
-    return output
-  end
-  local root = sh("mktemp -d")
-  assert(root:match("^/.+"), "mktemp -d produced no path")
-  local ok, err = pcall(fn, root, sh)
-  sh(("rm -rf -- '%s'"):format(root))
-  if not ok then
-    error(err, 0)
-  end
-end
-
-function T.the_mac_save_parent_leads_back_to_the_data_folder_even_after_a_move()
-  withHostFolder(function(root, sh)
-    local before, after = root .. "/before", root .. "/after it moved"
-    DataRoot.linkApplicationSupport(before)
-    DataRoot.linkApplicationSupport(before)
-    Assert.equal(sh(("readlink '%s/Library/Application Support'"):format(before)), "..")
-
-    assert(os.rename(before, after))
-    DataRoot.linkApplicationSupport(after)
-    sh(("mkdir '%s/Library/Application Support/portemon'"):format(after))
-    Assert.equal(sh(("ls '%s'"):format(after)), "Library\nportemon")
-  end)
-end
-
-function T.anything_else_in_place_of_the_mac_link_stops_the_start_and_stays()
-  for _, make in ipairs({ "mkdir '%s'", "touch '%s'", "ln -s ../.. '%s'", "ln -s . '%s'" }) do
-    withHostFolder(function(root, sh)
-      local link = root .. "/Library/Application Support"
-      sh(("mkdir '%s/Library'"):format(root))
-      sh(make:format(link))
-      local before = sh(("ls -ld '%s'"):format(link))
-      local ok, err = pcall(DataRoot.linkApplicationSupport, root)
-      Assert.isFalse(ok)
-      Assert.notNil(tostring(err):find("something else is there", 1, true))
-      Assert.equal(sh(("ls -ld '%s'"):format(link)), before)
-    end)
+function T.a_platform_whose_save_directory_cannot_move_is_left_alone()
+  local savedGetenv, savedOs = os.getenv, jit.os
+  for _, platform in ipairs({ "OSX", "BSD", "Other" }) do
+    local home = savedGetenv("HOME")
+    os.getenv = function(name)
+      return name == "RECOMPLAUNCHER_DATA" and "/data" or savedGetenv(name)
+    end
+    jit.os = platform
+    local ok, restart = pcall(DataRoot.redirect)
+    os.getenv, jit.os = savedGetenv, savedOs
+    Assert.isTrue(ok, tostring(restart))
+    Assert.isFalse(restart)
+    Assert.equal(os.getenv("HOME"), home)
   end
 end
 
