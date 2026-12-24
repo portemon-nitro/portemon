@@ -4537,7 +4537,11 @@ local function paintGauges(graphics, playerArt, enemyArt, view)
   end
   if playerArt ~= nil then
     local playerFamily = assert(families.player, "the battle view carries the player gauge family")
-    for index = 0, 5 do
+    -- BattleInput_EnableBallGauge enables one gauge sprite in a
+    -- bug-contest battle (maxGauge 1) and six otherwise; the hidden
+    -- contest slots never paint their absent cells.
+    local playerSlots = view.battleKind == "bug-contest" and 1 or 6
+    for index = 0, playerSlots - 1 do
       local status = ownBalls[index + 1]
       if type(status) ~= "number" or status % 1 ~= 0 or status < 0 or status > 3 then
         status = 0
@@ -6004,25 +6008,34 @@ local function drawInteraction(resources, view, content, placement)
       drawControls(resources, menuView, layout, regions)
       -- The contest command surface carries its frozen held facts at
       -- the source anchors (BattleInput_CreateMainMenuObject for the
-      -- bug-contest type): the retained icon at (120, 8), gender and
-      -- level text at y 16, and the remaining-balls text at (224, 16).
-      -- Without a held catch only the ball counter paints.
+      -- bug-contest type): the retained icon sprite centered at
+      -- (120, 8), gender and level text at y 16, and the
+      -- remaining-balls text at (224, 16). The texts print in source
+      -- font 0 at palette bank 3 (male 12/13, female 14/15, level and
+      -- balls 9/8, background 0), exactly like the source
+      -- BattleInput_CreateTextObject calls. Without a held catch only
+      -- the ball counter paints.
       if view.battleKind == "bug-contest" and layout == "command" then
         local held = view.contestHeld --[[@as table<string, unknown>?]]
         if type(held) == "table" then
           local icon = assets:drawable("battle:icon:" .. tostring(held.iconKey) .. ":frame:1")
           if icon ~= nil then
-            drawArtwork(graphics, icon, nil, 120, 8)
+            -- BattleInput_SetBugContestPokemonIcon centers the
+            -- 32-pixel icon sprite on (120, 8): the cell pivot sits
+            -- sixteen pixels inside its top-left.
+            drawArtwork(graphics, icon, nil, 104, -8)
           end
           if type(view.contestGenderText) == "string" and view.contestGenderText ~= "" then
-            drawRoleText(text, "menu", view.contestGenderText, 136, 16)
+            local genderPalette = held.gender == "female" and sourcePalette(view, "menu", 3, 14, 15, 0)
+              or sourcePalette(view, "menu", 3, 12, 13, 0)
+            drawRoleText(text, "hud", view.contestGenderText, 136, 16, genderPalette)
           end
           if type(view.contestLevelText) == "string" and view.contestLevelText ~= "" then
-            drawRoleText(text, "menu", view.contestLevelText, 144, 16)
+            drawRoleText(text, "hud", view.contestLevelText, 144, 16, sourcePalette(view, "menu", 3, 9, 8, 0))
           end
         end
         if type(view.contestRemainingText) == "string" and view.contestRemainingText ~= "" then
-          drawRoleText(text, "menu", view.contestRemainingText, 224, 16)
+          drawRoleText(text, "hud", view.contestRemainingText, 224, 16, sourcePalette(view, "menu", 3, 9, 8, 0))
         end
         -- The bug net and sport ball ride the same source surface
         -- (BattleInput_CreateBugContestGraphics): each staged frame
