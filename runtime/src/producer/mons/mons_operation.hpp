@@ -85,17 +85,5 @@ valid_mon_portrait_visual_configuration(const MonPortraitVisualOperation& config
 [[nodiscard]] bool
 valid_mon_indexed_portrait_configuration(const MonIndexedPortraitOperation& configuration);
 [[nodiscard]] bool valid_mon_page_pack_configuration(const MonPagePackOperation& configuration);
-void hash_mon_catalog_configuration(codec::Sha256& producer_context,
-                                    const MonCatalogOperation& configuration);
-void hash_mon_layout_configuration(codec::Sha256& producer_context,
-                                   const MonLayoutOperation& configuration);
-void hash_mon_icon_visual_configuration(codec::Sha256& producer_context,
-                                        const MonIconVisualOperation& configuration);
-void hash_mon_portrait_visual_configuration(codec::Sha256& producer_context,
-                                            const MonPortraitVisualOperation& configuration);
-void hash_mon_indexed_portrait_configuration(codec::Sha256& producer_context,
-                                             const MonIndexedPortraitOperation& configuration);
-void hash_mon_page_pack_configuration(codec::Sha256& producer_context,
-                                      const MonPagePackOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

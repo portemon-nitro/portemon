@@ -18,8 +18,7 @@ void push_audio_summary_metadata(lua_State* state, const producer::AudioSummaryR
     lua_createtable(state, 0, 2);
     const int result = lua_gettop(state);
     push_string_field(state, result, "marker", summary.marker);
-    push_id_sequence(state, summary.covered_bank_ids);
-    lua_setfield(state, result, "coveredBankIds");
+    set_field(state, result, "coveredBankIds", summary.covered_bank_ids);
     return;
 }
 

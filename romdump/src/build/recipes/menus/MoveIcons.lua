@@ -6,7 +6,6 @@ local MoveIconAssetSchema = require("libs.assets.src.MoveIconAssetSchema")
 local MoveIconSources = require("romdump.src.config.MoveIconSources")
 local MonSources = require("romdump.src.config.MonSources")
 
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 
 -- Move-icons recipe: Lua-owned composition over generic operations. One
 -- cell leaf per semantic icon renders the shared animation frame cell
@@ -168,9 +167,9 @@ local function buildMoveIconsFinalize(results, romSha1)
   local marker = MoveIconCache.marker(romSha1, dependencyHash)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = MoveIconCache.referencedPaths(manifest),
   }

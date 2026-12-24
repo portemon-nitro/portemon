@@ -1,7 +1,6 @@
 #include "runtime/src/producer/scheduler.hpp"
 
 #include <algorithm>
-#include <new>
 #include <utility>
 
 namespace portemon::runtime::producer {
@@ -17,12 +16,8 @@ void Scheduler::swap(Scheduler& other) noexcept {
     required_.swap(other.required_);
     near_.swap(other.near_);
     sweep_.swap(other.sweep_);
-    std::swap(next_sequence_, other.next_sequence_);
-    std::swap(next_attempt_, other.next_attempt_);
     std::swap(queued_count_, other.queued_count_);
     std::swap(running_count_, other.running_count_);
-    std::swap(loading_, other.loading_);
-    std::swap(wake_failed_, other.wake_failed_);
     std::swap(stopped_, other.stopped_);
 }
 
@@ -38,28 +33,7 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
                 invalid("job definition conflicts with registration"));
         }
     }
-    // Mutate live with a rollback log instead of staging whole-map
-    // copies per request: on allocation failure the appended queue
-    // entries truncate, inserted records erase, promoted urgencies
-    // restore, and the sequence counter rewinds.
-    const std::size_t required_size = required_.size();
-    const std::size_t near_size = near_.size();
-    const std::size_t sweep_size = sweep_.size();
-    const std::uint64_t sequence_before = next_sequence_;
-    std::vector<JobRef> inserted;
-    std::vector<std::pair<JobRef, Urgency>> promoted;
-    // Erase one reverse edge plus its (now possibly empty) index entry.
-    // Never allocates, so it is safe on every rollback path.
-    const auto remove_edge = [this](const JobRef& dependency, const JobRef& ref) noexcept {
-        const auto dependents = dependents_.find(dependency);
-        if (dependents == dependents_.end())
-            return;
-        auto& list = dependents->second;
-        list.erase(std::remove(list.begin(), list.end(), ref), list.end());
-        if (list.empty())
-            dependents_.erase(dependents);
-    };
-    const auto push_ready = [this](const JobRef& ref, Urgency urgency) {
+    const auto push_ready = [this](const JobRef& ref, Urgency urgency, JobSize size) {
         switch (urgency) {
         case Urgency::required:
             required_.push_back(ref);
@@ -67,76 +41,52 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
         case Urgency::near:
             near_.push_back(ref);
             break;
-        case Urgency::sweep:
-            sweep_.push_back(ref);
+        case Urgency::sweep: {
+            std::size_t insert_at = sweep_.size();
+            for (std::size_t index = 0; index < sweep_.size(); ++index) {
+                const auto found = jobs_.find(sweep_[index]);
+                if (found == jobs_.end() || found->second.state != State::queued ||
+                    found->second.job.urgency != Urgency::sweep ||
+                    found->second.pending_deps != 0) {
+                    continue;
+                }
+                if (found->second.job.size > size) {
+                    insert_at = index;
+                    break;
+                }
+            }
+            sweep_.insert(sweep_.begin() + static_cast<std::ptrdiff_t>(insert_at), ref);
             break;
         }
+        }
     };
-    try {
-        inserted.reserve(jobs.size());
-        promoted.reserve(jobs.size());
-        for (ScheduledJob& job : jobs) {
-            const auto existing = jobs_.find(job.definition.ref);
-            if (existing != jobs_.end()) {
-                if (existing->second.state == State::queued &&
-                    job.urgency > existing->second.job.urgency) {
-                    promoted.emplace_back(job.definition.ref, existing->second.job.urgency);
-                    existing->second.job.urgency = job.urgency;
-                    if (existing->second.pending_deps == 0)
-                        push_ready(job.definition.ref, job.urgency);
-                }
-                continue;
+    for (ScheduledJob& job : jobs) {
+        const auto existing = jobs_.find(job.definition.ref);
+        if (existing != jobs_.end()) {
+            if (existing->second.state == State::queued &&
+                job.urgency > existing->second.job.urgency) {
+                existing->second.job.urgency = job.urgency;
+                if (existing->second.pending_deps == 0)
+                    push_ready(job.definition.ref, job.urgency, existing->second.job.size);
             }
-            const JobRef ref = job.definition.ref;
-            const Urgency urgency = job.urgency;
-            std::size_t pending_deps = 0;
-            for (const JobRef& dependency : job.definition.depends) {
-                const auto dep = jobs_.find(dependency);
-                if (dep == jobs_.end() || dep->second.state != State::succeeded)
-                    ++pending_deps;
-            }
-            Record record{std::move(job), next_sequence_++, State::queued, pending_deps};
-            const std::vector<JobRef> depends = record.job.definition.depends;
-            // Log the insertion before any further allocation can
-            // throw, so rollback always knows to erase this record.
-            // Edge construction and record insertion are one staged
-            // step: a failure in either removes exactly the edges
-            // this attempt added, even when the record never landed.
-            inserted.push_back(ref);
-            try {
-                for (const JobRef& dependency : depends)
-                    dependents_[dependency].push_back(ref);
-                jobs_.emplace(ref, std::move(record));
-                ++queued_count_;
-            } catch (...) {
-                for (const JobRef& dependency : depends)
-                    remove_edge(dependency, ref);
-                throw;
-            }
-            if (pending_deps == 0)
-                push_ready(ref, urgency);
+            continue;
         }
-    } catch (const std::bad_alloc&) {
-        required_.resize(required_size);
-        near_.resize(near_size);
-        sweep_.resize(sweep_size);
-        for (const auto& [ref, urgency] : promoted) {
-            if (auto found = jobs_.find(ref); found != jobs_.end())
-                found->second.job.urgency = urgency;
+        const JobRef ref = job.definition.ref;
+        const Urgency urgency = job.urgency;
+        const JobSize size = job.size;
+        std::size_t pending_deps = 0;
+        for (const JobRef& dependency : job.definition.depends) {
+            const auto dep = jobs_.find(dependency);
+            if (dep == jobs_.end() || dep->second.state != State::succeeded)
+                ++pending_deps;
         }
-        for (const JobRef& ref : inserted) {
-            const auto found = jobs_.find(ref);
-            if (found != jobs_.end()) {
-                for (const JobRef& dependency : found->second.job.definition.depends)
-                    remove_edge(dependency, ref);
-                jobs_.erase(found);
-                if (queued_count_ != 0)
-                    --queued_count_;
-            }
-        }
-        next_sequence_ = sequence_before;
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::allocation_failed, "could not stage scheduler admission"});
+        Record record{std::move(job), State::queued, pending_deps};
+        for (const JobRef& dependency : record.job.definition.depends)
+            dependents_[dependency].push_back(ref);
+        jobs_.emplace(ref, std::move(record));
+        ++queued_count_;
+        if (pending_deps == 0)
+            push_ready(ref, urgency, size);
     }
     return Result<std::monostate>::success();
 }
@@ -178,42 +128,25 @@ Result<std::monostate> Scheduler::promote(const std::vector<JobRef>& roots, Urge
             return Result<std::monostate>::failure(invalid("cannot promote an unknown job"));
         }
     }
-    const std::size_t required_size = required_.size();
-    const std::size_t near_size = near_.size();
-    const std::size_t sweep_size = sweep_.size();
-    std::vector<std::pair<JobRef, Urgency>> promoted;
-    try {
-        for (const JobRef& ref : roots) {
-            Record& record = jobs_.at(ref);
-            if (record.state != State::queued || urgency <= record.job.urgency) {
-                continue;
-            }
-            promoted.emplace_back(ref, record.job.urgency);
-            record.job.urgency = urgency;
-            if (record.pending_deps == 0) {
-                switch (urgency) {
-                case Urgency::required:
-                    required_.push_back(ref);
-                    break;
-                case Urgency::near:
-                    near_.push_back(ref);
-                    break;
-                case Urgency::sweep:
-                    sweep_.push_back(ref);
-                    break;
-                }
+    for (const JobRef& ref : roots) {
+        Record& record = jobs_.at(ref);
+        if (record.state != State::queued || urgency <= record.job.urgency) {
+            continue;
+        }
+        record.job.urgency = urgency;
+        if (record.pending_deps == 0) {
+            switch (urgency) {
+            case Urgency::required:
+                required_.push_back(ref);
+                break;
+            case Urgency::near:
+                near_.push_back(ref);
+                break;
+            case Urgency::sweep:
+                sweep_.push_back(ref);
+                break;
             }
         }
-    } catch (const std::bad_alloc&) {
-        required_.resize(required_size);
-        near_.resize(near_size);
-        sweep_.resize(sweep_size);
-        for (const auto& [ref, old_urgency] : promoted) {
-            if (auto found = jobs_.find(ref); found != jobs_.end())
-                found->second.job.urgency = old_urgency;
-        }
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::allocation_failed, "could not promote scheduled jobs"});
     }
     return Result<std::monostate>::success();
 }
@@ -237,70 +170,35 @@ std::optional<StartedJob> Scheduler::admit(std::size_t capacity) {
     if (stopped_ || running_count_ >= capacity) {
         return std::nullopt;
     }
-    // Every StartedJob copy is staged before any queue or state
-    // mutation: an allocation failure there leaves admission exactly
-    // as it was, discoverable again on the next attempt.
-    try {
-        // Ready queues hold only jobs whose dependencies have succeeded
-        // (pushed exactly when their pending count reaches zero), so each
-        // admission is a bounded front-pop with stale-entry skipping for
-        // retracted or urgency-promoted refs.
-        const auto take = [this](std::deque<JobRef>& queue,
-                                 Urgency urgency) -> std::optional<StartedJob> {
-            while (!queue.empty()) {
-                const JobRef& front = queue.front();
-                const auto found = jobs_.find(front);
-                if (found == jobs_.end() || found->second.state != State::queued ||
-                    found->second.job.urgency != urgency || found->second.pending_deps != 0) {
-                    queue.pop_front();
-                    continue;
-                }
-                StartedJob started{found->first, next_attempt_};
+    // Ready queues hold only jobs whose dependencies have succeeded
+    // (pushed exactly when their pending count reaches zero), so each
+    // admission is a bounded front-pop with stale-entry skipping for
+    // retracted or urgency-promoted refs.
+    const auto take = [this](std::deque<JobRef>& queue,
+                             Urgency urgency) -> std::optional<StartedJob> {
+        while (!queue.empty()) {
+            const JobRef& front = queue.front();
+            const auto found = jobs_.find(front);
+            if (found == jobs_.end() || found->second.state != State::queued ||
+                found->second.job.urgency != urgency || found->second.pending_deps != 0) {
                 queue.pop_front();
-                found->second.state = State::running;
-                if (queued_count_ != 0)
-                    --queued_count_;
-                ++running_count_;
-                ++next_attempt_;
-                return started;
+                continue;
             }
-            return std::nullopt;
-        };
-        if (auto start = take(required_, Urgency::required))
-            return start;
-        if (auto start = take(near_, Urgency::near))
-            return start;
-        if (auto start = take(sweep_, Urgency::sweep))
-            return start;
-        if (wake_failed_) {
-            // Recovery stays armed until a scan finds no ready job:
-            // several pushes may have failed, and the missed jobs are
-            // recovered one per admission in urgency order.
-            Record* best = nullptr;
-            const JobRef* best_ref = nullptr;
-            for (auto& [ref, record] : jobs_) {
-                if (record.state == State::queued && record.pending_deps == 0 &&
-                    (best == nullptr || record.job.urgency > best->job.urgency)) {
-                    best = &record;
-                    best_ref = &ref;
-                }
-            }
-            if (best == nullptr) {
-                wake_failed_ = false;
-            } else {
-                StartedJob started{*best_ref, next_attempt_};
-                best->state = State::running;
-                if (queued_count_ != 0)
-                    --queued_count_;
-                ++running_count_;
-                ++next_attempt_;
-                return started;
-            }
+            StartedJob started{found->first};
+            queue.pop_front();
+            found->second.state = State::running;
+            if (queued_count_ != 0)
+                --queued_count_;
+            ++running_count_;
+            return started;
         }
-    } catch (const std::bad_alloc&) {
         return std::nullopt;
-    }
-    return std::nullopt;
+    };
+    if (auto start = take(required_, Urgency::required))
+        return start;
+    if (auto start = take(near_, Urgency::near))
+        return start;
+    return take(sweep_, Urgency::sweep);
 }
 
 Result<std::monostate> Scheduler::finish(const JobRef& ref, Result<PreparedArtifact> result) {
@@ -311,18 +209,11 @@ Result<std::monostate> Scheduler::finish(const JobRef& ref, Result<PreparedArtif
     if (result && result.value().job != ref) {
         return Result<std::monostate>::failure(invalid("job completion identity does not match"));
     }
-    found->second.job.source.reset();
     found->second.state = result ? State::succeeded : State::failed;
     if (running_count_ != 0)
         --running_count_;
     if (result) {
-        // Wake dependents whose last pending dependency this was, in
-        // two phases so a readiness-push allocation failure can never
-        // strand a counter: first decrement every dependent (map
-        // finds only, no allocation), then push each newly ready
-        // dependent onto its queue. A failed push flags wake_failed_
-        // and admission recovers that job from its zero count, while
-        // later dependents are still pushed normally.
+        // Wake dependents whose last pending dependency this was.
         const auto dependents = dependents_.find(ref);
         if (dependents != dependents_.end()) {
             for (const JobRef& dependent_ref : dependents->second) {
@@ -339,33 +230,66 @@ Result<std::monostate> Scheduler::finish(const JobRef& ref, Result<PreparedArtif
                     dependent->second.pending_deps != 0) {
                     continue;
                 }
-                try {
-                    switch (dependent->second.job.urgency) {
-                    case Urgency::required:
-                        required_.push_back(dependent_ref);
-                        break;
-                    case Urgency::near:
-                        near_.push_back(dependent_ref);
-                        break;
-                    case Urgency::sweep:
-                        sweep_.push_back(dependent_ref);
-                        break;
+                switch (dependent->second.job.urgency) {
+                case Urgency::required:
+                    required_.push_back(dependent_ref);
+                    break;
+                case Urgency::near:
+                    near_.push_back(dependent_ref);
+                    break;
+                case Urgency::sweep: {
+                    const JobSize size = dependent->second.job.size;
+                    std::size_t insert_at = sweep_.size();
+                    for (std::size_t index = 0; index < sweep_.size(); ++index) {
+                        const auto entry = jobs_.find(sweep_[index]);
+                        if (entry == jobs_.end() || entry->second.state != State::queued ||
+                            entry->second.job.urgency != Urgency::sweep ||
+                            entry->second.pending_deps != 0) {
+                            continue;
+                        }
+                        if (entry->second.job.size > size) {
+                            insert_at = index;
+                            break;
+                        }
                     }
-                } catch (const std::bad_alloc&) {
-                    wake_failed_ = true;
+                    sweep_.insert(sweep_.begin() + static_cast<std::ptrdiff_t>(insert_at),
+                                  dependent_ref);
+                    break;
+                }
                 }
             }
+        }
+    } else {
+        // Dependents of a failed job can never run: fail them (and
+        // their transitive dependents) now instead of leaving them
+        // queued for the life of the session.
+        std::vector<JobRef> pending;
+        const auto collect = [this, &pending](const JobRef& dependency) {
+            const auto dependents = dependents_.find(dependency);
+            if (dependents == dependents_.end())
+                return;
+            for (const JobRef& dependent_ref : dependents->second)
+                pending.push_back(dependent_ref);
+        };
+        collect(ref);
+        while (!pending.empty()) {
+            const JobRef dependent_ref = std::move(pending.back());
+            pending.pop_back();
+            const auto dependent = jobs_.find(dependent_ref);
+            if (dependent == jobs_.end() || dependent->second.state != State::queued)
+                continue;
+            dependent->second.state = State::failed;
+            if (queued_count_ != 0)
+                --queued_count_;
+            collect(dependent_ref);
         }
     }
     return Result<std::monostate>::success();
 }
 
-void Scheduler::set_loading(bool loading) noexcept { loading_ = loading; }
-
-void Scheduler::cancel_epoch(std::uint64_t epoch) noexcept {
+void Scheduler::cancel_epoch(std::uint64_t) noexcept {
     for (auto& [_, record] : jobs_) {
-        if (record.job.epoch.value == epoch && record.state == State::queued) {
-            record.job.source.reset();
+        if (record.state == State::queued) {
             record.state = State::failed;
             if (queued_count_ != 0)
                 --queued_count_;
@@ -375,7 +299,7 @@ void Scheduler::cancel_epoch(std::uint64_t epoch) noexcept {
 
 Result<std::monostate> Scheduler::shutdown() {
     for (const auto& [_, record] : jobs_) {
-        if (record.state == State::running || record.state == State::prepared) {
+        if (record.state == State::running) {
             return Result<std::monostate>::failure(
                 Error{ErrorCode::terminal, "scheduler still owns active work"});
         }
@@ -390,7 +314,7 @@ SchedulerStatistics Scheduler::statistics() const noexcept {
     SchedulerStatistics result;
     result.queued = queued_count_;
     result.running = running_count_;
-    result.occupied = result.running + result.prepared;
+    result.occupied = result.running;
     return result;
 }
 

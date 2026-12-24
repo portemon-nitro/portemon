@@ -6,7 +6,6 @@ local PokegearSources = require("romdump.src.config.PokegearSources")
 local PokegearPhoneScriptSources = require("romdump.src.config.PokegearPhoneScriptSources")
 local PokegearRegionMap = require("romdump.src.build.recipes.support.PokegearRegionMap")
 
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martScreenLayer = require("romdump.src.build.recipes.menus.Mart").martScreenLayer
 
@@ -1098,9 +1097,9 @@ local function buildPokegearFinalize(results, romSha1, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

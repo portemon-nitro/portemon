@@ -1,4 +1,9 @@
 // Immutable cuts and bounded streaming of a generation snapshot.
+//
+// The archive carries a small binary index (cache-index.bin), one
+// member holding every job result as its own packed block
+// (results.bin), then the asset file members. Results stay packed
+// until a fact decodes its block on first use.
 #pragma once
 
 #include "runtime/src/error.hpp"
@@ -41,8 +46,10 @@ class SnapshotCursor final : public producer::ByteStream {
 
   private:
     enum class Stage : std::uint8_t {
-        manifest_header,
-        manifest_body,
+        index_header,
+        index_body,
+        results_header,
+        results_body,
         entry_header,
         entry_body,
         central_directory,
@@ -53,7 +60,10 @@ class SnapshotCursor final : public producer::ByteStream {
                                                             std::size_t maximum_bytes);
 
     SnapshotCut cut_;
-    std::string manifest_;
+    std::vector<StoreEntry> sorted_entries_;
+    std::vector<std::shared_ptr<const ArtifactFact>> sorted_facts_;
+    std::vector<std::byte> index_;
+    ImmutableBuffer results_;
     std::vector<std::uint32_t> local_offsets_;
     std::vector<std::byte> central_directory_;
     ImmutableBuffer pending_;
@@ -62,10 +72,9 @@ class SnapshotCursor final : public producer::ByteStream {
     std::size_t member_index_ = 0;
     std::size_t body_offset_ = 0;
     std::uint64_t archive_offset_ = 0;
-    Stage stage_ = Stage::manifest_header;
+    Stage stage_ = Stage::index_header;
     std::shared_ptr<ByteAccounting> accounting_;
     std::uint64_t extra_capacity_ = 0;
-    std::size_t retained_capacity_ = 0;
     [[nodiscard]] bool charge_extra(std::size_t capacity) noexcept;
     [[nodiscard]] bool charge_stream_capacity() noexcept;
 };

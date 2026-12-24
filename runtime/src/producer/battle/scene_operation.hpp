@@ -23,7 +23,5 @@ validate_battle_scene_result_paths(const BattleSceneResult& result,
 execute_battle_scene(const BattleSceneOperation& scene_operation,
                      OperationExecutionContext context);
 [[nodiscard]] bool valid_battle_scene_configuration(const BattleSceneOperation& configuration);
-void hash_battle_scene_configuration(codec::Sha256& producer_context,
-                                     const BattleSceneOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

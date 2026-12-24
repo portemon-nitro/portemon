@@ -176,6 +176,9 @@ local function driveDurable(coordinator)
     return nil
   end
   local target = initial.revision or 0
+  if initial.durableRevision ~= nil and initial.durableRevision >= target then
+    return target
+  end
   coordinator.session:flush()
   local deadline = love.timer.getTime() + COMPLETE_PUMP_DEADLINE_SECONDS
   while true do

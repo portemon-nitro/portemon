@@ -29,14 +29,10 @@ struct ManagedArchiveBytes final {
 Result<storage::ImmutableBuffer>
 seal_bytes(std::span<const std::byte> bytes,
            const std::shared_ptr<storage::ByteAccounting>& accounting) {
-    auto builder =
-        storage::BufferBuilder::create(bytes.size(), accounting, storage::ByteCategory::prepared);
-    if (!builder)
-        return Result<storage::ImmutableBuffer>::failure(builder.error());
-    auto appended = builder.value().append(bytes);
-    if (!appended)
-        return Result<storage::ImmutableBuffer>::failure(appended.error());
-    return std::move(builder).value().seal();
+    PORTEMON_TRY(builder, storage::BufferBuilder::create(bytes.size(), accounting,
+                                                         storage::ByteCategory::prepared));
+    PORTEMON_TRY(_, builder.append(bytes));
+    return std::move(builder).seal();
 }
 
 Result<ManagedArchiveBytes>
@@ -64,15 +60,10 @@ make_managed_archive_bytes(storage::ImmutableBuffer source, const std::string& m
     if (total_size > std::numeric_limits<std::uint32_t>::max())
         return Result<ManagedArchiveBytes>::failure(
             Error{ErrorCode::out_of_range, "managed ZIP exceeds Zip32 size limits"});
-    auto prefix_buffer = seal_bytes(prefix, accounting);
-    if (!prefix_buffer)
-        return Result<ManagedArchiveBytes>::failure(prefix_buffer.error());
-    auto suffix_buffer = seal_bytes(suffix, accounting);
-    if (!suffix_buffer)
-        return Result<ManagedArchiveBytes>::failure(suffix_buffer.error());
-    return Result<ManagedArchiveBytes>::success(
-        ManagedArchiveBytes{std::move(prefix_buffer).value(), std::move(source),
-                            std::move(suffix_buffer).value(), total_size});
+    PORTEMON_TRY(prefix_buffer, seal_bytes(prefix, accounting));
+    PORTEMON_TRY(suffix_buffer, seal_bytes(suffix, accounting));
+    return Result<ManagedArchiveBytes>::success(ManagedArchiveBytes{
+        std::move(prefix_buffer), std::move(source), std::move(suffix_buffer), total_size});
 }
 
 class ManagedArchiveStream final : public ByteStream {
@@ -136,14 +127,16 @@ void configure_icon_encoding(const std::shared_ptr<rom::SourceAdmissionState>& s
                              const std::shared_ptr<HostIoCoordinator>& coordinator,
                              std::uint64_t ticket) {
     std::weak_ptr<rom::SourceAdmissionState> weak_state = state;
-    state->encode_icon = [weak_state, host, coordinator,
-                          ticket](std::array<std::byte, 4096> rgba8) {
-        auto finish = [weak_state, coordinator, ticket](IoCompletion completion) {
-            coordinator->unregister_intake(ticket);
+    std::weak_ptr<HostIoCoordinator> weak_coordinator = coordinator;
+    state->encode_icon = [weak_state, host, weak_coordinator,
+                          ticket](storage::ImmutableBuffer rgba8) {
+        auto finish = [weak_state, weak_coordinator, ticket](IoCompletion completion) {
+            if (auto live_coordinator = weak_coordinator.lock())
+                live_coordinator->unregister_intake(ticket);
             auto admission = weak_state.lock();
             if (!admission)
                 return;
-            const auto* encoded = std::get_if<EncodeIconPngCompletion>(&completion);
+            auto* encoded = std::get_if<EncodeIconPngCompletion>(&completion);
             std::lock_guard lock(admission->mutex);
             if (admission->cancellation_requested) {
                 admission->verified.reset();
@@ -164,7 +157,19 @@ void configure_icon_encoding(const std::shared_ptr<rom::SourceAdmissionState>& s
                 admission->progress = 1.0;
             }
         };
-        auto registered = coordinator->register_intake(ticket, std::move(finish));
+        auto live_coordinator = weak_coordinator.lock();
+        if (!live_coordinator) {
+            if (auto current = weak_state.lock()) {
+                std::lock_guard lock(current->mutex);
+                current->icon_error = Error{ErrorCode::closed, "host coordinator is shut down"};
+                current->icon_ready = true;
+                current->state = "verified";
+                current->stage = "verified";
+                current->progress = 1.0;
+            }
+            return;
+        }
+        auto registered = live_coordinator->register_intake(ticket, std::move(finish));
         if (!registered) {
             if (auto current = weak_state.lock()) {
                 std::lock_guard lock(current->mutex);
@@ -176,9 +181,10 @@ void configure_icon_encoding(const std::shared_ptr<rom::SourceAdmissionState>& s
             }
             return;
         }
-        auto submitted = host->submit(EncodeIconPng{IntakeTicket{ticket}, rgba8});
+        auto submitted =
+            host->submit(host->next_token(), EncodeIconPng{IntakeTicket{ticket}, rgba8});
         if (!submitted) {
-            coordinator->unregister_intake(ticket);
+            live_coordinator->unregister_intake(ticket);
             if (auto current = weak_state.lock()) {
                 std::lock_guard lock(current->mutex);
                 if (current->cancellation_requested) {
@@ -242,7 +248,8 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
     }
 
     Result<std::monostate> start() {
-        auto submitted = host_->submit(OpenRead{IntakeTicket{ticket_}, std::move(input_)});
+        auto submitted =
+            host_->submit(host_->next_token(), OpenRead{IntakeTicket{ticket_}, std::move(input_)});
         if (!submitted)
             return Result<std::monostate>::failure(submitted.error());
         return Result<std::monostate>::success();
@@ -281,7 +288,8 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
 
     void close_after_failure(Error error) {
         pending_error_ = std::move(error);
-        auto submitted = host_->submit(CloseRead{IntakeTicket{ticket_}, lease_id_});
+        auto submitted =
+            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
         if (!submitted)
             finish_failure(std::move(pending_error_.value()));
     }
@@ -326,7 +334,8 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
             return;
         }
         if (offset_ == size_) {
-            auto submitted = host_->submit(CloseRead{IntakeTicket{ticket_}, lease_id_});
+            auto submitted =
+                host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
             if (!submitted)
                 finish_failure(submitted.error());
             return;
@@ -336,7 +345,8 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
             static_cast<std::size_t>(std::min<std::uint64_t>(size_ - offset_, chunk_size));
         auto builder = std::move(*builder_);
         builder_.reset();
-        auto submitted = host_->submit(ReadIntoBuilder{IntakeTicket{ticket_}, lease_id_, offset_,
+        auto submitted = host_->submit(host_->next_token(),
+                                       ReadIntoBuilder{IntakeTicket{ticket_}, lease_id_, offset_,
                                                        std::move(builder),
                                                        static_cast<std::size_t>(offset_), length});
         if (!submitted)
@@ -408,7 +418,8 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
             finish_cancelled();
             return;
         }
-        auto submitted = host_->submit(CloseRead{IntakeTicket{ticket_}, lease_id_});
+        auto submitted =
+            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
         if (!submitted)
             finish_failure(submitted.error());
     }
@@ -435,23 +446,39 @@ class LocatedSourceReader final : public std::enable_shared_from_this<LocatedSou
 
 class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageWork> {
   public:
-    ManagedStageWork(std::shared_ptr<HostIo> host, std::shared_ptr<HostIoCoordinator> coordinator,
+    ManagedStageWork(std::shared_ptr<HostIo> host, std::weak_ptr<HostIoCoordinator> coordinator,
                      std::shared_ptr<rom::SourceAdmissionState> state, std::uint64_t ticket,
-                     ManagedStagePaths paths, ManagedArchiveBytes archive)
+                     ManagedStagePaths paths, storage::ImmutableBuffer source,
+                     std::string member_name,
+                     const std::shared_ptr<storage::ByteAccounting>& accounting)
         : host_(std::move(host)), coordinator_(std::move(coordinator)), state_(std::move(state)),
-          ticket_(ticket), paths_(std::move(paths)), archive_(std::move(archive)) {}
+          ticket_(ticket), paths_(std::move(paths)), source_(std::move(source)),
+          member_name_(std::move(member_name)), accounting_(accounting) {}
 
-    Result<std::monostate> start() {
+    // Runs on an executor coordinator thread (posted by
+    // SourceTicket::stage_managed): building the ZIP header hashes
+    // the whole ROM (CRC32), which must not happen on the main
+    // thread that called stage_managed.
+    void begin() {
+        auto archive = make_managed_archive_bytes(source_, member_name_, accounting_);
         std::lock_guard lock(mutex_);
+        if (!archive) {
+            finish_failure(archive.error());
+            return;
+        }
+        if (cancellation_requested_) {
+            finish_cancelled();
+            return;
+        }
+        archive_ = std::move(archive).value();
+        source_.reset();
         phase_ = Phase::writing;
         auto stream = std::make_shared<ManagedArchiveStream>(archive_);
-        auto submitted = host_->submit(WriteOwned{IntakeTicket{ticket_}, paths_.stage,
+        auto submitted = host_->submit(host_->next_token(),
+                                       WriteOwned{IntakeTicket{ticket_}, paths_.stage,
                                                   std::move(stream), std::chrono::milliseconds(0)});
-        if (!submitted) {
-            phase_ = Phase::done;
-            return Result<std::monostate>::failure(submitted.error());
-        }
-        return Result<std::monostate>::success();
+        if (!submitted)
+            finish_failure(submitted.error());
     }
 
     void set_registered() noexcept {
@@ -466,7 +493,11 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
         cancellation_requested_ = true;
         if (phase_ != Phase::staged)
             return Result<std::monostate>::success();
-        auto registered = coordinator_->register_intake(
+        auto coordinator = coordinator_.lock();
+        if (!coordinator)
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::closed, "host coordinator is shut down"});
+        auto registered = coordinator->register_intake(
             ticket_, [self = shared_from_this()](IoCompletion completion) {
                 self->dispatch(std::move(completion));
             });
@@ -559,8 +590,8 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
             return;
         }
         phase_ = Phase::opening;
-        auto submitted =
-            host_->submit(OpenRead{IntakeTicket{ticket_}, OwnedTemporary{paths_.stage}});
+        auto submitted = host_->submit(
+            host_->next_token(), OpenRead{IntakeTicket{ticket_}, OwnedTemporary{paths_.stage}});
         if (!submitted)
             remove_stage(submitted.error());
     }
@@ -592,8 +623,8 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
         const std::size_t length =
             static_cast<std::size_t>(std::min<std::uint64_t>(archive_.size - offset_, chunk_size));
         phase_ = Phase::reading;
-        auto submitted =
-            host_->submit(ReadRange{IntakeTicket{ticket_}, lease_id_, offset_, length});
+        auto submitted = host_->submit(
+            host_->next_token(), ReadRange{IntakeTicket{ticket_}, lease_id_, offset_, length});
         if (!submitted)
             close_with_error(submitted.error());
     }
@@ -624,7 +655,8 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
 
     void close_for_success() {
         phase_ = Phase::closing;
-        auto submitted = host_->submit(CloseRead{IntakeTicket{ticket_}, lease_id_});
+        auto submitted =
+            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
         if (!submitted)
             remove_stage(submitted.error());
     }
@@ -632,7 +664,8 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
     void close_with_error(Error error) {
         pending_error_ = std::move(error);
         phase_ = Phase::closing;
-        auto submitted = host_->submit(CloseRead{IntakeTicket{ticket_}, lease_id_});
+        auto submitted =
+            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
         if (!submitted) {
             lease_id_ = 0;
             remove_stage(std::move(*pending_error_));
@@ -641,7 +674,8 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
 
     void close_for_cancellation() {
         phase_ = Phase::closing;
-        auto submitted = host_->submit(CloseRead{IntakeTicket{ticket_}, lease_id_});
+        auto submitted =
+            host_->submit(host_->next_token(), CloseRead{IntakeTicket{ticket_}, lease_id_});
         if (!submitted)
             remove_stage(submitted.error());
     }
@@ -680,7 +714,8 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
             pending_error_ = std::move(error);
         archive_ = {};
         phase_ = Phase::removing;
-        auto submitted = host_->submit(RemoveOwned{IntakeTicket{ticket_}, paths_.stage});
+        auto submitted =
+            host_->submit(host_->next_token(), RemoveOwned{IntakeTicket{ticket_}, paths_.stage});
         if (!submitted) {
             finish_failure(pending_error_.value_or(submitted.error()));
             pending_error_.reset();
@@ -722,15 +757,19 @@ class ManagedStageWork final : public std::enable_shared_from_this<ManagedStageW
     void unregister_intake() {
         if (!registered_)
             return;
-        coordinator_->unregister_intake(ticket_);
+        if (auto coordinator = coordinator_.lock())
+            coordinator->unregister_intake(ticket_);
         registered_ = false;
     }
 
     std::shared_ptr<HostIo> host_;
-    std::shared_ptr<HostIoCoordinator> coordinator_;
+    std::weak_ptr<HostIoCoordinator> coordinator_;
     std::shared_ptr<rom::SourceAdmissionState> state_;
     const std::uint64_t ticket_;
     ManagedStagePaths paths_;
+    storage::ImmutableBuffer source_;
+    std::string member_name_;
+    std::shared_ptr<storage::ByteAccounting> accounting_;
     ManagedArchiveBytes archive_;
     std::optional<Error> pending_error_;
     std::uint64_t lease_id_ = 0;
@@ -745,7 +784,7 @@ void fail_source_state(const std::shared_ptr<rom::SourceAdmissionState>& state, 
 
 class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommitWork> {
   public:
-    ManagedCommitWork(std::shared_ptr<HostIo> host, std::shared_ptr<HostIoCoordinator> coordinator,
+    ManagedCommitWork(std::shared_ptr<HostIo> host, std::weak_ptr<HostIoCoordinator> coordinator,
                       std::shared_ptr<rom::SourceAdmissionState> state, std::uint64_t ticket,
                       ManagedStagePaths paths, std::optional<storage::ImmutableBuffer> icon_png,
                       EpochPermit permit)
@@ -754,8 +793,9 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
           permit_(std::move(permit)) {}
 
     Result<std::monostate> start() {
-        auto submitted = host_->submit(RotateOwned{IntakeTicket{ticket_}, paths_.canonical,
-                                                   paths_.stage, paths_.backup, permit_});
+        auto submitted =
+            host_->submit(host_->next_token(), RotateOwned{IntakeTicket{ticket_}, paths_.canonical,
+                                                           paths_.stage, paths_.backup, permit_});
         if (!submitted)
             return Result<std::monostate>::failure(submitted.error());
         return Result<std::monostate>::success();
@@ -799,22 +839,20 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
         }
         if (icon_png_ && paths_.icon && paths_.icon_stage && paths_.icon_backup) {
             auto stream = std::make_shared<BufferStream>(*icon_png_);
-            auto submitted =
-                host_->submit(WriteOwned{IntakeTicket{ticket_}, *paths_.icon_stage,
-                                         std::move(stream), std::chrono::milliseconds(0)});
+            auto submitted = host_->submit(
+                host_->next_token(), WriteOwned{IntakeTicket{ticket_}, *paths_.icon_stage,
+                                                std::move(stream), std::chrono::milliseconds(0)});
             if (!submitted) {
                 icon_failure(submitted.error());
                 finish_complete();
                 return;
             }
-            writing_icon_ = true;
             return;
         }
         finish_complete();
     }
 
     void on_icon_write(Result<ClosedStage> result) {
-        writing_icon_ = false;
         if (!result || result.value().relative_path != *paths_.icon_stage ||
             result.value().size != (*icon_png_)->size()) {
             icon_failure(result ? Error{ErrorCode::io, "managed icon stage is inconsistent"}
@@ -823,8 +861,9 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
             return;
         }
         rotating_icon_ = true;
-        auto submitted = host_->submit(RotateOwned{
-            IntakeTicket{ticket_}, *paths_.icon, *paths_.icon_stage, *paths_.icon_backup, permit_});
+        auto submitted = host_->submit(
+            host_->next_token(), RotateOwned{IntakeTicket{ticket_}, *paths_.icon,
+                                             *paths_.icon_stage, *paths_.icon_backup, permit_});
         if (!submitted) {
             rotating_icon_ = false;
             icon_failure(submitted.error());
@@ -838,7 +877,8 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
     }
 
     void finish_complete() {
-        coordinator_->unregister_intake(ticket_);
+        if (auto coordinator = coordinator_.lock())
+            coordinator->unregister_intake(ticket_);
         std::lock_guard lock(state_->mutex);
         state_->state = "complete";
         state_->stage = "complete";
@@ -847,7 +887,8 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
 
     void remove_icon_stage() {
         removing_icon_stage_ = true;
-        auto submitted = host_->submit(RemoveOwned{IntakeTicket{ticket_}, *paths_.icon_stage});
+        auto submitted = host_->submit(host_->next_token(),
+                                       RemoveOwned{IntakeTicket{ticket_}, *paths_.icon_stage});
         if (!submitted) {
             removing_icon_stage_ = false;
             finish_complete();
@@ -871,25 +912,26 @@ class ManagedCommitWork final : public std::enable_shared_from_this<ManagedCommi
     }
 
     void remove_stage() {
-        auto submitted = host_->submit(RemoveOwned{IntakeTicket{ticket_}, paths_.stage});
+        auto submitted =
+            host_->submit(host_->next_token(), RemoveOwned{IntakeTicket{ticket_}, paths_.stage});
         if (!submitted)
             finish_failure(std::move(pending_error_.value()));
     }
 
     void finish_failure(Error error) {
-        coordinator_->unregister_intake(ticket_);
+        if (auto coordinator = coordinator_.lock())
+            coordinator->unregister_intake(ticket_);
         fail_source_state(state_, std::move(error));
     }
 
     std::shared_ptr<HostIo> host_;
-    std::shared_ptr<HostIoCoordinator> coordinator_;
+    std::weak_ptr<HostIoCoordinator> coordinator_;
     std::shared_ptr<rom::SourceAdmissionState> state_;
     const std::uint64_t ticket_;
     ManagedStagePaths paths_;
     std::optional<storage::ImmutableBuffer> icon_png_;
     EpochPermit permit_;
     std::optional<Error> pending_error_;
-    bool writing_icon_ = false;
     bool rotating_icon_ = false;
     bool removing_icon_stage_ = false;
 };
@@ -944,12 +986,29 @@ struct HostIoCoordinator::Impl final {
                 stopping = stop_requested;
             }
             bool drained = false;
+            std::vector<IoCompletion> completions;
+            bool drained_any = false;
             try {
-                auto completions = host->drain(64);
+                completions = host->drain(64);
+                drained_any = true;
                 drained = completions.size() == 64;
-                for (auto& completion : completions)
-                    dispatch(std::move(completion));
+            } catch (const std::bad_alloc&) {
+                allocation_fatal();
             } catch (...) {
+                drained_any = false;
+            }
+            if (drained_any) {
+                for (auto& completion : completions) {
+                    try {
+                        dispatch(std::move(completion));
+                    } catch (const std::bad_alloc&) {
+                        allocation_fatal();
+                    } catch (...) {
+                        // One completion must not lose the rest of
+                        // the batch; the owning session latches its
+                        // terminal error for the lost completion.
+                    }
+                }
             }
             if (drained) {
                 std::lock_guard lock(mutex);
@@ -992,11 +1051,11 @@ struct HostIoCoordinator::Impl final {
     std::shared_ptr<HostIo> host;
     std::mutex mutex;
     std::condition_variable changed;
-    std::map<std::uint64_t, std::weak_ptr<Session>> sessions;
-    std::map<std::uint64_t, IntakeCompletion> intakes;
+    std::map<std::uint64_t, std::weak_ptr<Session>> sessions PORTEMON_GUARDED_BY(mutex);
+    std::map<std::uint64_t, IntakeCompletion> intakes PORTEMON_GUARDED_BY(mutex);
     std::thread worker;
-    bool pending = false;
-    bool stop_requested = false;
+    bool pending PORTEMON_GUARDED_BY(mutex) = false;
+    bool stop_requested PORTEMON_GUARDED_BY(mutex) = false;
 };
 
 HostIoCoordinator::HostIoCoordinator(std::shared_ptr<HostIo> host)
@@ -1006,16 +1065,11 @@ HostIoCoordinator::~HostIoCoordinator() { shutdown(); }
 
 Result<std::monostate> HostIoCoordinator::register_session(std::uint64_t epoch,
                                                            std::weak_ptr<Session> session) {
-    try {
-        std::lock_guard lock(impl_->mutex);
-        std::erase_if(impl_->sessions, [](const auto& entry) { return entry.second.expired(); });
-        if (!impl_->sessions.emplace(epoch, std::move(session)).second)
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::conflict, "session epoch is already registered"});
-    } catch (const std::bad_alloc&) {
-        return Result<std::monostate>::failure(Error{
-            ErrorCode::allocation_failed, "could not register session with HostIo coordinator"});
-    }
+    std::lock_guard lock(impl_->mutex);
+    std::erase_if(impl_->sessions, [](const auto& entry) { return entry.second.expired(); });
+    if (!impl_->sessions.emplace(epoch, std::move(session)).second)
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::conflict, "session epoch is already registered"});
     return Result<std::monostate>::success();
 }
 
@@ -1024,15 +1078,10 @@ Result<std::monostate> HostIoCoordinator::register_intake(std::uint64_t ticket,
     if (!completion)
         return Result<std::monostate>::failure(
             Error{ErrorCode::invalid_input, "intake completion route is empty"});
-    try {
-        std::lock_guard lock(impl_->mutex);
-        if (!impl_->intakes.emplace(ticket, std::move(completion)).second)
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::conflict, "intake ticket is already registered"});
-    } catch (const std::bad_alloc&) {
-        return Result<std::monostate>::failure(Error{
-            ErrorCode::allocation_failed, "could not register intake with HostIo coordinator"});
-    }
+    std::lock_guard lock(impl_->mutex);
+    if (!impl_->intakes.emplace(ticket, std::move(completion)).second)
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::conflict, "intake ticket is already registered"});
     return Result<std::monostate>::success();
 }
 
@@ -1067,6 +1116,8 @@ Producer::Producer(std::shared_ptr<HostIo> host)
                                        ? std::thread::hardware_concurrency() - 1U
                                        : 1U),
           std::max<std::size_t>(1, std::thread::hardware_concurrency()) * 2U)) {}
+
+Producer::~Producer() { static_cast<void>(shutdown()); }
 
 SourceTicketStatus SourceTicket::status() const {
     if (state_ == nullptr)
@@ -1216,14 +1267,16 @@ Result<std::monostate> SourceTicket::stage_managed(ManagedStagePaths paths) {
         state_->stage = "staging";
         state_->progress = 0.5;
     }
-    auto archive = make_managed_archive_bytes(source->bytes(), paths.member, accounting_);
-    if (!archive) {
-        fail_source_state(state_, archive.error());
-        return Result<std::monostate>::failure(archive.error());
+    if (executor_ == nullptr) {
+        auto error = Error{ErrorCode::source_state, "managed staging requires an executor"};
+        fail_source_state(state_, error);
+        return Result<std::monostate>::failure(error);
     }
     stage_paths_ = paths;
-    auto work = std::make_shared<ManagedStageWork>(host_, coordinator_, state_, ticket_,
-                                                   std::move(paths), std::move(archive).value());
+    const std::string member_name = paths.member;
+    auto work =
+        std::make_shared<ManagedStageWork>(host_, coordinator_, state_, ticket_, std::move(paths),
+                                           source->bytes(), member_name, accounting_);
     auto registered = coordinator_->register_intake(
         ticket_, [work](IoCompletion completion) { work->dispatch(std::move(completion)); });
     if (!registered) {
@@ -1232,12 +1285,12 @@ Result<std::monostate> SourceTicket::stage_managed(ManagedStagePaths paths) {
     }
     work->set_registered();
     managed_cancel_ = [work] { return work->request_cancel(); };
-    auto started = work->start();
-    if (!started) {
+    auto posted = executor_->post([work] { work->begin(); });
+    if (!posted) {
         coordinator_->unregister_intake(ticket_);
         managed_cancel_ = {};
-        fail_source_state(state_, started.error());
-        return started;
+        fail_source_state(state_, posted.error());
+        return posted;
     }
     return Result<std::monostate>::success();
 }
@@ -1344,8 +1397,9 @@ Result<SourceTicket> Producer::begin_source(storage::ImmutableBuffer bytes,
         return Result<SourceTicket>::failure(submitted.error());
     invalidate_import_permits();
     live_source_admission_ = state;
-    return Result<SourceTicket>::success(
-        SourceTicket(std::move(state), host_, coordinator_, accounting_, ticket, permit_revision_));
+    return Result<SourceTicket>::success(SourceTicket(std::move(state), host_, coordinator_,
+                                                      accounting_, ticket, permit_revision_, {},
+                                                      executor_));
 }
 
 Result<SourceTicket> Producer::begin_source(SourceInput input,
@@ -1391,9 +1445,9 @@ Result<SourceTicket> Producer::begin_source(SourceInput input,
     }
     invalidate_import_permits();
     live_source_admission_ = state;
-    return Result<SourceTicket>::success(SourceTicket(std::move(state), host_, coordinator_,
-                                                      accounting_, ticket, permit_revision_,
-                                                      [reader] { reader->request_cancel(); }));
+    return Result<SourceTicket>::success(SourceTicket(
+        std::move(state), host_, coordinator_, accounting_, ticket, permit_revision_,
+        [reader] { reader->request_cancel(); }, executor_));
 }
 
 Result<ImportPermit> Producer::source_permit(const SourceTicket& ticket, const Barrier* barrier) {
@@ -1410,57 +1464,55 @@ Result<ImportPermit> Producer::source_permit(const SourceTicket& ticket, const B
             return Result<ImportPermit>::failure(
                 Error{ErrorCode::source_state, "import permit requires a staged source"});
     }
-    bool matched_retired_barrier = false;
-    bool retired_barriers_ready = true;
+    // Reap settled retired sessions first: the permit answers
+    // whether every session this producer ever selected has
+    // settled, independently of which selection retired last. A
+    // retained retired session that has not settled blocks the
+    // permit; settled ones are dropped by the reaper.
+    std::vector<Barrier> settled_retired_barriers;
+    std::vector<std::shared_ptr<Session>> settled_retired_sessions;
     for (const RetiredSession& retired : retired_sessions_) {
-        // The retained shell is the settlement owner: ready means
-        // its barrier was observed with no physical source task left.
-        retired_barriers_ready = retired_barriers_ready &&
-                                 retired.session->barrier_status(retired.barrier).state == "ready";
-        matched_retired_barrier =
-            matched_retired_barrier || (barrier != nullptr && *barrier == retired.barrier);
-    }
-    if (!retired_barriers_ready ||
-        (!retired_sessions_.empty() && (!barrier || !matched_retired_barrier)))
-        return Result<ImportPermit>::failure(
-            Error{ErrorCode::source_state, "retired source users have not settled"});
-    if (!retired_sessions_.empty()) {
-        std::erase_if(sessions_, [this](const auto& weak_session) {
-            auto session = weak_session.lock();
-            return session == nullptr ||
-                   std::any_of(retired_sessions_.begin(), retired_sessions_.end(),
-                               [&session](const RetiredSession& retired) {
-                                   return retired.session == session;
-                               });
-        });
-        retired_sessions_.clear();
-    }
-    if (!matched_retired_barrier) {
-        std::erase_if(sessions_, [](const auto& session) { return session.expired(); });
-        if (sessions_.empty()) {
-            if (barrier != nullptr)
-                return Result<ImportPermit>::failure(Error{
-                    ErrorCode::invalid_input, "source barrier does not belong to this producer"});
-        } else {
-            if (barrier == nullptr || sessions_.size() != 1)
-                return Result<ImportPermit>::failure(Error{
-                    ErrorCode::source_state, "source publication requires one settled barrier"});
-            auto session = sessions_.front().lock();
-            if (session == nullptr || session->barrier_status(*barrier).state != "ready")
-                return Result<ImportPermit>::failure(
-                    Error{ErrorCode::source_state, "source publication barrier is not ready"});
+        if (retired.session->barrier_status(retired.barrier).state == "ready") {
+            settled_retired_barriers.push_back(retired.barrier);
+            settled_retired_sessions.push_back(retired.session);
         }
     }
-    try {
-        EpochPermit host_permit;
-        import_permits_.push_back(host_permit);
-        const std::uint64_t revision = permit_revision_->value.load(std::memory_order_acquire);
-        return Result<ImportPermit>::success(ImportPermit(
-            ticket.state_, ticket.ticket_, revision, permit_revision_, std::move(host_permit)));
-    } catch (const std::bad_alloc&) {
+    reap_settled_retired_sessions();
+    if (!retired_sessions_.empty())
         return Result<ImportPermit>::failure(
-            Error{ErrorCode::allocation_failed, "could not create source publication permit"});
+            Error{ErrorCode::source_state, "retired source users have not settled"});
+    std::erase_if(sessions_, [&settled_retired_sessions](const auto& weak_session) {
+        auto session = weak_session.lock();
+        return session == nullptr ||
+               std::any_of(settled_retired_sessions.begin(), settled_retired_sessions.end(),
+                           [&session](const std::shared_ptr<Session>& settled) {
+                               return settled == session;
+                           });
+    });
+    if (barrier != nullptr) {
+        const bool settled_barrier =
+            std::any_of(settled_retired_barriers.begin(), settled_retired_barriers.end(),
+                        [barrier](const Barrier& settled) { return settled == *barrier; }) ||
+            std::any_of(sessions_.begin(), sessions_.end(), [barrier](const auto& weak_session) {
+                auto session = weak_session.lock();
+                return session != nullptr && session->barrier_status(*barrier).state == "ready";
+            });
+        if (!settled_barrier) {
+            if (sessions_.empty() && settled_retired_barriers.empty())
+                return Result<ImportPermit>::failure(Error{
+                    ErrorCode::invalid_input, "source barrier does not belong to this producer"});
+            return Result<ImportPermit>::failure(
+                Error{ErrorCode::source_state, "source publication barrier is not ready"});
+        }
+    } else if (!sessions_.empty()) {
+        return Result<ImportPermit>::failure(
+            Error{ErrorCode::source_state, "source publication requires one settled barrier"});
     }
+    EpochPermit host_permit;
+    import_permits_.push_back(host_permit);
+    const std::uint64_t revision = permit_revision_->value.load(std::memory_order_acquire);
+    return Result<ImportPermit>::success(ImportPermit(ticket.state_, ticket.ticket_, revision,
+                                                      permit_revision_, std::move(host_permit)));
 }
 
 Result<InspectionTicket> Producer::inspect_source(rom::SourceOwner source,
@@ -1492,9 +1544,7 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
         return Result<std::shared_ptr<Session>>::failure(
             Error{ErrorCode::closed, "producer is shut down"});
     }
-    auto identity = validate_profile(profile);
-    if (!identity)
-        return Result<std::shared_ptr<Session>>::failure(identity.error());
+    PORTEMON_TRY(identity, validate_profile(profile));
     std::sort(restore.omit.begin(), restore.omit.end());
     if (std::adjacent_find(restore.omit.begin(), restore.omit.end()) != restore.omit.end())
         return Result<std::shared_ptr<Session>>::failure(
@@ -1520,7 +1570,7 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
     if (binding) {
         if (const auto* managed = std::get_if<ManagedArchiveBinding>(&*binding)) {
             if (managed->relative_path.empty() || managed->zip_entry.empty() ||
-                managed->rom_sha1 != identity.value().rom_sha1)
+                managed->rom_sha1 != identity.rom_sha1)
                 return Result<std::shared_ptr<Session>>::failure(
                     Error{ErrorCode::invalid_input, "managed source binding is invalid"});
         } else {
@@ -1549,7 +1599,7 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
     }
     reap_settled_retired_sessions();
     const std::uint64_t epoch = next_session_epoch_++;
-    auto next = std::make_shared<Session>(host_, std::move(profile), std::move(identity).value(),
+    auto next = std::make_shared<Session>(host_, std::move(profile), std::move(identity),
                                           std::move(binding), accounting, executor_, mode,
                                           std::move(restore), epoch);
     auto registered = coordinator_->register_session(epoch, next);
@@ -1575,12 +1625,7 @@ Result<std::monostate> Producer::retain_retired_session(std::shared_ptr<Session>
                                                         Barrier barrier) {
     if (session->barrier_status(barrier).state == "ready")
         return Result<std::monostate>::success();
-    try {
-        retired_sessions_.push_back(RetiredSession{std::move(session), barrier});
-    } catch (const std::bad_alloc&) {
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::allocation_failed, "could not retain retired source owner"});
-    }
+    retired_sessions_.push_back(RetiredSession{std::move(session), barrier});
     return Result<std::monostate>::success();
 }
 
@@ -1599,30 +1644,6 @@ void Producer::invalidate_import_permits() noexcept {
     for (EpochPermit& permit : import_permits_)
         permit.revoke();
     import_permits_.clear();
-}
-
-Result<std::shared_ptr<Session>> Producer::select_for_test(rom::SourceOwner source) {
-    if (stopped_) {
-        return Result<std::shared_ptr<Session>>::failure(
-            Error{ErrorCode::closed, "producer is shut down"});
-    }
-    if (source == nullptr) {
-        return Result<std::shared_ptr<Session>>::failure(
-            Error{ErrorCode::invalid_input, "producer selection requires a source"});
-    }
-    reap_settled_retired_sessions();
-    if (active_ != nullptr) {
-        auto retired = active_->retire();
-        if (!retired)
-            return Result<std::shared_ptr<Session>>::failure(retired.error());
-        auto retained = retain_retired_session(active_, std::move(retired).value());
-        if (!retained)
-            return Result<std::shared_ptr<Session>>::failure(retained.error());
-    }
-    invalidate_import_permits();
-    active_ = std::make_shared<Session>(std::move(source));
-    sessions_.push_back(active_);
-    return Result<std::shared_ptr<Session>>::success(active_);
 }
 
 Result<std::monostate> Producer::shutdown() {

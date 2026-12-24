@@ -138,16 +138,12 @@ void collect_asset_refs(const Operation& operation, std::vector<AssetRef>& refs)
 
 Result<storage::ImmutableBuffer>
 resolve_asset_ref(const std::vector<DependencyArtifact>& dependencies, const AssetRef& ref) {
-    auto dependency = find_dependency_artifact(dependencies, ref.job);
-    if (!dependency)
-        return Result<storage::ImmutableBuffer>::failure(dependency.error());
-    for (const DependencyOutput& output : dependency.value()->outputs) {
+    PORTEMON_TRY(dependency, find_dependency_artifact(dependencies, ref.job));
+    for (const DependencyOutput& output : dependency->outputs) {
         if (output.path != ref.path)
             continue;
-        auto materialized = output.blob.materialize();
-        if (!materialized)
-            return Result<storage::ImmutableBuffer>::failure(materialized.error());
-        return Result<storage::ImmutableBuffer>::success(std::move(materialized).value());
+        PORTEMON_TRY(materialized, output.blob.materialize());
+        return Result<storage::ImmutableBuffer>::success(std::move(materialized));
     }
     return Result<storage::ImmutableBuffer>::failure(
         Error{ErrorCode::invalid_input, "asset reference names no committed dependency file"});
@@ -215,8 +211,8 @@ validate_dependency_artifacts(const std::vector<JobRef>& declared,
         return Result<std::monostate>::failure(
             Error{ErrorCode::invalid_input, "dependency artifact set does not match job"});
     for (const JobRef& ref : declared) {
-        auto found = find_dependency_artifact(dependencies, ref);
-        if (!found || found.value()->result == nullptr)
+        PORTEMON_TRY(found, find_dependency_artifact(dependencies, ref));
+        if (found->result == nullptr)
             return Result<std::monostate>::failure(
                 Error{ErrorCode::invalid_input, "dependency result is missing"});
     }
@@ -241,7 +237,7 @@ JobExecutor::JobExecutor(std::size_t worker_count, std::size_t queue_capacity)
 
 JobExecutor::~JobExecutor() { shutdown(); }
 
-Result<std::monostate> JobExecutor::submit(JobRef job, Operation operation,
+Result<std::monostate> JobExecutor::submit(JobRef job, std::shared_ptr<const Operation> operation,
                                            std::vector<JobRef> depends, rom::SourceOwner source,
                                            std::vector<DependencyArtifact> dependency_artifacts,
                                            std::shared_ptr<storage::ByteAccounting> accounting,
@@ -249,22 +245,19 @@ Result<std::monostate> JobExecutor::submit(JobRef job, Operation operation,
                                            std::shared_ptr<const std::string> producer_fingerprint,
                                            std::shared_ptr<const std::string> version_id,
                                            std::optional<BundleFinalize> finalize) {
+    if (operation == nullptr)
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::invalid_input, "production job has no operation"});
     std::lock_guard lock(mutex_);
     if (!accepting_)
         return Result<std::monostate>::failure(Error{ErrorCode::closed, "job executor is closed"});
     if (tasks_.size() >= queue_capacity_)
         return Result<std::monostate>::failure(
             Error{ErrorCode::out_of_range, "job executor queue is full"});
-    try {
-        tasks_.push_back(JobTask{std::move(job), std::move(operation), std::move(selector),
-                                 std::move(depends), std::move(source),
-                                 std::move(dependency_artifacts), std::move(accounting),
-                                 std::move(producer_fingerprint), std::move(version_id),
-                                 std::move(finalize), std::move(completion)});
-    } catch (const std::bad_alloc&) {
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::allocation_failed, "could not queue production job"});
-    }
+    tasks_.push_back(JobTask{std::move(job), std::move(operation), std::move(selector),
+                             std::move(depends), std::move(source), std::move(dependency_artifacts),
+                             std::move(accounting), std::move(producer_fingerprint),
+                             std::move(version_id), std::move(finalize), std::move(completion)});
     work_ready_.notify_one();
     return Result<std::monostate>::success();
 }
@@ -285,15 +278,10 @@ Result<std::monostate> JobExecutor::submit_source_admission(
     if (tasks_.size() >= queue_capacity_)
         return Result<std::monostate>::failure(
             Error{ErrorCode::out_of_range, "job executor queue is full"});
-    try {
-        tasks_.push_back(SourceAdmissionTask{
-            std::move(state), std::move(bytes), std::move(catalog), std::move(expected_version_id),
-            std::move(display_name), std::move(format), std::move(zip_entry),
-            std::move(descriptor_path), std::move(accounting)});
-    } catch (const std::bad_alloc&) {
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::allocation_failed, "could not queue source admission"});
-    }
+    tasks_.push_back(SourceAdmissionTask{std::move(state), std::move(bytes), std::move(catalog),
+                                         std::move(expected_version_id), std::move(display_name),
+                                         std::move(format), std::move(zip_entry),
+                                         std::move(descriptor_path), std::move(accounting)});
     work_ready_.notify_one();
     return Result<std::monostate>::success();
 }
@@ -311,13 +299,8 @@ JobExecutor::submit_source_inspection(std::shared_ptr<rom::SourceInspectionState
     if (tasks_.size() >= queue_capacity_)
         return Result<std::monostate>::failure(
             Error{ErrorCode::out_of_range, "job executor queue is full"});
-    try {
-        tasks_.push_back(SourceInspectionTask{std::move(state), std::move(source), std::move(query),
-                                              std::move(accounting)});
-    } catch (const std::bad_alloc&) {
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::allocation_failed, "could not queue source inspection"});
-    }
+    tasks_.push_back(SourceInspectionTask{std::move(state), std::move(source), std::move(query),
+                                          std::move(accounting)});
     work_ready_.notify_one();
     return Result<std::monostate>::success();
 }
@@ -383,12 +366,7 @@ Result<std::monostate> JobExecutor::post(std::function<void()> task) {
         if (!accepting_)
             return Result<std::monostate>::failure(
                 Error{ErrorCode::closed, "job executor is closed"});
-        try {
-            coordinator_tasks_.push_back(std::move(task));
-        } catch (const std::bad_alloc&) {
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::allocation_failed, "could not queue coordinator task"});
-        }
+        coordinator_tasks_.push_back(std::move(task));
     }
     completion_ready_.notify_one();
     return Result<std::monostate>::success();
@@ -401,17 +379,33 @@ void JobExecutor::shutdown() noexcept {
         stop_workers_ = true;
     }
     work_ready_.notify_all();
-    for (std::thread& worker : workers_) {
-        if (worker.joinable())
-            worker.join();
-    }
+    const auto join_quietly = [](std::thread& thread) {
+        if (!thread.joinable())
+            return;
+        if (thread.get_id() == std::this_thread::get_id()) {
+            // shutdown() reached from this thread itself (the last
+            // executor reference dropped on a worker/coordinator):
+            // joining would throw inside noexcept. Detach so the
+            // thread object can be destroyed; see the report for
+            // the residual lifetime risk of the detached thread.
+            thread.detach();
+            return;
+        }
+        try {
+            thread.join();
+        } catch (...) {
+            if (thread.joinable())
+                thread.detach();
+        }
+    };
+    for (std::thread& worker : workers_)
+        join_quietly(worker);
     {
         std::lock_guard lock(mutex_);
         stop_coordinator_ = true;
     }
     completion_ready_.notify_all();
-    if (coordinator_.joinable())
-        coordinator_.join();
+    join_quietly(coordinator_);
     workers_.clear();
 }
 
@@ -437,21 +431,20 @@ void JobExecutor::worker_loop() noexcept {
             }
         }
         if (auto* source_task = std::get_if<SourceAdmissionTask>(&task)) {
-            Result<rom::VerifiedCartridge> result =
-                Result<rom::VerifiedCartridge>::failure(terminal("source admission failed"));
+            std::optional<Result<rom::VerifiedCartridge>> outcome;
             try {
-                result = rom::verify_cartridge_selection(
+                outcome = rom::verify_cartridge_selection(
                     source_task->bytes, source_task->catalog,
                     std::move(source_task->expected_version_id),
                     std::move(source_task->display_name), source_task->format,
                     std::move(source_task->zip_entry), source_task->accounting);
             } catch (const std::bad_alloc&) {
-                result = Result<rom::VerifiedCartridge>::failure(
-                    Error{ErrorCode::allocation_failed, "source admission allocation failed"});
+                allocation_fatal();
             } catch (...) {
-                result = Result<rom::VerifiedCartridge>::failure(
+                outcome = Result<rom::VerifiedCartridge>::failure(
                     terminal("source admission threw an exception"));
             }
+            Result<rom::VerifiedCartridge> result = std::move(*outcome);
             if (result && source_task->descriptor_path)
                 result.value().descriptor.path = source_task->descriptor_path;
             publish_finished(
@@ -459,29 +452,27 @@ void JobExecutor::worker_loop() noexcept {
             continue;
         }
         if (auto* inspection_task = std::get_if<SourceInspectionTask>(&task)) {
-            Result<rom::SourceInspectionResult> result =
-                Result<rom::SourceInspectionResult>::failure(terminal("source inspection failed"));
+            std::optional<Result<rom::SourceInspectionResult>> outcome;
             try {
-                result = rom::inspect_source(inspection_task->source, inspection_task->query,
-                                             inspection_task->accounting);
+                outcome = rom::inspect_source(inspection_task->source, inspection_task->query,
+                                              inspection_task->accounting);
             } catch (const std::bad_alloc&) {
-                result = Result<rom::SourceInspectionResult>::failure(
-                    Error{ErrorCode::allocation_failed, "source inspection allocation failed"});
+                allocation_fatal();
             } catch (...) {
-                result = Result<rom::SourceInspectionResult>::failure(
+                outcome = Result<rom::SourceInspectionResult>::failure(
                     terminal("source inspection threw an exception"));
             }
+            Result<rom::SourceInspectionResult> result = std::move(*outcome);
             inspection_task->source.reset();
             publish_finished(
                 SourceInspectionFinished{std::move(inspection_task->state), std::move(result)});
             continue;
         }
         JobTask job_task = std::move(std::get<JobTask>(task));
-        Result<PreparedArtifact> result =
-            Result<PreparedArtifact>::failure(terminal("production job failed"));
+        std::optional<Result<PreparedArtifact>> outcome;
         try {
-            result = execute_operation(
-                job_task.operation, job_task.job, std::move(job_task.depends), job_task.source,
+            outcome = execute_operation(
+                *job_task.operation, job_task.job, std::move(job_task.depends), job_task.source,
                 std::move(job_task.dependency_artifacts), job_task.accounting, job_task.selector,
                 job_task.producer_fingerprint != nullptr
                     ? std::string_view(*job_task.producer_fingerprint)
@@ -490,12 +481,12 @@ void JobExecutor::worker_loop() noexcept {
                                                : std::string_view{},
                 job_task.finalize.has_value() ? &job_task.finalize.value() : nullptr);
         } catch (const std::bad_alloc&) {
-            result = Result<PreparedArtifact>::failure(
-                Error{ErrorCode::allocation_failed, "production job allocation failed"});
+            allocation_fatal();
         } catch (...) {
-            result =
+            outcome =
                 Result<PreparedArtifact>::failure(terminal("production job threw an exception"));
         }
+        Result<PreparedArtifact> result = std::move(*outcome);
         publish_finished(JobFinished{std::move(job_task.job), std::move(result),
                                      std::move(job_task.completion)});
     }
@@ -533,6 +524,8 @@ void JobExecutor::coordinator_loop() noexcept {
                     lock.unlock();
                     try {
                         task();
+                    } catch (const std::bad_alloc&) {
+                        allocation_fatal();
                     } catch (...) {
                         // Coordinator tasks must report failure through their owning state.
                     }
@@ -551,12 +544,16 @@ void JobExecutor::coordinator_loop() noexcept {
                         try {
                             finished.completion(std::move(finished.job),
                                                 std::move(finished.result));
+                        } catch (const std::bad_alloc&) {
+                            allocation_fatal();
                         } catch (...) {
-                            // Coordinator boundaries never unwind into the worker or host runtime.
+                            // The owning session latches its terminal
+                            // error from the completion callback; the
+                            // coordinator never unwinds into workers.
                         }
                     } else if constexpr (std::is_same_v<T, SourceAdmissionFinished>) {
-                        std::function<void(std::array<std::byte, 4096>)> encode_icon;
-                        std::optional<std::array<std::byte, 4096>> banner;
+                        std::function<void(storage::ImmutableBuffer)> encode_icon;
+                        std::optional<storage::ImmutableBuffer> banner;
                         {
                             std::lock_guard lock(finished.state->mutex);
                             if (finished.state->cancellation_requested) {
@@ -576,7 +573,16 @@ void JobExecutor::coordinator_loop() noexcept {
                             rom::VerifiedCartridge verified = std::move(finished.result).value();
                             finished.state->descriptor = verified.descriptor;
                             finished.state->icon_error = verified.banner_error;
-                            banner = verified.banner_rgba;
+                            if (verified.banner_rgba) {
+                                auto builder = storage::BufferBuilder::create(4096);
+                                if (builder &&
+                                    builder.value().append(std::span<const std::byte>(
+                                        std::as_bytes(std::span{*verified.banner_rgba})))) {
+                                    auto sealed = std::move(builder).value().seal();
+                                    if (sealed)
+                                        banner = std::move(sealed).value();
+                                }
+                            }
                             finished.state->verified = std::move(verified);
                             if (banner && finished.state->encode_icon) {
                                 finished.state->state = "encoding_icon";
@@ -612,8 +618,10 @@ void JobExecutor::coordinator_loop() noexcept {
                     }
                 },
                 std::move(completion));
+        } catch (const std::bad_alloc&) {
+            allocation_fatal();
         } catch (...) {
-            // Coordinator loop is noexcept: allocation/visit failures cannot unwind.
+            // Coordinator loop is noexcept: visit failures cannot unwind.
             continue;
         }
     }

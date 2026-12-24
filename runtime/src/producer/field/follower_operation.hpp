@@ -108,7 +108,5 @@ execute_follower_interactions(const FollowerInteractionsOperation& operation,
 
 [[nodiscard]] bool
 valid_follower_interactions_configuration(const FollowerInteractionsOperation& configuration);
-void hash_follower_interactions_configuration(codec::Sha256& producer_context,
-                                              const FollowerInteractionsOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

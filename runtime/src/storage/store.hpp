@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -23,11 +24,58 @@ namespace portemon::runtime::storage {
 struct SnapshotCut;
 class GenerationStore;
 
+// One job result kept as its packed block inside an owner buffer
+// (a share of results.bin for restored facts, its own buffer for
+// freshly committed ones). Decoding happens on first use.
+struct EncodedResultBlock final {
+    ImmutableBuffer owner;
+    std::uint64_t offset = 0;
+    std::uint64_t packed_size = 0;
+    std::uint64_t size = 0;
+    std::uint32_t packed_crc32 = 0;
+    std::uint32_t method = 0;
+    std::uint32_t type_index = 0;
+};
+
 struct ArtifactFact final {
     producer::JobRef job;
     std::vector<producer::JobRef> depends;
     std::vector<std::string> paths;
-    producer::OperationResult result;
+
+    ArtifactFact() = default;
+    // Encodes the result into its packed block and keeps it decoded.
+    // Throws std::runtime_error when the result cannot be encoded;
+    // the store commit path encodes through a Result instead.
+    ArtifactFact(producer::JobRef job_ref, std::vector<producer::JobRef> dependencies,
+                 std::vector<std::string> output_paths, producer::OperationResult result);
+    [[nodiscard]] static ArtifactFact restored(producer::JobRef job_ref,
+                                               std::vector<producer::JobRef> dependencies,
+                                               std::vector<std::string> output_paths,
+                                               EncodedResultBlock block);
+    [[nodiscard]] static ArtifactFact
+    committed(producer::JobRef job_ref, std::vector<producer::JobRef> dependencies,
+              std::vector<std::string> output_paths, EncodedResultBlock block,
+              std::shared_ptr<const producer::OperationResult> decoded);
+    // Decodes the packed block on first use and keeps the result.
+    // An undecodable block fails here, naming this fact's job.
+    [[nodiscard]] Result<std::shared_ptr<const producer::OperationResult>> result() const;
+    // Transient decode for restore validation; does not populate
+    // the first-use cache.
+    [[nodiscard]] Result<producer::OperationResult> decode_result() const;
+    [[nodiscard]] bool has_encoded_result() const noexcept { return has_block_; }
+    [[nodiscard]] bool has_metadata() const noexcept { return block_.type_index != 0; }
+    [[nodiscard]] std::uint32_t result_type_index() const noexcept { return block_.type_index; }
+    [[nodiscard]] const EncodedResultBlock& encoded_block() const noexcept { return block_; }
+
+  private:
+    struct DecodeState final {
+        std::once_flag decoded_once;
+        std::shared_ptr<const producer::OperationResult> decoded;
+        std::optional<Error> decode_error;
+    };
+    EncodedResultBlock block_;
+    bool has_block_ = false;
+    mutable std::shared_ptr<DecodeState> decode_state_ = std::make_shared<DecodeState>();
 };
 
 struct StoreEntry final {
@@ -47,7 +95,6 @@ struct StoreReference final {
     std::uint32_t method = 0;
     StoredBlob body;
     std::uint32_t unsigned_crc32 = 0;
-    std::string compressed_sha256;
 };
 
 struct StoreInfo final {
@@ -95,6 +142,7 @@ class GenerationStore final {
         PreparedCommit(const PreparedCommit&) = delete;
         PreparedCommit& operator=(const PreparedCommit&) = delete;
         ~PreparedCommit();
+        void rollback() noexcept;
 
       private:
         friend class GenerationStore;
@@ -109,6 +157,8 @@ class GenerationStore final {
         bool published_ = false;
     };
 
+    // Installs a fully validated restored state (snapshot hydration).
+    [[nodiscard]] static GenerationStore from_state(State state);
     [[nodiscard]] Result<CommitResult> commit(producer::PreparedArtifact artifact);
     [[nodiscard]] Result<PreparedCommit> prepare_commit(producer::PreparedArtifact artifact,
                                                         const std::shared_ptr<const State>& basis,
@@ -121,7 +171,6 @@ class GenerationStore final {
     [[nodiscard]] static std::vector<std::string> paths(const State& state,
                                                         const std::string& prefix);
     [[nodiscard]] Result<bool> omit(const std::vector<producer::JobRef>& jobs);
-    [[nodiscard]] SnapshotCut capture() const;
     [[nodiscard]] std::shared_ptr<const State> freeze() const noexcept;
     [[nodiscard]] const StoreEntry* resolve_asset(const std::string& path) const noexcept;
     [[nodiscard]] std::vector<std::string> paths(const std::string& prefix) const;

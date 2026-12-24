@@ -13,7 +13,6 @@ local SafariAreaCustomizerCache = require("libs.assets.src.SafariAreaCustomizerC
 local SafariAreaCustomizerSources = require("romdump.src.config.SafariAreaCustomizerSources")
 
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
@@ -351,9 +350,9 @@ function SafariAreaCustomizer.buildSafariAreaCustomizerFinalize(results, romSha1
   }
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = SafariAreaCustomizerCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = SafariAreaCustomizerCache.referencedPaths(manifest),
   }

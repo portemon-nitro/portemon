@@ -23,7 +23,5 @@ validate_battle_effect_result_paths(const BattleEffectResult& result,
 execute_battle_effect(const BattleEffectOperation& effect_operation,
                       OperationExecutionContext context);
 [[nodiscard]] bool valid_battle_effect_configuration(const BattleEffectOperation& configuration);
-void hash_battle_effect_configuration(codec::Sha256& producer_context,
-                                      const BattleEffectOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

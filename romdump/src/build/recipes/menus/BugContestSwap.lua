@@ -11,7 +11,6 @@ local BugContestSwapCache = require("libs.assets.src.BugContestSwapCache")
 local BugContestSwapSources = require("romdump.src.config.BugContestSwapSources")
 
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
@@ -325,9 +324,9 @@ local function buildBugContestSwapFinalize(results, romSha1, versionId)
   }
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = BugContestSwapCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = BugContestSwapCache.paths(manifest),
   }

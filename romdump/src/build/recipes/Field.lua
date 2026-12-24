@@ -77,33 +77,6 @@ local function effectKeyBinding(path, key, suffix)
   return { kind = "key", directory = path:sub(1, #path - #ending), suffix = suffix }
 end
 
-local function literal(value)
-  local valueType = type(value)
-  if valueType == "boolean" or valueType == "number" or valueType == "string" then
-    return { kind = valueType, value = value }
-  end
-  assert(valueType == "table", "message summary contains an unsupported literal value")
-  local keys = {}
-  for key in pairs(value) do
-    assert(type(key) == "number" or type(key) == "string", "message summary has an unsupported table key")
-    keys[#keys + 1] = key
-  end
-  table.sort(keys, function(left, right)
-    if type(left) ~= type(right) then
-      return type(left) == "number"
-    end
-    return left < right
-  end)
-  local entries = {}
-  for _, key in ipairs(keys) do
-    local keyType = type(key)
-    entries[#entries + 1] = {
-      key = { kind = keyType, value = key },
-      value = literal(value[key]),
-    }
-  end
-  return { kind = "table", entries = entries }
-end
 
 -- The source-plan map record shape shared by building-model leaves.
 function Field.mapRecord(map)
@@ -707,11 +680,11 @@ function Field.families(version, catalog)
       operation = "emit.lua_data",
       sources = {},
       parameters = {
-        value = literal({
+        value = {
           schema = FieldMessageCache.INDEX_SCHEMA,
           version = version.id,
           bankIds = messageBankIds,
-        }),
+        },
       },
       outputs = { file = { kind = "file", path = FieldMessageCache.indexPath() } },
       size = "normal",

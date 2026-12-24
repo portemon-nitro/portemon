@@ -200,12 +200,8 @@ execute_field_actor_loader_visuals(const FieldActorLoaderVisualsOperation& opera
 
 [[nodiscard]] bool valid_field_actor_loader_visuals_configuration(
     const FieldActorLoaderVisualsOperation& configuration);
-void hash_field_actor_loader_visuals_configuration(
-    codec::Sha256& producer_context, const FieldActorLoaderVisualsOperation& configuration);
 
 [[nodiscard]] bool
 valid_field_actor_visuals_configuration(const FieldActorVisualsOperation& configuration);
-void hash_field_actor_visuals_configuration(codec::Sha256& producer_context,
-                                            const FieldActorVisualsOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

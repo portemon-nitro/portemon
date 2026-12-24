@@ -814,8 +814,8 @@ class TestHostIo final : public producer::HostIo {
   public:
     void set_completion_notifier(std::function<void()>) override {}
 
-    Result<producer::IoToken> submit(producer::IoRequest) override {
-        return Result<producer::IoToken>::failure(
+    Result<std::monostate> submit(producer::IoToken, producer::IoRequest) override {
+        return Result<std::monostate>::failure(
             Error{ErrorCode::terminal, "unexpected operation-test host request"});
     }
     std::vector<producer::IoCompletion> drain(std::size_t) override { return {}; }
@@ -1502,26 +1502,9 @@ void operation_decode_tests() {
     auto extra = producer::decode_operation("emit.bytes", unknown_source_key, parameters, output);
     PORTEMON_CHECK(!extra);
 
-    std::vector<InputValue> key_fields;
-    key_fields.push_back(InputValue::string("string"));
-    key_fields.push_back(InputValue::string("quote\"\n"));
-    auto key_descriptor = table({std::string("kind"), std::string("value")}, std::move(key_fields));
-    std::vector<InputValue> value_fields;
-    value_fields.push_back(InputValue::string("string"));
-    value_fields.push_back(InputValue::string(std::string("line\n\0\xff", 7)));
-    auto value_descriptor =
-        table({std::string("kind"), std::string("value")}, std::move(value_fields));
-    std::vector<InputValue> entry_fields;
-    entry_fields.push_back(std::move(key_descriptor));
-    entry_fields.push_back(std::move(value_descriptor));
-    auto literal_entry = table({std::string("key"), std::string("value")}, std::move(entry_fields));
-    std::vector<InputValue> entry_values;
-    entry_values.push_back(std::move(literal_entry));
-    auto entries = table({std::int64_t{1}}, std::move(entry_values));
-    std::vector<InputValue> literal_fields;
-    literal_fields.push_back(InputValue::string("table"));
-    literal_fields.push_back(std::move(entries));
-    auto literal = table({std::string("kind"), std::string("entries")}, std::move(literal_fields));
+    std::vector<InputValue> literal_values;
+    literal_values.push_back(InputValue::string(std::string("line\n\0\xff", 7)));
+    auto literal = table({std::string("quote\"\n")}, std::move(literal_values));
     auto lua_parameters = field("value", std::move(literal));
     std::vector<InputValue> lua_output_fields;
     lua_output_fields.push_back(InputValue::string("file"));

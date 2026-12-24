@@ -21,8 +21,5 @@ execute_pokemon_care(const PokemonCareOperation& care_operation, OperationExecut
 
 [[nodiscard]] bool valid_items_configuration(const ItemsOperation& configuration);
 [[nodiscard]] bool valid_pokemon_care_configuration(const PokemonCareOperation& configuration);
-void hash_items_configuration(codec::Sha256& producer_context, const ItemsOperation& configuration);
-void hash_pokemon_care_configuration(codec::Sha256& producer_context,
-                                     const PokemonCareOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

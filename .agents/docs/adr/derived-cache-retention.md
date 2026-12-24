@@ -49,7 +49,7 @@ derived data belongs.
   facts (atomic stage/validate/commit, replaced whole); gameplay never waits
   for it, and it is never read back during play. The next boot hydrates the
   matching snapshot by producer/generation identity, retaining only the
-  compressed member bodies. Logical bytes are materialized on demand, so a
+  compressed member bodies and the compressed job results. Logical bytes are materialized on demand, so a
   complete matching snapshot boots offline and a partial one is reused while
   the rest is compiled.
 - A snapshot is a rebuildable convenience, not a durable record: a failed
@@ -89,7 +89,7 @@ derived data belongs.
   bounded staging; peak runtime memory stays within the mobile budget by
   sharing one immutable source buffer across compiler workers only while
   source-dependent work remains, then releasing it, and by retaining only
-  compressed member bodies for the full base corpus.
+  compressed member bodies and compressed job results for the full base corpus.
 - A snapshot that reaches disk is trusted until the next boot parses it; a
   crash between write and replacement leaves the previous snapshot (or its
   backup) recoverable, and no write makes play wait for a durability

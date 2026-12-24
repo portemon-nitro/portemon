@@ -531,7 +531,7 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
     }
     FieldList pocket_name_entries;
     for (std::uint32_t pocket_id = 0; pocket_id <= 7U; ++pocket_id) {
-        const auto text = require_text(4U, pocket_id, "pocket name", pocket_id);
+        auto text = require_text(4U, pocket_id, "pocket name", pocket_id);
         if (!text)
             return Result<LiteralValue>::failure(text.error());
         pocket_name_entries.emplace_back(pocket_by_id[pocket_id],
@@ -566,9 +566,9 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
         } else if (native_id >= operation.first_plate && native_id <= operation.last_plate) {
             held_form_effect = "arceus_plate";
         }
-        const auto name = require_text(1U, native_id, "item name", native_id);
-        const auto indefinite = require_text(2U, native_id, "item indefinite name", native_id);
-        const auto plural = require_text(3U, native_id, "item plural name", native_id);
+        auto name = require_text(1U, native_id, "item name", native_id);
+        auto indefinite = require_text(2U, native_id, "item indefinite name", native_id);
+        auto plural = require_text(3U, native_id, "item plural name", native_id);
         if (!name || !indefinite || !plural)
             return Result<LiteralValue>::failure(!name         ? name.error()
                                                  : !indefinite ? indefinite.error()
@@ -650,7 +650,7 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
             fields.emplace_back("tmhmMoveNativeId", literal_number(found->second));
         }
         if (is_berry) {
-            const auto berry_name =
+            auto berry_name =
                 require_text(5U, native_id - operation.first_berry, "berry name", native_id);
             if (!berry_name)
                 return Result<LiteralValue>::failure(berry_name.error());

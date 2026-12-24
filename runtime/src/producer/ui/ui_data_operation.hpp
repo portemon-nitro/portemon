@@ -114,23 +114,5 @@ valid_message_entries_configuration(const MessageEntriesOperation& configuration
 [[nodiscard]] bool valid_pokedex_data_configuration(const PokedexDataOperation& configuration);
 [[nodiscard]] bool
 valid_mon_footprint_atlas_configuration(const MonFootprintAtlasOperation& configuration);
-void hash_message_bank_configuration(codec::Sha256& producer_context,
-                                     const FieldMessageBankOperation& configuration);
-void hash_message_entries_configuration(codec::Sha256& producer_context,
-                                        const MessageEntriesOperation& configuration);
-void hash_field_font_configuration(codec::Sha256& producer_context,
-                                   const FieldFontOperation& configuration);
-void hash_source_facts_configuration(codec::Sha256& producer_context,
-                                     const SourceFactsOperation& configuration);
-void hash_overlay_words_configuration(codec::Sha256& producer_context,
-                                      const OverlayWordsOperation& configuration);
-void hash_phonebook_configuration(codec::Sha256& producer_context,
-                                  const PhonebookOperation& configuration);
-void hash_easy_chat_data_configuration(codec::Sha256& producer_context,
-                                       const EasyChatDataOperation& configuration);
-void hash_pokedex_data_configuration(codec::Sha256& producer_context,
-                                     const PokedexDataOperation& configuration);
-void hash_mon_footprint_atlas_configuration(codec::Sha256& producer_context,
-                                            const MonFootprintAtlasOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

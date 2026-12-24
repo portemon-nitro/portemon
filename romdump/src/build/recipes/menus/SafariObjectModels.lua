@@ -12,7 +12,6 @@ local MapCatalog = require("romdump.src.config.MapSources").catalog
 local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 
 local SafariObjectModels = {}
 
@@ -120,9 +119,9 @@ function SafariObjectModels.buildSafariObjectModelsFinalize(results, romSha1)
   }
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = SafariObjectModelCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = SafariObjectModelCache.referencedPaths(manifest),
   }

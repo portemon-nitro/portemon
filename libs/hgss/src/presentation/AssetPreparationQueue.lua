@@ -638,7 +638,6 @@ function AssetPreparationQueue:_start(token)
     job.method = reference.method
     job.size = reference.size
     job.unsignedCrc32 = reference.unsignedCrc32
-    job.compressedSha256 = reference.compressedSha256
     job.sourceId = reference.sourceId
     job.contentId = reference.contentId
   else

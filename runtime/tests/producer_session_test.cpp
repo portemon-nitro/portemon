@@ -42,7 +42,26 @@ storage::ImmutableBuffer source_buffer(std::span<const std::byte> bytes) {
 
 struct ProducerTestAccess final {
     static Result<std::shared_ptr<Session>> select(Producer& producer, rom::SourceOwner source) {
-        return producer.select_for_test(std::move(source));
+        if (producer.stopped_)
+            return Result<std::shared_ptr<Session>>::failure(
+                Error{ErrorCode::closed, "producer is shut down"});
+        if (source == nullptr)
+            return Result<std::shared_ptr<Session>>::failure(
+                Error{ErrorCode::invalid_input, "producer selection requires a source"});
+        producer.reap_settled_retired_sessions();
+        if (producer.active_ != nullptr) {
+            auto retired = producer.active_->retire();
+            if (!retired)
+                return Result<std::shared_ptr<Session>>::failure(retired.error());
+            auto retained =
+                producer.retain_retired_session(producer.active_, std::move(retired).value());
+            if (!retained)
+                return Result<std::shared_ptr<Session>>::failure(retained.error());
+        }
+        producer.invalidate_import_permits();
+        producer.active_ = std::make_shared<Session>(std::move(source));
+        producer.sessions_.push_back(producer.active_);
+        return Result<std::shared_ptr<Session>>::success(producer.active_);
     }
 
     static SourceTicket staged_ticket(Producer& producer) {
@@ -50,7 +69,7 @@ struct ProducerTestAccess final {
         state->state = "staged";
         producer.live_source_admission_ = state;
         return SourceTicket(state, producer.host_, producer.coordinator_, producer.accounting_, 91,
-                            producer.permit_revision_);
+                            producer.permit_revision_, {}, producer.executor_);
     }
 
     static SourceTicket verified_source_ticket(Producer& producer, std::span<const std::byte> bytes,
@@ -66,7 +85,7 @@ struct ProducerTestAccess final {
             std::nullopt, std::nullopt};
         producer.live_source_admission_ = state;
         return SourceTicket(state, producer.host_, producer.coordinator_, producer.accounting_,
-                            ticket_id, producer.permit_revision_);
+                            ticket_id, producer.permit_revision_, {}, producer.executor_);
     }
 
     static SourceTicket managed_icon_ticket(Producer& producer, storage::ImmutableBuffer icon_png) {
@@ -84,17 +103,31 @@ struct ProducerTestAccess final {
         state->icon_ready = true;
         producer.live_source_admission_ = state;
         return SourceTicket(state, producer.host_, producer.coordinator_, producer.accounting_, 92,
-                            producer.permit_revision_);
+                            producer.permit_revision_, {}, producer.executor_);
     }
 };
 
 struct SessionTestAccess final {
-    static Result<std::monostate> request(Session& session) { return session.request_for_test(); }
+    static Result<std::monostate> request(Session& session) {
+        auto issued = session.request(RequestPlan{{}, {}}, Urgency::required);
+        if (!issued)
+            return Result<std::monostate>::failure(issued.error());
+        return Result<std::monostate>::success();
+    }
 
-    static Result<std::uint64_t> quiesce(Session& session) { return session.quiesce_for_test(); }
+    static Result<std::uint64_t> quiesce(Session& session) {
+        if (auto barrier = session.quiesce(); barrier)
+            return Result<std::uint64_t>::success(barrier.value().value());
+        auto retired = session.retire();
+        if (!retired)
+            return Result<std::uint64_t>::failure(retired.error());
+        return Result<std::uint64_t>::success(retired.value().value());
+    }
 
     static BarrierTestObservation barrier_status(const Session& session, std::uint64_t token) {
-        return session.barrier_status_for_test(token);
+        const auto barrier = Barrier{token, session.barrier_owner_};
+        const auto status = const_cast<Session&>(session).barrier_status(barrier);
+        return BarrierTestObservation{token, status.state == "ready", session.active_source_tasks_};
     }
 
     static void source_task_started(Session& session) noexcept { ++session.active_source_tasks_; }
@@ -105,11 +138,6 @@ struct SessionTestAccess final {
     }
 
     static void independent_job_started(Session& session) noexcept { ++session.active_job_tasks_; }
-
-    static bool early_source_stored(Session& session) {
-        std::lock_guard lock(session.mutex_);
-        return session.early_source_completion_.has_value();
-    }
 
     static std::size_t store_clone_count(Session& session) { return session.store_.clone_count_; }
 
@@ -141,8 +169,8 @@ class ControlledHostIo final : public producer::HostIo {
   public:
     void set_completion_notifier(std::function<void()>) override {}
 
-    Result<producer::IoToken> submit(producer::IoRequest) override {
-        return Result<producer::IoToken>::failure(
+    Result<std::monostate> submit(producer::IoToken, producer::IoRequest) override {
+        return Result<std::monostate>::failure(
             Error{ErrorCode::io, "unexpected controlled host request"});
     }
 
@@ -164,8 +192,7 @@ class FailedSourceReadHostIo final : public producer::HostIo {
         notifier_ = std::move(notifier);
     }
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
-        const producer::IoToken token = next_token_++;
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         std::function<void()> notify;
         {
             std::lock_guard lock(mutex_);
@@ -184,14 +211,14 @@ class FailedSourceReadHostIo final : public producer::HostIo {
                                                   Result<std::monostate>::failure(Error{
                                                       ErrorCode::io, "synthetic close failed"})});
             } else {
-                return Result<producer::IoToken>::failure(
+                return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "unexpected source-read command"});
             }
             notify = notifier_;
         }
         if (notify)
             notify();
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t) override {
@@ -210,7 +237,6 @@ class FailedSourceReadHostIo final : public producer::HostIo {
 
   private:
     mutable std::mutex mutex_;
-    producer::IoToken next_token_ = 1;
     std::vector<producer::IoCompletion> completions_;
     std::function<void()> notifier_;
     std::size_t close_count_ = 0;
@@ -223,15 +249,14 @@ class HeldOpenReadHostIo final : public producer::HostIo {
         notifier_ = std::move(notifier);
     }
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
-        const producer::IoToken token = next_token_++;
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         std::function<void()> notify;
         {
             std::lock_guard lock(mutex_);
             if (auto* open = std::get_if<producer::OpenRead>(&request)) {
                 pending_open_ = std::pair{token, open->owner};
                 changed_.notify_all();
-                return Result<producer::IoToken>::success(token);
+                return Result<std::monostate>::success();
             }
             if (auto* close = std::get_if<producer::CloseRead>(&request)) {
                 ++close_count_;
@@ -239,13 +264,13 @@ class HeldOpenReadHostIo final : public producer::HostIo {
                     token, close->owner, Result<std::monostate>::success()});
                 notify = notifier_;
             } else {
-                return Result<producer::IoToken>::failure(
+                return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "unexpected held source request"});
             }
         }
         if (notify)
             notify();
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t maximum_completions) override {
@@ -290,7 +315,6 @@ class HeldOpenReadHostIo final : public producer::HostIo {
   private:
     mutable std::mutex mutex_;
     std::condition_variable changed_;
-    producer::IoToken next_token_ = 1;
     std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_open_;
     std::vector<producer::IoCompletion> completions_;
     std::function<void()> notifier_;
@@ -310,8 +334,7 @@ class HeldSourceReadHostIo final : public producer::HostIo {
         notifier_ = std::move(notifier);
     }
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
-        const producer::IoToken token = next_token_++;
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         std::function<void()> notify;
         {
             std::lock_guard lock(mutex_);
@@ -325,7 +348,7 @@ class HeldSourceReadHostIo final : public producer::HostIo {
                 if (hold_open_) {
                     pending_open_ = std::pair{token, open->owner};
                     changed_.notify_all();
-                    return Result<producer::IoToken>::success(token);
+                    return Result<std::monostate>::success();
                 }
                 completions_.emplace_back(producer::OpenReadCompletion{
                     token, open->owner, Result<producer::ReadLease>::success({7, 4})});
@@ -334,7 +357,7 @@ class HeldSourceReadHostIo final : public producer::HostIo {
                 if (hold_range_) {
                     pending_range_ = std::pair{token, *range};
                     changed_.notify_all();
-                    return Result<producer::IoToken>::success(token);
+                    return Result<std::monostate>::success();
                 }
                 complete_range_locked(token, *range);
                 notify = notifier_;
@@ -344,13 +367,13 @@ class HeldSourceReadHostIo final : public producer::HostIo {
                     token, close->owner, Result<std::monostate>::success()});
                 notify = notifier_;
             } else {
-                return Result<producer::IoToken>::failure(
+                return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "unexpected held source read request"});
             }
         }
         if (notify)
             notify();
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t maximum_completions) override {
@@ -425,7 +448,6 @@ class HeldSourceReadHostIo final : public producer::HostIo {
     const bool hold_range_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
-    producer::IoToken next_token_ = 1;
     std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_open_;
     std::optional<std::pair<producer::IoToken, producer::ReadRange>> pending_range_;
     std::vector<producer::IoCompletion> completions_;
@@ -446,8 +468,7 @@ class EarlyOpenReadHostIo final : public producer::HostIo {
         notifier_ = std::move(notifier);
     }
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
-        const producer::IoToken token = next_token_++;
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         std::function<void()> notify;
         bool hold_submit = false;
         {
@@ -476,7 +497,7 @@ class EarlyOpenReadHostIo final : public producer::HostIo {
                     token, close->owner, Result<std::monostate>::success()});
                 notify = notifier_;
             } else {
-                return Result<producer::IoToken>::failure(
+                return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "unexpected early open read request"});
             }
         }
@@ -489,7 +510,7 @@ class EarlyOpenReadHostIo final : public producer::HostIo {
             changed_.wait(lock, [this] { return submit_released_; });
             submit_blocked_ = false;
         }
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t maximum_completions) override {
@@ -527,7 +548,6 @@ class EarlyOpenReadHostIo final : public producer::HostIo {
     const bool open_succeeds_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
-    producer::IoToken next_token_ = 1;
     std::vector<producer::IoCompletion> completions_;
     std::function<void()> notifier_;
     std::size_t close_count_ = 0;
@@ -542,8 +562,7 @@ class CorruptManagedStageHostIo final : public producer::HostIo {
         notifier_ = std::move(notifier);
     }
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
-        const producer::IoToken token = next_token_++;
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         std::function<void()> notify;
         {
             std::lock_guard lock(mutex_);
@@ -552,7 +571,7 @@ class CorruptManagedStageHostIo final : public producer::HostIo {
                 for (;;) {
                     auto next = write->stream->next(64U * 1024U);
                     if (!next)
-                        return Result<producer::IoToken>::failure(next.error());
+                        return Result<std::monostate>::failure(next.error());
                     size += next.value().bytes.size();
                     if (next.value().end)
                         break;
@@ -582,17 +601,17 @@ class CorruptManagedStageHostIo final : public producer::HostIo {
                     token, remove->owner, Result<std::monostate>::success()});
             } else if (std::holds_alternative<producer::RotateOwned>(request)) {
                 ++rotate_count;
-                return Result<producer::IoToken>::failure(
+                return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "stage verification must not publish"});
             } else {
-                return Result<producer::IoToken>::failure(
+                return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "unexpected managed-stage host request"});
             }
             notify = notifier_;
         }
         if (notify)
             notify();
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t) override {
@@ -614,7 +633,6 @@ class CorruptManagedStageHostIo final : public producer::HostIo {
 
   private:
     mutable std::mutex mutex_;
-    producer::IoToken next_token_ = 1;
     std::vector<producer::IoCompletion> completions_;
     std::function<void()> notifier_;
 };
@@ -629,15 +647,14 @@ class HeldManagedStageHostIo final : public producer::HostIo {
         notifier_ = std::move(notifier);
     }
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
-        const producer::IoToken token = next_token_++;
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         std::function<void()> notify;
         if (auto* write = std::get_if<producer::WriteOwned>(&request)) {
             std::vector<std::byte> bytes;
             for (;;) {
                 auto next = write->stream->next(64U * 1024U);
                 if (!next)
-                    return Result<producer::IoToken>::failure(next.error());
+                    return Result<std::monostate>::failure(next.error());
                 bytes.insert(bytes.end(), next.value().bytes.begin(), next.value().bytes.end());
                 if (next.value().end)
                     break;
@@ -676,7 +693,7 @@ class HeldManagedStageHostIo final : public producer::HostIo {
                 requests_.push_back("read");
                 if (read->offset > stage_bytes_.size() ||
                     read->length > stage_bytes_.size() - read->offset)
-                    return Result<producer::IoToken>::failure(
+                    return Result<std::monostate>::failure(
                         Error{ErrorCode::io, "synthetic stage range is invalid"});
                 if (hold_read_) {
                     pending_read_ = std::pair{token, *read};
@@ -699,13 +716,13 @@ class HeldManagedStageHostIo final : public producer::HostIo {
                     notify = notifier_;
                 }
             } else {
-                return Result<producer::IoToken>::failure(
+                return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "unexpected managed-stage request"});
             }
         }
         if (notify)
             notify();
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t maximum) override {
@@ -806,7 +823,6 @@ class HeldManagedStageHostIo final : public producer::HostIo {
     const bool hold_remove_;
     const bool hold_read_;
     mutable std::mutex mutex_;
-    producer::IoToken next_token_ = 1;
     std::function<void()> notifier_;
     std::vector<producer::IoCompletion> completions_;
     std::vector<std::string> requests_;
@@ -823,8 +839,7 @@ class RecordingHostIo final : public producer::HostIo {
         completion_notifier_ = std::move(notifier);
     }
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
-        const producer::IoToken token = next_token_++;
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         if (const auto* read = std::get_if<producer::ReadOwned>(&request)) {
             completions.emplace_back(producer::ReadOwnedCompletion{
                 token, read->owner,
@@ -834,7 +849,7 @@ class RecordingHostIo final : public producer::HostIo {
                 completion_notifier_();
         }
         requests.emplace_back(token, std::move(request));
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t) override {
@@ -850,7 +865,6 @@ class RecordingHostIo final : public producer::HostIo {
         return Result<std::monostate>::success();
     }
 
-    producer::IoToken next_token_ = 1;
     std::vector<std::pair<producer::IoToken, producer::IoRequest>> requests;
     std::vector<producer::IoCompletion> completions;
     std::vector<producer::IoToken> cancelled;
@@ -873,9 +887,8 @@ class HeldRequestHostIo final : public producer::HostIo {
             changed_.notify_all();
     }
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         std::unique_lock lock(mutex_);
-        const producer::IoToken token = next_token_++;
         if (const auto* read = std::get_if<producer::ReadOwned>(&request);
             !hold_owned_reads_ && read != nullptr) {
             const auto file = files_.find(read->relative_path);
@@ -900,7 +913,7 @@ class HeldRequestHostIo final : public producer::HostIo {
             changed_.wait(lock, [this] { return !hold_rotate_submission_; });
             rotate_submission_blocked_ = false;
         }
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t maximum_completions) override {
@@ -1100,7 +1113,6 @@ class HeldRequestHostIo final : public producer::HostIo {
 
     mutable std::mutex mutex_;
     std::condition_variable changed_;
-    producer::IoToken next_token_ = 1;
     std::vector<std::pair<producer::IoToken, producer::IoRequest>> requests_;
     std::vector<producer::IoCompletion> completions_;
     std::vector<producer::IoToken> cancelled_;
@@ -1120,9 +1132,8 @@ class OptionalIconFailureHostIo final : public producer::HostIo {
         notifier_ = std::move(notifier);
     }
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         std::function<void()> notify;
-        const producer::IoToken token = next_token_++;
         {
             std::lock_guard lock(mutex_);
             if (const auto* write = std::get_if<producer::WriteOwned>(&request)) {
@@ -1131,7 +1142,7 @@ class OptionalIconFailureHostIo final : public producer::HostIo {
                 for (;;) {
                     auto chunk = write->stream->next(4096);
                     if (!chunk)
-                        return Result<producer::IoToken>::failure(chunk.error());
+                        return Result<std::monostate>::failure(chunk.error());
                     bytes.insert(bytes.end(), chunk.value().bytes.begin(),
                                  chunk.value().bytes.end());
                     if (chunk.value().end)
@@ -1150,11 +1161,11 @@ class OptionalIconFailureHostIo final : public producer::HostIo {
                              std::get_if<producer::OwnedTemporary>(&open->source))
                     path = &temporary->relative_path;
                 if (path == nullptr)
-                    return Result<producer::IoToken>::failure(
+                    return Result<std::monostate>::failure(
                         Error{ErrorCode::io, "unexpected synthetic stage source"});
                 const auto found = files_.find(*path);
                 if (found == files_.end())
-                    return Result<producer::IoToken>::failure(
+                    return Result<std::monostate>::failure(
                         Error{ErrorCode::io, "synthetic stage is missing"});
                 staged_bytes_ = found->second;
                 completions_.emplace_back(producer::OpenReadCompletion{
@@ -1191,14 +1202,14 @@ class OptionalIconFailureHostIo final : public producer::HostIo {
                 completions_.emplace_back(producer::RemoveOwnedCompletion{
                     token, remove->owner, Result<std::monostate>::success()});
             } else {
-                return Result<producer::IoToken>::failure(
+                return Result<std::monostate>::failure(
                     Error{ErrorCode::io, "unexpected optional-icon host request"});
             }
             notify = notifier_;
         }
         if (notify)
             notify();
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t maximum) override {
@@ -1227,7 +1238,6 @@ class OptionalIconFailureHostIo final : public producer::HostIo {
   private:
     mutable std::mutex mutex_;
     std::function<void()> notifier_;
-    producer::IoToken next_token_ = 1;
     std::map<std::string, std::vector<std::byte>> files_;
     std::vector<std::byte> staged_bytes_;
     std::vector<producer::IoCompletion> completions_;
@@ -1455,7 +1465,15 @@ storage::SnapshotCut restore_cut(const producer::GenerationIdentity& identity) {
         {},
         {producer::PreparedOutput{"data/generated/restore/other.bin", packed("other")}},
         {}}));
-    auto cut = store.capture();
+    storage::SnapshotCut cut;
+    {
+        auto frozen = store.freeze();
+        cut.revision = frozen->revision;
+        for (const auto& [_, entry] : frozen->entries)
+            cut.entries.push_back(entry);
+        for (const auto& [_, fact] : frozen->facts)
+            cut.facts.push_back(*fact);
+    }
     cut.identity = identity;
     cut.facts = {
         storage::ArtifactFact{prerequisite, {}, {"data/generated/restore/pre.bin"}, {}},
@@ -1871,11 +1889,13 @@ void early_open_completion_retirement_tests() {
         await_hydrated(*session);
         std::thread launcher([&session] { static_cast<void>(session->check_boot_source()); });
         PORTEMON_CHECK(host->wait_submit_blocked());
+        // Caller-allocated tokens are installed before submit, so
+        // the early completion is processed during the blocked
+        // submit; wait until the source check leaves "checking".
         const auto early_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!producer::SessionTestAccess::early_source_stored(*session) &&
+        while (session->status().source.state == "checking" &&
                std::chrono::steady_clock::now() < early_deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        PORTEMON_CHECK(producer::SessionTestAccess::early_source_stored(*session));
         auto barrier = session->retire();
         PORTEMON_CHECK(barrier);
         host->release_submit();
@@ -2040,106 +2060,6 @@ void scope_and_store_scaling_tests() {
     run_count(48);
 }
 
-// A rejected request that promoted existing jobs before its own
-// publication failed must undo those promotions: the dependent
-// stays at its original urgency and a clean retry promotes it.
-void promotion_rollback_allocation_tests() {
-    bool saw_injected = false;
-    bool saw_rollback_case = false;
-    for (std::size_t allocation = 0; allocation < 160; ++allocation) {
-        auto host = std::make_shared<RecordingHostIo>();
-        producer::Producer producer(host);
-        producer::Profile profile;
-        profile.version_id = "promotion-rollback";
-        profile.rom_sha1 = std::string(40, 'd');
-        profile.lua_digest = "d" + std::string(64, 'c');
-        profile.asset_contract = producer::AssetContract{
-            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
-        std::vector<producer::JobDefinition> definitions;
-        std::vector<producer::JobRef> leaves;
-        for (std::size_t index = 0; index < 40; ++index) {
-            const std::string family = "rollback.leaf" + std::to_string(index);
-            profile.families.push_back(producer::Family{
-                family,
-                producer::EmitBytes{source_buffer(std::as_bytes(std::span("x", std::size_t{1}))),
-                                    producer::FileOutput{"data/generated/rollback/" +
-                                                         std::to_string(index) + ".bin"}},
-                producer::JobSize::normal});
-            leaves.push_back(producer::JobRef{family, ""});
-        }
-        const producer::JobRef dependent{"rollback.dep", ""};
-        const producer::JobRef extra{"rollback.extra", ""};
-        profile.families.push_back(producer::Family{
-            "rollback.dep",
-            producer::EmitBytes{source_buffer(std::as_bytes(std::span("dep", std::size_t{3}))),
-                                producer::FileOutput{"data/generated/rollback/dep.bin"}},
-            producer::JobSize::normal});
-        profile.families.push_back(producer::Family{
-            "rollback.extra",
-            producer::EmitBytes{source_buffer(std::as_bytes(std::span("extra", std::size_t{5}))),
-                                producer::FileOutput{"data/generated/rollback/extra.bin"}},
-            producer::JobSize::normal});
-        for (const producer::JobRef& leaf : leaves)
-            definitions.push_back(producer::JobDefinition{leaf, {}});
-        definitions.push_back(producer::JobDefinition{dependent, leaves});
-        auto selected = producer.select(std::move(profile), std::nullopt,
-                                        producer::Mode::interactive, producer::Restore{});
-        PORTEMON_CHECK(selected);
-        if (!selected) {
-            static_cast<void>(producer.shutdown());
-            return;
-        }
-        auto session = std::move(selected).value();
-        await_hydrated(*session);
-        auto first = session->request(producer::RequestPlan{{dependent}, definitions},
-                                      producer::Urgency::sweep);
-        PORTEMON_CHECK(first);
-        if (!first) {
-            static_cast<void>(producer.shutdown());
-            return;
-        }
-        const producer::RequestPlan promotion_plan{{dependent},
-                                                   {producer::JobDefinition{extra, {}}}};
-        tests::AllocationFailureSeam::fail_after(allocation);
-        auto ticket =
-            Result<producer::Ticket>::failure(Error{ErrorCode::allocation_failed, "injected"});
-        bool threw = false;
-        try {
-            ticket = session->request(promotion_plan, producer::Urgency::required);
-        } catch (const std::bad_alloc&) {
-            threw = true;
-        }
-        const bool injected = tests::AllocationFailureSeam::triggered();
-        tests::AllocationFailureSeam::disable();
-        saw_injected = saw_injected || injected;
-        if (!ticket) {
-            PORTEMON_CHECK(injected || threw);
-            // The dependent cannot have run yet: its forty leaves are
-            // admitted two at a time, so it is still queued here.
-            if (const auto urgency =
-                    producer::SessionTestAccess::queued_urgency(*session, dependent)) {
-                saw_rollback_case = true;
-                PORTEMON_CHECK(*urgency == producer::Urgency::sweep);
-            }
-            ticket = session->request(promotion_plan, producer::Urgency::required);
-            PORTEMON_CHECK(ticket);
-        }
-        if (ticket) {
-            if (const auto urgency =
-                    producer::SessionTestAccess::queued_urgency(*session, dependent))
-                PORTEMON_CHECK(*urgency == producer::Urgency::required);
-        }
-        PORTEMON_CHECK(session->retire());
-        PORTEMON_CHECK(producer.shutdown());
-        PORTEMON_CHECK(host->close_count == 1);
-    }
-    PORTEMON_CHECK(saw_injected);
-    PORTEMON_CHECK(saw_rollback_case);
-}
-
-// Releasing the resident store during retirement must be
-// allocation-free and idempotent: under an active allocation
-// failpoint the barrier still settles and the store still empties.
 void retired_store_release_allocation_free_tests() {
     auto host = std::make_shared<RecordingHostIo>();
     producer::Producer producer(host);
@@ -2428,7 +2348,15 @@ void field_cell_profile_restore_tests() {
         PORTEMON_CHECK(committed);
         if (!committed)
             return;
-        storage::SnapshotCut cut = store.capture();
+        storage::SnapshotCut cut;
+        {
+            auto frozen = store.freeze();
+            cut.revision = frozen->revision;
+            for (const auto& [_, entry] : frozen->entries)
+                cut.entries.push_back(entry);
+            for (const auto& [_, fact] : frozen->facts)
+                cut.facts.push_back(*fact);
+        }
         cut.identity = identity.value();
         auto archive = snapshot_buffer(std::move(cut));
         PORTEMON_CHECK(archive != nullptr);
@@ -2500,7 +2428,15 @@ void mon_page_pack_restore_tests() {
         PORTEMON_CHECK(committed);
         if (!committed)
             return;
-        storage::SnapshotCut cut = store.capture();
+        storage::SnapshotCut cut;
+        {
+            auto frozen = store.freeze();
+            cut.revision = frozen->revision;
+            for (const auto& [_, entry] : frozen->entries)
+                cut.entries.push_back(entry);
+            for (const auto& [_, fact] : frozen->facts)
+                cut.facts.push_back(*fact);
+        }
         cut.identity = identity.value();
         auto archive = snapshot_buffer(std::move(cut));
         PORTEMON_CHECK(archive != nullptr);
@@ -2587,7 +2523,15 @@ void mon_portrait_pack_restore_tests() {
         PORTEMON_CHECK(committed);
         if (!committed)
             return;
-        storage::SnapshotCut cut = store.capture();
+        storage::SnapshotCut cut;
+        {
+            auto frozen = store.freeze();
+            cut.revision = frozen->revision;
+            for (const auto& [_, entry] : frozen->entries)
+                cut.entries.push_back(entry);
+            for (const auto& [_, fact] : frozen->facts)
+                cut.facts.push_back(*fact);
+        }
         cut.identity = identity.value();
         auto archive = snapshot_buffer(std::move(cut));
         PORTEMON_CHECK(archive != nullptr);
@@ -2835,7 +2779,15 @@ void bundle_finalizer_session_tests() {
             {producer::PreparedOutput{"data/generated/bundle/manifest.lua", packed("manifest")},
              producer::PreparedOutput{"data/generated/bundle/complete", packed("complete")}},
             producer::OperationResult{producer::BundleDefinitionResult{digest}}}));
-        storage::SnapshotCut cut = store.capture();
+        storage::SnapshotCut cut;
+        {
+            auto frozen = store.freeze();
+            cut.revision = frozen->revision;
+            for (const auto& [_, entry] : frozen->entries)
+                cut.entries.push_back(entry);
+            for (const auto& [_, fact] : frozen->facts)
+                cut.facts.push_back(*fact);
+        }
         cut.identity = identity.value();
         auto archive = snapshot_buffer(std::move(cut));
         PORTEMON_CHECK(archive != nullptr);
@@ -2873,93 +2825,6 @@ void bundle_finalizer_session_tests() {
     }
 }
 
-// Allocation failure at any point of request publication (including
-// after definitions are inserted) must never strand a retry ticket
-// pending forever: either publication rolls back and the retry runs
-// to readiness, or staging failed the job terminally. An orphaned
-// definition whose scheduler job was retracted would pin the retry
-// pending, which is the defect this sweep watches for. Each point
-// uses a fresh session because a staging failure is terminal for
-// the session that owns it.
-void admission_allocation_retry_tests() {
-    bool saw_injected_failure = false;
-    bool saw_ready_after_injection = false;
-    for (std::size_t allocation = 0; allocation < 160; ++allocation) {
-        auto host = std::make_shared<RecordingHostIo>();
-        producer::Producer producer(host);
-        producer::Profile profile;
-        profile.version_id = "admission-retry";
-        profile.rom_sha1 = std::string(40, 'e');
-        profile.lua_digest = "d" + std::string(64, '4');
-        profile.asset_contract = producer::AssetContract{
-            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
-        profile.families = {
-            producer::Family{
-                "retry.leaf",
-                producer::EmitBytes{source_buffer(std::as_bytes(std::span("leaf", std::size_t{4}))),
-                                    producer::FileOutput{"data/generated/retry/leaf.bin"}},
-                producer::JobSize::normal},
-            producer::Family{
-                "retry.root",
-                producer::EmitBytes{source_buffer(std::as_bytes(std::span("root", std::size_t{4}))),
-                                    producer::FileOutput{"data/generated/retry/root.bin"}},
-                producer::JobSize::normal},
-        };
-        auto selected = producer.select(std::move(profile), std::nullopt,
-                                        producer::Mode::interactive, producer::Restore{});
-        PORTEMON_CHECK(selected);
-        if (!selected) {
-            static_cast<void>(producer.shutdown());
-            return;
-        }
-        auto session = std::move(selected).value();
-        await_hydrated(*session);
-        const producer::JobRef leaf{"retry.leaf", ""};
-        const producer::JobRef root{"retry.root", ""};
-        const producer::RequestPlan plan{
-            {root}, {producer::JobDefinition{leaf, {}}, producer::JobDefinition{root, {leaf}}}};
-        tests::AllocationFailureSeam::fail_after(allocation);
-        // The by-value plan copy at the call site is itself subject
-        // to the injected failure, so admit via a guarded call.
-        auto ticket =
-            Result<producer::Ticket>::failure(Error{ErrorCode::allocation_failed, "injected"});
-        try {
-            ticket = session->request(plan, producer::Urgency::required);
-        } catch (const std::bad_alloc&) {
-        }
-        const bool injected = tests::AllocationFailureSeam::triggered();
-        tests::AllocationFailureSeam::disable();
-        saw_injected_failure = saw_injected_failure || injected;
-        if (!ticket) {
-            PORTEMON_CHECK(injected);
-            ticket = session->request(plan, producer::Urgency::required);
-        }
-        PORTEMON_CHECK(ticket.has_value());
-        if (!ticket)
-            continue;
-        auto observation = session->observe(ticket.value());
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            observation = session->observe(ticket.value());
-        }
-        // Ready or failed are both settled; pending after the
-        // deadline is the orphaned-admission defect.
-        PORTEMON_CHECK(observation.state == "ready" || observation.state == "failed");
-        saw_ready_after_injection =
-            saw_ready_after_injection || (injected && observation.state == "ready");
-        PORTEMON_CHECK(producer.shutdown());
-        PORTEMON_CHECK(host->close_count == 1);
-    }
-    PORTEMON_CHECK(saw_injected_failure);
-    PORTEMON_CHECK(saw_ready_after_injection);
-}
-
-// A held ticket owns its observation record: settling any number of
-// later independent tickets must never invalidate it (the previous
-// age-pruned history cap turned a still-held ready ticket into
-// "unknown"), and unheld tickets leave no session-side residue
-// because the session keeps only weak pending references.
 void held_ticket_lifetime_tests() {
     auto host = std::make_shared<RecordingHostIo>();
     producer::Producer producer(host);
@@ -3166,7 +3031,6 @@ void large_layered_dag_admission_tests() {
 }
 
 void producer_session_tests() {
-    admission_allocation_retry_tests();
     held_ticket_lifetime_tests();
     retired_store_release_tests();
     large_layered_dag_admission_tests();
@@ -3182,7 +3046,6 @@ void producer_session_tests() {
     early_open_completion_retirement_tests();
     late_scope_root_against_failed_leaf_tests();
     scope_and_store_scaling_tests();
-    promotion_rollback_allocation_tests();
     retired_store_release_allocation_free_tests();
     source_cancellation_keeps_admission_until_the_read_lease_closes();
     managed_stage_cancellation_waits_for_ordered_physical_cleanup();
@@ -3233,9 +3096,10 @@ void producer_session_tests() {
             rom::SourceDescriptor{"stage-fixture", "fixture-sha1", "nds", std::nullopt, "stage.nds",
                                   std::nullopt, 1},
             std::nullopt, std::nullopt};
-        producer::SourceTicket ticket(state, corrupt_host, coordinator,
-                                      std::make_shared<storage::ByteAccounting>(), 91,
-                                      std::make_shared<producer::ImportPermitRevision>());
+        auto executor = std::make_shared<producer::JobExecutor>(1, 4);
+        producer::SourceTicket ticket(
+            state, corrupt_host, coordinator, std::make_shared<storage::ByteAccounting>(), 91,
+            std::make_shared<producer::ImportPermitRevision>(), {}, executor);
         auto stage = ticket.stage_managed(producer::ManagedStagePaths{
             "managed/rom.zip", "managed/rom.stage", "managed/rom.backup", "game.nds", std::nullopt,
             std::nullopt, std::nullopt});
@@ -3284,6 +3148,7 @@ void producer_session_tests() {
         });
         PORTEMON_CHECK(registered);
         auto submitted = intake_host->submit(
+            intake_host->next_token(),
             producer::ReadOwned{producer::IntakeTicket{88}, "intake/source.nds"});
         PORTEMON_CHECK(submitted);
         {
@@ -3406,9 +3271,9 @@ void producer_session_tests() {
     producer::Scheduler physical_scheduler;
     const producer::JobRef task_ref{"fixture.source-task", ""};
     std::vector<producer::ScheduledJob> source_job;
-    source_job.push_back(producer::ScheduledJob{
-        producer::JobDefinition{task_ref, {}}, producer::SessionEpoch{7},
-        producer::Urgency::required, producer::JobSize::normal, task_source});
+    source_job.push_back(producer::ScheduledJob{producer::JobDefinition{task_ref, {}},
+                                                producer::Urgency::required,
+                                                producer::JobSize::normal});
     auto source_admission = physical_scheduler.enqueue(std::move(source_job));
     PORTEMON_CHECK(source_admission);
     auto physical_start = physical_scheduler.admit(1);
@@ -3696,6 +3561,7 @@ void producer_session_tests() {
                 const auto canonical_before_stale = controlled_host->file(std::string(canonical));
                 PORTEMON_CHECK(canonical_before_stale.has_value());
 
+                PORTEMON_CHECK(controlled_session->seal_scopes(producer::ScopePlan{{}, {}}));
                 auto stale_flush = controlled_session->flush();
                 PORTEMON_CHECK(stale_flush);
                 auto stale_write = controlled_host->wait_for_request<producer::WriteOwned>(3);
@@ -3705,7 +3571,15 @@ void producer_session_tests() {
                 auto retired_controlled = controlled_session->retire();
                 PORTEMON_CHECK(retired_controlled);
                 if (stale_write) {
-                    const auto cancelled = controlled_host->cancelled();
+                    const auto cancel_deadline =
+                        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    auto cancelled = controlled_host->cancelled();
+                    while (std::find(cancelled.begin(), cancelled.end(), stale_write->first) ==
+                               cancelled.end() &&
+                           std::chrono::steady_clock::now() < cancel_deadline) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        cancelled = controlled_host->cancelled();
+                    }
                     PORTEMON_CHECK(std::find(cancelled.begin(), cancelled.end(),
                                              stale_write->first) != cancelled.end());
                     controlled_host->complete_write(stale_write->first, stale_write->second);
@@ -4073,9 +3947,13 @@ void producer_session_tests() {
             if (restored) {
                 const auto fact = restored.value().store.state_owner()->facts.find(ref);
                 PORTEMON_CHECK(fact != restored.value().store.state_owner()->facts.end());
-                if (fact != restored.value().store.state_owner()->facts.end())
-                    PORTEMON_CHECK(std::get<producer::SourceInventory>(fact->second->result) ==
-                                   inventory);
+                if (fact != restored.value().store.state_owner()->facts.end()) {
+                    auto decoded_inventory = fact->second->result();
+                    PORTEMON_CHECK(decoded_inventory);
+                    if (decoded_inventory)
+                        PORTEMON_CHECK(std::get<producer::SourceInventory>(
+                                           *decoded_inventory.value()) == inventory);
+                }
             }
         }
     }

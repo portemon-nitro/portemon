@@ -748,33 +748,6 @@ local function carePresentationFamilies(version)
   return families
 end
 
-local function careLiteral(value)
-  local valueType = type(value)
-  if valueType == "boolean" or valueType == "number" or valueType == "string" then
-    return { kind = valueType, value = value }
-  end
-  assert(valueType == "table", "care finalize contains an unsupported literal value")
-  local keys = {}
-  for key in pairs(value) do
-    assert(type(key) == "number" or type(key) == "string", "care finalize has an unsupported table key")
-    keys[#keys + 1] = key
-  end
-  table.sort(keys, function(left, right)
-    if type(left) ~= type(right) then
-      return type(left) == "number"
-    end
-    return left < right
-  end)
-  local entries = {}
-  for _, key in ipairs(keys) do
-    local keyType = type(key)
-    entries[#entries + 1] = {
-      key = { kind = keyType, value = key },
-      value = careLiteral(value[key]),
-    }
-  end
-  return { kind = "table", entries = entries }
-end
 
 local function careCopy(value)
   if type(value) ~= "table" then
@@ -1398,9 +1371,9 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
   table.sort(references)
   return {
     records = {
-      { role = "hatch", kind = "lua", value = careLiteral(hatch) },
-      { role = "trade", kind = "lua", value = careLiteral(trade) },
-      { role = "reminder", kind = "lua", value = careLiteral(reminder) },
+      { role = "hatch", kind = "lua", value = hatch },
+      { role = "trade", kind = "lua", value = trade },
+      { role = "reminder", kind = "lua", value = reminder },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,

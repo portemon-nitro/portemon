@@ -89,7 +89,6 @@ struct EffectState final {
     std::shared_ptr<storage::ByteAccounting> accounting;
     std::string effect_key;
     std::map<std::string, std::string> archive_paths;
-    std::map<std::string, std::vector<std::vector<std::byte>>> archives;
     std::map<std::pair<std::string, std::uint32_t>, std::vector<std::byte>> overlays;
     std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> overlay_bases;
     std::map<std::string, ResolvedResource> resolved_resources;
@@ -101,35 +100,13 @@ struct EffectState final {
     std::map<std::int64_t, std::string> particle_by_battler;
     std::map<std::string, DecodedParticle> decoded_particles;
 
-    [[nodiscard]] Result<const std::vector<std::vector<std::byte>>*>
-    archive_members(const std::string& symbol) {
-        const auto cached = archives.find(symbol);
-        if (cached != archives.end())
-            return Result<const std::vector<std::vector<std::byte>>*>::success(&cached->second);
-        const auto path = archive_paths.find(symbol);
-        if (path == archive_paths.end())
-            return Result<const std::vector<std::vector<std::byte>>*>::failure(
-                invalid("battle effect archive is not configured"));
-        auto bytes = rom::read_file(source_owner, path->second, accounting);
-        if (!bytes)
-            return Result<const std::vector<std::vector<std::byte>>*>::failure(bytes.error());
-        auto members = parse_narc_members(bytes.value()->bytes());
-        if (!members)
-            return Result<const std::vector<std::vector<std::byte>>*>::failure(members.error());
-        auto inserted = archives.emplace(symbol, std::move(members).value());
-        return Result<const std::vector<std::vector<std::byte>>*>::success(&inserted.first->second);
-    }
-
     [[nodiscard]] Result<std::span<const std::byte>> member_stored(const std::string& symbol,
                                                                    std::uint32_t member_id) {
-        auto members = archive_members(symbol);
-        if (!members)
-            return Result<std::span<const std::byte>>::failure(members.error());
-        if (member_id >= members.value()->size())
+        const auto path = archive_paths.find(symbol);
+        if (path == archive_paths.end())
             return Result<std::span<const std::byte>>::failure(
-                invalid("battle effect member is absent"));
-        return Result<std::span<const std::byte>>::success(
-            std::span<const std::byte>((*members.value())[member_id]));
+                invalid("battle effect archive is not configured"));
+        return narc_member_view(source_owner, path->second, member_id);
     }
 
     // Stored bytes with the oracle LZ10 lead-byte unwrap applied.
@@ -1580,7 +1557,6 @@ Result<PreparedArtifact> execute_battle_effect(const BattleEffectOperation& oper
                       context.source_owner,
                       context.accounting,
                       selected->effect_key,
-                      {},
                       {},
                       {},
                       {},

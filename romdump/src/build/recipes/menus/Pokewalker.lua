@@ -20,7 +20,6 @@ local FieldFontDecoder = require("romdump.src.build.recipes.support.FieldFontDec
 local Hashing = require("romdump.src.build.Hashing")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 
@@ -827,9 +826,9 @@ function Pokewalker.buildPokewalkerFinalize(results, romSha1, versionId, fingerp
   }
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = PokewalkerCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = (function()
       local paths = PokewalkerCache.referencedPaths(manifest)

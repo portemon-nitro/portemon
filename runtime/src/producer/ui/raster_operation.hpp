@@ -59,13 +59,5 @@ execute_raster_indexed_highlights(const RasterIndexedHighlightsOperation& highli
 [[nodiscard]] bool valid_raster_pack_configuration(const RasterPackOperation& configuration);
 [[nodiscard]] bool valid_raster_indexed_highlights_configuration(
     const RasterIndexedHighlightsOperation& configuration);
-void hash_raster_compose_configuration(codec::Sha256& producer_context,
-                                       const RasterComposeOperation& configuration);
-void hash_raster_metrics_configuration(codec::Sha256& producer_context,
-                                       const RasterMetricsOperation& configuration);
-void hash_raster_pack_configuration(codec::Sha256& producer_context,
-                                    const RasterPackOperation& configuration);
-void hash_raster_indexed_highlights_configuration(
-    codec::Sha256& producer_context, const RasterIndexedHighlightsOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

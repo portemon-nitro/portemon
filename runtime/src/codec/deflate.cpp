@@ -116,6 +116,10 @@ Result<std::optional<std::vector<std::byte>>> try_deflate_smaller(std::span<cons
     } catch (const std::bad_alloc&) {
         return Result<std::optional<std::vector<std::byte>>>::failure(
             Error{ErrorCode::allocation_failed, "could not allocate compressed bytes"});
+    } catch (const std::length_error&) {
+        // 32-bit builds report oversized reserves as length_error.
+        return Result<std::optional<std::vector<std::byte>>>::failure(
+            Error{ErrorCode::allocation_failed, "could not allocate compressed bytes"});
     }
 }
 
@@ -167,6 +171,9 @@ Result<std::vector<std::byte>> inflate_exact(std::span<const std::byte> input,
             }
         }
     } catch (const std::bad_alloc&) {
+        return Result<std::vector<std::byte>>::failure(
+            Error{ErrorCode::allocation_failed, "could not allocate inflated bytes"});
+    } catch (const std::length_error&) {
         return Result<std::vector<std::byte>>::failure(
             Error{ErrorCode::allocation_failed, "could not allocate inflated bytes"});
     }

@@ -140,14 +140,14 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
     FieldList egg_species_entries;
     for (std::uint32_t species = operation.egg_first_species; species <= operation.egg_last_species;
          ++species) {
-        const auto mother = species_key(species);
+        auto mother = species_key(species);
         if (!mother)
             return Result<LiteralValue>::failure(mother.error());
         const auto egg_id =
             egg_reader.u16le(static_cast<std::size_t>(species) * operation.egg_entry_size);
         if (!egg_id)
             return Result<LiteralValue>::failure(egg_id.error());
-        const auto egg = species_key(egg_id.value());
+        auto egg = species_key(egg_id.value());
         if (!egg)
             return Result<LiteralValue>::failure(egg.error());
         egg_species_entries.emplace_back(std::move(mother).value(),
@@ -269,8 +269,8 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
                 return Result<LiteralValue>::failure(value.error());
             columns[col] = value.value();
         }
-        const auto offered = species_key(columns[0]);
-        const auto requested = species_key(columns[19]);
+        auto offered = species_key(columns[0]);
+        auto requested = species_key(columns[19]);
         if (!offered || !requested)
             return Result<LiteralValue>::failure(!offered ? offered.error() : requested.error());
         const auto held = items_by_id.find(columns[15]);
@@ -288,9 +288,8 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
         const auto ot_index = trade_id + operation.trade_ot_name_offset;
         if (nickname_index >= trade_bank.value().size() || ot_index >= trade_bank.value().size())
             return Result<LiteralValue>::failure(invalid("the trade name index is missing"));
-        const auto nickname =
-            trade_name(trade_bank.value()[nickname_index].words, glyph_map, "nickname");
-        const auto ot_name = trade_name(trade_bank.value()[ot_index].words, glyph_map, "ot-name");
+        auto nickname = trade_name(trade_bank.value()[nickname_index].words, glyph_map, "nickname");
+        auto ot_name = trade_name(trade_bank.value()[ot_index].words, glyph_map, "ot-name");
         if (!nickname || !ot_name)
             return Result<LiteralValue>::failure(!nickname ? nickname.error() : ot_name.error());
         std::vector<LiteralValue> ivs{literal_number(columns[1]), literal_number(columns[2]),
@@ -360,7 +359,7 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
     FieldList learnset_entries;
     for (std::uint32_t species = operation.tutor_first_species;
          species <= operation.tutor_last_species; ++species) {
-        const auto species_name = species_key(species);
+        auto species_name = species_key(species);
         if (!species_name)
             return Result<LiteralValue>::failure(species_name.error());
         const auto forms = form_members.find(species);

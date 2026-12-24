@@ -7,7 +7,6 @@ local PcCache = require("libs.assets.src.PcCache")
 local PcSources = require("romdump.src.config.PcSources")
 
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 
 -- PC recipe: Lua-owned composition over generic operations. Screen,
 -- tile, cell, animation, palette, message and source-fact leaves publish
@@ -1938,9 +1937,9 @@ local function buildPcFinalize(results, romSha1, sourcePlan)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

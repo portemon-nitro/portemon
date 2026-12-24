@@ -25,11 +25,5 @@ execute_battle_data(const BattleDataOperation& battle_operation, OperationExecut
 [[nodiscard]] bool valid_encounters_configuration(const EncountersOperation& configuration);
 [[nodiscard]] bool valid_battle_data_configuration(const BattleDataOperation& configuration);
 [[nodiscard]] bool valid_trainers_configuration(const TrainersOperation& configuration);
-void hash_encounters_configuration(codec::Sha256& producer_context,
-                                   const EncountersOperation& configuration);
-void hash_battle_data_configuration(codec::Sha256& producer_context,
-                                    const BattleDataOperation& configuration);
-void hash_trainers_configuration(codec::Sha256& producer_context,
-                                 const TrainersOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

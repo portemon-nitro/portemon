@@ -1,5 +1,7 @@
 #include "runtime/src/bridge/runtime_data.hpp"
 
+#include "runtime/src/bridge/lua_call.hpp"
+
 #include "common/runtime.h"
 #include "modules/data/wrap_Data.h"
 
@@ -14,11 +16,35 @@ namespace portemon::runtime::bridge {
 
 namespace {
 
+// Owns a fresh RuntimeData until LÖVE has retained it: if the push
+// raises, release() disposes the clone instead of leaking it.
+struct RuntimeDataHolder final {
+    explicit RuntimeDataHolder(RuntimeData* value) noexcept : value(value) {}
+    ~RuntimeDataHolder() {
+        if (value != nullptr) {
+            value->release();
+        }
+    }
+    RuntimeDataHolder(const RuntimeDataHolder&) = delete;
+    RuntimeDataHolder& operator=(const RuntimeDataHolder&) = delete;
+
+    void push(lua_State* state) {
+        love::luax_pushtype(state, value);
+        value->release();
+        value = nullptr;
+    }
+
+    RuntimeData* value;
+};
+
 int clone_runtime_data(lua_State* state) {
     RuntimeData* data = love::luax_checktype<RuntimeData>(state, 1);
-    RuntimeData* clone = data->clone();
-    love::luax_pushtype(state, clone);
-    clone->release();
+    try {
+        RuntimeDataHolder clone(data->clone());
+        clone.push(state);
+    } catch (const std::bad_alloc&) {
+        fatal_allocation_failure();
+    }
     return 1;
 }
 
@@ -39,7 +65,7 @@ int materialize_runtime_data(lua_State* state) {
             error_context = result.error().context;
         }
     } catch (const std::bad_alloc&) {
-        error_context = "native materialization allocation failed";
+        fatal_allocation_failure();
     }
     if (!logical) {
         // Release the owning message before raising: luaL_error
@@ -53,14 +79,13 @@ int materialize_runtime_data(lua_State* state) {
         lua_pushvalue(state, 1);
         return 1;
     }
-    RuntimeData* created = nullptr;
     try {
-        created = new RuntimeData(*logical); // NOLINT(cppcoreguidelines-owning-memory)
+        RuntimeDataHolder created(
+            new RuntimeData(*logical)); // NOLINT(cppcoreguidelines-owning-memory)
+        created.push(state);
     } catch (const std::bad_alloc&) {
-        return luaL_error(state, "native materialization allocation failed");
+        fatal_allocation_failure();
     }
-    love::luax_pushtype(state, created);
-    created->release();
     return 1;
 }
 

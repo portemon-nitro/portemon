@@ -4,7 +4,6 @@ local EasyChatCache = require("libs.assets.src.EasyChatCache")
 local EasyChatAssetSchema = require("libs.assets.src.EasyChatAssetSchema")
 local EasyChatSources = require("romdump.src.config.EasyChatSources")
 
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 
 -- Easy Chat recipe: the semantic data catalog is the native
@@ -539,9 +538,9 @@ local function buildEasyChatFinalize(results, romSha1, versionId)
   local references = EasyChatCache.referencedPaths(manifest)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

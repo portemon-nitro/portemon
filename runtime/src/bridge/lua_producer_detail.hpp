@@ -4,6 +4,8 @@
 #include "runtime/src/producer/operation.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,6 +14,17 @@ struct lua_State;
 namespace portemon::runtime::bridge::lua_producer_detail {
 
 void push_string_field(lua_State* state, int table, const char* name, const std::string& value);
+// One-line field setters for metadata projections (push + setfield).
+void set_field(lua_State* state, int table, const char* name, const std::string& value);
+void set_field(lua_State* state, int table, const char* name, bool value);
+void set_field(lua_State* state, int table, const char* name, double value);
+void set_field(lua_State* state, int table, const char* name, std::int64_t value);
+void set_field(lua_State* state, int table, const char* name, std::uint32_t value);
+void set_field(lua_State* state, int table, const char* name,
+               const std::optional<std::string>& value);
+void set_field(lua_State* state, int table, const char* name, const producer::LiteralValue& value);
+void set_field(lua_State* state, int table, const char* name,
+               const std::vector<std::uint32_t>& value);
 void push_literal_value(lua_State* state, const producer::LiteralValue& value);
 int lua_array_length(std::size_t size);
 int lua_array_index(std::size_t zero_based_index);

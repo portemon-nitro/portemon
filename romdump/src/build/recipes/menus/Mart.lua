@@ -25,34 +25,6 @@ local function martCopy(value)
   return result
 end
 
--- Tagged literal encoding consumed by the bundle finalizer bridge.
-local function martLiteral(value)
-  local valueType = type(value)
-  if valueType == "boolean" or valueType == "number" or valueType == "string" then
-    return { kind = valueType, value = value }
-  end
-  assert(valueType == "table", "mart finalize contains an unsupported literal value")
-  local keys = {}
-  for key in pairs(value) do
-    assert(type(key) == "number" or type(key) == "string", "mart finalize has an unsupported table key")
-    keys[#keys + 1] = key
-  end
-  table.sort(keys, function(left, right)
-    if type(left) ~= type(right) then
-      return type(left) == "number"
-    end
-    return left < right
-  end)
-  local entries = {}
-  for _, key in ipairs(keys) do
-    local keyType = type(key)
-    entries[#entries + 1] = {
-      key = { kind = keyType, value = key },
-      value = martLiteral(value[key]),
-    }
-  end
-  return { kind = "table", entries = entries }
-end
 
 local function martNarcMember(path, memberId)
   return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
@@ -915,10 +887,10 @@ local function buildMartFinalize(results, romSha1)
   local marker = MartCache.marker(romSha1, dependencyHash)
   return {
     records = {
-      { role = "catalog", kind = "lua", value = martLiteral(catalog) },
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "catalog", kind = "lua", value = catalog },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = MartCache.referencedPaths(manifest),
   }
@@ -928,7 +900,6 @@ return {
   families = martFamilies,
   buildMartFinalize = buildMartFinalize,
   martCopy = martCopy,
-  martLiteral = martLiteral,
   martNarcMember = martNarcMember,
   martScreenLayer = martScreenLayer,
   martMessageCharmap = martMessageCharmap,

@@ -70,6 +70,13 @@ Error invalid_error(std::string context) {
     return Error{ErrorCode::invalid_input, std::move(context)};
 }
 
+// The single char* -> path conversion: LÖVE hands us UTF-8, while the
+// platform path constructor would decode narrow strings with the
+// active ANSI code page on Windows.
+std::filesystem::path utf8_path(std::string_view text) {
+    return {std::u8string(text.begin(), text.end())};
+}
+
 Result<std::filesystem::path> validate_relative_path(const std::string& relative_path) {
     if (relative_path.empty() || relative_path.front() == '/' ||
         relative_path.find('\0') != std::string::npos ||
@@ -78,7 +85,7 @@ Result<std::filesystem::path> validate_relative_path(const std::string& relative
         (relative_path.size() >= 2 && relative_path[1] == ':')) {
         return Result<std::filesystem::path>::failure(invalid_error("path is not confined"));
     }
-    std::filesystem::path relative(relative_path);
+    std::filesystem::path relative = utf8_path(relative_path);
     if (relative.is_absolute()) {
         return Result<std::filesystem::path>::failure(invalid_error("path is absolute"));
     }
@@ -118,22 +125,21 @@ class HostIoImpl final : public HostIo {
         static_cast<void>(result);
     }
 
-    Result<IoToken> submit(IoRequest request) override {
+    Result<std::monostate> submit(IoToken token, IoRequest request) override {
         std::lock_guard<std::mutex> lock(mutex_);
         if (closing_ || closed_) {
-            return Result<IoToken>::failure(Error{ErrorCode::closed, "host I/O is closed"});
+            return Result<std::monostate>::failure(Error{ErrorCode::closed, "host I/O is closed"});
         }
-        const IoToken token = next_token_++;
         if (!worker_.joinable()) {
             try {
                 worker_ = std::thread([this] { run(); });
             } catch (const std::exception& error) {
-                return Result<IoToken>::failure(io_error(error.what()));
+                return Result<std::monostate>::failure(io_error(error.what()));
             }
         }
         work_.emplace_back(RequestTask{token, std::move(request)});
         condition_.notify_one();
-        return Result<IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<IoCompletion> drain(std::size_t maximum_completions) override {
@@ -257,8 +263,8 @@ class HostIoImpl final : public HostIo {
                 [this, &handle](const auto& input) {
                     using Input = std::decay_t<decltype(input)>;
                     if constexpr (std::is_same_v<Input, producer::ExternalPath>) {
-                        handle.external = std::make_unique<std::ifstream>(
-                            std::filesystem::path(input.path), std::ios::binary);
+                        handle.external = std::make_unique<std::ifstream>(utf8_path(input.path),
+                                                                          std::ios::binary);
                         if (!*handle.external) {
                             throw std::runtime_error("external source could not be opened");
                         }
@@ -367,14 +373,13 @@ class HostIoImpl final : public HostIo {
         }
         std::size_t count = 0;
         if (handle.external) {
-            std::vector<char> temporary(destination.size());
             handle.external->clear();
             handle.external->seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-            handle.external->read(temporary.data(), static_cast<std::streamsize>(temporary.size()));
+            // builder span -> char* for the stream API; the span owns std::byte storage.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+            handle.external->read(reinterpret_cast<char*>(destination.data()),
+                                  static_cast<std::streamsize>(destination.size()));
             count = static_cast<std::size_t>(handle.external->gcount());
-            if (count != 0) {
-                std::memcpy(destination.data(), temporary.data(), count);
-            }
         } else {
             auto* file = handle.dropped.get();
             if (!file->seek(offset)) {
@@ -440,12 +445,12 @@ class HostIoImpl final : public HostIo {
         if (!bytes) {
             return Result<ImmutableBuffer>::failure(bytes.error());
         }
-        std::vector<char> temporary(size);
-        file.read(temporary.data(), static_cast<std::streamsize>(size));
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        file.read(reinterpret_cast<char*>(bytes.value().data()),
+                  static_cast<std::streamsize>(size));
         if (static_cast<std::size_t>(file.gcount()) != size) {
             return Result<ImmutableBuffer>::failure(io_error("owned file changed during read"));
         }
-        std::memcpy(bytes.value().data(), temporary.data(), size);
         return std::move(builder).seal();
     }
 
@@ -466,10 +471,9 @@ class HostIoImpl final : public HostIo {
         if (error) {
             return Result<ClosedStage>::failure(io_error("stage directory could not be created"));
         }
-        if (std::filesystem::exists(path.value(), error) || error) {
-            return Result<ClosedStage>::failure(
-                Error{ErrorCode::conflict, "stage path already exists"});
-        }
+        // A leftover stage from an interrupted write is truncated by
+        // MODE_WRITE below; active_write_paths_ already refuses a
+        // second live write to the same path.
         love::StrongRef<love::filesystem::File> file(
             filesystem_->newFile(command.relative_path.c_str()), love::Acquire::NORETAIN);
         if (!file || !file->open(love::filesystem::File::MODE_WRITE)) {
@@ -489,8 +493,7 @@ class HostIoImpl final : public HostIo {
     }
 
     Result<producer::RotationResult> rotate_owned(const producer::RotateOwned& command) {
-        auto admission = command.permit.try_admit();
-        if (!admission) {
+        if (!command.permit.admit()) {
             return Result<producer::RotationResult>::failure(
                 Error{ErrorCode::cancelled, "epoch is retired"});
         }
@@ -509,6 +512,19 @@ class HostIoImpl final : public HostIo {
                 Error{ErrorCode::conflict, "rotation destination is still owned by a write"});
         }
         std::error_code error;
+        // Snapshot rotation (canonical cache.zip) is one atomic
+        // rename of stage over canonical: no backup window in which
+        // the canonical file is absent. ROM archive rotation keeps
+        // the backup flow below because its Lua reader falls back
+        // to the backup path.
+        if (canonical.value().filename() == utf8_path("cache.zip")) {
+            std::filesystem::rename(stage.value(), canonical.value(), error);
+            if (error) {
+                return Result<producer::RotationResult>::failure(
+                    io_error("stage could not be promoted"));
+            }
+            return Result<producer::RotationResult>::success(producer::RotationResult{true});
+        }
         const bool had_canonical = std::filesystem::exists(canonical.value(), error);
         if (error) {
             return Result<producer::RotationResult>::failure(
@@ -537,6 +553,11 @@ class HostIoImpl final : public HostIo {
             if (had_canonical) {
                 std::error_code restore_error;
                 std::filesystem::rename(backup.value(), canonical.value(), restore_error);
+                if (restore_error) {
+                    return Result<producer::RotationResult>::failure(
+                        io_error("stage could not be promoted and canonical state could not "
+                                 "be restored"));
+                }
             }
             return Result<producer::RotationResult>::failure(
                 io_error("stage could not be promoted"));
@@ -546,10 +567,12 @@ class HostIoImpl final : public HostIo {
         return Result<producer::RotationResult>::success(producer::RotationResult{true});
     }
 
-    Result<ImmutableBuffer> encode_icon(const std::array<std::byte, 4096>& pixels) {
+    Result<ImmutableBuffer> encode_icon(const ImmutableBuffer& pixels) {
+        if (pixels == nullptr || pixels->size() != 4096)
+            return Result<ImmutableBuffer>::failure(io_error("icon pixels must be 32x32 RGBA8"));
         love::StrongRef<love::image::ImageData> image_data(
             image_->newImageData(32, 32, love::PIXELFORMAT_RGBA8,
-                                 const_cast<std::byte*>(pixels.data()), false),
+                                 const_cast<std::byte*>(pixels->bytes().data()), false),
             love::Acquire::NORETAIN);
         if (!image_data) {
             return Result<ImmutableBuffer>::failure(
@@ -863,7 +886,6 @@ class HostIoImpl final : public HostIo {
     std::map<IoToken, WriteProgress> writes_;
     std::set<std::filesystem::path> active_write_paths_;
     std::thread worker_;
-    IoToken next_token_ = 1;
     std::uint64_t next_lease_ = 1;
     bool closing_ = false;
     bool closed_ = false;
@@ -887,7 +909,7 @@ Result<std::shared_ptr<producer::HostIo>> create_host_io(love::filesystem::Files
             Error{ErrorCode::io, "LÖVE save directory is unavailable"});
     }
     std::error_code error;
-    std::filesystem::path save_root(save_directory);
+    std::filesystem::path save_root = utf8_path(save_directory);
     std::filesystem::create_directories(save_root, error);
     if (error) {
         return Result<std::shared_ptr<producer::HostIo>>::failure(

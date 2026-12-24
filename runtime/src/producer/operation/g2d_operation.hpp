@@ -709,9 +709,6 @@ struct G2dAnimationFrameResult final {
     std::string bytes_sha1{};
     // Alpha-mask sidecar path when the operation declared frame masks.
     std::string mask_path{};
-    // Decoded RGBA pixels when the operation projected them for a Lua
-    // finalizer (hash consumers), empty otherwise.
-    std::string pixels{};
     std::vector<G2dAnimationSourceIndexResult> source_indices{};
     friend bool operator==(const G2dAnimationFrameResult&,
                            const G2dAnimationFrameResult&) = default;

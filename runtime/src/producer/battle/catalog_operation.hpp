@@ -16,7 +16,5 @@ execute_g2d_catalog_resource(const G2dCatalogResourceOperation& catalog_operatio
                              OperationExecutionContext context);
 [[nodiscard]] bool
 valid_g2d_catalog_resource_configuration(const G2dCatalogResourceOperation& configuration);
-void hash_g2d_catalog_resource_configuration(codec::Sha256& producer_context,
-                                             const G2dCatalogResourceOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

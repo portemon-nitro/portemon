@@ -3,8 +3,10 @@
 
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/producer/ui/raster.hpp"
+#include "runtime/src/rom/source.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -26,8 +28,9 @@ std::uint32_t u32(std::span<const std::byte> bytes, std::size_t offset) {
            (static_cast<std::uint32_t>(std::to_integer<unsigned>(bytes[offset + 3])) << 24U);
 }
 
-bool valid_rom_file_path(std::string_view path) noexcept {
-    if (path.empty() || path.front() == '/' || path.find('\\') != std::string_view::npos)
+bool valid_relative_path(std::string_view path) noexcept {
+    if (path.empty() || path.front() == '/' || path.back() == '/' ||
+        path.find('\\') != std::string_view::npos)
         return false;
     std::size_t start = 0;
     while (start < path.size()) {
@@ -42,6 +45,8 @@ bool valid_rom_file_path(std::string_view path) noexcept {
     }
     return true;
 }
+
+bool valid_rom_file_path(std::string_view path) noexcept { return valid_relative_path(path); }
 
 const InputValue* field(const InputValue::Table& table, std::string_view name) {
     for (std::size_t index = 0; index < table.keys.size(); ++index) {
@@ -435,7 +440,7 @@ bool decode_raster_key(const InputValue& value, RasterKey& out) {
         return decode_raster_key_color(value, out.palette_color.emplace());
     }
     const InputValue* sample = field(table, "sample");
-    if (sample == nullptr || !exact_fields(*sample, {"x", "y"}))
+    if (sample == nullptr || !exact_fields(value, {"sample"}) || !exact_fields(*sample, {"x", "y"}))
         return false;
     if (!input_i32(field(sample->as_table(), "x"), out.sample_x) ||
         !input_i32(field(sample->as_table(), "y"), out.sample_y))
@@ -943,209 +948,13 @@ bool input_source_path(const InputValue* value, std::string& output) {
     return true;
 }
 
-void hash_raster_layer(codec::Sha256& context, const RasterLayer& layer) {
-    const auto hash_source = [&context](const RasterSourceInput& input) {
-        context.update_u64(input.bytes ? 0U : 1U);
-        if (input.bytes) {
-            context.update_bytes(input.bytes->bytes());
-        } else {
-            context.update_string(input.rom_source->path);
-            context.update_u64(input.rom_source->member_id ? 1U : 0U);
-            if (input.rom_source->member_id)
-                context.update_u64(*input.rom_source->member_id);
-            if (input.rom_source->lz10_mode == Lz10Mode::strict)
-                context.update_u64(1U);
-            else if (input.rom_source->lz10_mode == Lz10Mode::auto_detect)
-                context.update_u64(2U);
-        }
-    };
-    const auto hash_bank = [&context](const std::optional<std::uint8_t>& bank) {
-        context.update_u64(bank ? 1U : 0U);
-        if (bank)
-            context.update_u64(*bank);
-    };
-    context.update_u64(layer.asset_ref   ? 0U
-                       : layer.screen    ? 1U
-                       : layer.cell      ? 2U
-                       : layer.tiles     ? 3U
-                       : layer.animation ? 5U
-                       : layer.ink       ? 6U
-                                         : 4U);
-    if (layer.asset_ref) {
-        context.update_string(layer.asset_ref->family);
-        context.update_string(layer.asset_ref->selector);
-        context.update_string(layer.asset_ref->path);
-    } else if (layer.screen) {
-        hash_source(layer.screen->character);
-        hash_source(layer.screen->palette);
-        hash_source(layer.screen->screen);
-        context.update_u64(layer.screen->transparent_zero ? 1U : 0U);
-        context.update_u64(layer.screen->backdrop ? 1U : 0U);
-        hash_bank(layer.screen->palette_bank);
-        context.update_u64(layer.screen->edits.size());
-        for (const G2dScreenEdit& edit : layer.screen->edits) {
-            context.update_u64(edit.index);
-            context.update_u64(edit.tile ? 1U : 0U);
-            if (edit.tile)
-                context.update_u64(*edit.tile);
-            context.update_u64(edit.palette ? 1U : 0U);
-            if (edit.palette)
-                context.update_u64(*edit.palette);
-            context.update_u64(edit.flip_h ? 1U : 0U);
-            if (edit.flip_h)
-                context.update_u64(*edit.flip_h ? 1U : 0U);
-            context.update_u64(edit.flip_v ? 1U : 0U);
-            if (edit.flip_v)
-                context.update_u64(*edit.flip_v ? 1U : 0U);
-            context.update_u64(edit.source_index ? 1U : 0U);
-            if (edit.source_index)
-                context.update_u64(*edit.source_index);
-        }
-        context.update_u64(layer.screen->palette_copies.size());
-        for (const PaletteBankCopy& copy : layer.screen->palette_copies) {
-            context.update_u64(copy.dest_bank);
-            context.update_u64(copy.source_bank);
-            context.update_u64(copy.from_alternate ? 1U : 0U);
-        }
-    } else if (layer.cell) {
-        hash_source(layer.cell->character);
-        hash_source(layer.cell->palette);
-        hash_source(layer.cell->cell);
-        context.update_u64(layer.cell->cell_id);
-        hash_bank(layer.cell->palette_bank);
-    } else if (layer.animation) {
-        hash_source(layer.animation->character);
-        hash_source(layer.animation->palette);
-        hash_source(layer.animation->cell);
-        hash_source(layer.animation->animation);
-        context.update_u64(layer.animation->sequence_id);
-        context.update_u64(layer.animation->frame_id);
-        hash_bank(layer.animation->palette_override);
-        context.update_u64(layer.animation->mapping ? 1U : 0U);
-        if (layer.animation->mapping)
-            context.update_u64(*layer.animation->mapping);
-        if (layer.animation->state_palette.bytes || layer.animation->state_palette.rom_source)
-            hash_source(layer.animation->state_palette);
-        else
-            context.update_u64(2U);
-        context.update_u64(layer.animation->palette_copies.size());
-        for (const PaletteBankCopy& copy : layer.animation->palette_copies) {
-            context.update_u64(copy.dest_bank);
-            context.update_u64(copy.source_bank);
-            context.update_u64(copy.from_alternate ? 1U : 0U);
-        }
-    } else if (layer.solid) {
-        hash_source(layer.solid->palette);
-        context.update_u64(layer.solid->width);
-        context.update_u64(layer.solid->height);
-        context.update_u64(layer.solid->bank);
-        context.update_u64(layer.solid->index);
-    } else if (layer.ink) {
-        context.update_u64(layer.ink->rows.size());
-        for (const std::string& row : layer.ink->rows)
-            context.update_string(row);
-        context.update_u64(layer.ink->ink.r);
-        context.update_u64(layer.ink->ink.g);
-        context.update_u64(layer.ink->ink.b);
-        context.update_u64(layer.ink->shadow.r);
-        context.update_u64(layer.ink->shadow.g);
-        context.update_u64(layer.ink->shadow.b);
-        context.update_u64(layer.ink->trim ? 1U : 0U);
-    } else {
-        hash_source(layer.tiles->character);
-        hash_source(layer.tiles->palette);
-        context.update_u64(layer.tiles->first_tile);
-        context.update_u64(layer.tiles->columns);
-        context.update_u64(layer.tiles->rows);
-        context.update_u64(layer.tiles->palette_bank);
-    }
-    context.update_u64(layer.crop ? 1U : 0U);
-    if (layer.crop) {
-        context.update_u64(layer.crop->x);
-        context.update_u64(layer.crop->y);
-        context.update_u64(layer.crop->width);
-        context.update_u64(layer.crop->height);
-    }
-    context.update_u64(layer.crop_to ? 1U : 0U);
-    if (layer.crop_to) {
-        context.update_string(layer.crop_to->asset.family);
-        context.update_string(layer.crop_to->asset.selector);
-        context.update_string(layer.crop_to->asset.path);
-        context.update_u64(layer.crop_to->frame_id);
-        context.update_u64(layer.crop_to->x);
-        context.update_u64(layer.crop_to->y);
-    }
-    const auto hash_key_color = [&context, &hash_source](const RasterKeyColor& color) {
-        hash_source(color.palette);
-        context.update_u64(color.bank);
-        context.update_u64(color.index);
-    };
-    context.update_u64(layer.key ? 1U : 0U);
-    if (layer.key) {
-        context.update_u64(layer.key->from_sample ? 1U : 0U);
-        if (layer.key->palette_color)
-            hash_key_color(*layer.key->palette_color);
-        context.update_u64(static_cast<std::uint64_t>(layer.key->sample_x));
-        context.update_u64(static_cast<std::uint64_t>(layer.key->sample_y));
-    }
-    context.update_u64(layer.stamp ? 1U : 0U);
-    if (layer.stamp) {
-        context.update_u64(layer.stamp->rows.size());
-        for (const std::string& row : layer.stamp->rows)
-            context.update_string(row);
-        context.update_u64(layer.stamp->interior.x);
-        context.update_u64(layer.stamp->interior.y);
-        context.update_u64(layer.stamp->interior.width);
-        context.update_u64(layer.stamp->interior.height);
-        hash_key_color(layer.stamp->fill);
-        for (const RasterKeyColor& bevel : layer.stamp->bevels)
-            hash_key_color(bevel);
-    }
-    context.update_u64(layer.flatten ? 1U : 0U);
-    if (layer.flatten) {
-        context.update_u64(layer.flatten->inset_left);
-        context.update_u64(layer.flatten->inset_top);
-        context.update_u64(layer.flatten->inset_right);
-        context.update_u64(layer.flatten->inset_bottom);
-        context.update_u64(layer.flatten->sample_x);
-        context.update_u64(static_cast<std::uint64_t>(layer.flatten->sample_y));
-    }
-    context.update_u64(layer.offset ? 1U : 0U);
-    if (layer.offset) {
-        context.update_u64(static_cast<std::uint32_t>(layer.offset->x));
-        context.update_u64(static_cast<std::uint32_t>(layer.offset->y));
-    }
-    context.update_u64(layer.composition == raster::Composition::replace      ? 0U
-                       : layer.composition == raster::Composition::alpha_over ? 1U
-                                                                              : 2U);
-    if (layer.composition == raster::Composition::weighted) {
-        context.update_u64(layer.blend_a);
-        context.update_u64(layer.blend_b);
-        context.update_u64(layer.blend_divisor);
-    }
-    context.update_u64(layer.with_origin ? 1U : 0U);
-}
-
 bool valid_generated_file_path(std::string_view path) noexcept {
     return (path.starts_with("data/generated/") || path.starts_with("assets/generated/")) &&
-           valid_rom_file_path(path);
+           valid_relative_path(path);
 }
 
 bool valid_profile_generated_file_path(std::string_view path) noexcept {
-    if (path.empty() || path.front() == '/' || path.find('\\') != std::string_view::npos)
-        return false;
-    std::size_t start = 0;
-    while (start < path.size()) {
-        const std::size_t end = path.find('/', start);
-        const std::string_view component =
-            path.substr(start, (end == std::string_view::npos ? path.size() : end) - start);
-        if (component.empty() || component == "." || component == "..")
-            return false;
-        if (end == std::string_view::npos)
-            break;
-        start = end + 1;
-    }
-    return true;
+    return valid_generated_file_path(path);
 }
 
 Result<storage::ImmutableBuffer> make_buffer(std::string_view text,
@@ -1187,24 +996,7 @@ resolve_raster_source(const RasterSourceInput& input, const rom::SourceOwner& so
     return Result<storage::ImmutableBuffer>::success(input.bytes);
 }
 
-bool valid_output_path(std::string_view path) noexcept {
-    if (!(path.starts_with("data/generated/") || path.starts_with("assets/generated/")) ||
-        path.empty() || path.back() == '/' || path.find('\\') != std::string_view::npos) {
-        return false;
-    }
-    std::size_t start = 0;
-    while (start < path.size()) {
-        const std::size_t end = path.find('/', start);
-        const std::string_view component =
-            path.substr(start, (end == std::string_view::npos ? path.size() : end) - start);
-        if (component.empty() || component == "." || component == "..")
-            return false;
-        if (end == std::string_view::npos)
-            break;
-        start = end + 1;
-    }
-    return true;
-}
+bool valid_output_path(std::string_view path) noexcept { return valid_generated_file_path(path); }
 
 bool valid_raster_source(const RasterSourceInput& input) noexcept {
     return input.bytes ? !input.rom_source.has_value()
@@ -1337,6 +1129,93 @@ bool valid_raster_layers(const std::vector<RasterLayer>& layers) noexcept {
             return false;
     }
     return true;
+}
+
+namespace {
+
+void hash_input_value_at(codec::Sha256& context, const InputValue& value, std::uint32_t depth) {
+    context.update_u64(static_cast<std::uint64_t>(value.is_boolean()  ? 0U
+                                                  : value.is_number() ? 1U
+                                                  : value.is_string() ? 2U
+                                                  : value.is_table()  ? 3U
+                                                                      : 4U));
+    if (depth > 64U) {
+        context.update_u64(0x1FU);
+        return;
+    }
+    if (value.is_boolean()) {
+        context.update_u64(value.as_boolean() ? 1U : 0U);
+    } else if (value.is_number()) {
+        const double number = value.as_number() == 0.0 ? 0.0 : value.as_number();
+        context.update_u64(std::bit_cast<std::uint64_t>(number));
+    } else if (value.is_string()) {
+        context.update_string(value.as_string());
+    } else if (value.is_bytes()) {
+        context.update_bytes(value.as_bytes()->bytes());
+    } else {
+        const auto& table = value.as_table();
+        context.update_u64(table.keys.size());
+        std::vector<std::size_t> order(table.keys.size());
+        for (std::size_t index = 0; index < order.size(); ++index)
+            order[index] = index;
+        std::sort(order.begin(), order.end(), [&table](std::size_t left, std::size_t right) {
+            const auto& left_key = table.keys[left];
+            const auto& right_key = table.keys[right];
+            const auto* left_string = std::get_if<std::string>(&left_key);
+            const auto* right_string = std::get_if<std::string>(&right_key);
+            if (left_string != nullptr && right_string != nullptr)
+                return *left_string < *right_string;
+            if (left_string == nullptr && right_string == nullptr)
+                return std::get<std::int64_t>(left_key) < std::get<std::int64_t>(right_key);
+            return left_string == nullptr;
+        });
+        for (const std::size_t index : order) {
+            const auto& key = table.keys[index];
+            if (const auto* text = std::get_if<std::string>(&key)) {
+                context.update_u64(2U);
+                context.update_string(*text);
+            } else {
+                context.update_u64(1U);
+                context.update_u64(static_cast<std::uint64_t>(std::get<std::int64_t>(key)));
+            }
+            hash_input_value_at(context, table.values[index], depth + 1U);
+        }
+    }
+}
+
+} // namespace
+
+void hash_input_value(codec::Sha256& context, const InputValue& value) {
+    hash_input_value_at(context, value, 0U);
+}
+
+std::string operation_input_digest(std::string_view name, const InputValue& sources,
+                                   const InputValue& parameters, const InputValue& outputs) {
+    codec::Sha256 context("portemon-operation-input-v1");
+    context.update_string(name);
+    hash_input_value(context, sources);
+    hash_input_value(context, parameters);
+    hash_input_value(context, outputs);
+    return context.finish_hex();
+}
+
+Result<std::span<const std::byte>>
+narc_member_view(const rom::SourceOwner& source, const std::string& path, std::uint32_t member_id) {
+    auto directory = rom::inspect_narc(source, path);
+    if (!directory)
+        return Result<std::span<const std::byte>>::failure(directory.error());
+    const auto& members = directory.value()->members;
+    if (member_id >= members.size())
+        return Result<std::span<const std::byte>>::failure(
+            Error{ErrorCode::out_of_range, "NARC member id is outside its directory"});
+    const rom::NarcMember& member = members[member_id];
+    const std::span<const std::byte> source_bytes = source->bytes()->bytes();
+    const std::size_t offset =
+        static_cast<std::size_t>(directory.value()->data_offset) + member.offset;
+    if (offset > source_bytes.size() || member.size > source_bytes.size() - offset)
+        return Result<std::span<const std::byte>>::failure(
+            Error{ErrorCode::codec, "NARC member exceeds the verified source"});
+    return Result<std::span<const std::byte>>::success(source_bytes.subspan(offset, member.size));
 }
 
 Result<std::vector<std::vector<std::byte>>> parse_narc_members(std::span<const std::byte> bytes) {

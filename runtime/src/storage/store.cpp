@@ -1,8 +1,7 @@
 #include "runtime/src/storage/store.hpp"
 #include "runtime/src/producer/session.hpp"
 
-#include "runtime/src/codec/hash.hpp"
-#include "runtime/src/storage/snapshot.hpp"
+#include "runtime/src/storage/snapshot_result.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -48,18 +47,28 @@ GenerationStore::PreparedCommit::PreparedCommit(PreparedCommit&& other) noexcept
 GenerationStore::PreparedCommit&
 GenerationStore::PreparedCommit::operator=(PreparedCommit&& other) noexcept {
     if (this != &other) {
-        this->~PreparedCommit();
-        new (this) PreparedCommit(std::move(other));
+        rollback();
+        basis_ = std::move(other.basis_);
+        basis_frozen_ = other.basis_frozen_;
+        replacement_ = std::move(other.replacement_);
+        entries_ = std::move(other.entries_);
+        facts_ = std::move(other.facts_);
+        new_buffers_ = std::move(other.new_buffers_);
+        transferred_ = std::move(other.transferred_);
+        published_ = std::exchange(other.published_, true);
     }
     return *this;
 }
 
-GenerationStore::PreparedCommit::~PreparedCommit() {
+void GenerationStore::PreparedCommit::rollback() noexcept {
     if (!published_) {
         for (const ImmutableBuffer& buffer : transferred_)
             static_cast<void>(buffer->transfer_charge(ByteCategory::prepared));
     }
+    published_ = true;
 }
+
+GenerationStore::PreparedCommit::~PreparedCommit() { rollback(); }
 
 std::shared_ptr<const GenerationStore::State> GenerationStore::state_owner() const noexcept {
     state_frozen_ = true;
@@ -86,7 +95,7 @@ GenerationStore::prepare_commit(producer::PreparedArtifact artifact,
     PreparedCommit prepared;
     prepared.basis_ = basis;
     prepared.basis_frozen_ = basis_frozen;
-    try {
+    {
         std::vector<std::string> paths;
         paths.reserve(artifact.outputs.size());
         for (producer::PreparedOutput& output : artifact.outputs) {
@@ -117,9 +126,15 @@ GenerationStore::prepare_commit(producer::PreparedArtifact artifact,
         auto valid_paths = producer::validate_operation_result_paths(artifact.result, paths);
         if (!valid_paths)
             return Result<PreparedCommit>::failure(valid_paths.error());
-        auto fact = std::make_shared<const ArtifactFact>(
-            ArtifactFact{std::move(artifact.job), std::move(artifact.depends), std::move(paths),
-                         artifact.result});
+        // Encode before commit: a result that cannot be stored
+        // fails its own job here instead of the whole snapshot.
+        auto encoded = snapshot_detail::encode_result_block(artifact.result);
+        if (!encoded)
+            return Result<PreparedCommit>::failure(encoded.error());
+        auto fact = std::make_shared<const ArtifactFact>(ArtifactFact::committed(
+            std::move(artifact.job), std::move(artifact.depends), std::move(paths),
+            std::move(encoded).value(),
+            std::make_shared<const producer::OperationResult>(artifact.result)));
         prepared.facts_.emplace(fact->job, std::move(fact));
 
         if (basis_frozen) {
@@ -145,9 +160,6 @@ GenerationStore::prepare_commit(producer::PreparedArtifact artifact,
                     Error{ErrorCode::overflow, "resident byte accounting overflow"});
             prepared.transferred_.push_back(buffer);
         }
-    } catch (const std::bad_alloc&) {
-        return Result<PreparedCommit>::failure(
-            Error{ErrorCode::allocation_failed, "could not stage artifact publication"});
     }
     return Result<PreparedCommit>::success(std::move(prepared));
 }
@@ -155,24 +167,19 @@ GenerationStore::prepare_commit(producer::PreparedArtifact artifact,
 Result<std::monostate> GenerationStore::rebase_commit(PreparedCommit& prepared) const {
     if (prepared.replacement_ != nullptr)
         return Result<std::monostate>::success();
-    try {
-        prepared.replacement_ = std::make_shared<State>(*prepared.basis_);
-        ++clone_count_;
-        while (!prepared.entries_.empty()) {
-            auto node = prepared.entries_.extract(prepared.entries_.begin());
-            const auto inserted = prepared.replacement_->entries.insert(std::move(node));
-            assert(inserted.inserted);
-        }
-        while (!prepared.facts_.empty()) {
-            auto node = prepared.facts_.extract(prepared.facts_.begin());
-            const auto inserted = prepared.replacement_->facts.insert(std::move(node));
-            assert(inserted.inserted);
-        }
-        ++prepared.replacement_->revision;
-    } catch (const std::bad_alloc&) {
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::allocation_failed, "could not rebase artifact publication"});
+    prepared.replacement_ = std::make_shared<State>(*prepared.basis_);
+    ++clone_count_;
+    while (!prepared.entries_.empty()) {
+        auto node = prepared.entries_.extract(prepared.entries_.begin());
+        const auto inserted = prepared.replacement_->entries.insert(std::move(node));
+        assert(inserted.inserted);
     }
+    while (!prepared.facts_.empty()) {
+        auto node = prepared.facts_.extract(prepared.facts_.begin());
+        const auto inserted = prepared.replacement_->facts.insert(std::move(node));
+        assert(inserted.inserted);
+    }
+    ++prepared.replacement_->revision;
     return Result<std::monostate>::success();
 }
 
@@ -200,6 +207,13 @@ bool GenerationStore::publish_commit(PreparedCommit&& prepared) noexcept {
     return true;
 }
 
+GenerationStore GenerationStore::from_state(State state) {
+    GenerationStore store;
+    store.state_ = std::make_shared<State>(std::move(state));
+    store.empty_state_ = std::make_shared<State>();
+    return store;
+}
+
 Result<CommitResult> GenerationStore::commit(producer::PreparedArtifact artifact) {
     const auto basis = working_owner();
     const bool basis_frozen = state_frozen_;
@@ -213,61 +227,40 @@ Result<CommitResult> GenerationStore::commit(producer::PreparedArtifact artifact
 }
 
 Result<bool> GenerationStore::omit(const std::vector<producer::JobRef>& jobs) {
-    try {
-        auto target = std::make_shared<State>(*state_);
-        std::set<producer::JobRef> omitted;
-        for (const producer::JobRef& job : jobs) {
-            if (target->facts.contains(job))
-                omitted.insert(job);
-        }
-        if (omitted.empty())
-            return Result<bool>::success(false);
-        bool advanced = true;
-        while (advanced) {
-            advanced = false;
-            for (const auto& [ref, fact] : target->facts) {
-                if (omitted.contains(ref))
-                    continue;
-                if (std::any_of(fact->depends.begin(), fact->depends.end(),
-                                [&omitted](const producer::JobRef& dependency) {
-                                    return omitted.contains(dependency);
-                                }))
-                    advanced = omitted.insert(ref).second || advanced;
-            }
-        }
-        auto staged_facts = target->facts;
-        for (const producer::JobRef& ref : omitted)
-            staged_facts.erase(ref);
-        std::set<std::string> referenced_paths;
-        for (const auto& [_, fact] : staged_facts)
-            referenced_paths.insert(fact->paths.begin(), fact->paths.end());
-        auto staged_entries = target->entries;
-        for (auto entry = staged_entries.begin(); entry != staged_entries.end();) {
-            if (!referenced_paths.contains(entry->first))
-                entry = staged_entries.erase(entry);
-            else
-                ++entry;
-        }
-        target->facts.swap(staged_facts);
-        target->entries.swap(staged_entries);
-        state_ = std::move(target);
-        return Result<bool>::success(true);
-    } catch (const std::bad_alloc&) {
-        return Result<bool>::failure(
-            Error{ErrorCode::allocation_failed, "could not apply private restore omission"});
+    auto target = std::make_shared<State>(*state_);
+    std::set<producer::JobRef> omitted;
+    for (const producer::JobRef& job : jobs) {
+        if (target->facts.contains(job))
+            omitted.insert(job);
     }
-}
-
-SnapshotCut GenerationStore::capture() const {
-    SnapshotCut cut;
-    cut.revision = state_->revision;
-    cut.entries.reserve(state_->entries.size());
-    cut.facts.reserve(state_->facts.size());
-    for (const auto& [_, entry] : state_->entries)
-        cut.entries.push_back(entry);
-    for (const auto& [_, fact] : state_->facts)
-        cut.facts.push_back(*fact);
-    return cut;
+    if (omitted.empty())
+        return Result<bool>::success(false);
+    bool advanced = true;
+    while (advanced) {
+        advanced = false;
+        for (const auto& [ref, fact] : target->facts) {
+            if (omitted.contains(ref))
+                continue;
+            if (std::any_of(fact->depends.begin(), fact->depends.end(),
+                            [&omitted](const producer::JobRef& dependency) {
+                                return omitted.contains(dependency);
+                            }))
+                advanced = omitted.insert(ref).second || advanced;
+        }
+    }
+    for (const producer::JobRef& ref : omitted)
+        target->facts.erase(ref);
+    std::set<std::string> referenced_paths;
+    for (const auto& [_, fact] : target->facts)
+        referenced_paths.insert(fact->paths.begin(), fact->paths.end());
+    for (auto entry = target->entries.begin(); entry != target->entries.end();) {
+        if (!referenced_paths.contains(entry->first))
+            entry = target->entries.erase(entry);
+        else
+            ++entry;
+    }
+    state_ = std::move(target);
+    return Result<bool>::success(true);
 }
 
 std::shared_ptr<const GenerationStore::State> GenerationStore::freeze() const noexcept {
@@ -346,13 +339,12 @@ std::optional<StoreReference> StoreHandle::resolve_asset(const std::string& path
             return std::nullopt;
         blob = entry->second.blob;
     }
-    const std::string compressed_digest = codec::sha256_hex(blob.buffer->bytes());
     std::string content_id = generation_id_;
     content_id.push_back('\0');
     content_id += path;
     const std::uint32_t crc32 = blob.crc32;
-    return StoreReference{source_id_,  std::move(content_id), path,  blob.logical_size,
-                          blob.method, std::move(blob),       crc32, compressed_digest};
+    return StoreReference{source_id_,  std::move(content_id), path, blob.logical_size,
+                          blob.method, std::move(blob),       crc32};
 }
 
 std::vector<std::string> StoreHandle::paths(const std::string& prefix) const {
@@ -426,6 +418,82 @@ std::optional<StoreInfo> StoreHandle::get_info(const std::string& path) const {
 void StoreHandle::close() noexcept {
     closed_ = true;
     session_owner_.reset();
+}
+
+ArtifactFact::ArtifactFact(producer::JobRef job_ref, std::vector<producer::JobRef> dependencies,
+                           std::vector<std::string> output_paths, producer::OperationResult result)
+    : job(std::move(job_ref)), depends(std::move(dependencies)), paths(std::move(output_paths)) {
+    auto encoded = snapshot_detail::encode_result_block(result);
+    if (!encoded)
+        throw std::runtime_error(encoded.error().context);
+    block_ = std::move(encoded).value();
+    has_block_ = true;
+    if (decode_state_ == nullptr)
+        decode_state_ = std::make_shared<DecodeState>();
+    decode_state_->decoded = std::make_shared<const producer::OperationResult>(std::move(result));
+}
+
+ArtifactFact ArtifactFact::restored(producer::JobRef job_ref,
+                                    std::vector<producer::JobRef> dependencies,
+                                    std::vector<std::string> output_paths,
+                                    EncodedResultBlock block) {
+    ArtifactFact fact;
+    fact.job = std::move(job_ref);
+    fact.depends = std::move(dependencies);
+    fact.paths = std::move(output_paths);
+    fact.block_ = std::move(block);
+    fact.has_block_ = true;
+    return fact;
+}
+
+ArtifactFact ArtifactFact::committed(producer::JobRef job_ref,
+                                     std::vector<producer::JobRef> dependencies,
+                                     std::vector<std::string> output_paths,
+                                     EncodedResultBlock block,
+                                     std::shared_ptr<const producer::OperationResult> decoded) {
+    ArtifactFact fact = restored(std::move(job_ref), std::move(dependencies),
+                                 std::move(output_paths), std::move(block));
+    if (fact.decode_state_ == nullptr)
+        fact.decode_state_ = std::make_shared<DecodeState>();
+    fact.decode_state_->decoded = std::move(decoded);
+    return fact;
+}
+
+Result<producer::OperationResult> ArtifactFact::decode_result() const {
+    if (decode_state_ != nullptr && decode_state_->decoded != nullptr)
+        return Result<producer::OperationResult>::success(*decode_state_->decoded);
+    if (!has_block_)
+        return Result<producer::OperationResult>::failure(
+            Error{ErrorCode::codec, "snapshot result block is missing"});
+    return snapshot_detail::decode_result_block(block_);
+}
+
+Result<std::shared_ptr<const producer::OperationResult>> ArtifactFact::result() const {
+    if (decode_state_ == nullptr)
+        decode_state_ = std::make_shared<DecodeState>();
+    std::call_once(decode_state_->decoded_once, [this] {
+        if (decode_state_->decoded != nullptr)
+            return;
+        if (!has_block_) {
+            decode_state_->decode_error =
+                Error{ErrorCode::codec, "snapshot result block is missing"};
+            return;
+        }
+        auto decoded = snapshot_detail::decode_result_block(block_);
+        if (!decoded) {
+            decode_state_->decode_error = decoded.error();
+            return;
+        }
+        decode_state_->decoded =
+            std::make_shared<const producer::OperationResult>(std::move(decoded).value());
+    });
+    if (decode_state_->decode_error.has_value())
+        return Result<std::shared_ptr<const producer::OperationResult>>::failure(
+            Error{decode_state_->decode_error->code, "snapshot result for job " + job.family + ":" +
+                                                         job.selector + " is " +
+                                                         decode_state_->decode_error->context});
+    return Result<std::shared_ptr<const producer::OperationResult>>::success(
+        decode_state_->decoded);
 }
 
 } // namespace portemon::runtime::storage

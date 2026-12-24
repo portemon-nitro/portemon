@@ -2,6 +2,7 @@
 
 #include "runtime/src/producer/input_value.hpp"
 #include "runtime/src/producer/operation.hpp"
+#include "runtime/src/producer/selector.hpp"
 #include "runtime/src/storage/snapshot.hpp"
 
 #include <algorithm>
@@ -19,14 +20,6 @@ namespace portemon::runtime::producer {
 namespace {
 
 constexpr std::size_t source_read_chunk_size = 256U * 1024U;
-
-Error copy_error_or_allocation_failure(const Error& error) noexcept {
-    try {
-        return error;
-    } catch (const std::bad_alloc&) {
-        return Error{ErrorCode::allocation_failed, {}};
-    }
-}
 
 // Staged incremental scope accounting, built before the scopes are
 // installed under the session lock: group indices follow the
@@ -60,476 +53,86 @@ build_scope_tracker(const std::vector<std::pair<std::string, std::vector<JobRef>
     return build;
 }
 
-// Inverse of the bridge's generic canonical selector encoding
-// (length-framed, typed: t{ s<len>:key=value... }, i<digits>;, s<len>:bytes;,
-// b0;/b1;, d<bits>;). Selector shapes no operation-specific legacy key
-// enumerates travel in this form, so committed facts round-trip exactly.
-Result<InputValue> parse_framed_value(std::string_view text, std::size_t& pos, unsigned depth) {
-    const auto failure = []() {
-        return Result<InputValue>::failure(
-            Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-    };
-    if (depth > 16U || pos >= text.size())
-        return failure();
-    const char kind = text[pos++];
-    if (kind == 'b') {
-        if (pos + 1 >= text.size() || (text[pos] != '0' && text[pos] != '1') ||
-            text[pos + 1] != ';')
-            return failure();
-        const bool value = text[pos] == '1';
-        pos += 2;
-        return Result<InputValue>::success(InputValue::boolean(value));
-    }
-    if (kind == 'i') {
-        const std::size_t end = text.find(';', pos);
-        if (end == std::string_view::npos)
-            return failure();
-        std::int64_t value = 0;
-        const auto [last, error] = std::from_chars(text.data() + pos, text.data() + end, value);
-        if (error != std::errc{} || last != text.data() + end)
-            return failure();
-        pos = end + 1;
-        return InputValue::number(static_cast<double>(value));
-    }
-    if (kind == 'd') {
-        const std::size_t end = text.find(';', pos);
-        if (end == std::string_view::npos)
-            return failure();
-        std::uint64_t bits = 0;
-        const auto [last, error] = std::from_chars(text.data() + pos, text.data() + end, bits);
-        if (error != std::errc{} || last != text.data() + end)
-            return failure();
-        pos = end + 1;
-        double value = 0;
-        std::memcpy(&value, &bits, sizeof(value));
-        return InputValue::number(value);
-    }
-    if (kind == 's') {
-        const std::size_t colon = text.find(':', pos);
-        if (colon == std::string_view::npos)
-            return failure();
-        std::size_t length = 0;
-        const auto [last, error] = std::from_chars(text.data() + pos, text.data() + colon, length);
-        if (error != std::errc{} || last != text.data() + colon ||
-            colon + 1 + length >= text.size() || text[colon + 1 + length] != ';')
-            return failure();
-        std::string value(text.substr(colon + 1, length));
-        pos = colon + 1 + length + 1;
-        return Result<InputValue>::success(InputValue::string(std::move(value)));
-    }
-    if (kind == 't') {
-        if (pos >= text.size() || text[pos++] != '{')
-            return failure();
-        std::vector<InputKey> keys;
-        std::vector<InputValue> values;
-        while (pos < text.size() && text[pos] != '}') {
-            const char key_kind = text[pos++];
-            InputKey key;
-            if (key_kind == 's') {
-                const std::size_t colon = text.find(':', pos);
-                if (colon == std::string_view::npos)
-                    return failure();
-                std::size_t length = 0;
-                const auto [last, error] =
-                    std::from_chars(text.data() + pos, text.data() + colon, length);
-                if (error != std::errc{} || last != text.data() + colon ||
-                    colon + 1 + length >= text.size() || text[colon + 1 + length] != '=')
-                    return failure();
-                key = InputKey{std::string(text.substr(colon + 1, length))};
-                pos = colon + 1 + length + 1;
-            } else if (key_kind == 'i') {
-                const std::size_t equal = text.find('=', pos);
-                if (equal == std::string_view::npos)
-                    return failure();
-                std::int64_t int_key = 0;
-                const auto [last, error] =
-                    std::from_chars(text.data() + pos, text.data() + equal, int_key);
-                if (error != std::errc{} || last != text.data() + equal)
-                    return failure();
-                key = InputKey{int_key};
-                pos = equal + 1;
-            } else {
-                return failure();
-            }
-            auto value = parse_framed_value(text, pos, depth + 1U);
-            if (!value)
-                return failure();
-            keys.push_back(std::move(key));
-            values.push_back(std::move(value).value());
-        }
-        if (pos >= text.size() || text[pos++] != '}')
-            return failure();
-        return InputValue::table(std::move(keys), std::move(values));
-    }
-    return failure();
-}
+// Fact owners and their outputs, copied under the session lock.
+// Results decode afterwards, outside the lock, on the dispatch
+// path (see schedule_jobs).
+struct ResolvedDependency final {
+    JobRef ref;
+    std::shared_ptr<const storage::ArtifactFact> fact;
+    std::vector<DependencyOutput> outputs;
+};
 
-Result<InputValue> selector_value(std::string_view canonical) {
-    if (canonical.empty())
-        return InputValue::table({}, {});
-    if (canonical.starts_with("generic:t{")) {
-        const std::string_view framed = canonical.substr(8);
-        std::size_t pos = 0;
-        auto value = parse_framed_value(framed, pos, 0U);
-        if (!value || pos != framed.size())
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        return value;
-    }
-    const auto parse_u32 = [](std::string_view value, std::uint32_t& output) {
-        const auto [end, error] =
-            std::from_chars(value.data(), value.data() + value.size(), output);
-        return error == std::errc{} && end == value.data() + value.size();
-    };
-    if (canonical.starts_with("map:")) {
-        std::uint32_t map_id = 0;
-        if (!parse_u32(canonical.substr(4), map_id))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto value = InputValue::number(map_id);
-        if (!value)
-            return Result<InputValue>::failure(value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(value).value());
-        return InputValue::table({InputKey{std::string("mapId")}}, std::move(values));
-    }
-    if (canonical.starts_with("message-bank:")) {
-        std::uint32_t bank_id = 0;
-        if (!parse_u32(canonical.substr(13), bank_id))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto value = InputValue::number(bank_id);
-        if (!value)
-            return Result<InputValue>::failure(value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(value).value());
-        return InputValue::table({InputKey{std::string("bankId")}}, std::move(values));
-    }
-    if (canonical.starts_with("audio-bank:")) {
-        std::uint32_t bank_id = 0;
-        if (!parse_u32(canonical.substr(11), bank_id))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto value = InputValue::number(bank_id);
-        if (!value)
-            return Result<InputValue>::failure(value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(value).value());
-        return InputValue::table({InputKey{std::string("bankId")}}, std::move(values));
-    }
-    if (canonical.starts_with("pokewalker.icon-fingerprint:")) {
-        const std::string_view rest = canonical.substr(28);
-        const std::size_t separator = rest.find(':');
-        std::uint32_t naix = 0;
-        std::uint32_t palette = 0;
-        if (separator == std::string_view::npos || !parse_u32(rest.substr(0, separator), naix) ||
-            !parse_u32(rest.substr(separator + 1), palette))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto naix_value = InputValue::number(naix);
-        auto palette_value = InputValue::number(palette);
-        if (!naix_value)
-            return Result<InputValue>::failure(naix_value.error());
-        if (!palette_value)
-            return Result<InputValue>::failure(palette_value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(naix_value).value());
-        values.push_back(std::move(palette_value).value());
-        return InputValue::table({InputKey{std::string("naix")}, InputKey{std::string("palette")}},
-                                 std::move(values));
-    }
-    if (canonical.starts_with("mon-icon-visual:")) {
-        const std::string_view rest = canonical.substr(16);
-        const std::size_t separator = rest.find(':');
-        std::uint32_t naix = 0;
-        std::uint32_t palette = 0;
-        if (separator == std::string_view::npos || !parse_u32(rest.substr(0, separator), naix) ||
-            !parse_u32(rest.substr(separator + 1), palette))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto naix_value = InputValue::number(naix);
-        auto palette_value = InputValue::number(palette);
-        if (!naix_value)
-            return Result<InputValue>::failure(naix_value.error());
-        if (!palette_value)
-            return Result<InputValue>::failure(palette_value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(naix_value).value());
-        values.push_back(std::move(palette_value).value());
-        return InputValue::table({InputKey{std::string("naix")}, InputKey{std::string("palette")}},
-                                 std::move(values));
-    }
-    if (canonical.starts_with("pokedex.spinda-")) {
-        const std::size_t family_end = canonical.find(':');
-        if (family_end == std::string_view::npos)
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        const std::string_view rest = canonical.substr(family_end + 1);
-        const std::size_t first = rest.find(':');
-        const std::size_t second =
-            first == std::string_view::npos ? first : rest.find(':', first + 1);
-        std::uint32_t archive_id = 0;
-        std::uint32_t character_member_id = 0;
-        std::uint32_t palette_member_id = 0;
-        if (first == std::string_view::npos || second == std::string_view::npos ||
-            rest.find(':', second + 1) != std::string_view::npos ||
-            !parse_u32(rest.substr(0, first), archive_id) ||
-            !parse_u32(rest.substr(first + 1, second - first - 1), character_member_id) ||
-            !parse_u32(rest.substr(second + 1), palette_member_id))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto archive_value = InputValue::number(archive_id);
-        auto character_value = InputValue::number(character_member_id);
-        auto palette_value = InputValue::number(palette_member_id);
-        if (!archive_value)
-            return Result<InputValue>::failure(archive_value.error());
-        if (!character_value)
-            return Result<InputValue>::failure(character_value.error());
-        if (!palette_value)
-            return Result<InputValue>::failure(palette_value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(archive_value).value());
-        values.push_back(std::move(character_value).value());
-        values.push_back(std::move(palette_value).value());
-        return InputValue::table({InputKey{std::string("archiveId")},
-                                  InputKey{std::string("characterMemberId")},
-                                  InputKey{std::string("paletteMemberId")}},
-                                 std::move(values));
-    }
-    if (canonical.starts_with("mon-portrait-visual:")) {
-        const std::string_view rest = canonical.substr(20);
-        const std::size_t first = rest.find(':');
-        const std::size_t second =
-            first == std::string_view::npos ? first : rest.find(':', first + 1);
-        std::uint32_t archive_id = 0;
-        std::uint32_t character_member_id = 0;
-        std::uint32_t palette_member_id = 0;
-        if (first == std::string_view::npos || second == std::string_view::npos ||
-            !parse_u32(rest.substr(0, first), archive_id) ||
-            !parse_u32(rest.substr(first + 1, second - first - 1), character_member_id) ||
-            !parse_u32(rest.substr(second + 1), palette_member_id))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto archive_value = InputValue::number(archive_id);
-        auto character_value = InputValue::number(character_member_id);
-        auto palette_value = InputValue::number(palette_member_id);
-        if (!archive_value)
-            return Result<InputValue>::failure(archive_value.error());
-        if (!character_value)
-            return Result<InputValue>::failure(character_value.error());
-        if (!palette_value)
-            return Result<InputValue>::failure(palette_value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(archive_value).value());
-        values.push_back(std::move(character_value).value());
-        values.push_back(std::move(palette_value).value());
-        return InputValue::table({InputKey{std::string("archiveId")},
-                                  InputKey{std::string("characterMemberId")},
-                                  InputKey{std::string("paletteMemberId")}},
-                                 std::move(values));
-    }
-    if (canonical.starts_with("mon-icon-page:") || canonical.starts_with("mon-portrait-page:") ||
-        canonical.starts_with("mon-icon-page.pack:") ||
-        canonical.starts_with("mon-portrait-page.pack:")) {
-        const std::size_t colon = canonical.rfind(':');
-        const std::size_t prefix_size = colon == std::string_view::npos ? 0U : colon + 1U;
-        std::uint32_t page_id = 0;
-        if (!parse_u32(canonical.substr(prefix_size), page_id))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto value = InputValue::number(page_id);
-        if (!value)
-            return Result<InputValue>::failure(value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(value).value());
-        return InputValue::table({InputKey{std::string("pageId")}}, std::move(values));
-    }
-    if (canonical.starts_with("battle-ball:")) {
-        const std::string_view item_key = canonical.substr(12);
-        const auto valid_key = [](std::string_view key) {
-            if (key.empty() || key.size() > 64U || key.front() < 'A' || key.front() > 'Z')
-                return false;
-            return std::all_of(key.begin(), key.end(), [](char character) {
-                return (character >= 'A' && character <= 'Z') ||
-                       (character >= '0' && character <= '9') || character == '_';
-            });
-        };
-        if (!valid_key(item_key))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        std::vector<InputValue> values;
-        values.push_back(InputValue::string(std::string(item_key)));
-        return InputValue::table({InputKey{std::string("itemKey")}}, std::move(values));
-    }
-    if (canonical.starts_with("battle-scene.program:") || canonical.starts_with("battle-scene:")) {
-        const std::string_view key = canonical.substr(canonical.find(':') + 1U);
-        const std::size_t first = key.find('/');
-        const std::size_t second =
-            first == std::string_view::npos ? first : key.find('/', first + 1U);
-        if (first == std::string_view::npos || first == 0U || second == std::string_view::npos ||
-            second == first + 1U || second + 1U >= key.size() ||
-            key.find('/', second + 1U) != std::string_view::npos || key.size() > 128U ||
-            key.find(':') != std::string_view::npos)
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        std::vector<InputValue> values;
-        values.push_back(InputValue::string(std::string(key)));
-        return InputValue::table({InputKey{std::string("sceneKey")}}, std::move(values));
-    }
-    if (canonical.starts_with("battle-effect.program:") ||
-        canonical.starts_with("battle-effect:")) {
-        const std::string_view key = canonical.substr(canonical.find(':') + 1U);
-        if (key.empty() || key.size() > 128U || key.find('/') != std::string_view::npos ||
-            key.find(':') != std::string_view::npos)
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        std::vector<InputValue> values;
-        values.push_back(InputValue::string(std::string(key)));
-        return InputValue::table({InputKey{std::string("effectKey")}}, std::move(values));
-    }
-    if (canonical.starts_with("opening-scene:")) {
-        std::uint32_t scene_number = 0;
-        if (!parse_u32(canonical.substr(14), scene_number) || scene_number < 1U ||
-            scene_number > 5U)
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto value = InputValue::number(scene_number);
-        if (!value)
-            return Result<InputValue>::failure(value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(value).value());
-        return InputValue::table({InputKey{std::string("sceneNumber")}}, std::move(values));
-    }
-    if (canonical.starts_with("battle-trainer-picture:")) {
-        const std::string_view rest = canonical.substr(23);
-        const std::size_t separator = rest.find(':');
-        if (separator == std::string_view::npos ||
-            rest.find(':', separator + 1) != std::string_view::npos)
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        const std::string_view side = rest.substr(0, separator);
-        const std::string_view class_key = rest.substr(separator + 1);
-        const auto valid_key = [](std::string_view key) {
-            if (key.empty() || key.size() > 64U || key.front() < 'A' || key.front() > 'Z')
-                return false;
-            return std::all_of(key.begin(), key.end(), [](char character) {
-                return (character >= 'A' && character <= 'Z') ||
-                       (character >= '0' && character <= '9') || character == '_';
-            });
-        };
-        if ((side != "front" && side != "back") || !valid_key(class_key))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        std::vector<InputValue> values;
-        values.push_back(InputValue::string(std::string(side)));
-        values.push_back(InputValue::string(std::string(class_key)));
-        return InputValue::table({InputKey{std::string("side")}, InputKey{std::string("classKey")}},
-                                 std::move(values));
-    }
-    if (canonical.starts_with("script-member:")) {
-        std::uint32_t member_id = 0;
-        if (!parse_u32(canonical.substr(14), member_id))
-            return Result<InputValue>::failure(
-                Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-        auto value = InputValue::number(member_id);
-        if (!value)
-            return Result<InputValue>::failure(value.error());
-        std::vector<InputValue> values;
-        values.push_back(std::move(value).value());
-        return InputValue::table({InputKey{std::string("memberId")}}, std::move(values));
-    }
-    if (!canonical.starts_with("cell:"))
-        return Result<InputValue>::failure(
-            Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-    const std::string_view parts = canonical.substr(5);
-    const std::size_t separator = parts.find(':');
-    if (separator == std::string_view::npos ||
-        parts.find(':', separator + 1) != std::string_view::npos)
-        return Result<InputValue>::failure(
-            Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-    std::uint32_t matrix_member_id = 0;
-    std::uint32_t index = 0;
-    if (!parse_u32(parts.substr(0, separator), matrix_member_id) ||
-        !parse_u32(parts.substr(separator + 1), index))
-        return Result<InputValue>::failure(
-            Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
-    auto matrix_value = InputValue::number(matrix_member_id);
-    auto index_value = InputValue::number(index);
-    if (!matrix_value || !index_value)
-        return Result<InputValue>::failure(
-            Error{ErrorCode::invalid_input, "job selector is invalid"});
-    std::vector<InputValue> values;
-    values.push_back(std::move(matrix_value).value());
-    values.push_back(std::move(index_value).value());
-    return InputValue::table(
-        {InputKey{std::string("matrixMemberId")}, InputKey{std::string("index")}},
-        std::move(values));
-}
-
-std::shared_ptr<const Error> own_snapshot_error(std::optional<Error> error) noexcept {
-    if (!error)
-        return nullptr;
-    try {
-        return std::make_shared<const Error>(std::move(*error));
-    } catch (const std::bad_alloc&) {
-        return nullptr;
-    }
-}
-
-Result<std::vector<DependencyArtifact>>
-resolve_dependency_artifacts(const storage::GenerationStore::State& state,
-                             const std::vector<JobRef>& dependencies) {
-    std::vector<DependencyArtifact> resolved;
+Result<std::vector<ResolvedDependency>>
+resolve_dependency_owners(const storage::GenerationStore::State& state,
+                          const std::vector<JobRef>& dependencies) {
+    std::vector<ResolvedDependency> resolved;
     resolved.reserve(dependencies.size());
     for (const JobRef& ref : dependencies) {
         const auto fact_entry = state.facts.find(ref);
         if (fact_entry == state.facts.end())
-            return Result<std::vector<DependencyArtifact>>::failure(
+            return Result<std::vector<ResolvedDependency>>::failure(
                 Error{ErrorCode::terminal, "admitted job dependency has no committed fact"});
         const auto& fact = fact_entry->second;
-        DependencyArtifact dependency{
-            ref, std::shared_ptr<const OperationResult>(fact, &fact->result), {}};
+        ResolvedDependency dependency{ref, fact, {}};
         dependency.outputs.reserve(fact->paths.size());
         for (const std::string& path : fact->paths) {
             const auto output = state.entries.find(path);
             if (output == state.entries.end())
-                return Result<std::vector<DependencyArtifact>>::failure(
+                return Result<std::vector<ResolvedDependency>>::failure(
                     Error{ErrorCode::terminal, "committed dependency output is missing"});
             dependency.outputs.push_back({path, output->second.blob});
         }
         resolved.push_back(std::move(dependency));
     }
-    return Result<std::vector<DependencyArtifact>>::success(std::move(resolved));
+    return Result<std::vector<ResolvedDependency>>::success(std::move(resolved));
 }
 
-Result<std::monostate> validate_restored_operations(const storage::GenerationStore::State& state,
-                                                    const std::vector<Family>& families) {
-    for (const auto& [ref, fact] : state.facts) {
+// Family and selector are checked for every restored fact without
+// decoding. Each result is then decoded transiently and checked;
+// a fact that cannot decode (or fails validation) is omitted with
+// its dependents from the candidate store, so the next save leaves
+// it out and the next start rebuilds it. The remaining facts keep
+// their results packed until first use.
+Result<std::vector<JobRef>> validate_restored_operations(storage::GenerationStore& store,
+                                                         const std::vector<Family>& families) {
+    const auto state = store.state_owner();
+    std::vector<JobRef> omitted;
+    for (const auto& [ref, fact] : state->facts) {
         const auto family =
             std::find_if(families.begin(), families.end(),
                          [&ref](const Family& item) { return item.name == ref.family; });
         if (family == families.end())
-            return Result<std::monostate>::failure(
+            return Result<std::vector<JobRef>>::failure(
                 Error{ErrorCode::codec, "snapshot job family is absent from selected profile"});
-        auto selector_input = selector_value(ref.selector);
+        auto selector_input = decode_selector(ref.selector);
         if (!selector_input)
-            return Result<std::monostate>::failure(
+            return Result<std::vector<JobRef>>::failure(
                 Error{ErrorCode::codec, "snapshot job selector is invalid"});
         auto selector = validate_selector(family->operation, selector_input.value());
         if (!selector)
-            return Result<std::monostate>::failure(
+            return Result<std::vector<JobRef>>::failure(
                 Error{ErrorCode::codec, "snapshot selector does not match selected operation"});
+        auto decoded = fact->decode_result();
+        if (!decoded) {
+            omitted.push_back(ref);
+            continue;
+        }
         auto valid_result =
-            validate_operation_result(family->operation, selector.value(), fact->result);
-        if (!valid_result)
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::codec, "snapshot result does not match selected operation"});
-        auto valid_paths = validate_operation_result_paths(fact->result, fact->paths);
+            validate_operation_result(family->operation, selector.value(), decoded.value());
+        if (!valid_result) {
+            omitted.push_back(ref);
+            continue;
+        }
+        auto valid_paths = validate_operation_result_paths(decoded.value(), fact->paths);
         if (!valid_paths)
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::codec, "snapshot result references an uncommitted file"});
+            omitted.push_back(ref);
     }
-    return Result<std::monostate>::success();
+    if (!omitted.empty()) {
+        auto applied = store.omit(omitted);
+        if (!applied)
+            return Result<std::vector<JobRef>>::failure(applied.error());
+    }
+    return Result<std::vector<JobRef>>::success(std::move(omitted));
 }
 
 bool bundle_reference_path_valid(std::string_view path) noexcept {
@@ -592,7 +195,7 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
             // authority execution uses (bundle_id_stem over the
             // validated selector), never a second parse of canonical
             // selector text.
-            auto selector_input = selector_value(definition.ref.selector);
+            auto selector_input = decode_selector(definition.ref.selector);
             if (!selector_input)
                 return invalid("finalize id output requires a valid selector");
             auto selected = validate_selector(Operation{bundle}, selector_input.value());
@@ -629,7 +232,7 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
 
 } // namespace
 
-Result<InputValue> selector_input_value(const JobRef& ref) { return selector_value(ref.selector); }
+Result<InputValue> selector_input_value(const JobRef& ref) { return decode_selector(ref.selector); }
 
 Session::Session(rom::SourceOwner source)
     : source_(std::move(source)), accounting_(std::make_shared<storage::ByteAccounting>()) {
@@ -662,65 +265,49 @@ Session::~Session() = default;
 void Session::start_hydration() {
     std::unique_lock control_lock(control_mutex_);
     const std::string path = identity_.version_id + "/cache.zip";
+    IoToken token = 0;
     {
         std::lock_guard lock(mutex_);
         if (retired_ || hydration_pending_ || hydration_token_)
             return;
         hydration_pending_ = true;
-        ++active_hydration_tasks_;
+        token = host_->next_token();
+        hydration_token_ = token;
     }
     control_lock.unlock();
-    auto read = host_->submit(ReadOwned{epoch_, path});
-    control_lock.lock();
-    std::optional<Error> read_error;
-    if (!read)
-        read_error = std::move(read.error());
-    auto read_error_owner = own_snapshot_error(std::move(read_error));
-    std::optional<IoCompletion> early;
+    auto submitted = host_->submit(token, ReadOwned{epoch_, path});
+    if (!submitted) {
+        std::lock_guard lock(mutex_);
+        if (hydration_token_ && *hydration_token_ == token) {
+            hydration_token_.reset();
+            hydration_pending_ = false;
+            snapshot_.state = SnapshotState::failed;
+            snapshot_error_ = submitted.error();
+        }
+        return;
+    }
     bool cancel = false;
     {
         std::lock_guard lock(mutex_);
-        if (!read) {
-            hydration_pending_ = false;
-            if (active_hydration_tasks_ != 0)
-                --active_hydration_tasks_;
-            snapshot_.state = SnapshotState::failed;
-            snapshot_error_owner_ = std::move(read_error_owner);
-        } else if (retired_) {
-            hydration_pending_ = false;
-            if (active_hydration_tasks_ != 0)
-                --active_hydration_tasks_;
-            cancel = true;
-        } else {
-            hydration_token_ = read.value();
-            if (early_hydration_completion_) {
-                early = std::move(early_hydration_completion_);
-                early_hydration_completion_.reset();
-            }
-        }
+        cancel = retired_;
     }
-    control_lock.unlock();
     if (cancel)
-        host_->cancel(read.value());
-    if (early)
-        process_completion(std::move(*early));
+        host_->cancel(token);
+}
+
+void Session::submit_remove_stage(const std::string& stage_path) noexcept {
+    // Fire-and-forget stage cleanup: a leftover stage must never
+    // block the next snapshot write. The completion is ignored by
+    // process_completion.
+    const IoToken token = host_ != nullptr ? host_->next_token() : 0;
+    if (host_ != nullptr)
+        static_cast<void>(host_->submit(token, RemoveOwned{epoch_, stage_path}));
 }
 
 void Session::process_completion(IoCompletion completion) noexcept {
     if (std::holds_alternative<OpenReadCompletion>(completion) ||
         std::holds_alternative<ReadRangeCompletion>(completion) ||
         std::holds_alternative<CloseReadCompletion>(completion)) {
-        {
-            std::unique_lock lock(mutex_);
-            const bool missing_token = (std::holds_alternative<OpenReadCompletion>(completion) ||
-                                        std::holds_alternative<ReadRangeCompletion>(completion))
-                                           ? !source_token_
-                                           : !close_token_;
-            if (missing_token && active_source_tasks_ != 0) {
-                early_source_completion_ = std::move(completion);
-                return;
-            }
-        }
         if (auto* opened = std::get_if<OpenReadCompletion>(&completion))
             process_open_read(std::move(*opened));
         else if (auto* range = std::get_if<ReadRangeCompletion>(&completion))
@@ -731,17 +318,13 @@ void Session::process_completion(IoCompletion completion) noexcept {
         return;
     }
     if (auto* read = std::get_if<ReadOwnedCompletion>(&completion)) {
-        std::unique_lock control_lock(control_mutex_);
         {
-            std::unique_lock lock(mutex_);
-            if (!hydration_token_) {
-                if (hydration_pending_)
-                    early_hydration_completion_ = std::move(completion);
-                return;
-            }
-            if (read->token != *hydration_token_)
+            std::lock_guard lock(mutex_);
+            if (!hydration_token_ || read->token != *hydration_token_)
                 return;
         }
+        // Hydrate and validate with no lock held, so status() and
+        // the other verbs stay responsive for the whole restore.
         std::optional<storage::HydratedCandidate> candidate;
         std::optional<Error> failure;
         bool omitted_facts = false;
@@ -755,16 +338,16 @@ void Session::process_completion(IoCompletion completion) noexcept {
                 if (!hydrated) {
                     failure = hydrated.error();
                 } else {
-                    auto valid = validate_restored_operations(*hydrated.value().store.state_owner(),
-                                                              families_);
-                    if (!valid) {
-                        failure = valid.error();
+                    auto& store = hydrated.value().store;
+                    auto omitted = validate_restored_operations(store, families_);
+                    if (!omitted) {
+                        failure = omitted.error();
                     } else {
-                        auto omitted = hydrated.value().store.omit(restore_.omit);
-                        if (!omitted) {
-                            failure = omitted.error();
+                        auto restored_omit = store.omit(restore_.omit);
+                        if (!restored_omit) {
+                            failure = restored_omit.error();
                         } else {
-                            omitted_facts = omitted.value();
+                            omitted_facts = restored_omit.value() || !omitted.value().empty();
                             candidate = std::move(hydrated).value();
                         }
                     }
@@ -812,26 +395,24 @@ void Session::process_completion(IoCompletion completion) noexcept {
         SourceStatus missing_binding{"failed",
                                      Error{ErrorCode::source_required, "boot source is not bound"}};
         const bool has_hydration_failure = failure.has_value();
-        auto failure_owner = own_snapshot_error(std::move(failure));
         {
             std::unique_lock lock(mutex_);
             if (!hydration_token_ || read->token != *hydration_token_)
                 return;
             hydration_token_.reset();
             hydration_pending_ = false;
-            if (active_hydration_tasks_ != 0)
-                --active_hydration_tasks_;
             if (retired_) {
                 snapshot_.state = SnapshotState::closed;
                 return;
-            } else if (candidate) {
+            }
+            if (candidate) {
                 store_ = std::move(candidate->store);
                 snapshot_.revision = candidate->revision;
                 snapshot_.durable_revision =
                     omitted_facts ? std::nullopt
                                   : std::optional<std::uint64_t>(candidate->revision);
                 snapshot_.state = SnapshotState::clean;
-                snapshot_error_owner_.reset();
+                snapshot_error_.reset();
                 if (candidate->scopes) {
                     scope_status_.sealed = true;
                     scopes_owner_ = std::move(prepared_scopes);
@@ -859,7 +440,7 @@ void Session::process_completion(IoCompletion completion) noexcept {
                 }
             } else if (has_hydration_failure) {
                 snapshot_.state = SnapshotState::failed;
-                snapshot_error_owner_ = std::move(failure_owner);
+                snapshot_error_ = std::move(failure);
             }
             if (omitted_facts)
                 snapshot_.durable_revision.reset();
@@ -885,111 +466,103 @@ void Session::process_completion(IoCompletion completion) noexcept {
             update_scope_status(lock);
             update_ticket_states(lock);
         }
-        control_lock.unlock();
         launch_source_check();
         return;
     }
-    if (std::holds_alternative<WriteOwnedCompletion>(completion)) {
-        std::lock_guard lock(mutex_);
-        if (!write_token_ && snapshot_capture_pending_) {
-            early_write_completion_ = std::move(completion);
-            return;
-        }
-    }
     if (auto* written = std::get_if<WriteOwnedCompletion>(&completion)) {
-        std::optional<Error> write_error;
-        if (!written->result)
-            write_error = copy_error_or_allocation_failure(written->result.error());
-        auto write_error_owner = own_snapshot_error(std::move(write_error));
+        const std::string base = identity_.version_id + "/cache.zip";
+        const std::string stage_path = base + ".new";
+        bool retired = false;
+        bool failed = false;
+        Error write_failure{ErrorCode::persistence, "snapshot write failed"};
         EpochPermit permit;
         {
             std::lock_guard lock(mutex_);
             if (!write_token_ || written->token != *write_token_)
                 return;
             write_token_.reset();
+            retired = retired_;
             if (!written->result) {
-                snapshot_.state = SnapshotState::failed;
-                snapshot_error_owner_ = std::move(write_error_owner);
-                snapshot_.writing_revision.reset();
-                return;
+                failed = true;
+                write_failure = written->result.error();
             }
-            if (retired_) {
+            if (!retired && !failed)
+                permit = snapshot_permit_;
+            if (retired || failed)
+                snapshot_.writing_revision.reset();
+            if (retired) {
                 snapshot_.state = SnapshotState::closed;
-                snapshot_.writing_revision.reset();
-                return;
+            } else if (failed) {
+                snapshot_.state = SnapshotState::failed;
+                snapshot_error_ = std::move(write_failure);
             }
-            permit = snapshot_permit_;
-            rotation_submit_pending_ = true;
         }
-        const std::string base = identity_.version_id + "/cache.zip";
+        if (retired || failed) {
+            // A cancelled or failed write may leave the stage file
+            // behind; remove it so it can never block a later save.
+            submit_remove_stage(stage_path);
+            return;
+        }
+        const IoToken token = host_->next_token();
+        {
+            std::lock_guard lock(mutex_);
+            rotate_token_ = token;
+        }
         auto rotation = host_->submit(
-            RotateOwned{written->owner, base, base + ".new", base + ".bak", std::move(permit)});
-        std::optional<Error> rotation_error;
-        if (!rotation)
-            rotation_error = std::move(rotation.error());
-        auto rotation_error_owner = own_snapshot_error(std::move(rotation_error));
-        std::optional<IoCompletion> early;
+            token, RotateOwned{written->owner, base, stage_path, base + ".bak", std::move(permit)});
+        if (!rotation) {
+            std::lock_guard lock(mutex_);
+            if (rotate_token_ && *rotate_token_ == token) {
+                rotate_token_.reset();
+                snapshot_.state = SnapshotState::failed;
+                snapshot_error_ = rotation.error();
+            }
+            submit_remove_stage(stage_path);
+            return;
+        }
         bool cancel = false;
         {
             std::lock_guard lock(mutex_);
-            rotation_submit_pending_ = false;
-            if (!rotation) {
-                snapshot_.state = SnapshotState::failed;
-                snapshot_error_owner_ = std::move(rotation_error_owner);
-                snapshot_.writing_revision.reset();
-            } else {
-                rotate_token_ = rotation.value();
-                cancel = retired_;
-                if (early_rotate_completion_) {
-                    early = std::move(early_rotate_completion_);
-                    early_rotate_completion_.reset();
-                }
-            }
+            cancel = retired_;
         }
         if (cancel)
-            host_->cancel(rotation.value());
-        if (early)
-            process_completion(std::move(*early));
+            host_->cancel(token);
         return;
     }
-    if (std::holds_alternative<RotateOwnedCompletion>(completion)) {
-        std::lock_guard lock(mutex_);
-        if (!rotate_token_ && rotation_submit_pending_) {
-            early_rotate_completion_ = std::move(completion);
-            return;
+    if (auto* rotated = std::get_if<RotateOwnedCompletion>(&completion)) {
+        const std::string stage_path = identity_.version_id + "/cache.zip.new";
+        bool remove_stage = false;
+        {
+            std::lock_guard lock(mutex_);
+            if (!rotate_token_ || rotated->token != *rotate_token_)
+                return;
+            rotate_token_.reset();
+            if (!rotated->result || !rotated->result.value().published) {
+                if (retired_) {
+                    snapshot_.state = SnapshotState::closed;
+                } else {
+                    snapshot_.state = SnapshotState::failed;
+                    snapshot_error_ =
+                        rotated->result ? Error{ErrorCode::persistence, "snapshot rotation failed"}
+                                        : rotated->result.error();
+                }
+                remove_stage = true;
+            } else if (!retired_) {
+                snapshot_.durable_revision = snapshot_.writing_revision;
+                snapshot_.state = snapshot_.revision > snapshot_.durable_revision.value_or(0)
+                                      ? SnapshotState::dirty
+                                      : SnapshotState::clean;
+                snapshot_error_.reset();
+            } else {
+                snapshot_.state = SnapshotState::closed;
+            }
+            snapshot_.writing_revision.reset();
         }
-    }
-    auto* rotated = std::get_if<RotateOwnedCompletion>(&completion);
-    std::optional<Error> rotation_error;
-    if (rotated && (!rotated->result || !rotated->result.value().published)) {
-        if (rotated->result)
-            rotation_error.emplace(Error{ErrorCode::persistence, "snapshot rotation failed"});
-        else
-            rotation_error = copy_error_or_allocation_failure(rotated->result.error());
-    }
-    auto rotation_error_owner = own_snapshot_error(std::move(rotation_error));
-    if (rotated == nullptr)
+        if (remove_stage)
+            submit_remove_stage(stage_path);
+        launch_source_check();
         return;
-    {
-        std::lock_guard lock(mutex_);
-        if (!rotate_token_ || rotated->token != *rotate_token_)
-            return;
-        rotate_token_.reset();
-        if (!rotated->result || !rotated->result.value().published) {
-            snapshot_.state = SnapshotState::failed;
-            snapshot_error_owner_ = std::move(rotation_error_owner);
-        } else if (!retired_) {
-            snapshot_.durable_revision = snapshot_.writing_revision;
-            snapshot_.state = snapshot_.revision > snapshot_.durable_revision.value_or(0)
-                                  ? SnapshotState::dirty
-                                  : SnapshotState::clean;
-            snapshot_error_owner_.reset();
-        } else {
-            snapshot_.state = SnapshotState::closed;
-        }
-        snapshot_.writing_revision.reset();
     }
-    launch_source_check();
 }
 
 void Session::process_open_read(OpenReadCompletion completion) noexcept {
@@ -1048,7 +621,7 @@ void Session::process_open_read(OpenReadCompletion completion) noexcept {
     auto builder = std::move(created).value();
     auto resized = builder.resize(static_cast<std::size_t>(lease.size));
     if (!resized) {
-        SourceStatus failure{"failed", copy_error_or_allocation_failure(resized.error())};
+        SourceStatus failure{"failed", resized.error()};
         {
             std::lock_guard control_lock(control_mutex_);
             std::lock_guard lock(mutex_);
@@ -1102,37 +675,36 @@ void Session::process_open_read(OpenReadCompletion completion) noexcept {
     }
     const std::size_t length =
         static_cast<std::size_t>(std::min<std::uint64_t>(lease.size, source_read_chunk_size));
-    auto submitted = host_->submit(ReadRange{owner, lease.id, 0, length});
-    std::optional<SourceStatus> submission_failure;
-    if (!submitted)
-        submission_failure.emplace(SourceStatus{"failed", std::move(submitted.error())});
-    std::optional<IoCompletion> early;
-    bool cancel = false;
+    const IoToken token = host_->next_token();
     {
         std::lock_guard control_lock(control_mutex_);
         std::lock_guard lock(mutex_);
-        if (!submitted) {
-            source_status_ = std::move(*submission_failure);
-        } else {
-            source_builder_ = std::move(builder);
-            source_read_offset_ = 0;
-            source_read_length_ = length;
-            source_token_ = submitted.value();
-            cancel = retired_;
-            if (early_source_completion_) {
-                early = std::move(early_source_completion_);
-                early_source_completion_.reset();
+        source_builder_ = std::move(builder);
+        source_read_offset_ = 0;
+        source_read_length_ = length;
+        source_token_ = token;
+    }
+    auto submitted = host_->submit(token, ReadRange{owner, lease.id, 0, length});
+    if (!submitted) {
+        {
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            if (source_token_ && *source_token_ == token) {
+                source_token_.reset();
+                source_builder_.reset();
+                source_status_ = SourceStatus{"failed", submitted.error()};
             }
         }
-    }
-    if (!submitted)
         close_source();
-    else {
-        if (cancel)
-            host_->cancel(submitted.value());
-        if (early)
-            process_completion(std::move(*early));
+        return;
     }
+    bool cancel = false;
+    {
+        std::lock_guard lock(mutex_);
+        cancel = retired_;
+    }
+    if (cancel)
+        host_->cancel(token);
 }
 
 void Session::process_read_range(ReadRangeCompletion completion) noexcept {
@@ -1191,38 +763,38 @@ void Session::process_read_range(ReadRangeCompletion completion) noexcept {
     if (next_offset < lease.size) {
         const std::size_t next_length = static_cast<std::size_t>(
             std::min<std::uint64_t>(lease.size - next_offset, source_read_chunk_size));
-        auto submitted = host_->submit(
-            ReadRange{owner, lease.id, static_cast<std::uint64_t>(next_offset), next_length});
-        std::optional<SourceStatus> submission_failure;
-        if (!submitted)
-            submission_failure.emplace(SourceStatus{"failed", std::move(submitted.error())});
-        std::optional<IoCompletion> early;
-        bool cancel = false;
+        const IoToken token = host_->next_token();
         {
             std::lock_guard control_lock(control_mutex_);
             std::lock_guard lock(mutex_);
-            if (!submitted) {
-                source_status_ = std::move(*submission_failure);
-            } else {
-                source_builder_ = std::move(builder);
-                source_read_offset_ = next_offset;
-                source_read_length_ = next_length;
-                source_token_ = submitted.value();
-                cancel = retired_;
-                if (early_source_completion_) {
-                    early = std::move(early_source_completion_);
-                    early_source_completion_.reset();
+            source_builder_ = std::move(builder);
+            source_read_offset_ = next_offset;
+            source_read_length_ = next_length;
+            source_token_ = token;
+        }
+        auto submitted =
+            host_->submit(token, ReadRange{owner, lease.id, static_cast<std::uint64_t>(next_offset),
+                                           next_length});
+        if (!submitted) {
+            {
+                std::lock_guard control_lock(control_mutex_);
+                std::lock_guard lock(mutex_);
+                if (source_token_ && *source_token_ == token) {
+                    source_token_.reset();
+                    source_builder_.reset();
+                    source_status_ = SourceStatus{"failed", submitted.error()};
                 }
             }
-        }
-        if (!submitted)
             close_source();
-        else {
-            if (cancel)
-                host_->cancel(submitted.value());
-            if (early)
-                process_completion(std::move(*early));
+            return;
         }
+        bool cancel = false;
+        {
+            std::lock_guard lock(mutex_);
+            cancel = retired_;
+        }
+        if (cancel)
+            host_->cancel(token);
         return;
     }
 
@@ -1264,12 +836,6 @@ void Session::process_read_range(ReadRangeCompletion completion) noexcept {
                 pending_verified_source_ = std::move(indexed_owner);
             }
         }
-    } catch (const std::bad_alloc&) {
-        SourceStatus failure{"failed",
-                             Error{ErrorCode::allocation_failed, "could not verify boot source"}};
-        std::lock_guard control_lock(control_mutex_);
-        std::lock_guard lock(mutex_);
-        source_status_ = std::move(failure);
     } catch (...) {
         SourceStatus failure{"failed", Error{ErrorCode::terminal, "source verification failed"}};
         std::lock_guard control_lock(control_mutex_);
@@ -1282,8 +848,7 @@ void Session::process_read_range(ReadRangeCompletion completion) noexcept {
 void Session::process_close_read(const CloseReadCompletion& completion) noexcept {
     std::optional<SourceStatus> failure;
     if (!completion.result)
-        failure.emplace(
-            SourceStatus{"failed", copy_error_or_allocation_failure(completion.result.error())});
+        failure.emplace(SourceStatus{"failed", completion.result.error()});
     std::lock_guard control_lock(control_mutex_);
     std::unique_lock lock(mutex_);
     if (!close_token_ || completion.token != *close_token_)
@@ -1313,44 +878,34 @@ void Session::close_source() noexcept {
     ReadLease lease;
     OperationOwner owner;
     std::optional<storage::BufferBuilder> builder;
+    IoToken token = 0;
     {
         std::lock_guard control_lock(control_mutex_);
         std::lock_guard lock(mutex_);
-        if (!source_lease_ || !source_owner_ || close_token_ || source_close_pending_)
+        if (!source_lease_ || !source_owner_ || close_token_)
             return;
         lease = *source_lease_;
         owner = *source_owner_;
         builder = std::move(source_builder_);
         source_builder_.reset();
-        source_close_pending_ = true;
+        token = host_->next_token();
+        close_token_ = token;
     }
     builder.reset();
-    auto submitted = host_->submit(CloseRead{owner, lease.id});
-    std::optional<SourceStatus> failure;
-    if (!submitted)
-        failure.emplace(SourceStatus{"failed", std::move(submitted.error())});
-    std::optional<IoCompletion> early;
-    {
+    auto submitted = host_->submit(token, CloseRead{owner, lease.id});
+    if (!submitted) {
         std::lock_guard control_lock(control_mutex_);
         std::lock_guard lock(mutex_);
-        source_close_pending_ = false;
-        if (!submitted) {
+        if (close_token_ && *close_token_ == token) {
+            close_token_.reset();
             source_lease_.reset();
             source_owner_.reset();
             pending_verified_source_.reset();
             if (active_source_tasks_ != 0)
                 --active_source_tasks_;
-            source_status_ = std::move(*failure);
-        } else {
-            close_token_ = submitted.value();
-            if (early_source_completion_) {
-                early = std::move(early_source_completion_);
-                early_source_completion_.reset();
-            }
+            source_status_ = SourceStatus{"failed", submitted.error()};
         }
     }
-    if (early)
-        process_completion(std::move(*early));
 }
 
 SessionStatus Session::status() const noexcept {
@@ -1387,17 +942,16 @@ SessionStatus Session::status() const noexcept {
 
 Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
     std::unique_lock control_lock(control_mutex_);
-    Error closed_error{ErrorCode::closed, "session is retired"};
-    Error hydration_error{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
-    Error executor_error{ErrorCode::terminal, "session has no job executor"};
     {
         std::lock_guard lock(mutex_);
         if (retired_)
-            return Result<Ticket>::failure(std::move(closed_error));
+            return Result<Ticket>::failure(Error{ErrorCode::closed, "session is retired"});
         if (hydration_pending_)
-            return Result<Ticket>::failure(std::move(hydration_error));
+            return Result<Ticket>::failure(
+                Error{ErrorCode::session_not_ready, "SESSION_NOT_READY"});
         if (executor_ == nullptr)
-            return Result<Ticket>::failure(std::move(executor_error));
+            return Result<Ticket>::failure(
+                Error{ErrorCode::terminal, "session has no job executor"});
     }
     if (plan.roots.empty())
         return Result<Ticket>::failure(Error{ErrorCode::invalid_input, "request has no roots"});
@@ -1412,7 +966,7 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
     if (next_ticket_ == 0)
         return Result<Ticket>::failure(Error{ErrorCode::overflow, "ticket identity overflow"});
 
-    try {
+    {
         std::map<JobRef, JobDefinition> request_definitions;
         for (const JobDefinition& definition : plan.jobs) {
             const auto [found, inserted] = request_definitions.emplace(definition.ref, definition);
@@ -1438,7 +992,11 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                     return Result<Ticket>::failure(
                         Error{ErrorCode::conflict, "request finalize definition conflicts"});
                 if (fact != nullptr) {
-                    const auto* restored = std::get_if<BundleDefinitionResult>(&fact->result);
+                    auto decoded_fact = fact->result();
+                    if (!decoded_fact)
+                        return Result<Ticket>::failure(decoded_fact.error());
+                    const auto* restored =
+                        std::get_if<BundleDefinitionResult>(decoded_fact.value().get());
                     if (restored == nullptr || restored->definition_digest != digest)
                         return Result<Ticket>::failure(
                             Error{ErrorCode::conflict, "request finalize definition conflicts"});
@@ -1468,7 +1026,7 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             if (family == families_.end())
                 return Result<Ticket>::failure(
                     Error{ErrorCode::invalid_input, "request references an unknown family"});
-            auto selector_input = selector_value(definition.ref.selector);
+            auto selector_input = decode_selector(definition.ref.selector);
             if (!selector_input)
                 return Result<Ticket>::failure(selector_input.error());
             auto selector = validate_selector(family->operation, selector_input.value());
@@ -1543,8 +1101,8 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                              [&ref](const Family& value) { return value.name == ref.family; });
             assert(family != families_.end());
             scheduled_refs.push_back(ref);
-            scheduled.push_back(ScheduledJob{std::move(scheduler_definition), epoch_, urgency,
-                                             family->size, nullptr});
+            scheduled.push_back(
+                ScheduledJob{std::move(scheduler_definition), urgency, family->size});
         }
         std::sort(plan.roots.begin(), plan.roots.end());
         plan.roots.erase(std::unique(plan.roots.begin(), plan.roots.end()), plan.roots.end());
@@ -1610,25 +1168,29 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             new_observation.state = "ready";
             if (new_roots.size() == 1) {
                 auto fact = store_.lookup_owner(new_roots.front());
-                if (fact != nullptr && !std::holds_alternative<std::monostate>(fact->result)) {
-                    const auto* metadata = &fact->result;
-                    new_observation.metadata =
-                        std::shared_ptr<const OperationResult>(std::move(fact), metadata);
+                if (fact != nullptr && fact->has_metadata()) {
+                    auto decoded = fact->result();
+                    if (!decoded) {
+                        new_observation.state = "failed";
+                        new_observation.error = decoded.error();
+                        new_observation.metadata = nullptr;
+                    } else {
+                        new_observation.metadata = std::move(decoded).value();
+                    }
                 }
             }
         }
 
-        Error publish_closed{ErrorCode::closed, "session is retired"};
-        Error publish_hydration{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
-        Error publish_conflict{ErrorCode::conflict, "request authority changed during preparation"};
         {
             std::lock_guard lock(mutex_);
             if (retired_)
-                return Result<Ticket>::failure(std::move(publish_closed));
+                return Result<Ticket>::failure(Error{ErrorCode::closed, "session is retired"});
             if (hydration_pending_)
-                return Result<Ticket>::failure(std::move(publish_hydration));
+                return Result<Ticket>::failure(
+                    Error{ErrorCode::session_not_ready, "SESSION_NOT_READY"});
             if (next_ticket_ != id)
-                return Result<Ticket>::failure(std::move(publish_conflict));
+                return Result<Ticket>::failure(
+                    Error{ErrorCode::conflict, "request authority changed during preparation"});
         }
         // Publish by live mutation with a rollback log: the scheduler
         // admits atomically on its own, then the touched map entries
@@ -1651,7 +1213,7 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
         // mutation; the issued ticket will own it outright and the
         // session keeps only a weak pending reference.
         std::shared_ptr<Observation> ticket_record;
-        try {
+        {
             ticket_record = std::make_shared<Observation>(new_observation);
             inserted_definitions.reserve(scheduled_refs.size());
             auto admitted = scheduler_.enqueue(std::move(scheduled));
@@ -1683,15 +1245,6 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             if (!inserted_definitions.empty())
                 scope_definition_dirty_ = true;
             ++next_ticket_;
-        } catch (const std::bad_alloc&) {
-            scheduler_.restore_urgencies(prior_promotions);
-            scheduler_.retract(scheduled_refs);
-            std::lock_guard lock(mutex_);
-            for (const std::size_t index : inserted_definitions)
-                definitions_.erase(scheduled_refs[index]);
-            ticket_roots_.erase(id);
-            pending_observations_.erase(id);
-            throw;
         }
         {
             // Publishing definitions can link a sealed root to a
@@ -1704,16 +1257,63 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
         control_lock.unlock();
         schedule_jobs();
         return Result<Ticket>::success(Ticket{id, barrier_owner_, std::move(ticket_record)});
-    } catch (const std::bad_alloc&) {
-        return Result<Ticket>::failure(
-            Error{ErrorCode::allocation_failed, "could not admit production request"});
     }
 }
 
 void Session::schedule_jobs() {
     std::unique_lock control_lock(control_mutex_);
     const std::size_t capacity = admission_capacity_locked();
+    const auto completion_for = [this](const JobRef& ref) {
+        std::weak_ptr<Session> weak = weak_from_this();
+        static_cast<void>(ref);
+        return [weak](JobRef completed_ref, Result<PreparedArtifact> result) mutable {
+            if (auto session = weak.lock())
+                session->complete_job(std::move(completed_ref), std::move(result));
+        };
+    };
     for (;;) {
+        // Executor-full retries first: these jobs already hold
+        // scheduler running records, so they are requeued here
+        // instead of failing the session. A completion frees a
+        // slot and pumps again.
+        std::optional<PendingSubmit> retry;
+        {
+            std::lock_guard lock(mutex_);
+            if (!pending_submits_.empty() && active_job_tasks_ < capacity) {
+                retry = std::move(pending_submits_.front());
+                pending_submits_.pop_front();
+            }
+        }
+        if (retry) {
+            PendingSubmit pending = std::move(*retry);
+            const JobRef ref = pending.ref;
+            control_lock.unlock();
+            // Copies, not moves: the bundle must survive a
+            // queue-full refusal so the job can be retried.
+            auto queued = executor_->submit(ref, pending.operation, pending.depends, pending.source,
+                                            pending.dependency_artifacts, pending.accounting,
+                                            completion_for(ref), pending.selector,
+                                            pending.producer_fingerprint, pending.version_id,
+                                            pending.finalize);
+            control_lock.lock();
+            if (!queued) {
+                std::unique_lock lock(mutex_);
+                if (queued.error().code == ErrorCode::out_of_range) {
+                    pending_submits_.push_front(std::move(pending));
+                    return;
+                }
+                const Error error = queued.error();
+                static_cast<void>(scheduler_.finish(ref, Result<PreparedArtifact>::failure(error)));
+                terminal_error_ = error;
+                update_ticket_states(lock);
+                continue;
+            }
+            {
+                std::lock_guard lock(mutex_);
+                ++active_job_tasks_;
+            }
+            continue;
+        }
         {
             std::lock_guard lock(mutex_);
             if (active_job_tasks_ >= capacity)
@@ -1728,109 +1328,100 @@ void Session::schedule_jobs() {
                          [&](const Family& item) { return item.name == started->ref.family; });
         if (definition == definitions_.end() || family == families_.end()) {
             const Error error{ErrorCode::terminal, "admitted job has no production definition"};
-            auto scheduler_result = Result<PreparedArtifact>::failure(error);
-            Error terminal_error = error;
             std::unique_lock lock(mutex_);
-            static_cast<void>(scheduler_.finish(started->ref, std::move(scheduler_result)));
-            terminal_error_ = std::move(terminal_error);
+            static_cast<void>(
+                scheduler_.finish(started->ref, Result<PreparedArtifact>::failure(error)));
+            terminal_error_ = error;
             update_ticket_states(lock);
             continue;
         }
-        bool reserved = false;
-        try {
-            const JobRef ref = started->ref;
-            Operation operation = family->operation;
-            auto selector_input = selector_value(ref.selector);
-            if (!selector_input) {
-                const Error& error = selector_input.error();
-                std::unique_lock lock(mutex_);
-                static_cast<void>(scheduler_.finish(ref, Result<PreparedArtifact>::failure(error)));
-                terminal_error_ = error;
-                update_ticket_states(lock);
-                continue;
-            }
-            auto selected = validate_selector(operation, selector_input.value());
-            if (!selected) {
-                const Error& error = selected.error();
-                std::unique_lock lock(mutex_);
-                static_cast<void>(scheduler_.finish(ref, Result<PreparedArtifact>::failure(error)));
-                terminal_error_ = error;
-                update_ticket_states(lock);
-                continue;
-            }
-            OperationSelector selector = std::move(selected).value();
-            // Own the entire dispatch bundle while synchronized: after
-            // the control lock releases, request()/retire() may swap
-            // definitions_ and replace source_, so nothing may read
-            // session-owned containers or members from here on.
-            std::vector<JobRef> depends = definition->second.depends;
-            std::optional<BundleFinalize> finalize = definition->second.finalize;
-            rom::SourceOwner source = source_;
-            std::shared_ptr<storage::ByteAccounting> accounting = accounting_;
-            std::shared_ptr<const std::string> producer_fingerprint = producer_fingerprint_;
-            std::shared_ptr<const std::string> version_id = version_id_;
-            std::vector<DependencyArtifact> dependency_artifacts;
-            std::optional<Error> dependency_error;
-            {
-                // Transient resolution reads under the session lock
-                // and copies only the owned dependency artifacts out:
-                // it never freezes the whole index, so the next
-                // commit publishes in place instead of cloning it.
-                // Genuinely retained cuts (snapshot flush) still
-                // freeze through GenerationStore::freeze.
-                std::unique_lock lock(mutex_);
-                auto basis = store_.working_owner();
-                auto resolved = resolve_dependency_artifacts(*basis, depends);
-                if (!resolved) {
-                    dependency_error = resolved.error();
-                    auto scheduler_result = Result<PreparedArtifact>::failure(*dependency_error);
-                    static_cast<void>(scheduler_.finish(started->ref, std::move(scheduler_result)));
-                    terminal_error_ = *dependency_error;
-                    update_ticket_states(lock);
-                } else {
-                    dependency_artifacts = std::move(resolved).value();
-                    ++active_job_tasks_;
-                    reserved = true;
-                }
-            }
-            if (dependency_error)
-                continue;
-            std::weak_ptr<Session> weak = weak_from_this();
-            control_lock.unlock();
-            auto queued = executor_->submit(
-                ref, std::move(operation), std::move(depends), std::move(source),
-                std::move(dependency_artifacts), std::move(accounting),
-                [weak](JobRef completed_ref, Result<PreparedArtifact> result) mutable {
-                    if (auto session = weak.lock())
-                        session->complete_job(std::move(completed_ref), std::move(result));
-                },
-                std::move(selector), std::move(producer_fingerprint), std::move(version_id),
-                std::move(finalize));
-            control_lock.lock();
-            if (!queued) {
-                Error terminal_error = queued.error();
-                Error scheduler_error = queued.error();
-                auto scheduler_result =
-                    Result<PreparedArtifact>::failure(std::move(scheduler_error));
-                std::unique_lock lock(mutex_);
-                --active_job_tasks_;
-                static_cast<void>(scheduler_.finish(ref, std::move(scheduler_result)));
-                terminal_error_ = std::move(terminal_error);
-                update_ticket_states(lock);
-            }
-        } catch (const std::bad_alloc&) {
-            if (!control_lock.owns_lock())
-                control_lock.lock();
-            const Error error{ErrorCode::allocation_failed, "could not stage production job"};
-            auto scheduler_result = Result<PreparedArtifact>::failure(error);
-            Error terminal_error = error;
+        const JobRef ref = started->ref;
+        // Own the whole dispatch bundle while synchronized: after
+        // the locks release, nothing may read session containers.
+        auto operation = std::make_shared<const Operation>(family->operation);
+        auto selector_input = decode_selector(ref.selector);
+        if (!selector_input) {
+            const Error error = selector_input.error();
             std::unique_lock lock(mutex_);
-            // Roll the admission reservation back on every failure path
-            // past the increment, or capacity leaks for the session.
-            if (reserved && active_job_tasks_ != 0)
+            static_cast<void>(scheduler_.finish(ref, Result<PreparedArtifact>::failure(error)));
+            terminal_error_ = error;
+            update_ticket_states(lock);
+            continue;
+        }
+        auto selected = validate_selector(*operation, selector_input.value());
+        if (!selected) {
+            const Error error = selected.error();
+            std::unique_lock lock(mutex_);
+            static_cast<void>(scheduler_.finish(ref, Result<PreparedArtifact>::failure(error)));
+            terminal_error_ = error;
+            update_ticket_states(lock);
+            continue;
+        }
+        PendingSubmit pending;
+        pending.ref = ref;
+        pending.operation = operation;
+        pending.depends = definition->second.depends;
+        pending.selector = std::move(selected).value();
+        pending.finalize = definition->second.finalize;
+        pending.source = source_;
+        pending.accounting = accounting_;
+        pending.producer_fingerprint = producer_fingerprint_;
+        pending.version_id = version_id_;
+        std::vector<ResolvedDependency> resolved_deps;
+        {
+            // Copy fact owners out under the lock; results decode
+            // below, outside every lock, on this dispatch path.
+            std::unique_lock lock(mutex_);
+            auto basis = store_.working_owner();
+            auto resolved = resolve_dependency_owners(*basis, pending.depends);
+            if (!resolved) {
+                const Error error = resolved.error();
+                static_cast<void>(scheduler_.finish(ref, Result<PreparedArtifact>::failure(error)));
+                terminal_error_ = error;
+                update_ticket_states(lock);
+                continue;
+            }
+            resolved_deps = std::move(resolved).value();
+            ++active_job_tasks_;
+        }
+        control_lock.unlock();
+        std::optional<Error> dependency_error;
+        for (ResolvedDependency& dependency : resolved_deps) {
+            auto decoded = dependency.fact->result();
+            if (!decoded) {
+                dependency_error = decoded.error();
+                break;
+            }
+            pending.dependency_artifacts.push_back(DependencyArtifact{
+                dependency.ref, std::move(decoded).value(), std::move(dependency.outputs)});
+        }
+        if (dependency_error) {
+            control_lock.lock();
+            std::unique_lock lock(mutex_);
+            if (active_job_tasks_ != 0)
                 --active_job_tasks_;
-            static_cast<void>(scheduler_.finish(started->ref, std::move(scheduler_result)));
-            terminal_error_ = std::move(terminal_error);
+            static_cast<void>(
+                scheduler_.finish(ref, Result<PreparedArtifact>::failure(*dependency_error)));
+            terminal_error_ = *dependency_error;
+            update_ticket_states(lock);
+            continue;
+        }
+        auto queued = executor_->submit(
+            ref, pending.operation, pending.depends, pending.source, pending.dependency_artifacts,
+            pending.accounting, completion_for(ref), pending.selector, pending.producer_fingerprint,
+            pending.version_id, pending.finalize);
+        control_lock.lock();
+        if (!queued) {
+            std::unique_lock lock(mutex_);
+            if (active_job_tasks_ != 0)
+                --active_job_tasks_;
+            if (queued.error().code == ErrorCode::out_of_range) {
+                pending_submits_.push_back(std::move(pending));
+                continue;
+            }
+            const Error error = queued.error();
+            static_cast<void>(scheduler_.finish(ref, Result<PreparedArtifact>::failure(error)));
+            terminal_error_ = error;
             update_ticket_states(lock);
         }
     }
@@ -1839,6 +1430,8 @@ void Session::schedule_jobs() {
 std::size_t Session::admission_capacity_locked() const noexcept {
     if (executor_ == nullptr)
         return 0;
+    if (mode_ == Mode::batch)
+        return executor_->worker_count();
     if (mode_ == Mode::interactive && loading_)
         return executor_->worker_count();
     return std::min<std::size_t>(2, executor_->worker_count());
@@ -1847,13 +1440,8 @@ std::size_t Session::admission_capacity_locked() const noexcept {
 void Session::complete_job(JobRef job, Result<PreparedArtifact> result) {
     std::unique_lock control_lock(control_mutex_);
     PreparedArtifact completed;
-    if (result) {
-        try {
-            completed.job = job;
-        } catch (const std::bad_alloc&) {
-            result = Result<PreparedArtifact>::failure(Error{ErrorCode::allocation_failed, {}});
-        }
-    }
+    if (result)
+        completed.job = job;
     std::unique_lock lock(mutex_);
     if (active_job_tasks_ != 0)
         --active_job_tasks_;
@@ -1944,26 +1532,18 @@ void Session::complete_job(JobRef job, Result<PreparedArtifact> result) {
 void Session::fail_job(std::unique_lock<std::mutex>& lock, const JobRef& job, const Error* source,
                        ErrorCode code, std::string_view context) noexcept {
     lock.unlock();
-    try {
-        Error error = source != nullptr ? *source : Error{code, std::string(context)};
-        auto staged_failures = job_failures_;
-        staged_failures.insert_or_assign(job, error);
-        auto scheduler_result = Result<PreparedArtifact>::failure(std::move(error));
-        lock.lock();
-        job_failures_.swap(staged_failures);
-        static_cast<void>(scheduler_.finish(job, std::move(scheduler_result)));
-    } catch (const std::bad_alloc&) {
-        if (!lock.owns_lock())
-            lock.lock();
-        terminal_error_ = Error{ErrorCode::allocation_failed, {}};
-        static_cast<void>(scheduler_.finish(
-            job, Result<PreparedArtifact>::failure(Error{ErrorCode::allocation_failed, {}})));
-    }
+    Error error = source != nullptr ? *source : Error{code, std::string(context)};
+    auto staged_failures = job_failures_;
+    staged_failures.insert_or_assign(job, error);
+    auto scheduler_result = Result<PreparedArtifact>::failure(std::move(error));
+    lock.lock();
+    job_failures_.swap(staged_failures);
+    static_cast<void>(scheduler_.finish(job, std::move(scheduler_result)));
 }
 
 void Session::update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept {
     lock.unlock();
-    try {
+    {
         // Only pending tickets are visited: ticket_roots_ holds
         // exactly the pending set (entries retire at settlement),
         // and each record is owned by its ticket handle, so this
@@ -2009,10 +1589,15 @@ void Session::update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept 
                 record->error = std::nullopt;
                 if (roots.size() == 1) {
                     auto fact = store_.lookup_owner(roots.front());
-                    if (fact != nullptr && !std::holds_alternative<std::monostate>(fact->result)) {
-                        const auto* result = &fact->result;
-                        record->metadata =
-                            std::shared_ptr<const OperationResult>(std::move(fact), result);
+                    if (fact != nullptr && fact->has_metadata()) {
+                        auto decoded = fact->result();
+                        if (!decoded) {
+                            record->state = "failed";
+                            record->error = decoded.error();
+                            record->metadata = nullptr;
+                        } else {
+                            record->metadata = std::move(decoded).value();
+                        }
                     }
                 }
                 settled.push_back(id);
@@ -2023,9 +1608,6 @@ void Session::update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept 
             ticket_roots_.erase(id);
             pending_observations_.erase(id);
         }
-    } catch (const std::bad_alloc&) {
-        if (!lock.owns_lock())
-            lock.lock();
     }
 }
 
@@ -2091,7 +1673,7 @@ void Session::update_scope_status(std::unique_lock<std::mutex>& lock) noexcept {
         return;
     }
     lock.unlock();
-    try {
+    {
         std::map<JobRef, const Error*> closure_memo;
         std::vector<char> failed = scope_group_failed_;
         const auto scan_group = [this, &closure_memo, &failed](const std::vector<JobRef>& roots,
@@ -2112,9 +1694,6 @@ void Session::update_scope_status(std::unique_lock<std::mutex>& lock) noexcept {
         scope_scan_failures_ = job_failures_.size();
         scope_definition_dirty_ = false;
         apply_states();
-    } catch (const std::bad_alloc&) {
-        if (!lock.owns_lock())
-            lock.lock();
     }
 }
 
@@ -2132,25 +1711,25 @@ Observation Session::observe(const Ticket& ticket) const {
 }
 
 Result<LookupResult> Session::lookup(const JobRef& ref) const {
-    Error hydration_error{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
-    Error closed_error{ErrorCode::closed, "session is retired"};
-    Error invalid_error{ErrorCode::invalid_input, "lookup references an invalid job"};
-    auto selector_input = selector_value(ref.selector);
+    auto selector_input = decode_selector(ref.selector);
     if (!selector_input)
-        return Result<LookupResult>::failure(std::move(invalid_error));
+        return Result<LookupResult>::failure(
+            Error{ErrorCode::invalid_input, "lookup references an invalid job"});
     std::shared_ptr<const storage::ArtifactFact> fact;
     {
         std::lock_guard lock(mutex_);
         if (hydration_pending_)
-            return Result<LookupResult>::failure(std::move(hydration_error));
+            return Result<LookupResult>::failure(
+                Error{ErrorCode::session_not_ready, "SESSION_NOT_READY"});
         if (retired_)
-            return Result<LookupResult>::failure(std::move(closed_error));
+            return Result<LookupResult>::failure(Error{ErrorCode::closed, "session is retired"});
         const auto family =
             std::find_if(families_.begin(), families_.end(),
                          [&ref](const Family& value) { return value.name == ref.family; });
         if (family == families_.end() ||
             !validate_selector(family->operation, selector_input.value()))
-            return Result<LookupResult>::failure(std::move(invalid_error));
+            return Result<LookupResult>::failure(
+                Error{ErrorCode::invalid_input, "lookup references an invalid job"});
         fact = store_.lookup_owner(ref);
     }
     if (fact == nullptr)
@@ -2158,11 +1737,22 @@ Result<LookupResult> Session::lookup(const JobRef& ref) const {
     LookupResult result;
     result.state = "ready";
     result.fact = LookupFact{fact->depends, fact->paths};
-    if (!std::holds_alternative<std::monostate>(fact->result)) {
-        const auto* operation_result = &fact->result;
-        result.metadata = std::shared_ptr<const OperationResult>(std::move(fact), operation_result);
+    if (fact->has_metadata()) {
+        // Decode after mutex_ is released; the fact owner keeps
+        // the packed block alive for the decode.
+        auto decoded = fact->result();
+        if (!decoded)
+            return Result<LookupResult>::failure(decoded.error());
+        result.metadata = std::move(decoded).value();
     }
     return Result<LookupResult>::success(std::move(result));
+}
+
+bool Session::committed(const JobRef& ref) const {
+    std::lock_guard lock(mutex_);
+    if (hydration_pending_ || retired_)
+        return false;
+    return store_.lookup(ref) != nullptr;
 }
 
 std::shared_ptr<storage::StoreHandle> Session::store() const {
@@ -2179,22 +1769,21 @@ std::shared_ptr<storage::StoreHandle> Session::store() const {
 
 Result<std::monostate> Session::seal_scopes(ScopePlan scopes) {
     std::lock_guard control_lock(control_mutex_);
-    Error closed_error{ErrorCode::closed, "session is retired"};
-    Error hydration_error{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
-    Error conflict_error{ErrorCode::conflict, "session scopes are already sealed"};
     {
         std::lock_guard lock(mutex_);
         if (retired_)
-            return Result<std::monostate>::failure(std::move(closed_error));
+            return Result<std::monostate>::failure(Error{ErrorCode::closed, "session is retired"});
         if (hydration_pending_)
-            return Result<std::monostate>::failure(std::move(hydration_error));
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::session_not_ready, "SESSION_NOT_READY"});
         if (scope_status_.sealed)
-            return Result<std::monostate>::failure(std::move(conflict_error));
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::conflict, "session scopes are already sealed"});
     }
     std::shared_ptr<const ScopePlan> prepared_scopes;
     ScopeTrackerBuild prepared_tracker;
     std::vector<MilestoneStatus> statuses;
-    try {
+    {
         std::set<std::string> names;
         for (ScopeRoots& milestone : scopes.milestones) {
             if (milestone.name.empty() || !names.insert(milestone.name).second)
@@ -2226,17 +1815,16 @@ Result<std::monostate> Session::seal_scopes(ScopePlan scopes) {
                 return store_.lookup(ref) != nullptr;
             });
         prepared_scopes = std::make_shared<const ScopePlan>(std::move(scopes));
-    } catch (const std::bad_alloc&) {
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::allocation_failed, "could not seal session scopes"});
     }
     std::unique_lock lock(mutex_);
     if (retired_)
-        return Result<std::monostate>::failure(std::move(closed_error));
+        return Result<std::monostate>::failure(Error{ErrorCode::closed, "session is retired"});
     if (hydration_pending_)
-        return Result<std::monostate>::failure(std::move(hydration_error));
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::session_not_ready, "SESSION_NOT_READY"});
     if (scope_status_.sealed)
-        return Result<std::monostate>::failure(std::move(conflict_error));
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::conflict, "session scopes are already sealed"});
     scopes_owner_ = std::move(prepared_scopes);
     scope_status_.sealed = true;
     scope_status_.milestones = std::move(statuses);
@@ -2254,88 +1842,69 @@ Result<std::monostate> Session::seal_scopes(ScopePlan scopes) {
 
 SourceOfferResult Session::offer_source(rom::SourceOwner source) {
     std::lock_guard control_lock(control_mutex_);
-    SourceOfferResult rejected_closed{"rejected", Error{ErrorCode::closed, "session is retired"}};
-    SourceOfferResult rejected_empty{"rejected",
-                                     Error{ErrorCode::invalid_input, "source offer is empty"}};
-    Error mismatch_error{ErrorCode::source_mismatch, "offered source identity does not match"};
-    SourceOfferResult rejected_mismatch{"rejected", mismatch_error};
-    SourceStatus mismatch_status{"failed", std::move(mismatch_error)};
-    SourceOfferResult rejected_active{
-        "rejected", Error{ErrorCode::conflict, "source acquisition is already active"}};
-    SourceStatus overflow_status{"failed",
-                                 Error{ErrorCode::overflow, "source accounting overflow"}};
-    SourceOfferResult rejected_overflow{"rejected", overflow_status.error};
-    SourceStatus ready_status{"ready", std::nullopt};
-    SourceOfferResult accepted{"accepted", std::nullopt};
-    SourceOfferResult unused{"unused", std::nullopt};
     if (source == nullptr || source->bytes() == nullptr)
-        return rejected_empty;
+        return SourceOfferResult{"rejected",
+                                 Error{ErrorCode::invalid_input, "source offer is empty"}};
     if (source->sha1() != identity_.rom_sha1) {
         std::lock_guard lock(mutex_);
         if (retired_)
-            return rejected_closed;
-        source_status_ = std::move(mismatch_status);
-        return rejected_mismatch;
+            return SourceOfferResult{"rejected", Error{ErrorCode::closed, "session is retired"}};
+        source_status_ = SourceStatus{
+            "failed", Error{ErrorCode::source_mismatch, "offered source identity does not match"}};
+        return SourceOfferResult{"rejected", Error{ErrorCode::source_mismatch,
+                                                   "offered source identity does not match"}};
     }
     {
         std::lock_guard lock(mutex_);
         if (retired_)
-            return rejected_closed;
+            return SourceOfferResult{"rejected", Error{ErrorCode::closed, "session is retired"}};
         if (scope_status_.sealed && scope_status_.complete == "ready")
-            return unused;
+            return SourceOfferResult{"unused", std::nullopt};
         if (hydration_pending_) {
             pending_offered_source_ = std::move(source);
-            return accepted;
+            return SourceOfferResult{"accepted", std::nullopt};
         }
         if (source_token_ || source_lease_)
-            return rejected_active;
+            return SourceOfferResult{
+                "rejected", Error{ErrorCode::conflict, "source acquisition is already active"}};
     }
     if (!source->bytes()->ensure_charge(accounting_, storage::ByteCategory::source)) {
         std::lock_guard lock(mutex_);
-        source_status_ = std::move(overflow_status);
-        return rejected_overflow;
+        source_status_ =
+            SourceStatus{"failed", Error{ErrorCode::overflow, "source accounting overflow"}};
+        return SourceOfferResult{"rejected",
+                                 Error{ErrorCode::overflow, "source accounting overflow"}};
     }
     std::lock_guard lock(mutex_);
     if (retired_)
-        return rejected_closed;
+        return SourceOfferResult{"rejected", Error{ErrorCode::closed, "session is retired"}};
     source_ = std::move(source);
-    source_status_ = std::move(ready_status);
-    return accepted;
+    source_status_ = SourceStatus{"ready", std::nullopt};
+    return SourceOfferResult{"accepted", std::nullopt};
 }
 
 SourceStatus Session::check_boot_source() {
     std::unique_lock control_lock(control_mutex_);
-    SourceStatus retired_status{"retired", Error{ErrorCode::closed, "session is retired"}};
-    SourceStatus missing_binding{"failed",
-                                 Error{ErrorCode::source_required, "boot source is not bound"}};
-    SourceStatus checking{"checking", std::nullopt};
     const SourceStatus* status = nullptr;
     bool launch = false;
     {
         std::lock_guard lock(mutex_);
         if (retired_)
-            return retired_status;
+            return SourceStatus{"retired", Error{ErrorCode::closed, "session is retired"}};
         if (source_status_.state != "unchecked") {
             status = &source_status_;
         } else if (hydration_pending_) {
             source_check_requested_ = true;
-            source_status_ = std::move(checking);
+            source_status_ = SourceStatus{"checking", std::nullopt};
             status = &source_status_;
         } else {
-            begin_source_check_locked(std::move(missing_binding));
+            begin_source_check_locked(SourceStatus{
+                "failed", Error{ErrorCode::source_required, "boot source is not bound"}});
             status = &source_status_;
             launch = source_check_pending_;
         }
     }
-    SourceStatus result;
-    try {
-        result = *status;
-    } catch (const std::bad_alloc&) {
-        control_lock.unlock();
-        if (launch)
-            launch_source_check();
-        throw;
-    }
+    SourceStatus result = *status;
     control_lock.unlock();
     if (launch)
         launch_source_check();
@@ -2394,54 +1963,45 @@ void Session::launch_source_check() noexcept {
         input = ManagedArchive{managed->relative_path};
         zip_entry = managed->zip_entry;
     }
-    auto submitted = host_->submit(OpenRead{epoch_, std::move(input)});
-    std::optional<SourceStatus> failure;
-    if (!submitted)
-        failure.emplace(SourceStatus{"failed", std::move(submitted.error())});
-    bool cancel = false;
-    std::optional<IoCompletion> early;
+    const IoToken token = host_->next_token();
     {
         std::lock_guard control_lock(control_mutex_);
         std::lock_guard lock(mutex_);
-        if (!submitted) {
+        source_zip_entry_ = std::move(zip_entry);
+        source_token_ = token;
+    }
+    auto submitted = host_->submit(token, OpenRead{epoch_, std::move(input)});
+    if (!submitted) {
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        if (source_token_ && *source_token_ == token) {
+            source_token_.reset();
             if (active_source_tasks_ != 0)
                 --active_source_tasks_;
-            source_status_ = std::move(*failure);
-        } else {
-            // One publication protocol for both outcomes: install the
-            // token, then drain any completion that raced ahead of
-            // it. A retirement that won the race cancels the token
-            // and still drains the buffered completion below, whose
-            // retired path closes a successful lease (or settles the
-            // reservation on failure) exactly once.
-            source_zip_entry_ = std::move(zip_entry);
-            source_token_ = submitted.value();
-            cancel = retired_;
-            if (early_source_completion_) {
-                early = std::move(early_source_completion_);
-                early_source_completion_.reset();
-            }
+            source_status_ = SourceStatus{"failed", submitted.error()};
         }
+        return;
+    }
+    bool cancel = false;
+    {
+        std::lock_guard lock(mutex_);
+        cancel = retired_;
     }
     if (cancel)
-        host_->cancel(submitted.value());
-    if (early)
-        process_completion(std::move(*early));
+        host_->cancel(token);
 }
 
 Result<std::monostate> Session::set_loading(bool loading) {
     std::unique_lock control_lock(control_mutex_);
-    Error closed_error{ErrorCode::closed, "session is retired"};
-    Error hydration_error{ErrorCode::invalid_input, "session snapshot hydration is pending"};
     {
         std::lock_guard lock(mutex_);
         if (retired_)
-            return Result<std::monostate>::failure(std::move(closed_error));
+            return Result<std::monostate>::failure(Error{ErrorCode::closed, "session is retired"});
         if (hydration_pending_)
-            return Result<std::monostate>::failure(std::move(hydration_error));
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "session snapshot hydration is pending"});
         loading_ = loading;
     }
-    scheduler_.set_loading(loading);
     control_lock.unlock();
     schedule_jobs();
     return Result<std::monostate>::success();
@@ -2449,26 +2009,19 @@ Result<std::monostate> Session::set_loading(bool loading) {
 
 Result<std::monostate> Session::record_first_play(const std::string& scope_name) {
     std::lock_guard control_lock(control_mutex_);
-    Error closed_error{ErrorCode::closed, "session is retired"};
-    Error unsealed_error{ErrorCode::invalid_input, "session scopes are not sealed"};
-    Error scope_error{ErrorCode::invalid_input, "first-play scope is unknown or not ready"};
-    std::shared_ptr<const std::string> prepared;
-    try {
-        prepared = std::make_shared<const std::string>(scope_name);
-    } catch (const std::bad_alloc&) {
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::allocation_failed, "could not record first-play scope"});
-    }
+    auto prepared = std::make_shared<const std::string>(scope_name);
     std::lock_guard lock(mutex_);
     if (retired_)
-        return Result<std::monostate>::failure(std::move(closed_error));
+        return Result<std::monostate>::failure(Error{ErrorCode::closed, "session is retired"});
     if (!scope_status_.sealed)
-        return Result<std::monostate>::failure(std::move(unsealed_error));
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::invalid_input, "session scopes are not sealed"});
     const auto scope = std::find_if(
         scope_status_.milestones.begin(), scope_status_.milestones.end(),
         [&scope_name](const MilestoneStatus& value) { return value.name == scope_name; });
     if (scope == scope_status_.milestones.end() || scope->state != "ready")
-        return Result<std::monostate>::failure(std::move(scope_error));
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::invalid_input, "first-play scope is unknown or not ready"});
     if (first_play_owner_ != nullptr && *first_play_owner_ == scope_name)
         return Result<std::monostate>::success();
     first_play_owner_ = std::move(prepared);
@@ -2477,16 +2030,8 @@ Result<std::monostate> Session::record_first_play(const std::string& scope_name)
     return Result<std::monostate>::success();
 }
 
-Result<std::monostate> Session::request_for_test() const {
-    if (retired_) {
-        return Result<std::monostate>::failure(Error{ErrorCode::cancelled, "session is retired"});
-    }
-    return Result<std::monostate>::success();
-}
-
 Result<Barrier> Session::retire() {
     std::unique_lock control_lock(control_mutex_);
-    Error barrier_error{ErrorCode::overflow, "session barrier identity exhausted"};
     std::optional<IoToken> source_token;
     std::optional<IoToken> hydration_token;
     std::optional<IoToken> write_token;
@@ -2499,7 +2044,8 @@ Result<Barrier> Session::retire() {
         if (retired_)
             return Result<Barrier>::success(Barrier(*barrier_, barrier_owner_));
         if (next_barrier_ == 0)
-            return Result<Barrier>::failure(std::move(barrier_error));
+            return Result<Barrier>::failure(
+                Error{ErrorCode::overflow, "session barrier identity exhausted"});
         barrier_ = next_barrier_++;
         barrier = Barrier(*barrier_, barrier_owner_);
         retired_ = true;
@@ -2533,6 +2079,7 @@ Result<Barrier> Session::retire() {
         // Clearing it leaves only settlement state in the shell that
         // the producer retains until physical drain completes.
         definitions_.clear();
+        pending_submits_.clear();
         snapshot_.state = SnapshotState::closed;
         // Already settled at retirement: release resident-store
         // ownership now instead of holding a whole generation for
@@ -2552,20 +2099,6 @@ Result<Barrier> Session::retire() {
     return Result<Barrier>::success(std::move(barrier));
 }
 
-Result<std::uint64_t> Session::quiesce_for_test() {
-    std::lock_guard lock(mutex_);
-    if (!barrier_)
-        barrier_ = next_barrier_++;
-    source_.reset();
-    return Result<std::uint64_t>::success(*barrier_);
-}
-
-BarrierTestObservation Session::barrier_status_for_test(std::uint64_t token) const noexcept {
-    std::lock_guard lock(mutex_);
-    const bool known = barrier_ && *barrier_ == token;
-    return BarrierTestObservation{token, known && active_source_tasks_ == 0, active_source_tasks_};
-}
-
 Result<Barrier> Session::quiesce() {
     Error retired_error{ErrorCode::invalid_input, "session must be retired before quiescence"};
     Error barrier_error{ErrorCode::overflow, "session barrier identity exhausted"};
@@ -2575,7 +2108,8 @@ Result<Barrier> Session::quiesce() {
     }
     if (!barrier_) {
         if (next_barrier_ == 0)
-            return Result<Barrier>::failure(std::move(barrier_error));
+            return Result<Barrier>::failure(
+                Error{ErrorCode::overflow, "session barrier identity exhausted"});
         barrier_ = next_barrier_++;
     }
     return Result<Barrier>::success(Barrier(*barrier_, barrier_owner_));
@@ -2587,10 +2121,9 @@ void Session::release_resident_store_locked() noexcept {
 }
 
 BarrierStatus Session::barrier_status(const Barrier& barrier) noexcept {
-    Error unknown_error{ErrorCode::invalid_input, "unknown barrier"};
     std::lock_guard lock(mutex_);
     if (!barrier_ || *barrier_ != barrier.value() || !barrier.belongs_to(barrier_owner_)) {
-        return BarrierStatus{"failed", std::move(unknown_error)};
+        return BarrierStatus{"failed", Error{ErrorCode::invalid_input, "unknown barrier"}};
     }
     if (active_source_tasks_ != 0)
         return BarrierStatus{"pending", std::nullopt};
@@ -2603,17 +2136,12 @@ BarrierStatus Session::barrier_status(const Barrier& barrier) noexcept {
 
 SnapshotStatus Session::snapshot_status() const {
     SnapshotStatus result;
-    std::shared_ptr<const Error> error;
-    {
-        std::lock_guard lock(mutex_);
-        result.state = snapshot_.state;
-        result.revision = snapshot_.revision;
-        result.durable_revision = snapshot_.durable_revision;
-        result.writing_revision = snapshot_.writing_revision;
-        error = snapshot_error_owner_;
-    }
-    if (error != nullptr)
-        result.error = *error;
+    std::lock_guard lock(mutex_);
+    result.state = snapshot_.state;
+    result.revision = snapshot_.revision;
+    result.durable_revision = snapshot_.durable_revision;
+    result.writing_revision = snapshot_.writing_revision;
+    result.error = snapshot_error_;
     return result;
 }
 
@@ -2636,15 +2164,13 @@ SessionStatistics Session::statistics() const noexcept {
     const SchedulerStatistics scheduler = scheduler_.statistics();
     result.queued_jobs = scheduler.queued;
     result.running_jobs = scheduler.running;
-    result.prepared_jobs = scheduler.prepared;
+    result.prepared_jobs = 0;
     result.worker_count = executor_ == nullptr ? 0 : executor_->worker_count();
     return result;
 }
 
 Result<std::uint64_t> Session::flush() {
     std::unique_lock control_lock(control_mutex_);
-    Error closed_error{ErrorCode::closed, "session is retired"};
-    Error hydration_error{ErrorCode::invalid_input, "session snapshot hydration is pending"};
     storage::SnapshotCut cut;
     std::shared_ptr<const ScopePlan> scopes;
     std::shared_ptr<const std::string> first_play;
@@ -2652,13 +2178,17 @@ Result<std::uint64_t> Session::flush() {
     {
         std::lock_guard lock(mutex_);
         if (retired_)
-            return Result<std::uint64_t>::failure(std::move(closed_error));
+            return Result<std::uint64_t>::failure(Error{ErrorCode::closed, "session is retired"});
         if (hydration_pending_)
-            return Result<std::uint64_t>::failure(std::move(hydration_error));
-        if (snapshot_capture_pending_ || write_token_ || rotation_submit_pending_ || rotate_token_)
+            return Result<std::uint64_t>::failure(
+                Error{ErrorCode::invalid_input, "session snapshot hydration is pending"});
+        if (snapshot_capture_pending_ || write_token_ || rotate_token_)
             return Result<std::uint64_t>::success(
                 snapshot_.writing_revision.value_or(snapshot_.revision));
         target_revision = snapshot_.revision;
+        if (snapshot_.state == SnapshotState::clean && snapshot_.durable_revision &&
+            *snapshot_.durable_revision >= target_revision)
+            return Result<std::uint64_t>::success(target_revision);
         cut.revision = target_revision;
         cut.store_owner = store_.freeze();
         scopes = scopes_owner_;
@@ -2667,7 +2197,7 @@ Result<std::uint64_t> Session::flush() {
         snapshot_permit_ = EpochPermit{};
         snapshot_.writing_revision = target_revision;
         snapshot_.state = SnapshotState::writing;
-        snapshot_error_owner_.reset();
+        snapshot_error_.reset();
     }
     cut.identity = identity_;
     control_lock.unlock();
@@ -2678,17 +2208,12 @@ Result<std::uint64_t> Session::flush() {
             session->submit_snapshot_cut(std::move(cut), scopes, first_play);
     });
     if (!posted) {
-        Error response_error = copy_error_or_allocation_failure(posted.error());
-        Error state_error = copy_error_or_allocation_failure(posted.error());
-        auto state_error_owner = own_snapshot_error(std::move(state_error));
-        {
-            std::lock_guard lock(mutex_);
-            snapshot_capture_pending_ = false;
-            snapshot_.writing_revision.reset();
-            snapshot_.state = SnapshotState::failed;
-            snapshot_error_owner_ = std::move(state_error_owner);
-        }
-        return Result<std::uint64_t>::failure(std::move(response_error));
+        std::lock_guard lock(mutex_);
+        snapshot_capture_pending_ = false;
+        snapshot_.writing_revision.reset();
+        snapshot_.state = SnapshotState::failed;
+        snapshot_error_ = posted.error();
+        return Result<std::uint64_t>::failure(posted.error());
     }
     return Result<std::uint64_t>::success(target_revision);
 }
@@ -2707,64 +2232,45 @@ void Session::submit_snapshot_cut(storage::SnapshotCut cut,
         if (first_play != nullptr)
             cut.first_play_scope = *first_play;
         auto cursor = std::make_shared<storage::SnapshotCursor>(std::move(cut), accounting_);
-        std::string base = identity_.version_id + "/cache.zip";
-        {
-            std::lock_guard lock(mutex_);
-            if (retired_) {
-                snapshot_capture_pending_ = false;
-                snapshot_.writing_revision.reset();
-                snapshot_.state = SnapshotState::closed;
-                return;
-            }
-        }
-        auto submitted = host_->submit(
-            WriteOwned{epoch_, base + ".new", std::move(cursor), std::chrono::milliseconds(0)});
-        std::optional<Error> submit_error;
-        if (!submitted)
-            submit_error = std::move(submitted.error());
-        auto submit_error_owner = own_snapshot_error(std::move(submit_error));
-        std::optional<IoCompletion> early_completion;
-        bool cancel = false;
+        const std::string base = identity_.version_id + "/cache.zip";
+        const IoToken token = host_->next_token();
         {
             std::lock_guard lock(mutex_);
             snapshot_capture_pending_ = false;
-            if (!submitted) {
-                snapshot_.state = SnapshotState::failed;
-                snapshot_error_owner_ = std::move(submit_error_owner);
+            if (retired_) {
                 snapshot_.writing_revision.reset();
+                snapshot_.state = SnapshotState::closed;
                 return;
             }
-            if (retired_) {
-                snapshot_.state = SnapshotState::closed;
-                snapshot_.writing_revision.reset();
-                cancel = true;
-            } else {
-                write_token_ = submitted.value();
-                if (early_write_completion_) {
-                    early_completion = std::move(early_write_completion_);
-                    early_write_completion_.reset();
+            write_token_ = token;
+        }
+        auto submitted = host_->submit(token, WriteOwned{epoch_, base + ".new", std::move(cursor),
+                                                         std::chrono::milliseconds(0)});
+        if (!submitted) {
+            {
+                std::lock_guard lock(mutex_);
+                if (write_token_ && *write_token_ == token) {
+                    write_token_.reset();
+                    snapshot_.state = SnapshotState::failed;
+                    snapshot_error_ = submitted.error();
+                    snapshot_.writing_revision.reset();
                 }
             }
+            return;
+        }
+        bool cancel = false;
+        {
+            std::lock_guard lock(mutex_);
+            cancel = retired_;
         }
         if (cancel)
-            host_->cancel(submitted.value());
-        if (early_completion)
-            process_completion(std::move(*early_completion));
-    } catch (const std::bad_alloc&) {
-        Error failure{ErrorCode::allocation_failed, "could not build snapshot cut"};
-        auto failure_owner = own_snapshot_error(std::move(failure));
-        std::lock_guard lock(mutex_);
-        snapshot_capture_pending_ = false;
-        snapshot_.state = SnapshotState::failed;
-        snapshot_error_owner_ = std::move(failure_owner);
-        snapshot_.writing_revision.reset();
+            host_->cancel(token);
     } catch (...) {
-        Error failure{ErrorCode::terminal, "snapshot coordinator failed"};
-        auto failure_owner = own_snapshot_error(std::move(failure));
         std::lock_guard lock(mutex_);
         snapshot_capture_pending_ = false;
+        write_token_.reset();
         snapshot_.state = SnapshotState::failed;
-        snapshot_error_owner_ = std::move(failure_owner);
+        snapshot_error_ = Error{ErrorCode::terminal, "snapshot coordinator failed"};
         snapshot_.writing_revision.reset();
     }
 }

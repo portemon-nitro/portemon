@@ -39,11 +39,5 @@ execute_script_summary(const ScriptSummaryOperation& script_summary,
 [[nodiscard]] bool valid_source_plan_configuration(const SourcePlan& configuration);
 [[nodiscard]] bool valid_script_member_configuration(const ScriptMemberOperation& configuration);
 [[nodiscard]] bool valid_script_summary_configuration(const ScriptSummaryOperation& configuration);
-void hash_script_member_configuration(codec::Sha256& producer_context,
-                                      const ScriptMemberOperation& configuration);
-void hash_script_summary_configuration(codec::Sha256& producer_context,
-                                       const ScriptSummaryOperation& configuration);
-void hash_source_plan_configuration(codec::Sha256& producer_context,
-                                    const SourcePlan& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

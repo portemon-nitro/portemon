@@ -85,10 +85,11 @@ class SourceTicket final {
                  std::shared_ptr<HostIoCoordinator> coordinator,
                  std::shared_ptr<storage::ByteAccounting> accounting, std::uint64_t ticket,
                  std::shared_ptr<ImportPermitRevision> permit_revision,
-                 std::function<void()> cancel = {})
+                 std::function<void()> cancel = {}, std::shared_ptr<JobExecutor> executor = nullptr)
         : state_(std::move(state)), host_(std::move(host)), coordinator_(std::move(coordinator)),
           accounting_(std::move(accounting)), ticket_(ticket),
-          permit_revision_(std::move(permit_revision)), cancel_(std::move(cancel)) {}
+          permit_revision_(std::move(permit_revision)), cancel_(std::move(cancel)),
+          executor_(std::move(executor)) {}
     [[nodiscard]] SourceTicketStatus status() const;
     [[nodiscard]] Result<std::monostate> cancel();
     [[nodiscard]] Result<SourceIcon> take_icon();
@@ -106,6 +107,7 @@ class SourceTicket final {
     std::uint64_t ticket_ = 0;
     std::shared_ptr<ImportPermitRevision> permit_revision_;
     std::function<void()> cancel_;
+    std::shared_ptr<JobExecutor> executor_;
     std::function<Result<std::monostate>()> managed_cancel_;
     std::optional<ManagedStagePaths> stage_paths_;
     std::optional<storage::ImmutableBuffer> managed_icon_png_;
@@ -155,6 +157,7 @@ class HostIoCoordinator final {
 class Producer final {
   public:
     explicit Producer(std::shared_ptr<HostIo> host);
+    ~Producer();
     [[nodiscard]] Result<std::shared_ptr<Session>>
     select(Profile profile, std::optional<SourceBinding> binding, Mode mode, Restore restore,
            std::shared_ptr<storage::ByteAccounting> accounting = nullptr);
@@ -179,7 +182,6 @@ class Producer final {
 
   private:
     friend struct ProducerTestAccess;
-    [[nodiscard]] Result<std::shared_ptr<Session>> select_for_test(rom::SourceOwner source);
     std::shared_ptr<HostIo> host_;
     std::shared_ptr<HostIoCoordinator> coordinator_;
     std::shared_ptr<storage::ByteAccounting> accounting_;

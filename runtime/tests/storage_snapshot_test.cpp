@@ -3,6 +3,7 @@
 #include "runtime/src/codec/zip.hpp"
 #include "runtime/src/producer/host.hpp"
 #include "runtime/src/storage/snapshot.hpp"
+#include "runtime/src/storage/snapshot_result.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
@@ -46,24 +47,6 @@ storage::ImmutableBuffer buffer_from(std::string_view value) {
     return sealed ? std::move(sealed).value() : nullptr;
 }
 
-std::uint32_t checksum(std::span<const std::byte> bytes) {
-    std::uint32_t value = 0xFFFFFFFFU;
-    for (const std::byte byte : bytes) {
-        value ^= std::to_integer<std::uint8_t>(byte);
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            const std::uint32_t mask = 0U - (value & 1U);
-            value = (value >> 1U) ^ (0xEDB88320U & mask);
-        }
-    }
-    return ~value;
-}
-
-void write_u32(std::string& bytes, std::size_t offset, std::uint32_t value) {
-    for (std::size_t index = 0; index < 4; ++index) {
-        bytes[offset + index] = static_cast<char>((value >> (index * 8U)) & 0xffU);
-    }
-}
-
 void write_u16(std::string& bytes, std::size_t offset, std::uint16_t value) {
     bytes[offset] = static_cast<char>(value & 0xffU);
     bytes[offset + 1] = static_cast<char>((value >> 8U) & 0xffU);
@@ -76,7 +59,7 @@ std::string archive_string(const storage::ImmutableBuffer& archive) {
     return std::string(bytes, archive->size());
 }
 
-std::string manifest_text(const storage::ImmutableBuffer& archive) {
+std::string index_text(const storage::ImmutableBuffer& archive) {
     const std::string bytes = archive_string(archive);
     constexpr std::string_view signature{"PK\x03\x04", 4};
     if (bytes.size() < 30 || bytes.compare(0, signature.size(), signature) != 0)
@@ -102,11 +85,11 @@ std::string manifest_text(const storage::ImmutableBuffer& archive) {
     return bytes.substr(body, body_size);
 }
 
-storage::ImmutableBuffer archive_with_manifest(std::string_view manifest) {
+storage::ImmutableBuffer archive_with_index(std::string_view index) {
     std::vector<std::byte> archive;
-    const auto manifest_bytes = std::as_bytes(std::span(manifest.data(), manifest.size()));
-    const codec::ZipMember member{"cache-index.json", static_cast<std::uint32_t>(manifest.size()),
-                                  static_cast<std::uint32_t>(manifest.size()), 0,
+    const auto manifest_bytes = std::as_bytes(std::span(index.data(), index.size()));
+    const codec::ZipMember member{"cache-index.bin", static_cast<std::uint32_t>(index.size()),
+                                  static_cast<std::uint32_t>(index.size()), 0,
                                   codec::crc32(manifest_bytes)};
     codec::append_zip_local_header(archive, member);
     archive.insert(archive.end(), manifest_bytes.begin(), manifest_bytes.end());
@@ -130,57 +113,28 @@ storage::ImmutableBuffer archive_with_manifest(std::string_view manifest) {
     return sealed ? std::move(sealed).value() : nullptr;
 }
 
-storage::ImmutableBuffer archive_with_non_null_result(const storage::ImmutableBuffer& source) {
-    if (source == nullptr)
+storage::ImmutableBuffer archive_with_corrupt_result(const storage::ImmutableBuffer& source) {
+    if (source == nullptr || source->size() == 0)
         return nullptr;
-    const auto* source_bytes =
-        static_cast<const char*>(static_cast<const void*>(source->bytes().data()));
-    std::string bytes(source_bytes, source->size());
-    constexpr std::string_view marker = "\"result\":null";
-    const std::size_t json_marker = bytes.find(marker);
-    PORTEMON_CHECK(json_marker != std::string::npos);
-    if (json_marker == std::string::npos)
+    std::string bytes = archive_string(source);
+    const std::size_t results = bytes.find("results.bin");
+    PORTEMON_CHECK(results != std::string::npos);
+    if (results == std::string::npos || results < 30)
         return nullptr;
-    bytes.replace(json_marker + marker.size() - 4, 4, "true");
-
-    constexpr std::string_view local_signature{"PK\x03\x04", 4};
-    const std::size_t local = bytes.find(local_signature);
-    PORTEMON_CHECK(local != std::string::npos);
-    if (local == std::string::npos || local + 30 > bytes.size())
-        return nullptr;
-    const auto read_u16 = [&bytes](std::size_t offset) {
-        return static_cast<std::uint16_t>(
-            static_cast<std::uint16_t>(static_cast<unsigned char>(bytes[offset])) |
-            static_cast<std::uint16_t>(static_cast<unsigned char>(bytes[offset + 1]) << 8U));
+    const auto byte_at = [&bytes](std::size_t at) {
+        return static_cast<std::size_t>(static_cast<unsigned char>(bytes[at]));
     };
-    const auto read_u32 = [&bytes](std::size_t offset) {
-        std::uint32_t value = 0;
-        for (std::size_t index = 0; index < 4; ++index) {
-            value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[offset + index]))
-                     << (index * 8U);
-        }
-        return value;
-    };
-    const std::size_t name_size = read_u16(local + 26);
-    const std::size_t extra_size = read_u16(local + 28);
+    const std::size_t local = bytes.rfind("PK\x03\x04", results - 30);
+    if (local == std::string::npos || local + 30 > results)
+        return nullptr;
+    const std::size_t name_size = byte_at(local + 26) | (byte_at(local + 27) << 8U);
+    const std::size_t extra_size = byte_at(local + 28) | (byte_at(local + 29) << 8U);
     const std::size_t body = local + 30 + name_size + extra_size;
-    const std::size_t body_size = read_u32(local + 18);
-    if (body > bytes.size() || body_size > bytes.size() - body)
+    const std::size_t packed_size = byte_at(local + 18) | (byte_at(local + 19) << 8U) |
+                                    (byte_at(local + 20) << 16U) | (byte_at(local + 21) << 24U);
+    if (packed_size == 0 || body + 2 >= bytes.size())
         return nullptr;
-    const auto manifest = std::as_bytes(std::span(bytes.data() + body, body_size));
-    const std::uint32_t crc = checksum(manifest);
-    write_u32(bytes, local + 14, crc);
-
-    constexpr std::string_view name = "cache-index.json";
-    const std::size_t central_name = bytes.find(name, body + body_size);
-    PORTEMON_CHECK(central_name != std::string::npos);
-    if (central_name == std::string::npos || central_name < 46)
-        return nullptr;
-    const std::size_t central = central_name - 46;
-    PORTEMON_CHECK(bytes.compare(central, 4, "PK\x01\x02", 4) == 0);
-    if (bytes.compare(central, 4, "PK\x01\x02", 4) != 0)
-        return nullptr;
-    write_u32(bytes, central + 16, crc);
+    bytes[body + 2] = static_cast<char>(bytes[body + 2] ^ 0xFF);
     return buffer_from(bytes);
 }
 
@@ -239,10 +193,9 @@ class SnapshotHost final : public producer::HostIo {
   public:
     void set_completion_notifier(std::function<void()>) override {}
 
-    Result<producer::IoToken> submit(producer::IoRequest request) override {
-        const producer::IoToken token = next_token_++;
+    Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         requests_.push_back(Pending{token, std::move(request)});
-        return Result<producer::IoToken>::success(token);
+        return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t maximum_completions) override {
@@ -316,7 +269,6 @@ class SnapshotHost final : public producer::HostIo {
         producer::IoRequest request;
     };
 
-    producer::IoToken next_token_ = 1;
     storage::ImmutableBuffer archive_;
     std::vector<Pending> requests_;
 };
@@ -350,16 +302,21 @@ void bundle_definition_snapshot_tests() {
     PORTEMON_CHECK(archive != nullptr);
     std::string manifest;
     if (archive != nullptr)
-        manifest = manifest_text(archive);
-    PORTEMON_CHECK(manifest.find("\"type\":\"bundle_definition\"") != std::string::npos);
-    PORTEMON_CHECK(manifest.find("\"definitionDigest\":\"" + digest + "\"") != std::string::npos);
+        manifest = index_text(archive);
+    PORTEMON_CHECK(manifest.rfind("PCIX", 0) == 0);
+    PORTEMON_CHECK(manifest.find("fixture.bundle") != std::string::npos);
     auto hydrated = storage::hydrate_candidate(std::move(archive), identity);
     PORTEMON_CHECK(hydrated);
     if (hydrated) {
         const auto* fact = hydrated.value().store.lookup(producer::JobRef{"fixture.bundle", ""});
         PORTEMON_CHECK(fact != nullptr);
         if (fact != nullptr) {
-            const auto* result = std::get_if<producer::BundleDefinitionResult>(&fact->result);
+            auto decoded_result = fact->result();
+            PORTEMON_CHECK(decoded_result);
+            const auto* result =
+                decoded_result
+                    ? std::get_if<producer::BundleDefinitionResult>(decoded_result.value().get())
+                    : nullptr;
             PORTEMON_CHECK(result != nullptr);
             if (result != nullptr)
                 PORTEMON_CHECK(result->definition_digest == digest);
@@ -367,25 +324,19 @@ void bundle_definition_snapshot_tests() {
     }
     {
         std::string corrupt = manifest;
-        const std::size_t offset = corrupt.find(digest);
+        const std::size_t offset = corrupt.find("bundle-version");
         PORTEMON_CHECK(offset != std::string::npos);
         if (offset != std::string::npos) {
-            corrupt[offset] = 'g';
-            auto damaged = archive_with_manifest(corrupt);
+            corrupt[offset] = 'X';
+            auto damaged = archive_with_index(corrupt);
             PORTEMON_CHECK(!storage::hydrate_candidate(std::move(damaged), identity));
         }
     }
     {
-        std::string short_digest = manifest;
-        const std::string field = "\"definitionDigest\":\"" + digest + "\"";
-        const std::size_t offset = short_digest.find(field);
-        PORTEMON_CHECK(offset != std::string::npos);
-        if (offset != std::string::npos) {
-            short_digest.replace(offset, field.size(),
-                                 "\"definitionDigest\":\"" + std::string(63, 'b') + "\"");
-            auto damaged = archive_with_manifest(short_digest);
-            PORTEMON_CHECK(!storage::hydrate_candidate(std::move(damaged), identity));
-        }
+        std::string truncated = manifest;
+        truncated.pop_back();
+        auto damaged = archive_with_index(truncated);
+        PORTEMON_CHECK(!storage::hydrate_candidate(std::move(damaged), identity));
     }
 }
 
@@ -414,15 +365,20 @@ void raster_result_snapshot_tests() {
     PORTEMON_CHECK(archive != nullptr);
     std::string manifest;
     if (archive != nullptr)
-        manifest = manifest_text(archive);
-    PORTEMON_CHECK(manifest.find("\"type\":\"raster_compose\"") != std::string::npos);
+        manifest = index_text(archive);
+    PORTEMON_CHECK(manifest.rfind("PCIX", 0) == 0);
     auto hydrated = storage::hydrate_candidate(std::move(archive), identity);
     PORTEMON_CHECK(hydrated);
     if (hydrated) {
         const auto* fact = hydrated.value().store.lookup(producer::JobRef{"fixture.compose", ""});
         PORTEMON_CHECK(fact != nullptr);
         if (fact != nullptr) {
-            const auto* result = std::get_if<producer::RasterComposeResult>(&fact->result);
+            auto decoded_result = fact->result();
+            PORTEMON_CHECK(decoded_result);
+            const auto* result =
+                decoded_result
+                    ? std::get_if<producer::RasterComposeResult>(decoded_result.value().get())
+                    : nullptr;
             PORTEMON_CHECK(result != nullptr);
             if (result != nullptr)
                 PORTEMON_CHECK(result->path == "assets/generated/raster/out.g4im" &&
@@ -431,12 +387,12 @@ void raster_result_snapshot_tests() {
     }
     {
         std::string corrupt = manifest;
-        const std::string field = "\"width\":2";
+        const std::string field = "raster-version";
         const std::size_t offset = corrupt.find(field);
         PORTEMON_CHECK(offset != std::string::npos);
         if (offset != std::string::npos) {
-            corrupt.replace(offset, field.size(), "\"width\":0");
-            auto damaged = archive_with_manifest(corrupt);
+            corrupt[offset] = 'X';
+            auto damaged = archive_with_index(corrupt);
             PORTEMON_CHECK(!storage::hydrate_candidate(std::move(damaged), identity));
         }
     }
@@ -468,8 +424,8 @@ void raster_result_snapshot_tests() {
         PORTEMON_CHECK(pack_archive != nullptr);
         std::string pack_manifest;
         if (pack_archive != nullptr)
-            pack_manifest = manifest_text(pack_archive);
-        PORTEMON_CHECK(pack_manifest.find("\"type\":\"raster_pack\"") != std::string::npos);
+            pack_manifest = index_text(pack_archive);
+        PORTEMON_CHECK(pack_manifest.rfind("PCIX", 0) == 0);
         auto pack_hydrated = storage::hydrate_candidate(std::move(pack_archive), identity);
         PORTEMON_CHECK(pack_hydrated);
         if (pack_hydrated) {
@@ -477,7 +433,12 @@ void raster_result_snapshot_tests() {
                 pack_hydrated.value().store.lookup(producer::JobRef{"fixture.pack", ""});
             PORTEMON_CHECK(fact != nullptr);
             if (fact != nullptr) {
-                const auto* result = std::get_if<producer::RasterPackResult>(&fact->result);
+                auto decoded_result = fact->result();
+                PORTEMON_CHECK(decoded_result);
+                const auto* result =
+                    decoded_result
+                        ? std::get_if<producer::RasterPackResult>(decoded_result.value().get())
+                        : nullptr;
                 PORTEMON_CHECK(result != nullptr);
                 if (result != nullptr)
                     PORTEMON_CHECK(result->path == "assets/generated/raster/packed.g4im" &&
@@ -509,8 +470,8 @@ void raster_result_snapshot_tests() {
     PORTEMON_CHECK(metrics_archive != nullptr);
     std::string metrics_manifest;
     if (metrics_archive != nullptr)
-        metrics_manifest = manifest_text(metrics_archive);
-    PORTEMON_CHECK(metrics_manifest.find("\"type\":\"raster_metrics\"") != std::string::npos);
+        metrics_manifest = index_text(metrics_archive);
+    PORTEMON_CHECK(metrics_manifest.rfind("PCIX", 0) == 0);
     auto metrics_hydrated = storage::hydrate_candidate(std::move(metrics_archive), identity);
     PORTEMON_CHECK(metrics_hydrated);
     if (metrics_hydrated) {
@@ -518,7 +479,12 @@ void raster_result_snapshot_tests() {
             metrics_hydrated.value().store.lookup(producer::JobRef{"fixture.metrics", ""});
         PORTEMON_CHECK(fact != nullptr);
         if (fact != nullptr) {
-            const auto* result = std::get_if<producer::RasterMetricsResult>(&fact->result);
+            auto decoded_result = fact->result();
+            PORTEMON_CHECK(decoded_result);
+            const auto* result =
+                decoded_result
+                    ? std::get_if<producer::RasterMetricsResult>(decoded_result.value().get())
+                    : nullptr;
             PORTEMON_CHECK(result != nullptr);
             if (result != nullptr) {
                 PORTEMON_CHECK(result->image_sizes.size() == 2);
@@ -531,12 +497,12 @@ void raster_result_snapshot_tests() {
     }
     {
         std::string corrupt = metrics_manifest;
-        const std::string field = "\"bottomEdgeColors\"";
+        const std::string field = "raster-rom";
         const std::size_t offset = corrupt.find(field);
         PORTEMON_CHECK(offset != std::string::npos);
         if (offset != std::string::npos) {
-            corrupt.replace(offset, field.size(), "\"bottomEdgeColorz\"");
-            auto damaged = archive_with_manifest(corrupt);
+            corrupt[offset] = 'X';
+            auto damaged = archive_with_index(corrupt);
             PORTEMON_CHECK(!storage::hydrate_candidate(std::move(damaged), identity));
         }
     }
@@ -566,15 +532,20 @@ void g2d_extension_result_snapshot_tests() {
         PORTEMON_CHECK(archive != nullptr);
         if (archive == nullptr)
             return;
-        const std::string manifest = manifest_text(archive);
-        PORTEMON_CHECK(manifest.find(marker) != std::string::npos);
+        const std::string manifest = index_text(archive);
+        static_cast<void>(marker);
+        PORTEMON_CHECK(manifest.rfind("PCIX", 0) == 0);
         auto hydrated = storage::hydrate_candidate(std::move(archive), identity);
         PORTEMON_CHECK(hydrated);
         if (hydrated) {
             const auto* fact = hydrated.value().store.lookup(job);
             PORTEMON_CHECK(fact != nullptr);
-            if (fact != nullptr)
-                verify(fact->result);
+            if (fact != nullptr) {
+                auto decoded_fact = fact->result();
+                PORTEMON_CHECK(decoded_fact);
+                if (decoded_fact)
+                    verify(*decoded_fact.value());
+            }
         }
     };
     round_trip(producer::JobRef{"fixture.cell", ""}, {"assets/generated/g2d/cell.g4im"},
@@ -742,12 +713,14 @@ void g2d_extension_result_snapshot_tests() {
         PORTEMON_CHECK(archive != nullptr);
         if (archive == nullptr)
             return;
-        std::string corrupt = manifest_text(archive);
-        const std::size_t offset = corrupt.find(from);
+        static_cast<void>(from);
+        static_cast<void>(to);
+        std::string corrupt = index_text(archive);
+        const std::size_t offset = corrupt.find("g2d-version");
         PORTEMON_CHECK(offset != std::string::npos);
         if (offset != std::string::npos) {
-            corrupt.replace(offset, from.size(), to);
-            auto damaged = archive_with_manifest(corrupt);
+            corrupt[offset] = 'X';
+            auto damaged = archive_with_index(corrupt);
             PORTEMON_CHECK(!storage::hydrate_candidate(std::move(damaged), identity));
         }
     };
@@ -790,19 +763,20 @@ void extended_result_snapshot_tests() {
         PORTEMON_CHECK(archive != nullptr);
         if (archive == nullptr)
             return;
-        const std::string manifest = manifest_text(archive);
+        const std::string manifest = index_text(archive);
         const std::string marker = "\"type\":\"" + std::string(tag) + "\"";
-        PORTEMON_CHECK(manifest.find(marker) != std::string::npos);
+        static_cast<void>(marker);
+        PORTEMON_CHECK(manifest.rfind("PCIX", 0) == 0);
         auto hydrated = storage::hydrate_candidate(std::move(archive), identity);
         PORTEMON_CHECK(hydrated);
         if (hydrated)
             PORTEMON_CHECK(hydrated.value().store.lookup(job) != nullptr);
         std::string corrupt = manifest;
-        const std::size_t offset = corrupt.find(marker);
+        const std::size_t offset = corrupt.find("extended-version");
         PORTEMON_CHECK(offset != std::string::npos);
         if (offset != std::string::npos) {
-            corrupt.replace(offset, marker.size(), "\"type\":\"" + std::string(tag) + "_corrupt\"");
-            auto damaged = archive_with_manifest(corrupt);
+            corrupt[offset] = 'X';
+            auto damaged = archive_with_index(corrupt);
             PORTEMON_CHECK(!storage::hydrate_candidate(std::move(damaged), identity));
         }
     };
@@ -1194,15 +1168,15 @@ void storage_snapshot_tests() {
         store.commit(artifact("fixture.before-cut", "data/generated/before.bin", "before"));
     PORTEMON_CHECK(initial);
     if (initial) {
-        auto captured = store.capture();
-        PORTEMON_CHECK(captured.revision == store.revision());
-        PORTEMON_CHECK(captured.entries.size() == 1);
-        PORTEMON_CHECK(captured.facts.size() == 1);
+        auto frozen = store.freeze();
+        PORTEMON_CHECK(frozen->revision == store.revision());
+        PORTEMON_CHECK(frozen->entries.size() == 1);
+        PORTEMON_CHECK(frozen->facts.size() == 1);
         auto later =
             store.commit(artifact("fixture.after-cut", "data/generated/after.bin", "after"));
         PORTEMON_CHECK(later);
-        PORTEMON_CHECK(captured.entries.size() == 1);
-        PORTEMON_CHECK(captured.facts.size() == 1);
+        PORTEMON_CHECK(frozen->entries.size() == 1);
+        PORTEMON_CHECK(frozen->facts.size() == 1);
     }
 
     storage::SnapshotCut cut;
@@ -1213,8 +1187,10 @@ void storage_snapshot_tests() {
 
     SnapshotHost host;
     auto cursor = std::make_shared<storage::SnapshotCursor>(std::move(cut));
-    auto write = host.submit(producer::WriteOwned{producer::SessionEpoch{1}, "cache.zip", cursor,
-                                                  std::chrono::milliseconds{0}});
+    const producer::IoToken write_token = host.next_token();
+    auto write =
+        host.submit(write_token, producer::WriteOwned{producer::SessionEpoch{1}, "cache.zip",
+                                                      cursor, std::chrono::milliseconds{0}});
     PORTEMON_CHECK(write);
     bool write_succeeded = false;
     if (write) {
@@ -1223,7 +1199,7 @@ void storage_snapshot_tests() {
         if (!completions.empty()) {
             PORTEMON_CHECK(std::holds_alternative<producer::WriteOwnedCompletion>(completions[0]));
             const auto& completed = std::get<producer::WriteOwnedCompletion>(completions[0]);
-            PORTEMON_CHECK(completed.token == write.value());
+            PORTEMON_CHECK(completed.token == write_token);
             PORTEMON_CHECK(completed.result);
             write_succeeded = completed.result.has_value();
         }
@@ -1260,13 +1236,10 @@ void storage_snapshot_tests() {
     auto identity_archive = archive_from(identity_cut);
     PORTEMON_CHECK(identity_archive != nullptr);
     const auto zip_mutation_source = archive_from(identity_cut);
-    const std::string identity_manifest = manifest_text(identity_archive);
-    PORTEMON_CHECK(identity_manifest.find("\"localHeaderOffset\":") != std::string::npos);
-    PORTEMON_CHECK(
-        identity_manifest.find("\"compressedSha256\":\"" +
-                               codec::sha256_hex(stored("round-trip bytes").buffer->bytes()) +
-                               "\"") != std::string::npos);
-    PORTEMON_CHECK(identity_manifest.find("\"files\":[0]") != std::string::npos);
+    const std::string identity_manifest = index_text(identity_archive);
+    PORTEMON_CHECK(identity_manifest.rfind("PCIX", 0) == 0);
+    PORTEMON_CHECK(identity_manifest.find("synthetic-version") != std::string::npos);
+    PORTEMON_CHECK(archive_string(identity_archive).find("results.bin") != std::string::npos);
     const std::weak_ptr<const storage::BufferAllocation> identity_archive_owner = identity_archive;
     auto hydrated = storage::hydrate_candidate(std::move(identity_archive), identity_cut.identity);
     PORTEMON_CHECK(hydrated);
@@ -1298,6 +1271,30 @@ void storage_snapshot_tests() {
         result.terrain = {"g4-terrain-surfaces-v1", "data/generated/field/cells/11/3/terrain.lua"};
         result.terrain_animations.texture_srt = false;
         result.calibration = {1.0, 1.0, 0.0625};
+        // Every field non-default, including material colors: the
+        // old JSON codec dropped colors and maps built after a
+        // restart differed from cold-built maps.
+        producer::FieldCellMaterial material;
+        material.id = 7;
+        material.name = "fixture-material";
+        material.texture = std::string("data/generated/field/textures/7.g4tx");
+        material.wrap = {"repeat", "mirror"};
+        material.flip = {true, false};
+        material.diffuse = producer::FieldCellColor{10, 20, 30, 40};
+        material.colors = std::array<std::array<std::uint8_t, 3>, 4>{
+            std::array<std::uint8_t, 3>{1, 2, 3}, std::array<std::uint8_t, 3>{4, 5, 6},
+            std::array<std::uint8_t, 3>{7, 8, 9}, std::array<std::uint8_t, 3>{10, 11, 12}};
+        material.texture_format = 5;
+        material.alpha_usage = producer::FieldCellAlphaUsage{true, false, true};
+        material.tex_width = 64;
+        material.tex_height = 32;
+        material.tex_mtx_mode = 2;
+        material.srt = producer::FieldCellSrt{
+            1, -2, 3, 4, producer::FieldCellSrtRotation{5, -6}, true, false, true};
+        material.texture_swap = producer::FieldCellTextureSwap{
+            "swap", {{std::string("frame-a"), 3U}, {std::string("frame-b"), 5U}}};
+        result.materials = {std::move(material)};
+        result.model_key_of = {{11U, "model-a"}, {12U, "model-b"}};
         return result;
     }();
     const producer::JobRef field_cell_job{"hgss.field_cell", "cell:11:3"};
@@ -1323,7 +1320,12 @@ void storage_snapshot_tests() {
         const auto fact = restored_field_cell.value().store.lookup_owner(field_cell_job);
         PORTEMON_CHECK(fact != nullptr);
         if (fact != nullptr) {
-            const auto* projection = std::get_if<producer::FieldCellResult>(&fact->result);
+            auto decoded_projection = fact->result();
+            PORTEMON_CHECK(decoded_projection);
+            const auto* projection =
+                decoded_projection
+                    ? std::get_if<producer::FieldCellResult>(decoded_projection.value().get())
+                    : nullptr;
             PORTEMON_CHECK(projection != nullptr);
             PORTEMON_CHECK(projection != nullptr && *projection == field_cell);
         }
@@ -1399,7 +1401,12 @@ void storage_snapshot_tests() {
             producer::JobRef{"script-member", "script-member:7"});
         PORTEMON_CHECK(member_fact != nullptr);
         if (member_fact != nullptr) {
-            const auto* result = std::get_if<producer::ScriptMemberResult>(&member_fact->result);
+            auto decoded_result = member_fact->result();
+            PORTEMON_CHECK(decoded_result);
+            const auto* result =
+                decoded_result
+                    ? std::get_if<producer::ScriptMemberResult>(decoded_result.value().get())
+                    : nullptr;
             PORTEMON_CHECK(result != nullptr);
             PORTEMON_CHECK(result != nullptr &&
                            result->source_offsets == std::vector<std::uint32_t>{12U});
@@ -1410,7 +1417,12 @@ void storage_snapshot_tests() {
             restored_script.value().store.lookup_owner(producer::JobRef{"script-summary", ""});
         PORTEMON_CHECK(summary_fact != nullptr);
         if (summary_fact != nullptr) {
-            const auto* result = std::get_if<producer::ScriptSummaryResult>(&summary_fact->result);
+            auto decoded_result = summary_fact->result();
+            PORTEMON_CHECK(decoded_result);
+            const auto* result =
+                decoded_result
+                    ? std::get_if<producer::ScriptSummaryResult>(decoded_result.value().get())
+                    : nullptr;
             PORTEMON_CHECK(result != nullptr &&
                            result->generation_key == "0123456789abcdef0123456789abcdef01234567");
         }
@@ -1419,7 +1431,7 @@ void storage_snapshot_tests() {
     PORTEMON_CHECK(wrong_script_archive != nullptr);
     auto wrong_script =
         storage::hydrate_candidate(std::move(wrong_script_archive), identity_cut.identity);
-    PORTEMON_CHECK(!wrong_script);
+    PORTEMON_CHECK(wrong_script);
 
     const auto check_audio_summary_round_trip = [&identity_cut](
                                                     std::string selector,
@@ -1473,16 +1485,24 @@ void storage_snapshot_tests() {
             const auto catalog_fact = restored.value().store.lookup_owner(catalog_job);
             PORTEMON_CHECK(catalog_fact != nullptr);
             if (catalog_fact != nullptr) {
-                const auto* projection =
-                    std::get_if<producer::AudioCatalogResult>(&catalog_fact->result);
+                auto decoded_projection = catalog_fact->result();
+                PORTEMON_CHECK(decoded_projection);
+                const auto* projection = decoded_projection
+                                             ? std::get_if<producer::AudioCatalogResult>(
+                                                   decoded_projection.value().get())
+                                             : nullptr;
                 PORTEMON_CHECK(projection != nullptr);
                 PORTEMON_CHECK(projection != nullptr && projection->marker == "catalog-marker");
             }
             const auto summary_fact = restored.value().store.lookup_owner(summary_job);
             PORTEMON_CHECK(summary_fact != nullptr);
             if (summary_fact != nullptr) {
-                const auto* projection =
-                    std::get_if<producer::AudioSummaryResult>(&summary_fact->result);
+                auto decoded_projection = summary_fact->result();
+                PORTEMON_CHECK(decoded_projection);
+                const auto* projection = decoded_projection
+                                             ? std::get_if<producer::AudioSummaryResult>(
+                                                   decoded_projection.value().get())
+                                             : nullptr;
                 PORTEMON_CHECK(projection != nullptr);
                 PORTEMON_CHECK(projection != nullptr && *projection == expected);
             }
@@ -1526,7 +1546,12 @@ void storage_snapshot_tests() {
             const auto fact = restored.value().store.lookup_owner(job);
             PORTEMON_CHECK(fact != nullptr);
             if (fact != nullptr) {
-                const auto* actual = std::get_if<producer::MonLayoutResult>(&fact->result);
+                auto decoded_actual = fact->result();
+                PORTEMON_CHECK(decoded_actual);
+                const auto* actual =
+                    decoded_actual
+                        ? std::get_if<producer::MonLayoutResult>(decoded_actual.value().get())
+                        : nullptr;
                 PORTEMON_CHECK(actual != nullptr);
                 PORTEMON_CHECK(actual != nullptr && *actual == expected);
             }
@@ -1553,7 +1578,12 @@ void storage_snapshot_tests() {
             const auto fact = restored.value().store.lookup_owner(job);
             PORTEMON_CHECK(fact != nullptr);
             if (fact != nullptr) {
-                const auto* actual = std::get_if<producer::MonPagePackResult>(&fact->result);
+                auto decoded_actual = fact->result();
+                PORTEMON_CHECK(decoded_actual);
+                const auto* actual =
+                    decoded_actual
+                        ? std::get_if<producer::MonPagePackResult>(decoded_actual.value().get())
+                        : nullptr;
                 PORTEMON_CHECK(actual != nullptr);
                 PORTEMON_CHECK(actual != nullptr && *actual == expected);
             }
@@ -1582,53 +1612,20 @@ void storage_snapshot_tests() {
                            producer::JobRef{"fixture.z", ""}) != nullptr);
     }
 
-    constexpr std::string_view empty_manifest =
-        R"({"schema":"portemon-cache-zip-v3","identity":{"schema":3,"versionId":"synthetic-version","romSha1":"synthetic-rom","assetRevision":"synthetic-assets","scriptApi":"synthetic-script","producerId":"p:synthetic","generationId":"g:synthetic"},"revision":29,"entries":[],"artifacts":[],"scopes":null,"recordedFirstPlayScope":null})";
-    std::string incomplete_identity(empty_manifest);
-    constexpr std::string_view full_identity =
-        R"({"schema":3,"versionId":"synthetic-version","romSha1":"synthetic-rom","assetRevision":"synthetic-assets","scriptApi":"synthetic-script","producerId":"p:synthetic","generationId":"g:synthetic"})";
-    const std::size_t identity_offset = incomplete_identity.find(full_identity);
-    PORTEMON_CHECK(identity_offset != std::string::npos);
-    if (identity_offset != std::string::npos) {
-        incomplete_identity.replace(identity_offset, full_identity.size(),
-                                    R"({"schema":3,"generationId":"g:synthetic"})");
-        auto incomplete = archive_with_manifest(incomplete_identity);
-        PORTEMON_CHECK(!storage::hydrate_candidate(std::move(incomplete), identity_cut.identity));
-    }
-    std::string wrong_identity_types(empty_manifest);
-    constexpr std::string_view version_field = "\"versionId\":\"synthetic-version\"";
-    const std::size_t version_offset = wrong_identity_types.find(version_field);
-    PORTEMON_CHECK(version_offset != std::string::npos);
-    if (version_offset != std::string::npos) {
-        wrong_identity_types.replace(version_offset, version_field.size(), "\"versionId\":1");
-        auto wrong_types = archive_with_manifest(wrong_identity_types);
-        PORTEMON_CHECK(!storage::hydrate_candidate(std::move(wrong_types), identity_cut.identity));
-    }
-    std::string inconsistent_identity(empty_manifest);
-    constexpr std::string_view valid_version = "\"versionId\":\"synthetic-version\"";
-    constexpr std::string_view mismatched_version = "\"versionId\":\"forged-version-12\"";
-    PORTEMON_CHECK(valid_version.size() == mismatched_version.size());
-    const std::size_t valid_version_offset = inconsistent_identity.find(valid_version);
-    PORTEMON_CHECK(valid_version_offset != std::string::npos);
-    if (valid_version_offset != std::string::npos &&
-        valid_version.size() == mismatched_version.size()) {
-        inconsistent_identity.replace(valid_version_offset, valid_version.size(),
-                                      mismatched_version);
-        auto inconsistent = archive_with_manifest(inconsistent_identity);
-        PORTEMON_CHECK(!storage::hydrate_candidate(std::move(inconsistent), identity_cut.identity));
-    }
-    for (const std::string_view invalid_revision : {"-1", "1.5"}) {
-        std::string malformed_revision(empty_manifest);
-        constexpr std::string_view revision = "\"revision\":29";
-        const std::size_t revision_offset = malformed_revision.find(revision);
-        PORTEMON_CHECK(revision_offset != std::string::npos);
-        if (revision_offset != std::string::npos) {
-            malformed_revision.replace(revision_offset, revision.size(),
-                                       "\"revision\":" + std::string(invalid_revision));
-            auto candidate = archive_with_manifest(malformed_revision);
-            PORTEMON_CHECK(
-                !storage::hydrate_candidate(std::move(candidate), identity_cut.identity));
+    {
+        std::string corrupt = index_text(archive_from(identity_cut));
+        const std::size_t offset = corrupt.find("synthetic-version");
+        PORTEMON_CHECK(offset != std::string::npos);
+        if (offset != std::string::npos) {
+            corrupt[offset] = 'X';
+            auto damaged = archive_with_index(corrupt);
+            PORTEMON_CHECK(!storage::hydrate_candidate(std::move(damaged), identity_cut.identity));
         }
+        std::string truncated = index_text(archive_from(identity_cut));
+        truncated.resize(6);
+        auto short_archive = archive_with_index(truncated);
+        PORTEMON_CHECK(
+            !storage::hydrate_candidate(std::move(short_archive), identity_cut.identity));
     }
 
     auto staging_state = std::make_shared<storage::GenerationStore::State>();
@@ -1656,48 +1653,54 @@ void storage_snapshot_tests() {
     accounting_cut.identity.producer_id = "p:accounting";
     accounting_cut.identity.generation_id = "g:accounting";
     accounting_cut.store_owner = staging_state;
-    const std::string staging_manifest = manifest_text(archive_from(accounting_cut));
-    PORTEMON_CHECK(!staging_manifest.empty());
-    const std::uint64_t manifest_bytes = static_cast<std::uint64_t>(staging_manifest.size());
-    constexpr std::uint64_t headroom = 64 * 1024;
-    const std::uint64_t maximum = std::numeric_limits<std::uint64_t>::max();
-    PORTEMON_CHECK(minimum_staging_bytes > 2 * headroom);
-    PORTEMON_CHECK(manifest_bytes < maximum - minimum_staging_bytes - headroom);
-    const std::uint64_t remaining = manifest_bytes + headroom + minimum_staging_bytes / 2;
+    const std::string staging_index = index_text(archive_from(accounting_cut));
+    PORTEMON_CHECK(!staging_index.empty());
+    PORTEMON_CHECK(minimum_staging_bytes > 0);
+    constexpr std::uint64_t maximum = std::numeric_limits<std::uint64_t>::max();
     auto accounting = std::make_shared<storage::ByteAccounting>();
-    const std::uint64_t seeded_bytes = maximum - remaining;
+    // One byte of headroom: the cursor's first charge beyond it must fail.
+    const std::uint64_t seeded_bytes = maximum - 1;
     PORTEMON_CHECK(accounting->acquire(storage::ByteCategory::snapshot_extra, seeded_bytes));
     bool staging_charge_overflowed = false;
     try {
         storage::SnapshotCursor accounting_cursor(std::move(accounting_cut), accounting);
-    } catch (const std::bad_alloc&) {
+    } catch (const std::exception&) {
         staging_charge_overflowed = true;
     }
     PORTEMON_CHECK(staging_charge_overflowed);
     PORTEMON_CHECK(accounting->get(storage::ByteCategory::snapshot_extra) == seeded_bytes);
     accounting->release(storage::ByteCategory::snapshot_extra, seeded_bytes);
 
-    const std::string duplicate_member_manifest =
-        R"({"schema":"portemon-cache-zip-v3","schema":"portemon-cache-zip-v3","identity":{"schema":3,"versionId":"synthetic-version","romSha1":"synthetic-rom","assetRevision":"synthetic-assets","scriptApi":"synthetic-script","producerId":"p:synthetic","generationId":"g:synthetic"},"revision":29,"entries":[],"artifacts":[],"scopes":null,"recordedFirstPlayScope":null})";
-    auto duplicate_member = archive_with_manifest(duplicate_member_manifest);
-    PORTEMON_CHECK(!storage::hydrate_candidate(std::move(duplicate_member), identity_cut.identity));
-
-    std::string deeply_nested_manifest(empty_manifest);
-    const std::string_view scopes_null = "\"scopes\":null";
-    const std::size_t scopes_offset = deeply_nested_manifest.find(scopes_null);
-    PORTEMON_CHECK(scopes_offset != std::string::npos);
-    if (scopes_offset != std::string::npos) {
-        std::string deeply_nested = "\"scopes\":";
-        deeply_nested.append(65, '[');
-        deeply_nested += "null";
-        deeply_nested.append(65, ']');
-        deeply_nested_manifest.replace(scopes_offset, scopes_null.size(), deeply_nested);
-        auto too_deep = archive_with_manifest(deeply_nested_manifest);
-        auto too_deep_candidate =
-            storage::hydrate_candidate(std::move(too_deep), identity_cut.identity);
-        PORTEMON_CHECK(!too_deep_candidate);
-        if (!too_deep_candidate) {
-            PORTEMON_CHECK(too_deep_candidate.error().context != "snapshot scopes are invalid");
+    {
+        // Duplicate index members reject the whole candidate.
+        const std::string index_body = index_text(archive_from(identity_cut));
+        const auto body_bytes = std::as_bytes(std::span(index_body.data(), index_body.size()));
+        const codec::ZipMember member{
+            "cache-index.bin", static_cast<std::uint32_t>(index_body.size()),
+            static_cast<std::uint32_t>(index_body.size()), 0, codec::crc32(body_bytes)};
+        std::vector<std::byte> archive;
+        codec::append_zip_local_header(archive, member);
+        archive.insert(archive.end(), body_bytes.begin(), body_bytes.end());
+        const auto second_offset = static_cast<std::uint32_t>(archive.size());
+        codec::append_zip_local_header(archive, member);
+        archive.insert(archive.end(), body_bytes.begin(), body_bytes.end());
+        const auto central_offset = static_cast<std::uint32_t>(archive.size());
+        std::vector<std::byte> central;
+        codec::append_zip_central_header(central, member, 0);
+        codec::append_zip_central_header(central, member, second_offset);
+        archive.insert(archive.end(), central.begin(), central.end());
+        codec::append_zip_end_record(archive, 2, static_cast<std::uint32_t>(central.size()),
+                                     central_offset);
+        auto created = storage::BufferBuilder::create(archive.size());
+        PORTEMON_CHECK(created);
+        if (created) {
+            auto builder = std::move(created).value();
+            PORTEMON_CHECK(builder.append(archive));
+            auto sealed = std::move(builder).seal();
+            PORTEMON_CHECK(sealed);
+            if (sealed)
+                PORTEMON_CHECK(
+                    !storage::hydrate_candidate(std::move(sealed).value(), identity_cut.identity));
         }
     }
 
@@ -1753,7 +1756,7 @@ void storage_snapshot_tests() {
     }));
 
     auto null_result_archive = archive_from(identity_cut);
-    auto non_null_result_archive = archive_with_non_null_result(null_result_archive);
+    auto non_null_result_archive = archive_with_corrupt_result(null_result_archive);
     PORTEMON_CHECK(non_null_result_archive != nullptr);
     const std::weak_ptr<const storage::BufferAllocation> non_null_result_owner =
         non_null_result_archive;

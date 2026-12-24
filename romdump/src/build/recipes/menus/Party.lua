@@ -7,7 +7,6 @@ local PartySources = require("romdump.src.config.PartySources")
 local PartyAssetSchema = require("libs.assets.src.PartyAssetSchema")
 
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
@@ -1223,9 +1222,9 @@ local function buildPartyFinalize(results, romSha1)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

@@ -161,29 +161,7 @@ local function planRefKey(ref)
 end
 
 local function literal(value)
-  local valueType = type(value)
-  if valueType == "boolean" or valueType == "number" or valueType == "string" then
-    return { kind = valueType, value = value }
-  end
-  local keys = {}
-  for key in pairs(value) do
-    keys[#keys + 1] = key
-  end
-  table.sort(keys, function(left, right)
-    if type(left) ~= type(right) then
-      return type(left) == "number"
-    end
-    return left < right
-  end)
-  local entries = {}
-  for _, key in ipairs(keys) do
-    local keyType = type(key)
-    entries[#entries + 1] = {
-      key = { kind = keyType, value = key },
-      value = literal(value[key]),
-    }
-  end
-  return { kind = "table", entries = entries }
+  return value
 end
 
 local function awaitActive(session)

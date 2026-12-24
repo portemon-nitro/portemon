@@ -5,6 +5,9 @@ extern "C" {
 #include "lua.h"
 }
 
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <string>
 #include <utility>
 
@@ -15,6 +18,8 @@ int trampoline(lua_State* state) {
     auto* call = static_cast<ProtectedCall*>(lua_touserdata(state, 1));
     try {
         return call->entry(state, call->context);
+    } catch (const std::bad_alloc&) {
+        fatal_allocation_failure();
     } catch (const std::exception&) {
         // Record only: pushing a Lua string here would allocate
         // (and could raise) while the exception is still live.
@@ -33,6 +38,14 @@ int trampoline(lua_State* state) {
 
 } // namespace
 
+[[noreturn]] void fatal_allocation_failure() {
+    // Fixed buffer only: formatting or allocating here could fail again.
+    static constexpr char message[] = "portemon runtime: allocation failed\n";
+    std::fwrite(message, 1, sizeof(message) - 1, stderr);
+    std::fflush(stderr);
+    std::abort();
+}
+
 void push_protected_trampoline(lua_State* state) { lua_pushcfunction(state, trampoline); }
 
 Result<std::monostate> invoke_protected(lua_State* state, int original_top, int argument_count,
@@ -46,8 +59,6 @@ Result<std::monostate> invoke_protected(lua_State* state, int original_top, int 
     if (call.exception) {
         try {
             std::rethrow_exception(call.exception);
-        } catch (const std::bad_alloc&) {
-            failure = Error{ErrorCode::allocation_failed, "native allocation failed"};
         } catch (const std::exception& error) {
             failure = Error{ErrorCode::invalid_input, error.what()};
         } catch (...) {

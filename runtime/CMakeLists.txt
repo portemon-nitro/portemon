@@ -4,6 +4,7 @@ project(portemon_runtime LANGUAGES C CXX)
 find_package(ZLIB REQUIRED)
 
 option(PORTEMON_RUNTIME_SANITIZERS "Instrument owned runtime code with ASan and UBSan" OFF)
+option(PORTEMON_RUNTIME_THREAD_SANITIZERS "Instrument owned runtime code with TSan" OFF)
 
 set(PORTEMON_LOVE_SOURCE_DIR "" CACHE PATH "Pinned LÖVE source tree")
 set(PORTEMON_LUA_INCLUDE_DIR "" CACHE PATH "Lua headers from the configured LÖVE build")
@@ -74,6 +75,8 @@ set(PORTEMON_RUNTIME_SOURCES
     "${PROJECT_SOURCE_DIR}/src/bridge/host_io.cpp"
     "${PROJECT_SOURCE_DIR}/src/bridge/runtime_data.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/host.cpp"
+    "${PROJECT_SOURCE_DIR}/src/producer/selector.cpp"
+    "${PROJECT_SOURCE_DIR}/src/producer/request_decode.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/profile.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/operation.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/operation_support.cpp"
@@ -159,21 +162,7 @@ set(PORTEMON_RUNTIME_SOURCES
     "${PROJECT_SOURCE_DIR}/src/storage/blob.cpp"
     "${PROJECT_SOURCE_DIR}/src/storage/store.cpp"
     "${PROJECT_SOURCE_DIR}/src/storage/snapshot.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_field.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_raster.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_g2d.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_audio.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_follower.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_catalog.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_scene.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_effect.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_actors.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_items.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_mons.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_ui_data.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_script.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_model.cpp"
-    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_source.cpp"
+    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_binary.cpp"
     "${PROJECT_SOURCE_DIR}/src/storage/buffer.cpp"
 )
 
@@ -222,6 +211,14 @@ else()
       -Wold-style-cast -Wcast-align -Wnon-virtual-dtor -Woverloaded-virtual
       -Wformat=2 -Werror -fno-fast-math -ffp-contract=off
   )
+endif()
+
+if(PORTEMON_RUNTIME_THREAD_SANITIZERS)
+  if(MSVC OR PORTEMON_RUNTIME_SANITIZERS)
+    message(FATAL_ERROR "The runtime thread sanitizer profile is supported only with Clang/GCC on Linux, without the ASan/UBSan profile")
+  endif()
+  target_compile_options(portemon_runtime PRIVATE -O1 -g -fsanitize=thread -fno-omit-frame-pointer)
+  target_link_options(portemon_runtime INTERFACE -fsanitize=thread)
 endif()
 
 if(PORTEMON_RUNTIME_SANITIZERS)

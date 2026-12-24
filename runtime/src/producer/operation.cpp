@@ -49,6 +49,7 @@
 #include "runtime/src/producer/model/model_operation.hpp"
 #include "runtime/src/producer/mons/care.hpp"
 #include "runtime/src/producer/mons/mons_operation.hpp"
+#include "runtime/src/producer/operation/schema_ids.hpp"
 #include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/particle.hpp"
 #include "runtime/src/producer/script/script_operation.hpp"
@@ -181,7 +182,7 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
         const InputValue* value = field(parameters.as_table(), "value");
         if (value == nullptr)
             return Result<Operation>::failure(invalid("emit.lua_data value is missing"));
-        auto literal = decode_literal(*value);
+        auto literal = decode_plain_literal(*value);
         if (!literal)
             return Result<Operation>::failure(literal.error());
         return Result<Operation>::success(
@@ -194,7 +195,7 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
                 invalid("emit.bundle sources, parameters or outputs are invalid"));
         }
         std::vector<BundleOutput> bundle_outputs;
-        std::set<std::string> paths;
+        std::set<std::pair<std::string, std::string>> paths;
         const auto& output_table = outputs.as_table();
         for (std::size_t index = 0; index < output_table.keys.size(); ++index) {
             const auto* role = std::get_if<std::string>(&output_table.keys[index]);
@@ -215,8 +216,7 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
                     id_output.suffix.find('/') != std::string::npos)
                     return Result<Operation>::failure(
                         invalid("emit.bundle id output binding is invalid"));
-                const std::string key = id_output.directory + "\0" + id_output.suffix;
-                if (!paths.insert(key).second)
+                if (!paths.insert({id_output.directory, id_output.suffix}).second)
                     return Result<Operation>::failure(
                         invalid("emit.bundle output paths must be unique"));
                 bundle_outputs.push_back({*role, "", id_output});
@@ -225,7 +225,7 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
             auto file_output = decode_named_file_output(outputs, *role);
             if (!file_output)
                 return Result<Operation>::failure(file_output.error());
-            if (!paths.insert(file_output.value().path).second)
+            if (!paths.insert({file_output.value().path, ""}).second)
                 return Result<Operation>::failure(
                     invalid("emit.bundle output paths must be unique"));
             bundle_outputs.push_back({*role, file_output.value().path, std::nullopt});
@@ -485,6 +485,17 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
     return Result<Operation>::failure(invalid("operation name is unknown"));
 }
 
+Result<DecodedOperation> decode_operation_with_digest(const std::string& name,
+                                                      const InputValue& sources,
+                                                      const InputValue& parameters,
+                                                      const InputValue& outputs) {
+    auto operation = decode_operation(name, sources, parameters, outputs);
+    if (!operation)
+        return Result<DecodedOperation>::failure(operation.error());
+    return Result<DecodedOperation>::success(DecodedOperation{
+        std::move(operation).value(), operation_input_digest(name, sources, parameters, outputs)});
+}
+
 // Escape one selector component into the stem alphabet: alphanumerics,
 // '.' and '_' pass through; '-' becomes "--d" and any other byte becomes
 // "--x" followed by two lowercase hex digits. A lone '-' therefore only
@@ -634,15 +645,12 @@ Result<OperationSelector> validate_selector(const Operation& operation,
         (std::holds_alternative<EmitBundle>(operation) && exact_fields(selector, {"pageId"}))) {
         return validate_mon_page_selector(selector);
     }
-    if ((std::holds_alternative<BattleEffectOperation>(operation) ||
-         (std::holds_alternative<EmitBundle>(operation) &&
-          exact_fields(selector, {"effectKey"}))) &&
-        exact_fields(selector, {"effectKey"})) {
+    if (std::holds_alternative<BattleEffectOperation>(operation) ||
+        (std::holds_alternative<EmitBundle>(operation) && exact_fields(selector, {"effectKey"}))) {
         return validate_battle_effect_selector(selector);
     }
-    if ((std::holds_alternative<BattleSceneOperation>(operation) ||
-         (std::holds_alternative<EmitBundle>(operation) && exact_fields(selector, {"sceneKey"}))) &&
-        exact_fields(selector, {"sceneKey"})) {
+    if (std::holds_alternative<BattleSceneOperation>(operation) ||
+        (std::holds_alternative<EmitBundle>(operation) && exact_fields(selector, {"sceneKey"}))) {
         return validate_battle_scene_selector(selector);
     }
     if (std::holds_alternative<EmitBundle>(operation) &&
@@ -815,9 +823,6 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     if (const auto* column_operation = std::get_if<G2dColumnFramesOperation>(&operation)) {
         return validate_g2d_column_frames_result(*column_operation, result);
     }
-    if (std::holds_alternative<G2dAnimationBankResult>(result)) {
-        return validate_g2d_animation_bank_result(result);
-    }
     if (const auto* palette_operation = std::get_if<G2dPaletteOperation>(&operation)) {
         return validate_g2d_palette_result(*palette_operation, result);
     }
@@ -830,16 +835,16 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     if (const auto* facts_operation = std::get_if<SourceFactsOperation>(&operation)) {
         return validate_source_facts_result(*facts_operation, result);
     }
-    if (std::holds_alternative<G2dAnimationMetadataResult>(result)) {
+    if (std::holds_alternative<G2dAnimationMetadataOperation>(operation)) {
         return validate_g2d_animation_metadata_result(result);
     }
     if (const auto* resdat_operation = std::get_if<ResdatValidateOperation>(&operation)) {
         return validate_g2d_resdat_validate_result(*resdat_operation, result);
     }
-    if (std::holds_alternative<PhonebookResult>(result)) {
+    if (std::holds_alternative<PhonebookOperation>(operation)) {
         return validate_phonebook_result(result);
     }
-    if (const auto* spl_operation = std::get_if<SplParticlesOperation>(&operation)) {
+    if (std::holds_alternative<SplParticlesOperation>(operation)) {
         const auto* spl_result = std::get_if<SplParticlesResult>(&result);
         bool valid =
             spl_result != nullptr &&
@@ -849,13 +854,12 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
                         [](const std::string& path) { return valid_generated_file_path(path); });
         if (!valid)
             return Result<std::monostate>::failure(invalid("spl particles result is invalid"));
-        (void)spl_operation;
         return Result<std::monostate>::success();
     }
     if (const auto* overlay_operation = std::get_if<OverlayWordsOperation>(&operation)) {
         return validate_overlay_words_result(*overlay_operation, result);
     }
-    if (std::holds_alternative<RasterIndexedHighlightsResult>(result)) {
+    if (std::holds_alternative<RasterIndexedHighlightsOperation>(operation)) {
         return validate_raster_indexed_highlights_result(result);
     }
     if (const auto* model_operation = std::get_if<G3dModelOperation>(&operation)) {
@@ -867,13 +871,10 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     if (const auto* building_operation = std::get_if<BuildingModelOperation>(&operation)) {
         return validate_building_model_result(*building_operation, result);
     }
-    if (std::holds_alternative<PictureTracksResult>(result)) {
+    if (std::holds_alternative<PictureTracksOperation>(operation)) {
         return validate_g2d_picture_tracks_result(operation, result);
     }
-    if (std::holds_alternative<ResdatFramesResult>(result)) {
-        const auto* resdat_operation = std::get_if<G2dResdatFramesOperation>(&operation);
-        if (resdat_operation == nullptr)
-            return Result<std::monostate>::failure(invalid("resdat frames operation is invalid"));
+    if (const auto* resdat_operation = std::get_if<G2dResdatFramesOperation>(&operation)) {
         return validate_g2d_resdat_frames_result(*resdat_operation, result);
     }
     if (std::holds_alternative<MonCatalogOperation>(operation)) {
@@ -917,8 +918,6 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     }
     if (std::holds_alternative<EmitBundle>(operation) &&
         std::get_if<BattleBallSelector>(&selector) != nullptr) {
-        if (std::get_if<BattleBallSelector>(&selector) == nullptr)
-            return Result<std::monostate>::failure(invalid("battle ball selector is required"));
         return validate_operation_result(operation, result);
     }
     if (std::holds_alternative<EmitBundle>(operation) &&
@@ -992,7 +991,8 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
                       }) ||
          !inventory.script_marker.ends_with(":" + inventory.script_generation_key) ||
          script_marker_first == std::string::npos || script_marker_last == script_marker_first ||
-         inventory.script_marker.substr(0U, script_marker_first) != "script-cache-v8" ||
+         inventory.script_marker.substr(0U, script_marker_first) !=
+             schema_ids::script_cache_format ||
          script_marker_last - script_marker_first - 1U != 40U ||
          !std::all_of(inventory.script_marker.begin() +
                           static_cast<std::ptrdiff_t>(script_marker_first + 1U),
@@ -1001,7 +1001,7 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
                       [](unsigned char value) {
                           return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
                       }) ||
-         inventory.script_member_schema != "g4-script-member-v1"))
+         inventory.script_member_schema != schema_ids::script_member_schema))
         return Result<std::monostate>::failure(
             invalid("source inventory script identity is invalid"));
     if (!ids_are_canonical(inventory.map_ids) || !ids_are_canonical(inventory.message_bank_ids) ||
@@ -1906,9 +1906,6 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
     }
     storage::ImmutableBuffer logical;
     std::string path;
-    storage::ImmutableBuffer extra_logical;
-    std::string extra_path;
-    OperationResult branch_result{std::monostate{}};
     if (const auto* emit = std::get_if<EmitBytes>(&operation)) {
         if (!emit->bytes)
             return Result<PreparedArtifact>::failure(invalid("emit.bytes owner is empty"));
@@ -1929,38 +1926,22 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
             OperationExecutionContext{operation, job, std::move(depends), source_owner,
                                       std::move(dependency_artifacts), accounting, selector,
                                       producer_fingerprint, version_id, finalize});
-    } else {
+    } else if (std::holds_alternative<G2dScreen>(operation)) {
         return execute_g2d_screen(
             std::get<G2dScreen>(operation),
             OperationExecutionContext{operation, job, std::move(depends), source_owner,
                                       std::move(dependency_artifacts), accounting, selector,
                                       producer_fingerprint, version_id, finalize});
+    } else {
+        return Result<PreparedArtifact>::failure(invalid("operation has no execution arm"));
     }
     auto packed = storage::StoredBlob::pack(std::move(logical), accounting);
     if (!packed)
         return Result<PreparedArtifact>::failure(packed.error());
     std::vector<PreparedOutput> outputs;
     outputs.push_back(PreparedOutput{std::move(path), std::move(packed).value()});
-    if (extra_logical) {
-        auto extra_packed = storage::StoredBlob::pack(std::move(extra_logical), accounting);
-        if (!extra_packed)
-            return Result<PreparedArtifact>::failure(extra_packed.error());
-        outputs.push_back(PreparedOutput{std::move(extra_path), std::move(extra_packed).value()});
-    }
-    if (std::holds_alternative<G2dScreenResult>(branch_result)) {
-        auto valid_result = validate_operation_result(operation, branch_result);
-        if (!valid_result)
-            return Result<PreparedArtifact>::failure(valid_result.error());
-        std::vector<std::string> output_paths;
-        output_paths.reserve(outputs.size());
-        for (const PreparedOutput& output : outputs)
-            output_paths.push_back(output.path);
-        auto valid_paths = validate_operation_result_paths(branch_result, output_paths);
-        if (!valid_paths)
-            return Result<PreparedArtifact>::failure(valid_paths.error());
-    }
     return Result<PreparedArtifact>::success(
-        PreparedArtifact{job, std::move(depends), std::move(outputs), std::move(branch_result)});
+        PreparedArtifact{job, std::move(depends), std::move(outputs), OperationResult{}});
 }
 
 } // namespace portemon::runtime::producer

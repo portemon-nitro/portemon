@@ -17,6 +17,10 @@ struct ProtectedCall final {
     std::exception_ptr exception;
 };
 
+// The one fatal allocation path: fixed message, no allocation, abort.
+// Never returns and never unwinds through a Lua frame.
+[[noreturn]] void fatal_allocation_failure();
+
 void push_protected_trampoline(lua_State* state);
 [[nodiscard]] Result<std::monostate> invoke_protected(lua_State* state, int original_top,
                                                       int argument_count, ProtectedCall& call);

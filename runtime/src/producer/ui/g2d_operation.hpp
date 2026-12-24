@@ -172,30 +172,5 @@ valid_g2d_resdat_validate_configuration(const ResdatValidateOperation& configura
 valid_g2d_archive_scan_configuration(const G2dArchiveScanOperation& configuration);
 [[nodiscard]] bool valid_g2d_tiles_configuration(const G2dTilesOperation& configuration);
 [[nodiscard]] bool valid_g2d_tile_grid_configuration(const G2dTileGrid& configuration);
-void hash_g2d_screen_configuration(codec::Sha256& producer_context, const G2dScreen& configuration);
-void hash_g2d_tile_grid_configuration(codec::Sha256& producer_context,
-                                      const G2dTileGrid& configuration);
-void hash_g2d_cell_configuration(codec::Sha256& producer_context,
-                                 const G2dCellOperation& configuration);
-void hash_g2d_cell_bank_configuration(codec::Sha256& producer_context,
-                                      const G2dCellBankOperation& configuration);
-void hash_g2d_archive_scan_configuration(codec::Sha256& producer_context,
-                                         const G2dArchiveScanOperation& configuration);
-void hash_g2d_tiles_configuration(codec::Sha256& producer_context,
-                                  const G2dTilesOperation& configuration);
-void hash_g2d_column_frames_configuration(codec::Sha256& producer_context,
-                                          const G2dColumnFramesOperation& configuration);
-void hash_g2d_animation_configuration(codec::Sha256& producer_context,
-                                      const G2dAnimationOperation& configuration);
-void hash_g2d_resdat_frames_configuration(codec::Sha256& producer_context,
-                                          const G2dResdatFramesOperation& configuration);
-void hash_g2d_palette_configuration(codec::Sha256& producer_context,
-                                    const G2dPaletteOperation& configuration);
-void hash_g2d_animation_metadata_configuration(codec::Sha256& producer_context,
-                                               const G2dAnimationMetadataOperation& configuration);
-void hash_g2d_picture_tracks_configuration(codec::Sha256& producer_context,
-                                           const PictureTracksOperation& configuration);
-void hash_g2d_resdat_validate_configuration(codec::Sha256& producer_context,
-                                            const ResdatValidateOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

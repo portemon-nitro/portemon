@@ -54,6 +54,25 @@ struct ReaderContext final {
     bool failed = false;
 };
 
+int absolute_index(lua_State* state, int index);
+
+bool has_love_type_metatable(lua_State* state, int index) {
+    if (lua_type(state, index) != LUA_TUSERDATA) {
+        return false;
+    }
+    const int absolute = absolute_index(state, index);
+    if (lua_getmetatable(state, absolute) == 0) {
+        return false;
+    }
+    // LÖVE registers its C++ Type* in the metatable under "__type".
+    lua_pushstring(state, "__type");
+    lua_rawget(state, -2);
+    const bool love_owned =
+        lua_type(state, -1) == LUA_TLIGHTUSERDATA && lua_touserdata(state, -1) != nullptr;
+    lua_pop(state, 2);
+    return love_owned;
+}
+
 int absolute_index(lua_State* state, int index) {
     return index > 0 || index <= LUA_REGISTRYINDEX ? index : lua_gettop(state) + index + 1;
 }
@@ -131,7 +150,8 @@ bool push_value(lua_State* state, int index, ReaderContext& context) {
         return true;
     }
     case LUA_TUSERDATA:
-        if (!love::luax_istype(state, index, love::Data::type)) {
+        if (!has_love_type_metatable(state, index) ||
+            !love::luax_istype(state, index, love::Data::type)) {
             fail(context, "unsupported Lua userdata");
             return false;
         }
@@ -275,6 +295,8 @@ int read_entry_adapter(lua_State* state, void* context) { return read_entry(stat
 
 } // namespace
 
+bool is_love_object(lua_State* state, int index) { return has_love_type_metatable(state, index); }
+
 Result<producer::InputValue> LuaReader::read(lua_State* state, int index) {
     constexpr int stack_reserve = static_cast<int>(maximum_table_depth * 3 + 8);
     const int original_top = lua_gettop(state);
@@ -302,10 +324,6 @@ Result<producer::InputValue> LuaReader::read(lua_State* state, int index) {
                 Error{ErrorCode::invalid_input, "Lua reader produced no value"});
         }
         return Result<producer::InputValue>::success(std::move(*context.root));
-    } catch (const std::bad_alloc&) {
-        lua_settop(state, original_top);
-        return Result<producer::InputValue>::failure(
-            Error{ErrorCode::allocation_failed, "Lua value conversion allocation failed"});
     } catch (const std::exception& error) {
         lua_settop(state, original_top);
         return Result<producer::InputValue>::failure(Error{ErrorCode::invalid_input, error.what()});

@@ -5,33 +5,6 @@ local FieldEntryCache = require("libs.assets.src.field.FieldEntryAssetCache")
 local FieldEntrySources = require("romdump.src.config.FieldEntrySources")
 local HgssArchives = require("romdump.src.config.HgssArchives")
 
-local function literal(value)
-  local valueType = type(value)
-  if valueType == "boolean" or valueType == "number" or valueType == "string" then
-    return { kind = valueType, value = value }
-  end
-  assert(valueType == "table", "message summary contains an unsupported literal value")
-  local keys = {}
-  for key in pairs(value) do
-    assert(type(key) == "number" or type(key) == "string", "message summary has an unsupported table key")
-    keys[#keys + 1] = key
-  end
-  table.sort(keys, function(left, right)
-    if type(left) ~= type(right) then
-      return type(left) == "number"
-    end
-    return left < right
-  end)
-  local entries = {}
-  for _, key in ipairs(keys) do
-    local keyType = type(key)
-    entries[#entries + 1] = {
-      key = { kind = keyType, value = key },
-      value = literal(value[key]),
-    }
-  end
-  return { kind = "table", entries = entries }
-end
 
 -- Builds the field-entry emit.bundle finalize payload from adopted leaf
 -- projections, in the oracle's dependency order: the asset contract, the
@@ -153,9 +126,9 @@ local function buildFieldEntryFinalize(results, romSha1)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = literal(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = literal(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

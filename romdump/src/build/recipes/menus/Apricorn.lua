@@ -7,7 +7,6 @@ local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local ItemSources = require("romdump.src.config.ItemSources")
 
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 
 -- Apricorn-box recipe: Lua-owned composition over generic operations.
@@ -573,9 +572,9 @@ local function buildApricornFinalize(results, romSha1)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

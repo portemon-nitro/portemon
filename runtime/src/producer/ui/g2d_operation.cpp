@@ -3873,12 +3873,6 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
             frame_result.pixels_sha1 = codec::sha1_hex(
                 std::as_bytes(std::span<const std::uint8_t>(dimensions.value().pixels)));
         }
-        if (animation_operation.pixels) {
-            const auto& decoded_pixels = dimensions.value().pixels;
-            frame_result.pixels.assign(
-                static_cast<const char*>(static_cast<const void*>(decoded_pixels.data())),
-                decoded_pixels.size());
-        }
         if (animation_operation.source_index) {
             const auto& source_index = *animation_operation.source_index;
             frame_result.pixels_sha1 = codec::sha1_hex(

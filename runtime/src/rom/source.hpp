@@ -481,7 +481,7 @@ struct SourceAdmissionState final {
     std::optional<VerifiedCartridge> verified;
     std::optional<storage::ImmutableBuffer> icon_png;
     std::optional<Error> icon_error;
-    std::function<void(std::array<std::byte, 4096>)> encode_icon;
+    std::function<void(storage::ImmutableBuffer)> encode_icon;
     bool icon_ready = false;
     bool icon_taken = false;
     bool cancellation_requested = false;
@@ -497,12 +497,6 @@ verify_source(storage::ImmutableBuffer archive, const std::string& expected_sha1
 verify_cartridge(const storage::ImmutableBuffer& bytes,
                  const std::vector<CartridgeVersion>& catalog,
                  const std::string& expected_version_id, std::string display_name);
-[[nodiscard]] Result<std::monostate>
-index_verified_source(const std::shared_ptr<VerifiedSource>& owner);
-
-[[nodiscard]] Result<std::monostate>
-index_verified_source(const std::shared_ptr<VerifiedSource>& owner);
-
 [[nodiscard]] Result<std::monostate>
 index_verified_source(const std::shared_ptr<VerifiedSource>& owner);
 

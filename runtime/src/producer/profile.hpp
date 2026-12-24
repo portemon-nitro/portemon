@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -24,9 +25,20 @@ struct AssetContract final {
 };
 
 struct Family final {
+    Family() = default;
+    Family(std::string name_, Operation operation_, JobSize size_ = JobSize::normal,
+           std::string operation_digest_ = {})
+        : name(std::move(name_)), operation(std::move(operation_)), size(size_),
+          operation_digest(std::move(operation_digest_)) {}
+
     std::string name;
     Operation operation;
     JobSize size = JobSize::normal;
+    // Canonical digest of the decoded input trees that produced
+    // `operation` (see decode_operation_with_digest). Empty only for
+    // directly constructed operations, which profile validation hashes
+    // from the identity-bearing fields they carry.
+    std::string operation_digest;
 };
 
 struct Profile final {

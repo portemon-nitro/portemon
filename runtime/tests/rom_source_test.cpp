@@ -260,7 +260,7 @@ rom::VerifiedCartridge verified_cartridge(std::vector<std::byte> narc,
     write_u32(bytes, 0x44, 29);
     write_u32(bytes, 0x48, fat_offset);
     write_u32(bytes, 0x4c, 16);
-    write_u32(bytes, 0x80, static_cast<std::uint32_t>(bytes.size()));
+    write_u32(bytes, 0x80, static_cast<std::uint32_t>(bytes.size()) - 16U);
     write_u32(bytes, fnt_offset, 8);
     write_u16(bytes, fnt_offset + 4, 0);
     write_u16(bytes, fnt_offset + 6, 1);
@@ -571,7 +571,7 @@ void verified_source_resolves_and_normalizes_overlay_from_its_index() {
     };
     for (std::size_t index = 0; index < 4; ++index)
         bytes[0x0c + index] = static_cast<std::byte>("TEST"[index]);
-    put_u32(0x80, static_cast<std::uint32_t>(bytes.size()));
+    put_u32(0x80, static_cast<std::uint32_t>(bytes.size()) - 16U);
     put_u32(0x40, 0x300);
     put_u32(0x44, 9);
     put_u32(0x48, 0x340);
@@ -618,7 +618,7 @@ void verified_source_resolves_and_normalizes_overlay_from_its_index() {
     if (info) {
         PORTEMON_CHECK(info.value().record.file_id == 2);
         PORTEMON_CHECK(info.value().record.ram_address == 0);
-        PORTEMON_CHECK(info.value().path == "system/arm9/overlay_1.bin");
+        PORTEMON_CHECK(info.value().path == "system/overlay9/overlay_1.bin");
     }
     const auto decoded = rom::read_overlay(verified.value().source, "arm9", 1);
     PORTEMON_CHECK(decoded);

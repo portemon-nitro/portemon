@@ -1,7 +1,5 @@
-// Field camera/weather/emotes operation profile validation and identity hashing.
+// Field camera/weather/emotes operation profile validation.
 #include "runtime/src/producer/field/field_operation.hpp"
-
-#include "runtime/src/codec/hash.hpp"
 
 namespace portemon::runtime::producer::operation_detail {
 
@@ -29,35 +27,6 @@ bool valid_field_emotes_configuration(const FieldEmotesOperation& configuration)
            configuration.geometry.suffix == ".g4gx" &&
            configuration.textures.directory == "assets/generated/field/emotes/textures/" &&
            configuration.textures.suffix == ".g4tx";
-}
-
-void hash_field_camera_configuration(codec::Sha256& producer_context,
-                                     const FieldCameraOperation& configuration) {
-    producer_context.update_string(configuration.cpu);
-    producer_context.update_u64(configuration.overlay_id);
-    for (const std::uint32_t offset : configuration.pointer_file_offsets)
-        producer_context.update_u64(offset);
-    producer_context.update_u64(configuration.record_count);
-    producer_context.update_u64(configuration.record_size);
-    producer_context.update_u64(configuration.expected_table_ram_address);
-    producer_context.update_string(configuration.profiles.path);
-    producer_context.update_string(configuration.provenance.path);
-    producer_context.update_string(configuration.marker.path);
-}
-
-void hash_field_weather_configuration(codec::Sha256& producer_context,
-                                      const FieldWeatherOperation& configuration) {
-    for (const FieldWeatherDate& date : configuration.diamond_dust_dates) {
-        producer_context.update_u64(date.month);
-        producer_context.update_u64(date.day);
-    }
-    producer_context.update_u64(configuration.mt_silver_summit_map_id);
-    producer_context.update_u64(configuration.lake_of_rage_map_id);
-    producer_context.update_u64(configuration.defog_flag_id);
-    producer_context.update_u64(configuration.flash_flag_id);
-    producer_context.update_string(configuration.catalog.path);
-    producer_context.update_string(configuration.provenance.path);
-    producer_context.update_string(configuration.marker.path);
 }
 
 } // namespace portemon::runtime::producer::operation_detail

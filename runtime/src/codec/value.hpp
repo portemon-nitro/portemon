@@ -37,6 +37,5 @@ struct LiteralValue::Table final {
     std::vector<LiteralEntry> entries;
 };
 
-[[nodiscard]] Result<LiteralValue> decode_literal(const InputValue& value);
 [[nodiscard]] Result<LiteralValue> decode_plain_literal(const InputValue& value);
 } // namespace portemon::runtime::producer

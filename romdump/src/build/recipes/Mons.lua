@@ -1051,34 +1051,6 @@ function Mons.families(version)
   return families
 end
 
--- Tagged literal encoding consumed by the bundle finalizer bridge.
-local function monLiteral(value)
-  local valueType = type(value)
-  if valueType == "boolean" or valueType == "number" or valueType == "string" then
-    return { kind = valueType, value = value }
-  end
-  assert(valueType == "table", "mon finalize contains an unsupported literal value")
-  local keys = {}
-  for key in pairs(value) do
-    assert(type(key) == "number" or type(key) == "string", "mon finalize has an unsupported table key")
-    keys[#keys + 1] = key
-  end
-  table.sort(keys, function(left, right)
-    if type(left) ~= type(right) then
-      return type(left) == "number"
-    end
-    return left < right
-  end)
-  local entries = {}
-  for _, key in ipairs(keys) do
-    local keyType = type(key)
-    entries[#entries + 1] = {
-      key = { kind = keyType, value = key },
-      value = monLiteral(value[key]),
-    }
-  end
-  return { kind = "table", entries = entries }
-end
 
 local function sortedReferences(paths)
   local seen, references = {}, {}
@@ -1160,9 +1132,9 @@ function Mons.buildMonSummaryFinalize(catalogHash, layout, versionId)
   end
   return {
     records = {
-      { role = "index", kind = "lua", value = monLiteral(index) },
+      { role = "index", kind = "lua", value = index },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = monLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = sortedReferences(references),
   }
@@ -2354,9 +2326,9 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
   local marker = SummaryCache.marker(romSha1, Hashing.hashLua(dependencyRecord))
   return {
     records = {
-      { role = "manifest", kind = "lua", value = monLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = monLiteral(dependencyRecord) },
+      { role = "provenance", kind = "lua", value = dependencyRecord },
     },
     references = sortedReferences(SummaryCache.referencedPaths(manifest)),
   }

@@ -74,8 +74,11 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
   snapshot-identity migration. New families and shapes use the generic canonical encoding;
   operation-level `validate_selector` remains the admission authority either way.
 - Treat every input as untrusted bytes: bound lengths, offsets, counts, and indices with
-  checked arithmetic before use, and keep allocation-failure paths exception-free after
-  ownership transfer. Do not add suppressions for whole warning classes; a named, justified
+  checked arithmetic before use. Allocate input-sized buffers through the shared helper that
+  returns a failed `Result`. Any other allocation failure ends the process: do not catch
+  `std::bad_alloc` or write rollback code for it
+  (`.agents/docs/adr/native-allocation-failure.md`).
+  Do not add suppressions for whole warning classes; a named, justified
   single-check suppression is the widest exception.
 - Native operations receive the evaluated asset-contract/source-digest handshake from the
   frozen launch receipt. Outputs must not embed source paths, physical IDs, or producer

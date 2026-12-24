@@ -28,9 +28,5 @@ execute_field_emotes(const FieldEmotesOperation& emotes_operation,
 [[nodiscard]] bool valid_field_camera_configuration(const FieldCameraOperation& configuration);
 [[nodiscard]] bool valid_field_weather_configuration(const FieldWeatherOperation& configuration);
 [[nodiscard]] bool valid_field_emotes_configuration(const FieldEmotesOperation& configuration);
-void hash_field_camera_configuration(codec::Sha256& producer_context,
-                                     const FieldCameraOperation& configuration);
-void hash_field_weather_configuration(codec::Sha256& producer_context,
-                                      const FieldWeatherOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

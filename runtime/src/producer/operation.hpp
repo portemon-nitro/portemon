@@ -71,6 +71,11 @@ using Operation = std::variant<
     EncountersOperation, PictureTracksOperation, EasyChatDataOperation, G2dCatalogResourceOperation,
     BattleSceneOperation, BattleEffectOperation>;
 
+// Immutable ownership handle for an admitted operation configuration.
+// Session/job adoption is tracked outside this header; new owned
+// signatures pass OperationPtr where ownership transfers.
+using OperationPtr = std::shared_ptr<const Operation>;
+
 struct MapSelector final {
     std::uint32_t map_id;
     friend bool operator==(const MapSelector&, const MapSelector&) = default;
@@ -176,6 +181,18 @@ decompress_g2d_source(storage::ImmutableBuffer bytes, Lz10Mode mode,
                                                  const class InputValue& sources,
                                                  const class InputValue& parameters,
                                                  const class InputValue& outputs);
+
+// A decoded operation plus the canonical digest of its input trees
+// (sources, parameters, outputs). Profile admission mixes this digest
+// into the producer identity instead of re-hashing decoded fields.
+struct DecodedOperation final {
+    Operation operation;
+    std::string digest;
+};
+
+[[nodiscard]] Result<DecodedOperation>
+decode_operation_with_digest(const std::string& name, const class InputValue& sources,
+                             const class InputValue& parameters, const class InputValue& outputs);
 [[nodiscard]] Result<OperationSelector> validate_selector(const Operation& operation,
                                                           const class InputValue& selector);
 [[nodiscard]] Result<std::monostate> validate_operation_result(const Operation& operation,

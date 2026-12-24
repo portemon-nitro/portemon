@@ -140,6 +140,14 @@ function ProductionSession:_committed(ref)
   if self.plan:hasAdoptedResult(ref) then
     return true
   end
+  -- Presence only: readiness polls must not decode and copy the
+  -- full metadata projection into Lua for every root. Adoption
+  -- into the plan still happens on the settlement and discovery
+  -- paths that call _adopt directly; the store refuses a second
+  -- result for the same job, so no conflict check is lost here.
+  if type(self.session.committed) == "function" then
+    return self.session:committed(ref) == true
+  end
   return self:_adopt(ref)
 end
 

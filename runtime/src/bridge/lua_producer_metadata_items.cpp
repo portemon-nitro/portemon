@@ -12,8 +12,7 @@ void push_pokemon_care_catalog_metadata(lua_State* state,
                                         const producer::PokemonCareCatalogResult& care) {
     lua_createtable(state, 0, 1);
     const int result = lua_gettop(state);
-    push_literal_value(state, care.catalog);
-    lua_setfield(state, result, "catalog");
+    set_field(state, result, "catalog", care.catalog);
     return;
 }
 

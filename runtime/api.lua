@@ -158,7 +158,6 @@ function inspectionTicket:take() end
 ---@class PortemonRuntimeError
 ---@field code string
 ---@field message string
----@field context string|nil
 
 ---@class PortemonRuntimeScopeRoots
 ---@field name string
@@ -230,6 +229,10 @@ function session:request(plan, urgency) end
 function session:observe(ticket) end
 
 ---@param jobRef PortemonRuntimeJobRef
+---@return boolean committed
+function session:committed(jobRef) end
+
+---@param jobRef PortemonRuntimeJobRef
 ---@return PortemonRuntimeLookup result
 function session:lookup(jobRef) end
 
@@ -285,7 +288,6 @@ function runtimeData:materialize() end
 ---@field method 0|8
 ---@field body love.Data
 ---@field unsignedCrc32 integer
----@field compressedSha256 string
 
 ---@class PortemonRuntimeStore
 local store = {}

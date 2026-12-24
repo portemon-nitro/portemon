@@ -51,6 +51,10 @@ struct OperationExecutionContext final {
 Error invalid(const char* context);
 std::uint16_t u16(std::span<const std::byte> bytes, std::size_t offset);
 std::uint32_t u32(std::span<const std::byte> bytes, std::size_t offset);
+// One confined relative-path walk: no leading/trailing separator, no
+// backslash, and no empty, `.` or `..` segment. Callers add their root
+// rule (generated roots for outputs, none for ROM files) on top.
+bool valid_relative_path(std::string_view path) noexcept;
 bool valid_rom_file_path(std::string_view path) noexcept;
 bool valid_generated_file_path(std::string_view path) noexcept;
 bool valid_profile_generated_file_path(std::string_view path) noexcept;
@@ -99,7 +103,18 @@ bool input_string_array(const InputValue* value, std::vector<std::string>& outpu
 bool input_source_path(const InputValue* value, std::string& output);
 bool input_archive_source(const InputValue* value, ItemsArchiveSource& output);
 const MonCatalogKey* mon_key(const std::vector<MonCatalogKey>& keys, std::uint32_t native_id);
-void hash_raster_layer(codec::Sha256& context, const RasterLayer& layer);
+// Canonical hash of one decoded input tree (framework-01): type tag,
+// entry count, sorted keys, then values; byte owners by content. This
+// replaces the per-operation hand-written hash_* field lists.
+void hash_input_value(codec::Sha256& context, const InputValue& value);
+[[nodiscard]] std::string operation_input_digest(std::string_view name, const InputValue& sources,
+                                                 const InputValue& parameters,
+                                                 const InputValue& outputs);
+// Zero-copy view of one NARC member over the pinned cartridge bytes,
+// located through the cached rom::inspect_narc directory. The caller
+// must keep the SourceOwner alive while the span is in use.
+[[nodiscard]] Result<std::span<const std::byte>>
+narc_member_view(const rom::SourceOwner& source, const std::string& path, std::uint32_t member_id);
 Result<std::vector<std::vector<std::byte>>> parse_narc_members(std::span<const std::byte> bytes);
 Result<std::monostate> validate_sdat_file_closure(std::span<const std::byte> bytes);
 LiteralValue literal_string(std::string value);

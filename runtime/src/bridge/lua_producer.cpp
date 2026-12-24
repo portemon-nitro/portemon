@@ -4,9 +4,11 @@
 #include "runtime/src/bridge/runtime_data.hpp"
 
 #include "runtime/src/bridge/host_io.hpp"
+#include "runtime/src/bridge/lua_call.hpp"
 #include "runtime/src/bridge/lua_value.hpp"
 #include "runtime/src/producer/input_value.hpp"
 #include "runtime/src/producer/producer.hpp"
+#include "runtime/src/producer/request_decode.hpp"
 
 #include "common/Module.h"
 #include "common/runtime.h"
@@ -146,6 +148,11 @@ Result<SourceArgument> read_source_argument(lua_State* state, int index) {
             Error{ErrorCode::invalid_input, "source locator metatables are unsupported"});
     }
     raw_get_field(state, locator, "file");
+    if (!is_love_object(state, -1)) {
+        lua_pop(state, 2);
+        return Result<SourceArgument>::failure(
+            Error{ErrorCode::invalid_input, "source file is not a LÖVE File object"});
+    }
     auto* file = love::filesystem::luax_checkfile(state, -1);
     lua_pop(state, 2);
 
@@ -267,704 +274,6 @@ Result<std::uint64_t> integer_field(const producer::InputValue& value, std::stri
     return Result<std::uint64_t>::success(static_cast<std::uint64_t>(item->as_number()));
 }
 
-bool plain_data_shape(const producer::InputValue& value) {
-    if (!value.is_table())
-        return !value.is_bytes();
-    const auto& table = value.as_table();
-    const bool numeric =
-        !table.keys.empty() && std::holds_alternative<std::int64_t>(table.keys.front());
-    for (std::size_t index = 0; index < table.keys.size(); ++index) {
-        if (std::holds_alternative<std::int64_t>(table.keys[index]) != numeric)
-            return false;
-        if (numeric && (std::get<std::int64_t>(table.keys[index]) <= 0 ||
-                        static_cast<std::uint64_t>(std::get<std::int64_t>(table.keys[index])) >
-                            table.keys.size()))
-            return false;
-        if (!plain_data_shape(table.values[index]))
-            return false;
-    }
-    return true;
-}
-
-Result<producer::Profile>
-decode_profile(const producer::InputValue& value,
-               const std::shared_ptr<storage::ByteAccounting>& accounting) {
-    if (!exact_fields(value, {"versionId", "romSha1", "luaDigest", "assetContract", "families"}))
-        return Result<producer::Profile>::failure(
-            Error{ErrorCode::invalid_input, "profile has unknown or missing fields"});
-    auto version = string_field(value, "versionId");
-    auto rom_sha1 = string_field(value, "romSha1");
-    auto lua_digest = string_field(value, "luaDigest");
-    const auto* contract = field(value, "assetContract");
-    const auto* families = field(value, "families");
-    if (!version || !rom_sha1 || !lua_digest || contract == nullptr ||
-        !exact_fields(*contract, {"revision", "scriptApi", "sourceDigest", "definitions"}) ||
-        families == nullptr || !families->is_table()) {
-        return Result<producer::Profile>::failure(
-            Error{ErrorCode::invalid_input, "profile fields are incomplete"});
-    }
-    auto revision = integer_field(*contract, "revision");
-    auto script_api = integer_field(*contract, "scriptApi");
-    auto source_digest = string_field(*contract, "sourceDigest");
-    const auto* definitions = field(*contract, "definitions");
-    if (!revision || !script_api || !source_digest || definitions == nullptr ||
-        !plain_data_shape(*definitions)) {
-        return Result<producer::Profile>::failure(
-            Error{ErrorCode::invalid_input, "asset contract fields are incomplete"});
-    }
-    auto literal = producer::decode_plain_literal(*definitions);
-    if (!literal)
-        return Result<producer::Profile>::failure(literal.error());
-
-    std::vector<std::pair<std::int64_t, const producer::InputValue*>> family_values;
-    const auto& family_table = families->as_table();
-    family_values.reserve(family_table.keys.size());
-    for (std::size_t index = 0; index < family_table.keys.size(); ++index) {
-        const auto* array_index = std::get_if<std::int64_t>(&family_table.keys[index]);
-        if (array_index == nullptr || *array_index <= 0)
-            return Result<producer::Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile families must be a sequence"});
-        family_values.emplace_back(*array_index, &family_table.values[index]);
-    }
-    std::sort(family_values.begin(), family_values.end(),
-              [](const auto& left, const auto& right) { return left.first < right.first; });
-    std::vector<producer::Family> decoded_families;
-    decoded_families.reserve(family_values.size());
-    for (std::size_t index = 0; index < family_values.size(); ++index) {
-        const auto& [array_index, family] = family_values[index];
-        if (array_index != static_cast<std::int64_t>(index + 1))
-            return Result<producer::Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile families contain a sequence gap"});
-        if (!exact_fields(*family,
-                          {"name", "operation", "sources", "parameters", "outputs", "size"}))
-            return Result<producer::Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile family has unknown or missing fields"});
-        auto name = string_field(*family, "name");
-        auto operation_name = string_field(*family, "operation");
-        auto size_name = string_field(*family, "size");
-        const auto* sources = field(*family, "sources");
-        const auto* parameters = field(*family, "parameters");
-        const auto* outputs = field(*family, "outputs");
-        if (!name || !operation_name || !size_name || sources == nullptr || parameters == nullptr ||
-            outputs == nullptr) {
-            return Result<producer::Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile family fields are incomplete"});
-        }
-        Result<producer::Operation> operation = Result<producer::Operation>::failure(
-            Error{ErrorCode::invalid_input, "profile operation input is invalid"});
-        if (operation_name.value() == "emit.bytes" && sources->is_table()) {
-            const auto* source_bytes = field(*sources, "bytes");
-            if (source_bytes != nullptr && source_bytes->is_string()) {
-                if (!exact_fields(*sources, {"bytes"}))
-                    return Result<producer::Profile>::failure(
-                        Error{ErrorCode::invalid_input, "emit.bytes sources have extra fields"});
-                const std::string& text = source_bytes->as_string();
-                auto builder = storage::BufferBuilder::create(text.size(), accounting,
-                                                              storage::ByteCategory::prepared);
-                if (!builder)
-                    return Result<producer::Profile>::failure(builder.error());
-                auto appended = builder.value().append(std::as_bytes(std::span(text)));
-                if (!appended)
-                    return Result<producer::Profile>::failure(appended.error());
-                auto sealed = std::move(builder).value().seal();
-                if (!sealed)
-                    return Result<producer::Profile>::failure(sealed.error());
-                auto bytes = producer::InputValue::bytes(std::move(sealed).value());
-                if (!bytes)
-                    return Result<producer::Profile>::failure(bytes.error());
-                std::vector<producer::InputKey> keys;
-                keys.emplace_back(std::string("bytes"));
-                std::vector<producer::InputValue> values;
-                values.push_back(std::move(bytes).value());
-                auto rebuilt = producer::InputValue::table(std::move(keys), std::move(values));
-                if (!rebuilt)
-                    return Result<producer::Profile>::failure(rebuilt.error());
-                operation = producer::decode_operation(operation_name.value(), rebuilt.value(),
-                                                       *parameters, *outputs);
-            } else if (source_bytes != nullptr && source_bytes->is_bytes()) {
-                if (!source_bytes->as_bytes()->ensure_charge(accounting,
-                                                             storage::ByteCategory::prepared)) {
-                    return Result<producer::Profile>::failure(
-                        Error{ErrorCode::overflow, "input byte accounting overflow"});
-                }
-                operation = producer::decode_operation(operation_name.value(), *sources,
-                                                       *parameters, *outputs);
-            } else {
-                operation = producer::decode_operation(operation_name.value(), *sources,
-                                                       *parameters, *outputs);
-            }
-        } else {
-            operation =
-                producer::decode_operation(operation_name.value(), *sources, *parameters, *outputs);
-        }
-        if (!operation)
-            return Result<producer::Profile>::failure(operation.error());
-        producer::JobSize size = producer::JobSize::normal;
-        if (size_name.value() == "heavy")
-            size = producer::JobSize::heavy;
-        else if (size_name.value() == "jumbo")
-            size = producer::JobSize::jumbo;
-        else if (size_name.value() != "normal")
-            return Result<producer::Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile family size is invalid"});
-        decoded_families.push_back(
-            producer::Family{name.value(), std::move(operation).value(), size});
-    }
-    return Result<producer::Profile>::success(producer::Profile{
-        std::move(version).value(), std::move(rom_sha1).value(), std::move(lua_digest).value(),
-        producer::AssetContract{revision.value(), script_api.value(),
-                                std::move(source_digest).value(), std::move(literal).value()},
-        std::move(decoded_families)});
-}
-
-// Canonical identity for selector shapes no operation-specific legacy key
-// enumerates. Sorted, length-framed, typed encoding: equal selector tables
-// produce equal keys regardless of Lua construction order, so an arbitrary
-// Lua-named family needs no native case. Operation-level selector
-// validation (decode/validate_selector) remains the admission authority.
-bool append_canonical_selector(std::string& output, const producer::InputValue& value,
-                               std::size_t depth) {
-    if (depth > 16U)
-        return false;
-    if (value.is_boolean()) {
-        output += value.as_boolean() ? "b1;" : "b0;";
-        return true;
-    }
-    if (value.is_number()) {
-        const double number = value.as_number();
-        if (!std::isfinite(number))
-            return false;
-        if (std::trunc(number) == number && number >= -9223372036854775808.0 &&
-            number < 9223372036854775808.0) {
-            output += "i" + std::to_string(static_cast<std::int64_t>(number)) + ";";
-        } else {
-            std::uint64_t bits = 0;
-            std::memcpy(&bits, &number, sizeof(bits));
-            output += "d" + std::to_string(bits) + ";";
-        }
-        return true;
-    }
-    if (value.is_string()) {
-        output += "s" + std::to_string(value.as_string().size()) + ":" + value.as_string() + ";";
-        return true;
-    }
-    if (!value.is_table())
-        return false;
-    const auto& table = value.as_table();
-    std::vector<std::size_t> order(table.keys.size());
-    for (std::size_t index = 0; index < order.size(); ++index)
-        order[index] = index;
-    std::sort(order.begin(), order.end(), [&table](std::size_t left, std::size_t right) {
-        const auto& left_key = table.keys[left];
-        const auto& right_key = table.keys[right];
-        if (left_key.index() != right_key.index())
-            return left_key.index() < right_key.index();
-        if (std::holds_alternative<std::string>(left_key))
-            return std::get<std::string>(left_key) < std::get<std::string>(right_key);
-        return std::get<std::int64_t>(left_key) < std::get<std::int64_t>(right_key);
-    });
-    output += "t{";
-    for (const std::size_t index : order) {
-        const auto& key = table.keys[index];
-        if (std::holds_alternative<std::string>(key))
-            output += "s" + std::to_string(std::get<std::string>(key).size()) + ":" +
-                      std::get<std::string>(key) + "=";
-        else
-            output += "i" + std::to_string(std::get<std::int64_t>(key)) + "=";
-        if (!append_canonical_selector(output, table.values[index], depth + 1U))
-            return false;
-    }
-    output += "}";
-    return true;
-}
-
-Result<producer::JobRef> decode_job_ref_fields(const producer::InputValue& value) {
-    auto family = string_field(value, "family");
-    const auto* selector = field(value, "selector");
-    if (!family || selector == nullptr || !selector->is_table()) {
-        return Result<producer::JobRef>::failure(
-            Error{ErrorCode::invalid_input, "emission job reference is invalid"});
-    }
-    std::string selector_key;
-    if (!selector->as_table().keys.empty()) {
-        if (exact_fields(*selector, {"matrixMemberId", "index"})) {
-            const auto* matrix_member = field(*selector, "matrixMemberId");
-            const auto* index = field(*selector, "index");
-            if (matrix_member == nullptr || index == nullptr || !matrix_member->is_number() ||
-                !index->is_number())
-                return Result<producer::JobRef>::failure(Error{
-                    ErrorCode::invalid_input, "field-cell selector must contain integer IDs"});
-            const double matrix_value = matrix_member->as_number();
-            const double cell_value = index->as_number();
-            constexpr double max_u32 =
-                static_cast<double>(std::numeric_limits<std::uint32_t>::max());
-            if (matrix_value < 0 || matrix_value > max_u32 ||
-                std::trunc(matrix_value) != matrix_value || cell_value < 0 ||
-                cell_value > max_u32 || std::trunc(cell_value) != cell_value)
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "field-cell selector IDs are out of range"});
-            selector_key = "cell:" + std::to_string(static_cast<std::uint32_t>(matrix_value)) +
-                           ":" + std::to_string(static_cast<std::uint32_t>(cell_value));
-        } else if (exact_fields(*selector, {"mapId"})) {
-            const auto* map_id = field(*selector, "mapId");
-            if (map_id == nullptr || !map_id->is_number())
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "map selector must contain an integer ID"});
-            const double map_value = map_id->as_number();
-            constexpr double max_u32 =
-                static_cast<double>(std::numeric_limits<std::uint32_t>::max());
-            if (map_value < 0 || map_value > max_u32 || std::trunc(map_value) != map_value)
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "map selector ID is out of range"});
-            selector_key = "map:" + std::to_string(static_cast<std::uint32_t>(map_value));
-        } else if (exact_fields(*selector, {"bankId"})) {
-            const auto* bank_id = field(*selector, "bankId");
-            if (bank_id == nullptr || !bank_id->is_number())
-                return Result<producer::JobRef>::failure(Error{
-                    ErrorCode::invalid_input, "message-bank selector must contain an integer ID"});
-            const double bank_value = bank_id->as_number();
-            constexpr double max_u32 =
-                static_cast<double>(std::numeric_limits<std::uint32_t>::max());
-            if (bank_value < 0 || bank_value > max_u32 || std::trunc(bank_value) != bank_value)
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "message-bank selector ID is out of range"});
-            const std::string_view prefix =
-                family.value() == "audio-bank" ? "audio-bank:" : "message-bank:";
-            selector_key =
-                std::string(prefix) + std::to_string(static_cast<std::uint32_t>(bank_value));
-        } else if ((family.value() == "mon-icon-visual" ||
-                    family.value() == "pokewalker.icon-fingerprint") &&
-                   exact_fields(*selector, {"naix", "palette"})) {
-            const auto* naix = field(*selector, "naix");
-            const auto* palette = field(*selector, "palette");
-            if (naix == nullptr || palette == nullptr || !naix->is_number() ||
-                !palette->is_number())
-                return Result<producer::JobRef>::failure(Error{
-                    ErrorCode::invalid_input, "mon icon-visual selector must contain integer IDs"});
-            const double naix_value = naix->as_number();
-            const double palette_value = palette->as_number();
-            constexpr double max_u32 =
-                static_cast<double>(std::numeric_limits<std::uint32_t>::max());
-            if (naix_value < 0 || naix_value > max_u32 || std::trunc(naix_value) != naix_value ||
-                palette_value < 0 || palette_value > max_u32 ||
-                std::trunc(palette_value) != palette_value)
-                return Result<producer::JobRef>::failure(Error{
-                    ErrorCode::invalid_input, "mon icon-visual selector IDs are out of range"});
-            selector_key = std::string(family.value()) + ":" +
-                           std::to_string(static_cast<std::uint32_t>(naix_value)) + ":" +
-                           std::to_string(static_cast<std::uint32_t>(palette_value));
-        } else if (family.value().starts_with("pokedex.spinda-") &&
-                   exact_fields(*selector, {"archiveId", "characterMemberId", "paletteMemberId"})) {
-            const auto* archive_id = field(*selector, "archiveId");
-            const auto* character_member = field(*selector, "characterMemberId");
-            const auto* palette_member = field(*selector, "paletteMemberId");
-            if (archive_id == nullptr || character_member == nullptr || palette_member == nullptr ||
-                !archive_id->is_number() || !character_member->is_number() ||
-                !palette_member->is_number())
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input,
-                          "mon indexed-portrait selector must contain integer IDs"});
-            const double archive_value = archive_id->as_number();
-            const double character_value = character_member->as_number();
-            const double palette_value = palette_member->as_number();
-            constexpr double max_u32 =
-                static_cast<double>(std::numeric_limits<std::uint32_t>::max());
-            if (archive_value < 0 || archive_value > max_u32 ||
-                std::trunc(archive_value) != archive_value || character_value < 0 ||
-                character_value > max_u32 || std::trunc(character_value) != character_value ||
-                palette_value < 0 || palette_value > max_u32 ||
-                std::trunc(palette_value) != palette_value)
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input,
-                          "mon indexed-portrait selector IDs are out of range"});
-            selector_key = family.value() + ":" +
-                           std::to_string(static_cast<std::uint32_t>(archive_value)) + ":" +
-                           std::to_string(static_cast<std::uint32_t>(character_value)) + ":" +
-                           std::to_string(static_cast<std::uint32_t>(palette_value));
-        } else if (family.value() == "mon-portrait-visual" &&
-                   exact_fields(*selector, {"archiveId", "characterMemberId", "paletteMemberId"})) {
-            const auto* archive_id = field(*selector, "archiveId");
-            const auto* character_member = field(*selector, "characterMemberId");
-            const auto* palette_member = field(*selector, "paletteMemberId");
-            if (archive_id == nullptr || character_member == nullptr || palette_member == nullptr ||
-                !archive_id->is_number() || !character_member->is_number() ||
-                !palette_member->is_number())
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input,
-                          "mon portrait-visual selector must contain integer IDs"});
-            const double archive_value = archive_id->as_number();
-            const double character_value = character_member->as_number();
-            const double palette_value = palette_member->as_number();
-            constexpr double max_u32 =
-                static_cast<double>(std::numeric_limits<std::uint32_t>::max());
-            if (archive_value < 0 || archive_value > max_u32 ||
-                std::trunc(archive_value) != archive_value || character_value < 0 ||
-                character_value > max_u32 || std::trunc(character_value) != character_value ||
-                palette_value < 0 || palette_value > max_u32 ||
-                std::trunc(palette_value) != palette_value)
-                return Result<producer::JobRef>::failure(Error{
-                    ErrorCode::invalid_input, "mon portrait-visual selector IDs are out of range"});
-            selector_key =
-                "mon-portrait-visual:" + std::to_string(static_cast<std::uint32_t>(archive_value)) +
-                ":" + std::to_string(static_cast<std::uint32_t>(character_value)) + ":" +
-                std::to_string(static_cast<std::uint32_t>(palette_value));
-        } else if ((family.value() == "mon-icon-page" || family.value() == "mon-portrait-page" ||
-                    family.value() == "mon-icon-page.pack" ||
-                    family.value() == "mon-portrait-page.pack") &&
-                   exact_fields(*selector, {"pageId"})) {
-            const auto* page_id = field(*selector, "pageId");
-            if (page_id == nullptr || !page_id->is_number())
-                return Result<producer::JobRef>::failure(Error{
-                    ErrorCode::invalid_input, "mon icon-page selector must contain an integer ID"});
-            const double page_value = page_id->as_number();
-            constexpr double max_u32 =
-                static_cast<double>(std::numeric_limits<std::uint32_t>::max());
-            if (page_value < 0 || page_value > max_u32 || std::trunc(page_value) != page_value)
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "mon icon-page selector ID is out of range"});
-            selector_key = std::string(family.value()) + ":" +
-                           std::to_string(static_cast<std::uint32_t>(page_value));
-        } else if (family.value() == "battle-trainer-picture" &&
-                   exact_fields(*selector, {"side", "classKey"})) {
-            const auto* side = field(*selector, "side");
-            const auto* class_key = field(*selector, "classKey");
-            if (side == nullptr || class_key == nullptr || !side->is_string() ||
-                !class_key->is_string() ||
-                (side->as_string() != "front" && side->as_string() != "back") ||
-                class_key->as_string().empty() || class_key->as_string().size() > 64U ||
-                class_key->as_string().front() < 'A' || class_key->as_string().front() > 'Z' ||
-                !std::all_of(class_key->as_string().begin(), class_key->as_string().end(),
-                             [](char character) {
-                                 return (character >= 'A' && character <= 'Z') ||
-                                        (character >= '0' && character <= '9') || character == '_';
-                             }))
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "trainer picture selector is invalid"});
-            selector_key =
-                "battle-trainer-picture:" + side->as_string() + ":" + class_key->as_string();
-        } else if (family.value() == "battle-ball" && exact_fields(*selector, {"itemKey"})) {
-            const auto* item_key = field(*selector, "itemKey");
-            if (item_key == nullptr || !item_key->is_string() || item_key->as_string().empty() ||
-                item_key->as_string().size() > 64U || item_key->as_string().front() < 'A' ||
-                item_key->as_string().front() > 'Z' ||
-                !std::all_of(item_key->as_string().begin(), item_key->as_string().end(),
-                             [](char character) {
-                                 return (character >= 'A' && character <= 'Z') ||
-                                        (character >= '0' && character <= '9') || character == '_';
-                             }))
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "ball selector is invalid"});
-            selector_key = "battle-ball:" + item_key->as_string();
-        } else if ((family.value() == "battle-scene" || family.value() == "battle-scene.program") &&
-                   exact_fields(*selector, {"sceneKey"})) {
-            const auto* scene_key = field(*selector, "sceneKey");
-            if (scene_key == nullptr || !scene_key->is_string() || scene_key->as_string().empty() ||
-                scene_key->as_string().size() > 128U ||
-                scene_key->as_string().find(':') != std::string::npos ||
-                scene_key->as_string().find('/') == std::string::npos)
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "battle scene selector is invalid"});
-            selector_key = std::string(family.value()) + ":" + scene_key->as_string();
-        } else if ((family.value() == "battle-effect" ||
-                    family.value() == "battle-effect.program") &&
-                   exact_fields(*selector, {"effectKey"})) {
-            const auto* effect_key = field(*selector, "effectKey");
-            if (effect_key == nullptr || !effect_key->is_string() ||
-                effect_key->as_string().empty() || effect_key->as_string().size() > 128U ||
-                effect_key->as_string().find('/') != std::string::npos ||
-                effect_key->as_string().find(':') != std::string::npos)
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "battle effect selector is invalid"});
-            selector_key = std::string(family.value()) + ":" + effect_key->as_string();
-        } else if (family.value() == "opening-scene" && exact_fields(*selector, {"sceneNumber"})) {
-            const auto* scene_number = field(*selector, "sceneNumber");
-            if (scene_number == nullptr || !scene_number->is_number())
-                return Result<producer::JobRef>::failure(Error{
-                    ErrorCode::invalid_input, "opening scene selector must contain an integer ID"});
-            const double scene_value = scene_number->as_number();
-            if (scene_value < 1 || scene_value > 5 || std::trunc(scene_value) != scene_value)
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "opening scene selector is out of range"});
-            selector_key =
-                "opening-scene:" + std::to_string(static_cast<std::uint32_t>(scene_value));
-        } else if (family.value() == "script-member" && exact_fields(*selector, {"memberId"})) {
-            const auto* member_id = field(*selector, "memberId");
-            if (member_id == nullptr || !member_id->is_number())
-                return Result<producer::JobRef>::failure(Error{
-                    ErrorCode::invalid_input, "script-member selector must contain an integer ID"});
-            const double member_value = member_id->as_number();
-            constexpr double max_u32 =
-                static_cast<double>(std::numeric_limits<std::uint32_t>::max());
-            if (member_value < 0 || member_value > max_u32 ||
-                std::trunc(member_value) != member_value)
-                return Result<producer::JobRef>::failure(
-                    Error{ErrorCode::invalid_input, "script-member selector ID is out of range"});
-            selector_key =
-                "script-member:" + std::to_string(static_cast<std::uint32_t>(member_value));
-        } else {
-            std::string canonical = "generic:";
-            if (!append_canonical_selector(canonical, *selector, 0U))
-                return Result<producer::JobRef>::failure(Error{
-                    ErrorCode::invalid_input, "job selector cannot be identified canonically"});
-            selector_key = std::move(canonical);
-        }
-    }
-    return Result<producer::JobRef>::success(
-        producer::JobRef{family.value(), std::move(selector_key)});
-}
-
-Result<producer::JobRef> decode_job_ref(const producer::InputValue& value) {
-    if (!exact_fields(value, {"family", "selector"}))
-        return Result<producer::JobRef>::failure(Error{
-            ErrorCode::invalid_input, "emission job reference has unknown or missing fields"});
-    return decode_job_ref_fields(value);
-}
-
-Result<std::vector<producer::JobRef>> decode_job_refs(const producer::InputValue& value) {
-    if (!value.is_table())
-        return Result<std::vector<producer::JobRef>>::failure(
-            Error{ErrorCode::invalid_input, "job reference list must be a sequence"});
-    const auto& table = value.as_table();
-    std::vector<std::pair<std::int64_t, const producer::InputValue*>> ordered;
-    ordered.reserve(table.keys.size());
-    for (std::size_t index = 0; index < table.keys.size(); ++index) {
-        const auto* position = std::get_if<std::int64_t>(&table.keys[index]);
-        if (position == nullptr || *position <= 0)
-            return Result<std::vector<producer::JobRef>>::failure(
-                Error{ErrorCode::invalid_input, "job reference list must be a sequence"});
-        ordered.emplace_back(*position, &table.values[index]);
-    }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const auto& left, const auto& right) { return left.first < right.first; });
-    std::vector<producer::JobRef> result;
-    result.reserve(ordered.size());
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-        if (ordered[index].first != static_cast<std::int64_t>(index + 1))
-            return Result<std::vector<producer::JobRef>>::failure(
-                Error{ErrorCode::invalid_input, "job reference list contains a sequence gap"});
-        auto ref = decode_job_ref(*ordered[index].second);
-        if (!ref)
-            return Result<std::vector<producer::JobRef>>::failure(ref.error());
-        result.push_back(std::move(ref).value());
-    }
-    return Result<std::vector<producer::JobRef>>::success(std::move(result));
-}
-
-Result<producer::Restore> decode_restore(const producer::InputValue& value) {
-    if (!exact_fields(value, {"omit"}))
-        return Result<producer::Restore>::failure(
-            Error{ErrorCode::invalid_input, "restore has unknown or missing fields"});
-    const auto* omit = field(value, "omit");
-    if (omit == nullptr)
-        return Result<producer::Restore>::failure(
-            Error{ErrorCode::invalid_input, "restore omission list is missing"});
-    auto decoded = decode_job_refs(*omit);
-    if (!decoded)
-        return Result<producer::Restore>::failure(decoded.error());
-    return Result<producer::Restore>::success(producer::Restore{std::move(decoded).value()});
-}
-
-Result<producer::BundleFinalize> decode_finalize(const producer::InputValue& value) {
-    if (!exact_fields(value, {"records", "references"}))
-        return Result<producer::BundleFinalize>::failure(
-            Error{ErrorCode::invalid_input, "finalize payload has unknown or missing fields"});
-    const auto sequence = [](const producer::InputValue& table_value) {
-        using Ordered = std::vector<std::pair<std::int64_t, const producer::InputValue*>>;
-        Ordered ordered;
-        if (!table_value.is_table())
-            return Result<Ordered>::failure(
-                Error{ErrorCode::invalid_input, "finalize sequence is invalid"});
-        const auto& table = table_value.as_table();
-        ordered.reserve(table.keys.size());
-        for (std::size_t index = 0; index < table.keys.size(); ++index) {
-            const auto* position = std::get_if<std::int64_t>(&table.keys[index]);
-            if (position == nullptr || *position <= 0)
-                return Result<Ordered>::failure(
-                    Error{ErrorCode::invalid_input, "finalize sequence must be dense"});
-            ordered.emplace_back(*position, &table.values[index]);
-        }
-        std::sort(ordered.begin(), ordered.end(),
-                  [](const auto& left, const auto& right) { return left.first < right.first; });
-        for (std::size_t index = 0; index < ordered.size(); ++index) {
-            if (ordered[index].first != static_cast<std::int64_t>(index + 1))
-                return Result<Ordered>::failure(
-                    Error{ErrorCode::invalid_input, "finalize sequence must be dense"});
-        }
-        return Result<Ordered>::success(std::move(ordered));
-    };
-    const auto* records_value = field(value, "records");
-    const auto* references_value = field(value, "references");
-    if (records_value == nullptr || references_value == nullptr)
-        return Result<producer::BundleFinalize>::failure(
-            Error{ErrorCode::invalid_input, "finalize payload is incomplete"});
-    auto records = sequence(*records_value);
-    if (!records)
-        return Result<producer::BundleFinalize>::failure(records.error());
-    producer::BundleFinalize finalize;
-    for (const auto& [_, record_value] : records.value()) {
-        if (!exact_fields(*record_value, {"role", "kind", "value"}))
-            return Result<producer::BundleFinalize>::failure(
-                Error{ErrorCode::invalid_input, "finalize record fields are invalid"});
-        const auto* role = field(*record_value, "role");
-        const auto* kind = field(*record_value, "kind");
-        const auto* payload = field(*record_value, "value");
-        if (role == nullptr || kind == nullptr || payload == nullptr || !role->is_string() ||
-            role->as_string().empty() || !kind->is_string())
-            return Result<producer::BundleFinalize>::failure(
-                Error{ErrorCode::invalid_input, "finalize record fields are invalid"});
-        producer::BundleRecord record;
-        record.role = role->as_string();
-        if (kind->as_string() == "lua") {
-            auto literal = producer::decode_literal(*payload);
-            if (!literal)
-                return Result<producer::BundleFinalize>::failure(literal.error());
-            record.literal = std::move(literal).value();
-        } else if (kind->as_string() == "bytes") {
-            record.bytes_kind = true;
-            if (payload->is_bytes()) {
-                record.bytes = payload->as_bytes();
-            } else if (payload->is_string()) {
-                const std::string& text = payload->as_string();
-                auto builder = storage::BufferBuilder::create(text.size());
-                if (!builder)
-                    return Result<producer::BundleFinalize>::failure(builder.error());
-                auto appended = builder.value().append(std::as_bytes(std::span(text)));
-                if (!appended)
-                    return Result<producer::BundleFinalize>::failure(appended.error());
-                auto sealed = std::move(builder).value().seal();
-                if (!sealed)
-                    return Result<producer::BundleFinalize>::failure(sealed.error());
-                record.bytes = std::move(sealed).value();
-            } else {
-                return Result<producer::BundleFinalize>::failure(
-                    Error{ErrorCode::invalid_input, "finalize bytes record is invalid"});
-            }
-        } else {
-            return Result<producer::BundleFinalize>::failure(
-                Error{ErrorCode::invalid_input, "finalize record kind is invalid"});
-        }
-        finalize.records.push_back(std::move(record));
-    }
-    auto references = sequence(*references_value);
-    if (!references)
-        return Result<producer::BundleFinalize>::failure(references.error());
-    for (const auto& [_, reference_value] : references.value()) {
-        if (!reference_value->is_string())
-            return Result<producer::BundleFinalize>::failure(
-                Error{ErrorCode::invalid_input, "finalize reference is invalid"});
-        finalize.references.push_back(reference_value->as_string());
-    }
-    return Result<producer::BundleFinalize>::success(std::move(finalize));
-}
-
-Result<producer::RequestPlan> decode_request_plan(const producer::InputValue& value) {
-    if (!exact_fields(value, {"roots", "jobs"}))
-        return Result<producer::RequestPlan>::failure(
-            Error{ErrorCode::invalid_input, "request plan has unknown or missing fields"});
-    const auto* roots = field(value, "roots");
-    const auto* jobs = field(value, "jobs");
-    if (roots == nullptr || jobs == nullptr || !jobs->is_table())
-        return Result<producer::RequestPlan>::failure(
-            Error{ErrorCode::invalid_input, "request plan is incomplete"});
-    auto decoded_roots = decode_job_refs(*roots);
-    if (!decoded_roots)
-        return Result<producer::RequestPlan>::failure(decoded_roots.error());
-    producer::RequestPlan plan;
-    plan.roots = std::move(decoded_roots).value();
-    const auto& table = jobs->as_table();
-    std::vector<std::pair<std::int64_t, const producer::InputValue*>> ordered;
-    ordered.reserve(table.keys.size());
-    for (std::size_t index = 0; index < table.keys.size(); ++index) {
-        const auto* position = std::get_if<std::int64_t>(&table.keys[index]);
-        if (position == nullptr || *position <= 0)
-            return Result<producer::RequestPlan>::failure(
-                Error{ErrorCode::invalid_input, "request jobs must be a sequence"});
-        ordered.emplace_back(*position, &table.values[index]);
-    }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const auto& left, const auto& right) { return left.first < right.first; });
-    plan.jobs.reserve(ordered.size());
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-        if (ordered[index].first != static_cast<std::int64_t>(index + 1))
-            return Result<producer::RequestPlan>::failure(
-                Error{ErrorCode::invalid_input, "request jobs contain a sequence gap"});
-        const auto& definition = *ordered[index].second;
-        const bool definition_fields =
-            exact_fields(definition, {"family", "selector", "depends"}) ||
-            exact_fields(definition, {"family", "selector", "depends", "finalize"});
-        if (!definition_fields)
-            return Result<producer::RequestPlan>::failure(
-                Error{ErrorCode::invalid_input, "request job has unknown or missing fields"});
-        auto ref = decode_job_ref_fields(definition);
-        const auto* depends = field(definition, "depends");
-        if (!ref || depends == nullptr)
-            return Result<producer::RequestPlan>::failure(
-                Error{ErrorCode::invalid_input, "request job definition is invalid"});
-        auto decoded_depends = decode_job_refs(*depends);
-        if (!decoded_depends)
-            return Result<producer::RequestPlan>::failure(decoded_depends.error());
-        producer::JobDefinition job_definition;
-        job_definition.ref = std::move(ref).value();
-        job_definition.depends = std::move(decoded_depends).value();
-        if (const auto* finalize_value = field(definition, "finalize"); finalize_value != nullptr) {
-            auto decoded_finalize = decode_finalize(*finalize_value);
-            if (!decoded_finalize)
-                return Result<producer::RequestPlan>::failure(decoded_finalize.error());
-            job_definition.finalize = std::move(decoded_finalize).value();
-        }
-        plan.jobs.push_back(std::move(job_definition));
-    }
-    return Result<producer::RequestPlan>::success(std::move(plan));
-}
-
-Result<producer::ScopePlan> decode_scope_plan(const producer::InputValue& value) {
-    if (!exact_fields(value, {"milestones", "complete"}))
-        return Result<producer::ScopePlan>::failure(
-            Error{ErrorCode::invalid_input, "scope plan has unknown or missing fields"});
-    const auto* milestones = field(value, "milestones");
-    const auto* complete = field(value, "complete");
-    if (milestones == nullptr || !milestones->is_table() || complete == nullptr)
-        return Result<producer::ScopePlan>::failure(
-            Error{ErrorCode::invalid_input, "scope plan is incomplete"});
-    auto complete_roots = decode_job_refs(*complete);
-    if (!complete_roots)
-        return Result<producer::ScopePlan>::failure(complete_roots.error());
-    std::vector<std::pair<std::int64_t, const producer::InputValue*>> ordered;
-    const auto& table = milestones->as_table();
-    ordered.reserve(table.keys.size());
-    for (std::size_t index = 0; index < table.keys.size(); ++index) {
-        const auto* position = std::get_if<std::int64_t>(&table.keys[index]);
-        if (position == nullptr || *position <= 0)
-            return Result<producer::ScopePlan>::failure(
-                Error{ErrorCode::invalid_input, "milestones must be a sequence"});
-        ordered.emplace_back(*position, &table.values[index]);
-    }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const auto& left, const auto& right) { return left.first < right.first; });
-    producer::ScopePlan result;
-    result.complete = std::move(complete_roots).value();
-    result.milestones.reserve(ordered.size());
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-        if (ordered[index].first != static_cast<std::int64_t>(index + 1))
-            return Result<producer::ScopePlan>::failure(
-                Error{ErrorCode::invalid_input, "milestones contain a sequence gap"});
-        if (!exact_fields(*ordered[index].second, {"name", "roots"}))
-            return Result<producer::ScopePlan>::failure(
-                Error{ErrorCode::invalid_input, "scope milestone has unknown or missing fields"});
-        auto name = string_field(*ordered[index].second, "name");
-        const auto* roots = field(*ordered[index].second, "roots");
-        if (!name || roots == nullptr)
-            return Result<producer::ScopePlan>::failure(
-                Error{ErrorCode::invalid_input, "scope milestone is incomplete"});
-        auto decoded_roots = decode_job_refs(*roots);
-        if (!decoded_roots)
-            return Result<producer::ScopePlan>::failure(decoded_roots.error());
-        result.milestones.push_back(
-            producer::ScopeRoots{std::move(name).value(), std::move(decoded_roots).value()});
-    }
-    return Result<producer::ScopePlan>::success(std::move(result));
-}
-
 ProducerUserdata* check_producer(lua_State* state, int index) {
     return static_cast<ProducerUserdata*>(luaL_checkudata(state, index, producer_metatable));
 }
@@ -1050,13 +359,11 @@ void push_error_field(lua_State* state, int table, const char* name,
                       const std::optional<Error>& error) {
     table = absolute_stack_index(state, table);
     if (error) {
-        lua_createtable(state, 0, 3);
+        lua_createtable(state, 0, 2);
         lua_pushstring(state, error_code_name(error->code));
         lua_setfield(state, -2, "code");
         lua_pushlstring(state, error->context.data(), error->context.size());
         lua_setfield(state, -2, "message");
-        lua_pushnil(state);
-        lua_setfield(state, -2, "context");
         lua_setfield(state, table, name);
     } else {
         lua_pushnil(state);
@@ -1064,242 +371,217 @@ void push_error_field(lua_State* state, int table, const char* name,
     }
 }
 
-void push_operation_metadata(lua_State* state,
-                             const std::shared_ptr<const producer::OperationResult>& metadata) {
-    if (metadata == nullptr || std::holds_alternative<std::monostate>(*metadata)) {
-        lua_pushnil(state);
-        return;
+// Metadata projection is a std::visit over an overload set: adding a
+// result type without a push overload fails to compile instead of
+// silently projecting nil. BundleDefinitionResult, FieldCellResult
+// and MonPortraitVisualResult intentionally project nil (Lua treats
+// nil metadata as "committed, no projection"); the explicit
+// overloads record that decision per type.
+void push_result_metadata(lua_State* state, const producer::SourceInventory& result) {
+    lua_producer_detail::push_source_inventory_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::FieldCellResult&) {
+    lua_pushnil(state);
+}
+void push_result_metadata(lua_State* state, const producer::AudioCatalogResult& result) {
+    lua_producer_detail::push_audio_catalog_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::MonCatalogResult& result) {
+    lua_producer_detail::push_mon_catalog_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::MonLayoutResult& result) {
+    lua_producer_detail::push_mon_layout_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::MonIconVisualResult& result) {
+    lua_producer_detail::push_mon_icon_visual_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::MonPortraitVisualResult&) {
+    lua_pushnil(state);
+}
+void push_result_metadata(lua_State* state, const producer::MonIndexedPortraitResult& result) {
+    lua_producer_detail::push_mon_indexed_portrait_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::MonFootprintAtlasResult& result) {
+    lua_producer_detail::push_mon_footprint_atlas_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::MonPagePackResult& result) {
+    lua_producer_detail::push_mon_page_pack_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::AudioSummaryResult& result) {
+    lua_producer_detail::push_audio_summary_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::ScriptMemberResult& result) {
+    lua_producer_detail::push_script_member_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::ScriptSummaryResult& result) {
+    lua_producer_detail::push_script_summary_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::BundleDefinitionResult&) {
+    lua_pushnil(state);
+}
+void push_result_metadata(lua_State* state, const producer::RasterComposeResult& result) {
+    lua_producer_detail::push_raster_compose_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::RasterMetricsResult& result) {
+    lua_producer_detail::push_raster_metrics_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dCellResult& result) {
+    lua_producer_detail::push_g2d_cell_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dCellBankResult& result) {
+    lua_producer_detail::push_g2d_cell_bank_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dArchiveScanResult& result) {
+    lua_producer_detail::push_g2d_archive_scan_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dTilesResult& result) {
+    lua_producer_detail::push_g2d_tiles_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dAnimationResult& result) {
+    lua_producer_detail::push_g2d_animation_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dPaletteResult& result) {
+    lua_producer_detail::push_g2d_palette_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::MessageEntriesResult& result) {
+    lua_producer_detail::push_message_entries_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::SourceFactsResult& result) {
+    lua_producer_detail::push_source_facts_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dAnimationMetadataResult& result) {
+    lua_producer_detail::push_g2d_animation_metadata_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dAnimationBankResult& result) {
+    lua_producer_detail::push_g2d_animation_bank_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::PhonebookResult& result) {
+    lua_producer_detail::push_phonebook_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::ResdatValidateResult& result) {
+    lua_producer_detail::push_resdat_validate_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::RasterPackResult& result) {
+    lua_producer_detail::push_raster_pack_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::ResdatFramesResult& result) {
+    lua_producer_detail::push_g2d_resdat_frames_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G3dModelResult& result) {
+    lua_producer_detail::push_g3d_model_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::PatternModelResult& result) {
+    lua_producer_detail::push_pattern_model_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::BuildingModelResult& result) {
+    lua_producer_detail::push_building_model_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::RasterIndexedHighlightsResult& result) {
+    lua_producer_detail::push_raster_indexed_highlights_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::SplParticlesResult& spl) {
+    lua_createtable(state, 0, 4);
+    const int result = lua_gettop(state);
+    set_field(state, result, "emitters", spl.emitters);
+    set_field(state, result, "textures", spl.textures);
+    lua_createtable(state, lua_array_length(spl.texture_paths.size()), 0);
+    for (std::size_t index = 0; index < spl.texture_paths.size(); ++index) {
+        lua_pushlstring(state, spl.texture_paths[index].data(), spl.texture_paths[index].size());
+        lua_rawseti(state, -2, lua_array_index(index));
     }
-    if (std::get_if<producer::BundleDefinitionResult>(metadata.get()) != nullptr) {
-        lua_pushnil(state);
-        return;
+    lua_setfield(state, result, "texturePaths");
+    lua_createtable(state, lua_array_length(spl.texture_sha1s.size()), 0);
+    for (std::size_t index = 0; index < spl.texture_sha1s.size(); ++index) {
+        lua_pushlstring(state, spl.texture_sha1s[index].data(), spl.texture_sha1s[index].size());
+        lua_rawseti(state, -2, lua_array_index(index));
     }
-    if (const auto* compose = std::get_if<producer::RasterComposeResult>(metadata.get())) {
-        lua_producer_detail::push_raster_compose_metadata(state, *compose);
-        return;
-    }
-    if (const auto* pack = std::get_if<producer::RasterPackResult>(metadata.get())) {
-        lua_producer_detail::push_raster_pack_metadata(state, *pack);
-        return;
-    }
-    if (const auto* metrics = std::get_if<producer::RasterMetricsResult>(metadata.get())) {
-        lua_producer_detail::push_raster_metrics_metadata(state, *metrics);
-        return;
-    }
-    if (const auto* cell = std::get_if<producer::G2dCellResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_cell_metadata(state, *cell);
-        return;
-    }
-    if (const auto* bank = std::get_if<producer::G2dCellBankResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_cell_bank_metadata(state, *bank);
-        return;
-    }
-    if (const auto* scan = std::get_if<producer::G2dArchiveScanResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_archive_scan_metadata(state, *scan);
-        return;
-    }
-    if (const auto* indexed = std::get_if<producer::MonIndexedPortraitResult>(metadata.get())) {
-        lua_producer_detail::push_mon_indexed_portrait_metadata(state, *indexed);
-        return;
-    }
-    if (const auto* atlas = std::get_if<producer::MonFootprintAtlasResult>(metadata.get())) {
-        lua_producer_detail::push_mon_footprint_atlas_metadata(state, *atlas);
-        return;
-    }
-    if (const auto* tiles = std::get_if<producer::G2dTilesResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_tiles_metadata(state, *tiles);
-        return;
-    }
-    if (const auto* animation = std::get_if<producer::G2dAnimationResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_animation_metadata(state, *animation);
-        return;
-    }
-    if (const auto* bank = std::get_if<producer::G2dAnimationBankResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_animation_bank_metadata(state, *bank);
-        return;
-    }
-    if (const auto* tracks = std::get_if<producer::PictureTracksResult>(metadata.get())) {
-        lua_producer_detail::push_picture_tracks_metadata(state, *tracks);
-        return;
-    }
-    if (const auto* phonebook = std::get_if<producer::PhonebookResult>(metadata.get())) {
-        lua_producer_detail::push_phonebook_metadata(state, *phonebook);
-        return;
-    }
-    if (const auto* resdat = std::get_if<producer::ResdatValidateResult>(metadata.get())) {
-        lua_producer_detail::push_resdat_validate_metadata(state, *resdat);
-        return;
-    }
-    if (const auto* palette = std::get_if<producer::G2dPaletteResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_palette_metadata(state, *palette);
-        return;
-    }
-    if (const auto* messages = std::get_if<producer::MessageEntriesResult>(metadata.get())) {
-        lua_producer_detail::push_message_entries_metadata(state, *messages);
-        return;
-    }
-    if (const auto* animation_metadata =
-            std::get_if<producer::G2dAnimationMetadataResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_animation_metadata_metadata(state, *animation_metadata);
-        return;
-    }
-    if (const auto* overlay = std::get_if<producer::OverlayWordsResult>(metadata.get())) {
-        lua_producer_detail::push_overlay_words_metadata(state, *overlay);
-        return;
-    }
-    if (const auto* font = std::get_if<producer::FieldFontResult>(metadata.get())) {
-        lua_producer_detail::push_field_font_metadata(state, *font);
-        return;
-    }
-    if (const auto* pokedex = std::get_if<producer::PokedexResult>(metadata.get())) {
-        lua_producer_detail::push_pokedex_metadata(state, *pokedex);
-        return;
-    }
-    if (const auto* spl = std::get_if<producer::SplParticlesResult>(metadata.get())) {
-        lua_createtable(state, 0, 4);
-        const int result = lua_gettop(state);
-        push_literal_value(state, spl->emitters);
-        lua_setfield(state, result, "emitters");
-        push_literal_value(state, spl->textures);
-        lua_setfield(state, result, "textures");
-        lua_createtable(state, lua_array_length(spl->texture_paths.size()), 0);
-        for (std::size_t index = 0; index < spl->texture_paths.size(); ++index) {
-            lua_pushlstring(state, spl->texture_paths[index].data(),
-                            spl->texture_paths[index].size());
-            lua_rawseti(state, -2, lua_array_index(index));
-        }
-        lua_setfield(state, result, "texturePaths");
-        lua_createtable(state, lua_array_length(spl->texture_sha1s.size()), 0);
-        for (std::size_t index = 0; index < spl->texture_sha1s.size(); ++index) {
-            lua_pushlstring(state, spl->texture_sha1s[index].data(),
-                            spl->texture_sha1s[index].size());
-            lua_rawseti(state, -2, lua_array_index(index));
-        }
-        lua_setfield(state, result, "textureSha1s");
-        return;
-    }
-    if (const auto* care = std::get_if<producer::PokemonCareCatalogResult>(metadata.get())) {
-        lua_producer_detail::push_pokemon_care_catalog_metadata(state, *care);
-        return;
-    }
-    if (const auto* battle_effect = std::get_if<producer::BattleEffectResult>(metadata.get())) {
-        lua_producer_detail::push_battle_effect_metadata(state, *battle_effect);
-        return;
-    }
-    if (const auto* battle_scene = std::get_if<producer::BattleSceneResult>(metadata.get())) {
-        lua_producer_detail::push_battle_scene_metadata(state, *battle_scene);
-        return;
-    }
-    if (const auto* catalog = std::get_if<producer::G2dCatalogResourcesResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_catalog_resources_metadata(state, *catalog);
-        return;
-    }
-    if (const auto* catalog = std::get_if<producer::G2dCatalogResourceResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_catalog_resource_metadata(state, *catalog);
-        return;
-    }
-    if (const auto* follower =
-            std::get_if<producer::FollowerInteractionsCatalogResult>(metadata.get())) {
-        lua_producer_detail::push_follower_interactions_catalog_metadata(state, *follower);
-        return;
-    }
-    if (const auto* actors = std::get_if<producer::FieldActorVisualsResult>(metadata.get())) {
-        lua_producer_detail::push_field_actor_visuals_metadata(state, *actors);
-        return;
-    }
-    if (const auto* loader = std::get_if<producer::FieldActorLoaderVisualsResult>(metadata.get())) {
-        lua_producer_detail::push_field_actor_loader_visuals_metadata(state, *loader);
-        return;
-    }
-    if (const auto* screen = std::get_if<producer::G2dScreenResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_screen_metadata(state, *screen);
-        return;
-    }
-    if (const auto* renders = std::get_if<producer::G2dScreenRendersResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_screen_renders_metadata(state, *renders);
-        return;
-    }
-    if (const auto* model = std::get_if<producer::G3dModelResult>(metadata.get())) {
-        lua_producer_detail::push_g3d_model_metadata(state, *model);
-        return;
-    }
-    if (const auto* pattern = std::get_if<producer::PatternModelResult>(metadata.get())) {
-        lua_producer_detail::push_pattern_model_metadata(state, *pattern);
-        return;
-    }
-    if (const auto* building = std::get_if<producer::BuildingModelResult>(metadata.get())) {
-        lua_producer_detail::push_building_model_metadata(state, *building);
-        return;
-    }
-    if (const auto* resdat = std::get_if<producer::ResdatFramesResult>(metadata.get())) {
-        lua_producer_detail::push_g2d_resdat_frames_metadata(state, *resdat);
-        return;
-    }
-    if (const auto* facts = std::get_if<producer::SourceFactsResult>(metadata.get())) {
-        lua_producer_detail::push_source_facts_metadata(state, *facts);
-        return;
-    }
-    if (const auto* highlights =
-            std::get_if<producer::RasterIndexedHighlightsResult>(metadata.get())) {
-        lua_producer_detail::push_raster_indexed_highlights_metadata(state, *highlights);
-        return;
-    }
-    const auto* inventory = std::get_if<producer::SourceInventory>(metadata.get());
-    if (const auto* member = std::get_if<producer::ScriptMemberResult>(metadata.get())) {
-        lua_producer_detail::push_script_member_metadata(state, *member);
-        return;
-    }
-    if (const auto* summary = std::get_if<producer::ScriptSummaryResult>(metadata.get())) {
-        lua_producer_detail::push_script_summary_metadata(state, *summary);
-        return;
-    }
-    if (const auto* catalog = std::get_if<producer::AudioCatalogResult>(metadata.get())) {
-        lua_producer_detail::push_audio_catalog_metadata(state, *catalog);
-        return;
-    }
-    if (const auto* layout = std::get_if<producer::MonLayoutResult>(metadata.get())) {
-        lua_producer_detail::push_mon_layout_metadata(state, *layout);
-        return;
-    }
-    if (const auto* pack = std::get_if<producer::MonPagePackResult>(metadata.get())) {
-        lua_producer_detail::push_mon_page_pack_metadata(state, *pack);
-        return;
-    }
-    if (const auto* catalog = std::get_if<producer::MonCatalogResult>(metadata.get())) {
-        lua_producer_detail::push_mon_catalog_metadata(state, *catalog);
-        return;
-    }
-    if (const auto* visual = std::get_if<producer::MonIconVisualResult>(metadata.get())) {
-        lua_producer_detail::push_mon_icon_visual_metadata(state, *visual);
-        return;
-    }
-    if (const auto* summary = std::get_if<producer::AudioSummaryResult>(metadata.get())) {
-        lua_producer_detail::push_audio_summary_metadata(state, *summary);
-        return;
-    }
-    if (inventory == nullptr) {
-        lua_pushnil(state);
-        return;
-    }
-    lua_producer_detail::push_source_inventory_metadata(state, *inventory);
+    lua_setfield(state, result, "textureSha1s");
+}
+void push_result_metadata(lua_State* state, const producer::PokemonCareCatalogResult& result) {
+    lua_producer_detail::push_pokemon_care_catalog_metadata(state, result);
+}
+void push_result_metadata(lua_State* state,
+                          const producer::FollowerInteractionsCatalogResult& result) {
+    lua_producer_detail::push_follower_interactions_catalog_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::FieldActorVisualsResult& result) {
+    lua_producer_detail::push_field_actor_visuals_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::FieldActorLoaderVisualsResult& result) {
+    lua_producer_detail::push_field_actor_loader_visuals_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dScreenResult& result) {
+    lua_producer_detail::push_g2d_screen_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dScreenRendersResult& result) {
+    lua_producer_detail::push_g2d_screen_renders_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::OverlayWordsResult& result) {
+    lua_producer_detail::push_overlay_words_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::FieldFontResult& result) {
+    lua_producer_detail::push_field_font_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::PictureTracksResult& result) {
+    lua_producer_detail::push_picture_tracks_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::PokedexResult& result) {
+    lua_producer_detail::push_pokedex_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dCatalogResourceResult& result) {
+    lua_producer_detail::push_g2d_catalog_resource_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::G2dCatalogResourcesResult& result) {
+    lua_producer_detail::push_g2d_catalog_resources_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::BattleSceneResult& result) {
+    lua_producer_detail::push_battle_scene_metadata(state, result);
+}
+void push_result_metadata(lua_State* state, const producer::BattleEffectResult& result) {
+    lua_producer_detail::push_battle_effect_metadata(state, result);
 }
 
-// Raise a Lua error from a non-owning frame: the message is copied
-// into a scratch buffer (C++ allocation failure here propagates to
-// guarded_dispatch, which reports from a fixed buffer), the buffer
-// is released, and only then does lua_error unwind - no owning
-// object is alive in this frame when Lua abandons it. Callers must
-// likewise destroy their holders before calling.
-int raise_message(lua_State* state, std::string message) {
+void push_result_metadata(lua_State* state, const std::monostate&) { lua_pushnil(state); }
+
+void push_operation_metadata(lua_State* state,
+                             const std::shared_ptr<const producer::OperationResult>& metadata) {
+    if (metadata == nullptr) {
+        lua_pushnil(state);
+        return;
+    }
+    std::visit([state](const auto& result) { push_result_metadata(state, result); }, *metadata);
+}
+
+// Raise a Lua error from a non-owning frame as the same
+// {code, message} table status objects carry. The message is copied
+// into a scratch buffer and the owning string released before
+// lua_error unwinds, so no owning object is alive in this frame
+// when Lua abandons it (structurally destructor-safe on every
+// platform, including no-unwind targets). Callers must likewise
+// destroy their holders before calling.
+int raise_error_table(lua_State* state, const char* code_name, std::string message) {
     auto scratch = std::make_unique<char[]>(message.size() + 1);
     std::memcpy(scratch.get(), message.data(), message.size());
     scratch[message.size()] = '\0';
     const std::size_t size = message.size();
     message.clear();
     message.shrink_to_fit();
+    lua_createtable(state, 0, 2);
+    lua_pushstring(state, code_name);
+    lua_setfield(state, -2, "code");
     lua_pushlstring(state, scratch.get(), size);
+    lua_setfield(state, -2, "message");
     scratch.reset();
     return lua_error(state);
+}
+
+int raise_error(lua_State* state, Error error) {
+    std::string code_name = error_code_name(error.code);
+    return raise_error_table(state, code_name.c_str(), std::move(error.context));
+}
+
+int raise_message(lua_State* state, std::string message) {
+    return raise_error_table(state, "INVALID_INPUT", std::move(message));
 }
 
 // Protected Lua emission: serialization runs under lua_pcall so an
@@ -1317,6 +599,8 @@ int emit_adapter(lua_State* state) {
     auto* context = static_cast<EmitContext*>(lua_touserdata(state, 1));
     try {
         return context->emit(state, context->data);
+    } catch (const std::bad_alloc&) {
+        fatal_allocation_failure();
     } catch (const std::exception& error) {
         context->failure = error.what();
     } catch (...) {
@@ -1371,7 +655,7 @@ int status_emit(lua_State* state, void* data) {
     lua_setfield(state, result, "failed");
     lua_createtable(state, 0, 7);
     const int identity = lua_gettop(state);
-    lua_pushinteger(state, current.identity.schema);
+    lua_pushinteger(state, static_cast<lua_Integer>(current.identity.schema));
     lua_setfield(state, identity, "schema");
     push_string_field(state, identity, "versionId", current.identity.version_id);
     push_string_field(state, identity, "romSha1", current.identity.rom_sha1);
@@ -1414,10 +698,20 @@ int status_emit(lua_State* state, void* data) {
 }
 
 int session_status(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
     EmitContext context{&status_emit, nullptr, {}, false};
     stage_protected_emit(state, context);
-    auto holder =
-        std::make_unique<producer::SessionStatus>(check_session(state, 1)->value->status());
+    auto holder = std::make_unique<producer::SessionStatus>(session->value->status());
+    // lua_Integer may be 32 bits: refuse a schema it cannot represent
+    // instead of narrowing silently.
+    if constexpr (sizeof(lua_Integer) < sizeof(std::uint32_t)) {
+        if (holder->identity.schema >
+            static_cast<std::uint32_t>(std::numeric_limits<lua_Integer>::max())) {
+            holder.reset();
+            lua_pop(state, 2);
+            return raise_message(state, "Lua integer cannot represent this schema counter");
+        }
+    }
     const int results = emit_holder_result(state, context, holder);
     if (results < 0)
         return raise_message(state, std::move(context.failure));
@@ -1477,26 +771,26 @@ int session_request(lua_State* state) {
     new (memory) TicketUserdata{};
     luaL_getmetatable(state, ticket_metatable);
     lua_setmetatable(state, -2);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto value = LuaReader::read(state, 2);
         if (!value) {
-            failure = value.error().context;
+            failure = value.error();
         } else {
-            auto plan = decode_request_plan(value.value());
+            auto plan = producer::decode_request_plan(value.value());
             if (!plan) {
-                failure = plan.error().context;
+                failure = plan.error();
             } else {
                 auto ticket = userdata->value->request(std::move(plan).value(), urgency);
                 if (!ticket)
-                    failure = ticket.error().context;
+                    failure = ticket.error();
                 else
                     static_cast<TicketUserdata*>(memory)->value = std::move(ticket).value();
             }
         }
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     return 1;
 }
 
@@ -1568,8 +862,24 @@ int lookup_emit(lua_State* state, void* data) {
     return 1;
 }
 
+int session_committed(lua_State* state) {
+    // Checked before any decode allocates (see session_lookup).
+    SessionUserdata* session = check_session(state, 1);
+    auto ref_value = LuaReader::read(state, 2);
+    if (!ref_value)
+        return raise_error(state, ref_value.error());
+    auto ref = producer::decode_job_ref(ref_value.value());
+    if (!ref)
+        return raise_error(state, ref.error());
+    lua_pushboolean(state, session->value->committed(ref.value()));
+    return 1;
+}
+
 int session_lookup(lua_State* state) {
-    std::optional<std::string> failure;
+    // Checked before any decode allocates: a wrong self raises here,
+    // while no owning object exists for the unwind to cross.
+    SessionUserdata* session = check_session(state, 1);
+    std::optional<Error> failure;
     std::unique_ptr<producer::LookupResult> holder;
     LookupEmitData emit_data{nullptr, nullptr};
     EmitContext context{&lookup_emit, &emit_data, {}, false};
@@ -1578,15 +888,15 @@ int session_lookup(lua_State* state) {
     {
         auto ref_value = LuaReader::read(state, 2);
         if (!ref_value) {
-            failure = ref_value.error().context;
+            failure = ref_value.error();
         } else {
-            auto ref = decode_job_ref(ref_value.value());
+            auto ref = producer::decode_job_ref(ref_value.value());
             if (!ref) {
-                failure = ref.error().context;
+                failure = ref.error();
             } else {
-                auto result = check_session(state, 1)->value->lookup(ref.value());
+                auto result = session->value->lookup(ref.value());
                 if (!result)
-                    failure = result.error().context;
+                    failure = result.error();
                 else
                     holder = std::make_unique<producer::LookupResult>(std::move(result).value());
             }
@@ -1594,7 +904,7 @@ int session_lookup(lua_State* state) {
     }
     if (failure) {
         lua_pop(state, 2);
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     }
     emit_data.result = holder.get();
     if (!run_protected_emit(state, context)) {
@@ -1605,7 +915,7 @@ int session_lookup(lua_State* state) {
 }
 
 int session_statistics(lua_State* state) {
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     std::array<double, 11> numbers{};
     {
         const auto statistics = check_session(state, 1)->value->statistics();
@@ -1619,14 +929,14 @@ int session_statistics(lua_State* state) {
         for (std::size_t index = 0; index < counters.size(); ++index) {
             auto converted = checked_lua_counter(counters[index]);
             if (!converted) {
-                failure = converted.error().context;
+                failure = converted.error();
                 break;
             }
             numbers[index] = converted.value();
         }
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     lua_createtable(state, 0, 11);
     lua_pushnumber(state, numbers[0]);
     lua_setfield(state, -2, "sourceBytes");
@@ -1654,38 +964,39 @@ int session_statistics(lua_State* state) {
 }
 
 int session_seal_scopes(lua_State* state) {
-    std::optional<std::string> failure;
+    SessionUserdata* session = check_session(state, 1);
+    std::optional<Error> failure;
     {
         auto value = LuaReader::read(state, 2);
         if (!value) {
-            failure = value.error().context;
+            failure = value.error();
         } else {
-            auto scopes = decode_scope_plan(value.value());
+            auto scopes = producer::decode_scope_plan(value.value());
             if (!scopes) {
-                failure = scopes.error().context;
+                failure = scopes.error();
             } else {
-                auto sealed =
-                    check_session(state, 1)->value->seal_scopes(std::move(scopes).value());
+                auto sealed = session->value->seal_scopes(std::move(scopes).value());
                 if (!sealed)
-                    failure = sealed.error().context;
+                    failure = sealed.error();
             }
         }
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     return 0;
 }
 
 int session_record_first_play(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
     const char* scope_name = luaL_checkstring(state, 2);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
-        auto recorded = check_session(state, 1)->value->record_first_play(scope_name);
+        auto recorded = session->value->record_first_play(scope_name);
         if (!recorded)
-            failure = recorded.error().context;
+            failure = recorded.error();
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     return 0;
 }
 
@@ -1733,34 +1044,34 @@ int session_check_boot_source(lua_State* state) {
 }
 
 int session_set_loading(lua_State* state) {
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto result = check_session(state, 1)->value->set_loading(lua_toboolean(state, 2) != 0);
         if (!result)
-            failure = result.error().context;
+            failure = result.error();
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     return 0;
 }
 
 int session_flush(lua_State* state) {
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     std::optional<double> revision;
     {
         auto result = check_session(state, 1)->value->flush();
         if (!result) {
-            failure = result.error().context;
+            failure = result.error();
         } else {
             auto converted = checked_lua_counter(result.value());
             if (!converted)
-                failure = converted.error().context;
+                failure = converted.error();
             else
                 revision = converted.value();
         }
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     lua_pushnumber(state, *revision);
     return 1;
 }
@@ -1826,16 +1137,16 @@ int session_retire(lua_State* state) {
     new (memory) BarrierUserdata{};
     luaL_getmetatable(state, barrier_metatable);
     lua_setmetatable(state, -2);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto result = check_session(state, 1)->value->retire();
         if (!result)
-            failure = result.error().context;
+            failure = result.error();
         else
             static_cast<BarrierUserdata*>(memory)->value = std::move(result).value();
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     return 1;
 }
 
@@ -1844,16 +1155,16 @@ int session_quiesce(lua_State* state) {
     new (memory) BarrierUserdata{};
     luaL_getmetatable(state, barrier_metatable);
     lua_setmetatable(state, -2);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto result = check_session(state, 1)->value->quiesce();
         if (!result)
-            failure = result.error().context;
+            failure = result.error();
         else
             static_cast<BarrierUserdata*>(memory)->value = std::move(result).value();
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     return 1;
 }
 
@@ -1865,19 +1176,25 @@ int session_barrier_status(lua_State* state) {
     return emit_state_error(state, context, holder, &producer::BarrierStatus::error);
 }
 
-int ticket_gc(lua_State* state) {
-    check_ticket(state, 1)->~TicketUserdata();
+// Exchange-based finalization: a second __gc call (deliberate Lua
+// misuse) exchanges an already-empty value instead of destroying
+// the userdata contents twice.
+template <typename T> int finalize_userdata(lua_State* state, const char* metatable_name) {
+    auto* userdata = static_cast<T*>(luaL_checkudata(state, 1, metatable_name));
+    std::exchange(userdata->value, {});
     return 0;
+}
+
+int ticket_gc(lua_State* state) {
+    return finalize_userdata<TicketUserdata>(state, ticket_metatable);
 }
 
 int source_ticket_gc(lua_State* state) {
-    check_source_ticket(state, 1)->~SourceTicketUserdata();
-    return 0;
+    return finalize_userdata<SourceTicketUserdata>(state, source_ticket_metatable);
 }
 
 int import_permit_gc(lua_State* state) {
-    check_import_permit(state, 1)->~ImportPermitUserdata();
-    return 0;
+    return finalize_userdata<ImportPermitUserdata>(state, import_permit_metatable);
 }
 
 int source_ticket_status_emit(lua_State* state, void* data) {
@@ -1942,12 +1259,13 @@ int source_ticket_status(lua_State* state) {
 }
 
 int source_ticket_stage_managed(lua_State* state) {
-    std::optional<std::string> failure;
+    SourceTicketUserdata* ticket = check_source_ticket(state, 1);
+    std::optional<Error> failure;
     {
         auto paths = LuaReader::read(state, 2);
         if (!paths || !exact_fields(paths.value(), {"canonical", "stage", "backup", "member",
                                                     "icon", "iconStage", "iconBackup"})) {
-            failure = "managed stage paths are malformed";
+            failure = Error{ErrorCode::invalid_input, "managed stage paths are malformed"};
         } else {
             auto canonical = string_field(paths.value(), "canonical");
             auto stage = string_field(paths.value(), "stage");
@@ -1970,50 +1288,50 @@ int source_ticket_stage_managed(lua_State* state) {
                 !optional_path("icon", request.icon) ||
                 !optional_path("iconStage", request.icon_stage) ||
                 !optional_path("iconBackup", request.icon_backup)) {
-                failure = "managed stage paths have invalid values";
+                failure =
+                    Error{ErrorCode::invalid_input, "managed stage paths have invalid values"};
             } else {
                 request.canonical = canonical.value();
                 request.stage = stage.value();
                 request.backup = backup.value();
                 request.member = member.value();
-                auto staged =
-                    check_source_ticket(state, 1)->value.stage_managed(std::move(request));
+                auto staged = ticket->value.stage_managed(std::move(request));
                 if (!staged)
-                    failure = staged.error().context;
+                    failure = staged.error();
             }
         }
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     lua_pushboolean(state, 1);
     return 1;
 }
 
 int source_ticket_cancel(lua_State* state) {
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto cancelled = check_source_ticket(state, 1)->value.cancel();
         if (!cancelled)
-            failure = cancelled.error().context;
+            failure = cancelled.error();
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     return 0;
 }
 
 int source_ticket_commit(lua_State* state) {
     auto* permit = check_import_permit(state, 2);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     if (!permit->value) {
-        failure = "import permit was already consumed";
+        failure = Error{ErrorCode::invalid_input, "import permit was already consumed"};
     } else {
         auto committed = check_source_ticket(state, 1)->value.commit(std::move(*permit->value));
         permit->value.reset();
         if (!committed)
-            failure = committed.error().context;
+            failure = committed.error();
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     lua_pushboolean(state, 1);
     return 1;
 }
@@ -2030,17 +1348,17 @@ int producer_source_permit(lua_State* state) {
     new (memory) ImportPermitUserdata{};
     luaL_getmetatable(state, import_permit_metatable);
     lua_setmetatable(state, -2);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto result = userdata->value->source_permit(ticket->value, barrier);
         if (!result)
-            failure = result.error().context;
+            failure = result.error();
         else
             static_cast<ImportPermitUserdata*>(memory)->value = std::move(result).value();
     }
     if (failure) {
         lua_pop(state, 1);
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     }
     return 1;
 }
@@ -2078,18 +1396,18 @@ int take_source_emit(lua_State* state, void* data) {
 int source_ticket_take_source(lua_State* state) {
     EmitContext context{&take_source_emit, nullptr, {}, false};
     stage_protected_emit(state, context);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     std::unique_ptr<rom::VerifiedCartridge> holder;
     {
         auto taken = check_source_ticket(state, 1)->value.take_source();
         if (!taken)
-            failure = taken.error().context;
+            failure = taken.error();
         else
             holder = std::make_unique<rom::VerifiedCartridge>(std::move(taken).value());
     }
     if (failure) {
         lua_pop(state, 2);
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     }
     const int results = emit_holder_result(state, context, holder);
     if (results < 0)
@@ -2097,23 +1415,51 @@ int source_ticket_take_source(lua_State* state) {
     return results;
 }
 
+// Pushes a fresh RuntimeData, disposing it if the push raises so
+// the raw allocation cannot leak across a Lua unwind.
+void push_runtime_data(lua_State* state, storage::ImmutableBuffer buffer) {
+    struct Holder final {
+        RuntimeData* value;
+        ~Holder() {
+            if (value != nullptr) {
+                value->release();
+            }
+        }
+    };
+    Holder holder{new RuntimeData(std::move(buffer))};
+    love::luax_pushtype(state, holder.value);
+    holder.value->release();
+    holder.value = nullptr;
+}
+
+void push_runtime_data(lua_State* state, storage::StoredBlob stored) {
+    struct Holder final {
+        RuntimeData* value;
+        ~Holder() {
+            if (value != nullptr) {
+                value->release();
+            }
+        }
+    };
+    Holder holder{new RuntimeData(std::move(stored))};
+    love::luax_pushtype(state, holder.value);
+    holder.value->release();
+    holder.value = nullptr;
+}
+
 int take_icon_emit(lua_State* state, void* data) {
     const auto& taken = *static_cast<const producer::SourceIcon*>(data);
     if (taken.png) {
-        auto* bytes = new RuntimeData(*taken.png);
-        love::luax_pushtype(state, bytes);
-        bytes->release();
+        push_runtime_data(state, *taken.png);
     } else {
         lua_pushnil(state);
     }
     if (taken.diagnostic) {
-        lua_createtable(state, 0, 3);
+        lua_createtable(state, 0, 2);
         lua_pushstring(state, error_code_name(taken.diagnostic->code));
         lua_setfield(state, -2, "code");
         lua_pushlstring(state, taken.diagnostic->context.data(), taken.diagnostic->context.size());
         lua_setfield(state, -2, "message");
-        lua_pushnil(state);
-        lua_setfield(state, -2, "context");
     } else {
         lua_pushnil(state);
     }
@@ -2123,18 +1469,18 @@ int take_icon_emit(lua_State* state, void* data) {
 int source_ticket_take_icon(lua_State* state) {
     EmitContext context{&take_icon_emit, nullptr, {}, false};
     stage_protected_emit(state, context);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     std::unique_ptr<producer::SourceIcon> holder;
     {
         auto taken = check_source_ticket(state, 1)->value.take_icon();
         if (!taken)
-            failure = taken.error().context;
+            failure = taken.error();
         else
             holder = std::make_unique<producer::SourceIcon>(std::move(taken).value());
     }
     if (failure) {
         lua_pop(state, 2);
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     }
     const int results = emit_holder_result<producer::SourceIcon, 2>(state, context, holder);
     if (results < 0)
@@ -2143,8 +1489,7 @@ int source_ticket_take_icon(lua_State* state) {
 }
 
 int inspection_ticket_gc(lua_State* state) {
-    check_inspection_ticket(state, 1)->~InspectionTicketUserdata();
-    return 0;
+    return finalize_userdata<InspectionTicketUserdata>(state, inspection_ticket_metatable);
 }
 
 int inspection_ticket_status(lua_State* state) {
@@ -2163,9 +1508,7 @@ int inspection_ticket_cancel(lua_State* state) {
 int inspection_take_emit(lua_State* state, void* data) {
     const auto& inspection = *static_cast<const rom::SourceInspectionResult*>(data);
     const auto push_data = [state](const storage::ImmutableBuffer& data) {
-        auto* bytes = new RuntimeData(data);
-        love::luax_pushtype(state, bytes);
-        bytes->release();
+        push_runtime_data(state, data);
     };
     std::visit(
         [state, &push_data](const auto& result) {
@@ -2862,18 +2205,18 @@ int inspection_take_emit(lua_State* state, void* data) {
 int inspection_ticket_take(lua_State* state) {
     EmitContext context{&inspection_take_emit, nullptr, {}, false};
     stage_protected_emit(state, context);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     std::unique_ptr<rom::SourceInspectionResult> holder;
     {
         auto taken = check_inspection_ticket(state, 1)->value.take();
         if (!taken)
-            failure = taken.error().context;
+            failure = taken.error();
         else
             holder = std::make_unique<rom::SourceInspectionResult>(std::move(taken).value());
     }
     if (failure) {
         lua_pop(state, 2);
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     }
     const int results = emit_holder_result(state, context, holder);
     if (results < 0)
@@ -2882,19 +2225,14 @@ int inspection_ticket_take(lua_State* state) {
 }
 
 int barrier_gc(lua_State* state) {
-    check_barrier(state, 1)->~BarrierUserdata();
-    return 0;
+    return finalize_userdata<BarrierUserdata>(state, barrier_metatable);
 }
 
 int source_gc(lua_State* state) {
-    check_source(state, 1)->~SourceUserdata();
-    return 0;
+    return finalize_userdata<SourceUserdata>(state, source_metatable);
 }
 
-int store_gc(lua_State* state) {
-    check_store(state, 1)->~StoreUserdata();
-    return 0;
-}
+int store_gc(lua_State* state) { return finalize_userdata<StoreUserdata>(state, store_metatable); }
 
 int session_store(lua_State* state) {
     // Stage the userdata before the native store call: a Lua
@@ -2904,23 +2242,14 @@ int session_store(lua_State* state) {
     new (memory) StoreUserdata{};
     luaL_getmetatable(state, store_metatable);
     lua_setmetatable(state, -2);
-    std::array<char, 128> failure{};
-    bool failed = false;
     bool absent = false;
-    try {
+    {
         auto session = check_session(state, 1)->value;
         auto store = session->store();
         if (store == nullptr)
             absent = true;
         else
             static_cast<StoreUserdata*>(memory)->value = std::move(store);
-    } catch (const std::bad_alloc&) {
-        std::snprintf(failure.data(), failure.size(), "%s", "native store allocation failed");
-        failed = true;
-    }
-    if (failed) {
-        lua_pop(state, 1);
-        return raise_message(state, failure.data());
     }
     if (absent) {
         lua_pop(state, 1);
@@ -2972,19 +2301,18 @@ int resolve_asset_emit(lua_State* state, void* data) {
     lua_setfield(state, result, "method");
     lua_pushnumber(state, static_cast<lua_Number>(reference->unsigned_crc32));
     lua_setfield(state, result, "unsignedCrc32");
-    push_string_field(state, result, "compressedSha256", reference->compressed_sha256);
-    auto* body = new RuntimeData(reference->body);
-    love::luax_pushtype(state, body);
-    body->release();
+    push_runtime_data(state, reference->body);
     lua_setfield(state, result, "body");
     return 1;
 }
 
 int store_resolve_asset(lua_State* state) {
+    StoreUserdata* store = check_store(state, 1);
+    const char* path = luaL_checkstring(state, 2);
     EmitContext context{&resolve_asset_emit, nullptr, {}, false};
     stage_protected_emit(state, context);
-    auto holder = std::make_unique<std::optional<storage::StoreReference>>(
-        check_store(state, 1)->value->resolve_asset(luaL_checkstring(state, 2)));
+    auto holder =
+        std::make_unique<std::optional<storage::StoreReference>>(store->value->resolve_asset(path));
     const int results = emit_holder_result(state, context, holder);
     if (results < 0)
         return raise_message(state, std::move(context.failure));
@@ -3002,10 +2330,11 @@ int string_list_emit(lua_State* state, void* data) {
 }
 
 int store_paths(lua_State* state) {
+    StoreUserdata* store = check_store(state, 1);
+    const char* path = luaL_checkstring(state, 2);
     EmitContext context{&string_list_emit, nullptr, {}, false};
     stage_protected_emit(state, context);
-    auto holder = std::make_unique<std::vector<std::string>>(
-        check_store(state, 1)->value->paths(luaL_checkstring(state, 2)));
+    auto holder = std::make_unique<std::vector<std::string>>(store->value->paths(path));
     const int results = emit_holder_result(state, context, holder);
     if (results < 0)
         return raise_message(state, std::move(context.failure));
@@ -3013,10 +2342,12 @@ int store_paths(lua_State* state) {
 }
 
 int store_directory_items(lua_State* state) {
+    StoreUserdata* store = check_store(state, 1);
+    const char* path = luaL_checkstring(state, 2);
     EmitContext context{&string_list_emit, nullptr, {}, false};
     stage_protected_emit(state, context);
-    auto holder = std::make_unique<std::vector<std::string>>(
-        check_store(state, 1)->value->get_directory_items(luaL_checkstring(state, 2)));
+    auto holder =
+        std::make_unique<std::vector<std::string>>(store->value->get_directory_items(path));
     const int results = emit_holder_result(state, context, holder);
     if (results < 0)
         return raise_message(state, std::move(context.failure));
@@ -3024,8 +2355,10 @@ int store_directory_items(lua_State* state) {
 }
 
 int store_exists(lua_State* state) {
-    lua_pushboolean(state, check_store(state, 1)->value->exists(luaL_checkstring(state, 2),
-                                                                luaL_checkstring(state, 3)));
+    StoreUserdata* store = check_store(state, 1);
+    const char* first = luaL_checkstring(state, 2);
+    const char* second = luaL_checkstring(state, 3);
+    lua_pushboolean(state, store->value->exists(first, second));
     return 1;
 }
 
@@ -3043,10 +2376,11 @@ int store_info_emit(lua_State* state, void* data) {
 }
 
 int store_get_info(lua_State* state) {
+    StoreUserdata* store = check_store(state, 1);
+    const char* path = luaL_checkstring(state, 2);
     EmitContext context{&store_info_emit, nullptr, {}, false};
     stage_protected_emit(state, context);
-    auto holder = std::make_unique<std::optional<storage::StoreInfo>>(
-        check_store(state, 1)->value->get_info(luaL_checkstring(state, 2)));
+    auto holder = std::make_unique<std::optional<storage::StoreInfo>>(store->value->get_info(path));
     const int results = emit_holder_result(state, context, holder);
     if (results < 0)
         return raise_message(state, std::move(context.failure));
@@ -3070,12 +2404,12 @@ int producer_begin_source(lua_State* state) {
     new (memory) SourceTicketUserdata{};
     luaL_getmetatable(state, source_ticket_metatable);
     lua_setmetatable(state, -2);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto input = read_source_argument(state, 2);
         auto catalog_value = LuaReader::read(state, 3);
         if (!input || !catalog_value) {
-            failure = !input ? input.error().context : catalog_value.error().context;
+            failure = !input ? input.error() : catalog_value.error();
             goto admission_done;
         }
         SourceArgument source_argument = std::move(input).value();
@@ -3095,7 +2429,8 @@ int producer_begin_source(lua_State* state) {
                                       {"kind", "data", "displayName", "format", "zipEntry"})
                        : exact_fields(input_value, {"kind", "data", "displayName", "format"}));
         if (!valid_shape || !catalog_value.value().is_table()) {
-            failure = "source admission input or catalog is malformed";
+            failure =
+                Error{ErrorCode::invalid_input, "source admission input or catalog is malformed"};
             goto admission_done;
         }
         const auto* kind = field(input_value, "kind");
@@ -3112,7 +2447,7 @@ int producer_begin_source(lua_State* state) {
             (format->as_string() != "nds" && format->as_string() != "zip") ||
             (has_zip_entry && (zip_entry_value == nullptr || !zip_entry_value->is_string())) ||
             (format->as_string() == "nds" && has_zip_entry)) {
-            failure = "source admission input is invalid";
+            failure = Error{ErrorCode::invalid_input, "source admission input is invalid"};
             goto admission_done;
         }
 
@@ -3121,13 +2456,13 @@ int producer_begin_source(lua_State* state) {
         if (located) {
             auto locator_kind = string_field(*data, "kind");
             if (!locator_kind) {
-                failure = "source locator kind is invalid";
+                failure = Error{ErrorCode::invalid_input, "source locator kind is invalid"};
                 goto admission_done;
             }
             if (locator_kind.value() == "external_path" && exact_fields(*data, {"kind", "path"})) {
                 auto path = string_field(*data, "path");
                 if (!path || path.value().empty()) {
-                    failure = "external source path is invalid";
+                    failure = Error{ErrorCode::invalid_input, "external source path is invalid"};
                     goto admission_done;
                 }
                 source_input = producer::ExternalPath{path.value()};
@@ -3135,7 +2470,8 @@ int producer_begin_source(lua_State* state) {
                        exact_fields(*data, {"kind", "relativePath"})) {
                 auto path = string_field(*data, "relativePath");
                 if (!path || path.value().empty()) {
-                    failure = "owned temporary source path is invalid";
+                    failure =
+                        Error{ErrorCode::invalid_input, "owned temporary source path is invalid"};
                     goto admission_done;
                 }
                 source_input = producer::OwnedTemporary{path.value()};
@@ -3143,7 +2479,8 @@ int producer_begin_source(lua_State* state) {
                        exact_fields(*data, {"kind", "relativePath"})) {
                 auto path = string_field(*data, "relativePath");
                 if (!path || path.value().empty()) {
-                    failure = "managed archive source path is invalid";
+                    failure =
+                        Error{ErrorCode::invalid_input, "managed archive source path is invalid"};
                     goto admission_done;
                 }
                 source_input = producer::ManagedArchive{path.value()};
@@ -3153,7 +2490,8 @@ int producer_begin_source(lua_State* state) {
                 source_input = producer::DroppedFile{};
             } else {
                 {
-                    failure = "source locator kind or fields are unsupported";
+                    failure = Error{ErrorCode::invalid_input,
+                                    "source locator kind or fields are unsupported"};
                     goto admission_done;
                 }
             }
@@ -3161,7 +2499,7 @@ int producer_begin_source(lua_State* state) {
             source_bytes = data->as_bytes();
             if (!source_bytes->ensure_charge(userdata->value->accounting(),
                                              storage::ByteCategory::source)) {
-                failure = "input byte accounting overflow";
+                failure = Error{ErrorCode::invalid_input, "input byte accounting overflow"};
                 goto admission_done;
             }
         } else {
@@ -3169,17 +2507,17 @@ int producer_begin_source(lua_State* state) {
             auto builder = storage::BufferBuilder::create(
                 text.size(), userdata->value->accounting(), storage::ByteCategory::source);
             if (!builder) {
-                failure = builder.error().context;
+                failure = builder.error();
                 goto admission_done;
             }
             auto appended = builder.value().append(std::as_bytes(std::span(text)));
             if (!appended) {
-                failure = appended.error().context;
+                failure = appended.error();
                 goto admission_done;
             }
             auto sealed = std::move(builder).value().seal();
             if (!sealed) {
-                failure = sealed.error().context;
+                failure = sealed.error();
                 goto admission_done;
             }
             source_bytes = std::move(sealed).value();
@@ -3191,7 +2529,8 @@ int producer_begin_source(lua_State* state) {
         for (std::size_t index = 0; index < catalog_table.keys.size(); ++index) {
             const auto* position = std::get_if<std::int64_t>(&catalog_table.keys[index]);
             if (position == nullptr || *position <= 0) {
-                failure = "source catalog must be a dense sequence";
+                failure =
+                    Error{ErrorCode::invalid_input, "source catalog must be a dense sequence"};
                 goto admission_done;
             }
             ordered.emplace_back(*position, &catalog_table.values[index]);
@@ -3204,7 +2543,7 @@ int producer_begin_source(lua_State* state) {
             if (ordered[index].first != static_cast<std::int64_t>(index + 1) ||
                 !exact_fields(*ordered[index].second,
                               {"id", "label", "displayName", "sha1", "gameCode", "expectedSize"})) {
-                failure = "source catalog record is invalid";
+                failure = Error{ErrorCode::invalid_input, "source catalog record is invalid"};
                 goto admission_done;
             }
             const auto& record = *ordered[index].second;
@@ -3216,7 +2555,7 @@ int producer_begin_source(lua_State* state) {
             const auto* edition_name = field(record, "displayName");
             if (!id || !sha1 || !game_code || !expected_size || label == nullptr ||
                 !label->is_string() || edition_name == nullptr || !edition_name->is_string()) {
-                failure = "source catalog record is incomplete";
+                failure = Error{ErrorCode::invalid_input, "source catalog record is incomplete"};
                 goto admission_done;
             }
             catalog.push_back(rom::CartridgeVersion{id.value(), sha1.value(), game_code.value(),
@@ -3227,15 +2566,7 @@ int producer_begin_source(lua_State* state) {
         if (expected_version_text != nullptr && expected_version_text[0] != '\0')
             expected_version_id = expected_version_text;
         if (source_argument.dropped_file != nullptr) {
-            try {
-                source_input =
-                    producer::DroppedFile{retain_dropped_file(source_argument.dropped_file)};
-            } catch (const std::bad_alloc&) {
-                {
-                    failure = "could not retain dropped source File";
-                    goto admission_done;
-                }
-            }
+            source_input = producer::DroppedFile{retain_dropped_file(source_argument.dropped_file)};
         }
         auto ticket =
             located
@@ -3254,7 +2585,7 @@ int producer_begin_source(lua_State* state) {
         if (!ticket) {
             source_input.reset();
             {
-                failure = ticket.error().context;
+                failure = ticket.error();
                 goto admission_done;
             }
         }
@@ -3263,7 +2594,7 @@ int producer_begin_source(lua_State* state) {
     }
 admission_done:
     lua_pop(state, 1);
-    return raise_message(state, std::move(*failure));
+    return raise_error(state, std::move(*failure));
 }
 
 int producer_inspect_source(lua_State* state) {
@@ -3276,11 +2607,11 @@ int producer_inspect_source(lua_State* state) {
     new (memory) InspectionTicketUserdata{};
     luaL_getmetatable(state, inspection_ticket_metatable);
     lua_setmetatable(state, -2);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto request = LuaReader::read(state, 3);
         if (!request || !request.value().is_table()) {
-            failure = "source inspection request is malformed";
+            failure = Error{ErrorCode::invalid_input, "source inspection request is malformed"};
             goto inspection_done;
         }
         auto kind = string_field(request.value(), "kind");
@@ -3293,18 +2624,19 @@ int producer_inspect_source(lua_State* state) {
             return static_cast<std::uint32_t>(value->as_number());
         };
         if (!kind) {
-            failure = "source inspection query kind is malformed";
+            failure = Error{ErrorCode::invalid_input, "source inspection query kind is malformed"};
             goto inspection_done;
         }
         rom::SourceInspectionQuery query{};
         if (kind.value() == "file" || kind.value() == "narc") {
             if (!exact_fields(request.value(), {"kind", "fileId"})) {
-                failure = "source inspection request is malformed";
+                failure = Error{ErrorCode::invalid_input, "source inspection request is malformed"};
                 goto inspection_done;
             }
             const auto file_id = checked_id(field(request.value(), "fileId"));
             if (!file_id) {
-                failure = "source inspection requires a zero-based FAT file id";
+                failure = Error{ErrorCode::invalid_input,
+                                "source inspection requires a zero-based FAT file id"};
                 goto inspection_done;
             }
             query.file_id = *file_id;
@@ -3312,7 +2644,7 @@ int producer_inspect_source(lua_State* state) {
                                                 : rom::SourceInspectionQuery::Kind::narc;
         } else if (kind.value() == "member") {
             if (!exact_fields(request.value(), {"kind", "fileId", "memberId", "detail"})) {
-                failure = "source inspection request is malformed";
+                failure = Error{ErrorCode::invalid_input, "source inspection request is malformed"};
                 goto inspection_done;
             }
             const auto* member_id = field(request.value(), "memberId");
@@ -3320,7 +2652,8 @@ int producer_inspect_source(lua_State* state) {
             const auto file_id = checked_id(field(request.value(), "fileId"));
             const auto checked_member = checked_id(member_id);
             if (!file_id || !checked_member || detail == nullptr || !detail->is_boolean()) {
-                failure = "member inspection requires a member ID and detail flag";
+                failure = Error{ErrorCode::invalid_input,
+                                "member inspection requires a member ID and detail flag"};
                 goto inspection_done;
             }
             query.file_id = *file_id;
@@ -3329,19 +2662,21 @@ int producer_inspect_source(lua_State* state) {
             query.detail = detail->as_boolean();
         } else if (kind.value() == "arm9") {
             if (!exact_fields(request.value(), {"kind"})) {
-                failure = "ARM9 inspection request is malformed";
+                failure = Error{ErrorCode::invalid_input, "ARM9 inspection request is malformed"};
                 goto inspection_done;
             }
             query.kind = rom::SourceInspectionQuery::Kind::arm9;
         } else if (kind.value() == "overlay") {
             if (!exact_fields(request.value(), {"kind", "cpu", "overlayId"})) {
-                failure = "overlay inspection request is malformed";
+                failure =
+                    Error{ErrorCode::invalid_input, "overlay inspection request is malformed"};
                 goto inspection_done;
             }
             auto cpu = string_field(request.value(), "cpu");
             const auto overlay_id = checked_id(field(request.value(), "overlayId"));
             if (!cpu || !overlay_id) {
-                failure = "overlay inspection requires a CPU and zero-based overlay ID";
+                failure = Error{ErrorCode::invalid_input,
+                                "overlay inspection requires a CPU and zero-based overlay ID"};
                 goto inspection_done;
             }
             query.kind = rom::SourceInspectionQuery::Kind::overlay;
@@ -3349,19 +2684,21 @@ int producer_inspect_source(lua_State* state) {
             query.overlay_id = *overlay_id;
         } else if (kind.value() == "cartridge") {
             if (!exact_fields(request.value(), {"kind"})) {
-                failure = "cartridge inspection request is malformed";
+                failure =
+                    Error{ErrorCode::invalid_input, "cartridge inspection request is malformed"};
                 goto inspection_done;
             }
             query.kind = rom::SourceInspectionQuery::Kind::cartridge;
         } else {
             {
-                failure = "source inspection query kind is unsupported";
+                failure =
+                    Error{ErrorCode::invalid_input, "source inspection query kind is unsupported"};
                 goto inspection_done;
             }
         }
         auto ticket = userdata->value->inspect_source(source->value, query);
         if (!ticket) {
-            failure = ticket.error().context;
+            failure = ticket.error();
             goto inspection_done;
         }
         static_cast<InspectionTicketUserdata*>(memory)->value = std::move(ticket).value();
@@ -3369,12 +2706,11 @@ int producer_inspect_source(lua_State* state) {
     }
 inspection_done:
     lua_pop(state, 1);
-    return raise_message(state, std::move(*failure));
+    return raise_error(state, std::move(*failure));
 }
 
 int session_gc(lua_State* state) {
-    check_session(state, 1)->~SessionUserdata();
-    return 0;
+    return finalize_userdata<SessionUserdata>(state, session_metatable);
 }
 
 int producer_select(lua_State* state) {
@@ -3394,24 +2730,24 @@ int producer_select(lua_State* state) {
     new (memory) SessionUserdata{};
     luaL_getmetatable(state, session_metatable);
     lua_setmetatable(state, -2);
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto accounting = std::make_shared<storage::ByteAccounting>();
         auto value = LuaReader::read(state, 2);
         if (!value) {
-            failure = value.error().context;
+            failure = value.error();
             goto select_done;
         }
-        auto profile = decode_profile(value.value(), accounting);
+        auto profile = producer::decode_profile(value.value(), accounting);
         if (!profile) {
-            failure = profile.error().context;
+            failure = profile.error();
             goto select_done;
         }
         std::optional<producer::SourceBinding> binding;
         if (has_binding) {
             auto binding_value = LuaReader::read(state, 3);
             if (!binding_value || !binding_value.value().is_table()) {
-                failure = "source binding must be a table or nil";
+                failure = Error{ErrorCode::invalid_input, "source binding must be a table or nil"};
                 goto select_done;
             }
             if (binding_value.value().as_table().keys.empty()) {
@@ -3419,34 +2755,38 @@ int producer_select(lua_State* state) {
             } else {
                 auto kind = string_field(binding_value.value(), "kind");
                 if (!kind) {
-                    failure = kind.error().context;
+                    failure = kind.error();
                     goto select_done;
                 }
                 if (kind.value() == "managed_archive") {
                     if (!exact_fields(binding_value.value(),
                                       {"kind", "relativePath", "romSha1", "zipEntry"})) {
-                        failure = "managed archive binding has unknown or missing fields";
+                        failure = Error{ErrorCode::invalid_input,
+                                        "managed archive binding has unknown or missing fields"};
                         goto select_done;
                     }
                     auto path = string_field(binding_value.value(), "relativePath");
                     auto sha1 = string_field(binding_value.value(), "romSha1");
                     auto entry = string_field(binding_value.value(), "zipEntry");
                     if (!path || !sha1 || !entry) {
-                        failure = "managed archive binding is invalid";
+                        failure =
+                            Error{ErrorCode::invalid_input, "managed archive binding is invalid"};
                         goto select_done;
                     }
                     binding =
                         producer::ManagedArchiveBinding{path.value(), sha1.value(), entry.value()};
                 } else if (kind.value() == "external_path") {
                     if (!exact_fields(binding_value.value(), {"kind", "path", "zipEntry"})) {
-                        failure = "external path binding has unknown or missing fields";
+                        failure = Error{ErrorCode::invalid_input,
+                                        "external path binding has unknown or missing fields"};
                         goto select_done;
                     }
                     auto path = string_field(binding_value.value(), "path");
                     const auto* entry = field(binding_value.value(), "zipEntry");
                     if (!path || entry == nullptr ||
                         (!entry->is_string() && !entry->is_boolean())) {
-                        failure = "external path binding is invalid";
+                        failure =
+                            Error{ErrorCode::invalid_input, "external path binding is invalid"};
                         goto select_done;
                     }
                     binding = producer::ExternalPathBinding{
@@ -3455,7 +2795,7 @@ int producer_select(lua_State* state) {
                                           : std::variant<bool, std::string>(entry->as_boolean())};
                 } else {
                     {
-                        failure = "source binding kind is invalid";
+                        failure = Error{ErrorCode::invalid_input, "source binding kind is invalid"};
                         goto select_done;
                     }
                 }
@@ -3466,19 +2806,19 @@ int producer_select(lua_State* state) {
                                         : producer::Mode::batch;
         if (std::string_view(mode_text) != "interactive" &&
             std::string_view(mode_text) != "batch") {
-            failure = "producer mode is invalid";
+            failure = Error{ErrorCode::invalid_input, "producer mode is invalid"};
             goto select_done;
         }
         producer::Restore restore;
         if (has_restore) {
             auto restore_value = LuaReader::read(state, 5);
             if (!restore_value) {
-                failure = restore_value.error().context;
+                failure = restore_value.error();
                 goto select_done;
             }
-            auto decoded = decode_restore(restore_value.value());
+            auto decoded = producer::decode_restore(restore_value.value());
             if (!decoded) {
-                failure = decoded.error().context;
+                failure = decoded.error();
                 goto select_done;
             }
             restore = std::move(decoded).value();
@@ -3486,7 +2826,7 @@ int producer_select(lua_State* state) {
         auto selected = userdata->value->select(std::move(profile).value(), std::move(binding),
                                                 mode, std::move(restore), accounting);
         if (!selected) {
-            failure = selected.error().context;
+            failure = selected.error();
             goto select_done;
         }
         static_cast<SessionUserdata*>(memory)->value = std::move(selected).value();
@@ -3494,21 +2834,21 @@ int producer_select(lua_State* state) {
     }
 select_done:
     lua_pop(state, 1);
-    return raise_message(state, std::move(*failure));
+    return raise_error(state, std::move(*failure));
 }
 
 int producer_shutdown(lua_State* state) {
     ProducerUserdata* userdata = check_producer(state, 1);
     if (!userdata->value)
         return 0;
-    std::optional<std::string> failure;
+    std::optional<Error> failure;
     {
         auto result = userdata->value->shutdown();
         if (!result)
-            failure = result.error().context;
+            failure = result.error();
     }
     if (failure)
-        return raise_message(state, std::move(*failure));
+        return raise_error(state, std::move(*failure));
     return 0;
 }
 
@@ -3516,7 +2856,7 @@ int producer_gc(lua_State* state) {
     ProducerUserdata* userdata = check_producer(state, 1);
     if (userdata->value)
         static_cast<void>(userdata->value->shutdown());
-    userdata->~ProducerUserdata();
+    std::exchange(userdata->value, {});
     return 0;
 }
 
@@ -3538,7 +2878,7 @@ int new_producer(lua_State* state) {
             userdata->value = std::make_shared<producer::Producer>(std::move(host).value());
         }
     } catch (const std::bad_alloc&) {
-        std::snprintf(failure, sizeof(failure), "%s", "native producer allocation failed");
+        fatal_allocation_failure();
     } catch (const std::exception& error) {
         std::snprintf(failure, sizeof(failure), "%s", error.what());
     } catch (...) {
@@ -3579,6 +2919,7 @@ const luaL_Reg session_methods[] = {
     {"status", session_status},
     {"request", session_request},
     {"observe", session_observe},
+    {"committed", session_committed},
     {"lookup", session_lookup},
     {"store", session_store},
     {"statistics", session_statistics},
@@ -3617,17 +2958,20 @@ struct DispatchContext final {
     bool failed = false;
 };
 
-// Runs the method where guarded_dispatch's lua_pcall can recover
-// Lua-originated errors itself: lua_error and friends unwind with
-// LuaJIT's own exception class, which no C++ catch type matches,
-// so those must pass through untouched. std::exceptions are
-// recorded/copied here instead, because LuaJIT would otherwise
-// flatten them to a generic error when they cross lua_pcall. This
-// frame owns nothing beyond the context pointer.
-int dispatch_trampoline(lua_State* state) {
-    auto* context = static_cast<DispatchContext*>(lua_touserdata(state, lua_upvalueindex(1)));
+// Runs the method under lua_call's one protected trampoline: the
+// context arrives as a light-userdata argument (no per-call closure
+// allocation), is removed so method indices are unchanged, and
+// std::exceptions are copied into the fixed buffer because LuaJIT
+// would flatten them crossing lua_pcall. Lua-originated errors
+// rethrow untouched for lua_pcall to recover verbatim. Allocation
+// failure takes the one fatal path and never unwinds through Lua.
+int dispatch_entry(lua_State* state, void* opaque) {
+    auto* context = static_cast<DispatchContext*>(opaque);
+    lua_remove(state, 1);
     try {
         return context->method(state);
+    } catch (const std::bad_alloc&) {
+        fatal_allocation_failure();
     } catch (const std::exception& error) {
         std::snprintf(context->failure.data(), context->failure.size(), "%s", error.what());
         context->failed = true;
@@ -3640,24 +2984,28 @@ int dispatch_trampoline(lua_State* state) {
 } // namespace
 
 // Central guarded dispatch: every registered producer/session/store
-// method runs under lua_pcall through dispatch_trampoline, so a
-// Lua-originated error reaches the Lua caller verbatim (recovered
-// by lua_pcall, then re-raised from this non-owning frame with the
-// error object still on the stack top) while a C++ exception
-// escaping a method body is contained in the trampoline's fixed
-// buffer and converted to a Lua error after the method frame has
-// unwound, never crossing the Lua boundary live.
+// method runs under lua_pcall through the shared protected
+// trampoline, so a Lua-originated error reaches the caller verbatim
+// (recovered by lua_pcall, then re-raised from this non-owning frame
+// with the error object still on the stack top) while a C++
+// exception escaping a method body is contained in the fixed buffer
+// and converted to a Lua error after the method frame has unwound,
+// never crossing the Lua boundary live. Owners inside the method
+// are destroyed before any raise here because raise happens after
+// dispatch_entry's frame (and the method's) has exited.
 int guarded_dispatch(lua_State* state) {
     using MethodFunction = int (*)(lua_State*);
     // Method function pointers round-trip through Lua light userdata as upvalues.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     auto* function = reinterpret_cast<MethodFunction>(lua_touserdata(state, lua_upvalueindex(1)));
     DispatchContext context{function, {}, false};
+    ProtectedCall call{&dispatch_entry, &context, {}};
     const int argument_count = lua_gettop(state);
-    lua_pushlightuserdata(state, &context);
-    lua_pushcclosure(state, dispatch_trampoline, 1);
+    push_protected_trampoline(state);
     lua_insert(state, 1);
-    const int status = lua_pcall(state, argument_count, LUA_MULTRET, 0);
+    lua_pushlightuserdata(state, &call);
+    lua_insert(state, 2);
+    const int status = lua_pcall(state, argument_count + 1, LUA_MULTRET, 0);
     if (context.failed) {
         lua_settop(state, 0);
         lua_pushstring(state, context.failure.data());
@@ -3756,6 +3104,58 @@ void push_id_sequence(lua_State* state, const std::vector<std::uint32_t>& ids) {
         lua_pushinteger(state, static_cast<lua_Integer>(ids[index]));
         lua_rawseti(state, -2, lua_array_index(index));
     }
+}
+
+void set_field(lua_State* state, int table, const char* name, const std::string& value) {
+    push_string_field(state, table, name, value);
+}
+
+void set_field(lua_State* state, int table, const char* name, bool value) {
+    table = absolute_stack_index(state, table);
+    lua_pushboolean(state, value ? 1 : 0);
+    lua_setfield(state, table, name);
+}
+
+void set_field(lua_State* state, int table, const char* name, double value) {
+    table = absolute_stack_index(state, table);
+    lua_pushnumber(state, value);
+    lua_setfield(state, table, name);
+}
+
+void set_field(lua_State* state, int table, const char* name, std::int64_t value) {
+    table = absolute_stack_index(state, table);
+    lua_pushinteger(state, static_cast<lua_Integer>(value));
+    lua_setfield(state, table, name);
+}
+
+void set_field(lua_State* state, int table, const char* name, std::uint32_t value) {
+    // Widened through double: exact for every uint32 and safe where
+    // lua_Integer is 32 bits.
+    set_field(state, table, name, static_cast<double>(value));
+}
+
+void set_field(lua_State* state, int table, const char* name,
+               const std::optional<std::string>& value) {
+    if (value) {
+        push_string_field(state, table, name, *value);
+        return;
+    }
+    table = absolute_stack_index(state, table);
+    lua_pushnil(state);
+    lua_setfield(state, table, name);
+}
+
+void set_field(lua_State* state, int table, const char* name, const producer::LiteralValue& value) {
+    table = absolute_stack_index(state, table);
+    push_literal_value(state, value);
+    lua_setfield(state, table, name);
+}
+
+void set_field(lua_State* state, int table, const char* name,
+               const std::vector<std::uint32_t>& value) {
+    table = absolute_stack_index(state, table);
+    push_id_sequence(state, value);
+    lua_setfield(state, table, name);
 }
 
 void push_string_field(lua_State* state, int table, const char* name, const std::string& value) {

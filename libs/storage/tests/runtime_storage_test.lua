@@ -222,27 +222,7 @@ local function awaitDurable(session, targetRevision)
 end
 
 literal = function(value)
-  if type(value) == "nil" then
-    return { kind = "nil" }
-  elseif type(value) == "boolean" then
-    return { kind = "boolean", value = value }
-  elseif type(value) == "number" then
-    return { kind = "number", value = value }
-  elseif type(value) == "string" then
-    return { kind = "string", value = value }
-  end
-
-  local entries = {}
-  for key, item in pairs(value) do
-    local taggedKey
-    if type(key) == "number" then
-      taggedKey = { kind = "number", value = key }
-    else
-      taggedKey = { kind = "string", value = key }
-    end
-    entries[#entries + 1] = { key = taggedKey, value = literal(item) }
-  end
-  return { kind = "table", entries = entries }
+  return value
 end
 
 local function produce(runtime, bytes, expected, expectedBytes)

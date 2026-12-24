@@ -324,33 +324,6 @@ end
 
 Battle.trainerPictureClassRows = trainerPictureClassRows
 
-local function bundleLiteral(value)
-  local valueType = type(value)
-  if valueType == "boolean" or valueType == "number" or valueType == "string" then
-    return { kind = valueType, value = value }
-  end
-  assert(valueType == "table", "trainer picture finalize contains an unsupported literal value")
-  local keys = {}
-  for key in pairs(value) do
-    assert(type(key) == "number" or type(key) == "string", "trainer picture finalize has an unsupported table key")
-    keys[#keys + 1] = key
-  end
-  table.sort(keys, function(left, right)
-    if type(left) ~= type(right) then
-      return type(left) == "number"
-    end
-    return left < right
-  end)
-  local entries = {}
-  for _, key in ipairs(keys) do
-    local keyType = type(key)
-    entries[#entries + 1] = {
-      key = { kind = keyType, value = key },
-      value = bundleLiteral(value[key]),
-    }
-  end
-  return { kind = "table", entries = entries }
-end
 
 -- Builds the battle-trainer-picture emit.bundle finalize payload from the
 -- adopted frames/palette leaf projections. The record and marker mirror
@@ -500,7 +473,7 @@ function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, palett
   )
   return {
     records = {
-      { role = "record", kind = "lua", value = bundleLiteral(record) },
+      { role = "record", kind = "lua", value = record },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
@@ -714,7 +687,7 @@ function Battle.buildBattleBallFinalize(
   )
   return {
     records = {
-      { role = "record", kind = "lua", value = bundleLiteral(record) },
+      { role = "record", kind = "lua", value = record },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
@@ -864,7 +837,7 @@ function Battle.buildBattleEvolutionFinalize(
   )
   return {
     records = {
-      { role = "record", kind = "lua", value = bundleLiteral(record) },
+      { role = "record", kind = "lua", value = record },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
@@ -1001,7 +974,7 @@ function Battle.buildBattleSceneFinalize(selector, leafResult, romSha1, _)
   local references = assert(leafResult.paths, "battle-scene leaf result carries no payload paths")
   return {
     records = {
-      { role = "record", kind = "lua", value = bundleLiteral(record) },
+      { role = "record", kind = "lua", value = record },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
@@ -1085,7 +1058,7 @@ function Battle.buildBattleEffectFinalize(selector, leafResult, romSha1, _)
   local references = assert(leafResult.paths, "battle-effect leaf result carries no payload paths")
   return {
     records = {
-      { role = "record", kind = "lua", value = bundleLiteral(record) },
+      { role = "record", kind = "lua", value = record },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,

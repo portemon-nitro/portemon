@@ -4,6 +4,7 @@
 #include "runtime/src/storage/buffer.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -68,24 +69,9 @@ class EpochPermit final {
     struct State;
 
   public:
-    class Admission final {
-      public:
-        Admission(Admission&&) noexcept = default;
-        Admission& operator=(Admission&&) noexcept = default;
-        Admission(const Admission&) = delete;
-        Admission& operator=(const Admission&) = delete;
-        ~Admission() = default;
-
-      private:
-        friend class EpochPermit;
-        explicit Admission(std::shared_ptr<State> state) noexcept;
-        std::shared_ptr<State> state_;
-    };
-
     EpochPermit();
     void revoke() noexcept;
     [[nodiscard]] bool admit() const noexcept;
-    [[nodiscard]] std::optional<Admission> try_admit() const noexcept;
 
   private:
     std::shared_ptr<State> state_;
@@ -158,11 +144,13 @@ struct RemoveOwned final {
 
 struct EncodeIconPng final {
     OperationOwner owner;
-    std::array<std::byte, 4096> rgba8;
+    storage::ImmutableBuffer rgba8;
 };
 
 using IoRequest = std::variant<OpenRead, ReadRange, ReadIntoBuilder, CloseRead, ReadOwned,
                                WriteOwned, RotateOwned, RemoveOwned, EncodeIconPng>;
+// Requests are moved per submission; keep kilobyte payloads out of the variant.
+static_assert(sizeof(IoRequest) <= 256);
 using IoToken = std::uint64_t;
 
 struct OpenReadCompletion final {
@@ -229,14 +217,24 @@ class HostIo {
     HostIo() = default;
     HostIo(const HostIo&) = delete;
     HostIo& operator=(const HostIo&) = delete;
-    HostIo(HostIo&&) = default;
-    HostIo& operator=(HostIo&&) = default;
+    HostIo(HostIo&&) = delete;
+    HostIo& operator=(HostIo&&) = delete;
     virtual ~HostIo() = default;
-    [[nodiscard]] virtual Result<IoToken> submit(IoRequest request) = 0;
+    // The caller allocates the token before submitting and installs
+    // it under its own lock, so a completion can never arrive
+    // before the token it belongs to. No early-completion buffer
+    // is needed at any call site.
+    [[nodiscard]] virtual IoToken next_token() noexcept {
+        return next_token_.fetch_add(1, std::memory_order_relaxed);
+    }
+    [[nodiscard]] virtual Result<std::monostate> submit(IoToken token, IoRequest request) = 0;
     [[nodiscard]] virtual std::vector<IoCompletion> drain(std::size_t maximum_completions) = 0;
     virtual void set_completion_notifier(std::function<void()> notifier) = 0;
     virtual void cancel(IoToken token) = 0;
     [[nodiscard]] virtual Result<std::monostate> close() = 0;
+
+  private:
+    std::atomic<IoToken> next_token_{1};
 };
 
 } // namespace portemon::runtime::producer

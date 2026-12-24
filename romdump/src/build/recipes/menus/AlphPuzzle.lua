@@ -11,7 +11,6 @@ local AlphPuzzleCache = require("libs.assets.src.AlphPuzzleCache")
 local AlphPuzzleSources = require("romdump.src.config.AlphPuzzleSources")
 
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
@@ -373,9 +372,9 @@ local function buildAlphPuzzleFinalize(results, romSha1)
   }
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = AlphPuzzleCache.marker(romSha1, provenance.dependencyHash) },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = AlphPuzzleCache.referencedPaths(manifest),
   }

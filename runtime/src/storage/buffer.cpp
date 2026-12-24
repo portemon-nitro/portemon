@@ -5,9 +5,24 @@
 #include <cassert>
 #include <limits>
 #include <new>
+#include <stdexcept>
 #include <utility>
 
 namespace portemon::runtime::storage {
+
+portemon::runtime::Result<std::vector<std::byte>> allocate_input_bytes(std::size_t size,
+                                                                       const char* context) {
+    try {
+        std::vector<std::byte> bytes(size);
+        return portemon::runtime::Result<std::vector<std::byte>>::success(std::move(bytes));
+    } catch (const std::bad_alloc&) {
+        return portemon::runtime::Result<std::vector<std::byte>>::failure(
+            {portemon::runtime::ErrorCode::allocation_failed, context});
+    } catch (const std::length_error&) {
+        return portemon::runtime::Result<std::vector<std::byte>>::failure(
+            {portemon::runtime::ErrorCode::overflow, context});
+    }
+}
 
 bool ByteAccounting::acquire(ByteCategory category, std::uint64_t bytes) noexcept {
     auto& counter = bytes_[static_cast<std::size_t>(category)];
@@ -67,7 +82,7 @@ bool AllocationCharge::transfer(ByteCategory category) noexcept {
 }
 
 bool AllocationCharge::grow(std::size_t capacity) noexcept {
-    if (capacity < bytes_ || capacity > std::numeric_limits<std::uint64_t>::max())
+    if (capacity < bytes_)
         return false;
     if (accounting_ == nullptr) {
         bytes_ = 0;
@@ -168,6 +183,9 @@ BufferBuilder::create(std::size_t capacity, std::shared_ptr<ByteAccounting> acco
     } catch (const std::bad_alloc&) {
         return portemon::runtime::Result<BufferBuilder>::failure(
             {portemon::runtime::ErrorCode::allocation_failed, "could not allocate byte buffer"});
+    } catch (const std::length_error&) {
+        return portemon::runtime::Result<BufferBuilder>::failure(
+            {portemon::runtime::ErrorCode::overflow, "byte buffer capacity is not representable"});
     }
     AllocationCharge charge(std::move(accounting), category);
     if (!charge.grow(capacity)) {
@@ -244,6 +262,8 @@ portemon::runtime::Result<ImmutableBuffer> BufferBuilder::seal() && {
         valid_ = false;
         return portemon::runtime::Result<ImmutableBuffer>::success(std::move(allocation));
     } catch (const std::bad_alloc&) {
+        // Sealing is input-sized buffer publication, through the
+        // same recoverable path as the allocation above.
         return portemon::runtime::Result<ImmutableBuffer>::failure(
             {portemon::runtime::ErrorCode::allocation_failed,
              "could not publish immutable byte buffer"});
@@ -277,6 +297,9 @@ portemon::runtime::Result<std::monostate> BufferBuilder::reserve(std::size_t cap
     } catch (const std::bad_alloc&) {
         return portemon::runtime::Result<std::monostate>::failure(
             {portemon::runtime::ErrorCode::allocation_failed, "could not grow byte buffer"});
+    } catch (const std::length_error&) {
+        return portemon::runtime::Result<std::monostate>::failure(
+            {portemon::runtime::ErrorCode::overflow, "byte buffer capacity is not representable"});
     }
     if (size_ != 0) {
         std::copy_n(bytes_.get(), size_, next.get());

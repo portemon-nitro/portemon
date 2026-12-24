@@ -7,7 +7,6 @@ local PokedexAssetSchema = require("libs.assets.src.PokedexAssetSchema")
 local PokedexSources = require("romdump.src.config.PokedexSources")
 local MapCatalog = require("romdump.src.config.MapSources").catalog
 
-local martLiteral = require("romdump.src.build.recipes.menus.Mart").martLiteral
 
 -- Pokedex recipe: the semantic dex catalog is the native
 -- hgss.pokedex_data domain operation (dex source tables joined to the
@@ -2074,9 +2073,9 @@ local function buildPokedexFinalize(results, romSha1, versionId)
 
   return {
     records = {
-      { role = "manifest", kind = "lua", value = martLiteral(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = provenance.marker },
-      { role = "provenance", kind = "lua", value = martLiteral(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = PokedexCache.referencedPaths(manifest),
   }

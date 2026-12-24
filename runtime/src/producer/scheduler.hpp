@@ -20,21 +20,17 @@ enum class Urgency : std::uint8_t { sweep, near, required };
 
 struct ScheduledJob final {
     JobDefinition definition;
-    SessionEpoch epoch{0};
     Urgency urgency = Urgency::sweep;
     JobSize size = JobSize::normal;
-    rom::SourceOwner source;
 };
 
 struct StartedJob final {
     JobRef ref;
-    std::uint64_t sequence = 0;
 };
 
 struct SchedulerStatistics final {
     std::size_t queued = 0;
     std::size_t running = 0;
-    std::size_t prepared = 0;
     std::size_t occupied = 0;
 };
 
@@ -63,16 +59,17 @@ class Scheduler final {
     void retract(const std::vector<JobRef>& refs) noexcept;
     [[nodiscard]] std::optional<StartedJob> admit(std::size_t capacity);
     [[nodiscard]] Result<std::monostate> finish(const JobRef& ref, Result<PreparedArtifact> result);
-    void set_loading(bool loading) noexcept;
+    // A scheduler serves one session epoch, so this fails every
+    // queued job; the epoch argument only identifies the caller's
+    // session for symmetry with the other retirement paths.
     void cancel_epoch(std::uint64_t epoch) noexcept;
     [[nodiscard]] Result<std::monostate> shutdown();
     [[nodiscard]] SchedulerStatistics statistics() const noexcept;
 
   private:
-    enum class State : std::uint8_t { queued, running, prepared, succeeded, failed };
+    enum class State : std::uint8_t { queued, running, succeeded, failed };
     struct Record final {
         ScheduledJob job;
-        std::uint64_t sequence = 0;
         State state = State::queued;
         // Dependencies not yet succeeded; the job is admitted only at
         // zero, pushed onto its urgency deque exactly when it hits
@@ -84,9 +81,10 @@ class Scheduler final {
     std::map<JobRef, std::vector<JobRef>> dependents_;
     std::deque<JobRef> required_;
     std::deque<JobRef> near_;
+    // Sweep entries stay ordered by size class (normal, heavy,
+    // jumbo; FIFO within a class) so the cheapest sweep work is
+    // admitted first. Required and near lanes are arrival-ordered.
     std::deque<JobRef> sweep_;
-    std::uint64_t next_sequence_ = 1;
-    std::uint64_t next_attempt_ = 1;
     // Incremental state counts: statistics() and the admission
     // occupancy gate read these instead of rescanning every
     // retained record (succeeded/failed records stay in jobs_ for
@@ -94,12 +92,7 @@ class Scheduler final {
     // Updated at every state transition site below.
     std::size_t queued_count_ = 0;
     std::size_t running_count_ = 0;
-    bool loading_ = false;
     bool stopped_ = false;
-    // Set only when a readiness wake-up allocation failed mid-finish;
-    // admission then rescans once for stranded ready jobs instead of
-    // dropping them forever. Never set on the ordinary path.
-    bool wake_failed_ = false;
 };
 
 } // namespace portemon::runtime::producer

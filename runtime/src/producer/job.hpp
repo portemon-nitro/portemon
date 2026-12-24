@@ -22,8 +22,6 @@
 
 namespace portemon::runtime::producer {
 
-struct JobExecutorTestAccess;
-
 struct JobRef final {
     std::string family;
     std::string selector;
@@ -110,7 +108,11 @@ struct RequestPlan final {
     std::vector<JobDefinition> jobs;
 };
 
+struct JobExecutorTestAccess;
+
 class JobExecutor final {
+    friend struct JobExecutorTestAccess;
+
   public:
     using Completion = std::function<void(JobRef, Result<PreparedArtifact>)>;
 
@@ -121,9 +123,14 @@ class JobExecutor final {
     JobExecutor& operator=(JobExecutor&&) = delete;
     ~JobExecutor();
 
+    // A full queue answers out_of_range without consuming the
+    // arguments' ownership beyond this call's by-value parameters:
+    // the caller retries admission later (for example on the next
+    // completion) instead of failing the job. queue_capacity_ bounds
+    // submissions per executor, shared by every session.
     [[nodiscard]] Result<std::monostate>
-    submit(JobRef job, Operation operation, std::vector<JobRef> depends, rom::SourceOwner source,
-           std::vector<DependencyArtifact> dependency_artifacts,
+    submit(JobRef job, std::shared_ptr<const Operation> operation, std::vector<JobRef> depends,
+           rom::SourceOwner source, std::vector<DependencyArtifact> dependency_artifacts,
            std::shared_ptr<storage::ByteAccounting> accounting, Completion completion,
            OperationSelector selector = {},
            std::shared_ptr<const std::string> producer_fingerprint = {},
@@ -146,10 +153,9 @@ class JobExecutor final {
     [[nodiscard]] std::size_t worker_count() const noexcept;
 
   private:
-    friend struct JobExecutorTestAccess;
     struct JobTask final {
         JobRef job;
-        Operation operation;
+        std::shared_ptr<const Operation> operation;
         OperationSelector selector;
         std::vector<JobRef> depends;
         rom::SourceOwner source;
@@ -205,17 +211,17 @@ class JobExecutor final {
     std::condition_variable work_ready_;
     std::condition_variable completion_ready_;
     std::condition_variable completion_space_;
-    std::deque<Task> tasks_;
-    std::deque<std::function<void()>> coordinator_tasks_;
-    std::vector<std::optional<Finished>> completion_slots_;
-    std::size_t completion_head_ = 0;
-    std::size_t completion_tail_ = 0;
-    std::size_t completion_count_ = 0;
+    std::deque<Task> tasks_ PORTEMON_GUARDED_BY(mutex_);
+    std::deque<std::function<void()>> coordinator_tasks_ PORTEMON_GUARDED_BY(mutex_);
+    std::vector<std::optional<Finished>> completion_slots_ PORTEMON_GUARDED_BY(mutex_);
+    std::size_t completion_head_ PORTEMON_GUARDED_BY(mutex_) = 0;
+    std::size_t completion_tail_ PORTEMON_GUARDED_BY(mutex_) = 0;
+    std::size_t completion_count_ PORTEMON_GUARDED_BY(mutex_) = 0;
     std::vector<std::thread> workers_;
     std::thread coordinator_;
-    bool accepting_ = true;
-    bool stop_workers_ = false;
-    bool stop_coordinator_ = false;
+    bool accepting_ PORTEMON_GUARDED_BY(mutex_) = true;
+    bool stop_workers_ PORTEMON_GUARDED_BY(mutex_) = false;
+    bool stop_coordinator_ PORTEMON_GUARDED_BY(mutex_) = false;
 };
 
 } // namespace portemon::runtime::producer

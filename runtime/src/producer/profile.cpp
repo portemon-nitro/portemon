@@ -12,6 +12,7 @@
 #include "runtime/src/producer/map/map_operation.hpp"
 #include "runtime/src/producer/model/model_operation.hpp"
 #include "runtime/src/producer/mons/mons_operation.hpp"
+#include "runtime/src/producer/operation/schema_ids.hpp"
 #include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/script/script_operation.hpp"
 #include "runtime/src/producer/ui/g2d_operation.hpp"
@@ -55,42 +56,42 @@ struct NativeDefinitionField {
 };
 
 constexpr std::array<NativeDefinitionField, 36> k_native_definition_fields = {{
-    {"map", "cacheFormat", "map-cache-v8"},
-    {"map", "sceneSchema", "g4-map-scene-v14"},
-    {"map", "terrainSchema", "g4-terrain-surfaces-v1"},
-    {"model", "schema", "g4-model-v7"},
-    {"world", "schema", "g4-world-v2"},
-    {"fieldCells", "cacheFormat", "field-cell-cache-v4"},
-    {"fieldCells", "indexSchema", "g4-field-cell-index-v3"},
-    {"fieldCells", "cellSchema", "g4-field-cell-v5"},
-    {"fieldCamera", "cacheFormat", "g4-field-camera-cache-v1"},
-    {"fieldCamera", "schema", "g4-field-camera-profiles-v1"},
-    {"fieldMapData", "cacheFormat", "g4-field-map-cache-v2"},
-    {"fieldMapData", "fieldSchema", "g4-field-map-v19"},
-    {"scripts", "cacheFormat", "script-cache-v8"},
-    {"scripts", "indexSchema", "g4-script-index-v6"},
-    {"scripts", "memberSchema", "g4-script-member-v1"},
-    {"fieldWeather", "cacheFormat", "field-weather-cache-v1"},
-    {"fieldWeather", "schema", "g4-field-weather-v1"},
-    {"fieldEmotes", "cacheFormat", "field-emotes-cache-v4"},
-    {"fieldEmotes", "schema", "g4-field-emote-v3"},
-    {"mons", "cacheFormat", "mon-cache-v5"},
-    {"mons", "catalogSchema", "g4-mon-catalog-v7"},
-    {"mons", "iconManifestSchema", "g4-mon-icon-manifest-v2"},
-    {"mons", "portraitManifestSchema", "g4-mon-portrait-manifest-v3"},
-    {"battleData", "cacheFormat", "battle-data-cache-v5"},
-    {"battleData", "schema", "g4-battle-data-v5"},
-    {"trainerCatalog", "cacheFormat", "trainer-catalog-cache-v3"},
-    {"trainerCatalog", "schema", "g4-trainer-catalog-v3"},
-    {"encounterCatalog", "cacheFormat", "encounter-catalog-cache-v5"},
-    {"encounterCatalog", "schema", "g4-encounter-catalog-v5"},
-    {"items", "catalogSchema", "g4-item-catalog-v6"},
-    {"pokemonCare", "catalogSchema", "g4-pokemon-care-catalog-v2"},
-    {"audio", "cacheFormat", "g4-audio-cache-v1"},
-    {"audio", "indexSchema", "g4-audio-index-v5"},
-    {"audio", "sequenceSchema", "g4-audio-sequence-v9"},
-    {"audio", "bankSchema", "g4-audio-bank-v5"},
-    {"audio", "sampleSchema", "g4-audio-sample-v4"},
+    {"map", "cacheFormat", schema_ids::map_cache_format},
+    {"map", "sceneSchema", schema_ids::map_scene_schema},
+    {"map", "terrainSchema", schema_ids::map_terrain_schema},
+    {"model", "schema", schema_ids::model_schema},
+    {"world", "schema", schema_ids::world_schema},
+    {"fieldCells", "cacheFormat", schema_ids::field_cell_cache_format},
+    {"fieldCells", "indexSchema", schema_ids::field_cell_index_schema},
+    {"fieldCells", "cellSchema", schema_ids::field_cell_schema},
+    {"fieldCamera", "cacheFormat", schema_ids::field_camera_cache_format},
+    {"fieldCamera", "schema", schema_ids::field_camera_schema},
+    {"fieldMapData", "cacheFormat", schema_ids::field_map_cache_format},
+    {"fieldMapData", "fieldSchema", schema_ids::field_map_schema},
+    {"scripts", "cacheFormat", schema_ids::script_cache_format},
+    {"scripts", "indexSchema", schema_ids::script_index_schema},
+    {"scripts", "memberSchema", schema_ids::script_member_schema},
+    {"fieldWeather", "cacheFormat", schema_ids::field_weather_cache_format},
+    {"fieldWeather", "schema", schema_ids::field_weather_schema},
+    {"fieldEmotes", "cacheFormat", schema_ids::field_emotes_cache_format},
+    {"fieldEmotes", "schema", schema_ids::field_emote_schema},
+    {"mons", "cacheFormat", schema_ids::mon_cache_format},
+    {"mons", "catalogSchema", schema_ids::mon_catalog_schema},
+    {"mons", "iconManifestSchema", schema_ids::mon_icon_manifest_schema},
+    {"mons", "portraitManifestSchema", schema_ids::mon_portrait_manifest_schema},
+    {"battleData", "cacheFormat", schema_ids::battle_data_cache_format},
+    {"battleData", "schema", schema_ids::battle_data_schema},
+    {"trainerCatalog", "cacheFormat", schema_ids::trainer_catalog_cache_format},
+    {"trainerCatalog", "schema", schema_ids::trainer_catalog_schema},
+    {"encounterCatalog", "cacheFormat", schema_ids::encounter_catalog_cache_format},
+    {"encounterCatalog", "schema", schema_ids::encounter_catalog_schema},
+    {"items", "catalogSchema", schema_ids::item_catalog_schema},
+    {"pokemonCare", "catalogSchema", schema_ids::pokemon_care_catalog_schema},
+    {"audio", "cacheFormat", schema_ids::audio_cache_format},
+    {"audio", "indexSchema", schema_ids::audio_index_schema},
+    {"audio", "sequenceSchema", schema_ids::audio_sequence_schema},
+    {"audio", "bankSchema", schema_ids::audio_bank_schema},
+    {"audio", "sampleSchema", schema_ids::audio_sample_schema},
 }};
 
 bool valid_native_definitions(const LiteralValue::Table& definitions) {
@@ -187,6 +188,250 @@ void hash_literal(codec::Sha256& context, const LiteralValue& literal) {
         literal.value);
 }
 
+template <typename T> inline constexpr bool always_false_v = false;
+
+// Overload-set dispatch for profile configuration validation: adding an
+// operation alternative without an overload (or a generic-template case
+// below) is a compile error, not a silent pass.
+struct ConfigurationValidator final {
+    template <typename T> bool operator()(const T& configuration) const {
+        using U = std::decay_t<T>;
+        if constexpr (std::is_same_v<U, EmitBytes>) {
+            return configuration.bytes != nullptr && valid_output_path(configuration.output.path);
+        } else if constexpr (std::is_same_v<U, EmitLuaData>) {
+            return valid_output_path(configuration.output.path);
+        } else if constexpr (std::is_same_v<U, G2dScreen>) {
+            const bool content_keyed =
+                configuration.sha1_output.has_value() || configuration.pixels_output.has_value() ||
+                configuration.frames_output.has_value() || !configuration.renders.empty();
+            if (content_keyed) {
+                if (!configuration.output.path.empty())
+                    return false;
+            } else if (!valid_output_path(configuration.output.path)) {
+                return false;
+            }
+            return valid_g2d_screen_configuration(configuration);
+        } else if constexpr (std::is_same_v<U, G2dCellOperation>) {
+            if (configuration.sha1_output.has_value()) {
+                if (!configuration.output.path.empty())
+                    return false;
+            } else if (!valid_output_path(configuration.output.path)) {
+                return false;
+            }
+            return valid_g2d_cell_configuration(configuration);
+        } else if constexpr (std::is_same_v<U, G2dCellBankOperation>) {
+            return valid_g2d_cell_bank_configuration(configuration);
+        } else if constexpr (std::is_same_v<U, G2dArchiveScanOperation>) {
+            return valid_g2d_archive_scan_configuration(configuration);
+        } else if constexpr (std::is_same_v<U, G2dTilesOperation>) {
+            return valid_output_path(configuration.output.path) &&
+                   valid_g2d_tiles_configuration(configuration);
+        } else if constexpr (std::is_same_v<U, G2dTileGrid>) {
+            return valid_output_path(configuration.output.path) &&
+                   valid_g2d_tile_grid_configuration(configuration);
+        } else if constexpr (std::is_same_v<U, MapDataOperation>) {
+            return valid_map_data_configuration(configuration);
+        } else {
+            static_assert(always_false_v<U>, "operation alternative needs a profile validator");
+            return false;
+        }
+    }
+
+    bool operator()(const SourcePlan& configuration) const {
+        return valid_source_plan_configuration(configuration);
+    }
+    bool operator()(const FieldCellIndexOperation& configuration) const {
+        return valid_field_cell_index_configuration(configuration);
+    }
+    bool operator()(const WorldCatalogOperation& configuration) const {
+        return valid_world_catalog_configuration(configuration);
+    }
+    bool operator()(const FieldCellOperation& configuration) const {
+        return valid_field_cell_configuration(configuration);
+    }
+    bool operator()(const MapOperation& configuration) const {
+        return valid_map_configuration(configuration);
+    }
+    bool operator()(const FieldCameraOperation& configuration) const {
+        return valid_field_camera_configuration(configuration);
+    }
+    bool operator()(const FieldWeatherOperation& configuration) const {
+        return valid_field_weather_configuration(configuration);
+    }
+    bool operator()(const FieldEmotesOperation& configuration) const {
+        return valid_field_emotes_configuration(configuration);
+    }
+    bool operator()(const FieldFontOperation& configuration) const {
+        return valid_field_font_configuration(configuration);
+    }
+    bool operator()(const FieldMessageBankOperation& configuration) const {
+        return valid_message_bank_configuration(configuration);
+    }
+    bool operator()(const AudioBankOperation& configuration) const {
+        return valid_audio_bank_configuration(configuration);
+    }
+    bool operator()(const AudioCatalogOperation& configuration) const {
+        return valid_audio_catalog_configuration(configuration);
+    }
+    bool operator()(const MonCatalogOperation& configuration) const {
+        return valid_mon_catalog_configuration(configuration);
+    }
+    bool operator()(const MonLayoutOperation& configuration) const {
+        return valid_mon_layout_configuration(configuration);
+    }
+    bool operator()(const MonIconVisualOperation& configuration) const {
+        return valid_mon_icon_visual_configuration(configuration);
+    }
+    bool operator()(const MonPortraitVisualOperation& configuration) const {
+        return valid_mon_portrait_visual_configuration(configuration);
+    }
+    bool operator()(const MonIndexedPortraitOperation& configuration) const {
+        return valid_mon_indexed_portrait_configuration(configuration);
+    }
+    bool operator()(const MonFootprintAtlasOperation& configuration) const {
+        return valid_mon_footprint_atlas_configuration(configuration);
+    }
+    bool operator()(const MonPagePackOperation& configuration) const {
+        return valid_mon_page_pack_configuration(configuration);
+    }
+    bool operator()(const EasyChatDataOperation& configuration) const {
+        return valid_easy_chat_data_configuration(configuration);
+    }
+    bool operator()(const PokedexDataOperation& configuration) const {
+        return valid_pokedex_data_configuration(configuration);
+    }
+    bool operator()(const ItemsOperation& configuration) const {
+        return valid_items_configuration(configuration);
+    }
+    bool operator()(const PokemonCareOperation& configuration) const {
+        return valid_pokemon_care_configuration(configuration);
+    }
+    bool operator()(const FollowerInteractionsOperation& configuration) const {
+        return valid_follower_interactions_configuration(configuration);
+    }
+    bool operator()(const FieldActorVisualsOperation& configuration) const {
+        return valid_field_actor_visuals_configuration(configuration);
+    }
+    bool operator()(const FieldActorLoaderVisualsOperation& configuration) const {
+        return valid_field_actor_loader_visuals_configuration(configuration);
+    }
+    bool operator()(const EncountersOperation& configuration) const {
+        return valid_encounters_configuration(configuration);
+    }
+    bool operator()(const BattleDataOperation& configuration) const {
+        return valid_battle_data_configuration(configuration);
+    }
+    bool operator()(const TrainersOperation& configuration) const {
+        return valid_trainers_configuration(configuration);
+    }
+    bool operator()(const BattleEffectOperation& configuration) const {
+        return valid_battle_effect_configuration(configuration);
+    }
+    bool operator()(const BattleSceneOperation& configuration) const {
+        return valid_battle_scene_configuration(configuration);
+    }
+    bool operator()(const G2dCatalogResourceOperation& configuration) const {
+        return valid_g2d_catalog_resource_configuration(configuration);
+    }
+    bool operator()(const AudioSummaryOperation& configuration) const {
+        return valid_audio_summary_configuration(configuration);
+    }
+    bool operator()(const ScriptMemberOperation& configuration) const {
+        return valid_script_member_configuration(configuration);
+    }
+    bool operator()(const ScriptSummaryOperation& configuration) const {
+        return valid_script_summary_configuration(configuration);
+    }
+    bool operator()(const EmitBundle& configuration) const {
+        if (configuration.outputs.empty())
+            return false;
+        std::set<std::string> roles;
+        std::set<std::pair<std::string, std::string>> paths;
+        for (const BundleOutput& output : configuration.outputs) {
+            if (output.role.empty() || !roles.insert(output.role).second)
+                return false;
+            if (output.id_binding) {
+                const std::string& directory = output.id_binding->directory;
+                const std::string& suffix = output.id_binding->suffix;
+                if (!(directory.starts_with("assets/generated/") ||
+                      directory.starts_with("data/generated/")) ||
+                    !directory.ends_with('/') || suffix.empty() || suffix.front() != '.' ||
+                    suffix.find('/') != std::string::npos ||
+                    !paths.insert({directory, suffix}).second)
+                    return false;
+            } else if (!valid_output_path(output.path) || !paths.insert({output.path, ""}).second) {
+                return false;
+            }
+        }
+        return true;
+    }
+    bool operator()(const RasterComposeOperation& configuration) const {
+        return valid_raster_compose_configuration(configuration);
+    }
+    bool operator()(const RasterMetricsOperation& configuration) const {
+        return valid_raster_metrics_configuration(configuration);
+    }
+    bool operator()(const RasterPackOperation& configuration) const {
+        return valid_raster_pack_configuration(configuration);
+    }
+    bool operator()(const G2dColumnFramesOperation& configuration) const {
+        return valid_g2d_column_frames_configuration(configuration);
+    }
+    bool operator()(const G2dAnimationOperation& configuration) const {
+        return valid_g2d_animation_configuration(configuration);
+    }
+    bool operator()(const G2dPaletteOperation& configuration) const {
+        return valid_g2d_palette_configuration(configuration);
+    }
+    bool operator()(const G3dModelOperation& configuration) const {
+        return valid_g3d_model_configuration(configuration);
+    }
+    bool operator()(const PatternModelOperation& configuration) const {
+        return valid_pattern_model_configuration(configuration);
+    }
+    bool operator()(const BuildingModelOperation& configuration) const {
+        return valid_building_model_configuration(configuration);
+    }
+    bool operator()(const G2dAnimationMetadataOperation& configuration) const {
+        return valid_g2d_animation_metadata_configuration(configuration);
+    }
+    bool operator()(const G2dResdatFramesOperation& configuration) const {
+        return valid_g2d_resdat_frames_configuration(configuration);
+    }
+    bool operator()(const MessageEntriesOperation& configuration) const {
+        return valid_message_entries_configuration(configuration);
+    }
+    bool operator()(const SourceFactsOperation& configuration) const {
+        return valid_source_facts_configuration(configuration);
+    }
+    bool operator()(const SplParticlesOperation& configuration) const {
+        return valid_raster_source(configuration.source) &&
+               (!configuration.emitter_count ||
+                (*configuration.emitter_count > 0U && *configuration.emitter_count <= 4096U)) &&
+               (configuration.embed_pixels ||
+                (configuration.textures.min_digits <= 10U &&
+                 configuration.textures.id_base <= 4096U && configuration.textures.file.empty() &&
+                 valid_profile_generated_file_path(configuration.textures.directory +
+                                                   std::to_string(configuration.textures.id_base) +
+                                                   configuration.textures.suffix)));
+    }
+    bool operator()(const OverlayWordsOperation& configuration) const {
+        return valid_overlay_words_configuration(configuration);
+    }
+    bool operator()(const PictureTracksOperation& configuration) const {
+        return valid_g2d_picture_tracks_configuration(configuration);
+    }
+    bool operator()(const PhonebookOperation& configuration) const {
+        return valid_phonebook_configuration(configuration);
+    }
+    bool operator()(const ResdatValidateOperation& configuration) const {
+        return valid_g2d_resdat_validate_configuration(configuration);
+    }
+    bool operator()(const RasterIndexedHighlightsOperation& configuration) const {
+        return valid_raster_indexed_highlights_configuration(configuration);
+    }
+};
+
 Result<GenerationIdentity> validate_profile(const Profile& profile) {
     if (profile.version_id.empty() || profile.version_id.find('/') != std::string::npos ||
         profile.version_id.find('\\') != std::string::npos) {
@@ -227,208 +472,7 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
             family.size != JobSize::jumbo) {
             return invalid_profile("profile family size is invalid");
         }
-        const bool valid_configuration = std::visit(
-            [](const auto& configuration) {
-                using T = std::decay_t<decltype(configuration)>;
-                if constexpr (std::is_same_v<T, SourcePlan>) {
-                    return valid_source_plan_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FieldCellIndexOperation>) {
-                    return valid_field_cell_index_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, WorldCatalogOperation>) {
-                    return valid_world_catalog_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FieldCellOperation>) {
-                    return valid_field_cell_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, MapOperation>) {
-                    return valid_map_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FieldCameraOperation>) {
-                    return valid_field_camera_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FieldWeatherOperation>) {
-                    return valid_field_weather_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FieldEmotesOperation>) {
-                    return valid_field_emotes_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FieldFontOperation>) {
-                    return valid_field_font_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FieldMessageBankOperation>) {
-                    return valid_message_bank_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, AudioBankOperation>) {
-                    return valid_audio_bank_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, AudioCatalogOperation>) {
-                    return valid_audio_catalog_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, MonCatalogOperation>) {
-                    return valid_mon_catalog_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, MonLayoutOperation>) {
-                    return valid_mon_layout_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, MonIconVisualOperation>) {
-                    return valid_mon_icon_visual_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, MonPortraitVisualOperation>) {
-                    return valid_mon_portrait_visual_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, MonIndexedPortraitOperation>) {
-                    return valid_mon_indexed_portrait_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, MonFootprintAtlasOperation>) {
-                    return valid_mon_footprint_atlas_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, MonPagePackOperation>) {
-                    return valid_mon_page_pack_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, EasyChatDataOperation>) {
-                    return valid_easy_chat_data_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, PokedexDataOperation>) {
-                    return valid_pokedex_data_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, ItemsOperation>) {
-                    return valid_items_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, PokemonCareOperation>) {
-                    return valid_pokemon_care_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FollowerInteractionsOperation>) {
-                    return valid_follower_interactions_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FieldActorVisualsOperation>) {
-                    return valid_field_actor_visuals_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, FieldActorLoaderVisualsOperation>) {
-                    return valid_field_actor_loader_visuals_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, EncountersOperation>) {
-                    return valid_encounters_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, BattleDataOperation>) {
-                    return valid_battle_data_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, TrainersOperation>) {
-                    return valid_trainers_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, BattleEffectOperation>) {
-                    return valid_battle_effect_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, BattleSceneOperation>) {
-                    return valid_battle_scene_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, G2dCatalogResourceOperation>) {
-                    return valid_g2d_catalog_resource_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, AudioSummaryOperation>) {
-                    return valid_audio_summary_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, ScriptMemberOperation>) {
-                    return valid_script_member_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, ScriptSummaryOperation>) {
-                    return valid_script_summary_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, SourcePlan>) {
-                    return configuration.field.directory == "data/generated/field/maps/" &&
-                           configuration.field.suffix == "/field.lua" &&
-                           configuration.dependencies.directory == "data/generated/field/maps/" &&
-                           configuration.dependencies.suffix == "/dependencies.lua" &&
-                           configuration.marker.directory == "data/generated/field/maps/" &&
-                           configuration.marker.suffix == "/complete";
-                } else if constexpr (std::is_same_v<T, EmitBundle>) {
-                    if (configuration.outputs.empty())
-                        return false;
-                    std::set<std::string> roles;
-                    std::set<std::string> paths;
-                    for (const BundleOutput& output : configuration.outputs) {
-                        if (output.role.empty() || !roles.insert(output.role).second)
-                            return false;
-                        if (output.id_binding) {
-                            const std::string& directory = output.id_binding->directory;
-                            const std::string& suffix = output.id_binding->suffix;
-                            if (!(directory.starts_with("assets/generated/") ||
-                                  directory.starts_with("data/generated/")) ||
-                                !directory.ends_with('/') || suffix.empty() ||
-                                suffix.front() != '.' || suffix.find('/') != std::string::npos ||
-                                !paths.insert(std::string(directory).append("\0").append(suffix))
-                                     .second)
-                                return false;
-                        } else if (!valid_output_path(output.path) ||
-                                   !paths.insert(output.path).second) {
-                            return false;
-                        }
-                    }
-                    return true;
-                } else if constexpr (std::is_same_v<T, RasterComposeOperation>) {
-                    return valid_raster_compose_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, RasterMetricsOperation>) {
-                    return valid_raster_metrics_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, RasterPackOperation>) {
-                    return valid_raster_pack_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, G2dColumnFramesOperation>) {
-                    return valid_g2d_column_frames_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, G2dAnimationOperation>) {
-                    return valid_g2d_animation_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, G2dPaletteOperation>) {
-                    return valid_g2d_palette_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, G3dModelOperation>) {
-                    return valid_g3d_model_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, PatternModelOperation>) {
-                    return valid_pattern_model_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, BuildingModelOperation>) {
-                    return valid_building_model_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, G2dAnimationMetadataOperation>) {
-                    return valid_g2d_animation_metadata_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, G2dResdatFramesOperation>) {
-                    return valid_g2d_resdat_frames_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, MessageEntriesOperation>) {
-                    return valid_message_entries_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, SourceFactsOperation>) {
-                    return valid_source_facts_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, SplParticlesOperation>) {
-                    return valid_raster_source(configuration.source) &&
-                           (!configuration.emitter_count ||
-                            (*configuration.emitter_count > 0U &&
-                             *configuration.emitter_count <= 4096U)) &&
-                           (configuration.embed_pixels ||
-                            (configuration.textures.min_digits <= 10U &&
-                             configuration.textures.id_base <= 4096U &&
-                             configuration.textures.file.empty() &&
-                             valid_profile_generated_file_path(
-                                 configuration.textures.directory +
-                                 std::to_string(configuration.textures.id_base) +
-                                 configuration.textures.suffix)));
-                } else if constexpr (std::is_same_v<T, OverlayWordsOperation>) {
-                    return valid_overlay_words_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, PictureTracksOperation>) {
-                    return valid_g2d_picture_tracks_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, PhonebookOperation>) {
-                    return valid_phonebook_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, ResdatValidateOperation>) {
-                    return valid_g2d_resdat_validate_configuration(configuration);
-                } else if constexpr (std::is_same_v<T, RasterIndexedHighlightsOperation>) {
-                    return valid_raster_indexed_highlights_configuration(configuration);
-                } else {
-                    if constexpr (!std::is_same_v<T, MapDataOperation> &&
-                                  !std::is_same_v<T, G2dCellBankOperation> &&
-                                  !std::is_same_v<T, G2dArchiveScanOperation> &&
-                                  !std::is_same_v<T, MonIndexedPortraitOperation> &&
-                                  !std::is_same_v<T, MonFootprintAtlasOperation>) {
-                        if constexpr (std::is_same_v<T, G2dScreen> ||
-                                      std::is_same_v<T, G2dCellOperation>) {
-                            bool content_keyed = configuration.sha1_output.has_value();
-                            if constexpr (std::is_same_v<T, G2dScreen>) {
-                                content_keyed = content_keyed ||
-                                                configuration.pixels_output.has_value() ||
-                                                configuration.frames_output.has_value() ||
-                                                !configuration.renders.empty();
-                            }
-                            if (content_keyed) {
-                                if (!configuration.output.path.empty())
-                                    return false;
-                            } else if (!valid_output_path(configuration.output.path)) {
-                                return false;
-                            }
-                        } else if (!valid_output_path(configuration.output.path)) {
-                            return false;
-                        }
-                    }
-                    if constexpr (std::is_same_v<T, EmitBytes>) {
-                        return configuration.bytes != nullptr;
-                    } else if constexpr (std::is_same_v<T, G2dScreen>) {
-                        return valid_g2d_screen_configuration(configuration);
-                    } else if constexpr (std::is_same_v<T, G2dCellOperation>) {
-                        return valid_g2d_cell_configuration(configuration);
-                    } else if constexpr (std::is_same_v<T, G2dCellBankOperation>) {
-                        return valid_g2d_cell_bank_configuration(configuration);
-                    } else if constexpr (std::is_same_v<T, G2dArchiveScanOperation>) {
-                        return valid_g2d_archive_scan_configuration(configuration);
-                    } else if constexpr (std::is_same_v<T, G2dTilesOperation>) {
-                        return valid_g2d_tiles_configuration(configuration);
-                    } else if constexpr (std::is_same_v<T, G2dTileGrid>) {
-                        return valid_g2d_tile_grid_configuration(configuration);
-                    } else if constexpr (std::is_same_v<T, MapDataOperation>) {
-                        return valid_map_data_configuration(configuration);
-                    } else {
-                        if (!valid_output_path(configuration.output.path))
-                            return false;
-                        return true;
-                    }
-                }
-            },
-            family.operation);
+        const bool valid_configuration = std::visit(ConfigurationValidator{}, family.operation);
         if (!valid_configuration) {
             return invalid_profile("profile family operation configuration is invalid");
         }
@@ -452,8 +496,49 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
         producer_context.update_string(family.name);
         producer_context.update_u64(static_cast<std::uint64_t>(family.operation.index()));
         producer_context.update_u64(static_cast<std::uint64_t>(family.size));
+        if (!family.operation_digest.empty()) {
+            producer_context.update_string(family.operation_digest);
+            continue;
+        }
+        // Directly constructed families carry no decoded input tree.
+        // Hash only the identity-bearing fields such a family can carry
+        // (byte/literal payloads, bundle roles, raster layer order);
+        // decoded production families always take the digest path above.
+        const auto hash_raster_layer_fallback = [&producer_context](const RasterLayer& layer) {
+            producer_context.update_u64(layer.asset_ref   ? 0U
+                                        : layer.screen    ? 1U
+                                        : layer.cell      ? 2U
+                                        : layer.tiles     ? 3U
+                                        : layer.solid     ? 4U
+                                        : layer.animation ? 5U
+                                                          : 6U);
+            if (layer.asset_ref) {
+                producer_context.update_string(layer.asset_ref->family);
+                producer_context.update_string(layer.asset_ref->selector);
+                producer_context.update_string(layer.asset_ref->path);
+            }
+            producer_context.update_u64(static_cast<std::uint64_t>(layer.composition));
+            if (layer.composition == raster::Composition::weighted) {
+                producer_context.update_u64(layer.blend_a);
+                producer_context.update_u64(layer.blend_b);
+                producer_context.update_u64(layer.blend_divisor);
+            }
+            producer_context.update_u64(layer.with_origin ? 1U : 0U);
+            producer_context.update_u64(layer.offset ? 1U : 0U);
+            if (layer.offset) {
+                producer_context.update_u64(static_cast<std::uint64_t>(layer.offset->x));
+                producer_context.update_u64(static_cast<std::uint64_t>(layer.offset->y));
+            }
+            producer_context.update_u64(layer.crop ? 1U : 0U);
+            if (layer.crop) {
+                producer_context.update_u64(layer.crop->x);
+                producer_context.update_u64(layer.crop->y);
+                producer_context.update_u64(layer.crop->width);
+                producer_context.update_u64(layer.crop->height);
+            }
+        };
         std::visit(
-            [&producer_context](const auto& configuration) {
+            [&producer_context, &hash_raster_layer_fallback](const auto& configuration) {
                 using T = std::decay_t<decltype(configuration)>;
                 if constexpr (std::is_same_v<T, EmitBytes>) {
                     producer_context.update_bytes(configuration.bytes->bytes());
@@ -477,139 +562,24 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
                         }
                     }
                 } else if constexpr (std::is_same_v<T, RasterComposeOperation>) {
-                    hash_raster_compose_configuration(producer_context, configuration);
+                    producer_context.update_u64(configuration.width);
+                    producer_context.update_u64(configuration.height);
+                    producer_context.update_string(configuration.output.path);
+                    producer_context.update_u64(configuration.layers.size());
+                    for (const RasterLayer& layer : configuration.layers)
+                        hash_raster_layer_fallback(layer);
                 } else if constexpr (std::is_same_v<T, RasterMetricsOperation>) {
-                    hash_raster_metrics_configuration(producer_context, configuration);
+                    producer_context.update_u64(configuration.opaque_bounds ? 1U : 0U);
+                    producer_context.update_u64(configuration.bottom_edge_colors ? 1U : 0U);
+                    producer_context.update_u64(configuration.images.size());
+                    for (const RasterLayer& layer : configuration.images)
+                        hash_raster_layer_fallback(layer);
                 } else if constexpr (std::is_same_v<T, RasterPackOperation>) {
-                    hash_raster_pack_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dScreen>) {
-                    hash_g2d_screen_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dTileGrid>) {
-                    hash_g2d_tile_grid_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dCellOperation>) {
-                    hash_g2d_cell_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dCellBankOperation>) {
-                    hash_g2d_cell_bank_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dArchiveScanOperation>) {
-                    hash_g2d_archive_scan_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dTilesOperation>) {
-                    hash_g2d_tiles_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dColumnFramesOperation>) {
-                    hash_g2d_column_frames_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dAnimationOperation>) {
-                    hash_g2d_animation_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G3dModelOperation>) {
-                    hash_g3d_model_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, PatternModelOperation>) {
-                    hash_pattern_model_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, BuildingModelOperation>) {
-                    hash_building_model_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dResdatFramesOperation>) {
-                    hash_g2d_resdat_frames_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dPaletteOperation>) {
-                    hash_g2d_palette_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dAnimationMetadataOperation>) {
-                    hash_g2d_animation_metadata_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, MessageEntriesOperation>) {
-                    hash_message_entries_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, SplParticlesOperation>) {
-                    producer_context.update_u64(configuration.source.bytes ? 0U : 1U);
-                    if (configuration.source.bytes)
-                        producer_context.update_bytes(configuration.source.bytes->bytes());
-                    else {
-                        producer_context.update_string(configuration.source.rom_source->path);
-                        producer_context.update_u64(
-                            configuration.source.rom_source->member_id ? 1U : 0U);
-                        if (configuration.source.rom_source->member_id)
-                            producer_context.update_u64(
-                                *configuration.source.rom_source->member_id);
-                    }
-                    producer_context.update_string(configuration.textures.directory);
-                    producer_context.update_string(configuration.textures.suffix);
-                    producer_context.update_u64(configuration.textures.min_digits);
-                    producer_context.update_u64(configuration.textures.id_base);
-                    producer_context.update_u64(configuration.emitter_count ? 1U : 0U);
-                    if (configuration.emitter_count)
-                        producer_context.update_u64(*configuration.emitter_count);
-                    producer_context.update_u64(configuration.staged_shape ? 1U : 0U);
-                    if (configuration.embed_pixels)
-                        producer_context.update_u64(0xE3BE01U);
-                } else if constexpr (std::is_same_v<T, OverlayWordsOperation>) {
-                    hash_overlay_words_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, SourceFactsOperation>) {
-                    hash_source_facts_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, PictureTracksOperation>) {
-                    hash_g2d_picture_tracks_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, PhonebookOperation>) {
-                    hash_phonebook_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, ResdatValidateOperation>) {
-                    hash_g2d_resdat_validate_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, RasterIndexedHighlightsOperation>) {
-                    hash_raster_indexed_highlights_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, WorldCatalogOperation>) {
-                    hash_world_catalog_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, FieldCellOperation>) {
-                    hash_field_cell_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, MapDataOperation>) {
-                    hash_map_data_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, FieldCameraOperation>) {
-                    hash_field_camera_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, FieldWeatherOperation>) {
-                    hash_field_weather_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, FieldMessageBankOperation>) {
-                    hash_message_bank_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, AudioBankOperation>) {
-                    hash_audio_bank_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, AudioCatalogOperation>) {
-                    hash_audio_catalog_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, MonCatalogOperation>) {
-                    hash_mon_catalog_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, MonLayoutOperation>) {
-                    hash_mon_layout_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, MonIconVisualOperation>) {
-                    hash_mon_icon_visual_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, MonPortraitVisualOperation>) {
-                    hash_mon_portrait_visual_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, MonIndexedPortraitOperation>) {
-                    hash_mon_indexed_portrait_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, MonFootprintAtlasOperation>) {
-                    hash_mon_footprint_atlas_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, MonPagePackOperation>) {
-                    hash_mon_page_pack_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, EasyChatDataOperation>) {
-                    hash_easy_chat_data_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, PokedexDataOperation>) {
-                    hash_pokedex_data_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, ItemsOperation>) {
-                    hash_items_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, PokemonCareOperation>) {
-                    hash_pokemon_care_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, FollowerInteractionsOperation>) {
-                    hash_follower_interactions_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, FieldActorVisualsOperation>) {
-                    hash_field_actor_visuals_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, FieldActorLoaderVisualsOperation>) {
-                    hash_field_actor_loader_visuals_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, EncountersOperation>) {
-                    hash_encounters_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, BattleDataOperation>) {
-                    hash_battle_data_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, TrainersOperation>) {
-                    hash_trainers_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, BattleEffectOperation>) {
-                    hash_battle_effect_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, BattleSceneOperation>) {
-                    hash_battle_scene_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, G2dCatalogResourceOperation>) {
-                    hash_g2d_catalog_resource_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, ScriptMemberOperation>) {
-                    hash_script_member_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, ScriptSummaryOperation>) {
-                    hash_script_summary_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, FieldFontOperation>) {
-                    hash_field_font_configuration(producer_context, configuration);
-                } else if constexpr (std::is_same_v<T, SourcePlan>) {
-                    hash_source_plan_configuration(producer_context, configuration);
+                    producer_context.update_u64(configuration.width);
+                    producer_context.update_string(configuration.output.path);
+                    producer_context.update_u64(configuration.images.size());
+                    for (const RasterLayer& layer : configuration.images)
+                        hash_raster_layer_fallback(layer);
                 }
             },
             family.operation);

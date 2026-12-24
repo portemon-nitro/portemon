@@ -45,11 +45,5 @@ execute_building_model(const BuildingModelOperation& building_operation,
 [[nodiscard]] bool valid_g3d_model_configuration(const G3dModelOperation& configuration);
 [[nodiscard]] bool valid_pattern_model_configuration(const PatternModelOperation& configuration);
 [[nodiscard]] bool valid_building_model_configuration(const BuildingModelOperation& configuration);
-void hash_g3d_model_configuration(codec::Sha256& producer_context,
-                                  const G3dModelOperation& configuration);
-void hash_pattern_model_configuration(codec::Sha256& producer_context,
-                                      const PatternModelOperation& configuration);
-void hash_building_model_configuration(codec::Sha256& producer_context,
-                                       const BuildingModelOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

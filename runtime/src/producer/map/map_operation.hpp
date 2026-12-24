@@ -59,11 +59,5 @@ valid_field_cell_index_configuration(const FieldCellIndexOperation& configuratio
 [[nodiscard]] bool valid_field_cell_configuration(const FieldCellOperation&);
 [[nodiscard]] bool valid_map_configuration(const MapOperation& configuration);
 [[nodiscard]] bool valid_map_data_configuration(const MapDataOperation& configuration);
-void hash_world_catalog_configuration(codec::Sha256& producer_context,
-                                      const WorldCatalogOperation& configuration);
-void hash_field_cell_configuration(codec::Sha256& producer_context,
-                                   const FieldCellOperation& configuration);
-void hash_map_data_configuration(codec::Sha256& producer_context,
-                                 const MapDataOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

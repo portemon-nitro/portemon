@@ -37,9 +37,5 @@ execute_audio_summary(const AudioSummaryOperation& summary_operation,
 [[nodiscard]] bool valid_audio_bank_configuration(const AudioBankOperation& configuration);
 [[nodiscard]] bool valid_audio_catalog_configuration(const AudioCatalogOperation& configuration);
 [[nodiscard]] bool valid_audio_summary_configuration(const AudioSummaryOperation& configuration);
-void hash_audio_bank_configuration(codec::Sha256& producer_context,
-                                   const AudioBankOperation& configuration);
-void hash_audio_catalog_configuration(codec::Sha256& producer_context,
-                                      const AudioCatalogOperation& configuration);
 
 } // namespace portemon::runtime::producer::operation_detail

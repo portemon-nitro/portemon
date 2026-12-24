@@ -100,33 +100,6 @@ local function menuTilemapKey(name)
   return "menu/tilemap/" .. name:sub(#"menu-" + 1):gsub("-", "/")
 end
 
-local function literalValue(value)
-  local valueType = type(value)
-  if valueType == "boolean" or valueType == "number" or valueType == "string" then
-    return { kind = valueType, value = value }
-  end
-  assert(valueType == "table", "battle-global literal contains an unsupported value")
-  local keys = {}
-  for key in pairs(value) do
-    assert(type(key) == "number" or type(key) == "string", "battle-global literal has an unsupported key")
-    keys[#keys + 1] = key
-  end
-  table.sort(keys, function(left, right)
-    if type(left) ~= type(right) then
-      return type(left) == "number"
-    end
-    return left < right
-  end)
-  local entries = {}
-  for _, key in ipairs(keys) do
-    local keyType = type(key)
-    entries[#entries + 1] = {
-      key = { kind = keyType, value = key },
-      value = literalValue(value[key]),
-    }
-  end
-  return { kind = "table", entries = entries }
-end
 
 function BattleGlobal.families(version)
   local function archivePath(symbol)
@@ -945,7 +918,7 @@ function BattleGlobal.families(version)
       name = "battle-global.wild-cell-orders",
       operation = "emit.lua_data",
       sources = {},
-      parameters = { value = literalValue(orders) },
+      parameters = { value = orders },
       outputs = {
         file = { kind = "file", path = BattlePresentationCache.globalResourcePath(ordersKey) },
       },
@@ -2313,33 +2286,6 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
 local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
 
-local function bundleLiteral(value)
-  local valueType = type(value)
-  if valueType == "boolean" or valueType == "number" or valueType == "string" then
-    return { kind = valueType, value = value }
-  end
-  assert(valueType == "table", "battle-global finalize contains an unsupported literal value")
-  local keys = {}
-  for key in pairs(value) do
-    assert(type(key) == "number" or type(key) == "string", "battle-global finalize has an unsupported table key")
-    keys[#keys + 1] = key
-  end
-  table.sort(keys, function(left, right)
-    if type(left) ~= type(right) then
-      return type(left) == "number"
-    end
-    return left < right
-  end)
-  local entries = {}
-  for _, key in ipairs(keys) do
-    local keyType = type(key)
-    entries[#entries + 1] = {
-      key = { kind = keyType, value = key },
-      value = bundleLiteral(value[key]),
-    }
-  end
-  return { kind = "table", entries = entries }
-end
 
 -- Builds the battle-presentation emit.bundle finalize payload from the
 -- adopted grouped-leaf projections. The manifest, provenance, and
@@ -4051,8 +3997,8 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = bundleLiteral(manifest) },
-      { role = "provenance", kind = "lua", value = bundleLiteral(provenance) },
+      { role = "manifest", kind = "lua", value = manifest },
+      { role = "provenance", kind = "lua", value = provenance },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,

@@ -194,7 +194,7 @@ function Worker.run(requestChannel, replyChannel)
     assert(
       packageSource ~= residentSource
         and (not packageSource or job.physicalPath ~= "")
-        and (not residentSource or (type(job.unsignedCrc32) == "number" and type(job.compressedSha256) == "string")),
+        and (not residentSource or type(job.unsignedCrc32) == "number"),
       "source preparation requires exactly one selected source representation"
     )
     local fileData ---@type love.Data
@@ -207,7 +207,6 @@ function Worker.run(requestChannel, replyChannel)
         method = job.method,
         body = job.body,
         unsignedCrc32 = job.unsignedCrc32,
-        compressedSha256 = job.compressedSha256,
       })
       if not ok then
         local code = StorageErrors.CACHE_READ_FAILED

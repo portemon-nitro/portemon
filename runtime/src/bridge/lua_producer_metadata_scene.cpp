@@ -8,10 +8,8 @@ namespace portemon::runtime::bridge::lua_producer_detail {
 void push_battle_scene_metadata(lua_State* state, const producer::BattleSceneResult& result) {
     lua_newtable(state);
     push_string_field(state, -1, "sceneKey", result.scene_key);
-    push_literal_value(state, result.record);
-    lua_setfield(state, -2, "record");
-    push_literal_value(state, result.marker);
-    lua_setfield(state, -2, "marker");
+    set_field(state, -1, "record", result.record);
+    set_field(state, -1, "marker", result.marker);
     lua_newtable(state);
     for (std::size_t index = 0; index < result.paths.size(); ++index) {
         lua_pushlstring(state, result.paths[index].data(), result.paths[index].size());

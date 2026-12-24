@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -179,6 +180,13 @@ struct SnapshotStatus final {
 
 struct SessionTestAccess;
 
+// Lock rule: control_mutex_ serializes the public verbs and
+// snapshot/source submissions against each other; mutex_ guards
+// every member below the mutex declarations. Helpers that take a
+// unique_lock& on mutex_ may unlock and relock it, but never drop
+// control_mutex_. Host submissions happen with the token already
+// installed under mutex_, never with either lock held across the
+// submit call itself.
 class Session final : public std::enable_shared_from_this<Session> {
   public:
     explicit Session(rom::SourceOwner source);
@@ -197,6 +205,9 @@ class Session final : public std::enable_shared_from_this<Session> {
     [[nodiscard]] Result<Ticket> request(RequestPlan plan, Urgency urgency);
     [[nodiscard]] Observation observe(const Ticket& ticket) const;
     [[nodiscard]] Result<LookupResult> lookup(const JobRef& ref) const;
+    // Presence-only committed check for Lua readiness polls: unlike
+    // lookup it never decodes the result or projects metadata.
+    [[nodiscard]] bool committed(const JobRef& ref) const;
     [[nodiscard]] std::shared_ptr<storage::StoreHandle> store() const;
     [[nodiscard]] Result<std::monostate> seal_scopes(ScopePlan scopes);
     [[nodiscard]] SourceOfferResult offer_source(rom::SourceOwner source);
@@ -246,13 +257,25 @@ class Session final : public std::enable_shared_from_this<Session> {
     void process_read_range(ReadRangeCompletion completion) noexcept;
     void process_close_read(const CloseReadCompletion& completion) noexcept;
     void close_source() noexcept;
+    void submit_remove_stage(const std::string& stage_path) noexcept;
+    // Jobs whose executor submit found the queue full: held here
+    // and retried on the next pump instead of failing the session.
+    struct PendingSubmit final {
+        JobRef ref;
+        std::shared_ptr<const Operation> operation;
+        std::vector<JobRef> depends;
+        rom::SourceOwner source;
+        std::vector<DependencyArtifact> dependency_artifacts;
+        std::shared_ptr<storage::ByteAccounting> accounting;
+        OperationSelector selector;
+        std::shared_ptr<const std::string> producer_fingerprint;
+        std::shared_ptr<const std::string> version_id;
+        std::optional<BundleFinalize> finalize;
+    };
+    std::deque<PendingSubmit> pending_submits_;
     void submit_snapshot_cut(storage::SnapshotCut cut,
                              const std::shared_ptr<const ScopePlan>& scopes,
                              const std::shared_ptr<const std::string>& first_play) noexcept;
-    [[nodiscard]] Result<std::monostate> request_for_test() const;
-    [[nodiscard]] Result<std::uint64_t> quiesce_for_test();
-    [[nodiscard]] BarrierTestObservation
-    barrier_status_for_test(std::uint64_t token) const noexcept;
     rom::SourceOwner source_;
     std::shared_ptr<HostIo> host_;
     std::shared_ptr<storage::ByteAccounting> accounting_;
@@ -264,11 +287,9 @@ class Session final : public std::enable_shared_from_this<Session> {
     Restore restore_;
     SessionEpoch epoch_{0};
     std::optional<IoToken> hydration_token_;
-    std::optional<IoCompletion> early_hydration_completion_;
     bool hydration_pending_ = false;
     bool source_check_requested_ = false;
     bool source_check_pending_ = false;
-    bool source_close_pending_ = false;
     storage::GenerationStore store_;
     std::shared_ptr<std::atomic<bool>> store_epoch_ = std::make_shared<std::atomic<bool>>(true);
     Scheduler scheduler_;
@@ -298,13 +319,11 @@ class Session final : public std::enable_shared_from_this<Session> {
     std::size_t scope_root_visits_ = 0;
     std::shared_ptr<const std::string> first_play_owner_;
     SourceStatus source_status_;
+    // Tokens are caller-allocated (HostIo::next_token) and installed
+    // before submit, so completions always find their token.
     std::optional<IoToken> source_token_;
-    std::optional<IoCompletion> early_source_completion_;
     std::optional<IoToken> write_token_;
-    std::optional<IoCompletion> early_write_completion_;
     std::optional<IoToken> rotate_token_;
-    std::optional<IoCompletion> early_rotate_completion_;
-    bool rotation_submit_pending_ = false;
     std::optional<IoToken> close_token_;
     std::optional<ReadLease> source_lease_;
     std::optional<OperationOwner> source_owner_;
@@ -327,7 +346,6 @@ class Session final : public std::enable_shared_from_this<Session> {
     std::uint64_t next_barrier_ = 1;
     std::size_t active_source_tasks_ = 0;
     std::size_t active_job_tasks_ = 0;
-    std::size_t active_hydration_tasks_ = 0;
     std::optional<Error> terminal_error_;
     struct SnapshotFields final {
         SnapshotState state = SnapshotState::clean;
@@ -335,7 +353,7 @@ class Session final : public std::enable_shared_from_this<Session> {
         std::optional<std::uint64_t> durable_revision;
         std::optional<std::uint64_t> writing_revision;
     } snapshot_;
-    std::shared_ptr<const Error> snapshot_error_owner_;
+    std::optional<Error> snapshot_error_;
 };
 
 } // namespace portemon::runtime::producer
