@@ -1189,10 +1189,11 @@ end
 ---@param catchRate integer staged catalog catch rate for the foe species
 ---@param foeCondition string? canonical persistent condition key applied to the foe
 ---@return table detached wild battle setup record for the throw
-local function wildThrowScenario(pack, itemFacts, catchRate, foeCondition)
+local function wildThrowScenario(pack, itemFacts, catchRate, foeCondition, foeSpecies)
   local Executor = executorOwner()
+  local species = foeSpecies or "EEVEE"
   local lead = leveledCombatant(1, 23, "EEVEE", 20)
-  local foeSeed = leveledCombatant(2, 41, "EEVEE", 5)
+  local foeSeed = leveledCombatant(2, 41, species, species == "EEVEE" and 5 or 20)
   if foeCondition ~= nil then
     local StatusCodec = require("libs.mons.src.gen4.StatusCodec")
     local foeMon = foeSeed.mon --[[@as table<string, unknown>]]
@@ -1205,7 +1206,7 @@ local function wildThrowScenario(pack, itemFacts, catchRate, foeCondition)
   local alphaSpec = SessionFixture.participant(1, 1, "alpha", { lead })
   alphaSpec.inventoryId = (pack --[[@as table<string, unknown>]]).id
   local facts = scenarioSpeciesFacts(seeds)
-  local bucket = facts.EEVEE --[[@as table<integer, table<string, unknown>>]]
+  local bucket = facts[species] --[[@as table<integer, table<string, unknown>>]]
   for _, formFacts in pairs(bucket) do
     (formFacts --[[@as table<string, unknown>]]).catchRate = catchRate
   end
@@ -1277,6 +1278,40 @@ function T.ordinary_throws_resolve_session_facts_not_flat_records()
   Assert.equal(asleep.status, "sleep", "the throw reads the canonical persistent condition")
   local hard = thrownTarget(3, nil)
   Assert.equal(hard.catchRate, 3, "a second species rate stages exactly")
+end
+
+-- The single-health species stages its one-point maximum into the throw
+-- (CalcMonStats): a level-20 Shedinja foe at full health stages hp and
+-- maxHp of 1, so the capture health fraction matches the retail battle
+-- maximum instead of the formula maximum for its base HP.
+function T.single_health_foes_stage_their_one_point_maximum()
+  local contracts = SessionFixture.sessionContracts()
+  local content = actionContent()
+  local pack = SessionFixture.inventory("party", { 1 }, { POKE_BALL = 20 })
+  local scenario = wildThrowScenario(pack, {}, 255, nil, "SHEDINJA")
+  local session = contracts.Battle.newSession(scenario, content)
+  local opening = SessionFixture.driveUntilSettled(session)
+  local alpha = requestFor(opening, "alpha")
+  local beta = requestFor(opening, "beta")
+  local actor = assert(alpha.actors[1], "the throw addresses its lead")
+  local foeActor = assert(beta.actors[1], "the throw addresses its foe")
+  Assert.isTrue(session:submit(SessionFixture.replyFor(alpha, { bagChoice(actor, "POKE_BALL", 2) })), "the throw seals")
+  Assert.isTrue(
+    session:submit(SessionFixture.replyFor(beta, {
+      SessionFixture.attackChoice(foeActor, 0, SessionFixture.positionTarget(1)),
+    })),
+    "the foe reply seals"
+  )
+  session:advance(64)
+  local settled = session:capture()
+  local captures = settled.captures --[[@as table<integer, table<string, unknown>>]]
+  Assert.isTrue(type(captures) == "table" and #captures == 1, "the throw ledgers one capture")
+  local result = captures[1] --[[@as table<string, unknown>]]
+  local context = assert(result.context, "the ledger keeps the staged capture context")
+  local target = (context --[[@as table<string, unknown>]]).target --[[@as table<string, unknown>]]
+  Assert.equal(target.maxHp, 1, "the single-health foe stages a one-point maximum")
+  Assert.equal(target.hp, 1, "the single-health foe stages its one point of health")
+  session:dispose()
 end
 
 -- Builds one tutorial scenario (scripted kind with the lesson marker)

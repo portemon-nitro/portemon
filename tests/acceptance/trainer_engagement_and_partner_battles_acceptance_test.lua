@@ -989,4 +989,60 @@ function T.tests.single_opponent_heal_on_loss_restores_party_and_field(context)
   end)
 end
 
+-- ---------------------------------------------------------------------------
+-- Riding the Bicycle into a trainer's sight ray: the follower is stowed
+-- (unpublished) while the common trainer scene still reads it active and
+-- releases the partner actor, which the source treats as a no-op for the
+-- absent partner. The engagement must reach a settled battle and release
+-- the field with the rider still mounted.
+-- ---------------------------------------------------------------------------
+
+function T.tests.a_bike_ride_into_a_trainer_ray_reaches_a_settled_battle(context)
+  local case = { map = ROUTE_37, spawn = { fieldX = 387, fieldZ = 195, facing = "south" } }
+  withGame(case, context, function(game)
+    giveMon(game, "TYPHLOSION", 100)
+    giveMon(game, "QUILAVA", 60)
+    local runtime = game.runtime
+    local faults = faultCount(game)
+    local trainerNumber = trainerNumberOf(sourceObject(game, BEAUTY_EAST.objectEventId))
+    assertOnSightRay(game, BEAUTY_EAST.objectEventId, 387, 204, "the bike ride engagement")
+
+    Assert.isTrue(runtime.bagService:add("BICYCLE", 1), "setup stocks the Bicycle")
+    runtime:_admitFieldAction("pokemon.key_item", { item = "BICYCLE" })
+    game:advanceUntil("the bike mounts", function()
+      return runtime.playerAvatar:durableState() == "cycling"
+    end, 600)
+
+    -- Hold south across the sight row at riding speed, then let go the
+    -- moment the trainer scene claims the field.
+    runtime:press("south")
+    local claimed = false
+    for _ = 1, 600 do
+      game:step()
+      if game:snapshot().foregroundScript ~= nil then
+        claimed = true
+        break
+      end
+    end
+    runtime:release("south")
+    Assert.isTrue(claimed, "riding into the ray starts the trainer scene")
+    Assert.equal(game:snapshot().player.fieldX, 387, "the sight claim freezes the rider on the ray tile")
+    Assert.equal(game:snapshot().player.fieldZ, 204, "the sight claim freezes the rider on the ray tile")
+
+    driveUntil(game, "the bike trainer battle", 2400, function()
+      return activeBattle(game) ~= nil
+    end)
+    local receipt = fightToEnd(game, "the bike trainer battle settles")
+    Assert.equal(receipt.result, "win", "the prepared party wins the trainer battle met on the bike")
+    waitForTrainerFlag(
+      game,
+      trainerFlag(trainerNumber),
+      "the source script marks the defeated trainer met on the bike"
+    )
+    settleField(game, "the bike trainer script ends", 2400)
+    Assert.equal(faultCount(game), faults, "the trainer scene met on the bike runs without faults")
+    Assert.equal(runtime.playerAvatar:durableState(), "cycling", "the rider stays mounted after the battle")
+  end)
+end
+
 return T

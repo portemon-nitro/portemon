@@ -6357,6 +6357,24 @@ function FieldRuntime:_buildBattleScenarioFragment(request)
           staged[key] = value
         end
         staged.mon = grown
+        -- The Repeat Ball reads the wild species' Pokedex caught flag,
+        -- exactly like a prepared encounter launch. Compositions without
+        -- the dex owner (headless tools) stamp no flag, like the battle
+        -- runtime's own dex tolerance.
+        local dex = self.dexKnowledge
+        if dex ~= nil then
+          local species = grown.species --[[@as string]]
+          local environment = {}
+          if type(payload.environment) == "table" then
+            for key, value in
+              pairs(payload.environment --[[@as table<string, unknown>]])
+            do
+              environment[key] = value
+            end
+          end
+          environment.caughtSpecies = dex:isCaught(species) and { [species] = true } or {}
+          staged.environment = environment
+        end
         payload = staged
       end
     end

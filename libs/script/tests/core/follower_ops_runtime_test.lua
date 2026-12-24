@@ -623,4 +623,40 @@ function T.release_actor_unpauses_the_follower_only_for_the_partner()
   )
 end
 
+-- ScrCmd_Lock/ScrCmd_Release treat a missing walking partner as a native
+-- no-op (every other absent object asserts in the source): the follower is
+-- unpublished while stowed on the Bicycle or surfing, yet still answers
+-- follower_is_active, so the common trainer scene's partner release runs
+-- mid-ride. An absent ordinary actor keeps the strict fault.
+function T.lock_and_release_of_an_absent_partner_are_native_no_ops()
+  local pausedCalls = {}
+  local followingMon = {
+    setMovementPaused = function(_, paused)
+      pausedCalls[#pausedCalls + 1] = paused
+    end,
+  }
+  local actors = {
+    exists = function()
+      return false
+    end,
+    partnerId = function()
+      return nil
+    end,
+  }
+  local environment = ScriptEnvironment.new({ environmentId = "env-test", mode = "foreground", createdAtTick = 1 })
+  local run = lockRun(environment, { followingMon = followingMon, actors = actors })
+
+  local outcome = Runtime.executeNode({ op = "lock_actor", actor = { ref = "actor", special = "partner" } }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE, "locking the stowed partner continues in the same tick")
+
+  outcome = Runtime.executeNode({ op = "release_actor", actor = { ref = "actor", special = "partner" } }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE, "releasing the stowed partner continues in the same tick")
+  Assert.deepEqual(pausedCalls, { false }, "releasing the absent partner still unpauses the follower")
+
+  local err = Assert.throws(function()
+    Runtime.executeNode({ op = "release_actor", actor = { ref = "actor", id = "guide" } }, run)
+  end)
+  Assert.isTrue(Errors.is(err), "an absent ordinary actor still faults the release")
+end
+
 return { tests = T }

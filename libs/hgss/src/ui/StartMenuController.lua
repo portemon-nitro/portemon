@@ -29,8 +29,8 @@ local FocusGraph = require("libs.ui.src.FocusGraph")
 ---@field _selectedPosition integer the selected display position
 ---@field _focusShake { position: integer, axis: "horizontal"|"vertical", age: integer }? the retail focus-change wobble: the newly focused icon, the movement axis, and elapsed fixed ticks since the change
 ---@field _confirmHop { position: integer, age: integer }? the retail confirm hop: the activated icon and elapsed fixed ticks since activation
----@field _shoesFocused boolean whether the separate shoes control has semantic focus
----@field _shoesAnchor integer? normal action used to enter and leave shoes focus
+---@field _shortcutFocus { kind: string, slot: integer? }? the focused shortcut-column target (a registered-item tab or the Running Shoes toggle), when D-pad focus has left the normal actions
+---@field _shortcutAnchor integer? normal action used to enter and leave shortcut focus
 ---@field _result table<string, unknown>?
 ---@field _closed boolean
 ---@field _positions table<integer, StartMenuController.Position> the generated normal-position records keyed 0..6
@@ -174,8 +174,8 @@ function StartMenuController.new(opts)
     _selectedPosition = initialPosition(ordered, opts.rememberedActionId),
     _focusShake = nil,
     _confirmHop = nil,
-    _shoesFocused = false,
-    _shoesAnchor = nil,
+    _shortcutFocus = nil,
+    _shortcutAnchor = nil,
     _result = nil,
     _closed = false,
     _positions = opts.interactive.positions,
@@ -218,8 +218,83 @@ end
 function StartMenuController:_selectPosition(position)
   assert(self._visibleActions[position] ~= nil, "cannot select an empty display position")
   self._selectedPosition = position
-  self._shoesFocused = false
-  self._shoesAnchor = nil
+  self._shortcutFocus = nil
+  self._shortcutAnchor = nil
+end
+
+-- One shortcut-column target: a registered-item tab (by slot) or the
+-- Running Shoes toggle, with the generated rectangle the column traverses.
+---@class StartMenuController.ShortcutTarget
+---@field kind string "registered_item" or "running_shoes"
+---@field slot integer? registered-item slot for tab targets
+---@field rect FieldDialogueTheme.Rect
+
+---@param a { kind: string, slot: integer? }?
+---@param b { kind: string, slot: integer? }?
+---@return boolean
+local function sameShortcut(a, b)
+  return a ~= nil and b ~= nil and a.kind == b.kind and a.slot == b.slot
+end
+
+-- The currently available shortcut targets in column order: every filled
+-- registered-item tab in slot order, then the Running Shoes toggle while
+-- it is visible.
+---@return StartMenuController.ShortcutTarget[]
+function StartMenuController:_shortcutTargets()
+  ---@type StartMenuController.ShortcutTarget[]
+  local targets = {}
+  local tabs = self._registeredItems
+  if tabs ~= nil then
+    for slot = 1, tabs.count() do
+      local rect = tabs.hitRects[slot]
+      if rect ~= nil then
+        targets[#targets + 1] = { kind = "registered_item", slot = slot, rect = rect }
+      end
+    end
+  end
+  local shoesState = self:_shoesState()
+  if self._runningShoes ~= nil and shoesState ~= nil and shoesState.visible then
+    targets[#targets + 1] = { kind = "running_shoes", rect = self._runningShoes.hitRect }
+  end
+  return targets
+end
+
+-- Whether a display position sits in the menu's right column: no other
+-- visible action's touch rectangle ends further right. A sparse menu's
+-- only action is trivially its own right column.
+---@param position integer
+---@return boolean
+function StartMenuController:_isRightColumn(position)
+  local record = assert(self._positions[position], "start menu position needs its generated record")
+  local right = record.hitRect.x + record.hitRect.width
+  for other in pairs(self._visibleActions) do
+    local otherRect = assert(self._positions[other], "start menu position needs its generated record").hitRect
+    if otherRect.x + otherRect.width > right then
+      return false
+    end
+  end
+  return true
+end
+
+-- The available shortcut whose row nearest matches the selected action's
+-- row; ties keep column order (tabs before the toggle).
+---@param targets StartMenuController.ShortcutTarget[]
+---@return StartMenuController.ShortcutTarget
+function StartMenuController:_nearestShortcut(targets)
+  assert(#targets >= 1, "a nearest shortcut requires an available shortcut")
+  local record = assert(self._positions[self._selectedPosition], "start menu position needs its generated record")
+  local centerY = record.hitRect.y + record.hitRect.height / 2
+  ---@type StartMenuController.ShortcutTarget?
+  local best = nil
+  local bestDistance = math.huge
+  for _, target in ipairs(targets) do
+    local distance = math.abs((target.rect.y + target.rect.height / 2) - centerY)
+    if distance < bestDistance then
+      best = target
+      bestDistance = distance
+    end
+  end
+  return assert(best, "a nearest shortcut requires an available shortcut")
 end
 
 ---@return FocusGraphMap
@@ -286,12 +361,21 @@ function StartMenuController:_shoesState()
   return state
 end
 
-function StartMenuController:_reconcileShoesFocus()
-  local state = self:_shoesState()
-  if state == nil or not state.visible then
-    self._shoesFocused = false
-    self._shoesAnchor = nil
+-- A focused shortcut that stopped being available (the shoes hid, or its
+-- registration vanished) drops focus before the next input reads it; the
+-- remembered normal selection underneath is untouched.
+function StartMenuController:_reconcileShortcutFocus()
+  local focus = self._shortcutFocus
+  if focus == nil then
+    return
   end
+  for _, target in ipairs(self:_shortcutTargets()) do
+    if sameShortcut(target, focus) then
+      return
+    end
+  end
+  self._shortcutFocus = nil
+  self._shortcutAnchor = nil
 end
 
 function StartMenuController:_playCursorEffect()
@@ -308,36 +392,50 @@ function StartMenuController:_moveSelection(direction)
   -- Retail restarts the newly focused icon's one-shot wobble on every
   -- directional focus change: up/down play the vertical
   -- shake, left/right the horizontal one. Touch selection never shakes.
-  local wasShoesFocused = self._shoesFocused
+  local beforeFocus = self._shortcutFocus
   local beforePosition = self._selectedPosition
-  if self._shoesFocused then
+  if self._shortcutFocus ~= nil then
     if direction == "left" then
-      self._shoesFocused = false
-      self._selectedPosition = assert(self._shoesAnchor, "shoe focus needs its normal ingress anchor")
-      self._shoesAnchor = nil
+      self._shortcutFocus = nil
+      self._selectedPosition = assert(self._shortcutAnchor, "shortcut focus needs its normal ingress anchor")
+      self._shortcutAnchor = nil
+    elseif direction == "up" or direction == "down" then
+      local targets = self:_shortcutTargets()
+      local index = nil
+      for i, target in ipairs(targets) do
+        if sameShortcut(target, beforeFocus) then
+          index = i
+          break
+        end
+      end
+      assert(index ~= nil, "the focused shortcut must still be available")
+      ---@cast index integer
+      local nextIndex = direction == "down" and math.min(index + 1, #targets) or math.max(index - 1, 1)
+      local target = targets[nextIndex]
+      assert(target ~= nil, "the shortcut column index must name a target")
+      self._shortcutFocus = { kind = target.kind, slot = target.slot }
     end
   else
-    local graph = self:_normalGraph()
-    local shoes = self._runningShoes
-    local shoesState = self:_shoesState()
-    if direction == "right" and shoes ~= nil and shoesState ~= nil and shoesState.visible then
-      local anchor = self:_shoesIngress(shoes, graph)
-      if self._selectedPosition == anchor then
-        self._shoesFocused = true
-        self._shoesAnchor = anchor
+    if direction == "right" and self:_isRightColumn(self._selectedPosition) then
+      local targets = self:_shortcutTargets()
+      if #targets >= 1 then
+        local target = self:_nearestShortcut(targets)
+        self._shortcutFocus = { kind = target.kind, slot = target.slot }
+        self._shortcutAnchor = self._selectedPosition
         self:_playCursorEffect()
         return
       end
     end
+    local graph = self:_normalGraph()
     local resolved = FocusGraph.move(graph, self._selectedPosition, direction)
     assert(type(resolved) == "number" and resolved % 1 == 0, "start menu focus resolves to a source position")
     ---@cast resolved integer
     self._selectedPosition = resolved
   end
-  if self._shoesFocused ~= wasShoesFocused or self._selectedPosition ~= beforePosition then
+  if not sameShortcut(self._shortcutFocus, beforeFocus) or self._selectedPosition ~= beforePosition then
     self:_playCursorEffect()
   end
-  if not self._shoesFocused and (wasShoesFocused or self._selectedPosition ~= beforePosition) then
+  if self._shortcutFocus == nil and (beforeFocus ~= nil or self._selectedPosition ~= beforePosition) then
     self._focusShake = {
       position = self._selectedPosition,
       axis = (direction == "left" or direction == "right") and "horizontal" or "vertical",
@@ -353,15 +451,25 @@ end
 -- implemented routing -- the runtime must never compose enabled=true for one
 -- -- so activating it is a programming fault, not a silent close.
 function StartMenuController:_activate(position)
-  if self._shoesFocused then
-    local shoes = assert(self._runningShoes, "focused Running Shoes require their toggle port")
-    local state = self:_shoesState()
-    if state ~= nil and state.visible then
-      if self._effect then
-        self._effect("SEQ_SE_DP_SELECT")
+  local shortcut = self._shortcutFocus
+  if shortcut ~= nil then
+    if shortcut.kind == "running_shoes" then
+      local shoes = assert(self._runningShoes, "focused Running Shoes require their toggle port")
+      local state = self:_shoesState()
+      if state ~= nil and state.visible then
+        if self._effect then
+          self._effect("SEQ_SE_DP_SELECT")
+        end
+        shoes.toggle()
       end
-      shoes.toggle()
+      return
     end
+    assert(shortcut.kind == "registered_item", "a shortcut focus names its target kind")
+    if self._effect then
+      self._effect("SEQ_SE_DP_SELECT")
+    end
+    self._result = { kind = "registered_item", slot = assert(shortcut.slot, "a focused tab names its slot") }
+    self._closed = true
     return
   end
   local action = assert(self._visibleActions[position], "activation requires a visible action")
@@ -445,7 +553,7 @@ function StartMenuController:updateFixed(uiInput)
   if self._confirmHop ~= nil then
     self._confirmHop.age = self._confirmHop.age + 1
   end
-  self:_reconcileShoesFocus()
+  self:_reconcileShortcutFocus()
   local positions = self._positions
   local cancelHitRect = self._cancelHitRect
   for _, event in ipairs(uiInput) do
@@ -494,8 +602,8 @@ function StartMenuController:updateFixed(uiInput)
         then
           -- Retail toggles on the fresh touch itself (the new-touch hit
           -- table), so release changes nothing.
-          self._shoesFocused = true
-          self._shoesAnchor = self:_shoesIngress(shoes, self:_normalGraph())
+          self._shortcutFocus = { kind = "running_shoes" }
+          self._shortcutAnchor = self:_shoesIngress(shoes, self:_normalGraph())
           shoes.toggle()
           self._pointerDown = { kind = "none" }
         elseif contains(cancelHitRect, event.x, event.y) then
@@ -570,7 +678,10 @@ function StartMenuController:status()
     } or nil,
     runningShoes = shoesState ~= nil and shoesState.visible and {
       locked = shoesState.locked,
-      focused = self._shoesFocused,
+    } or nil,
+    shortcutFocus = self._shortcutFocus ~= nil and {
+      kind = assert(self._shortcutFocus).kind,
+      slot = assert(self._shortcutFocus).slot,
     } or nil,
   }
 end
@@ -612,7 +723,8 @@ end
 ---@field selectedPosition integer
 ---@field focusShake { position: integer, axis: "horizontal"|"vertical", age: integer }? the retail focus-change wobble while one is armed
 ---@field confirmHop { position: integer, age: integer }? the retail confirm hop while one is armed
----@field runningShoes { locked: boolean, focused: boolean }? present only while the toggle is shown
+---@field runningShoes { locked: boolean }? present only while the toggle is shown
+---@field shortcutFocus { kind: string, slot: integer? }? the focused shortcut-column target while D-pad focus is off the normal actions
 
 ---@class StartMenuController.RunningShoesState
 ---@field visible boolean

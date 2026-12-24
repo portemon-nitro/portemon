@@ -180,6 +180,7 @@ local function fieldReady(game, snapshot)
     and not snapshot.dialogue.modal
     and snapshot.transition.phase == "idle"
     and snapshot.mapEntryStage == nil
+    and snapshot.foregroundScript == nil
 end
 
 local function enterZone(game)

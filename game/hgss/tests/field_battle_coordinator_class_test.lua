@@ -139,6 +139,28 @@ local function predictionRuntime(requests, state)
   return runtime
 end
 
+-- A headless launch (no bound presented factory) still captures the
+-- launch environment before the field changes, so the conditional balls
+-- read the standing terrain exactly like a presented launch.
+function T.headless_launches_capture_their_terrain_environment()
+  local requests = {}
+  local runtime = predictionRuntime(requests)
+  runtime.overworld = {
+    requestLeave = function()
+      requests[#requests + 1] = "leave"
+    end,
+  }
+  runtime.session.currentMap = { mapId = 61, fieldData = { battleBackground = "cave_1" } }
+  local coordinator = FieldBattleCoordinator.new(runtime)
+  local launchId = coordinator:launchBattle({ kind = "wild", details = {} })
+  Assert.isTrue(type(launchId) == "string" and launchId ~= "", "the headless launch admits under an identity")
+  local launch = coordinator._battleLaunch
+  Assert.isTrue(type(launch) == "table", "the headless launch is admitted")
+  local environment = launch.environment
+  Assert.isTrue(type(environment) == "table", "the headless launch carries its captured environment")
+  Assert.equal(environment.terrain, "cave", "the headless launch captures the standing cave terrain")
+end
+
 function T.predicted_scene_key_tracks_memo_expiry_without_reselecting()
   Assert.isTrue(
     type(FieldBattleCoordinator.predictedSceneKey) == "function",

@@ -135,35 +135,34 @@ function T.tests.controller_and_touch_toggle_the_persisted_lock_that_runs_withou
     toggleMenu(game, "opens")
     Assert.equal(menuStatus(game).runningShoes.locked, false, "the owned shoes present their toggle, unlocked")
     Assert.deepEqual(
-      focusShoes(game).runningShoes,
-      { locked = false, focused = true },
+      focusShoes(game).shortcutFocus,
+      { kind = "running_shoes" },
       "D-pad navigation focuses the shoes without replacing normal selection"
     )
     game.runtime:pressAction()
     game:step()
     game.runtime:releaseAction()
+    Assert.deepEqual(menuStatus(game).runningShoes, { locked = true }, "confirm locks auto-run")
     Assert.deepEqual(
-      menuStatus(game).runningShoes,
-      { locked = true, focused = true },
-      "confirm locks auto-run while leaving the menu and shoes focus open"
+      menuStatus(game).shortcutFocus,
+      { kind = "running_shoes" },
+      "confirming the shoes keeps the menu and shoes focus open"
     )
     Assert.equal(game.runtime.applicationHost:status().phase, FieldApplicationHost.PHASES.menu)
     game.runtime:pressAction()
     game:step()
     game.runtime:releaseAction()
+    Assert.deepEqual(menuStatus(game).runningShoes, { locked = false }, "a second confirm unlocks auto-run")
     Assert.deepEqual(
-      menuStatus(game).runningShoes,
-      { locked = false, focused = true },
+      menuStatus(game).shortcutFocus,
+      { kind = "running_shoes" },
       "a second confirm unlocks auto-run exactly once and keeps the menu open"
     )
     Assert.equal(navigate(game, "west").selectedPosition, 6, "left returns to the remembered normal action")
 
     tapShoes(game)
-    Assert.deepEqual(
-      menuStatus(game).runningShoes,
-      { locked = true, focused = true },
-      "a fresh touch still locks auto-run"
-    )
+    Assert.deepEqual(menuStatus(game).runningShoes, { locked = true }, "a fresh touch still locks auto-run")
+    Assert.deepEqual(menuStatus(game).shortcutFocus, { kind = "running_shoes" })
     Assert.isTrue(profile.runningShoesLock, "the lock lives in the saved profile")
     toggleMenu(game, "closes")
     Assert.isTrue(
@@ -174,9 +173,52 @@ function T.tests.controller_and_touch_toggle_the_persisted_lock_that_runs_withou
 
     toggleMenu(game, "opens")
     tapShoes(game)
-    Assert.deepEqual(menuStatus(game).runningShoes, { locked = false, focused = true }, "a second touch unlocks")
+    Assert.deepEqual(menuStatus(game).runningShoes, { locked = false }, "a second touch unlocks")
+    Assert.deepEqual(menuStatus(game).shortcutFocus, { kind = "running_shoes" })
     toggleMenu(game, "closes")
     Assert.equal(ticksPerTile(game), 8, "the unlocked player walks again")
+  end)
+end
+
+-- The same Right-press shortcut entry reaches the registered-item tab
+-- above the shoes toggle: focus lands on the tab, and confirming it uses
+-- the registered item through the production field composition.
+function T.tests.dpad_focus_reaches_a_registered_item_and_uses_it()
+  withGame(true, function(game)
+    local bag = game.runtime.bagService
+    Assert.isTrue(bag:add("BICYCLE", 1), "setup stocks the bicycle")
+    Assert.equal(bag:tryRegister("BICYCLE"), "slot1", "setup registers the bicycle in the first slot")
+
+    toggleMenu(game, "opens")
+    Assert.equal(menuStatus(game).selectedPosition, 4, "the right-column selection starts at its first drawn slot")
+    local focused = navigate(game, "east")
+    Assert.deepEqual(
+      focused.shortcutFocus,
+      { kind = "registered_item", slot = 1 },
+      "Right from the top right-column action focuses the first registered tab"
+    )
+    Assert.equal(focused.selectedPosition, 4, "the normal selection stays remembered under tab focus")
+    Assert.deepEqual(navigate(game, "south").shortcutFocus, { kind = "running_shoes" }, "Down traverses to the shoes toggle")
+    Assert.deepEqual(
+      navigate(game, "north").shortcutFocus,
+      { kind = "registered_item", slot = 1 },
+      "Up traverses back to the tab"
+    )
+    Assert.equal(navigate(game, "west").selectedPosition, 4, "Left returns to the ingress action")
+    Assert.isNil(menuStatus(game).shortcutFocus, "Left clears shortcut focus")
+
+    navigate(game, "east")
+    game.runtime:pressAction()
+    game:step()
+    game.runtime:releaseAction()
+    game:advanceUntil("the menu closes and the field refuses the bicycle indoors", function()
+      return game.runtime.applicationHost:status().phase ~= FieldApplicationHost.PHASES.menu
+        and game:snapshot().dialogue.modal == true
+    end, 60)
+    Assert.isFalse(
+      game.runtime.applicationHost:status().phase == FieldApplicationHost.PHASES.menu,
+      "confirming the focused tab closes the menu and uses the registered item"
+    )
   end)
 end
 

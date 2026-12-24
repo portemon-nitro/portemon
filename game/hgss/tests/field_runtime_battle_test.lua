@@ -925,6 +925,53 @@ function T.descriptor_foes_record_the_live_section_and_clock_date()
   Assert.equal(met.level, 4)
 end
 
+-- A bare species/level wild launch (no prepared encounter behind it)
+-- still stamps the wild species' Pokedex caught flag onto the scenario
+-- environment, so the Repeat Ball reads it like a prepared launch.
+function T.bare_wild_launches_stamp_the_caught_flag()
+  local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+  local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
+  local ItemFixture = require("libs.items.tests.item_fixture")
+  local ScriptRng = require("libs.hgss.src.script.ScriptRng")
+  local runtime = fakeRuntime({
+    versionId = "heartgold",
+    monLanguage = "english",
+    monCatalog = CatalogFixture.makeCatalog(),
+    itemCatalog = ItemFixture.makeCatalog(),
+    cacheFs = {
+      loadLua = function(_)
+        return { schema = FieldFontCache.SCHEMA, charmap = CatalogFixture.CHARMAP }
+      end,
+    },
+    dexKnowledge = {
+      isCaught = function(_, species)
+        return species == "TOTODILE"
+      end,
+    },
+    playerData = { profile = CatalogFixture.profile() },
+    session = {
+      setBattleActive = function() end,
+      currentMap = { mapId = 16, mapSectionNativeId = 77 },
+    },
+    scripts = { worldState = { rng = ScriptRng.new(1234) } },
+    localClock = {
+      nowLocal = function()
+        return { year = 2026, month = 10, day = 9, hour = 12 }
+      end,
+    },
+  })
+  local scenario = runtime:buildBattleScenario({
+    id = "bare-caught",
+    kind = "wild",
+    payload = { species = "TOTODILE", level = 4 },
+  })
+  local environment = scenario.environment
+  Assert.isTrue(type(environment) == "table", "the bare wild scenario carries its environment")
+  local caught = environment.caughtSpecies
+  Assert.isTrue(type(caught) == "table", "the bare wild scenario stamps the caught flags")
+  Assert.isTrue(caught.TOTODILE == true, "the caught wild species rides the scenario environment")
+end
+
 -- Ordinary step attempts keep their encounter-table lookup while the
 -- prepared mon records the live section and host clock date. Direct
 -- service use without that context keeps its neutral record.

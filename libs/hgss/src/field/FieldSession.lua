@@ -203,6 +203,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field incomingCalls FieldSession.IncomingCalls? ambient incoming-call collaborator; absent sessions offer no phone opportunity
 ---@field private fieldCallHandle table<string, unknown>? private foreground call handle this field session steps and releases
 ---@field childResumePending boolean
+---@field _battleReturnLoadActive boolean
 ---@field battleActive boolean whether an application battle owns player input
 ---@field foregroundHold boolean whether a presented battle holds field gameplay advancement
 ---@field _committedStepSerial integer monotonic identity behind unclaimed completed steps
@@ -240,6 +241,7 @@ FieldSession.MAX_CATCH_UP_TICKS = 5
 
 -- The first native flypoint flag; flypoint indices count from it.
 local FIRST_FLYPOINT_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_SYS_FLYPOINT_PALLET)
+local ENGAGING_STATIC_POKEMON_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_ENGAGING_STATIC_POKEMON)
 
 local DIRECTION_DELTAS = {
   north = { x = 0, z = -1 },
@@ -660,6 +662,7 @@ function FieldSession.new(options)
       autoAcknowledgePresentation = options.autoAcknowledgePresentation == true,
     }),
     childResumePending = false,
+    _battleReturnLoadActive = false,
     -- A map entry that lands the player on a terrain tile (tall grass)
     -- owes the standing tile's overlay: committed steps emit it, but the
     -- entry itself completes without one. The flag arms on every entry
@@ -841,6 +844,36 @@ end
 
 function FieldSession:onChildApplicationResume()
   self.childResumePending = true
+end
+
+-- Retail battle return restores the field overlay before the suspended
+-- script resumes (src/encounter.c Task_RestoreOverworld into
+-- FieldMap_Init), so INIT_SCRIPT_ON_LOAD runs as the field reopens.
+-- Scripted static encounters depend on that ordering: they set
+-- FLAG_ENGAGING_STATIC_POKEMON before their WildBattle and their on-load
+-- script turns it into the static's hide flag and hides the actor; if the
+-- resumed script cleared the engaging flag first, the hide would never
+-- happen. The load is owed only while that flag stands, and polling starts
+-- it exactly once. Returns true when settled (or nothing is owed).
+---@return boolean settled
+function FieldSession:advanceBattleReturnLoad()
+  if self._battleReturnLoadActive then
+    if self.initController:isLifecycleSettled() then
+      self._battleReturnLoadActive = false
+      return true
+    end
+    return false
+  end
+  local controller = self.initController
+  if controller == nil or not controller:hasLifecycle("on_load") then
+    return true
+  end
+  if not self.eventState:isFlagSet(ENGAGING_STATIC_POKEMON_FLAG) then
+    return true
+  end
+  assert(controller:startLifecycle("on_load", self.tick + 1))
+  self._battleReturnLoadActive = true
+  return false
 end
 
 -- Drops one buffered closed-HUD menu edge without opening: focus loss,

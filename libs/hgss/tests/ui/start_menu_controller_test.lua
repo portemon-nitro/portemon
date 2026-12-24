@@ -82,17 +82,23 @@ end
 function T.running_shoes_touch_toggles_once_per_press_and_reports_the_lock()
   local port = shoesPort(true)
   local controller = newController({ runningShoes = port })
-  Assert.deepEqual(controller:status().runningShoes, { locked = false, focused = false })
+  Assert.deepEqual(controller:status().runningShoes, { locked = false })
+  Assert.isNil(controller:status().shortcutFocus, "no shortcut is focused on open")
   local x, y = rectCenter(SHOES_RECT)
   controller:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = x, y = y } })
   Assert.equal(port.toggles, 1, "the fresh touch toggles immediately")
-  Assert.deepEqual(controller:status().runningShoes, { locked = true, focused = true })
+  Assert.deepEqual(controller:status().runningShoes, { locked = true })
+  Assert.deepEqual(
+    controller:status().shortcutFocus,
+    { kind = "running_shoes" },
+    "the fresh touch focuses the shoes shortcut"
+  )
   controller:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = x, y = y } })
   Assert.equal(port.toggles, 1, "release never toggles again")
   Assert.isNil(controller:takeResult(), "the toggle never closes or launches")
   controller:updateFixed({ { type = "pointer_down", pointerId = "touch:2", x = x, y = y } })
   Assert.equal(port.toggles, 2)
-  Assert.deepEqual(controller:status().runningShoes, { locked = false, focused = true })
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "running_shoes" })
 end
 
 -- The registered-item tabs: a fresh touch on a tab with a registered item
@@ -128,6 +134,189 @@ function T.registered_item_tab_touch_closes_with_its_slot()
   Assert.isFalse(controller:status().open, "the tab closes the menu")
 end
 
+-- The shortcut column (registered-item tabs, then the Running Shoes toggle)
+-- is D-pad reachable exactly like the shoes toggle always was: Right from a
+-- right-column action focuses the vertically nearest available shortcut,
+-- Up/Down traverse the available shortcuts, Left returns to the ingress
+-- action, and Confirm on a tab uses that slot's item like a tab touch.
+function T.right_column_right_focuses_the_row_nearest_shortcut()
+  local registered = 2
+  local function newMenu()
+    return newController({
+      runningShoes = shoesPort(true),
+      registeredItems = {
+        hitRects = TAB_RECTS,
+        count = function()
+          return registered
+        end,
+      },
+    })
+  end
+  local function navigate(controller, directions)
+    for _, direction in ipairs(directions) do
+      controller:updateFixed({ { type = "navigate", direction = direction } })
+    end
+  end
+  local cases = {
+    { steps = { "right" }, position = 4, focus = { kind = "registered_item", slot = 1 } },
+    { steps = { "right", "down" }, position = 5, focus = { kind = "registered_item", slot = 2 } },
+    { steps = { "right", "down", "down" }, position = 6, focus = { kind = "running_shoes" } },
+  }
+  for _, case in ipairs(cases) do
+    local controller = newMenu()
+    navigate(controller, case.steps)
+    Assert.equal(controller:status().selectedPosition, case.position, "setup reaches the right-column action")
+    Assert.isNil(
+      controller:status().shortcutFocus,
+      "Right from the left column only crosses to the right column"
+    )
+    controller:updateFixed({ { type = "navigate", direction = "right" } })
+    Assert.deepEqual(
+      controller:status().shortcutFocus,
+      case.focus,
+      "Right from position " .. case.position .. " focuses the row-nearest shortcut"
+    )
+    Assert.equal(
+      controller:status().selectedPosition,
+      case.position,
+      "normal selection stays remembered under shortcut focus"
+    )
+  end
+  -- With only the first slot registered, the middle row's nearest available
+  -- shortcut is the shoes toggle below it, not the distant first tab.
+  registered = 1
+  local sparse = newMenu()
+  navigate(sparse, { "right", "down" })
+  sparse:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.deepEqual(
+    sparse:status().shortcutFocus,
+    { kind = "running_shoes" },
+    "an unregistered second tab is skipped for the nearer shoes toggle"
+  )
+  -- With no shortcut available at all, Right keeps its normal graph meaning.
+  registered = 0
+  local bare = newController({
+    registeredItems = {
+      hitRects = TAB_RECTS,
+      count = function()
+        return registered
+      end,
+    },
+  })
+  navigate(bare, { "right" })
+  bare:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.isNil(bare:status().shortcutFocus, "no available shortcut, no shortcut focus")
+  Assert.equal(bare:status().selectedPosition, 0, "Right falls back to the normal graph candidate")
+end
+
+function T.shortcut_focus_traverses_tabs_and_shoes_and_confirm_uses_the_tab()
+  local registered = 2
+  local effects = {}
+  local controller = newController({
+    runningShoes = shoesPort(true),
+    registeredItems = {
+      hitRects = TAB_RECTS,
+      count = function()
+        return registered
+      end,
+    },
+    effect = function(sequence)
+      effects[#effects + 1] = sequence
+    end,
+  })
+  local function navigate(direction)
+    controller:updateFixed({ { type = "navigate", direction = direction } })
+  end
+  navigate("right")
+  navigate("right")
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "registered_item", slot = 1 })
+  navigate("down")
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "registered_item", slot = 2 })
+  navigate("down")
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "running_shoes" })
+  navigate("down")
+  Assert.deepEqual(
+    controller:status().shortcutFocus,
+    { kind = "running_shoes" },
+    "Down at the column end stays put"
+  )
+  navigate("up")
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "registered_item", slot = 2 })
+  navigate("up")
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "registered_item", slot = 1 })
+  navigate("up")
+  Assert.deepEqual(
+    controller:status().shortcutFocus,
+    { kind = "registered_item", slot = 1 },
+    "Up at the column start stays put"
+  )
+  navigate("down")
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.deepEqual(
+    controller:takeResult(),
+    { kind = "registered_item", slot = 2 },
+    "confirming a focused tab uses that slot's item"
+  )
+  Assert.isFalse(controller:status().open, "using a registered item closes the menu")
+  -- Cross to the right column, enter, down, down, up, up, down, confirm:
+  -- eight select effects; the two stay-put moves are silent.
+  Assert.equal(#effects, 8, "every real shortcut focus change and the use play the cursor effect")
+  for _, sequence in ipairs(effects) do
+    Assert.equal(sequence, "SEQ_SE_DP_SELECT")
+  end
+end
+
+function T.left_from_a_shortcut_returns_to_the_ingress_action_with_a_shake()
+  local registered = 2
+  local controller = newController({
+    runningShoes = shoesPort(true),
+    registeredItems = {
+      hitRects = TAB_RECTS,
+      count = function()
+        return registered
+      end,
+    },
+  })
+  for _, direction in ipairs({ "right", "right", "down", "down" }) do
+    controller:updateFixed({ { type = "navigate", direction = direction } })
+  end
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "running_shoes" })
+  controller:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.isNil(controller:status().shortcutFocus, "Left leaves shortcut focus")
+  Assert.equal(controller:status().selectedPosition, 4, "Left returns to the ingress action")
+  Assert.deepEqual(
+    controller:status().focusShake,
+    { position = 4, axis = "horizontal", age = 0 },
+    "returning to the icon shakes it along the horizontal axis"
+  )
+end
+
+function T.registered_tab_focus_clears_when_the_registration_disappears()
+  local registered = 2
+  local controller = newController({
+    runningShoes = shoesPort(true),
+    registeredItems = {
+      hitRects = TAB_RECTS,
+      count = function()
+        return registered
+      end,
+    },
+  })
+  for _, direction in ipairs({ "right", "down", "right" }) do
+    controller:updateFixed({ { type = "navigate", direction = direction } })
+  end
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "registered_item", slot = 2 })
+  registered = 1
+  controller:updateFixed({})
+  Assert.isNil(controller:status().shortcutFocus, "a vanished registration drops tab focus before the next input")
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.deepEqual(controller:takeResult(), {
+    kind = "launch",
+    applicationId = "save",
+    actionId = "vanilla.save",
+  }, "confirm falls back to the remembered normal action")
+end
+
 function T.running_shoes_are_dpad_focusable_and_confirm_without_leaving_the_menu()
   local port = shoesPort(true)
   local effects = {}
@@ -142,12 +331,12 @@ function T.running_shoes_are_dpad_focusable_and_confirm_without_leaving_the_menu
   end
   Assert.equal(controller:status().selectedPosition, 6)
   controller:updateFixed({ { type = "navigate", direction = "right" } })
-  Assert.deepEqual(controller:status().runningShoes, { locked = false, focused = true })
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "running_shoes" })
   Assert.equal(controller:status().selectedPosition, 6, "normal selection remains remembered")
   for _ = 1, 2 do
     controller:updateFixed({ { type = "confirm" } })
   end
-  Assert.deepEqual(controller:status().runningShoes, { locked = false, focused = true })
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "running_shoes" })
   Assert.equal(port.toggles, 2, "each confirm toggles exactly once")
   -- Four focus moves (right, down, down, right onto the shoes), then two toggles.
   Assert.equal(#effects, 6)
@@ -155,7 +344,7 @@ function T.running_shoes_are_dpad_focusable_and_confirm_without_leaving_the_menu
   Assert.isNil(controller:takeResult(), "shoes confirmation does not launch or close")
   controller:updateFixed({ { type = "navigate", direction = "left" } })
   Assert.equal(controller:status().selectedPosition, 6, "left returns to the ingress action")
-  Assert.isFalse(controller:status().runningShoes.focused)
+  Assert.isNil(controller:status().shortcutFocus)
   controller:updateFixed({ { type = "confirm" } })
   Assert.equal(controller:takeResult().applicationId, "options", "normal confirmation still launches")
 end
@@ -171,8 +360,8 @@ function T.running_shoes_focus_enters_from_sparse_reachable_actions_only()
     Assert.equal(controller:status().selectedPosition, position)
     controller:updateFixed({ { type = "navigate", direction = "right" } })
     Assert.deepEqual(
-      controller:status().runningShoes,
-      { locked = false, focused = true },
+      controller:status().shortcutFocus,
+      { kind = "running_shoes" },
       "a one-action sparse menu enters shoes from position " .. position
     )
     Assert.equal(controller:status().selectedPosition, position, "no synthetic normal position is selected")
@@ -187,7 +376,7 @@ function T.hidden_shoes_clear_focus_before_the_next_confirm()
   for _, direction in ipairs({ "right", "down", "down", "right" }) do
     controller:updateFixed({ { type = "navigate", direction = direction } })
   end
-  Assert.isTrue(controller:status().runningShoes.focused)
+  Assert.deepEqual(controller:status().shortcutFocus, { kind = "running_shoes" })
   port.visible = false
   controller:updateFixed({ { type = "confirm" } })
   Assert.equal(port.toggles, 0, "confirm cannot activate a newly hidden shoe target")
@@ -204,7 +393,7 @@ function T.pointer_move_never_changes_focus()
   local controller = newController({ runningShoes = port })
   local shoesX, shoesY = rectCenter(SHOES_RECT)
   controller:updateFixed({ { type = "pointer_move", pointerId = "mouse:1", x = shoesX, y = shoesY } })
-  Assert.isFalse(controller:status().runningShoes.focused)
+  Assert.isNil(controller:status().shortcutFocus)
   Assert.equal(port.toggles, 0)
   local x, y = rectCenter(POSITIONS.positions[4].hitRect)
   controller:updateFixed({ { type = "pointer_move", pointerId = "mouse:1", x = x, y = y } })
@@ -502,14 +691,18 @@ function T.leaving_shoes_focus_shakes_the_reentered_icon_horizontally()
     controller:updateFixed({ { type = "navigate", direction = direction } })
   end
   controller:updateFixed({ { type = "navigate", direction = "right" } })
-  Assert.isTrue(controller:status().runningShoes.focused, "right enters shoes focus")
+  Assert.deepEqual(
+    controller:status().shortcutFocus,
+    { kind = "running_shoes" },
+    "right enters shoes focus"
+  )
   Assert.deepEqual(
     controller:status().focusShake,
     { position = 6, axis = "vertical", age = 1 },
     "entering shoes focus lets the in-flight icon shake play out"
   )
   controller:updateFixed({ { type = "navigate", direction = "left" } })
-  Assert.isFalse(controller:status().runningShoes.focused, "left leaves shoes focus")
+  Assert.isNil(controller:status().shortcutFocus, "left leaves shoes focus")
   Assert.deepEqual(
     controller:status().focusShake,
     { position = 6, axis = "horizontal", age = 0 },

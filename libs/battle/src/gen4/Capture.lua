@@ -517,11 +517,13 @@ function Capture.validate(attempt, view)
   return true
 end
 
---- Calculates exact odds and shakes from a staged context. Guaranteed
---- throws report full shakes with no threshold and spend no draws; other
---- throws spend one labeled shake draw per check until the first failure.
---- The catch needs four checks while visible shakes cap at three: passes
---- one through three shake visibly and the fourth decides silently.
+--- Calculates exact odds and shakes from a staged context. Park throws
+--- report full shakes with no threshold and spend no draws; other throws
+--- spend one labeled shake draw per check until the first failure. Master
+--- throws run the same checks at plain odds and then force the catch, so
+--- a failed check still lands after spending its draw. The catch needs
+--- four checks while visible shakes cap at three: passes one through
+--- three shake visibly and the fourth decides silently.
 ---@param attempt CaptureAttempt throw under calculation
 ---@param context CaptureContext staged context carrying the facts each ball reads
 ---@param stream table<string, unknown> labeled native draw stream under calculation
@@ -548,6 +550,18 @@ function Capture.calculate(attempt, context, stream)
   for check = 1, Capture.PROBABILITY_CHECKS do
     local draw = (stream --[[@as BattleRng]]):nextU16(Capture.SHAKE_LABEL, cause)
     if draw >= threshold then
+      -- Retail runs the shake loop before the Master Ball override
+      -- (battle_command.c): the failed check spends its draw, then the
+      -- throw lands anyway at full shakes.
+      if ball == "MASTER_BALL" then
+        return {
+          success = true,
+          shakes = Capture.MAX_SHAKES,
+          reason = "guaranteed",
+          odds = odds,
+          threshold = threshold,
+        }
+      end
       return { success = false, shakes = visibleShakes, reason = "broke_free", odds = odds, threshold = threshold }
     end
     if check <= Capture.MAX_SHAKES then

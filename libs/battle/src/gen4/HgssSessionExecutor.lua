@@ -2198,7 +2198,17 @@ local function ensureEntryHealth(live, speciesFacts)
     if combatant.maxHp == nil and type(speciesFacts) == "table" then
       local ok, stats = pcall(projectCombatant, combatant, speciesFacts, NativePassiveBridge.wrap(live), live)
       if ok and type(stats) == "table" then
-        combatant.maxHp = stats.hp
+        -- The single-health species keeps its one-point maximum (retail
+        -- CalcMonStats), beside the formula maximum every other species
+        -- backfills from.
+        local mon = combatant.mon
+        if
+          type(mon) == "table" and (mon --[[@as table<string, unknown>]]).species == "SHEDINJA"
+        then
+          combatant.maxHp = 1
+        else
+          combatant.maxHp = stats.hp
+        end
       end
     end
   end

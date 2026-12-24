@@ -213,6 +213,7 @@ local function scenarioSpeciesFacts(seeds)
     end
     bucket[form] = {
       baseStats = catalog:form(species, form).baseStats,
+      catchRate = speciesRecord.catchRate,
       growthCurve = catalog:growthCurve(speciesRecord.growthCurve --[[@as string]]),
       types = copyFormTypes(catalog:form(species, form)),
       abilities = copyAbilities(catalog:form(species, form)),
@@ -4445,13 +4446,23 @@ function T.thrown_balls_record_the_caught_mon_and_close_the_wild_battle()
   Assert.notNil(boundary.outcome, "the closed capture names its terminal result")
   local settled = session:capture()
   Assert.equal(settled.inventories.party.quantities.MASTER_BALL, 0, "the throw spends exactly one ball")
-  Assert.equal(settled.rng.calls, callsBefore + 4, "the guaranteed throw spends no capture roll")
+  local shakeDraws = 0
+  for _, entry in ipairs(session:_live().rng._trace) do
+    if entry.label == "capture:shake" then
+      shakeDraws = shakeDraws + 1
+    end
+  end
+  Assert.equal(
+    settled.rng.calls,
+    callsBefore + 4 + shakeDraws,
+    "the Master throw spends its shake checks beside the turn rolls"
+  )
   Assert.equal(countKind(turn.events, "struck"), 0, "the catch preempts the queued strike")
   local ledger = settled.captures
   Assert.notNil(ledger, "the session owns its capture ledger")
   Assert.equal(#ledger, 1, "the throw records exactly one capture")
   local record = ledger[1]
-  Assert.isTrue(record.success, "the guaranteed throw lands")
+  Assert.isTrue(record.success, "the Master throw lands")
   Assert.equal(record.ball, "MASTER_BALL", "the record names its ball")
   local expectedCaughtMon = {}
   for key, value in pairs(foeRecord) do
@@ -10335,14 +10346,8 @@ function T.bad_dreams_damages_each_sleeping_foe_once_with_multiple_holders()
   end
   Assert.equal(ticks[2], 1, "one Bad Dreams holder applies one tick to the first sleeper")
   Assert.equal(ticks[4], 1, "one Bad Dreams holder applies one tick to the second sleeper")
-  Assert.isTrue(
-    sources[2] == 1 or sources[2] == 3,
-    "the first sleeper's tick names one of the Bad Dreams holders"
-  )
-  Assert.isTrue(
-    sources[4] == 1 or sources[4] == 3,
-    "the second sleeper's tick names one of the Bad Dreams holders"
-  )
+  Assert.isTrue(sources[2] == 1 or sources[2] == 3, "the first sleeper's tick names one of the Bad Dreams holders")
+  Assert.isTrue(sources[4] == 1 or sources[4] == 3, "the second sleeper's tick names one of the Bad Dreams holders")
   session:dispose()
 end
 

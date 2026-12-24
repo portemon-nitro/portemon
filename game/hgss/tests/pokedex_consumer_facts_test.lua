@@ -125,7 +125,11 @@ local function menuSelf(overrides)
         return 1
       end,
     },
-    bagService = {},
+    bagService = {
+      registeredItems = function()
+        return {}
+      end,
+    },
     bagCursor = {},
     itemCatalog = {},
     saveStore = {},

@@ -101,6 +101,21 @@ local function releaseScriptedTransfer(self, launch)
   self._battleLaunch = nil
 end
 
+-- The continuing battle return restores the field overlay before its
+-- receipt publishes, so a map on-load lifecycle owed by a scripted static
+-- encounter settles ahead of publication: the suspended script must not
+-- resume and clear its engaging flag first. Sessions without the load
+-- seam (unit fakes) and returns that owe no load settle at once.
+---@param self FieldBattleCoordinator
+---@return boolean settled
+local function battleReturnLoadSettled(self)
+  local session = fieldRuntime(self).session
+  if session == nil or type(session.advanceBattleReturnLoad) ~= "function" then
+    return true
+  end
+  return session:advanceBattleReturnLoad() == true
+end
+
 -- The two authored trainer-battle selectors a launch payload may carry
 -- (src/scrcmd_battle.c::ScrCmd_TrainerBattle's trailing bytes). Both are raw
 -- source bytes: zero means the branch is off.
@@ -480,6 +495,10 @@ function FieldBattleCoordinator:updateBattle()
       self:reconcileBattleGate()
       return
     end
+    if not battleReturnLoadSettled(self) then
+      self:reconcileBattleGate()
+      return
+    end
     launch.phase = "complete"
     launch.committed = true
     self:_consumeSpecialDecision(launch)
@@ -708,6 +727,9 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     -- presentation, never for presence alone; only then does field music
     -- resume once ahead of the reveal.
     if not fieldRuntime(self):destinationWorldPresentable() then
+      return
+    end
+    if not battleReturnLoadSettled(self) then
       return
     end
     fieldRuntime(self):acknowledgeDestinationPresentation()
@@ -1205,11 +1227,16 @@ function FieldBattleCoordinator:launchBattle(spec)
     return self:launchPresentedBattle(launchId, request, nil)
   end
   assert(self._battlePresentationWithdrawn ~= true, "presented launches require their factory binding")
+  -- The headless launch captures the same launch environment a presented
+  -- admission freezes, before the field changes, so the scenario overlay
+  -- stamps the standing terrain for the conditional balls either way.
+  local environment = self:_fieldBattleEnvironment()
   fieldRuntime(self).overworld:requestLeave()
   self._battleLaunch = {
     launchId = launchId,
     phase = "leaving",
     request = request,
+    environment = environment,
     contest = launchIsContest(request),
     sourceHealOnLoss = sourceHealOnLoss(request),
     sourceFollowSlot = sourceFollowSlot(request),

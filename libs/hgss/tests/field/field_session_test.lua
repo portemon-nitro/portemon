@@ -1351,6 +1351,51 @@ function T.distinct_resume_requests_execute_separately()
   Assert.equal(starts, 1)
 end
 
+function T.battle_return_load_runs_once_only_while_engaging_a_static()
+  local engaging = false
+  local settled = true
+  local starts = {}
+  local s = FieldSession.new(baseOptions({
+    eventState = {
+      getVar = function() end,
+      setFlag = function() end,
+      clearTempFieldEventData = function() end,
+      isFlagSet = function()
+        return engaging
+      end,
+    },
+    initController = {
+      hasLifecycle = function(_, lifecycle)
+        return lifecycle == "on_load"
+      end,
+      startLifecycle = function(_, lifecycle, tick)
+        starts[#starts + 1] = { lifecycle = lifecycle, tick = tick }
+        settled = false
+        return true
+      end,
+      isLifecycleSettled = function()
+        return settled
+      end,
+    },
+  }))
+  Assert.isTrue(s:advanceBattleReturnLoad(), "an ordinary battle return owes no load")
+  Assert.deepEqual(starts, {}, "no load starts while no static is engaging")
+  engaging = true
+  s.tick = 41
+  Assert.isFalse(s:advanceBattleReturnLoad(), "the return waits for its load lifecycle")
+  Assert.deepEqual(starts, { { lifecycle = "on_load", tick = 42 } }, "the load starts once at the next tick")
+  Assert.isFalse(s:advanceBattleReturnLoad(), "polling while unsettled does not restart the load")
+  Assert.equal(#starts, 1)
+  settled = true
+  Assert.isTrue(s:advanceBattleReturnLoad(), "the return settles once the load completes")
+  engaging = false -- the load script itself clears the engaging flag
+  Assert.isTrue(s:advanceBattleReturnLoad(), "the cleared flag owes nothing on later polls")
+  Assert.equal(#starts, 1)
+  engaging = true
+  Assert.isFalse(s:advanceBattleReturnLoad(), "a later static battle return owes its load again")
+  Assert.equal(#starts, 2)
+end
+
 function T.child_resume_without_lifecycle_still_arbitrates_the_menu_edge()
   local host = applicationHostFake()
   local input = idleInput()

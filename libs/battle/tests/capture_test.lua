@@ -193,7 +193,7 @@ function T.caught_identity_survives_bit_for_bit()
   Assert.isFalse(outcome.result.mon == mon, "the caught record is owned separately")
   Assert.isFalse(outcome.result.mon.origin == mon.origin, "the caught origin is owned separately")
   Assert.isFalse(outcome.result.mon.ivs == mon.ivs, "nested mutable identity data is copied")
-  Assert.deepEqual(stream:capture(), { used = 0 }, "a guaranteed throw draws nothing extra")
+  Assert.deepEqual(stream:capture(), { used = 4 }, "the Master throw spends its four shake checks")
 end
 
 -- A caught mon enters with the health it was captured at: the owned

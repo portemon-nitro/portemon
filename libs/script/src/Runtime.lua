@@ -1808,34 +1808,70 @@ local function handleReleaseAll(_, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
-local function handleLockActor(node, run)
-  local actorId = semanticsFor(run).requireActor(node.actor, run)
-  run.environment:acquireLock(ScriptEnvironment.LOCK_ACTOR_PREFIX .. actorId, actorId, run.instance.instanceId)
-  if node.waitUntilPausable then
-    -- The pause task watches the actor's movement and completes when the
-    -- actor is at a pausable boundary (or is not moving at all).
-    return blockOnTask(run, "actor_pause", { actor = actorId })
+-- ScrCmd_Lock/ScrCmd_Release resolve their object and no-op when it is
+-- absent, which the source asserts is only ever the walking partner: the
+-- follower is unpublished while stowed on the Bicycle or surfing, yet
+-- still answers follower_is_active, so a trainer scene releasing the
+-- partner mid-ride must continue. Every other absent actor keeps the
+-- strict requireActor fault. Returns nil only for the absent partner.
+-- The block keeps this chunk inside LuaJIT's main-function local budget.
+do
+  ---@param run table<string, unknown>
+  ---@param ref unknown
+  ---@return string? actorId
+  local function lockReleaseActorId(run, ref)
+    local semantics = semanticsFor(run)
+    local actorId = semantics.findActor(ref, run)
+    if actorId ~= nil and run.services.actors:exists(actorId) then
+      return actorId
+    end
+    if
+      type(ref) == "table" and (ref --[[@as table<string, unknown>]]).special == "partner"
+    then
+      return nil
+    end
+    return semantics.requireActor(ref, run)
   end
-  return Runtime.OUTCOME_CONTINUE
-end
 
-local function handleReleaseActor(node, run)
-  local actorId = semanticsFor(run).requireActor(node.actor, run)
-  run.environment:releaseLock(ScriptEnvironment.LOCK_ACTOR_PREFIX .. actorId, actorId, run.instance.instanceId)
-  -- Retail Release unpauses any object including the walking partner: the
-  -- guide-gent tour leaves the follower paused (Toggle 1) and only releases
-  -- the partner actor, so the release itself must resume the trail.
-  local followingMon = run.services.followingMon
-  if followingMon ~= nil and type(followingMon.setMovementPaused) == "function" then
-    local partnerId
-    if run.services.actors ~= nil and type(run.services.actors.partnerId) == "function" then
-      partnerId = run.services.actors:partnerId()
+  local function handleLockActor(node, run)
+    local actorId = lockReleaseActorId(run, node.actor)
+    if actorId == nil then
+      return Runtime.OUTCOME_CONTINUE
     end
-    if partnerId ~= nil and actorId == partnerId then
-      followingMon:setMovementPaused(false)
+    run.environment:acquireLock(ScriptEnvironment.LOCK_ACTOR_PREFIX .. actorId, actorId, run.instance.instanceId)
+    if node.waitUntilPausable then
+      -- The pause task watches the actor's movement and completes when the
+      -- actor is at a pausable boundary (or is not moving at all).
+      return blockOnTask(run, "actor_pause", { actor = actorId })
     end
+    return Runtime.OUTCOME_CONTINUE
   end
-  return Runtime.OUTCOME_CONTINUE
+
+  local function handleReleaseActor(node, run)
+    local actorId = lockReleaseActorId(run, node.actor)
+    if actorId ~= nil then
+      run.environment:releaseLock(ScriptEnvironment.LOCK_ACTOR_PREFIX .. actorId, actorId, run.instance.instanceId)
+    end
+    -- Retail Release unpauses any object including the walking partner: the
+    -- guide-gent tour leaves the follower paused (Toggle 1) and only releases
+    -- the partner actor, so the release itself must resume the trail. An
+    -- absent partner (stowed follower) unpauses through the follower service
+    -- the same way, since its hidden object still exists in the source.
+    local followingMon = run.services.followingMon
+    if followingMon ~= nil and type(followingMon.setMovementPaused) == "function" then
+      local partnerId
+      if run.services.actors ~= nil and type(run.services.actors.partnerId) == "function" then
+        partnerId = run.services.actors:partnerId()
+      end
+      if actorId == nil or (partnerId ~= nil and actorId == partnerId) then
+        followingMon:setMovementPaused(false)
+      end
+    end
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  HANDLERS.lock_actor = handleLockActor
+  HANDLERS.release_actor = handleReleaseActor
 end
 
 local function handleFacePlayer(node, run)
@@ -3910,8 +3946,6 @@ HANDLERS.lock_player = handleLockPlayer
 HANDLERS.release_player = handleReleasePlayer
 HANDLERS.lock_all = handleLockAll
 HANDLERS.release_all = handleReleaseAll
-HANDLERS.lock_actor = handleLockActor
-HANDLERS.release_actor = handleReleaseActor
 HANDLERS.face_player = handleFacePlayer
 HANDLERS.face = handleFace
 HANDLERS.show_object = handleShowObject

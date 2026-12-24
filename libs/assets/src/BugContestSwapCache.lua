@@ -155,10 +155,7 @@ local function isScreenRecord(value, stem)
   end
   local typed = value --[[@as table<string, unknown>]]
   return hasOnlyKeys(typed, IMAGE_KEYS)
-    and hasOnlyKeys(
-      typed.origin --[[@as table<string, unknown>]],
-      { x = true, y = true }
-    )
+    and hasOnlyKeys(typed.origin --[[@as table<string, unknown>]], { x = true, y = true })
     and typed.width == 256
     and typed.height == 192
     and hasCanonicalPath(typed, stem)

@@ -135,7 +135,11 @@ local function composeSelf(overrides)
         return 1
       end,
     },
-    bagService = {},
+    bagService = {
+      registeredItems = function()
+        return {}
+      end,
+    },
     bagCursor = {},
     itemCatalog = {},
     saveStore = {},
@@ -208,7 +212,8 @@ function T.tests.running_shoes_visibility_tracks_live_ownership_avatar_and_child
     return hostPhase
   end
   local controller = composeStartMenu(self)
-  Assert.deepEqual(controller:status().runningShoes, { locked = true, focused = false })
+  Assert.deepEqual(controller:status().runningShoes, { locked = true })
+  Assert.isNil(controller:status().shortcutFocus)
 
   avatarState = "cycling"
   Assert.isNil(controller:status().runningShoes, "cycling hides the toggle")
@@ -219,7 +224,7 @@ function T.tests.running_shoes_visibility_tracks_live_ownership_avatar_and_child
   Assert.isTrue(self.playerData.profile.runningShoesLock, "confirm during child phase cannot toggle the profile")
 
   hostPhase = "menu"
-  Assert.deepEqual(controller:status().runningShoes, { locked = true, focused = false })
+  Assert.deepEqual(controller:status().runningShoes, { locked = true })
   self.playerData.profile.runningShoes = false
   Assert.isNil(controller:status().runningShoes, "ownership is read live")
 end
@@ -285,7 +290,11 @@ function T.tests.controller_accessible_shoes_survive_each_menu_layout()
       { type = "navigate", direction = "down" },
       { type = "navigate", direction = "right" },
     })
-    Assert.isTrue(menu:status().runningShoes.focused, "controller focus reaches shoes in " .. expectedConfiguration)
+    Assert.deepEqual(
+      menu:status().shortcutFocus,
+      { kind = "running_shoes" },
+      "controller focus reaches shoes in " .. expectedConfiguration
+    )
     menu:updateFixed({ { type = "confirm" } })
     Assert.isTrue(runtime.playerData.profile.runningShoesLock, "confirm saves the lock in " .. expectedConfiguration)
     Assert.isTrue(menu:status().open, "confirm keeps the menu open in " .. expectedConfiguration)
