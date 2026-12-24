@@ -257,6 +257,14 @@ local function getObjectCoords(ins)
   }
 end
 
+local function getObjectFacing(ins)
+  return {
+    op = "get_object_facing",
+    actor = actorRef(ins.operands[1]),
+    result = Operands.varRef(ins.operands[2]),
+  }
+end
+
 local function genderedMessage(ins)
   return {
     op = "npc_msg",
@@ -1181,8 +1189,6 @@ local function setObjectPosition(ins)
   }
 end
 
-local flagAction = FieldServiceHandlers.flagAction
-
 local function flashEffect()
   return {
     steps = {
@@ -1193,11 +1199,11 @@ local function flashEffect()
 end
 
 local function flashAction(ins)
-  return flagAction(ins, "FLAG_SYS_FLASH")
+  return FieldServiceHandlers.flagAction(ins, "FLAG_SYS_FLASH")
 end
 
 local function defogAction(ins)
-  return flagAction(ins, "FLAG_SYS_DEFOG")
+  return FieldServiceHandlers.flagAction(ins, "FLAG_SYS_DEFOG")
 end
 
 -- Source field-use commands read the party slot through ScriptGetVar and
@@ -1922,6 +1928,7 @@ local FieldHandlers = {
   [104] = facePlayer,
   [105] = getPlayerCoords,
   [106] = getObjectCoords,
+  [622] = getObjectFacing,
   [132] = genderedMessage,
   [144] = setFriendSprite,
   [176] = warp,

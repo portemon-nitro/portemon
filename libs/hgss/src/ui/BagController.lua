@@ -196,7 +196,7 @@ local function defaultTemplates()
       segments = {
         { kind = "text", value = "It contained\n" },
         { kind = "move" },
-        { kind = "text", value = ".\nTeach " },
+        { kind = "text", value = ".\rTeach " },
         { kind = "move" },
         { kind = "text", value = "\nto a Pokémon?" },
       },
@@ -2190,7 +2190,11 @@ function BagController:_activate(target)
     return
   end
   if state == "move_select" then
-    if target.kind == "item" then
+    if target.kind == "page_previous" then
+      self:_page(-1)
+    elseif target.kind == "page_next" then
+      self:_page(1)
+    elseif target.kind == "item" then
       assert(type(target.visibleIndex) == "number", "item targets name their cell")
       local view = self._view
       local start = assert(view.visibleStart, "the bag view needs its window start")
@@ -2209,6 +2213,14 @@ function BagController:_activate(target)
   end
   if target.kind == "description" then
     self._overlay = false
+    return
+  end
+  if target.kind == "page_previous" then
+    self:_page(-1)
+    return
+  end
+  if target.kind == "page_next" then
+    self:_page(1)
     return
   end
   if target.kind == "cancel" then

@@ -2061,6 +2061,7 @@ function FieldPresentationResources:drawStartMenu(status, graphics)
     graphics = hostGraphics,
     startMenuRenderer = assert(self.startMenuRenderer, "start menu renderer is unavailable"),
     itemIcons = assert(self.itemIconProvider, "the start menu borrows the shared item icon provider"),
+    monIcons = self.monIconProvider,
   }, status, presentation)
   drawApplicationFrames(hostGraphics, self, presentation)
 end

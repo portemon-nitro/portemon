@@ -2326,6 +2326,22 @@ local function handleGetPlayerFacing(node, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
+function HANDLERS.get_object_facing(node, run)
+  local semantics = semanticsFor(run)
+  if type(semantics.encodeFacing) ~= "function" then
+    Errors.raise(
+      ScriptErrors.SCRIPT_SERVICE_MISSING,
+      "script semantics cannot encode the object facing",
+      { scriptId = run.instance.scriptId }
+    )
+  end
+  local actorId = semantics.requireActor(node.actor, run)
+  local facing = run.services.actors:getFacing(actorId)
+  local code = semantics.encodeFacing(facing, run)
+  semantics.writeRef(node.result, code, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
 -- The avatar-transition carriers delegate opaque semantic names to the
 -- injected player service without learning any game transition vocabulary.
 -- Both require foreground execution like every other player-mutating op.
@@ -5007,6 +5023,12 @@ do
     local contest = requireService(run, "bugContest") --[[@as ScriptBugContestService]]
     local records = contest:winner(node.rank)
     assert(type(records) == "table", "contest winner buffering returns its records")
+    -- The native buffer always writes name, species, and score; only
+    -- the trainer-class slot is optional (player winner). A partial
+    -- record faults here instead of leaving stale text buffered.
+    for _, slot in ipairs({ 0, 1, 3 }) do
+      assert(type(records[slot]) == "string", "contest winner buffering fills slot " .. slot)
+    end
     for slot = 0, 3 do
       local text = records[slot]
       if text ~= nil then

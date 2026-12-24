@@ -222,6 +222,18 @@ local function manifest()
         },
       },
       pageIndicator = { rect = { x = 80, y = 168, width = 56, height = 16 }, textAt = { x = 0, y = 0 } },
+      pageArrows = {
+        previous = {
+          visual = { image = "bag/page-arrow-previous", width = 16, height = 16 },
+          center = { x = 24, y = 176 },
+          hitRect = { x = 0, y = 168, width = 40, height = 24 },
+        },
+        next = {
+          visual = { image = "bag/page-arrow-next", width = 16, height = 16 },
+          center = { x = 64, y = 176 },
+          hitRect = { x = 40, y = 168, width = 40, height = 24 },
+        },
+      },
       cancel = {
         rect = { x = 192, y = 168, width = 64, height = 24 },
         textRect = { x = 192, y = 168, width = 56, height = 16 },
@@ -245,7 +257,7 @@ local function manifest()
           segments = {
             { kind = "text", value = "It contained\n" },
             { kind = "move" },
-            { kind = "text", value = ".\nTeach " },
+            { kind = "text", value = ".\rTeach " },
             { kind = "move" },
             { kind = "text", value = "\nto a Pokémon?" },
           },
@@ -1068,6 +1080,71 @@ function T.page_indicator_prints_inside_its_manifest_rectangle()
   Assert.isTrue(entry.y >= rect.y, "the page text stays below the tab row")
   Assert.isTrue(entry.x < rect.x + rect.width, "the page text ends inside its indicator rectangle")
   Assert.isTrue(entry.y < rect.y + rect.height, "the page text stays inside its indicator rectangle")
+  draw:release()
+end
+
+-- The prev/next page arrows stand beside the page readout only while the
+-- pocket spans more than one six-cell page, at their manifest centers.
+function T.page_arrows_draw_only_when_the_pocket_spans_pages()
+  local graphics = FakeGraphics({ imageSizes = IMAGE_SIZES })
+  local manifested = manifest()
+  local draw = BagRenderer.new({
+    cacheFs = seedCache(),
+    manifest = manifested,
+    promptManifest = promptManifest(),
+    text = text(),
+    graphics = graphics,
+    heroRenderer = heroSpy(nil),
+    imagePool = SharedImagePoolFake.new(),
+  })
+  admitted(draw, status(), plan(true), { icons = icons() })
+  Assert.isFalse(
+    wasDrawn(graphics, draw._images["pageArrowPrevious"]),
+    "a one-page pocket draws no previous arrow"
+  )
+  Assert.isFalse(wasDrawn(graphics, draw._images["pageArrowNext"]), "a one-page pocket draws no next arrow")
+  for key in pairs(graphics.draws) do
+    graphics.draws[key] = nil
+  end
+  admitted(draw, status({ page = { current = 1, count = 2 } }), plan(true), { icons = icons() })
+  Assert.isTrue(
+    wasDrawn(graphics, draw._images["pageArrowPrevious"]),
+    "a two-page pocket draws the previous arrow"
+  )
+  Assert.isTrue(wasDrawn(graphics, draw._images["pageArrowNext"]), "a two-page pocket draws the next arrow")
+  local previous = manifested.interactive.pageArrows.previous
+  local previousOffset = previous.visual.offset or { x = 0, y = 0 }
+  Assert.isTrue(
+    staticDrawnAt(graphics, previous.center.x + previousOffset.x, previous.center.y + previousOffset.y),
+    "the previous arrow draws at its manifest center"
+  )
+  draw:release()
+end
+
+-- The TM teach confirmation pages on its prompt break: under the Yes/No
+-- prompt the window shows the teach question, not the contained line.
+function T.machine_prompt_pages_to_the_teach_question()
+  local graphics = FakeGraphics({ imageSizes = IMAGE_SIZES })
+  local content = text()
+  local draw = BagRenderer.new({
+    cacheFs = seedCache(),
+    manifest = manifest(),
+    promptManifest = promptManifest(),
+    text = content,
+    graphics = graphics,
+    heroRenderer = heroSpy(nil),
+    imagePool = SharedImagePoolFake.new(),
+  })
+  local record = status({ state = "machine_use" })
+  record.lowerMessage = {
+    visibleText = "It contained\nDIG.\rTeach DIG\nto a Pokémon?",
+    fullText = "It contained\nDIG.\rTeach DIG\nto a Pokémon?",
+  }
+  record.yesNoPrompt = promptStatusAt(200, 48, "yes")
+  admitted(draw, record, plan(true), { icons = icons() })
+  Assert.isTrue(printedText(content, "Teach DIG"), "the prompt window shows the teach question")
+  Assert.isTrue(printedText(content, "to a Pokémon?"), "the prompt window completes the teach question")
+  Assert.isFalse(printedText(content, "It contained"), "the first page leaves the window at the prompt break")
   draw:release()
 end
 

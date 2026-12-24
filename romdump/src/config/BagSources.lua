@@ -238,6 +238,12 @@ BagSources.spriteStates = {
     actions = { animation = 23, palette = 9 },
   },
   actionFace = { animation = 22, palette = 8 },
+  -- Page arrows (template entries 17/18): centers (24, 176) and (64, 176),
+  -- shown while the pocket spans more than one six-cell page.
+  pageArrows = {
+    previous = { animation = 12, palette = 8 },
+    next = { animation = 13, palette = 8 },
+  },
   quantity = {
     increment = { normal = { animation = 25, palette = 8 }, pressed = { animation = 26, palette = 8 } },
     decrement = { normal = { animation = 27, palette = 8 }, pressed = { animation = 28, palette = 8 } },
@@ -593,6 +599,12 @@ BagSources.geometry = {
   },
   cursorAnchor = { size = 16, y = 177, xBase = 16, xStep = 16, count = 8, origin = "center" },
   countReadout = { rect = rect(80, 168, 56, 16), textAt = { x = 0, y = 0 } },
+  -- Page-arrow sprite centers and touch bounds (the retail touch hitboxes
+  -- span y 168..191, previous x 0..39 and next x 40..79).
+  pageArrows = {
+    previous = { center = { x = 24, y = 176 }, hitRect = rect(0, 168, 40, 24) },
+    next = { center = { x = 64, y = 176 }, hitRect = rect(40, 168, 40, 24) },
+  },
   cancel = {
     rect = rect(192, 168, 64, 24),
     textRect = rect(192, 168, 56, 16),

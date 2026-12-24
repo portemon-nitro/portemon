@@ -121,6 +121,8 @@ function BagCache.referencedPaths(manifest)
   for _, frame in ipairs(assert(interactive.selectionEntry, "bag manifest carries its selection entry").frames) do
     addVisual(frame)
   end
+  addVisual(assert(interactive.pageArrows.previous.visual, "bag manifest carries its previous page arrow"))
+  addVisual(assert(interactive.pageArrows.next.visual, "bag manifest carries its next page arrow"))
   addVisual(interactive.overlays.actionMenu.face)
   addVisual(interactive.overlays.quantity.visuals.increment.normal)
   addVisual(interactive.overlays.quantity.visuals.increment.pressed)

@@ -325,4 +325,149 @@ function T.tests.pinned_source_label_bank_needs_no_bespoke_cleanup()
   Assert.equal(provider:stats().live, 0, "disposal clears the pinned bank")
 end
 
+-- During a live bug-contest hunt the composed menu carries the retail
+-- touchscreen info facts: the Sport Ball icon and localized count
+-- label, plus the held catch's icon key (prepared through the party
+-- icon binding) and localized level label.
+function T.tests.bug_contest_facts_carry_ball_count_and_held_catch()
+  local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+  local messages = labelMessages()
+  for messageId = 15, 33 do
+    messages[messageId + 1] = {}
+  end
+  messages[31 + 1] = {
+    FieldMessageFixture.control(FieldMessageText.ALN_CENTER, {}),
+    FieldMessageFixture.glyph(0x0500, "x"),
+    FieldMessageFixture.control(FieldMessageText.STRVAR_1 + 51, { 51, 0, 0 }),
+    FieldMessageFixture.eos(),
+  }
+  messages[33 + 1] = {
+    FieldMessageFixture.control(FieldMessageText.ALN_CENTER, {}),
+    FieldMessageFixture.glyph(0x0501, "LV. "),
+    FieldMessageFixture.control(FieldMessageText.STRVAR_1 + 52, { 52, 0, 0 }),
+    FieldMessageFixture.eos(),
+  }
+  local provider = assert(FieldMessageFixture.provider({ [SOURCE_LABEL_BANK] = messages }))
+  local bank, bankErr = provider:acquireBank(SOURCE_LABEL_BANK)
+  assert(bank ~= nil, bankErr and bankErr.message or "the label bank must acquire")
+
+  local flags = {}
+  for _, name in ipairs(ALL_FLAGS) do
+    flags[#flags + 1] = name
+  end
+  flags[#flags + 1] = "FLAG_UNK_996"
+  local world = worldWith(flags)
+  local self = composeSelf({ worldState = world, messageProvider = provider })
+  self.eventState = world
+  local preparedKeys = nil
+  self._partyIconPreparation = {
+    prepare = function(keys)
+      preparedKeys = keys
+      return true, nil
+    end,
+    cancel = function() end,
+  }
+  local held = { species = "CATERPIE", form = 0, personality = 42, condition = { currentHp = 10 } }
+  self.bugContest = {
+    isActive = function()
+      return true
+    end,
+    sportBalls = function()
+      return 17
+    end,
+    heldMon = function()
+      return held
+    end,
+  }
+  self.itemCatalog = {
+    item = function(_, key)
+      Assert.equal(key, "SPORT_BALL", "the contest ball item resolves by its semantic key")
+      return { icon = "icon_sport_ball" }
+    end,
+  }
+  self.monService = {
+    partyCount = function()
+      return 1
+    end,
+    derive = function(_, mon)
+      Assert.equal(mon.species, "CATERPIE", "the held catch derives through the mon service")
+      return { level = 12 }
+    end,
+    catalog = function()
+      return {
+        iconSelection = function(_, mon)
+          Assert.equal(mon.species, "CATERPIE", "the held catch icon resolves through the catalog")
+          return "icon_caterpie"
+        end,
+      }
+    end,
+  }
+  local status = composeStartMenu(self):status()
+  Assert.deepEqual(status.bugContest, {
+    ballIconKey = "icon_sport_ball",
+    countLabel = "x17",
+    heldIconKey = "icon_caterpie",
+    levelLabel = "LV. 12",
+  }, "the contest menu carries its touchscreen info facts")
+  Assert.deepEqual(preparedKeys, { "icon_caterpie" }, "the held icon prepares through the party binding")
+  -- The contest mask still applies: no Bag or Save entries compose.
+  for _, action in ipairs(status.actions) do
+    Assert.isTrue(action.id ~= "vanilla.bag" and action.id ~= "vanilla.save", "the contest mask hides bag and save")
+  end
+end
+
+-- Without a held catch the contest facts carry only the ball icon and
+-- its count, and nothing prepares.
+function T.tests.bug_contest_facts_without_a_catch_carry_only_the_ball()
+  local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+  local messages = labelMessages()
+  for messageId = 15, 33 do
+    messages[messageId + 1] = {}
+  end
+  messages[31 + 1] = {
+    FieldMessageFixture.control(FieldMessageText.ALN_CENTER, {}),
+    FieldMessageFixture.glyph(0x0500, "x"),
+    FieldMessageFixture.control(FieldMessageText.STRVAR_1 + 51, { 51, 0, 0 }),
+    FieldMessageFixture.eos(),
+  }
+  local provider = assert(FieldMessageFixture.provider({ [SOURCE_LABEL_BANK] = messages }))
+  assert(provider:acquireBank(SOURCE_LABEL_BANK) ~= nil, "the label bank must acquire")
+  local flags = {}
+  for _, name in ipairs(ALL_FLAGS) do
+    flags[#flags + 1] = name
+  end
+  flags[#flags + 1] = "FLAG_UNK_996"
+  local world = worldWith(flags)
+  local self = composeSelf({ worldState = world, messageProvider = provider })
+  self.eventState = world
+  self._partyIconPreparation = {
+    prepare = function()
+      error("no icon prepares without a held catch", 0)
+    end,
+    cancel = function() end,
+  }
+  self.bugContest = {
+    isActive = function()
+      return true
+    end,
+    sportBalls = function()
+      return 20
+    end,
+    heldMon = function()
+      return nil
+    end,
+  }
+  self.itemCatalog = {
+    item = function()
+      return { icon = "icon_sport_ball" }
+    end,
+  }
+  local status = composeStartMenu(self):status()
+  Assert.deepEqual(
+    status.bugContest,
+    { ballIconKey = "icon_sport_ball", countLabel = "x20" },
+    "a catchless contest carries only the ball facts"
+  )
+end
+
 return T

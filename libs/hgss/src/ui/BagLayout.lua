@@ -42,6 +42,9 @@ local function checkManifest(manifest)
     checkRect(assert(slot.rect, "every slot needs its rectangle"), "slot")
   end
   checkRect(assert(interactive.cancel.rect, "the manifest must carry its cancel control rectangle"), "cancel")
+  local pageArrows = assert(interactive.pageArrows, "the manifest must carry its page arrows")
+  checkRect(assert(pageArrows.previous.hitRect, "the previous page arrow needs its hit rect"), "previous page arrow")
+  checkRect(assert(pageArrows.next.hitRect, "the next page arrow needs its hit rect"), "next page arrow")
   local fallback = assert(
     interactive.overlays and interactive.overlays.descriptionFallback,
     "the manifest must carry its description fallback"
@@ -124,7 +127,7 @@ end
 ---@field singlePocket string?
 
 ---@class BagLayout.Hit
----@field kind "description"|"pocket"|"item"|"cancel"|"action"|"quantity_delta"|"confirm"
+---@field kind "description"|"pocket"|"item"|"cancel"|"action"|"quantity_delta"|"confirm"|"page_previous"|"page_next"
 ---@field pocket string?
 ---@field visibleIndex integer?
 ---@field actionNode integer?
@@ -261,6 +264,15 @@ function BagLayout.resolve(spec)
       return nil
     elseif buttonState == "move_select" then
       actionSlotRecords = actionSlotRecords or getActionSlots(interactive)
+      -- The page arrows own their retail touch rects inside the confirm
+      -- button's wider tap zone; the rest of that zone still confirms.
+      local movePageArrows = assert(interactive.pageArrows, "the manifest must carry its page arrows")
+      if LayoutGeometry.containsPoint(movePageArrows.previous.hitRect, logicalX, logicalY) then
+        return { kind = "page_previous" }
+      end
+      if LayoutGeometry.containsPoint(movePageArrows.next.hitRect, logicalX, logicalY) then
+        return { kind = "page_next" }
+      end
       if LayoutGeometry.containsPoint(actionSlotRecords[3].hitRect, logicalX, logicalY) then
         return { kind = "confirm" }
       end
@@ -276,6 +288,13 @@ function BagLayout.resolve(spec)
         return { kind = "cancel" }
       end
       return nil
+    end
+    local pageArrows = assert(interactive.pageArrows, "the manifest must carry its page arrows")
+    if LayoutGeometry.containsPoint(pageArrows.previous.hitRect, logicalX, logicalY) then
+      return { kind = "page_previous" }
+    end
+    if LayoutGeometry.containsPoint(pageArrows.next.hitRect, logicalX, logicalY) then
+      return { kind = "page_next" }
     end
     local singlePocket = type(controllerState) == "table" and controllerState.singlePocket or nil
     for index, tab in ipairs(tabs) do

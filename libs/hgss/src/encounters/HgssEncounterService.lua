@@ -1045,6 +1045,77 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   return self:_prepare(mon, context, attemptId, "triggered")
 end
 
+-- Surf attempts inside a live hunt draw the map's regular surf slots
+-- under the contest battle setup: the native step check selects the
+-- contest setup from the flag alone, then branches on encounter type,
+-- and only the land branch generates from contest slots. Generation
+-- therefore follows the ordinary surf path (coerced slot, windowed
+-- level, no perfect-individual retry) while preparation keeps the
+-- contest method so battle admission stays contest-scoped.
+---@param self HgssEncounterService
+---@param context table<string, unknown>
+---@param stream table<string, unknown>
+---@param attemptId integer
+---@param slots table<string, unknown>[] staged surf slots
+---@return table<string, unknown>
+function HgssEncounterService:_attemptBugContestSurf(context, stream, attemptId, slots)
+  local modifiers = context.modifiers
+  assert(type(modifiers) == "table", "contest surf attempts read the modifier record")
+  assert(type(stream.nextU16) == "function", "contest surf attempts consult the labeled stream")
+  local draw = stream.nextU16
+  local cause = { kind = "encounter", method = "bug_contest" }
+  local leadAbility = modifiers.leadAbility
+  if context.lead ~= nil and context.lead.isEgg == true then
+    leadAbility = nil
+  end
+  local slotIndex = self:_coercedSlot(slots, leadAbility, stream, cause)
+  if slotIndex == nil then
+    slotIndex = EncounterSelection.selectSlot(slots, draw(stream, "slot", cause) % 100)
+  end
+  local slot = slots[slotIndex]
+  assert(type(slot) == "table", "contest surf slot selection resolves its ordered slot")
+  local hustle = (leadAbility == "hustle" or leadAbility == "vital_spirit" or leadAbility == "pressure")
+    and context.lead ~= nil
+  local level
+  local windowRoll = draw(stream, "level", cause)
+  if hustle and draw(stream, "slot_level", cause) % 2 ~= 0 then
+    level = EncounterSelection.selectLandLevel(slot)
+  else
+    level = EncounterSelection.selectLevel(slot, windowRoll)
+  end
+  if
+    alphSuppressesSlot(slot.species --[[@as string]], modifiers)
+  then
+    return self:_miss(context, attemptId, "alph_unown_suppressed")
+  end
+  if modifiers.sweetScent ~= true and context.movement == "step" then
+    local repelSteps = modifiers.repelSteps
+    if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
+      local repelLead = context.firstAlive or context.lead
+      if repelLead ~= nil and level < self:_leadLevel(repelLead) then
+        return self:_miss(context, attemptId, "repel")
+      end
+    end
+  end
+  local options = self:_wildOptions(context, attemptId)
+  if leadAbility == "synchronize" then
+    options.leadAbility = "synchronize"
+    options.leadNature = modifiers.leadNature
+  elseif leadAbility == "compoundeyes" then
+    options.leadAbility = "compoundeyes"
+  elseif leadAbility == "cute_charm" then
+    options.leadAbility = "cute_charm"
+    options.leadGender = modifiers.leadGender
+  end
+  local mon = self._factory:create(slot.species, level, stream, options)
+  if
+    not applyAlphForm(mon, slot.species --[[@as string]], modifiers, stream)
+  then
+    return self:_miss(context, attemptId, "alph_unown_suppressed")
+  end
+  return self:_prepare(mon, context, attemptId, "triggered")
+end
+
 -- Contest attempts draw from the active session's ten source slots: a
 -- step attempt first stages the standing land tile's opportunity rolls,
 -- then the slot roll walks the descending native cutoffs to the first
@@ -1052,7 +1123,8 @@ end
 -- resolves inside that slot's window. Generation keeps the bounded
 -- perfect-individual candidate retry. Repel suppression reads the
 -- rolled level with no further draw, exactly like the native contest
--- generation.
+-- generation. A forced Sweet Scent attempt stages only the raw tile
+-- rate: a zero rate generates nothing and otherwise draws with no roll.
 ---@param self HgssEncounterService
 ---@param context table<string, unknown>
 ---@param stream table<string, unknown>
@@ -1074,11 +1146,23 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
       slots = #slots,
     })
   end
-  if context.movement == "step" then
-    local missReason = self:_stageTileOpportunity(context, stream, "grass")
+  local tileMethod = contest.tileMethod == "surf" and "surf" or "grass"
+  if contest.tileMethod ~= nil and contest.tileMethod ~= "grass" and contest.tileMethod ~= "surf" then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "contest attempts name a land or surf tile method", {
+      tileMethod = contest.tileMethod,
+    })
+  end
+  local stagedSlots = nil
+  if context.movement == "step" or (context.movement == "field_move" and modifiers.sweetScent == true) then
+    local missReason, selected = self:_stageTileOpportunity(context, stream, tileMethod)
     if missReason ~= nil then
       return self:_miss(context, attemptId, missReason)
     end
+    stagedSlots = selected
+  end
+  if tileMethod == "surf" then
+    assert(type(stagedSlots) == "table", "contest surf attempts read their staged surf slots")
+    return self:_attemptBugContestSurf(context, stream, attemptId, stagedSlots)
   end
   -- The whole descending cutoff sequence validates before any draw:
   -- every slot carries a species and a level window, cutoffs never
@@ -1090,20 +1174,8 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
     end
     assert(type(slot) == "table", "contest slot selection reads its slots")
     local threshold = slot.rate
-    if threshold == nil then
-      threshold = slot.cumulativeRate
-    end
-    if threshold == nil then
-      threshold = slot.weight
-    end
     local slotMin = slot.lvlmin
-    if slotMin == nil then
-      slotMin = slot.minLevel
-    end
     local slotMax = slot.lvlmax
-    if slotMax == nil then
-      slotMax = slot.maxLevel
-    end
     if
       type(slot.species) ~= "string"
       or slot.species == ""
@@ -1116,6 +1188,7 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
       or type(slotMax) ~= "number"
       or slotMax % 1 ~= 0
       or slotMin < 0
+      or slotMax < 1
       or slotMax < slotMin
       or slotMax > 255
     then
@@ -1127,12 +1200,6 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
   local closing = slots[#slots]
   assert(type(closing) == "table", "contest slot selection reads its slots")
   local closingCutoff = closing.rate
-  if closingCutoff == nil then
-    closingCutoff = closing.cumulativeRate
-  end
-  if closingCutoff == nil then
-    closingCutoff = closing.weight
-  end
   if closingCutoff ~= 0 then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "contest encounter cutoffs descend to zero", {})
   end
@@ -1144,12 +1211,6 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
   for _, slot in ipairs(slots) do
     assert(type(slot) == "table", "contest slot selection reads its slots")
     local threshold = slot.rate
-    if threshold == nil then
-      threshold = slot.cumulativeRate
-    end
-    if threshold == nil then
-      threshold = slot.weight
-    end
     assert(type(threshold) == "number", "contest slot selection reads its cutoffs")
     if roll >= threshold then
       chosen = slot
@@ -1158,19 +1219,14 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
   end
   assert(type(chosen) == "table", "contest slot selection resolves its slot")
   local minLevel = chosen.lvlmin
-  if minLevel == nil then
-    minLevel = chosen.minLevel
-  end
   local maxLevel = chosen.lvlmax
-  if maxLevel == nil then
-    maxLevel = chosen.maxLevel
-  end
   if
     type(minLevel) ~= "number"
     or minLevel % 1 ~= 0
     or type(maxLevel) ~= "number"
     or maxLevel % 1 ~= 0
     or minLevel < 0
+    or maxLevel < 1
     or maxLevel < minLevel
     or maxLevel > 255
   then
@@ -1189,7 +1245,13 @@ function HgssEncounterService:_attemptBugContest(context, stream, attemptId)
     end
   end
   local options = self:_wildOptions(context, attemptId)
+  -- Egg leads carry no ability in the native generation state, so a
+  -- stated lead ability on an egg lead draws no ability stage here
+  -- either, mirroring the safari contract for direct callers.
   local leadAbility = modifiers.leadAbility
+  if context.lead ~= nil and context.lead.isEgg == true then
+    leadAbility = nil
+  end
   if leadAbility == "synchronize" then
     options.leadAbility = "synchronize"
     options.leadNature = modifiers.leadNature

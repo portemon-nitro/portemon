@@ -1033,6 +1033,12 @@ Schema.OPERATIONS = {
     },
   },
   get_player_facing = { fields = { result = { type = "value", required = true } } },
+  get_object_facing = {
+    fields = {
+      actor = { type = "actor", required = true },
+      result = { type = "value", required = true },
+    },
+  },
   apply_movement = {
     fields = {
       actor = { type = "actor", required = true },
@@ -3485,6 +3491,11 @@ Schema.CONSTRUCTORS = {
         notes = "spec={actor,x,z} result refs.",
       },
       { signature = "S.getPlayerFacing(spec)", canonical = "op=get_player_facing", notes = "spec={result}." },
+      {
+        signature = "S.getObjectFacing(spec)",
+        canonical = "op=get_object_facing",
+        notes = "spec={actor,result} result ref.",
+      },
     },
   },
   {

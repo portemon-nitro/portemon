@@ -102,7 +102,7 @@ function T.single_pocket_strips_carry_only_the_active_native_tab(romFs, versionI
   local bundle, err = BagAssetCompiler.compile(romFs)
   Assert.notNil(bundle, versionId .. " the Bag producer compiles: " .. tostring(err and err.message or err))
   assert(bundle ~= nil, "compiled bundle asserted above")
-  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v22", versionId .. " the Bag schema bumps exactly one version")
+  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v23", versionId .. " the Bag schema bumps exactly one version")
   local manifest = bundle.manifest
   Assert.isTrue(BagAssetSchema.isValidManifest(manifest), versionId .. " the Bag manifest passes its consumer schema")
 

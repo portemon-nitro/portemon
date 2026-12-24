@@ -130,7 +130,7 @@ function T.summary_family_carries_the_v4_manifest_schema()
   )
   Assert.equal(
     DerivedAssetContract.bag.schema,
-    "g4-bag-assets-v22",
+    "g4-bag-assets-v23",
     "the bag sibling identity survives the summary schema change"
   )
 end
@@ -179,7 +179,7 @@ end
 -- objects, and the one hundred pokeathlon teams, each at the
 -- smallest schema-valid size.
 local function completeActivityRecords()
-  local contestSlot = { species = "EEVEE", minLevel = 1, maxLevel = 1, rate = 1, score = 1 }
+  local contestSlot = { species = "EEVEE", lvlmin = 1, lvlmax = 1, rate = 1, score = 1 }
   local sets = {}
   for set = 0, 3 do
     sets[set] = {}

@@ -713,6 +713,10 @@ local function bagManifest()
       pocketTabs = { rects = tabs },
       itemSlots = { slots = slots },
       cancel = { rect = { x = 192, y = 168, width = 64, height = 24 } },
+      pageArrows = {
+        previous = { hitRect = { x = 0, y = 168, width = 40, height = 24 } },
+        next = { hitRect = { x = 40, y = 168, width = 40, height = 24 } },
+      },
       overlays = {
         descriptionFallback = {
           frame = { x = 0, y = 144, width = 256, height = 48 },

@@ -630,6 +630,10 @@ local function compileSprites(archive, dependencies, assets)
       actions = compileVisual(tabsData, focusStates.actions, "focus-actions", assets),
     },
     actionFace = actionFace,
+    pageArrows = {
+      previous = compileVisual(tabsData, BagSources.spriteStates.pageArrows.previous, "page-arrow-previous", assets),
+      next = compileVisual(tabsData, BagSources.spriteStates.pageArrows.next, "page-arrow-next", assets),
+    },
     quantity = {
       increment = { normal = increment.normal, pressed = increment.pressed },
       decrement = { normal = decrement.normal, pressed = decrement.pressed },
@@ -1171,10 +1175,16 @@ local function lowerTemplate(bank, bankId, index, role)
       break
     elseif token.kind == "glyph" then
       pending[#pending + 1] = token.text
-    elseif token.kind == "line_break" or token.kind == "page_break" or token.kind == "prompt_break" then
-      -- The bag window is a single lower window: retail page/prompt
-      -- breaks inside a message read as line breaks.
+    elseif token.kind == "line_break" then
       pending[#pending + 1] = "\n"
+    elseif token.kind == "prompt_break" then
+      -- Prompt breaks page the two-line lower window (the TM teach
+      -- confirmation's second half replaces its first), so the break
+      -- rides the text as its source carriage-return marker for the
+      -- renderer to page on, never as an ordinary line break.
+      pending[#pending + 1] = "\r"
+    elseif token.kind == "page_break" then
+      pending[#pending + 1] = "\f"
     elseif token.kind == "pause" or token.kind == "printer_callback" then
       -- Timed message waits are owned by the controller acknowledgement;
       -- they never split the surrounding printable text.
@@ -1768,6 +1778,18 @@ local function _compile(romFs)
         actions = { visual = sprites.focus.actions, targets = geometry.focus.actions },
       },
       pageIndicator = geometry.pageIndicator,
+      pageArrows = {
+        previous = {
+          visual = sprites.pageArrows.previous,
+          center = geometry.pageArrows.previous.center,
+          hitRect = geometry.pageArrows.previous.hitRect,
+        },
+        next = {
+          visual = sprites.pageArrows.next,
+          center = geometry.pageArrows.next.center,
+          hitRect = geometry.pageArrows.next.hitRect,
+        },
+      },
       cancel = geometry.cancel,
       text = text,
       sale = {

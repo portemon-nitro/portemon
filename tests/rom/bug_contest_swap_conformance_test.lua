@@ -413,7 +413,35 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
   local numberGlyphs = assert(manifest.numberGlyphs, versionId .. " manifest carries its number glyphs")
   Assert.equal(numberGlyphs.advance, 8, versionId .. " digit glyphs advance eight pixels")
   Assert.equal(numberGlyphs.height, 8, versionId .. " digit glyphs stand eight pixels tall")
-  local panelInk = assert(manifest.palette.panel, versionId .. " the panel ink role resolves")
+  -- Text ink roles decode independently from graphic_font member 7
+  -- (the native LoadFontPal0 palette) at the decomp ink triples, so a
+  -- swapped foreground/shadow index in the sources cannot self-confirm.
+  local fontPalette = decodeMember(fontArchive, 7, "decodePalette", versionId .. " witness font palette")
+  local expectedInk = {
+    main = { 1, 2, 15 },
+    panel = { 1, 2, 0 },
+    panelMale = { 7, 8, 0 },
+    panelFemale = { 3, 4, 0 },
+  }
+  local paletteRoles = assert(manifest.palette, versionId .. " palette roles resolve")
+  for role, indices in pairs(expectedInk) do
+    local entry = assert(paletteRoles[role], versionId .. " palette role " .. role .. " resolves")
+    local function assertColor(actual, index, part)
+      local expected = assert(fontPalette.colors[index + 1], versionId .. " font palette carries its ink entries")
+      Assert.equal(actual.r, expected.r, versionId .. " " .. role .. " " .. part .. " red")
+      Assert.equal(actual.g, expected.g, versionId .. " " .. role .. " " .. part .. " green")
+      Assert.equal(actual.b, expected.b, versionId .. " " .. role .. " " .. part .. " blue")
+    end
+    assertColor(entry.foreground, indices[1], "foreground")
+    assertColor(entry.shadow, indices[2], "shadow")
+    assertColor(entry.background, indices[3], "background")
+  end
+  -- Glyphs bake through the independently decoded panel ink, never the
+  -- manifest's own panel role.
+  local panelInk = {
+    foreground = assert(fontPalette.colors[2], versionId .. " panel foreground ink resolves"),
+    shadow = assert(fontPalette.colors[3], versionId .. " panel shadow ink resolves"),
+  }
   local function bakedGlyph(tileIndex, widthTiles)
     local pixels = {}
     for y = 0, 7 do
@@ -508,6 +536,10 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
 
   local audio = assert(manifest.audio, versionId .. " manifest carries its audio closure")
   Assert.isTrue(treeContains(audio, "SEQ_SE_DP_SELECT"), versionId .. " audio closure carries the select cue")
+  Assert.isTrue(
+    treeContains(audio, "SEQ_SE_DP_BUTTON9"),
+    versionId .. " audio closure carries the prompt decision cue"
+  )
 
   local enumerate = Cache.paths
   Assert.isTrue(type(enumerate) == "function", versionId .. " cache reader enumerates the artifact image closure")

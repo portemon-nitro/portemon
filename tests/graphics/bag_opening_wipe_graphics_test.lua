@@ -34,6 +34,7 @@ local function manifest()
     interactive = {
       pocketTabs = { rects = tabs },
       itemSlots = { slots = slots },
+      pageArrows = { previous = { hitRect = rect() }, next = { hitRect = rect() } },
       cancel = { rect = rect() },
       overlays = {
         descriptionFallback = { frame = rect(), textRect = rect() },

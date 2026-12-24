@@ -72,18 +72,15 @@ local function encounterData()
     for position = 1, 10 do
       sets[set][position] = {
         species = "EEVEE",
-        minLevel = 5,
-        maxLevel = 12,
         lvlmin = 5,
         lvlmax = 12,
         rate = 100,
-        weight = 100,
         score = 40,
       }
     end
   end
   sets[0][1] =
-    { species = "PICHU", minLevel = 5, maxLevel = 12, lvlmin = 5, lvlmax = 12, rate = 30, weight = 30, score = 10 }
+    { species = "PICHU", lvlmin = 5, lvlmax = 12, rate = 30, score = 10 }
   return { sets = sets }
 end
 
@@ -618,7 +615,7 @@ end
 
 -- With no party room and no empty box slot, finishing refuses and the
 -- reduced party stays exactly as it was: the catch is never dropped.
-function T.finish_refuses_when_no_storage_can_hold_the_catch()
+function T.registration_refuses_when_no_storage_can_hold_the_catch()
   local service, factory = makeService()
   local species = { "CHIKORITA", "TOTODILE", "EEVEE", "PICHU", "SHEDINJA", "CHIKORITA" }
   for index, key in ipairs(species) do
@@ -637,27 +634,16 @@ function T.finish_refuses_when_no_storage_can_hold_the_catch()
   }, { boxUpdates = filling }))
   fillPrep.publish()
 
-  local session, sessionId = beginSession(service, queueStream(contestDraws()))
-  local usedLead = damagedLead(service, 2)
-  local caught = caughtMon(factory, "PICHU", 6, "NOWHERE")
-  local applied = callOk(function()
-    return session:applyBattleReceipt(receiptFor(service, sessionId, "full-catch-1", caught, usedLead, 19))
-  end, "applying the catch with full storage succeeds")
-  callOk(function()
-    return session:resolveCandidate(choiceIdOf(applied), "keep_new")
-  end, "keeping the catch with full storage succeeds")
-  callOk(function()
-    return session:judge()
-  end, "judging with full storage succeeds")
-  local reduced = service:capture()
+  -- The native reception gate refuses a full party without PC space
+  -- before registration, so a judged session can never strand at
+  -- finish with nowhere to hold its catch.
+  local before = service:capture()
+  local session = newSession(service, queueStream(contestDraws()))
   expectRefused(function()
-    return session:finish(service:partyRevision(), service:boxRevision())
-  end, "finishing with nowhere to hold the catch is refused")
-  Assert.deepEqual(service:capture(), reduced, "the refused finish leaves the reduced party untouched")
-  Assert.isNil(partyContainsPersonality(service, caught.personality), "the refused catch enters no party slot")
-  Assert.isNil(boxContainsPersonality(service, caught.personality), "the refused catch overwrites no box slot")
-  Assert.isTrue(type(session.heldMon) == "function", "the session still publishes its held catch after the refusal")
-  Assert.deepEqual(session:heldMon(), caught, "the refused finish loses no held catch")
+    return session:begin(service:partyRevision(), service:boxRevision())
+  end, "registration with a full party and full storage is refused")
+  Assert.deepEqual(service:capture(), before, "the refused registration leaves the party untouched")
+  Assert.isFalse(session:isActive(), "the refused registration owns no field")
 end
 
 -- The held snapshot is detached custody: mutating a published snapshot

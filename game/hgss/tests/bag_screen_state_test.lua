@@ -73,6 +73,18 @@ local function manifest()
       pocketTabs = { rects = tabs },
       itemSlots = { slots = slots },
       pageIndicator = { rect = { x = 80, y = 168, width = 56, height = 16 }, textAt = { x = 0, y = 0 } },
+      pageArrows = {
+        previous = {
+          visual = { image = "bag/page-arrow-previous", width = 16, height = 16 },
+          center = { x = 24, y = 176 },
+          hitRect = { x = 0, y = 168, width = 40, height = 24 },
+        },
+        next = {
+          visual = { image = "bag/page-arrow-next", width = 16, height = 16 },
+          center = { x = 64, y = 176 },
+          hitRect = { x = 40, y = 168, width = 40, height = 24 },
+        },
+      },
       cancel = {
         rect = { x = 192, y = 168, width = 64, height = 24 },
         textRect = { x = 192, y = 168, width = 56, height = 16 },
@@ -107,7 +119,7 @@ local function manifest()
           segments = {
             { kind = "text", value = "It contained\n" },
             { kind = "move" },
-            { kind = "text", value = ".\nTeach " },
+            { kind = "text", value = ".\rTeach " },
             { kind = "move" },
             { kind = "text", value = "\nto a Pokémon?" },
           },
@@ -940,7 +952,7 @@ local function composedManifest()
       segments = {
         { kind = "text", value = "It contained\n" },
         { kind = "move" },
-        { kind = "text", value = ".\nTeach " },
+        { kind = "text", value = ".\rTeach " },
         { kind = "move" },
         { kind = "text", value = "\nto a Pokémon?" },
       },

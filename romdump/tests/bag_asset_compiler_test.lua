@@ -853,7 +853,7 @@ local function syntheticBundle(marker)
     tabs[#tabs + 1] = { x = i * 32, y = 0, width = 32, height = 32 }
   end
   local manifest = {
-    schema = "g4-bag-assets-v22",
+    schema = "g4-bag-assets-v23",
     logicalSize = { width = 256, height = 192 },
     hero = {
       background = {
@@ -1064,6 +1064,18 @@ local function syntheticBundle(marker)
         },
       },
       pageIndicator = { rect = { x = 80, y = 168, width = 56, height = 16 }, textAt = { x = 0, y = 0 } },
+      pageArrows = {
+        previous = {
+          visual = { image = "bag/page-arrow-previous", width = 16, height = 16 },
+          center = { x = 24, y = 176 },
+          hitRect = { x = 0, y = 168, width = 40, height = 24 },
+        },
+        next = {
+          visual = { image = "bag/page-arrow-next", width = 16, height = 16 },
+          center = { x = 64, y = 176 },
+          hitRect = { x = 40, y = 168, width = 40, height = 24 },
+        },
+      },
       focus = {
         tabs = {
           visual = { image = "assets/generated/bag/focus-tabs-frame-1.g4im", width = 16, height = 16 },
@@ -1128,7 +1140,7 @@ local function syntheticBundle(marker)
           segments = {
             { kind = "text", value = "It contained\n" },
             { kind = "move" },
-            { kind = "text", value = ".\nTeach " },
+            { kind = "text", value = ".\rTeach " },
             { kind = "move" },
             { kind = "text", value = "\nto a Pokémon?" },
           },
@@ -1313,7 +1325,7 @@ function T.writer_publishes_the_class_and_reports_ready()
   end))
   Assert.isTrue(BagCacheWriter.isReady(cacheFs, bundle.marker))
   local loaded = BagCache.loadManifest(cacheFs)
-  Assert.equal(loaded.schema, "g4-bag-assets-v22")
+  Assert.equal(loaded.schema, "g4-bag-assets-v23")
   Assert.equal(loaded.hero.presentation.lights.count, 4)
   Assert.deepEqual(loaded.hero.presentation.lights.color, { r = 31, g = 31, b = 31 })
   Assert.equal(#loaded.hero.presentation.lights.vectors, 4)

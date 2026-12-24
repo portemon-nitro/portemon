@@ -316,6 +316,10 @@ local function _compilePresentation(romFs, versionId)
   -- recolored through the panel text ink exactly as the party
   -- printer recolors the same font through its own ink.
   local numeric = BugContestSwapSources.numeric
+  assert(
+    numeric.archive == "NARC_graphic_font",
+    "numeric glyphs read the graphic_font archive the font palette was opened from"
+  )
   local numericFont = decode(
     "decodeChar",
     readMember(fontArchive, numeric.member, "numeric-font", numeric.archive, dependencies),

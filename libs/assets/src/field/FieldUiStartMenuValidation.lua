@@ -297,6 +297,45 @@ local function checkStartMenuRegisteredItems(tabs, atlases)
   end
 end
 
+-- The bug-contest touchscreen info geometry: the ball and caught-mon
+-- anchors plus the count and level text windows, all integral
+-- canonical surface coordinates inside the 256x192 surface.
+local function checkStartMenuBugContest(section)
+  if type(section) ~= "table" then
+    reject("startMenu.bugContest must be a table", {})
+  end
+  demandCount(section, 4, "startMenu.bugContest must carry exactly its anchors and windows", {})
+  local function integralPoint(point, what)
+    if
+      type(point) ~= "table"
+      or type(point.x) ~= "number"
+      or point.x % 1 ~= 0
+      or type(point.y) ~= "number"
+      or point.y % 1 ~= 0
+    then
+      reject(what .. " must be an integral point", {})
+    end
+  end
+  integralPoint(section.ballAnchor, "startMenu.bugContest.ballAnchor")
+  integralPoint(section.monAnchor, "startMenu.bugContest.monAnchor")
+  checkRect(
+    section.countWindow,
+    "startMenu.bugContest.countWindow",
+    256,
+    192,
+    "startMenu.bugContest.countWindow must stay inside the surface",
+    {}
+  )
+  checkRect(
+    section.levelWindow,
+    "startMenu.bugContest.levelWindow",
+    256,
+    192,
+    "startMenu.bugContest.levelWindow must stay inside the surface",
+    {}
+  )
+end
+
 local function checkStartMenuChrome(chrome, atlases)
   if type(chrome) ~= "table" or type(chrome.main) ~= "table" or type(chrome.sub) ~= "table" then
     reject("startMenu.chrome must carry its main and sub sets", {})
@@ -441,6 +480,9 @@ local function checkStartMenu(s, atlases, asset)
   checkStartMenuInteractive(s.interactive)
   checkStartMenuRunningShoes(s.runningShoes, atlases)
   checkStartMenuRegisteredItems(s.registeredItems, atlases)
+  if s.bugContest ~= nil then
+    checkStartMenuBugContest(s.bugContest)
+  end
   if s.phoneNotification ~= nil then
     checkPhoneNotification(s.phoneNotification, atlases)
   end

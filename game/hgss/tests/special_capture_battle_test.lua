@@ -691,12 +691,9 @@ local function contestSessionWithHeldCatch(party, catalog, factory)
     for position = 1, 10 do
       sets[set][position] = {
         species = "EEVEE",
-        minLevel = 5,
-        maxLevel = 12,
         lvlmin = 5,
         lvlmax = 12,
         rate = 100,
-        weight = 100,
         score = 40,
       }
     end

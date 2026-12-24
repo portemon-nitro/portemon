@@ -48,6 +48,18 @@ local function manifest()
       pocketTabs = { rects = tabs },
       itemSlots = { slots = slots },
       pageIndicator = { rect = { x = 80, y = 168, width = 56, height = 16 }, textAt = { x = 0, y = 0 } },
+      pageArrows = {
+        previous = {
+          visual = { image = "bag/page-arrow-previous", width = 16, height = 16 },
+          center = { x = 24, y = 176 },
+          hitRect = { x = 0, y = 168, width = 40, height = 24 },
+        },
+        next = {
+          visual = { image = "bag/page-arrow-next", width = 16, height = 16 },
+          center = { x = 64, y = 176 },
+          hitRect = { x = 40, y = 168, width = 40, height = 24 },
+        },
+      },
       cancel = {
         rect = { x = 192, y = 168, width = 64, height = 24 },
         textRect = { x = 192, y = 168, width = 56, height = 16 },
@@ -212,7 +224,9 @@ function T.nested_states_offer_responsive_controls_from_the_generated_buttons()
   local cell = assert(resolved.hitTest(76, 56, stateFor("move_select")), "move keeps its cell targets")
   Assert.equal(cell.kind, "item")
   Assert.equal(cell.visibleIndex, 0)
-  local moveConfirm = assert(resolved.hitTest(48, 176, stateFor("move_select")), "move confirms through its own button")
+  -- The page arrows own their retail rects inside the confirm zone; the
+  -- remaining strip of the zone still confirms the move.
+  local moveConfirm = assert(resolved.hitTest(84, 176, stateFor("move_select")), "move confirms through its own button")
   Assert.equal(moveConfirm.kind, "confirm")
 end
 
@@ -423,6 +437,20 @@ function T.resolve_rejects_a_fallback_without_its_generated_text_rectangle()
   Assert.throws(function()
     BagLayout.resolve({ manifest = layoutManifest, heroVisible = false })
   end, "a lower-only composition without generated fallback text is a composition error")
+end
+
+-- The retail touch hitboxes beside the page readout turn pages in
+-- browsing and move selection alike.
+function T.page_arrows_resolve_in_browsing_and_move_states()
+  local resolved = BagLayout.resolve({ manifest = manifest(), heroVisible = true })
+  local previous = assert(resolved.hitTest(24, 176, { state = "browsing" }), "the previous arrow resolves")
+  Assert.equal(previous.kind, "page_previous")
+  local nextArrow = assert(resolved.hitTest(64, 176, { state = "browsing" }), "the next arrow resolves")
+  Assert.equal(nextArrow.kind, "page_next")
+  local moveState = { state = "move_select", visibleSlots = {} }
+  Assert.equal(resolved.hitTest(24, 176, moveState).kind, "page_previous")
+  Assert.equal(resolved.hitTest(64, 176, moveState).kind, "page_next")
+  Assert.isNil(resolved.hitTest(100, 176, { state = "browsing" }), "the readout itself stays inert")
 end
 
 return { tests = T }

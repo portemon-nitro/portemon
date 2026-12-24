@@ -1881,7 +1881,7 @@ function T.sweet_scent_inside_a_live_contest_hunt_reads_the_session_slots()
       return { kind = "miss", reason = "no_opportunity" }
     end,
   }
-  local contestSlots = { { species = "EEVEE", level = 5, minLevel = 5, maxLevel = 5 } }
+  local contestSlots = { { species = "EEVEE", lvlmin = 5, lvlmax = 5, rate = 100, score = 40 } }
   local flagState = contestLiveFlagState()
   local runtime = fakeRuntime({
     _encounters = service,
@@ -1944,7 +1944,7 @@ function T.committed_step_inside_a_live_contest_hunt_reads_the_session_slots()
       return { kind = "miss", reason = "no_opportunity" }
     end,
   }
-  local contestSlots = { { species = "EEVEE", minLevel = 5, maxLevel = 12, rate = 80, score = 40 } }
+  local contestSlots = { { species = "EEVEE", lvlmin = 5, lvlmax = 12, rate = 80, score = 40 } }
   local flagState = contestLiveFlagState()
   local runtime = fakeRuntime({
     _encounters = service,
@@ -1995,12 +1995,29 @@ function T.committed_step_inside_a_live_contest_hunt_reads_the_session_slots()
   Assert.equal(seen[1].method, "grass", "without the live flag the step keeps the ordinary land encounter")
 
   flagState.live = true
+  runtime._currentRadioEffect = function()
+    return "march"
+  end
   runtime:_consumeCommittedStep()
   local context = assert(seen[2], "the live step attempts once")
   Assert.equal(context.method, "bug_contest", "the committed step routes to the contest context inside a hunt")
   Assert.equal(context.modifiers.bugContest.slots, contestSlots, "the step carries the session contest slots")
-  Assert.equal(context.modifiers.radio, "none", "no radio replacement stages inside a hunt")
+  Assert.equal(
+    context.modifiers.radio,
+    "march",
+    "the live march rate stages inside a hunt; species replacements never reach contest slots"
+  )
   Assert.equal(context.modifiers.swarm, false, "no swarm replacement stages inside a hunt")
+
+  -- The hunt follows the live flag off the contest map too: the
+  -- native step check selects contest generation from the flag
+  -- alone, on whatever map the player stands on.
+  runtime.session.currentMap.mapId = 11
+  runtime.session.currentMap.mapSymbol = nil
+  runtime:_consumeCommittedStep()
+  local offMap = assert(seen[3], "the off-map step attempts once")
+  Assert.equal(offMap.method, "bug_contest", "an off-map step inside a live hunt still routes to the contest context")
+  Assert.equal(offMap.modifiers.bugContest.slots, contestSlots, "the off-map step carries the session contest slots")
 end
 
 -- Producer-prepared encounters for the admission lanes: the real
@@ -2029,7 +2046,7 @@ local function producerContestEncounter()
   })
   local slots = {}
   for index = 1, 10 do
-    slots[index] = { species = "EEVEE", minLevel = 5, maxLevel = 5, rate = 100 - index * 10, score = 40 }
+    slots[index] = { species = "EEVEE", lvlmin = 5, lvlmax = 5, rate = 100 - index * 10, score = 40 }
   end
   local context = EncounterFixture.context({ method = "bug_contest", movement = "field_move" })
   context.modifiers = EncounterFixture.modifiers({ bugContest = { slots = slots } })

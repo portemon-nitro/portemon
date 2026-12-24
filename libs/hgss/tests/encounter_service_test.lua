@@ -890,8 +890,8 @@ local function contestSlots()
   for index = 1, 10 do
     slots[index] = {
       species = CONTEST_SLOT_SPECIES[index],
-      minLevel = index,
-      maxLevel = index,
+      lvlmin = index,
+      lvlmax = index,
       rate = CONTEST_RATES[index],
       score = 40,
     }
@@ -1090,6 +1090,93 @@ function T.contest_repel_suppresses_without_generation_and_missing_slots_refuse(
     bare:attempt(context, quiet)
   end, "ENCOUNTER_MISSING_TABLE")
   Assert.deepEqual(quiet.labels, {}, "a slotless contest attempt draws nothing")
+end
+
+-- A forced contest Sweet Scent on a zero-rate tile generates nothing
+-- and draws nothing, exactly like the native scripted check; on a
+-- rated tile it draws slot and level with no opportunity roll.
+function T.contest_sweet_scent_reads_the_raw_tile_rate()
+  local host = service()
+  local zeroContext = Fixture.context({ mapId = 12, method = "bug_contest", movement = "field_move" })
+  zeroContext.modifiers = Fixture.modifiers({ sweetScent = true, bugContest = { slots = contestSlots() } })
+  local zeroStream = queueStream({})
+  local zero = attemptResult(host, zeroContext, zeroStream)
+  Assert.equal(zero.kind, "none", "a zero-rate tile refuses the contest scent")
+  Assert.deepEqual(zeroStream.labels, {}, "the zero-rate refusal draws nothing")
+
+  local ratedContext = Fixture.context({ mapId = 15, method = "bug_contest", movement = "field_move" })
+  ratedContext.modifiers = Fixture.modifiers({ sweetScent = true, bugContest = { slots = contestSlots() } })
+  local ratedStream = queueStream({ 0, 7, 11, 22, 31, 0, 5 })
+  local rated = attemptResult(host, ratedContext, ratedStream)
+  Assert.equal(rated.kind, "prepared", "a rated tile generates the contest scent encounter")
+  Assert.equal(ratedStream.labels[1], "slot", "the scent draws no opportunity roll")
+  host:consume(rated.attemptId)
+end
+
+-- An egg lead carries no ability into contest generation: a stated
+-- synchronize lead nature on an egg lead draws no synchronize check
+-- and forces no nature, exactly like the canonical generation state.
+function T.contest_egg_lead_stages_no_lead_ability()
+  local host = service()
+  local lead = Fixture.mon("EEVEE", 12, 21)
+  lead.isEgg = true
+  local context = Fixture.context({ method = "bug_contest", movement = "field_move", lead = lead })
+  context.modifiers = Fixture.modifiers({
+    bugContest = { slots = contestSlots() },
+    leadAbility = "synchronize",
+    leadNature = 7,
+  })
+  local stream = queueStream({ 0, 7, 11, 22, 31, 0, 5 })
+  local result = attemptResult(host, context, stream)
+  Assert.equal(result.kind, "prepared")
+  local mon = assert(result.encounter.mons[1].mon, "the egg-lead contest attempt carries its wild mon")
+  Assert.deepEqual(
+    stream.labels,
+    { "slot", "level", "personality_low", "personality_high", "iv_first", "iv_second", "held_item" },
+    "an egg lead draws no synchronize check"
+  )
+  Assert.isTrue(Personality.nature(mon.personality) ~= 7, "an egg lead forces no lead nature")
+end
+
+-- A surf attempt inside a live hunt stages the map surf table and
+-- generates an ordinary surf mon (no perfect-individual retry) while
+-- preparation keeps the contest method for battle admission.
+function T.contest_surf_attempt_draws_the_map_surf_table_under_contest_admission()
+  local host = service()
+  local context = Fixture.context({ mapId = 15, method = "bug_contest", movement = "field_move" })
+  context.modifiers = Fixture.modifiers({
+    sweetScent = true,
+    bugContest = { slots = contestSlots(), tileMethod = "surf" },
+  })
+  local stream = queueStream({ 0, 5, 11, 22, 0, 0, 5 })
+  local result = attemptResult(host, context, stream)
+  Assert.equal(result.kind, "prepared", "the contest surf scent prepares")
+  local encounter = assert(result.encounter, "the surf attempt carries its encounter")
+  Assert.equal(encounter.provenance.method, "bug_contest", "preparation keeps the contest method")
+  local mon = assert(encounter.mons[1].mon, "the contest surf attempt carries its wild mon")
+  Assert.equal(mon.species, "CHIKORITA", "the surf table species wins over the contest slots")
+  Assert.equal(mon.met.level, 12, "the level rolls inside the surf window")
+  Assert.equal(mon.personality, 11 + 22 * 65536, "one identity candidate is kept without a perfect-individual retry")
+  Assert.deepEqual(
+    stream.labels,
+    { "slot", "level", "personality_low", "personality_high", "iv_first", "iv_second", "held_item" },
+    "surf generation draws exactly one identity candidate"
+  )
+end
+
+-- The march rate stages on contest steps: a movement draw above the
+-- walking base passes under march and misses without it.
+function T.contest_step_march_rate_stages_the_movement_bonus()
+  local plainHost = service()
+  Fixture.pastGrace(plainHost)
+  local plain = attemptResult(plainHost, contestContext(), queueStream({ 30 }))
+  Assert.equal(plain.kind, "none", "a movement draw of 30 misses at the walking base")
+
+  local marchHost = service()
+  Fixture.pastGrace(marchHost)
+  local stream = queueStream({ 30, 0, 79, 3, 11, 22, 31, 0, 55 })
+  local marched = attemptResult(marchHost, contestContext(nil, { radio = "march" }), stream)
+  Assert.equal(marched.kind, "prepared", "the march bonus passes the same movement draw")
 end
 
 function T.field_move_rock_smash_consults_its_table_without_counting_a_step()

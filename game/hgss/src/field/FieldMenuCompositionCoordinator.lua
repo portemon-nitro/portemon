@@ -100,9 +100,12 @@ local function implementationAvailable(runtime, entry)
       -- visit or a live contest hunt owns the field and the scheduler
       -- can claim it.
       local visit = runtime.safariZone ~= nil and runtime.safariZone:isActive() == true
+      -- The native retire entry is flag-selected (session custody +
+      -- live flag), not huntability-gated: an ended or choice-pending
+      -- session still retires to judging.
       local contestHunt = runtime.bugContest ~= nil
-        and type(runtime.bugContest.canHunt) == "function"
-        and runtime.bugContest:canHunt() == true
+        and type(runtime.bugContest.isActive) == "function"
+        and runtime.bugContest:isActive() == true
         and runtime.eventState ~= nil
         and runtime.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_UNK_996) == true
       return (visit or contestHunt) and runtime.scripts ~= nil and runtime.scripts.scheduler ~= nil
@@ -427,11 +430,12 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
     and world:isFlagSet(flags.FLAG_SYS_SAFARI) == true
 
   -- The contest fact mirrors the safari boundary: the native hunt
-  -- mask applies only while the session owner can hunt and the
-  -- native live flag stands together.
+  -- mask applies while a session owner stands (any custody phase)
+  -- and the native live flag stands together, exactly like the
+  -- flag-selected native start-menu mask.
   local contestHunt = runtime.bugContest ~= nil
-    and type(runtime.bugContest.canHunt) == "function"
-    and runtime.bugContest:canHunt() == true
+    and type(runtime.bugContest.isActive) == "function"
+    and runtime.bugContest:isActive() == true
     and world:isFlagSet(flags.FLAG_UNK_996) == true
 
   -- Source policy: returns all present actions (regardless of implementation)
@@ -561,6 +565,77 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
     return #bagService:registeredItems()
   end
   local registeredItems = { hitRects = tabHitRects, count = registeredCount }
+  -- The retail bug-contest touchscreen info: while a hunt owns the
+  -- field the menu carries the Sport Ball icon and count label plus,
+  -- once a catch is held, its icon and level label (bank-196 messages
+  -- 31/33 with their numeric substitutions expanded). Facts resolve
+  -- once at composition: the modal menu freezes the hunt, so balls
+  -- and the held catch cannot change underneath it. The held icon
+  -- prepares through the party icon binding; the renderer draws it
+  -- only once prepared.
+  local bugContestFacts = nil
+  if contestHunt then
+    local contest = assert(runtime.bugContest, "the contest menu facts require the contest session owner")
+    local function contestNumberLabel(messageId, value)
+      local template, templateErr = runtime.messageProvider:get(MenuProtocol.START_MENU_MESSAGE_BANK, messageId)
+      assert(template ~= nil, templateErr and templateErr.message or "contest info labels resolve from bank 196")
+      assert(type(template.tokens) == "table", "contest info labels carry their token programs")
+      local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+      local parts = {}
+      for _, token in ipairs(template.tokens) do
+        if token.kind == "eos" then
+          break
+        elseif token.control == FieldMessageText.ALN_CENTER or token.control == FieldMessageText.ALN_RIGHT then
+          -- Alignment controls ride along; the renderer centers.
+        elseif token.kind == "glyph" then
+          parts[#parts + 1] = assert(token.text, "contest info glyphs carry display text")
+        elseif token.kind == "substitution" then
+          parts[#parts + 1] = tostring(value)
+        elseif token.kind == "line_break" then
+          parts[#parts + 1] = "\n"
+        elseif token.kind == "style" then
+          -- Alignment/style controls ride along; the renderer centers.
+        else
+          error("contest info label token is unsupported: " .. tostring(token.kind), 0)
+        end
+      end
+      return table.concat(parts)
+    end
+    local balls = assert(contest:sportBalls(), "contest menu facts read the sport balls")
+    assert(type(balls) == "number" and balls % 1 == 0 and balls >= 0, "contest sport balls are a whole count")
+    local ballItem = assert(runtime.itemCatalog, "contest menu facts read the item catalog"):item("SPORT_BALL")
+    local ballIconKey = assert(ballItem.icon, "the Sport Ball carries its icon key")
+    bugContestFacts = {
+      ballIconKey = ballIconKey,
+      countLabel = contestNumberLabel(31, balls),
+    }
+    local held = contest:heldMon()
+    if held ~= nil then
+      local catalog = runtime.monCatalog
+      if catalog == nil and runtime.monService ~= nil and type(runtime.monService.catalog) == "function" then
+        catalog = runtime.monService:catalog()
+      end
+      catalog = assert(catalog, "contest menu facts read the mon catalog")
+      local iconKey = assert(catalog:iconSelection(held), "the held catch carries its icon key")
+      local level = assert(runtime.monService:derive(held).level, "the held catch derives its level")
+      bugContestFacts.heldIconKey = iconKey
+      bugContestFacts.levelLabel = contestNumberLabel(33, level)
+      local binding = runtime._partyIconPreparation
+      if binding ~= nil and type(binding.prepare) == "function" then
+        binding.prepare({ iconKey })
+      end
+    end
+  end
+  local function bugContestProvider()
+    if bugContestFacts == nil then
+      return nil
+    end
+    local facts = {}
+    for key, value in pairs(bugContestFacts) do
+      facts[key] = value
+    end
+    return facts
+  end
   local runningShoes = {
     hitRect = assert(startMenuSection.runningShoes, "the field UI manifest must carry the Running Shoes toggle").hitRect,
     state = runningShoesState,
@@ -568,6 +643,7 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
   }
   return StartMenuState.new({
     entries = entries,
+    bugContest = bugContestProvider,
     interactive = startMenuInteractive,
     rememberedActionId = rememberedActionId,
     effect = playMenuSequence,

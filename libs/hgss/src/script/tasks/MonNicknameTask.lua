@@ -160,21 +160,31 @@ function MonNicknameTask.poll(state, ctx)
   end
   local result = 1
   if status.text:match("^%s*$") == nil and status.text ~= state.initialText then
-    if state.slot == 255 then
-      local contest = service(ctx, "bugContest") --[[@as MonNicknameTask.ContestService]]
-      assert(type(contest.renameHeld) == "function", "mon nickname contest service is incomplete")
-      contest:renameHeld(
-        assert(state.contestSessionId --[[@as string]]),
-        assert(state.contestPersonality --[[@as integer]]),
-        status.text
-      )
-    else
-      service(ctx, "mons"):setNickname(assert(state.slot --[[@as integer]]), status.text)
+    -- The naming host closes exactly once even when the rename refuses:
+    -- close first, then re-raise, so a fault never strands the host.
+    local renameOk, renameFailure = pcall(function()
+      if state.slot == 255 then
+        local contest = service(ctx, "bugContest") --[[@as MonNicknameTask.ContestService]]
+        assert(type(contest.renameHeld) == "function", "mon nickname contest service is incomplete")
+        contest:renameHeld(
+          assert(state.contestSessionId --[[@as string]]),
+          assert(state.contestPersonality --[[@as integer]]),
+          status.text
+        )
+      else
+        service(ctx, "mons"):setNickname(assert(state.slot --[[@as integer]]), status.text)
+      end
+    end)
+    host:close()
+    state.closed = true
+    if not renameOk then
+      error(renameFailure, 0)
     end
     result = 0
+  else
+    host:close()
+    state.closed = true
   end
-  host:close()
-  state.closed = true
   return { complete = true, state = state, result = result }
 end
 

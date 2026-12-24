@@ -138,29 +138,21 @@ end
 
 local function normalizeSlot(entry)
   return {
-    species = fieldOf(entry, { "species", "speciesKey" }),
-    minLevel = fieldOf(entry, { "minLevel", "lvlmin", "levelMin", "min" }),
-    maxLevel = fieldOf(entry, { "maxLevel", "lvlmax", "levelMax", "max" }),
-    rate = fieldOf(entry, { "rate", "weight", "cumulativeRate" }),
-    score = fieldOf(entry, { "score", "baseScore" }),
+    species = entry.species,
+    minLevel = entry.lvlmin,
+    maxLevel = entry.lvlmax,
+    rate = entry.rate,
+    score = entry.score,
   }
 end
 
 local function normalizeOpponent(entry)
-  local national = fieldOf(entry, { "national", "requiresNationalDex", "nationalDex", "hasNationalDex" })
-  if type(national) == "number" then
-    national = national ~= 0
-  end
-  local day = fieldOf(entry, { "day", "weekday", "dayOfWeek" })
-  if day == nil and national ~= nil then
-    day = 7
-  end
   return {
-    national = national,
-    day = day,
-    species = fieldOf(entry, { "species", "speciesKey" }),
-    score = fieldOf(entry, { "score", "baseScore" }),
-    randmod = fieldOf(entry, { "randmod", "randMod", "scoreModulus" }),
+    national = entry.national,
+    day = entry.day,
+    species = entry.species,
+    score = entry.score,
+    randmod = entry.randmod,
   }
 end
 

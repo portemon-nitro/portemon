@@ -14,13 +14,42 @@ BugContestSwapCacheWriter.ERROR = {
   READBACK_FAILED = "BUG_CONTEST_SWAP_CACHE_READBACK_FAILED",
 }
 
-local function isRaster(bytes)
+---@param bytes unknown
+---@return integer? width, integer? height decoded raster dimensions, nil when unreadable
+local function rasterDimensions(bytes)
   if type(bytes) ~= "string" then
-    return false
+    return nil, nil
   end
-  return pcall(RasterImageFormat.read, bytes, function()
+  local ok, raster = pcall(RasterImageFormat.read, bytes, function()
     return ""
   end)
+  if not ok or type(raster) ~= "table" then
+    return nil, nil
+  end
+  return raster.width, raster.height
+end
+
+-- The manifest dimension each referenced image must decode at, keyed by
+-- path: publication refuses a bundle whose bytes do not match the
+-- dimensions its own manifest declares.
+---@param manifest table<string, unknown>
+---@return table<string, { width: integer, height: integer }>
+local function expectedDimensions(manifest)
+  local expected = {}
+  local function visit(value)
+    if type(value) ~= "table" then
+      return
+    end
+    local record = value --[[@as table<string, unknown>]]
+    if type(record.path) == "string" and type(record.width) == "number" and type(record.height) == "number" then
+      expected[record.path] = { width = record.width, height = record.height }
+    end
+    for _, child in pairs(record) do
+      visit(child)
+    end
+  end
+  visit(manifest)
+  return expected
 end
 
 local function validateBundle(bundle)
@@ -59,13 +88,18 @@ local function validateBundle(bundle)
   for _, path in ipairs(references) do
     referenced[path] = true
   end
+  local expected = expectedDimensions(bundle.manifest)
   for path, bytes in pairs(bundle.assets) do
+    local width, height = rasterDimensions(bytes)
+    local want = type(path) == "string" and expected[path] or nil
     if
       type(path) ~= "string"
       or path:sub(1, #BugContestSwapCache.assetDir() + 1) ~= BugContestSwapCache.assetDir() .. "/"
       or path:find("..", 1, true)
-      or type(bytes) ~= "string"
-      or not isRaster(bytes)
+      or width == nil
+      or want == nil
+      or width ~= want.width
+      or height ~= want.height
       or not referenced[path]
     then
       Errors.raise(

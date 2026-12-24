@@ -124,6 +124,7 @@ function StartMenuRenderer.new(opts)
       confirmHop = assert(startMenu.confirmHop, "the field-UI manifest must carry the confirm hop record"),
       runningShoes = assert(startMenu.runningShoes, "the field-UI manifest must carry the Running Shoes toggle"),
       registeredItems = assert(startMenu.registeredItems, "the field-UI manifest must carry the registered-item tabs"),
+      bugContest = startMenu.bugContest,
       phoneNotification = startMenu.phoneNotification,
       pokegearIcon = type(actionIcons) == "table" and actionIcons["vanilla.pokegear"] or nil,
       selectionCursor = selectionCursor,
@@ -592,6 +593,58 @@ function StartMenuRenderer:_drawRegisteredItems(iconKeys, itemIcons)
   end
 end
 
+-- Draws one caller-resolved label centered in its generated window
+-- through the label palette, like the action labels above it.
+---@param text string
+---@param window { x: integer, y: integer, width: integer, height: integer }
+function StartMenuRenderer:_drawCenteredWindowLabel(text, window)
+  local textRenderer = assert(self._text, "the bug-contest presentation requires the shared text collaborator")
+  local width = textRenderer:textWidth(text)
+  textRenderer:drawTextWithPalette(
+    text,
+    window.x + (window.width - width) / 2,
+    window.y,
+    assert(self._labelPalette, "the bug-contest presentation requires the resolved label palette")
+  )
+end
+
+-- The retail bug-contest touchscreen info: the Sport Ball icon at its
+-- generated anchor with the count label centered in its window, and,
+-- once a catch is held, the caught mon icon at its repositioned anchor
+-- with its level label. The mon icon draws only while its page is
+-- prepared; preparation is demanded at menu composition and lands
+-- without blocking the menu.
+---@param facts { ballIconKey: string, countLabel: string, heldIconKey?: string, levelLabel?: string }
+---@param itemIcons ItemIconAssetProvider
+---@param monIcons MonIconAssetProvider?
+function StartMenuRenderer:_drawBugContestInfo(facts, itemIcons, monIcons)
+  local section = assert(self.menu.bugContest, "the bug-contest info requires its generated manifest section")
+  local lg = assert(self._graphics)
+  local ballAnchor = assert(section.ballAnchor, "the bug-contest ball anchor requires its generated record")
+  local ballQuad = itemIcons:quadFor(facts.ballIconKey)
+  local ballHandle = itemIcons:handle()
+  if ballHandle ~= nil then
+    ImageSampling.draw(lg, ballHandle, ballQuad, ballAnchor.x, ballAnchor.y)
+  else
+    lg.draw(itemIcons:image(), ballQuad, ballAnchor.x, ballAnchor.y)
+  end
+  self:_drawCenteredWindowLabel(facts.countLabel, assert(section.countWindow))
+  if facts.heldIconKey ~= nil then
+    local icons = assert(monIcons, "the held contest catch requires the mon icon atlas")
+    if icons:isPrepared(facts.heldIconKey) then
+      local monAnchor = assert(section.monAnchor, "the contest mon anchor requires its generated record")
+      local quad = icons:quadFor(facts.heldIconKey, 1)
+      local handle = icons:handleFor(facts.heldIconKey)
+      if handle ~= nil then
+        ImageSampling.draw(lg, handle, quad, monAnchor.x, monAnchor.y)
+      else
+        lg.draw(icons:image(facts.heldIconKey), quad, monAnchor.x, monAnchor.y)
+      end
+    end
+    self:_drawCenteredWindowLabel(assert(facts.levelLabel), assert(section.levelWindow))
+  end
+end
+
 -- Rejects a malformed registered-item presentation before anything draws.
 ---@param iconKeys unknown
 ---@param itemIcons unknown
@@ -760,10 +813,11 @@ end
 -- canvas, shader, scissor, blend, depth, wireframe, cull, and color
 -- afterwards so the HUD and host overlays draw normally.
 
----@param presentation { selectedPosition: integer, trainerGender?: string, actions?: table[], runningShoes?: { locked: boolean, focused: boolean }, focusShake?: { position: integer, axis: string, age: integer }, confirmHop?: { position: integer, age: integer }, notification?: table<string, unknown>, animationTick?: integer, registeredItems?: string[] }?
+---@param presentation { selectedPosition: integer, trainerGender?: string, actions?: table[], runningShoes?: { locked: boolean, focused: boolean }, focusShake?: { position: integer, axis: string, age: integer }, confirmHop?: { position: integer, age: integer }, notification?: table<string, unknown>, animationTick?: integer, registeredItems?: string[], bugContest?: { ballIconKey: string, countLabel: string, heldIconKey?: string, levelLabel?: string } }?
 ---@param placement LayoutGeometry.Placement the resolved content placement (frame, origin, scale, clip)
 ---@param itemIcons ItemIconAssetProvider? the borrowed item icon atlas, required with registered items
-function StartMenuRenderer:draw(presentation, placement, itemIcons)
+---@param monIcons MonIconAssetProvider? the borrowed mon icon atlas, required with a held contest catch
+function StartMenuRenderer:draw(presentation, placement, itemIcons, monIcons)
   if not presentation or not self._subImage then
     return
   end
@@ -782,7 +836,7 @@ function StartMenuRenderer:draw(presentation, placement, itemIcons)
   end
   lg.push("all")
   LogicalSurface.draw(lg, placement, function()
-    self:_drawSurface(presentation, itemIcons)
+    self:_drawSurface(presentation, itemIcons, monIcons)
   end)
   lg.pop()
 end
@@ -791,9 +845,10 @@ end
 -- draw draws nothing), then the SUB chrome at the canonical origin plus
 -- per-action icons and labels. The manifest rects are canonical, so
 -- nothing is scaled twice.
----@param presentation { selectedPosition: integer, trainerGender?: string, actions?: table[], runningShoes?: { locked: boolean, focused: boolean }, focusShake?: { position: integer, axis: string, age: integer }, confirmHop?: { position: integer, age: integer }, notification?: table<string, unknown>|nil, animationTick?: integer, registeredItems?: string[] }
+---@param presentation { selectedPosition: integer, trainerGender?: string, actions?: table[], runningShoes?: { locked: boolean, focused: boolean }, focusShake?: { position: integer, axis: string, age: integer }, confirmHop?: { position: integer, age: integer }, notification?: table<string, unknown>|nil, animationTick?: integer, registeredItems?: string[], bugContest?: { ballIconKey: string, countLabel: string, heldIconKey?: string, levelLabel?: string } }
 ---@param itemIcons ItemIconAssetProvider?
-function StartMenuRenderer:_drawSurface(presentation, itemIcons)
+---@param monIcons MonIconAssetProvider? the borrowed mon icon atlas, required with a held contest catch
+function StartMenuRenderer:_drawSurface(presentation, itemIcons, monIcons)
   local lg = assert(self._graphics)
   lg.setColor(1, 1, 1, 1)
   assert(
@@ -872,6 +927,43 @@ function StartMenuRenderer:_drawSurface(presentation, itemIcons)
     )
   end
   checkRegisteredItems(presentation.registeredItems, itemIcons)
+  -- The bug-contest info facts reject before drawing, like every other
+  -- presentation-dependent fault: a held catch pairs its icon key with
+  -- its level label and requires the mon icon atlas.
+  local bugContest = presentation.bugContest
+  if bugContest ~= nil then
+    local section = assert(self.menu.bugContest, "the bug-contest info requires its generated manifest section")
+    assert(type(section) == "table", "the bug-contest manifest section must be a table")
+    assert(
+      type(bugContest.ballIconKey) == "string" and bugContest.ballIconKey ~= "",
+      "the bug-contest presentation requires its ball icon key"
+    )
+    assert(
+      type(bugContest.countLabel) == "string" and bugContest.countLabel ~= "",
+      "the bug-contest presentation requires its count label"
+    )
+    assert(
+      type(itemIcons) == "table" and type(itemIcons.quadFor) == "function",
+      "the bug-contest ball draws through the borrowed item icon atlas"
+    )
+    if bugContest.heldIconKey ~= nil or bugContest.levelLabel ~= nil then
+      assert(
+        type(bugContest.heldIconKey) == "string"
+          and bugContest.heldIconKey ~= ""
+          and type(bugContest.levelLabel) == "string"
+          and bugContest.levelLabel ~= "",
+        "a held contest catch pairs its icon key with its level label"
+      )
+      assert(
+        type(monIcons) == "table"
+          and type(monIcons.isPrepared) == "function"
+          and type(monIcons.quadFor) == "function"
+          and type(monIcons.handleFor) == "function"
+          and type(monIcons.image) == "function",
+        "the held contest catch draws through the borrowed mon icon atlas"
+      )
+    end
+  end
   local confirmHop = presentation.confirmHop
   if confirmHop ~= nil then
     assert(
@@ -894,6 +986,9 @@ function StartMenuRenderer:_drawSurface(presentation, itemIcons)
       self:_drawActionIcon(action, selectedPosition, presentation.trainerGender, focusShake, confirmHop)
       self:_drawActionLabel(action)
     end
+  end
+  if bugContest ~= nil then
+    self:_drawBugContestInfo(bugContest, assert(itemIcons), monIcons)
   end
   if shoes ~= nil then
     self:_drawRunningShoes(shoes.locked)
@@ -955,6 +1050,7 @@ end
 ---@field runningShoes table<string, unknown> the generated Running Shoes toggle record (button and indicator visuals)
 ---@field registeredItems { button: { anchor: { x: integer, y: integer }, visual: table<string, unknown> }, iconAnchor: { x: integer, y: integer } }[] the generated registered-item tabs in slot order
 ---@field phoneNotification table<string, unknown>? the compiled incoming-call projection, when the class carries it
+---@field bugContest { ballAnchor: { x: integer, y: integer }, monAnchor: { x: integer, y: integer }, countWindow: FieldDialogueTheme.Rect, levelWindow: FieldDialogueTheme.Rect }? the generated bug-contest info section, when the class carries it
 ---@field pokegearIcon integer? the retail icon index behind the Pokegear action
 ---@field selectionCursor table<string, unknown>? the borrowed Apricorn Box cursor states animating above the button
 

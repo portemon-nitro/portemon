@@ -876,9 +876,10 @@ DerivedAssetContract.bag = {
   -- v21 selects the hero models' native model/texture banks instead of
   -- expanded meshes and per-texture PNGs. v22 adds the two single-pocket
   -- tab strips and the one-pocket refusal template, so a stale
-  -- pre-change cache must fail readiness.
+  -- pre-change cache must fail readiness. v23 adds the prev/next page
+  -- arrow visuals and targets beside the page indicator.
   cacheFormat = "bag-cache-v4",
-  schema = "g4-bag-assets-v22",
+  schema = "g4-bag-assets-v23",
 }
 
 -- The Berry Pots family carries the planter application's own closure:

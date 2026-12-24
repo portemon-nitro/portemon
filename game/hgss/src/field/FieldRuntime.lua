@@ -3487,6 +3487,7 @@ function FieldRuntime:update(dt)
       self.actors:syncEventStateChanges(true)
     end
     self:_reconcileSafariVisitFlag()
+    self:_reconcileBugContestFlag()
     if self:_stepTitleReturn() then
       return
     end
@@ -3884,14 +3885,13 @@ function FieldRuntime:_advanceContestClock(minutes)
       assert(self.scripts ~= nil and self.scripts.scheduler or nil, "contest time-up requires the script scheduler")
     local composed = scheduler:resolveComposition("common.bug_contest_time_up")
     assert(composed ~= nil, "the contest time-up script resolves")
-    if scheduler:foregroundEnvironmentId() ~= nil then
-      -- A foreground environment still owns the field: defer the
-      -- mandatory time-up through the existing deferred-close slot
-      -- instead of running a competing script.
-      assert(self._pendingSafariExitScript == nil, "a deferred exit continuation is already owned")
-      self._pendingSafariExitScript = composed
-      return
-    end
+    -- The sole caller pumps the clock only while no foreground
+    -- environment owns the field, so the time-up dispatch is never
+    -- deferred; a foreground owner here would be a composition bug.
+    assert(
+      scheduler:foregroundEnvironmentId() == nil,
+      "contest time-up claims only with no foreground environment owning the field"
+    )
     scheduler:createForeground(composed, nil, self.session ~= nil and self.session.tick or 0)
   end
 end
@@ -3921,25 +3921,17 @@ end
 
 -- Whether hunting itself is currently permitted: the live context
 -- plus the session's own canHunt gate (active phase, no pending
--- choice, sport balls remaining). An optional map narrows the
--- context to the contest map when the map carries facts.
----@param map table<string, unknown>? current map record
+-- choice, sport balls remaining). The native step check selects the
+-- contest generation from the live flag alone on whatever map the
+-- player stands on, so no map narrows the hunt.
 ---@return boolean
-function FieldRuntime:_liveContestHunt(map)
+function FieldRuntime:_liveContestHunt()
   if not self:_contestHuntContext() then
     return false
   end
   local contest = self.bugContest --[[@as table<string, unknown>]]
   if type(contest.canHunt) ~= "function" or contest:canHunt() ~= true then
     return false
-  end
-  if type(map) == "table" then
-    local symbol = map.mapSymbol
-    local mapId = map.mapId
-    if symbol == nil and mapId == nil then
-      return true
-    end
-    return symbol == "MAP_NATIONAL_PARK_BUG_CATCHING_CONTEST" or mapId == 487
   end
   return true
 end
@@ -4055,6 +4047,37 @@ function FieldRuntime:_reconcileSafariVisitFlag()
   end
 end
 
+-- Reconciles the native live-contest flag with session custody
+-- after each fixed tick. The flag is raised by script only while a
+-- session owns the field (registration publishes the session before
+-- the script raises it, and finish clears both), so a standing flag
+-- with no session is stale save state -- the native park map-init
+-- script clears it only on some weekdays, long after a finish-window
+-- save would otherwise keep phone and menu gating split forever.
+function FieldRuntime:_reconcileBugContestFlag()
+  if self.bugContest ~= nil then
+    return
+  end
+  local events = self.eventState
+  local flagId = FieldScriptSymbols.flagsByName.FLAG_UNK_996
+  if
+    type(events) ~= "table"
+    or type(events.isFlagSet) ~= "function"
+    or type(events.clearFlag) ~= "function"
+    or flagId == nil
+  then
+    return
+  end
+  if events:isFlagSet(flagId) then
+    events:clearFlag(flagId)
+    local activeFlagId = FieldScriptSymbols.flagsByName.FLAG_BUG_CONTEST_ACTIVE
+    if activeFlagId ~= nil and type(events.clearFlag) == "function" then
+      events:clearFlag(activeFlagId)
+    end
+    self._contestTimeoutClaimed = nil
+  end
+end
+
 -- Ends the live safari visit through its owner and routes the
 -- deferred-aging result: an eligible flush on exit publishes its
 -- changed-area list (empty when nothing moved) through the same
@@ -4156,6 +4179,15 @@ function FieldRuntime:finishBugContest()
   local result = contest:finish(mons:partyRevision(), mons:boxRevision())
   self.bugContest = nil
   self._contestTimeoutClaimed = nil
+  -- The live flag belongs to the hunt custody that just closed; the
+  -- judging script clears its own script-active flag around this
+  -- boundary, and no later script line raises the live flag again.
+  if self.eventState ~= nil and type(self.eventState.clearFlag) == "function" then
+    local flagId = FieldScriptSymbols.flagsByName.FLAG_UNK_996
+    if flagId ~= nil then
+      self.eventState:clearFlag(flagId)
+    end
+  end
   self:_raiseBillPcFullCall()
   return result
 end
@@ -4837,8 +4869,9 @@ function FieldRuntime:fieldShortcuts()
   local registeredItems = {}
   -- Inside a live contest hunt the registered quick items hide from
   -- the closed menu (the source layout carries none); the bag
-  -- registration itself stays untouched.
-  if not self:_liveContestHunt() then
+  -- registration itself stays untouched. The native layout is
+  -- flag-selected, so custody (not huntability) hides them.
+  if not self:_contestHuntContext() then
     for slot, itemKey in ipairs(self.bagService:registeredItems()) do
       registeredItems[slot] = catalog:item(itemKey).icon
     end
@@ -8116,7 +8149,7 @@ function FieldRuntime:_consumeCommittedStep()
   -- safari visit is the exception: its slots come from the visit's
   -- active area, never from a map encounter bank.
   local safariActive = self.safariZone ~= nil and self.safariZone:isActive()
-  local contestHunt = not safariActive and self:_liveContestHunt(map)
+  local contestHunt = not safariActive and self:_liveContestHunt()
   if memberId == 255 and not safariActive and not contestHunt then
     self._encounters:noteStep()
     return
@@ -8174,9 +8207,15 @@ function FieldRuntime:_consumeCommittedStep()
     -- source slots under the contest method; ordinary land, swarm,
     -- radio, and roamer facts never reach a contest roll.
     local contest = self.bugContest --[[@as table<string, unknown>]]
-    modifiers.radio = "none"
+    -- The march/lullaby rate effect still stages on contest steps
+    -- (the native movement-rate roll reads the live music); only the
+    -- species replacements never reach contest slots, and swarm
+    -- species updates likewise do not apply.
     modifiers.swarm = false
-    modifiers.bugContest = { slots = contest:encounterSlots() }
+    modifiers.bugContest = {
+      slots = contest:encounterSlots(),
+      tileMethod = method == "surf" and "surf" or "grass",
+    }
     attemptMethod = "bug_contest"
   end
   local result = self:attemptEncounter({
@@ -8369,7 +8408,7 @@ function FieldRuntime:attemptSweetScentEncounter(honey)
     })
   end
   if self:_contestHuntContext() then
-    if not self:_liveContestHunt(session.currentMap) then
+    if not self:_liveContestHunt() then
       return nil
     end
     local contest = self.bugContest --[[@as table<string, unknown>]]
@@ -8377,7 +8416,10 @@ function FieldRuntime:attemptSweetScentEncounter(honey)
       sweetScent = true,
       radio = "none",
       swarm = false,
-      bugContest = { slots = contest:encounterSlots() },
+      bugContest = {
+        slots = contest:encounterSlots(),
+        tileMethod = method == "surf" and "surf" or "grass",
+      },
     })
   end
   local swarmMethod = method == "surf" and "surf" or "land"
@@ -8988,7 +9030,7 @@ function FieldRuntime:useKeyItem(itemKey, registered)
   end
   -- The registered quick-use button refuses outright inside a live
   -- contest hunt, exactly like the native registered-use entry.
-  if registered == true and self:_liveContestHunt() then
+  if registered == true and self:_contestHuntContext() then
     return false
   end
   local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")

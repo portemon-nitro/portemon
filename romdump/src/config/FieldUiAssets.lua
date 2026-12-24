@@ -213,6 +213,17 @@ return {
       { button = { anim = 0, anchor = { x = 200, y = 8 } }, iconAnchor = { x = 220, y = 11 } },
       { button = { anim = 8, anchor = { x = 200, y = 48 } }, iconAnchor = { x = 220, y = 51 } },
     },
+    -- The bug-contest touchscreen info (TouchscreenMenu_CreateSprites and
+    -- PrintBugContestInfo): the Sport Ball sprite rests at (100,104), the
+    -- count window is tile (14,14) at 6x2 tiles, the level window is tile
+    -- (12,21) at 6x2 tiles, and the caught mon sprite is repositioned to
+    -- (104,136). Ball/level text windows are 6x2 tiles (48x16 px).
+    bugContest = {
+      ballAnchor = { x = 100, y = 104 },
+      countWindow = { x = 112, y = 112, width = 48, height = 16 },
+      levelWindow = { x = 96, y = 168, width = 48, height = 16 },
+      monAnchor = { x = 104, y = 136 },
+    },
     -- The 7 normal action anchors from the ov27_0225D038 table, keyed by
     -- display position 0..6 (display position p occupied touch slot p+2;
     -- slot 1 is the cancel region). Retail pixel coordinates.

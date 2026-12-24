@@ -374,6 +374,76 @@ end
 -- The closed-menu shortcuts draw the Running Shoes toggle and the
 -- registered-item tabs without the menu chrome or any action, and report the
 -- canonical bounds of that cluster so the host can pin it to a screen edge.
+-- The bug-contest presentation draws the retail touchscreen info:
+-- the Sport Ball icon and its count label always, plus the caught
+-- mon icon and level label once a catch is held.
+function T.bug_contest_info_draws_ball_count_and_caught_mon()
+  local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 } } })
+  local text = recordingText()
+  local renderer = StartMenuRenderer.new({
+    cacheFs = iconCache(ICON_MANIFEST),
+    manifest = ICON_MANIFEST,
+    text = text,
+    graphics = lg,
+  })
+  local monIcons = {
+    isPrepared = function(_, iconKey)
+      return iconKey == "icon_caterpie"
+    end,
+    quadFor = function(_, iconKey, frameIndex)
+      return { iconKey = iconKey, frame = frameIndex }
+    end,
+    handleFor = function()
+      return nil
+    end,
+    image = function()
+      return { id = "mon-icons" }
+    end,
+  }
+  renderer:draw(
+    {
+      selectedPosition = 0,
+      actions = {},
+      bugContest = {
+        ballIconKey = "icon_sport_ball",
+        countLabel = "x17",
+        heldIconKey = "icon_caterpie",
+        levelLabel = "LV. 12",
+      },
+    },
+    canonicalPlacement(),
+    recordingItemIcons(),
+    monIcons
+  )
+  Assert.equal(#lg.draws, 3, "chrome plus the ball icon and the caught-mon icon")
+  Assert.deepEqual({ lg.draws[2].quad.iconKey, lg.draws[2].x, lg.draws[2].y }, { "icon_sport_ball", 100, 104 }, "the sport ball icon")
+  Assert.deepEqual(
+    { lg.draws[3].quad.iconKey, lg.draws[3].x, lg.draws[3].y },
+    { "icon_caterpie", 104, 136 },
+    "the caught mon icon at its repositioned anchor"
+  )
+  local labels = {}
+  for _, draw in ipairs(text.draws) do
+    labels[draw.text] = draw
+  end
+  Assert.deepEqual({ labels["x17"].x, labels["x17"].y }, { 124, 112 }, "the ball count centers in its window")
+  Assert.deepEqual({ labels["LV. 12"].x, labels["LV. 12"].y }, { 96, 168 }, "the mon level centers in its window")
+  Assert.deepEqual(labels["x17"].palette, ICON_MANIFEST.startMenu.labelPalette, "labels draw through the label palette")
+
+  renderer:draw(
+    {
+      selectedPosition = 0,
+      actions = {},
+      bugContest = { ballIconKey = "icon_sport_ball", countLabel = "x20" },
+    },
+    canonicalPlacement(),
+    recordingItemIcons(),
+    monIcons
+  )
+  Assert.equal(#lg.draws, 5, "without a catch only the ball icon draws beside the chrome")
+  renderer:release()
+end
+
 function T.shortcuts_draw_without_the_menu_surface()
   local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 } } })
   local renderer = StartMenuRenderer.new({

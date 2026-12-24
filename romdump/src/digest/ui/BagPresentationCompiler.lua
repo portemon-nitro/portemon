@@ -197,6 +197,13 @@ function BagPresentationCompiler.compileGeometry(config)
   if type(countReadout) ~= "table" then
     Errors.raise(BagPresentationCompiler.ERROR.GEOMETRY_INVALID, "bag geometry carries no count readout", {})
   end
+  if
+    type(geometry.pageArrows) ~= "table"
+    or type(geometry.pageArrows.previous) ~= "table"
+    or type(geometry.pageArrows.next) ~= "table"
+  then
+    Errors.raise(BagPresentationCompiler.ERROR.GEOMETRY_INVALID, "bag geometry carries no page arrows", {})
+  end
   local actionSource = checkCollection(geometry.actionSlots, 4, "bag geometry must carry exactly four action slots")
   local actionSlots = {}
   for index, slot in ipairs(actionSource) do
@@ -408,6 +415,16 @@ function BagPresentationCompiler.compileGeometry(config)
     pageIndicator = {
       rect = checkRect(countReadout.rect, "count readout"),
       textAt = checkPoint(countReadout.textAt, "count readout text"),
+    },
+    pageArrows = {
+      previous = {
+        center = checkPoint(geometry.pageArrows.previous.center, "previous page arrow center"),
+        hitRect = checkRect(geometry.pageArrows.previous.hitRect, "previous page arrow hit rect"),
+      },
+      next = {
+        center = checkPoint(geometry.pageArrows.next.center, "next page arrow center"),
+        hitRect = checkRect(geometry.pageArrows.next.hitRect, "next page arrow hit rect"),
+      },
     },
     cancel = { rect = cancelRect, textRect = cancelText, labelRect = cancelLabel },
     descriptionFrame = checkRect(geometry.descriptionFrame, "description frame"),

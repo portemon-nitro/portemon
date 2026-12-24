@@ -58,6 +58,14 @@ function BugContestCompiler.decodeEncounterSets(bytes)
       end
       local minLevel = reader:u8(offset + 2)
       local maxLevel = reader:u8(offset + 3)
+      if maxLevel < 1 then
+        return nil,
+          Errors.new(
+            "ENCOUNTER_BAD_LEVELS",
+            "contest encounter set " .. set .. " carries a zero maximum level",
+            { set = set, slot = position }
+          )
+      end
       if minLevel > maxLevel then
         return nil,
           Errors.new(
@@ -68,9 +76,7 @@ function BugContestCompiler.decodeEncounterSets(bytes)
       end
       slots[position + 1] = {
         species = species,
-        minLevel = minLevel,
         lvlmin = minLevel,
-        maxLevel = maxLevel,
         lvlmax = maxLevel,
         rate = reader:u8(offset + 4),
         score = reader:u8(offset + 5),
@@ -106,12 +112,22 @@ function BugContestCompiler.decodeOpponents(bytes)
       if species == nil then
         return nil, speciesErr
       end
+      local score = reader:u16le(offset + 4)
+      local randmod = reader:u16le(offset + 6)
+      if randmod < 1 or score < randmod then
+        return nil,
+          Errors.new(
+            "ENCOUNTER_BAD_SCORE",
+            "contest opponent " .. opponent .. " carries a score below its draw modulus",
+            { opponent = opponent, slot = position }
+          )
+      end
       records[position + 1] = {
         national = reader:u8(offset) ~= 0,
         day = reader:u8(offset + 1),
         species = species,
-        score = reader:u16le(offset + 4),
-        randmod = reader:u16le(offset + 6),
+        score = score,
+        randmod = randmod,
       }
     end
     opponents[opponent] = records

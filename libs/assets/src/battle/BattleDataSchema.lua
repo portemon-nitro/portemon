@@ -526,34 +526,18 @@ end
 local function assertContestSlot(slot, context, field)
   checkRecord(slot, {
     species = true,
-    form = true,
-    minLevel = true,
     lvlmin = true,
-    maxLevel = true,
     lvlmax = true,
     rate = true,
-    weight = true,
     score = true,
   }, context, "BATTLE_DATA_INVALID", field)
   checkNonEmptyString(slot.species, context, "BATTLE_DATA_INVALID", field .. ".species")
-  local minLevel = slot.lvlmin
-  if minLevel == nil then
-    minLevel = slot.minLevel
-  end
-  local maxLevel = slot.lvlmax
-  if maxLevel == nil then
-    maxLevel = slot.maxLevel
-  end
-  checkInt(minLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".minLevel")
-  checkInt(maxLevel, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".maxLevel")
-  if minLevel > maxLevel then
+  checkInt(slot.lvlmin, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".lvlmin")
+  checkInt(slot.lvlmax, 1, 255, context, "BATTLE_DATA_INVALID", field .. ".lvlmax")
+  if slot.lvlmin > slot.lvlmax then
     fail("BATTLE_DATA_INVALID", field .. " carries an inverted level window", context)
   end
-  local rate = slot.rate
-  if rate == nil then
-    rate = slot.weight
-  end
-  checkInt(rate, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".rate")
+  checkInt(slot.rate, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".rate")
   checkInt(slot.score, 0, 255, context, "BATTLE_DATA_INVALID", field .. ".score")
 end
 
@@ -568,8 +552,11 @@ local function assertContestOpponent(record, context, field)
     field
   )
   checkNonEmptyString(record.species, context, "BATTLE_DATA_INVALID", field .. ".species")
-  checkInt(record.score, 0, nil, context, "BATTLE_DATA_INVALID", field .. ".score")
-  checkInt(record.randmod, 0, nil, context, "BATTLE_DATA_INVALID", field .. ".randmod")
+  checkInt(record.score, 0, 65535, context, "BATTLE_DATA_INVALID", field .. ".score")
+  checkInt(record.randmod, 1, 65535, context, "BATTLE_DATA_INVALID", field .. ".randmod")
+  if record.score < record.randmod then
+    fail("BATTLE_DATA_INVALID", field .. " carries a score below its draw modulus", context)
+  end
   if record.national ~= true and record.national ~= false then
     fail("BATTLE_DATA_INVALID", field .. ".national must be a boolean", context)
   end

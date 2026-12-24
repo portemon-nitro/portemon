@@ -54,12 +54,9 @@ end
 local function slot(species, minLevel, maxLevel, rate, score)
   return {
     species = species,
-    minLevel = minLevel,
-    maxLevel = maxLevel,
     lvlmin = minLevel,
     lvlmax = maxLevel,
     rate = rate,
-    weight = rate,
     score = score,
   }
 end
@@ -121,7 +118,7 @@ local function uniformOpponents(baseScores)
   local opponents = {}
   for id = 0, 9 do
     opponents[id] = {}
-    local base = baseScores[id + 1] or 0
+    local base = baseScores[id + 1] or 10
     for _ = 1, 8 do
       opponents[id][#opponents[id] + 1] = opponentRecord("CHIKORITA", base, 1, false, 7)
     end
@@ -244,11 +241,11 @@ local function slotsOf(session)
   for index, entry in ipairs(raw) do
     Assert.isTrue(type(entry) == "table", "each encounter slot is a value record")
     slots[index] = {
-      species = fieldOf(entry, { "species", "speciesKey" }),
-      minLevel = fieldOf(entry, { "minLevel", "lvlmin", "levelMin", "min" }),
-      maxLevel = fieldOf(entry, { "maxLevel", "lvlmax", "levelMax", "max" }),
-      rate = fieldOf(entry, { "rate", "weight" }),
-      score = fieldOf(entry, { "score", "baseScore" }),
+      species = entry.species,
+      minLevel = entry.lvlmin,
+      maxLevel = entry.lvlmax,
+      rate = entry.rate,
+      score = entry.score,
     }
   end
   return slots

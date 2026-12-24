@@ -776,6 +776,9 @@ end
 function M.getPlayerFacing(spec)
   return op("get_player_facing", spec)
 end
+function M.getObjectFacing(spec)
+  return op("get_object_facing", spec)
+end
 
 -- Generated/advanced source-faithful menu builder forms. These deliberately
 -- mirror the imported HGSS operations; semantic `choose` is added separately.

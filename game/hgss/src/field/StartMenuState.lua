@@ -12,6 +12,7 @@ local StartMenuInterface = require("game.hgss.src.field.StartMenuInterface")
 
 ---@class StartMenuState
 ---@field _controller StartMenuController the existing selection/action/result owner
+---@field _bugContest fun(): table<string, unknown>? bug-contest touchscreen info provider, nil outside a hunt
 ---@field _session ApplicationPresentation the per-open presentation session
 ---@field _measureDisplay fun(): DisplayMeasurement the live display facts
 ---@field _animationTick integer the fixed-tick cursor clock driving the Running Shoes cursor
@@ -26,6 +27,7 @@ StartMenuState.__index = StartMenuState
 ---@field effect (fun(sequence: string))? source UI sound effect boundary
 ---@field runningShoes StartMenuController.RunningShoes the Running Shoes toggle port
 ---@field registeredItems StartMenuController.RegisteredItems the registered-item tabs port
+---@field bugContest fun(): table<string, unknown>? live bug-contest info facts provider
 ---@field measureDisplay fun(): DisplayMeasurement the current display facts
 ---@field overrides table<string, unknown>? per-case function overrides for this application
 
@@ -55,6 +57,7 @@ function StartMenuState.new(opts)
   local ready = assert(sessionOrError, "the start menu wrapper requires its presentation session")
   local self = setmetatable({
     _controller = controller,
+    _bugContest = opts.bugContest,
     _session = ready,
     _measureDisplay = opts.measureDisplay,
     _animationTick = 0,
@@ -81,6 +84,9 @@ end
 function StartMenuState:_view()
   local view = self._controller:status() --[[@as table<string, unknown>]]
   view.animationTick = self._animationTick
+  if self._bugContest ~= nil then
+    view.bugContest = self._bugContest()
+  end
   return view
 end
 

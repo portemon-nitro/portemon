@@ -6,6 +6,8 @@
 -- derive once from the borrowed mon derivation; the request snapshot
 -- is never mutated and no keeper is ever defaulted.
 
+local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
+
 ---@class BugContestSwapController
 ---@field _request table<string, unknown> detached immutable choice request
 ---@field _deriveMon fun(mon: table<string, unknown>): table<string, unknown> borrowed pure display derivation
@@ -23,6 +25,7 @@
 ---@field _promptOpen boolean whether the choice prompt is open
 ---@field _selection string current prompt selection ("yes" or "no")
 ---@field _choice string? latched keeper choice
+---@field _choiceDwell integer? ticks elapsed in the confirm dwell, nil outside it
 ---@field _cursorTick integer ticks elapsed since the choice cursor appeared
 ---@field _tick integer fixed ticks elapsed since entry
 ---@field _result table<string, unknown>? stamped terminal result
@@ -40,10 +43,14 @@ local YES_PREVIOUS_TARGET_Y = 242
 local NO_NEW_TARGET_Y = -50
 local NO_PREVIOUS_TARGET_Y = 72
 
--- Text printer pacing by the user's text speed option: fixed ticks
--- per revealed glyph plus a short settle. The acknowledgement and
--- prompt gates read only completion, never intermediate counts.
-local TICKS_PER_GLYPH = { slow = 4, mid = 2, fast = 1 }
+-- Text printer pacing by the user's text speed option: the native
+-- frame delays between glyphs (options text speeds 8/4/1), with no
+-- settle tail. The acknowledgement and prompt gates read only
+-- completion, never intermediate counts.
+local TICKS_PER_GLYPH = { slow = 8, mid = 4, fast = 1 }
+-- Ticks the latched Yes/No button blinks before the scroll starts
+-- (the native confirm-selection timer).
+local CHOICE_DWELL_TICKS = 8
 
 ---@param value unknown
 ---@return boolean
@@ -164,6 +171,7 @@ function BugContestSwapController.new(opts)
     _promptOpen = false,
     _selection = "yes",
     _choice = nil,
+    _choiceDwell = nil,
     _cursorTick = 0,
     _tick = 0,
     _result = nil,
@@ -182,34 +190,47 @@ end
 ---@return integer ticksPerGlyph
 function BugContestSwapController:_ticksPerGlyph()
   local speed = self._options.textSpeed
-  return TICKS_PER_GLYPH[speed] or 2
+  return TICKS_PER_GLYPH[speed] or 4
 end
 
 ---@param messageId integer
 ---@return integer total printer ticks
 function BugContestSwapController:_printerTotalFor(messageId)
   local perGlyph = self:_ticksPerGlyph()
-  local glyphs = 8
+  local glyphs = 0
   local messages = self._messages
   local tokens = type(messages) == "table" and messages[messageId] or nil
   if type(tokens) == "table" then
-    local count = 0
     for _, token in ipairs(tokens) do
       if type(token) == "table" and token.kind == "glyph" then
-        count = count + 1
+        glyphs = glyphs + 1
       elseif type(token) == "table" and token.kind == "substitution" then
-        -- A buffered species name expands to its glyphs; the longer
-        -- panel name bounds the substitution cost.
-        local longest = 0
-        for _, panel in ipairs(self._panels) do
-          longest = math.max(longest, #tostring(panel.speciesName))
+        -- A buffered species name expands to that slot's own glyphs:
+        -- slot 0 is the new catch, slot 1 the previous catch.
+        local args = token.args
+        local slot = type(args) == "table" and args[1] or token.slot or token.buffer or 0
+        local panel = self._panels[slot + 1] or self._panels[1]
+        if panel ~= nil then
+          for _ in Utf8Glyphs.iter(tostring(panel.speciesName)) do
+            glyphs = glyphs + 1
+          end
         end
-        count = count + longest
       end
     end
-    glyphs = math.max(glyphs, count)
   end
-  return 4 + glyphs * perGlyph
+  return glyphs * perGlyph
+end
+
+-- One speedup press zeroes the current glyph delay: the printer
+-- advances to the next glyph boundary and no further. Held presses
+-- repeat this once per tick, cascading one glyph per tick.
+function BugContestSwapController:_advanceOneGlyph()
+  local perGlyph = self:_ticksPerGlyph()
+  local revealed = math.floor(self._printerTicks / perGlyph)
+  local nextBoundary = (revealed + 1) * perGlyph
+  if nextBoundary > self._printerTicks then
+    self._printerTicks = math.min(self._printerTotal, nextBoundary)
+  end
 end
 
 ---@param messageId integer
@@ -227,15 +248,26 @@ function BugContestSwapController:_playCue(sequence)
   end
 end
 
--- Latches the keeper and closes the prompt before the scroll: the
--- new panel rests toward the center on Yes and leaves toward the top
--- on No, with the previous panel taking the opposite rest.
+-- Latches the keeper choice (confirm, cancel-as-No, or a touched
+-- row) and starts the native eight-tick confirm dwell: the prompt
+-- stays up blinking the latched button before any panel moves.
 ---@param choice string
----@return boolean enteredScrolling
+---@return boolean enteredScrolling (always false: input only latches)
 function BugContestSwapController:_resolveChoice(choice)
   self._choice = choice
-  self._promptOpen = false
+  self._choiceDwell = 0
   self:_playCue("SEQ_SE_DP_BUTTON9")
+  return false
+end
+
+-- Ends the confirm dwell and starts the scroll: the new panel rests
+-- toward the center on Yes and leaves toward the top on No, with the
+-- previous panel taking the opposite rest.
+---@return boolean enteredScrolling
+function BugContestSwapController:_beginScroll()
+  local choice = assert(self._choice, "the confirm dwell latched its keeper")
+  self._choiceDwell = nil
+  self._promptOpen = false
   local newPanel = self._panels[1]
   local previousPanel = self._panels[2]
   if choice == "keep_new" then
@@ -269,23 +301,27 @@ function BugContestSwapController:_cursorVisible()
   return self._mode == "compare" and self._phase == "choose" and self._choice == nil
 end
 
--- One input edge against the current phase. Held repeats never act;
--- during printing, confirm, cancel, and touch only hurry the printer
--- to its end and never dismiss or choose.
+-- One input edge against the current phase. Held repeats never act
+-- outside printing, where a held confirm, cancel, or touch advances
+-- one glyph per tick; a fresh press during printing likewise advances
+-- exactly one glyph and never dismisses or chooses.
 ---@param event table<string, unknown>
 ---@return boolean enteredScroll
 function BugContestSwapController:_processEvent(event)
-  if event["repeat"] == true then
-    return false
-  end
   local phase = self._phase
   if phase == "entering" or phase == "exiting" or phase == "complete" then
     return false
   end
   if self._printing then
     if event.type == "cancel" or event.type == "confirm" or event.type == "touch_ack" then
-      self._printerTicks = self._printerTotal
+      self:_advanceOneGlyph()
     end
+    return false
+  end
+  if event["repeat"] == true then
+    return false
+  end
+  if self._choiceDwell ~= nil then
     return false
   end
   if phase == "show_caught" then
@@ -348,11 +384,48 @@ function BugContestSwapController:updateFixed(events)
   if self:_cursorVisible() then
     self._cursorTick = self._cursorTick + 1
   end
-  local enteredScroll = false
+  -- One native input poll per tick settles same-tick edges by fixed
+  -- priority (confirm over cancel over touch over navigate), and a
+  -- printing tick advances at most one glyph however many hurry
+  -- edges it carries.
   for _, event in ipairs(events) do
     assert(type(event) == "table" and type(event.type) == "string", "catch comparison events need a type")
+  end
+  local tickEvents = events
+  if self._printing then
+    tickEvents = {}
+    for _, event in ipairs(events) do
+      if event.type == "cancel" or event.type == "confirm" or event.type == "touch_ack" then
+        tickEvents[1] = event
+        break
+      end
+    end
+  elseif self._phase == "choose" and self._choiceDwell == nil then
+    tickEvents = {}
+    for _, wanted in ipairs({ "confirm", "cancel", "touch_prompt", "navigate" }) do
+      local found = nil
+      for _, event in ipairs(events) do
+        if event.type == wanted and event["repeat"] ~= true then
+          found = event
+          break
+        end
+      end
+      if found ~= nil then
+        tickEvents[1] = found
+        break
+      end
+    end
+  end
+  local enteredScroll = false
+  for _, event in ipairs(tickEvents) do
     if self:_processEvent(event) then
       enteredScroll = true
+    end
+  end
+  if self._choiceDwell ~= nil then
+    self._choiceDwell = self._choiceDwell + 1
+    if self._choiceDwell >= CHOICE_DWELL_TICKS then
+      enteredScroll = self:_beginScroll()
     end
   end
 
@@ -439,6 +512,8 @@ function BugContestSwapController:view()
       active = true,
       selected = self._selection,
       selection = self._selection,
+      confirming = self._choiceDwell ~= nil,
+      blinkOn = self._choiceDwell == nil or math.floor(self._choiceDwell / 2) % 2 == 0,
     }
   end
   local revealed = nil

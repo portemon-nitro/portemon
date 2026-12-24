@@ -300,6 +300,9 @@ local function buildPathMap(manifest, moveIcons)
       )
     end
   end
+  local pageArrows = assert(interactive.pageArrows, "the bag manifest must carry its page arrows")
+  add("pageArrowPrevious", assert(pageArrows.previous.visual, "the bag manifest carries its previous page arrow"))
+  add("pageArrowNext", assert(pageArrows.next.visual, "the bag manifest carries its next page arrow"))
   local focus = assert(interactive.focus, "the bag manifest must carry its focus visuals")
   add("focus:tabs", assert(focus.tabs.visual, "the bag manifest carries its tab focus"))
   add("focus:items", assert(focus.items.visual, "the bag manifest carries its item focus"))
@@ -749,6 +752,8 @@ local function collectEntries(paths, presentation)
   add("quantityCancel")
   add("moveCursor:original")
   add("moveCursor:candidate")
+  add("pageArrowPrevious")
+  add("pageArrowNext")
   -- Layered backgrounds in bottom-to-top draw order: the browse base plus
   -- one row patch per visible cell, then the state overlay, then the
   -- retained Cancel face for the action family (which the retired baked
@@ -1651,8 +1656,14 @@ function BagRenderer:_drawLowerMessage(presentation)
   local fontDef = assert(self._text.fontDef, "bag text needs the shared field font definition")
   local palette = paletteRecord(fontDef, 1, 2, 15)
   local maxLines = windowKey == "selected" and 1 or 2
+  -- Source prompt/page breaks page the window: only the current (last)
+  -- page prints, exactly like the retail printer scrolling a prompt
+  -- break into its second half under the Yes/No prompt.
+  local plain = plainText(visibleText)
+  local _, lastBreakEnd = plain:find(".*[\r\f]")
+  local pageText = lastBreakEnd ~= nil and plain:sub(lastBreakEnd + 1) or plain
   local lines = {}
-  for line in (plainText(visibleText) .. "\n"):gmatch("([^\n]*)\n") do
+  for line in (plainText(pageText) .. "\n"):gmatch("([^\n]*)\n") do
     if #lines >= maxLines then
       break
     end
@@ -1736,6 +1747,24 @@ function BagRenderer:_drawInteractive(presentation, icons, content, palettes)
   if layers.page then
     setColor(graphics, WHITE)
     self:_drawCenteredWithPalette(page.current .. "/" .. page.count, interactive.pageIndicator.rect, palettes.count)
+  end
+  -- The prev/next page arrows stand beside the page readout while the
+  -- pocket spans more than one page, in browsing and move alike; the
+  -- action menu and modal overlays hide them like their source sprites.
+  if page.count > 1 and (layers.page or state == "move_select") then
+    local pageArrows = assert(interactive.pageArrows, "the bag manifest must carry its page arrows")
+    drawVisual(
+      graphics,
+      assert(self._visuals.pageArrowPrevious, "the previous page arrow visual is enrolled"),
+      pageArrows.previous.center.x,
+      pageArrows.previous.center.y
+    )
+    drawVisual(
+      graphics,
+      assert(self._visuals.pageArrowNext, "the next page arrow visual is enrolled"),
+      pageArrows.next.center.x,
+      pageArrows.next.center.y
+    )
   end
   local cancelLabel = assert(interactive.text.actions.cancel, "the bag manifest carries its cancel label")
   if layers.cancelLabel then

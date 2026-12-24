@@ -177,21 +177,28 @@ end
 -- numeric codes, so the conversion happens once at the script boundary.
 local PLAYER_FACING_CODES = { north = 0, south = 1, west = 2, east = 3 }
 
--- Encode a semantic player facing to its source direction code. An unknown
+-- Encode a semantic facing to its source direction code. An unknown
 -- facing is a composition error, never a silent default.
 ---@param facing unknown
 ---@param run table<string, unknown>
 ---@return integer
-function RuntimeValues.encodePlayerFacing(facing, run)
+function RuntimeValues.encodeFacing(facing, run)
   local code = type(facing) == "string" and PLAYER_FACING_CODES[facing] or nil
   if code == nil then
     Errors.raise(
       ScriptErrors.SCRIPT_INVALID_REFERENCE,
-      "unknown player facing " .. tostring(facing),
+      "unknown facing " .. tostring(facing),
       { scriptId = run.instance.scriptId, facing = facing }
     )
   end
-  return assert(code, "player facing code resolved")
+  return assert(code, "facing code resolved")
+end
+
+---@param facing unknown
+---@param run table<string, unknown>
+---@return integer
+function RuntimeValues.encodePlayerFacing(facing, run)
+  return RuntimeValues.encodeFacing(facing, run)
 end
 
 -- The source direction code a script variable carries for an object facing

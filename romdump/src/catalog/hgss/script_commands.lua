@@ -4857,6 +4857,7 @@ return {
       widths = {},
     },
     [622] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetObjectFacing",
       widths = {
         [1] = 2,

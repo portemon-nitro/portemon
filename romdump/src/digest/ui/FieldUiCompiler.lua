@@ -1129,6 +1129,22 @@ local function compileStartMenu(romFs, sha1hex, deps, assets, manifestAssets)
       },
     },
     registeredItems = registeredItems,
+    bugContest = {
+      ballAnchor = { x = assert(cfg.bugContest.ballAnchor.x), y = assert(cfg.bugContest.ballAnchor.y) },
+      countWindow = {
+        x = assert(cfg.bugContest.countWindow.x),
+        y = assert(cfg.bugContest.countWindow.y),
+        width = assert(cfg.bugContest.countWindow.width),
+        height = assert(cfg.bugContest.countWindow.height),
+      },
+      levelWindow = {
+        x = assert(cfg.bugContest.levelWindow.x),
+        y = assert(cfg.bugContest.levelWindow.y),
+        width = assert(cfg.bugContest.levelWindow.width),
+        height = assert(cfg.bugContest.levelWindow.height),
+      },
+      monAnchor = { x = assert(cfg.bugContest.monAnchor.x), y = assert(cfg.bugContest.monAnchor.y) },
+    },
     contexts = contexts,
     actionIcons = actionIcons,
     iconPalette = {

@@ -110,6 +110,32 @@ local function isRecord(value)
     and (origin --[[@as table<string, unknown>]]).y % 1 == 0
 end
 
+---@param record table<string, unknown>
+---@param allowed table<string, boolean>
+---@return boolean onlyKeys true when no key outside the allowed set stands
+local function hasOnlyKeys(record, allowed)
+  for key in pairs(record) do
+    if allowed[key] ~= true then
+      return false
+    end
+  end
+  return true
+end
+
+---@param record table<string, unknown>
+---@return integer count
+local function keyCount(record)
+  local count = 0
+  for _ in pairs(record) do
+    count = count + 1
+  end
+  return count
+end
+
+local IMAGE_KEYS = { path = true, width = true, height = true, origin = true }
+local FRAME_KEYS = { path = true, width = true, height = true, origin = true, duration = true }
+local COLOR_KEYS = { r = true, g = true, b = true }
+
 -- The canonical compiler path for one image role: roles are closed,
 -- so a record naming another role's path (a same-size swap) fails
 -- validation instead of silently mis-rendering.
@@ -128,7 +154,14 @@ local function isScreenRecord(value, stem)
     return false
   end
   local typed = value --[[@as table<string, unknown>]]
-  return typed.width == 256 and typed.height == 192 and hasCanonicalPath(typed, stem)
+  return hasOnlyKeys(typed, IMAGE_KEYS)
+    and hasOnlyKeys(
+      typed.origin --[[@as table<string, unknown>]],
+      { x = true, y = true }
+    )
+    and typed.width == 256
+    and typed.height == 192
+    and hasCanonicalPath(typed, stem)
 end
 
 ---@param sequence unknown
@@ -138,6 +171,9 @@ local function isSequence(sequence)
     return false
   end
   local seq = sequence --[[@as table<string, unknown>]]
+  if not hasOnlyKeys(seq, { playMode = true, loopStartFrameIdx = true, frames = true }) then
+    return false
+  end
   if type(seq.playMode) ~= "string" or seq.playMode == "" then
     return false
   end
@@ -150,7 +186,7 @@ local function isSequence(sequence)
   end
   for _, frame in ipairs(frames) do
     local entry = frame --[[@as table<string, unknown>]]
-    if not isRecord(frame) or not isPositiveInteger(entry.duration) then
+    if not isRecord(frame) or not hasOnlyKeys(entry, FRAME_KEYS) or not isPositiveInteger(entry.duration) then
       return false
     end
   end
@@ -186,6 +222,9 @@ local function isColor(color)
     return false
   end
   local entry = color --[[@as table<string, unknown>]]
+  if not hasOnlyKeys(entry, COLOR_KEYS) then
+    return false
+  end
   for _, component in ipairs({ "r", "g", "b" }) do
     local value = entry[component]
     if type(value) ~= "number" or value % 1 ~= 0 or value < 0 or value > 255 then
@@ -228,7 +267,7 @@ function BugContestSwapCache.validateManifest(manifest)
     return false, "catch comparison manifest carries no known version"
   end
   local screens = root.screens
-  if type(screens) ~= "table" then
+  if type(screens) ~= "table" or not hasOnlyKeys(screens, { main = true, sub = true }) then
     return false, "catch comparison manifest carries no screens"
   end
   for _, role in ipairs({ "main", "sub" }) do
@@ -237,7 +276,7 @@ function BugContestSwapCache.validateManifest(manifest)
     end
   end
   local animations = root.animations
-  if type(animations) ~= "table" then
+  if type(animations) ~= "table" or not hasOnlyKeys(animations, { panel = true, cursor = true }) then
     return false, "catch comparison animations are missing"
   end
   if not isCanonicalSequence(animations.panel, 1, 4, "panel-0") then
@@ -247,18 +286,23 @@ function BugContestSwapCache.validateManifest(manifest)
     return false, "catch comparison cursor sequence is incomplete"
   end
   local hpBar = root.hpBar
-  if type(hpBar) ~= "table" then
+  if type(hpBar) ~= "table" or not hasOnlyKeys(hpBar, { green = true, yellow = true, red = true }) then
     return false, "catch comparison health-bar tiles are missing"
   end
   for _, role in ipairs(HP_ROLES) do
     local family = hpBar[role]
-    if type(family) ~= "table" or type(family.tiles) ~= "table" then
+    if
+      type(family) ~= "table"
+      or not hasOnlyKeys(family, { tiles = true })
+      or type(family.tiles) ~= "table"
+      or keyCount(family.tiles) ~= 9
+    then
       return false, "catch comparison health-bar role is incomplete: " .. role
     end
     local tiles = family.tiles --[[@as table<integer, unknown>]]
     for fill = 0, 8 do
       local tile = tiles[fill]
-      if not isRecord(tile) then
+      if not isRecord(tile) or not hasOnlyKeys(tile, IMAGE_KEYS) then
         return false, "catch comparison health-bar tile is missing: " .. role .. " " .. fill
       end
       local typed = tile --[[@as table<string, unknown>]]
@@ -272,7 +316,13 @@ function BugContestSwapCache.validateManifest(manifest)
     return false, "catch comparison number glyphs are missing"
   end
   local glyphs = numberGlyphs --[[@as table<string, unknown>]]
-  if glyphs.advance ~= 8 or glyphs.height ~= 8 or type(glyphs.digits) ~= "table" then
+  if
+    not hasOnlyKeys(glyphs, { advance = true, height = true, digits = true, slash = true, level = true })
+    or glyphs.advance ~= 8
+    or glyphs.height ~= 8
+    or type(glyphs.digits) ~= "table"
+    or keyCount(glyphs.digits) ~= 10
+  then
     return false, "catch comparison number glyphs are malformed"
   end
   local digits = glyphs.digits --[[@as table<integer, unknown>]]
@@ -285,7 +335,12 @@ function BugContestSwapCache.validateManifest(manifest)
       return false, "catch comparison digit glyph is missing: " .. digit
     end
     local typed = record --[[@as table<string, unknown>]]
-    if typed.width ~= 8 or typed.height ~= 8 or not hasCanonicalPath(typed, "digit-" .. digit) then
+    if
+      not hasOnlyKeys(typed, IMAGE_KEYS)
+      or typed.width ~= 8
+      or typed.height ~= 8
+      or not hasCanonicalPath(typed, "digit-" .. digit)
+    then
       return false, "catch comparison digit glyph is malformed: " .. digit
     end
   end
@@ -294,7 +349,12 @@ function BugContestSwapCache.validateManifest(manifest)
     return false, "catch comparison slash glyph is missing"
   end
   local slashRecord = slash --[[@as table<string, unknown>]]
-  if slashRecord.width ~= 8 or slashRecord.height ~= 8 or not hasCanonicalPath(slashRecord, "slash") then
+  if
+    not hasOnlyKeys(slashRecord, IMAGE_KEYS)
+    or slashRecord.width ~= 8
+    or slashRecord.height ~= 8
+    or not hasCanonicalPath(slashRecord, "slash")
+  then
     return false, "catch comparison slash glyph is malformed"
   end
   local level = glyphs.level
@@ -302,11 +362,16 @@ function BugContestSwapCache.validateManifest(manifest)
     return false, "catch comparison level glyph is missing"
   end
   local levelRecord = level --[[@as table<string, unknown>]]
-  if levelRecord.width ~= 16 or levelRecord.height ~= 8 or not hasCanonicalPath(levelRecord, "level") then
+  if
+    not hasOnlyKeys(levelRecord, IMAGE_KEYS)
+    or levelRecord.width ~= 16
+    or levelRecord.height ~= 8
+    or not hasCanonicalPath(levelRecord, "level")
+  then
     return false, "catch comparison level glyph is malformed"
   end
   local messages = root.messages
-  if type(messages) ~= "table" then
+  if type(messages) ~= "table" or keyCount(messages) ~= 8 then
     return false, "catch comparison messages are missing"
   end
   for messageId = 0, 7 do
@@ -323,12 +388,15 @@ function BugContestSwapCache.validateManifest(manifest)
     end
   end
   local palette = root.palette
-  if type(palette) ~= "table" then
+  if
+    type(palette) ~= "table"
+    or not hasOnlyKeys(palette, { main = true, panel = true, panelMale = true, panelFemale = true })
+  then
     return false, "catch comparison palette roles are missing"
   end
   for _, role in ipairs(PALETTE_ROLES) do
     local entry = palette[role]
-    if type(entry) ~= "table" then
+    if type(entry) ~= "table" or not hasOnlyKeys(entry, { foreground = true, shadow = true, background = true }) then
       return false, "catch comparison palette role is missing: " .. role
     end
     local typed = entry --[[@as table<string, unknown>]]
@@ -337,7 +405,12 @@ function BugContestSwapCache.validateManifest(manifest)
     end
   end
   local audio = root.audio
-  if type(audio) ~= "table" or type(audio.sequences) ~= "table" then
+  if
+    type(audio) ~= "table"
+    or not hasOnlyKeys(audio, { sequences = true })
+    or type(audio.sequences) ~= "table"
+    or #audio.sequences ~= #REQUIRED_SEQUENCES
+  then
     return false, "catch comparison audio sequences are missing"
   end
   local provided = {}

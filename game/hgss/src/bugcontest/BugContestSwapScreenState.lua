@@ -128,12 +128,13 @@ function BugContestSwapScreenState.new(opts)
 
   -- One executable command set shared by plan admission and the
   -- interaction: touch activations land as direct semantic events
-  -- for this tick's single controller step. Release activation is
-  -- the gesture: a press held through focus loss never chooses.
+  -- for this tick's single controller step. Activation lands on
+  -- touch-down inside the row, exactly like the native hitbox: a
+  -- press already latched its choice before any release or drag-off.
   local function acceptAnyAction() end
   local function command(execute)
     return {
-      gestures = { sameTargetRelease = true },
+      gestures = { activateOnDown = true },
       validate = acceptAnyAction,
       execute = execute,
     }
@@ -265,7 +266,10 @@ function BugContestSwapScreenState:_prepareIconDraws()
   local draws = {}
   for _, panel in ipairs(self._controller:view().panels) do
     local key = panel.iconKey
-    if type(key) == "string" and type(provider.handleFor) == "function" and type(provider.quadFor) == "function" then
+    if type(key) == "string" then
+      if type(provider.handleFor) ~= "function" or type(provider.quadFor) ~= "function" then
+        return "catch comparison icon provider is incomplete for " .. key
+      end
       local okHandle, handle = pcall(provider.handleFor, provider, key)
       if not okHandle then
         return "catch comparison icon handle failed for " .. key .. ": " .. tostring(handle)

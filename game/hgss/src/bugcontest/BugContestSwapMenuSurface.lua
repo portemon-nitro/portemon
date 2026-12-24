@@ -66,7 +66,7 @@ local function touchControl(id, rect, action)
   return MenuSurface.control({
     id = id,
     layer = LAYER,
-    gesture = "sameTargetRelease",
+    gesture = "activateOnDown",
     rect = rect,
     hitRect = rect,
     action = action,
@@ -94,8 +94,9 @@ function BugContestSwapMenuSurface.stageKinds(view)
 end
 
 -- Builds the MAIN-pane touch surface for one semantic view. Prompt
--- rows activate on release of a press captured on the same row;
--- the acknowledgement control covers the pane while a message shows.
+-- rows activate on touch-down inside the row, like the native
+-- hitbox; the acknowledgement control covers the pane while a
+-- message shows.
 ---@param view table<string, unknown> controller view
 ---@param commands table<string, unknown> the screen's one executable command binding
 ---@return MenuSurface.Plan
