@@ -524,6 +524,46 @@ function T.nested_marker_root_settles_through_its_own_continuation()
   Assert.equal(coordinator:observe(handle).state, "ready", "the outer root settles ready through the nested continuation")
 end
 
+function T.restored_nested_bundle_satisfies_outer_root_without_leaf_adoption()
+  local coordinator, session, plan = fakeCoordinator()
+  -- Restored snapshot: the inner bundle and its leaf are committed
+  -- natively, but the plan has not adopted the leaf results, so the
+  -- outer expansion still emits the inner bundle as a marker job.
+  plan._committed.inner = true
+  plan._committed.leaf = true
+  plan.requestImpl = function(family, selector)
+    local ref = { family = family, selector = selector or {} }
+    if family == "outer" then
+      return {
+        roots = { ref },
+        jobs = {
+          { family = "inner", selector = {}, depends = { { family = "leaf", selector = {} } }, bundleMarker = true },
+          {
+            family = "outer",
+            selector = {},
+            depends = { { family = "inner", selector = {} } },
+            finalize = { marker = true },
+          },
+        },
+      }
+    end
+    return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
+  end
+  session.lookupReadyFamilies = { inner = true, leaf = true }
+  local handle = coordinator:request("outer", {}, "required")
+  coordinator:update(1000, false)
+  Assert.isTrue(handle.admitted, "a restored nested bundle satisfies the outer root without re-adoption")
+  for _, submission in ipairs(session.submitted) do
+    for _, job in ipairs(submission.plan.jobs) do
+      Assert.isNil(job.bundleMarker, "the satisfied marker never reaches the native session")
+      Assert.isTrue(job.family ~= "inner", "a committed nested bundle is not resubmitted")
+    end
+  end
+  session.readyFamilies.outer = true
+  coordinator:update(1001, false)
+  Assert.equal(coordinator:observe(handle).state, "ready", "the outer root settles ready against the restored bundle")
+end
+
 function T.sweep_root_with_prerequisites_settles_its_finalizer()
   local coordinator, session, plan = fakeCoordinator()
   local swept = false

@@ -287,7 +287,13 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
   for _, job in ipairs(request.jobs) do
     local jobKey = refKeyOf({ family = job.family, selector = job.selector })
     if job.bundleMarker then
-      deferred[jobKey] = true
+      -- A marker whose bundle already committed natively is a
+      -- satisfied dependency, not an unresolved definition: the
+      -- restored fact stands without re-adopting its leaves or
+      -- re-finalizing it, so dependents may submit against it.
+      if not depCommitted({ family = job.family, selector = job.selector }) then
+        deferred[jobKey] = true
+      end
     elseif job.finalize ~= nil then
       for _, dependency in ipairs(job.depends or {}) do
         if not depCommitted(dependency) then
@@ -318,7 +324,12 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
   for _, job in ipairs(request.jobs) do
     local jobRef = { family = job.family, selector = job.selector }
     local jobKey = refKeyOf(jobRef)
-    if not deferred[jobKey] and not state.submittedJobs[jobKey] then
+    if
+      not deferred[jobKey]
+      and not job.bundleMarker
+      and not depCommitted(jobRef)
+      and not state.submittedJobs[jobKey]
+    then
       state.submittedJobs[jobKey] = true
       submitJobs[#submitJobs + 1] = job
       submitRoots[#submitRoots + 1] = copyRef(jobRef)
