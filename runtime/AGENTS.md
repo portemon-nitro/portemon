@@ -60,6 +60,11 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
   demand policy only; never copy native facts, readiness, or dependency edges into Lua. Job
   publication is atomic: stage, validate the complete result, then commit; readers observe the
   previous committed state until the commit lands.
+- Physical settlement, barrier acknowledgement, and heavy resident ownership are distinct
+  lifetimes: dropping a front-end session handle cannot prove settlement (a strong settlement
+  owner holds the shell until outstanding source I/O completes and its lease closes), and
+  observing a ready barrier releases the heavy store without consuming another holder's right
+  to acknowledge that same settlement.
 - Job identity is the family name plus the canonical selector encoding produced by the one
   bridge encoder (`decode_job_ref_fields`); request, lookup, restore, and snapshot restore all
   decode through it. Never fork a second encoding for any path. Legacy per-family selector

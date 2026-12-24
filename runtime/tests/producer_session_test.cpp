@@ -105,6 +105,11 @@ struct SessionTestAccess final {
     }
 
     static void independent_job_started(Session& session) noexcept { ++session.active_job_tasks_; }
+
+    static bool early_source_stored(Session& session) {
+        std::lock_guard lock(session.mutex_);
+        return session.early_source_completion_.has_value();
+    }
 };
 
 } // namespace portemon::runtime::producer
@@ -277,6 +282,244 @@ class HeldOpenReadHostIo final : public producer::HostIo {
     std::vector<producer::IoCompletion> completions_;
     std::function<void()> notifier_;
     std::size_t close_count_ = 0;
+};
+
+// Holds OpenRead / ReadRange completions until the test releases
+// them, so a retired session's physical drain can be observed after
+// every public handle to it has been dropped.
+class HeldSourceReadHostIo final : public producer::HostIo {
+  public:
+    HeldSourceReadHostIo(bool hold_open, bool hold_range)
+        : hold_open_(hold_open), hold_range_(hold_range) {}
+
+    void set_completion_notifier(std::function<void()> notifier) override {
+        std::lock_guard lock(mutex_);
+        notifier_ = std::move(notifier);
+    }
+
+    Result<producer::IoToken> submit(producer::IoRequest request) override {
+        const producer::IoToken token = next_token_++;
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto* read = std::get_if<producer::ReadOwned>(&request)) {
+                completions_.emplace_back(producer::ReadOwnedCompletion{
+                    token, read->owner,
+                    Result<storage::ImmutableBuffer>::failure(
+                        Error{ErrorCode::io, "synthetic snapshot is missing"})});
+                notify = notifier_;
+            } else if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
+                if (hold_open_) {
+                    pending_open_ = std::pair{token, open->owner};
+                    changed_.notify_all();
+                    return Result<producer::IoToken>::success(token);
+                }
+                completions_.emplace_back(producer::OpenReadCompletion{
+                    token, open->owner, Result<producer::ReadLease>::success({7, 4})});
+                notify = notifier_;
+            } else if (const auto* range = std::get_if<producer::ReadRange>(&request)) {
+                if (hold_range_) {
+                    pending_range_ = std::pair{token, *range};
+                    changed_.notify_all();
+                    return Result<producer::IoToken>::success(token);
+                }
+                complete_range_locked(token, *range);
+                notify = notifier_;
+            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
+                ++close_count_;
+                completions_.emplace_back(producer::CloseReadCompletion{
+                    token, close->owner, Result<std::monostate>::success()});
+                notify = notifier_;
+            } else {
+                return Result<producer::IoToken>::failure(
+                    Error{ErrorCode::io, "unexpected held source read request"});
+            }
+        }
+        if (notify)
+            notify();
+        return Result<producer::IoToken>::success(token);
+    }
+
+    std::vector<producer::IoCompletion> drain(std::size_t maximum_completions) override {
+        std::lock_guard lock(mutex_);
+        const std::size_t count = std::min(maximum_completions, completions_.size());
+        std::vector<producer::IoCompletion> result;
+        result.reserve(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            result.push_back(std::move(completions_.front()));
+            completions_.erase(completions_.begin());
+        }
+        return result;
+    }
+
+    void cancel(producer::IoToken) override {}
+    Result<std::monostate> close() override { return Result<std::monostate>::success(); }
+
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> wait_for_open() {
+        std::unique_lock lock(mutex_);
+        changed_.wait_for(lock, std::chrono::seconds(5),
+                          [this] { return pending_open_.has_value(); });
+        return std::exchange(pending_open_, std::nullopt);
+    }
+
+    std::optional<std::pair<producer::IoToken, producer::ReadRange>> wait_for_range() {
+        std::unique_lock lock(mutex_);
+        changed_.wait_for(lock, std::chrono::seconds(5),
+                          [this] { return pending_range_.has_value(); });
+        return pending_range_;
+    }
+
+    void complete_open(producer::IoToken token, producer::OperationOwner owner) {
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(mutex_);
+            completions_.emplace_back(producer::OpenReadCompletion{
+                token, owner, Result<producer::ReadLease>::success({7, 4})});
+            notify = notifier_;
+        }
+        if (notify)
+            notify();
+    }
+
+    void complete_range() {
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(mutex_);
+            if (!pending_range_)
+                return;
+            const auto [token, request] = *pending_range_;
+            pending_range_.reset();
+            complete_range_locked(token, request);
+            notify = notifier_;
+        }
+        if (notify)
+            notify();
+    }
+
+    std::size_t close_count() const {
+        std::lock_guard lock(mutex_);
+        return close_count_;
+    }
+
+  private:
+    void complete_range_locked(producer::IoToken token, const producer::ReadRange& range) {
+        const std::vector<std::byte> bytes(range.length, std::byte{'a'});
+        completions_.emplace_back(producer::ReadRangeCompletion{
+            token, range.owner, Result<storage::ImmutableBuffer>::success(source_buffer(bytes))});
+    }
+
+    const bool hold_open_;
+    const bool hold_range_;
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    producer::IoToken next_token_ = 1;
+    std::optional<std::pair<producer::IoToken, producer::OperationOwner>> pending_open_;
+    std::optional<std::pair<producer::IoToken, producer::ReadRange>> pending_range_;
+    std::vector<producer::IoCompletion> completions_;
+    std::function<void()> notifier_;
+    std::size_t close_count_ = 0;
+};
+
+// Delivers the OpenRead completion to the coordinator, then holds
+// the submit return until the test releases it: the completion is
+// necessarily dispatched (and buffered as early) before the token
+// can be installed, exactly the retirement race under test.
+class EarlyOpenReadHostIo final : public producer::HostIo {
+  public:
+    explicit EarlyOpenReadHostIo(bool open_succeeds) : open_succeeds_(open_succeeds) {}
+
+    void set_completion_notifier(std::function<void()> notifier) override {
+        std::lock_guard lock(mutex_);
+        notifier_ = std::move(notifier);
+    }
+
+    Result<producer::IoToken> submit(producer::IoRequest request) override {
+        const producer::IoToken token = next_token_++;
+        std::function<void()> notify;
+        bool hold_submit = false;
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto* read = std::get_if<producer::ReadOwned>(&request)) {
+                completions_.emplace_back(producer::ReadOwnedCompletion{
+                    token, read->owner,
+                    Result<storage::ImmutableBuffer>::failure(
+                        Error{ErrorCode::io, "synthetic snapshot is missing"})});
+                notify = notifier_;
+            } else if (const auto* open = std::get_if<producer::OpenRead>(&request)) {
+                if (open_succeeds_) {
+                    completions_.emplace_back(producer::OpenReadCompletion{
+                        token, open->owner, Result<producer::ReadLease>::success({7, 4})});
+                } else {
+                    completions_.emplace_back(
+                        producer::OpenReadCompletion{token, open->owner,
+                                                     Result<producer::ReadLease>::failure(Error{
+                                                         ErrorCode::io, "synthetic open failed"})});
+                }
+                notify = notifier_;
+                hold_submit = true;
+            } else if (const auto* close = std::get_if<producer::CloseRead>(&request)) {
+                ++close_count_;
+                completions_.emplace_back(producer::CloseReadCompletion{
+                    token, close->owner, Result<std::monostate>::success()});
+                notify = notifier_;
+            } else {
+                return Result<producer::IoToken>::failure(
+                    Error{ErrorCode::io, "unexpected early open read request"});
+            }
+        }
+        if (notify)
+            notify();
+        if (hold_submit) {
+            std::unique_lock lock(mutex_);
+            submit_blocked_ = true;
+            changed_.notify_all();
+            changed_.wait(lock, [this] { return submit_released_; });
+            submit_blocked_ = false;
+        }
+        return Result<producer::IoToken>::success(token);
+    }
+
+    std::vector<producer::IoCompletion> drain(std::size_t maximum_completions) override {
+        std::lock_guard lock(mutex_);
+        const std::size_t count = std::min(maximum_completions, completions_.size());
+        std::vector<producer::IoCompletion> result;
+        result.reserve(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            result.push_back(std::move(completions_.front()));
+            completions_.erase(completions_.begin());
+        }
+        return result;
+    }
+
+    void cancel(producer::IoToken) override {}
+    Result<std::monostate> close() override { return Result<std::monostate>::success(); }
+
+    bool wait_submit_blocked() {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(lock, std::chrono::seconds(5), [this] { return submit_blocked_; });
+    }
+
+    void release_submit() {
+        std::lock_guard lock(mutex_);
+        submit_released_ = true;
+        changed_.notify_all();
+    }
+
+    std::size_t close_count() const {
+        std::lock_guard lock(mutex_);
+        return close_count_;
+    }
+
+  private:
+    const bool open_succeeds_;
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    producer::IoToken next_token_ = 1;
+    std::vector<producer::IoCompletion> completions_;
+    std::function<void()> notifier_;
+    std::size_t close_count_ = 0;
+    bool submit_blocked_ = false;
+    bool submit_released_ = false;
 };
 
 class CorruptManagedStageHostIo final : public producer::HostIo {
@@ -1479,6 +1722,165 @@ void source_permit_waits_for_retired_physical_users() {
     static_cast<void>(owner.shutdown());
 }
 
+// Dropping every public handle to a retired session must not abandon
+// its outstanding physical source I/O: the producer's settlement
+// owner keeps the shell until the held completion routes, the lease
+// closes, and only then does the source permit pass and the heavy
+// resident store disappear.
+void retired_settlement_outlives_public_handles_tests() {
+    const auto make_profile = [](const char* version) {
+        producer::Profile profile;
+        profile.version_id = version;
+        profile.rom_sha1 = std::string(40, 'a');
+        profile.lua_digest = "d" + std::string(64, '8');
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        profile.families = {producer::Family{
+            "settle.root",
+            producer::EmitBytes{source_buffer(std::as_bytes(std::span("held", std::size_t{4}))),
+                                producer::FileOutput{"data/generated/settle/root.bin"}},
+            producer::JobSize::normal}};
+        return profile;
+    };
+    const auto settle_profile = [&make_profile]() {
+        return std::pair{make_profile("settle-a"), make_profile("settle-b")};
+    };
+    const auto run_case = [&settle_profile](bool hold_open) {
+        auto host = std::make_shared<HeldSourceReadHostIo>(hold_open, !hold_open);
+        producer::Producer owner(host);
+        auto [profile_a, profile_b] = settle_profile();
+        producer::SourceBinding binding = producer::ExternalPathBinding{"settle-a.nds", false};
+        auto selected_a = owner.select(std::move(profile_a), binding, producer::Mode::interactive,
+                                       producer::Restore{});
+        PORTEMON_CHECK(selected_a);
+        if (!selected_a) {
+            static_cast<void>(owner.shutdown());
+            return;
+        }
+        auto session_a = std::move(selected_a).value();
+        await_hydrated(*session_a);
+        const producer::JobRef root{"settle.root", ""};
+        auto ticket =
+            session_a->request(producer::RequestPlan{{root}, {producer::JobDefinition{root, {}}}},
+                               producer::Urgency::required);
+        PORTEMON_CHECK(ticket);
+        if (ticket) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            auto observation = session_a->observe(ticket.value());
+            while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                observation = session_a->observe(ticket.value());
+            }
+            PORTEMON_CHECK(observation.state == "ready");
+        }
+        PORTEMON_CHECK(session_a->statistics().committed_jobs == 1);
+        static_cast<void>(session_a->check_boot_source());
+        std::optional<std::pair<producer::IoToken, producer::OperationOwner>> open;
+        if (hold_open) {
+            open = host->wait_for_open();
+            PORTEMON_CHECK(open.has_value());
+        } else {
+            PORTEMON_CHECK(host->wait_for_range().has_value());
+        }
+        if (hold_open && !open) {
+            static_cast<void>(owner.shutdown());
+            return;
+        }
+        auto barrier = session_a->retire();
+        PORTEMON_CHECK(barrier);
+        if (!barrier) {
+            static_cast<void>(owner.shutdown());
+            return;
+        }
+        std::weak_ptr<producer::Session> weak_a = session_a;
+        auto selected_b = owner.select(std::move(profile_b), std::nullopt,
+                                       producer::Mode::interactive, producer::Restore{});
+        PORTEMON_CHECK(selected_b);
+        session_a.reset();
+        ticket = Result<producer::Ticket>::failure(Error{ErrorCode::closed, "dropped"});
+        PORTEMON_CHECK(!weak_a.expired());
+        auto permit_ticket = producer::ProducerTestAccess::staged_ticket(owner);
+        PORTEMON_CHECK(!owner.source_permit(permit_ticket, &barrier.value()));
+        if (hold_open)
+            host->complete_open(open->first, open->second);
+        else
+            host->complete_range();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (host->close_count() != 1 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        PORTEMON_CHECK(host->close_count() == 1);
+        {
+            auto settled = weak_a.lock();
+            PORTEMON_CHECK(settled != nullptr);
+            if (settled) {
+                PORTEMON_CHECK(settled->barrier_status(barrier.value()).state == "ready");
+                PORTEMON_CHECK(settled->statistics().committed_jobs == 0);
+                PORTEMON_CHECK(settled->statistics().resident_packed_bytes == 0);
+            }
+        }
+        auto permit = owner.source_permit(permit_ticket, &barrier.value());
+        PORTEMON_CHECK(permit);
+        PORTEMON_CHECK(weak_a.expired());
+        static_cast<void>(owner.shutdown());
+    };
+    run_case(true);
+    run_case(false);
+}
+
+// The OpenRead completion can be dispatched before its token is
+// installed. Retiring in that window must still drain the buffered
+// completion exactly once: a successful open closes its lease, a
+// failed open just settles, and the barrier reaches ready.
+void early_open_completion_retirement_tests() {
+    for (const bool open_succeeds : {true, false}) {
+        auto host = std::make_shared<EarlyOpenReadHostIo>(open_succeeds);
+        producer::Producer owner(host);
+        producer::Profile profile;
+        profile.version_id = open_succeeds ? "early-open-ok" : "early-open-fail";
+        profile.rom_sha1 = std::string(40, 'a');
+        profile.lua_digest = "d" + std::string(64, '9');
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        profile.families = {producer::Family{
+            "settle.root",
+            producer::EmitBytes{source_buffer(std::as_bytes(std::span("held", std::size_t{4}))),
+                                producer::FileOutput{"data/generated/settle/root.bin"}},
+            producer::JobSize::normal}};
+        producer::SourceBinding binding = producer::ExternalPathBinding{"early.nds", false};
+        auto selected = owner.select(std::move(profile), binding, producer::Mode::interactive,
+                                     producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (!selected) {
+            static_cast<void>(owner.shutdown());
+            continue;
+        }
+        auto session = std::move(selected).value();
+        await_hydrated(*session);
+        std::thread launcher([&session] { static_cast<void>(session->check_boot_source()); });
+        PORTEMON_CHECK(host->wait_submit_blocked());
+        const auto early_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!producer::SessionTestAccess::early_source_stored(*session) &&
+               std::chrono::steady_clock::now() < early_deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        PORTEMON_CHECK(producer::SessionTestAccess::early_source_stored(*session));
+        auto barrier = session->retire();
+        PORTEMON_CHECK(barrier);
+        host->release_submit();
+        launcher.join();
+        if (!barrier) {
+            static_cast<void>(owner.shutdown());
+            continue;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (session->barrier_status(barrier.value()).state != "ready" &&
+               std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        PORTEMON_CHECK(session->barrier_status(barrier.value()).state == "ready");
+        PORTEMON_CHECK(host->close_count() == (open_succeeds ? 1U : 0U));
+        static_cast<void>(owner.shutdown());
+    }
+}
+
 producer::SnapshotStatus await_snapshot_state(producer::Session& session,
                                               producer::SnapshotState expected) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -2458,6 +2860,8 @@ void producer_session_tests() {
     mon_portrait_pack_restore_tests();
     lookup_during_hydration_returns_not_ready();
     source_permit_waits_for_retired_physical_users();
+    retired_settlement_outlives_public_handles_tests();
+    early_open_completion_retirement_tests();
     source_cancellation_keeps_admission_until_the_read_lease_closes();
     managed_stage_cancellation_waits_for_ordered_physical_cleanup();
 

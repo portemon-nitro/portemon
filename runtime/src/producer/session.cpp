@@ -963,6 +963,7 @@ void Session::process_open_read(OpenReadCompletion completion) noexcept {
             if (active_source_tasks_ != 0)
                 --active_source_tasks_;
             source_status_ = std::move(*completion_failure);
+            release_resident_store_locked();
             return;
         }
         lease = completion.result.value();
@@ -1256,6 +1257,10 @@ void Session::process_close_read(const CloseReadCompletion& completion) noexcept
         pending_verified_source_.reset();
         source_status_ = SourceStatus{"ready", std::nullopt};
     }
+    // The drain this close completed may have been the last physical
+    // source task: a retired shell drops its resident store now
+    // instead of waiting for the next barrier poll to notice.
+    release_resident_store_locked();
 }
 
 void Session::close_source() noexcept {
@@ -2300,12 +2305,16 @@ void Session::launch_source_check() noexcept {
             if (active_source_tasks_ != 0)
                 --active_source_tasks_;
             source_status_ = std::move(*failure);
-        } else if (retired_) {
-            source_token_ = submitted.value();
-            cancel = true;
         } else {
+            // One publication protocol for both outcomes: install the
+            // token, then drain any completion that raced ahead of
+            // it. A retirement that won the race cancels the token
+            // and still drains the buffered completion below, whose
+            // retired path closes a successful lease (or settles the
+            // reservation on failure) exactly once.
             source_zip_entry_ = std::move(zip_entry);
             source_token_ = submitted.value();
+            cancel = retired_;
             if (early_source_completion_) {
                 early = std::move(early_source_completion_);
                 early_source_completion_.reset();
@@ -2417,6 +2426,11 @@ Result<Barrier> Session::retire() {
         }
         pending_observations_.clear();
         ticket_roots_.clear();
+        // Planning data is dead at retirement: the scheduler owns its
+        // copies and no new admission can publish definitions here.
+        // Clearing it leaves only settlement state in the shell that
+        // the producer retains until physical drain completes.
+        definitions_.clear();
         snapshot_.state = SnapshotState::closed;
         // Already settled at retirement: release resident-store
         // ownership now instead of holding a whole generation for

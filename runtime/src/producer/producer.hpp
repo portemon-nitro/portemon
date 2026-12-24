@@ -187,13 +187,13 @@ class Producer final {
     std::shared_ptr<Session> active_;
     std::weak_ptr<rom::SourceAdmissionState> live_source_admission_;
     std::vector<std::weak_ptr<Session>> sessions_;
-    // Weak by design: the producer never extends a retired
-    // session's lifetime. The caller that retired it (and any
-    // barrier poller) owns the shell while settlement is observed;
-    // once those holders drop it, the shell is gone even if this
-    // producer is still serving a newer selection.
+    // Strong while settlement is pending: dropping every public
+    // Session handle cannot abandon an outstanding physical source
+    // lease, because this owner keeps the shell alive until its
+    // barrier is observed ready (no source task remains). Sessions
+    // already settled at retirement are never retained.
     struct RetiredSession final {
-        std::weak_ptr<Session> session;
+        std::shared_ptr<Session> session;
         Barrier barrier;
     };
     std::vector<RetiredSession> retired_sessions_;
@@ -205,6 +205,10 @@ class Producer final {
     bool stopped_ = false;
 
     void invalidate_import_permits() noexcept;
+    // Retain a retired session only while its physical settlement is
+    // still pending; an already-ready barrier needs no owner.
+    [[nodiscard]] Result<std::monostate> retain_retired_session(std::shared_ptr<Session> session,
+                                                                Barrier barrier);
     // Release retired sessions whose barriers have settled,
     // independently of any later import-permit request: once the
     // barrier reports ready no owner needs the generation store.

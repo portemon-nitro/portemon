@@ -1413,12 +1413,10 @@ Result<ImportPermit> Producer::source_permit(const SourceTicket& ticket, const B
     bool matched_retired_barrier = false;
     bool retired_barriers_ready = true;
     for (const RetiredSession& retired : retired_sessions_) {
-        // An expired retired shell has settled by definition: its
-        // last owner dropped it, taking the resident store along.
-        const auto session = retired.session.lock();
-        retired_barriers_ready =
-            retired_barriers_ready &&
-            (session == nullptr || session->barrier_status(retired.barrier).state == "ready");
+        // The retained shell is the settlement owner: ready means
+        // its barrier was observed with no physical source task left.
+        retired_barriers_ready = retired_barriers_ready &&
+                                 retired.session->barrier_status(retired.barrier).state == "ready";
         matched_retired_barrier =
             matched_retired_barrier || (barrier != nullptr && *barrier == retired.barrier);
     }
@@ -1432,8 +1430,7 @@ Result<ImportPermit> Producer::source_permit(const SourceTicket& ticket, const B
             return session == nullptr ||
                    std::any_of(retired_sessions_.begin(), retired_sessions_.end(),
                                [&session](const RetiredSession& retired) {
-                                   const auto retired_session = retired.session.lock();
-                                   return retired_session != nullptr && retired_session == session;
+                                   return retired.session == session;
                                });
         });
         retired_sessions_.clear();
@@ -1562,12 +1559,9 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
         auto retired = active_->retire();
         if (!retired)
             return Result<std::shared_ptr<Session>>::failure(retired.error());
-        try {
-            retired_sessions_.push_back(RetiredSession{active_, std::move(retired).value()});
-        } catch (const std::bad_alloc&) {
-            return Result<std::shared_ptr<Session>>::failure(
-                Error{ErrorCode::allocation_failed, "could not retain retired source owner"});
-        }
+        auto retained = retain_retired_session(active_, std::move(retired).value());
+        if (!retained)
+            return Result<std::shared_ptr<Session>>::failure(retained.error());
     }
     invalidate_import_permits();
     next->start_hydration();
@@ -1577,10 +1571,22 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
     return Result<std::shared_ptr<Session>>::success(active_);
 }
 
+Result<std::monostate> Producer::retain_retired_session(std::shared_ptr<Session> session,
+                                                        Barrier barrier) {
+    if (session->barrier_status(barrier).state == "ready")
+        return Result<std::monostate>::success();
+    try {
+        retired_sessions_.push_back(RetiredSession{std::move(session), barrier});
+    } catch (const std::bad_alloc&) {
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::allocation_failed, "could not retain retired source owner"});
+    }
+    return Result<std::monostate>::success();
+}
+
 void Producer::reap_settled_retired_sessions() {
     std::erase_if(retired_sessions_, [](const RetiredSession& retired) {
-        const auto session = retired.session.lock();
-        return session == nullptr || session->barrier_status(retired.barrier).state == "ready";
+        return retired.session->barrier_status(retired.barrier).state == "ready";
     });
 }
 
@@ -1609,12 +1615,9 @@ Result<std::shared_ptr<Session>> Producer::select_for_test(rom::SourceOwner sour
         auto retired = active_->retire();
         if (!retired)
             return Result<std::shared_ptr<Session>>::failure(retired.error());
-        try {
-            retired_sessions_.push_back(RetiredSession{active_, std::move(retired).value()});
-        } catch (const std::bad_alloc&) {
-            return Result<std::shared_ptr<Session>>::failure(
-                Error{ErrorCode::allocation_failed, "could not retain retired source owner"});
-        }
+        auto retained = retain_retired_session(active_, std::move(retired).value());
+        if (!retained)
+            return Result<std::shared_ptr<Session>>::failure(retained.error());
     }
     invalidate_import_permits();
     active_ = std::make_shared<Session>(std::move(source));
@@ -1630,12 +1633,9 @@ Result<std::monostate> Producer::shutdown() {
         auto retired = active_->retire();
         if (!retired)
             return Result<std::monostate>::failure(retired.error());
-        try {
-            retired_sessions_.push_back(RetiredSession{active_, std::move(retired).value()});
-        } catch (const std::bad_alloc&) {
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::allocation_failed, "could not retain retired source owner"});
-        }
+        auto retained = retain_retired_session(active_, std::move(retired).value());
+        if (!retained)
+            return Result<std::monostate>::failure(retained.error());
     }
     executor_->shutdown();
     auto closed = host_->close();
