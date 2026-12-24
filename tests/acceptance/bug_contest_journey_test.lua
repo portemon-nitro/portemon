@@ -764,6 +764,24 @@ local function gateJourney(options)
     Assert.equal(game.runtime.eventState:getVar(VARS.VAR_UNK_4118), 1, "registration marks the live phase")
     Assert.isNil(game.runtime:captureGameSave(), "no save captures during custody")
 
+    -- The contest header and the ordinary park header share one matrix:
+    -- walking the hunt must never admit the ordinary header's actors
+    -- over the contest field, where they would draw with no collision
+    -- or interaction on this map.
+    game:move(options.gateMapId == 102 and "north" or "west")
+    game:move(options.gateMapId == 102 and "north" or "west")
+    game:move(options.gateMapId == 102 and "north" or "west")
+    for _ = 1, 240 do
+      game:step()
+    end
+    Assert.isFalse(game.runtime.actors:holdsMap(96), "the ordinary park header never holds actors over the contest field")
+    for _, record in ipairs(game.runtime.actors:drawRecords(0)) do
+      Assert.isTrue(
+        record.actorId:sub(1, 7) ~= "map:96:",
+        "no ordinary-park actor draws over the contest field: " .. record.actorId
+      )
+    end
+
     StartMenuFacts.grant(game, {
       "FLAG_GOT_POKEDEX",
       "FLAG_GOT_STARTER",

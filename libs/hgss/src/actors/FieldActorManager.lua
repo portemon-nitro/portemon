@@ -1461,6 +1461,34 @@ function FieldActorManager:heldActors()
   return actors
 end
 
+-- Whether a retained view is the same physical space as the active entry
+-- under an alternate header: both compose over the identical live
+-- coverage from the identical logical origin (the park and its contest
+-- variant share one matrix this way). The active entry already covers
+-- that space, so admitting the alternate would only draw its actors
+-- over the active map, unreachable by the active map's collision and
+-- interaction. Genuine neighbors share the coverage but sit at a
+-- different logical origin.
+---@param self FieldActorManager
+---@param view RuntimeFieldMap
+---@return boolean coincident
+local function coincidentWithActive(self, view)
+  local entry = self.maps[self.currentMapId]
+  if entry == nil then
+    return false
+  end
+  local current = entry.runtimeMap
+  if view.coverage == nil or view.coverage ~= current.coverage then
+    return false
+  end
+  local viewOrigin = (view.logicalMap or view).coordinateOrigin
+  local currentOrigin = (current.logicalMap or current).coordinateOrigin
+  if type(viewOrigin) ~= "table" or type(currentOrigin) ~= "table" then
+    return false
+  end
+  return viewOrigin.x == currentOrigin.x and viewOrigin.z == currentOrigin.z
+end
+
 -- Builds the frozen entry of one retained neighbor from its source events.
 -- Neighbors are drawn, collidable, and saved nowhere: they never step, and
 -- the active map's snapshot is the only persisted actor state. A view that
@@ -1474,7 +1502,12 @@ function FieldActorManager:admitRetainedMap()
   end
   local mapIds = {}
   for mapId, view in pairs(self.retained) do
-    if self.maps[mapId] == nil and view.terrain ~= nil and view.collision ~= nil then
+    if
+      self.maps[mapId] == nil
+      and view.terrain ~= nil
+      and view.collision ~= nil
+      and not coincidentWithActive(self, view)
+    then
       mapIds[#mapIds + 1] = mapId
     end
   end

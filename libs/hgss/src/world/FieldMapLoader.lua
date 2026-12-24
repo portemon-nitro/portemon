@@ -110,6 +110,7 @@ FieldMapLoader.__index = FieldMapLoader
 ---@field physicalOrigin { x: number, y: number, z: number }?
 ---@field neighborRuntime table<string, unknown>?
 ---@field coverage FieldCoverage? only on a session-owned composed field view
+---@field logicalMap LogicalFieldMap? only on a composed view: the semantic map it was composed from, whose coordinateOrigin stays the header's own while the view's follows coverage
 ---@field probePhysicalCell fun(self: RuntimeFieldMap, fieldX: integer, fieldZ: integer, context: PhysicalProbeContext?): table<string, unknown>?|nil
 ---@field release fun(self: RuntimeFieldMap)
 ---@field updateAnimated fun(self: RuntimeFieldMap)

@@ -3988,6 +3988,42 @@ function T.retained_neighbors_are_drawn_and_collidable_but_never_stepped()
   Assert.equal(assets:total(), 0)
 end
 
+-- Alternate headers that share one physical matrix (the park and its
+-- contest variant) compose over the identical coverage and logical
+-- origin as the active map. Admitting such a view would draw the other
+-- header's actors over the active map, where neither collision nor
+-- interaction for the active map can ever reach them. A genuine
+-- neighbor on the same coverage at a different logical origin still
+-- admits normally.
+function T.a_coincident_retained_view_is_never_admitted()
+  local mgr, assets, current, neighbor = retainedPair()
+  local sharedCoverage = {
+    containsGlobal = function()
+      return true
+    end,
+  }
+  current.coverage = sharedCoverage
+  current.logicalMap = { coordinateOrigin = { x = 0, z = 0 } }
+  neighbor.coverage = sharedCoverage
+  neighbor.logicalMap = { coordinateOrigin = { x = 0, z = 0 } }
+  local genuine = runtimeMap({ object({ spriteId = 34 }) }, 63)
+  genuine.coverage = sharedCoverage
+  genuine.logicalMap = { coordinateOrigin = { x = 32, z = 0 } }
+  mgr:retainMaps({ current, neighbor, genuine })
+  Assert.isTrue(mgr:admitRetainedMap(), "the genuine neighbor admits")
+  Assert.isFalse(mgr:holdsMap(62), "the coincident alternate header stays unadmitted")
+  Assert.isTrue(mgr:holdsMap(63), "the genuine neighbor holds its entry")
+  Assert.isFalse(mgr:admitRetainedMap(), "nothing else admits on later polls")
+  Assert.isFalse(mgr:holdsMap(62), "the coincident view never admits")
+  local ids = {}
+  for _, record in ipairs(mgr:drawRecords()) do
+    ids[#ids + 1] = record.actorId
+  end
+  Assert.deepEqual(ids, { "map:61:object:0", "map:63:object:0" }, "only active and genuine neighbor actors draw")
+  mgr:dispose()
+  Assert.equal(assets:total(), 0)
+end
+
 function T.entering_a_retained_neighbor_reuses_its_entry_and_keeps_the_source()
   local mgr, assets, current, neighbor = retainedPair()
   local eventState = mgr.eventState
