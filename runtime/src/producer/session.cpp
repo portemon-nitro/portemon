@@ -2376,6 +2376,10 @@ Result<Barrier> Session::retire() {
         pending_observations_.clear();
         ticket_roots_.clear();
         snapshot_.state = SnapshotState::closed;
+        // Already settled at retirement: release resident-store
+        // ownership now instead of holding a whole generation for
+        // later holders to discover.
+        release_resident_store_locked();
     }
     scheduler_.cancel_epoch(epoch_.value);
     control_lock.unlock();
@@ -2419,13 +2423,24 @@ Result<Barrier> Session::quiesce() {
     return Result<Barrier>::success(Barrier(*barrier_, barrier_owner_));
 }
 
-BarrierStatus Session::barrier_status(const Barrier& barrier) const noexcept {
+void Session::release_resident_store_locked() noexcept {
+    if (retired_ && active_source_tasks_ == 0)
+        store_ = storage::GenerationStore{};
+}
+
+BarrierStatus Session::barrier_status(const Barrier& barrier) noexcept {
     Error unknown_error{ErrorCode::invalid_input, "unknown barrier"};
     std::lock_guard lock(mutex_);
     if (!barrier_ || *barrier_ != barrier.value() || !barrier.belongs_to(barrier_owner_)) {
         return BarrierStatus{"failed", std::move(unknown_error)};
     }
-    return BarrierStatus{active_source_tasks_ == 0 ? "ready" : "pending", std::nullopt};
+    if (active_source_tasks_ != 0)
+        return BarrierStatus{"pending", std::nullopt};
+    // Settlement proof: no physical source user remains, so the
+    // resident store is no longer needed by this session. Bodies
+    // retained independently stay alive through their own owners.
+    release_resident_store_locked();
+    return BarrierStatus{"ready", std::nullopt};
 }
 
 SnapshotStatus Session::snapshot_status() const {

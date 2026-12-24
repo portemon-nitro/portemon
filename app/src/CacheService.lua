@@ -410,6 +410,14 @@ function CacheService:retire(epoch)
   if coordinator == nil then
     return nil
   end
+  -- A superseded retired epoch loses its settlement refs here;
+  -- clean its barrier mappings so stale tokens cannot retain
+  -- native barrier userdata (or be answered for) past supersession.
+  for token, tokenEpoch in pairs(self._barrierEpoch) do
+    if tokenEpoch ~= epoch then
+      self._barrierEpoch[token] = nil
+    end
+  end
   local barrier = coordinator:close()
   -- Drop the closed coordinator and its records now: only the native
   -- session and barrier refs survive for settlement queries, so a
@@ -550,8 +558,15 @@ function CacheService:barrierStatus(epoch, barrier)
   end
   if status.state == "ready" then
     -- Settlement observed: the retired refs are no longer needed.
+    -- Every barrier wrapper minted for this epoch (retire plus any
+    -- quiesce calls) maps to the same settlement, so sweep them all
+    -- instead of leaking the unpolled wrappers.
     self._retired[epoch] = nil
-    self._barrierEpoch[barrier] = nil
+    for token, tokenEpoch in pairs(self._barrierEpoch) do
+      if tokenEpoch == epoch then
+        self._barrierEpoch[token] = nil
+      end
+    end
   end
   return status.state
 end
@@ -678,6 +693,17 @@ function CacheService:clearPerformance() end
 function CacheService:update()
   if self._shutdown then
     return
+  end
+  -- Settlement reaping runs even with no live epoch: polling the
+  -- retired barrier here releases the retired session/barrier refs
+  -- as soon as the native owner settles, instead of holding a whole
+  -- previous generation until the next selection or import. The
+  -- retired map holds at most the one superseding epoch, so this
+  -- stays a single barrier read per update.
+  for retiredEpoch, retired in pairs(self._retired) do
+    if retired.barrier ~= nil then
+      self:barrierStatus(retiredEpoch, retired.barrier)
+    end
   end
   local epoch = self._liveEpoch
   if epoch == nil or self._retiringEpoch ~= nil then

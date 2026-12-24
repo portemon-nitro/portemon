@@ -2290,9 +2290,106 @@ void held_ticket_lifetime_tests() {
     PORTEMON_CHECK(host->close_count == 1);
 }
 
+// Retirement releases resident-store ownership at settlement: a
+// body a caller independently retained (an issued store reference)
+// stays readable while the generation's unrelated resident bytes
+// are released, and the producer's retired list never keeps the
+// retired session shell alive once external holders drop it -
+// A -> B with no C must not retain A throughout B.
+void retired_store_release_tests() {
+    auto host = std::make_shared<RecordingHostIo>();
+    producer::Producer producer(host);
+    const auto make_profile = [](const char* version) {
+        producer::Profile profile;
+        profile.version_id = version;
+        profile.rom_sha1 = std::string(40, 'f');
+        profile.lua_digest = "d" + std::string(64, '6');
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        profile.families = {
+            producer::Family{
+                "held.root",
+                producer::EmitBytes{source_buffer(std::as_bytes(std::span("held", std::size_t{4}))),
+                                    producer::FileOutput{"data/generated/held/root.bin"}},
+                producer::JobSize::normal},
+            producer::Family{"held.other",
+                             producer::EmitBytes{
+                                 source_buffer(std::as_bytes(std::span("other!", std::size_t{6}))),
+                                 producer::FileOutput{"data/generated/held/other.bin"}},
+                             producer::JobSize::normal}};
+        return profile;
+    };
+    auto selected = producer.select(make_profile("retire-a"), std::nullopt,
+                                    producer::Mode::interactive, producer::Restore{});
+    PORTEMON_CHECK(selected);
+    if (!selected) {
+        static_cast<void>(producer.shutdown());
+        return;
+    }
+    auto session_a = std::move(selected).value();
+    await_hydrated(*session_a);
+    const producer::JobRef root{"held.root", ""};
+    const producer::JobRef other{"held.other", ""};
+    auto ticket = session_a->request(
+        producer::RequestPlan{
+            {root, other}, {producer::JobDefinition{root, {}}, producer::JobDefinition{other, {}}}},
+        producer::Urgency::required);
+    PORTEMON_CHECK(ticket);
+    if (ticket) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        auto observation = session_a->observe(ticket.value());
+        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            observation = session_a->observe(ticket.value());
+        }
+        PORTEMON_CHECK(observation.state == "ready");
+    }
+    const auto before = session_a->statistics();
+    PORTEMON_CHECK(before.committed_jobs == 2);
+    PORTEMON_CHECK(before.resident_packed_bytes > 0);
+    auto store_a = session_a->store();
+    PORTEMON_CHECK(store_a != nullptr);
+    auto reference = store_a->resolve_asset("data/generated/held/root.bin");
+    PORTEMON_CHECK(reference.has_value());
+    auto retired = session_a->retire();
+    PORTEMON_CHECK(retired);
+    if (retired) {
+        PORTEMON_CHECK(session_a->barrier_status(retired.value()).state == "ready");
+    }
+    // Settlement proof exists: the session's own resident ownership
+    // is released even though this caller still holds the session.
+    // The unretained blob's charge is gone; the retained blob's
+    // charge remains until the reference drops.
+    const auto after = session_a->statistics();
+    PORTEMON_CHECK(after.committed_jobs == 0);
+    PORTEMON_CHECK(after.resident_packed_bytes < before.resident_packed_bytes);
+    PORTEMON_CHECK(after.resident_packed_bytes > 0);
+    // The independently retained body stays readable...
+    if (reference) {
+        PORTEMON_CHECK(reference->body.buffer != nullptr);
+        PORTEMON_CHECK(reference->body.buffer->bytes().size() == 4);
+    }
+    // ...and dropping it releases the last resident charge.
+    reference.reset();
+    PORTEMON_CHECK(session_a->statistics().resident_packed_bytes == 0);
+    // Selecting B retires A in the producer, whose retired list is
+    // weak: dropping the caller's A handle frees the shell while B
+    // is live, with no C selection required.
+    std::weak_ptr<producer::Session> weak_a = session_a;
+    auto selected_b = producer.select(make_profile("retire-b"), std::nullopt,
+                                      producer::Mode::interactive, producer::Restore{});
+    PORTEMON_CHECK(selected_b);
+    session_a.reset();
+    store_a.reset();
+    PORTEMON_CHECK(weak_a.expired());
+    PORTEMON_CHECK(producer.shutdown());
+    PORTEMON_CHECK(host->close_count == 1);
+}
+
 void producer_session_tests() {
     admission_allocation_retry_tests();
     held_ticket_lifetime_tests();
+    retired_store_release_tests();
     bundle_finalizer_session_tests();
     dependency_job_handoff_tests();
     dependency_order_snapshot_restore_tests();

@@ -384,4 +384,37 @@ function T.every_live_provisioner_demand_kind_routes_to_a_registered_family()
   end
 end
 
+-- Idle after retirement: ordinary service updates observe the retired
+-- barrier and drop the retired session/barrier references as soon as
+-- settlement is ready, without a new selection; a superseded epoch's
+-- barrier mapping is cleaned when the next epoch retires.
+function T.retired_epoch_settlement_is_reaped_by_update_without_a_new_selection()
+  local producer, service = nativeService()
+  local ok, err = pcall(function()
+    local epoch = assert(service:select({ versionId = "heartgold" }))
+    awaitNativeStatistics(service, epoch)
+    local barrier = assert(service:retire(epoch))
+    Assert.notNil(service._retired[epoch], "retirement keeps settlement refs until the barrier settles")
+    local deadline = love.timer.getTime() + 15
+    while service._retired[epoch] ~= nil and love.timer.getTime() < deadline do
+      service:update()
+      love.timer.sleep(0.001)
+    end
+    Assert.isNil(service._retired[epoch], "update reaps the settled retired epoch with no new selection")
+    Assert.isNil(service._barrierEpoch[barrier], "the reaped epoch leaves no barrier mapping behind")
+    -- A -> B with no C: retiring B supersedes an unobserved barrier
+    -- mapping from A without leaking it.
+    local second = assert(service:select({ versionId = "heartgold" }))
+    awaitNativeStatistics(service, second)
+    local secondBarrier = assert(service:retire(second))
+    Assert.isNil(service._barrierEpoch[barrier], "a superseded barrier mapping is cleaned")
+    Assert.equal(service._barrierEpoch[secondBarrier], second)
+    service:shutdown()
+  end)
+  producer:shutdown()
+  if not ok then
+    error(err, 0)
+  end
+end
+
 return { tests = T }

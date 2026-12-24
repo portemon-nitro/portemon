@@ -205,7 +205,12 @@ class Session final : public std::enable_shared_from_this<Session> {
     [[nodiscard]] Result<std::monostate> record_first_play(const std::string& scope_name);
     [[nodiscard]] Result<Barrier> retire();
     [[nodiscard]] Result<Barrier> quiesce();
-    [[nodiscard]] BarrierStatus barrier_status(const Barrier& barrier) const noexcept;
+    // Observing a ready barrier is the settlement proof that
+    // releases this session's resident-store ownership (see
+    // retire()): bodies still retained independently through
+    // issued store references, snapshot cuts, or tasks keep their
+    // bytes, everything else is freed at that moment.
+    [[nodiscard]] BarrierStatus barrier_status(const Barrier& barrier) noexcept;
     [[nodiscard]] SnapshotStatus snapshot_status() const;
     [[nodiscard]] bool hydrating() const noexcept;
     void start_hydration();
@@ -223,6 +228,11 @@ class Session final : public std::enable_shared_from_this<Session> {
     void fail_job(std::unique_lock<std::mutex>& lock, const JobRef& job, const Error* error,
                   ErrorCode code, std::string_view context) noexcept;
     void update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept;
+    // Drop resident-store ownership once no physical source task
+    // remains; callers hold mutex_. Independently retained bodies
+    // (issued references, snapshot cuts, in-flight preparations)
+    // hold their own shared state and are unaffected.
+    void release_resident_store_locked() noexcept;
     void update_scope_status(std::unique_lock<std::mutex>& lock) noexcept;
     [[nodiscard]] const Error* closure_failure_locked(const JobRef& root) const noexcept;
     [[nodiscard]] std::size_t admission_capacity_locked() const noexcept;

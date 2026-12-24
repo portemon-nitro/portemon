@@ -187,8 +187,13 @@ class Producer final {
     std::shared_ptr<Session> active_;
     std::weak_ptr<rom::SourceAdmissionState> live_source_admission_;
     std::vector<std::weak_ptr<Session>> sessions_;
+    // Weak by design: the producer never extends a retired
+    // session's lifetime. The caller that retired it (and any
+    // barrier poller) owns the shell while settlement is observed;
+    // once those holders drop it, the shell is gone even if this
+    // producer is still serving a newer selection.
     struct RetiredSession final {
-        std::shared_ptr<Session> session;
+        std::weak_ptr<Session> session;
         Barrier barrier;
     };
     std::vector<RetiredSession> retired_sessions_;

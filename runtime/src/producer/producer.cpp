@@ -1413,8 +1413,12 @@ Result<ImportPermit> Producer::source_permit(const SourceTicket& ticket, const B
     bool matched_retired_barrier = false;
     bool retired_barriers_ready = true;
     for (const RetiredSession& retired : retired_sessions_) {
-        const BarrierStatus status = retired.session->barrier_status(retired.barrier);
-        retired_barriers_ready = retired_barriers_ready && status.state == "ready";
+        // An expired retired shell has settled by definition: its
+        // last owner dropped it, taking the resident store along.
+        const auto session = retired.session.lock();
+        retired_barriers_ready =
+            retired_barriers_ready &&
+            (session == nullptr || session->barrier_status(retired.barrier).state == "ready");
         matched_retired_barrier =
             matched_retired_barrier || (barrier != nullptr && *barrier == retired.barrier);
     }
@@ -1428,7 +1432,8 @@ Result<ImportPermit> Producer::source_permit(const SourceTicket& ticket, const B
             return session == nullptr ||
                    std::any_of(retired_sessions_.begin(), retired_sessions_.end(),
                                [&session](const RetiredSession& retired) {
-                                   return retired.session == session;
+                                   const auto retired_session = retired.session.lock();
+                                   return retired_session != nullptr && retired_session == session;
                                });
         });
         retired_sessions_.clear();
@@ -1574,7 +1579,8 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
 
 void Producer::reap_settled_retired_sessions() {
     std::erase_if(retired_sessions_, [](const RetiredSession& retired) {
-        return retired.session->barrier_status(retired.barrier).state == "ready";
+        const auto session = retired.session.lock();
+        return session == nullptr || session->barrier_status(retired.barrier).state == "ready";
     });
 }
 
