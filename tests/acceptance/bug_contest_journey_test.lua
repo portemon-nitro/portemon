@@ -260,6 +260,12 @@ local function talkToGuard(game, label, choice, predicate)
           { fieldX = position.fieldX, fieldZ = position.fieldZ - 1, facing = "south" },
         }
         for _, approach in ipairs(approaches) do
+          -- A previous candidate's script may still own the field
+          -- between phases; press through it to a fully settled
+          -- field before routing, or every approach reads blocked.
+          driveUntil(game, label .. " settles before approach", choice, function(current)
+            return fieldReady(game, current) and current.foregroundScript == nil
+          end)
           local approached, approachErr = pcall(function()
             game:moveTo({ fieldX = approach.fieldX, fieldZ = approach.fieldZ })
           end)
@@ -301,8 +307,13 @@ local function talkToGuard(game, label, choice, predicate)
               end
               -- A settled non-guard dialogue ends this candidate, as
               -- does a long quiet stretch with no script at all (the
-              -- faced actor wandered off the approach tile).
-              return fieldReady(game, current) and ((sawScript and not sawGuard) or polls > 240)
+              -- faced actor wandered off the approach tile). Settled
+              -- requires the candidate script to have ended: a
+              -- transient ready moment between its movements must not
+              -- abandon it at its dialogue, trapping the player.
+              return fieldReady(game, current)
+                and current.foregroundScript == nil
+                and ((sawScript and not sawGuard) or polls > 240)
             end)
             local seenNames = {}
             for name in pairs(foregrounds) do
@@ -431,7 +442,9 @@ local function activateRetire(game, choice, label)
     if snapshot.fieldLocked or snapshot.dialogue.modal or game:contextChoiceStatus() ~= nil then
       seenScript = true
     end
-    return seenScript and fieldReady(game, snapshot)
+    -- Settled means the retire/judging script has ended, not merely
+    -- a transient ready moment between its phases.
+    return seenScript and fieldReady(game, snapshot) and snapshot.foregroundScript == nil
   end)
 end
 

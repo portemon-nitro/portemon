@@ -180,6 +180,8 @@ function T.tests.legacy_custom_roamer_survives_migration_without_invented_native
     legacy.battlePoints = nil
     -- The Berry Pots bucket arrives with v24, after this envelope.
     legacy.berryPots = nil
+    -- The Battle Frontier record bucket arrives with v25, after this envelope.
+    legacy.battleFrontier = nil
     -- The walking-friendship counter arrives with v20, after this envelope.
     legacy.fieldFriendship = nil
     legacy.playerData.profile.coins = nil

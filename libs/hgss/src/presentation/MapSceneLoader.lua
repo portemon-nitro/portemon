@@ -115,6 +115,7 @@ local WAIT = {}
 ---@field _queue table<string, unknown>?
 ---@field _outstanding integer?
 ---@field _transfer ResidentAssetCacheLease? lease taken but not yet returned after its upload
+---@field _collisionLease table<string, unknown>? in-flight scene collision source lease, returned by release/failure and transferred with the result runtime
 ---@field _decoded ResidentAssetCache? borrowed decoded CPU owner the taken leases return through
 ---@field _stashed table<integer, ResidentAssetCacheLease>?
 ---@field _finishing boolean
@@ -1166,12 +1167,21 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   local acquireSource =
     assert(opts.acquireSource, "presented scene collision requires the selected runtime's source acquirer")
   local collisionLease = acquireSource(collisionReference)
+  -- The build task owns the lease until the finished runtime transfers
+  -- it into its collision grid, so releasing or failing the task
+  -- mid-build returns it instead of leaking the kernel borrow.
+  if task ~= nil then
+    task._collisionLease = collisionLease
+  end
   local collisionView, collisionErr = CollisionGridAsset.open(collisionLease.value, {
     mapId = scene.mapId,
     path = collisionPath,
   })
   if collisionView == nil then
     collisionLease:release()
+    if task ~= nil then
+      task._collisionLease = nil
+    end
     assert(nil, collisionErr and collisionErr.message or "malformed collision asset")
   end
   checkpoint()
@@ -1617,6 +1627,8 @@ function BuildTask:takeResult()
   local result = assert(self.result)
   self.result = nil
   self.state = "transferred"
+  -- The result runtime's collision grid now owns the source lease.
+  self._collisionLease = nil
   return result
 end
 
@@ -1625,6 +1637,11 @@ end
 -- finishing wait stashed for a build that never resumed.
 ---@param self MapSceneLoader.BuildTask
 function BuildTask:returnPreparedLeases()
+  local collisionLease = self._collisionLease
+  self._collisionLease = nil
+  if collisionLease ~= nil then
+    collisionLease:release()
+  end
   local transfer = self._transfer
   self._transfer = nil
   local decoded = self._decoded
@@ -1737,6 +1754,7 @@ function MapSceneLoader.begin(cacheFs, scene, opts)
     _decoded = opts.decoded,
     _outstanding = nil,
     _transfer = nil,
+    _collisionLease = nil,
     _stashed = nil,
     _finishing = false,
     advance = BuildTask.advance,

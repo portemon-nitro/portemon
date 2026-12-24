@@ -72,6 +72,12 @@ local function sourceReferenceBankIds()
   -- Retail blackout.c reads this global recovery message bank outside script
   -- bytecode; see FieldMessageCompiler's runtime-protocol bank set.
   ids[203] = true
+  -- The twelve radio broadcast banks (409-420) are addressed only by
+  -- the radio show sources; see FieldMessageCompiler's explicit radio
+  -- bank set.
+  for bankId = 409, 420 do
+    ids[bankId] = true
+  end
   -- Per-caller phone greeting banks ride the demandable pipeline through
   -- the compiled pokegear catalog; see FieldMessageCompiler's explicit
   -- phone bank set.

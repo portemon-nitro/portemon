@@ -213,6 +213,8 @@ local function publishedNativeJourney(lifecycles)
     native.battlePoints = nil
     -- The Berry Pots bucket arrives with v24, after this envelope.
     native.berryPots = nil
+    -- The Battle Frontier record bucket arrives with v25, after this envelope.
+    native.battleFrontier = nil
     -- The walking-friendship counter arrives with v20, after this envelope.
     native.fieldFriendship = nil
     native.playerData.profile.coins = nil
@@ -727,6 +729,12 @@ function T.tests.fly_field_move_reaches_the_source_fly_warp()
     game:waitForTransition()
     game:waitForFieldReady()
     Assert.equal(game:snapshot().mapSymbol, CHERRYGROVE, "the confirmed flypoint lands on its own map")
+    -- The scripted warp's entry lifecycles settle while the field-move
+    -- entry script finishes its landing presentation, so field-ready
+    -- can precede the script's end; the visual restores with it.
+    game:advanceUntil("the field-move entry script completes", function(snapshot)
+      return snapshot.foregroundScript == nil
+    end, 600)
     local cue = assert(game.runtime.scripts.fieldMoveCue, "the production field session owns field-move cues")
     Assert.isNil(cue:cutInPresentation(), "the Fly cut-in retires after the landing")
     Assert.isNil(cue:blockingRequest(), "the field-move cue releases its blocking request after the landing")
