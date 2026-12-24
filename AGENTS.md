@@ -143,8 +143,15 @@ package.
   without changing the shared asset contract, that implementation is producer implementation.
   It belongs in `runtime/` when it is a native operation or mechanism, and in `romdump/` when
   it is Lua policy, configuration, recipes, or source interpretation. Changing native inputs
-  (`runtime/`, the asset-contract source) goes through the standard `scripts/runtime.py`
-  build/check/test commands; Lua-only recipe changes reuse the verified native binary.
+  (`runtime/`, the asset-contract source) goes through the standard `scripts/runtime.sh`
+  `ensure`/`build --target <id>`/`check`/`test` commands; Lua-only recipe changes reuse the
+  verified installation `scripts/runtime.sh ensure` selects (a valid local installation, the
+  matching pin in `runtime/canonical.tsv`, or a source build when the pin is empty or does
+  not match). The empty pin (`release none`) is valid before the first canonical release;
+  after a manual runtime release is published, committing its exact pin does not change the
+  native key (see `runtime/AGENTS.md`). Local lint classifies changes first
+  (`scripts/runtime.sh changes`): a Lua-only change invokes no native tooling, while native
+  or gate changes require the strict explicit gates.
 - Source physical IDs, paths, offsets, and packing belong in producer dependencies or
   provenance unless runtime/mod-facing behavior has a concrete semantic use for them.
 - Winner selection, conflict resolution, status classification, schema validation, and

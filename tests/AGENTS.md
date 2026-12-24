@@ -62,16 +62,27 @@ ownership from the plausible bug.
 
 ## Runner and discovery
 
-- Native runtime tests are owned by `runtime/tests` and run through `python3 scripts/runtime.py
+- Native runtime tests are owned by `runtime/tests` and run through `scripts/runtime.sh
   test`; the actual-host fixture must run in the unpublished custom LÖVE test host. Do not
   substitute stock LÖVE or a mocked host for module, Data, or physical I/O lifecycle evidence.
-  `scripts/test.sh` is the Lua/application evidence entry point and `scripts/runtime.py test`
+  `scripts/test.sh` is the Lua/application evidence entry point and `scripts/runtime.sh test`
   is the native/host evidence entry point; sanitizer runs use the isolated native test build
-  (`scripts/runtime.py test --sanitizers`) and never produce distributable runtime artifacts.
+  (`scripts/runtime.sh test --sanitizers`) and never produce distributable runtime artifacts.
+  `scripts/test.sh` reaches the verified embedded runtime through `scripts/runtime.sh
+  ensure` resolution (via the `exec` path: verified local installation, matching canonical
+  pin, or source build); the empty canonical pin source-builds, and a matching but
+  unavailable canonical artifact fails with the explicit `scripts/runtime.sh build
+  --target <id>` recovery instead of any fallback host. `scripts/runtime.sh test` does
+  not resolve an installation: it builds the unpublished host-test profiles directly
+  (`host-tests-release`, plus debug/sanitized under `--sanitizers`) and runs the
+  actual-host fixture in that test host, never publishing a distributable runtime.
+  Lint classification (`scripts/runtime.sh changes`) needs no native tooling on Lua-only
+  changes, while committed native or gate changes require the full native gates above.
   A native-composition test must load the real `portemon.runtime` module and read results
   through the current native store/reader, not a fake producer.
 
-- `scripts/test.sh` is the only test entry point. A plain run executes the
+- `scripts/test.sh` is the only Lua/application test entry point (native runtime tests use
+  `scripts/runtime.sh test`, above). A plain run executes the
   regular suites used for routine development; the runner's own suites are
   excluded from it. `scripts/test.sh --self-test` executes only the
   runner's own suites and prepares no product fixture. `scripts/test.sh

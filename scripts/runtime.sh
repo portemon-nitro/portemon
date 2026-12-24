@@ -4,6 +4,9 @@
 # This file is also sourceable: sourcing it defines the command helpers
 # and the internal validators (runtime_validate_pin,
 # runtime_validate_layout, runtime_validate_install, runtime_probe)
+# plus the target/hex validators release tooling consumes
+# (runtime_is_known_target, runtime_validate_tar_members,
+# runtime_host_target, runtime_is_runnable_target, runtime_hex_ok)
 # without running downloads, builds, or the command, and without
 # changing the caller's shell options.
 
@@ -24,21 +27,21 @@ unset _portemon_helper _portemon_helper_file
 
 _PORTEMON_RUNTIME_TARGETS_SORTED="android-arm64-v8a android-armeabi-v7a android-x86_64 ios-arm64 ios-simulator-arm64 ios-simulator-x86_64 linux-x86_64 macos-universal windows-x86_64"
 
-_runtime_is_known_target() {
+runtime_is_known_target() {
   case " $_PORTEMON_RUNTIME_TARGETS_SORTED " in
     *" $1 "*) return 0 ;;
   esac
   return 1
 }
 
-_runtime_is_runnable_target() {
+runtime_is_runnable_target() {
   case "$1" in
     linux-x86_64|windows-x86_64|macos-universal) return 0 ;;
   esac
   return 1
 }
 
-_runtime_host_target() {
+runtime_host_target() {
   local os_name arch_name
   os_name="$(uname -s 2>/dev/null)"
   arch_name="$(uname -m 2>/dev/null)"
@@ -65,7 +68,7 @@ _runtime_executable_relpath() {
   esac
 }
 
-_runtime_hex_ok() {
+runtime_hex_ok() {
   local value="$1" length="$2"
   if [ "${#value}" -ne "$length" ]; then
     return 1
@@ -204,17 +207,17 @@ runtime_validate_pin() {
           printf 'canonical declaration identity row is malformed\n' >&2; return 1
         fi
         if [ "$row" -eq 3 ]; then
-          if [ "$f1" != "input" ] || ! _runtime_hex_ok "$f2" 64; then
+          if [ "$f1" != "input" ] || ! runtime_hex_ok "$f2" 64; then
             printf 'canonical declaration input row is malformed\n' >&2; return 1
           fi
           _PIN_INPUT="$f2"
         elif [ "$row" -eq 4 ]; then
-          if [ "$f1" != "asset" ] || ! _runtime_hex_ok "$f2" 64; then
+          if [ "$f1" != "asset" ] || ! runtime_hex_ok "$f2" 64; then
             printf 'canonical declaration asset row is malformed\n' >&2; return 1
           fi
           _PIN_ASSET="$f2"
         else
-          if [ "$f1" != "love" ] || ! _runtime_hex_ok "$f2" 40; then
+          if [ "$f1" != "love" ] || ! runtime_hex_ok "$f2" 40; then
             printf 'canonical declaration love row is malformed\n' >&2; return 1
           fi
           _PIN_LOVE="$f2"
@@ -227,7 +230,7 @@ runtime_validate_pin() {
         if [ "$row" -lt 6 ] || [ "$row" -gt 14 ]; then
           printf 'canonical declaration has an extra row\n' >&2; return 1
         fi
-        if [ "$f1" != "target" ] || [ -n "$f4" ] || ! _runtime_hex_ok "$f3" 64; then
+        if [ "$f1" != "target" ] || [ -n "$f4" ] || ! runtime_hex_ok "$f3" 64; then
           printf 'canonical declaration target row is malformed\n' >&2; return 1
         fi
         expected_target="${targets_left%% *}"
@@ -310,7 +313,7 @@ _runtime_framework_root_of() {
 
 runtime_validate_layout() {
   local root="$1" target="$2"
-  if ! _runtime_is_known_target "$target"; then
+  if ! runtime_is_known_target "$target"; then
     printf 'unknown runtime target: %s\n' "$target" >&2; return 1
   fi
   if [ -L "$root" ] || [ ! -d "$root" ]; then
@@ -427,7 +430,7 @@ runtime_validate_install() {
       printf 'a local installation receipt must not carry an archive hash\n' >&2; return 1
     fi
   elif [ "$origin" = "canonical" ]; then
-    if [ $# -ne 6 ] || ! _runtime_hex_ok "$archive_sha" 64; then
+    if [ $# -ne 6 ] || ! runtime_hex_ok "$archive_sha" 64; then
       printf 'a canonical installation receipt requires an archive hash\n' >&2; return 1
     fi
   else
@@ -467,7 +470,7 @@ runtime_validate_install() {
           printf 'runtime installation receipt asset digest does not match\n' >&2; return 1
         fi ;;
       4)
-        if [ "$f1" != "love" ] || ! _runtime_hex_ok "$f2" 40; then
+        if [ "$f1" != "love" ] || ! runtime_hex_ok "$f2" 40; then
           printf 'runtime installation receipt love commit is invalid\n' >&2; return 1
         fi
         love="$f2" ;;
@@ -752,8 +755,8 @@ _runtime_source_build() {
     return 1
   fi
   local host_target=""
-  host_target="$(_runtime_host_target 2>/dev/null)"
-  if [ "$target" = "$host_target" ] && _runtime_is_runnable_target "$target"; then
+  host_target="$(runtime_host_target 2>/dev/null)"
+  if [ "$target" = "$host_target" ] && runtime_is_runnable_target "$target"; then
     if ! runtime_probe "$staged" "$target" "$key" "$asset" "$love_expected"; then
       printf 'runtime source build probe failed for target %s\n' "$target" >&2
       _runtime_remove_staged "$staged"
@@ -811,7 +814,7 @@ _runtime_canonical_failure() {
 
 # Validates tar member names in LIST_FILE (one per line) for a staged
 # extraction under STAGE_ROOT; link targets come from TV_LIST_FILE.
-_runtime_validate_tar_members() {
+runtime_validate_tar_members() {
   local list_file="$1" tv_file="$2" stage_root="$3"
   local entry stripped
   while IFS= read -r entry || [ -n "$entry" ]; do
@@ -941,7 +944,7 @@ _runtime_canonical_install() {
     _runtime_canonical_failure "$target" "canonical runtime archive cannot be listed for target $target"
     return 1
   fi
-  if ! _runtime_validate_tar_members "$list_file" "$tv_file" "$stage_root"; then
+  if ! runtime_validate_tar_members "$list_file" "$tv_file" "$stage_root"; then
     rm -rf -- "$tmpdir"
     _runtime_lock_release "$lockdir"
     _runtime_canonical_failure "$target" "canonical runtime archive is unsafe for target $target"
@@ -960,8 +963,8 @@ _runtime_canonical_install() {
     return 1
   fi
   local host_target=""
-  host_target="$(_runtime_host_target 2>/dev/null)"
-  if [ "$target" = "$host_target" ] && _runtime_is_runnable_target "$target"; then
+  host_target="$(runtime_host_target 2>/dev/null)"
+  if [ "$target" = "$host_target" ] && runtime_is_runnable_target "$target"; then
     if ! runtime_probe "$stage_root" "$target" "$key" "$asset" "$_PIN_LOVE"; then
       rm -rf -- "$tmpdir"
       _runtime_lock_release "$lockdir"
@@ -1068,7 +1071,7 @@ _runtime_target_or_default() {
     printf '%s\n' "$_PARSE_TARGET"
     return 0
   fi
-  _runtime_host_target
+  runtime_host_target
 }
 
 _runtime_main() {
@@ -1100,7 +1103,7 @@ _runtime_main() {
       if ! _runtime_parse_optional_target "$@"; then _runtime_usage_error "usage: ensure [--target ID]"; return 2; fi
       local target=""
       if ! target="$(_runtime_target_or_default)"; then _runtime_usage_error "unsupported host for the runtime command"; return 2; fi
-      if ! _runtime_is_known_target "$target"; then _runtime_usage_error "unknown runtime target: $target"; return 2; fi
+      if ! runtime_is_known_target "$target"; then _runtime_usage_error "unknown runtime target: $target"; return 2; fi
       _runtime_resolve "$target"
       local code=$?
       if [ "$code" -ne 0 ]; then return "$code"; fi
@@ -1110,7 +1113,7 @@ _runtime_main() {
       if ! _runtime_parse_optional_target "$@"; then _runtime_usage_error "usage: build --target ID"; return 2; fi
       if [ -z "$_PARSE_HAS_TARGET" ]; then _runtime_usage_error "build requires --target ID"; return 2; fi
       local target="$_PARSE_TARGET"
-      if ! _runtime_is_known_target "$target"; then _runtime_usage_error "unknown runtime target: $target"; return 2; fi
+      if ! runtime_is_known_target "$target"; then _runtime_usage_error "unknown runtime target: $target"; return 2; fi
       local key="" asset=""
       if ! key="$(native_key "$PORTEMON_RUNTIME_REPO_ROOT" 2>/dev/null)"; then printf 'cannot fingerprint the native runtime inputs\n' >&2; return 2; fi
       if ! asset="$(asset_key "$PORTEMON_RUNTIME_REPO_ROOT" 2>/dev/null)"; then printf 'cannot fingerprint the asset contract source\n' >&2; return 2; fi
@@ -1123,7 +1126,7 @@ _runtime_main() {
       if ! _runtime_parse_optional_target "$@"; then _runtime_usage_error "usage: needs-build [--target ID]"; return 2; fi
       local target=""
       if ! target="$(_runtime_target_or_default)"; then _runtime_usage_error "unsupported host for the runtime command"; return 2; fi
-      if ! _runtime_is_known_target "$target"; then _runtime_usage_error "unknown runtime target: $target"; return 2; fi
+      if ! runtime_is_known_target "$target"; then _runtime_usage_error "unknown runtime target: $target"; return 2; fi
       local key="" asset=""
       if ! key="$(native_key "$PORTEMON_RUNTIME_REPO_ROOT" 2>/dev/null)"; then printf 'cannot fingerprint the native runtime inputs\n' >&2; return 2; fi
       if ! asset="$(asset_key "$PORTEMON_RUNTIME_REPO_ROOT" 2>/dev/null)"; then printf 'cannot fingerprint the asset contract source\n' >&2; return 2; fi
@@ -1167,12 +1170,12 @@ _runtime_main() {
       if [ -n "$_PARSE_HAS_TARGET" ]; then
         target="$_PARSE_TARGET"
       else
-        if ! target="$(_runtime_host_target)"; then _runtime_usage_error "unsupported host for the runtime command"; return 2; fi
+        if ! target="$(runtime_host_target)"; then _runtime_usage_error "unsupported host for the runtime command"; return 2; fi
       fi
-      if ! _runtime_is_known_target "$target"; then _runtime_usage_error "unknown runtime target: $target"; return 2; fi
-      if ! _runtime_is_runnable_target "$target"; then _runtime_usage_error "runtime target $target is not a runnable desktop host"; return 2; fi
+      if ! runtime_is_known_target "$target"; then _runtime_usage_error "unknown runtime target: $target"; return 2; fi
+      if ! runtime_is_runnable_target "$target"; then _runtime_usage_error "runtime target $target is not a runnable desktop host"; return 2; fi
       local host_target=""
-      host_target="$(_runtime_host_target 2>/dev/null)"
+      host_target="$(runtime_host_target 2>/dev/null)"
       if [ "$target" != "$host_target" ]; then _runtime_usage_error "runtime target $target does not match this host"; return 2; fi
       _runtime_resolve "$target"
       local code=$?
@@ -1201,6 +1204,34 @@ _runtime_main() {
         exec env HOME="$XDG_DATA_HOME" "$exe" "$@"
       fi
       exec "$exe" "$@"
+      ;;
+    changes)
+      if ! command -v runtime_changes >/dev/null 2>&1; then printf 'native gate helper is unavailable: scripts/lib/runtime-gates.sh\n' >&2; return 2; fi
+      runtime_changes "$@"
+      return $?
+      ;;
+    format-changed)
+      if ! command -v runtime_format_changed >/dev/null 2>&1; then printf 'native gate helper is unavailable: scripts/lib/runtime-gates.sh\n' >&2; return 2; fi
+      if [ $# -eq 0 ]; then
+        runtime_format_changed
+        return $?
+      elif [ $# -eq 1 ] && [ "$1" = "--check" ]; then
+        runtime_format_changed --check
+        return $?
+      else
+        _runtime_usage_error "usage: format-changed [--check]"
+        return 2
+      fi
+      ;;
+    format-all)
+      if ! command -v runtime_format_all >/dev/null 2>&1; then printf 'native gate helper is unavailable: scripts/lib/runtime-gates.sh\n' >&2; return 2; fi
+      if [ $# -eq 1 ] && [ "$1" = "--check" ]; then
+        runtime_format_all --check
+        return $?
+      else
+        _runtime_usage_error "usage: format-all --check"
+        return 2
+      fi
       ;;
     check)
       if [ $# -ne 0 ]; then _runtime_usage_error "check takes no arguments"; return 2; fi

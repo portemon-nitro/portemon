@@ -51,25 +51,352 @@ _runtime_gate_normalize_file() {
   ( cd "$dir" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$base" )
 }
 
-_runtime_gate_format_check() {
-  local repo="$1"
-  local list_file=""
-  list_file="$(mktemp "${TMPDIR:-/tmp}/portemon-runtime-format-list.XXXXXX")" || return 1
-  find "$repo/runtime/src" "$repo/runtime/tests" -type f \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0 > "$list_file" 2>/dev/null || { rm -f -- "$list_file"; return 1; }
-  local status=0 file=""
-  while IFS= read -r -d '' file; do
-    if ! clang-format --dry-run --Werror "$file" 1>&2; then
-      printf 'clang-format rejected %s\n' "${file#"$repo"/}" >&2
-      status=1
-    fi
-  done < "$list_file"
-  rm -f -- "$list_file"
-  if [ -f "$repo/runtime/src/runtime_identity.cpp.in" ]; then
-    if ! clang-format --dry-run --Werror --assume-filename="$repo/runtime/src/runtime_identity.cpp" "$repo/runtime/src/runtime_identity.cpp.in" 1>&2; then
-      printf 'clang-format rejected runtime/src/runtime_identity.cpp.in\n' >&2
-      status=1
+# Gate scope beyond the native build inputs is_native_input_path owns:
+# native tests, formatting policy, tooling, packaging, workflows, and the
+# guidance files that carry native policy. The canonical declaration is
+# deliberately absent: promoting it changes no native input.
+_runtime_gate_relevant_path() {
+  local path="$1"
+  if command -v is_native_input_path >/dev/null 2>&1 && is_native_input_path "$path"; then
+    return 0
+  fi
+  case "$path" in
+    runtime/tests/*|runtime/.clang-format|runtime/.clang-tidy|runtime/api.lua|runtime/AGENTS.md)
+      return 0 ;;
+    AGENTS.md|tests/AGENTS.md|Containerfile)
+      return 0 ;;
+    scripts/runtime.sh|scripts/runtime_test.sh|scripts/lint.sh|scripts/run.bat|scripts/pack_love.py|scripts/test_packaging.py|scripts/build_linux.sh|scripts/build_macos.sh|scripts/build_ios.sh|scripts/build_android.sh|scripts/build_windows.ps1)
+      return 0 ;;
+    scripts/lib/runtime-gates.sh|scripts/lib/runtime-inputs.sh|scripts/lib/runtime-build.sh|scripts/lib/runtime-release.sh|scripts/lib/runtime-pins.cmake|scripts/lib/producer-inputs.sh|scripts/lib/love.sh|scripts/lib/repo-setup.sh|scripts/lib/scope.sh|scripts/hooks/pre-commit)
+      return 0 ;;
+    scripts/packaging/producer-roots.txt|scripts/packaging/producer_inputs.py|scripts/packaging/stage_apple.sh|scripts/packaging/runtime-probe/*|scripts/packaging/runtime-host-test/*)
+      return 0 ;;
+    scripts/ci/source_scope.py|scripts/ci/source_scope_test.py)
+      return 0 ;;
+    app/tests/runtime_module_test.lua|app/tests/build_info_test.lua|romdump/tests/producer_fingerprint_test.lua)
+      return 0 ;;
+    .github/workflows/ci.yml|.github/workflows/runtime.yml|.github/workflows/release.yml)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# Classifies local (or, with --base, committed) changes against the shared
+# gate scope. Exit 0 relevant, 1 none, 2 error. Uses Git path lists only:
+# no hashing, tool discovery, or native enumeration.
+runtime_changes() {
+  local base=""
+  if [ $# -eq 0 ]; then
+    base=""
+  elif [ $# -eq 2 ] && [ "$1" = "--base" ]; then
+    base="$2"
+    case "$base" in
+      ""|-*) printf 'runtime changes: --base requires a revision\n' >&2; return 2 ;;
+    esac
+  else
+    printf 'usage: runtime changes [--base REV]\n' >&2
+    return 2
+  fi
+  local repo=""
+  repo="$(_runtime_gate_repo_root)"
+  if [ -z "$repo" ] || [ ! -d "$repo" ]; then
+    printf 'runtime changes: repository root is missing\n' >&2
+    return 2
+  fi
+  local tmpdir=""
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/portemon-runtime-changes.XXXXXX")" || return 2
+  local status=0
+  if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+    printf 'runtime changes: not a Git repository: %s\n' "$repo" >&2
+    rm -rf -- "$tmpdir"
+    return 2
+  fi
+  git -C "$repo" diff --name-only -z --no-renames > "$tmpdir/unstaged" 2>/dev/null || status=2
+  if [ "$status" -eq 0 ]; then
+    git -C "$repo" diff --cached --name-only -z --no-renames > "$tmpdir/staged" 2>/dev/null || status=2
+  fi
+  if [ "$status" -eq 0 ]; then
+    git -C "$repo" ls-files --others --exclude-standard -z > "$tmpdir/untracked" 2>/dev/null || status=2
+  fi
+  if [ "$status" -eq 0 ] && [ -n "$base" ]; then
+    if ! git -C "$repo" rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+      printf 'runtime changes: base revision is not a commit: %s\n' "$base" >&2
+      status=2
+    elif ! git -C "$repo" rev-parse --verify --quiet "HEAD^{commit}" >/dev/null 2>&1; then
+      printf 'runtime changes: HEAD is not a commit\n' >&2
+      status=2
+    else
+      git -C "$repo" diff --name-only -z --no-renames "$base" HEAD > "$tmpdir/base" 2>/dev/null || status=2
     fi
   fi
+  if [ "$status" -ne 0 ]; then
+    printf 'runtime changes: cannot enumerate repository changes\n' >&2
+    rm -rf -- "$tmpdir"
+    return 2
+  fi
+  local found=1 list="" path=""
+  for list in unstaged staged untracked base; do
+    [ -f "$tmpdir/$list" ] || continue
+    while IFS= read -r -d '' path; do
+      if _runtime_gate_relevant_path "$path"; then
+        found=0
+        break
+      fi
+    done < "$tmpdir/$list"
+    [ "$found" -eq 0 ] && break
+  done
+  rm -rf -- "$tmpdir"
+  return $found
+}
+
+_runtime_gate_format_applicable() {
+  case "$1" in
+    runtime/src/*.cpp|runtime/src/*.hpp|runtime/src/*.h|runtime/tests/*.cpp|runtime/tests/*.hpp|runtime/tests/*.h|runtime/digest_config.h|runtime/src/runtime_identity.cpp.in)
+      return 0 ;;
+  esac
+  return 1
+}
+
+_runtime_gate_assumed_rel() {
+  case "$1" in
+    *.cpp.in) printf '%s\n' "${1%.in}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+_runtime_gate_require_format_tool() {
+  if ! command -v clang-format >/dev/null 2>&1; then
+    printf 'native formatting requires pinned LLVM 20.1.8 clang-format; install LLVM 20.1.8 and put it on PATH\n' >&2
+    return 1
+  fi
+  local out=""
+  out="$(clang-format --version 2>/dev/null)"
+  case "$out" in
+    *"20.1.8"*) return 0 ;;
+  esac
+  printf 'native formatting requires pinned LLVM 20.1.8 clang-format; install LLVM 20.1.8 and put it on PATH\n' >&2
+  return 1
+}
+
+# Writes NUL-separated repository-relative owned C++ paths for REPO.
+_runtime_gate_owned_rel_list() {
+  local repo="$1" out="$2" find_out=""
+  find_out="$(mktemp "${TMPDIR:-/tmp}/portemon-runtime-owned.XXXXXX")" || return 1
+  if ! find "$repo/runtime/src" "$repo/runtime/tests" -type f \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0 > "$find_out" 2>/dev/null; then
+    rm -f -- "$find_out"
+    return 1
+  fi
+  local file="" rel=""
+  while IFS= read -r -d '' file; do
+    rel="${file#"$repo"/}"
+    printf '%s\0' "$rel" >> "$out"
+  done < "$find_out"
+  rm -f -- "$find_out"
+  if [ -f "$repo/runtime/digest_config.h" ] && [ ! -L "$repo/runtime/digest_config.h" ]; then
+    printf '%s\0' "runtime/digest_config.h" >> "$out"
+  fi
+  if [ -f "$repo/runtime/src/runtime_identity.cpp.in" ] && [ ! -L "$repo/runtime/src/runtime_identity.cpp.in" ]; then
+    printf '%s\0' "runtime/src/runtime_identity.cpp.in" >> "$out"
+  fi
+  return 0
+}
+
+_runtime_gate_list_contains() {
+  local wanted="$1" list_file="$2" path=""
+  while IFS= read -r -d '' path; do
+    if [ "$path" = "$wanted" ]; then
+      return 0
+    fi
+  done < "$list_file"
+  return 1
+}
+
+_runtime_gate_list_nonempty() {
+  local list_file="$1" path=""
+  while IFS= read -r -d '' path; do
+    return 0
+  done < "$list_file"
+  return 1
+}
+
+# Formats changed owned C++ in the worktree and checks staged bytes
+# against the staged style. Check mode checks both views; plain mode
+# formats the worktree in place and never writes the index.
+runtime_format_changed() {
+  local check=""
+  if [ $# -eq 0 ]; then
+    check=""
+  elif [ $# -eq 1 ] && [ "$1" = "--check" ]; then
+    check="1"
+  else
+    printf 'usage: runtime format-changed [--check]\n' >&2
+    return 2
+  fi
+  local repo=""
+  repo="$(_runtime_gate_repo_root)"
+  local tmpdir=""
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/portemon-runtime-format.XXXXXX")" || return 1
+  local status=0
+  git -C "$repo" diff --name-only -z --no-renames > "$tmpdir/unstaged" 2>/dev/null || status=1
+  if [ "$status" -eq 0 ]; then
+    git -C "$repo" diff --cached --name-only -z --no-renames > "$tmpdir/staged" 2>/dev/null || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    git -C "$repo" ls-files --others --exclude-standard -z > "$tmpdir/untracked" 2>/dev/null || status=1
+  fi
+  if [ "$status" -ne 0 ]; then
+    printf 'runtime format-changed: cannot enumerate repository changes\n' >&2
+    rm -rf -- "$tmpdir"
+    return 1
+  fi
+  local unmerged=""
+  if ! unmerged="$(git -C "$repo" ls-files -u 2>/dev/null)"; then
+    printf 'runtime format-changed: cannot read the index\n' >&2
+    rm -rf -- "$tmpdir"
+    return 1
+  fi
+  if [ -n "$unmerged" ]; then
+    printf 'runtime format-changed: the index has unmerged entries\n' >&2
+    rm -rf -- "$tmpdir"
+    return 1
+  fi
+  : > "$tmpdir/worktree-raw"
+  : > "$tmpdir/staged-raw"
+  local path=""
+  while IFS= read -r -d '' path; do
+    if _runtime_gate_format_applicable "$path" && [ -f "$repo/$path" ] && [ ! -L "$repo/$path" ]; then
+      printf '%s\0' "$path" >> "$tmpdir/worktree-raw"
+    fi
+  done < "$tmpdir/unstaged"
+  while IFS= read -r -d '' path; do
+    if _runtime_gate_format_applicable "$path" && [ -f "$repo/$path" ] && [ ! -L "$repo/$path" ]; then
+      printf '%s\0' "$path" >> "$tmpdir/worktree-raw"
+    fi
+  done < "$tmpdir/untracked"
+  while IFS= read -r -d '' path; do
+    if _runtime_gate_format_applicable "$path" && [ -f "$repo/$path" ] && [ ! -L "$repo/$path" ]; then
+      printf '%s\0' "$path" >> "$tmpdir/worktree-raw"
+    fi
+  done < "$tmpdir/staged"
+  while IFS= read -r -d '' path; do
+    if _runtime_gate_format_applicable "$path" && git -C "$repo" cat-file -e ":$path" 2>/dev/null; then
+      printf '%s\0' "$path" >> "$tmpdir/staged-raw"
+    fi
+  done < "$tmpdir/staged"
+  if _runtime_gate_list_contains "runtime/.clang-format" "$tmpdir/unstaged" || _runtime_gate_list_contains "runtime/.clang-format" "$tmpdir/untracked" || _runtime_gate_list_contains "runtime/.clang-format" "$tmpdir/staged"; then
+    _runtime_gate_owned_rel_list "$repo" "$tmpdir/worktree-raw" || status=1
+  fi
+  if _runtime_gate_list_contains "runtime/.clang-format" "$tmpdir/staged"; then
+    : > "$tmpdir/owned"
+    _runtime_gate_owned_rel_list "$repo" "$tmpdir/owned" || status=1
+    while IFS= read -r -d '' path; do
+      if git -C "$repo" cat-file -e ":$path" 2>/dev/null; then
+        printf '%s\0' "$path" >> "$tmpdir/staged-raw"
+      fi
+    done < "$tmpdir/owned"
+  fi
+  if [ "$status" -ne 0 ]; then
+    rm -rf -- "$tmpdir"
+    return 1
+  fi
+  LC_ALL=C sort -z -u -- "$tmpdir/worktree-raw" > "$tmpdir/worktree" 2>/dev/null || { rm -rf -- "$tmpdir"; return 1; }
+  LC_ALL=C sort -z -u -- "$tmpdir/staged-raw" > "$tmpdir/staged-candidates" 2>/dev/null || { rm -rf -- "$tmpdir"; return 1; }
+  local has_worktree=0 has_staged=0
+  if _runtime_gate_list_nonempty "$tmpdir/worktree"; then has_worktree=1; fi
+  if _runtime_gate_list_nonempty "$tmpdir/staged-candidates"; then has_staged=1; fi
+  if [ "$has_worktree" -eq 0 ] && [ "$has_staged" -eq 0 ]; then
+    rm -rf -- "$tmpdir"
+    return 0
+  fi
+  if ! _runtime_gate_require_format_tool; then
+    rm -rf -- "$tmpdir"
+    return 1
+  fi
+  local worktree_style="$repo/runtime/.clang-format"
+  if [ "$has_worktree" -eq 1 ] && { [ ! -f "$worktree_style" ] || [ -L "$worktree_style" ]; }; then
+    printf 'runtime format-changed: formatting policy is missing: runtime/.clang-format\n' >&2
+    rm -rf -- "$tmpdir"
+    return 1
+  fi
+  local staged_style="$tmpdir/staged.clang-format"
+  if [ "$has_staged" -eq 1 ]; then
+    if ! git -C "$repo" show ":runtime/.clang-format" > "$staged_style" 2>/dev/null; then
+      printf 'runtime format-changed: staged formatting policy is missing: runtime/.clang-format\n' >&2
+      rm -rf -- "$tmpdir"
+      return 1
+    fi
+  fi
+  local rel="" assumed=""
+  while IFS= read -r -d '' rel; do
+    assumed="$repo/$(_runtime_gate_assumed_rel "$rel")"
+    if [ -n "$check" ]; then
+      if ! clang-format --dry-run --Werror --style="file:$worktree_style" --assume-filename="$assumed" "$repo/$rel" 1>&2; then
+        printf 'clang-format rejected %s\n' "$rel" >&2
+        status=1
+      fi
+    else
+      if ! clang-format -i --style="file:$worktree_style" --assume-filename="$assumed" "$repo/$rel" 1>&2; then
+        printf 'clang-format rejected %s\n' "$rel" >&2
+        status=1
+      fi
+    fi
+  done < "$tmpdir/worktree"
+  while IFS= read -r -d '' rel; do
+    assumed="$repo/$(_runtime_gate_assumed_rel "$rel")"
+    if ! git -C "$repo" show ":$rel" > "$tmpdir/blob" 2>/dev/null; then
+      printf 'runtime format-changed: staged bytes are missing: %s\n' "$rel" >&2
+      status=1
+      continue
+    fi
+    if ! clang-format --dry-run --Werror --style="file:$staged_style" --assume-filename="$assumed" < "$tmpdir/blob" 1>&2; then
+      printf 'clang-format rejected staged %s\n' "$rel" >&2
+      status=1
+    fi
+  done < "$tmpdir/staged-candidates"
+  rm -rf -- "$tmpdir"
+  return $status
+}
+
+# Checks every owned C++ file in the worktree. This is the formatting
+# owner the full explicit check reuses.
+runtime_format_all() {
+  if [ $# -ne 1 ] || [ "$1" != "--check" ]; then
+    printf 'usage: runtime format-all --check\n' >&2
+    return 2
+  fi
+  local repo=""
+  repo="$(_runtime_gate_repo_root)"
+  local tmpdir=""
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/portemon-runtime-format-all.XXXXXX")" || return 1
+  : > "$tmpdir/owned"
+  if ! _runtime_gate_owned_rel_list "$repo" "$tmpdir/owned"; then
+    rm -rf -- "$tmpdir"
+    return 1
+  fi
+  LC_ALL=C sort -z -u -- "$tmpdir/owned" > "$tmpdir/owned-sorted" 2>/dev/null || { rm -rf -- "$tmpdir"; return 1; }
+  if ! _runtime_gate_list_nonempty "$tmpdir/owned-sorted"; then
+    rm -rf -- "$tmpdir"
+    return 0
+  fi
+  if ! _runtime_gate_require_format_tool; then
+    rm -rf -- "$tmpdir"
+    return 1
+  fi
+  local style="$repo/runtime/.clang-format"
+  if [ ! -f "$style" ] || [ -L "$style" ]; then
+    printf 'runtime format-all: formatting policy is missing: runtime/.clang-format\n' >&2
+    rm -rf -- "$tmpdir"
+    return 1
+  fi
+  local status=0 rel="" assumed=""
+  while IFS= read -r -d '' rel; do
+    assumed="$repo/$(_runtime_gate_assumed_rel "$rel")"
+    if ! clang-format --dry-run --Werror --style="file:$style" --assume-filename="$assumed" "$repo/$rel" 1>&2; then
+      printf 'clang-format rejected %s\n' "$rel" >&2
+      status=1
+    fi
+  done < "$tmpdir/owned-sorted"
+  rm -rf -- "$tmpdir"
   return $status
 }
 
@@ -159,7 +486,7 @@ runtime_check() {
   local key="" asset=""
   key="$(native_key "$repo")" || return 1
   asset="$(asset_key "$repo")" || return 1
-  _runtime_gate_format_check "$repo" || return 1
+  runtime_format_all --check || return 1
   local build_out="" build_dir=""
   build_out="$(runtime_build linux-x86_64 host-tests-release "$key" "$asset")" || return 1
   build_dir="$(printf '%s\n' "$build_out" | tail -n 1)"

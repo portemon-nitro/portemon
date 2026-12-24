@@ -36,6 +36,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Probe whether the runtime must be built from source
+        id: needs-build
+        run: |
+          set +e
+          bash scripts/runtime.sh needs-build
+          needs_build_status=$?
+          set -e
+          case "$needs_build_status" in
+            0) echo "source_required=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "source_required=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "runtime resolution probe failed (status $needs_build_status)" >&2; exit "$needs_build_status" ;;
+          esac
       - name: Install LÖVE runtime
         run: |
           scripts/lib/repo-setup.sh --yes
@@ -43,7 +55,29 @@ jobs:
       - name: Install offscreen graphics dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0
+          sudo apt-get install -y --no-install-recommends \
+            libasound2 libdbus-1-3 libdecor-0-0 libegl1 libegl-mesa0 \
+            libfreetype6 libgl1 libgl1-mesa-dri libglx-mesa0 \
+            libmodplug1 libmpg123-0 libopenal1 libphysfs1 libpulse0 \
+            libtheora0 libudev1 libvorbis0 libvorbisfile3 \
+            libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
+            libxrandr2 libxxf86vm1 zlib1g
+      - name: Install pinned LLVM for a source build
+        if: ${{ steps.needs-build.outputs.source_required == 'true' }}
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
+      - name: Install native build dependencies for a source build
+        if: ${{ steps.needs-build.outputs.source_required == 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config zlib1g-dev \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
+            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
+            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
+            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
       - name: Install locked packaging image tooling
         run: |
           python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
@@ -87,6 +121,19 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Probe whether the runtime must be built from source
+        id: needs-build
+        shell: bash
+        run: |
+          set +e
+          bash scripts/runtime.sh needs-build --target windows-x86_64
+          needs_build_status=$?
+          set -e
+          case "$needs_build_status" in
+            0) echo "source_required=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "source_required=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "runtime resolution probe failed (status $needs_build_status)" >&2; exit "$needs_build_status" ;;
+          esac
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
@@ -123,6 +170,23 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Probe whether the runtime must be built from source
+        id: needs-build
+        run: |
+          set +e
+          bash scripts/runtime.sh needs-build --target macos-universal
+          needs_build_status=$?
+          set -e
+          case "$needs_build_status" in
+            0) echo "source_required=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "source_required=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "runtime resolution probe failed (status $needs_build_status)" >&2; exit "$needs_build_status" ;;
+          esac
+      - name: Install pinned LLVM for a source build
+        if: ${{ steps.needs-build.outputs.source_required == 'true' }}
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
@@ -155,6 +219,23 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Probe whether the runtime must be built from source
+        id: needs-build
+        run: |
+          set +e
+          bash scripts/runtime.sh needs-build --target ios-arm64
+          needs_build_status=$?
+          set -e
+          case "$needs_build_status" in
+            0) echo "source_required=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "source_required=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "runtime resolution probe failed (status $needs_build_status)" >&2; exit "$needs_build_status" ;;
+          esac
+      - name: Install pinned LLVM for a source build
+        if: ${{ steps.needs-build.outputs.source_required == 'true' }}
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
@@ -192,18 +273,46 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Probe whether the runtime must be built from source
+        id: needs-build
+        run: |
+          set +e
+          bash scripts/runtime.sh needs-build
+          needs_build_status=$?
+          set -e
+          case "$needs_build_status" in
+            0) echo "source_required=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "source_required=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "runtime resolution probe failed (status $needs_build_status)" >&2; exit "$needs_build_status" ;;
+          esac
+      - name: Install pinned LLVM for a source build
+        if: ${{ steps.needs-build.outputs.source_required == 'true' }}
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
       - name: Install locked packaging image tooling
         run: |
           python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
-      - name: Install native build dependencies
+      - name: Install packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
-            libdbus-1-dev liblzma-dev liblzo2-dev libzstd-dev zlib1g-dev desktop-file-utils \
+          sudo apt-get install -y --no-install-recommends build-essential \
+            liblzma-dev liblzo2-dev libzstd-dev desktop-file-utils \
             xvfb xauth libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 libfuse2
+      - name: Install native build dependencies
+        if: ${{ steps.needs-build.outputs.source_required == 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config zlib1g-dev \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
+            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
+            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
+            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
       - name: Build the Linux AppImage
         env:
           VERSION: ${{ inputs.version }}
@@ -231,6 +340,23 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Probe whether the runtime must be built from source
+        id: needs-build
+        run: |
+          set +e
+          bash scripts/runtime.sh needs-build --target android-arm64-v8a
+          needs_build_status=$?
+          set -e
+          case "$needs_build_status" in
+            0) echo "source_required=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "source_required=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "runtime resolution probe failed (status $needs_build_status)" >&2; exit "$needs_build_status" ;;
+          esac
+      - name: Install native build dependencies for a source build
+        if: ${{ steps.needs-build.outputs.source_required == 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config zlib1g-dev
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

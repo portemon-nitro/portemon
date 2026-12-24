@@ -371,7 +371,8 @@ make_fixture_repo() {
   # the pins helper is data for CMake script mode on real builds.
   local helper
   for helper in scripts/lib/runtime-build.sh scripts/lib/runtime-gates.sh \
-    scripts/lib/producer-inputs.sh scripts/lib/runtime-pins.cmake; do
+    scripts/lib/runtime-release.sh scripts/lib/producer-inputs.sh \
+    scripts/lib/runtime-pins.cmake; do
     if [ -f "$REPO_ROOT/$helper" ]; then
       copy_required "$helper"
     fi
@@ -605,6 +606,199 @@ expect_key_changed() {
   now="$(build_key)"
   assert_ne "$previous" "$now" "native key must change: $label"
   printf '%s\n' "$now"
+}
+
+# ---------------------------------------------------------------------------
+# Gate and release-assembler fixture helpers
+# ---------------------------------------------------------------------------
+
+REAL_GIT="$(PATH="$ORIG_PATH" command -v git 2>/dev/null)"
+
+# Git operations on a fixture repository use the real git, never the
+# prohibited-tool stub that run_runtime puts first on PATH.
+git_fixture() {
+  env PATH="$ORIG_PATH" HOME="$HOME_DIR" "$REAL_GIT" -C "$REPO" "$@"
+}
+
+init_fixture_git() {
+  if [ -z "$REAL_GIT" ]; then fail "a real git is required for the gate fixtures"; fi
+  rm -f -- "$STUBBIN/git"
+  git_fixture init -q . || fail "cannot initialize the fixture repository"
+  git_fixture config user.email "fixture@example.invalid"
+  git_fixture config user.name "Runtime Fixture"
+  git_fixture config commit.gpgsign false
+  git_fixture add -A || fail "cannot stage the fixture repository"
+  git_fixture commit -qm base || fail "cannot commit the fixture repository"
+}
+
+reset_fixture_git() {
+  git_fixture reset --hard -q HEAD || fail "cannot reset the fixture repository"
+  git_fixture clean -fdq || fail "cannot clean the fixture repository"
+}
+
+assert_log_contains() {
+  if ! grep -qF -- "$1" "$LOG" 2>/dev/null; then
+    printf '  expected tool log to contain: %s
+' "$1" >&2
+    printf '  tool log:
+' >&2
+    cat "$LOG" >&2
+    fail "missing expected tool invocation"
+  fi
+}
+
+assert_log_not_contains() {
+  if grep -qF -- "$1" "$LOG" 2>/dev/null; then
+    printf '  unexpected tool log entry: %s
+' "$1" >&2
+    cat "$LOG" >&2
+    fail "unexpected tool invocation"
+  fi
+}
+
+# A recording clang-format stub: version 20.1.8 unless
+# FAKE_CLANG_FORMAT_VERSION overrides it, BAD_FORMAT content fails a
+# --dry-run, and a formatting run rewrites BAD_FORMAT to GOOD_FORMAT in
+# place (or to stdout for stdin input). Every invocation is logged as one
+# `clang-format` line; per-input details go to `clang-format-detail`
+# lines carrying the resolved style content, assumed filename, input
+# path, and the exact bytes examined, single-line encoded.
+write_clang_format_stub() {
+  local stub="$STUBBIN/clang-format"
+  mkdir -p -- "$STUBBIN"
+  cat > "$stub" <<'CLANG_FORMAT_STUB_EOF'
+#!/bin/sh
+log=${PORTEMON_TEST_TOOL_LOG:-/dev/null}
+printf 'clang-format\t%s\n' "$*" >> "$log"
+for arg in "$@"; do
+  if [ "$arg" = "--version" ] || [ "$arg" = "-version" ]; then
+    printf 'clang-format version %s (fixture)\n' "${FAKE_CLANG_FORMAT_VERSION:-20.1.8}"
+    exit 0
+  fi
+done
+dry=0
+style=""
+assume=""
+files=""
+arg_files=""
+prev=""
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) dry=1 ;;
+    --style=file:*) style=${arg#--style=file:} ;;
+    -style=file:*) style=${arg#-style=file:} ;;
+    --style) [ "$prev" = "--style" ] && style="" ;;
+    --assume-filename=*) assume=${arg#--assume-filename=} ;;
+    --assume-filename) prev="--assume-filename"; continue ;;
+    --) ;;
+    -*) ;;
+    *)
+      if [ "$prev" = "--assume-filename" ]; then
+        assume=$arg
+      elif [ "$prev" = "--style" ]; then
+        case "$arg" in file:*) style=${arg#file:} ;; esac
+      else
+        arg_files="$arg_files $arg"
+      fi
+      ;;
+  esac
+  if [ "$prev" != "--assume-filename" ] && [ "$prev" != "--style" ]; then
+    prev=$arg
+  else
+    prev=""
+  fi
+done
+one_line() {
+  printf '%s' "$1" | tr '\n\t\r' '   '
+}
+resolve_style() {
+  # $1 is a file path whose directory chain is searched for .clang-format.
+  if [ -n "$style" ]; then
+    if [ -f "$style" ]; then cat "$style"; fi
+    return 0
+  fi
+  dir=$(dirname -- "$1")
+  while [ "$dir" != "." ] && [ "$dir" != "/" ] && [ -n "$dir" ]; do
+    if [ -f "$dir/.clang-format" ]; then
+      cat "$dir/.clang-format"
+      return 0
+    fi
+    dir=$(dirname -- "$dir")
+  done
+  if [ -f "$dir/.clang-format" ]; then cat "$dir/.clang-format"; fi
+}
+transform() {
+  printf '%s' "$1" | sed 's/BAD_FORMAT/GOOD_FORMAT/g'
+}
+status=0
+if [ -z "$arg_files" ] || [ "$arg_files" = " -" ]; then
+  content=$(cat)
+  style_content=$(resolve_style "${assume:-stdin.cpp}")
+  printf 'clang-format-detail\tstyle=%s\tassume=%s\tinput=stdin\tbytes=%s\n' "$(one_line "$style_content")" "$(one_line "$assume")" "$(one_line "$content")" >> "$log"
+  case "$content" in *BAD_FORMAT*) [ "$dry" -eq 1 ] && status=1 ;; esac
+  if [ "$dry" -eq 0 ]; then transform "$content"; fi
+else
+  for file in $arg_files; do
+    if [ "$file" = "-" ]; then
+      content=$(cat)
+      label="stdin"
+    else
+      content=$(cat -- "$file" 2>/dev/null)
+      label=$file
+    fi
+    style_content=$(resolve_style "$file")
+    printf 'clang-format-detail\tstyle=%s\tassume=%s\tinput=%s\tbytes=%s\n' "$(one_line "$style_content")" "$(one_line "$assume")" "$(one_line "$label")" "$(one_line "$content")" >> "$log"
+    case "$content" in *BAD_FORMAT*) [ "$dry" -eq 1 ] && status=1 ;; esac
+    if [ "$dry" -eq 0 ] && [ "$file" != "-" ]; then
+      tmp="$file.portemon-fmt-tmp"
+      transform "$content" > "$tmp" && cat "$tmp" > "$file" && rm -f -- "$tmp"
+    fi
+  done
+fi
+exit "$status"
+CLANG_FORMAT_STUB_EOF
+  chmod 755 "$stub" || fail "cannot install the clang-format stub"
+}
+
+# Runs the fixture runtime command with an explicit PATH (used to prove
+# formatter absence); results land in RR_OUT/RR_ERR/RR_CODE like
+# run_runtime.
+run_runtime_with_path() {
+  local path_value="$1"
+  shift
+  local errfile="$TDIR/stderr.txt"
+  RR_OUT="$(cd "$REPO" && env PATH="$path_value" HOME="$HOME_DIR" \
+    PORTEMON_RUNTIME_CACHE="$CACHE" PORTEMON_TEST_REPO="$REPO" \
+    bash "$REPO/scripts/runtime.sh" "$@" 2>"$errfile")"
+  RR_CODE=$?
+  RR_ERR="$(cat "$errfile" 2>/dev/null)"
+}
+
+run_release() {
+  local errfile="$TDIR/release-stderr.txt"
+  RR_OUT="$(cd "$REPO" && env PATH="$STUBBIN:$ORIG_PATH" HOME="$HOME_DIR" \
+    PORTEMON_RUNTIME_CACHE="$CACHE" PORTEMON_TEST_REPO="$REPO" \
+    bash "$REPO/scripts/lib/runtime-release.sh" "$@" 2>"$errfile")"
+  RR_CODE=$?
+  RR_ERR="$(cat "$errfile" 2>/dev/null)"
+}
+
+assert_release_script_present() {
+  if [ ! -f "$REPO_ROOT/scripts/lib/runtime-release.sh" ]; then
+    fail "scripts/lib/runtime-release.sh is missing: the release assembler has not been implemented"
+  fi
+  assert_file "$REPO/scripts/lib/runtime-release.sh"
+}
+
+# Builds a completed source-built install root for TARGET under
+# $TDIR/release-roots and prints its path.
+make_release_root() {
+  local target="$1" key="$2" asset="$3"
+  local root="$TDIR/release-roots/$target"
+  mkdir -p -- "$root" || fail "cannot create release root for $target"
+  write_layout "$root" "$target" "$key" "$asset" "$LOVE_COMMIT_VALUE"
+  write_receipt "$root" "$key" "$asset" "$LOVE_COMMIT_VALUE" "$target" "local" ""
+  printf '%s\n' "$root"
 }
 
 # ---------------------------------------------------------------------------
@@ -1256,13 +1450,13 @@ test_tar_member_validation_parses_any_column_layout() {
   tar_must_pass() {
     printf '%s\n' "$1" > "$list_file"
     printf '%s\n' "$2" > "$tv_file"
-    source_validator _runtime_validate_tar_members "$list_file" "$tv_file" "$stage"
+    source_validator runtime_validate_tar_members "$list_file" "$tv_file" "$stage"
     assert_eq 0 "$VAL_CODE" "contained archive entry must pass: $3 ($VAL_ERR)"
   }
   tar_must_fail() {
     printf '%s\n' "$1" > "$list_file"
     printf '%s\n' "$2" > "$tv_file"
-    source_validator _runtime_validate_tar_members "$list_file" "$tv_file" "$stage"
+    source_validator runtime_validate_tar_members "$list_file" "$tv_file" "$stage"
     if [ "$VAL_CODE" -eq 0 ]; then fail "unsafe archive entry must be rejected: $3"; fi
   }
   # GNU layout: owner/group share one column.
@@ -1472,6 +1666,580 @@ test_source_archive_without_git_and_timestamps() {
   assert_log_empty "source-archive key computation must not invoke Git or other prohibited tools"
 }
 
+test_changes_classifies_local_and_committed_gates() {
+  setup_test_env "gate-changes"
+  make_fixture_repo no
+  init_fixture_git
+  local key
+  key="$(build_key)"
+  # No SHA digest, Python, CMake, compiler, or host may run to classify.
+  make_prohibited_stub "$STUBBIN/sha256sum" sha256sum
+  make_prohibited_stub "$STUBBIN/shasum" shasum
+
+  expect_changes() {
+    local expected="$1" label="$2"
+    shift 2
+    reset_log
+    run_runtime changes "$@"
+    assert_eq "$expected" "$RR_CODE" "changes classification: $label ($RR_ERR)"
+    assert_eq "" "$RR_OUT" "changes must not print to stdout: $label"
+    assert_log_empty "changes must not invoke native tooling or hash inputs: $label"
+  }
+
+  expect_changes 1 "clean tree with no diff"
+
+  printf '\n-- lua edit\n' >> "$REPO/app/src/example.lua"
+  expect_changes 1 "unstaged Lua-only edit"
+  git_fixture add app/src/example.lua
+  expect_changes 1 "staged Lua-only edit"
+  reset_fixture_git
+
+  printf '\n// native edit\n' >> "$REPO/runtime/src/decoder.cpp"
+  expect_changes 0 "unstaged native source edit"
+  git_fixture add runtime/src/decoder.cpp
+  expect_changes 0 "staged native source edit"
+  reset_fixture_git
+
+  printf 'int untracked_fixture() { return 5; }\n' > "$REPO/runtime/src/untracked.cpp"
+  expect_changes 0 "untracked native source"
+  git_fixture clean -fdq -- runtime/src/untracked.cpp
+
+  printf 'return {}\n' > "$REPO/app/src/untracked.lua"
+  expect_changes 1 "untracked Lua file"
+  git_fixture clean -fdq -- app/src/untracked.lua
+
+  printf '// native test\n' >> "$REPO/runtime/tests/case.cpp"
+  expect_changes 0 "native test edit selects the gate"
+  reset_fixture_git
+
+  printf '# fixture\n' > "$REPO/scripts/lint.sh"
+  expect_changes 0 "gate tooling file selects the gate"
+  git_fixture clean -fdq -- scripts/lint.sh
+
+  printf 'schema\t1\nrelease\truntime-v1\n' > "$REPO/runtime/canonical.tsv"
+  expect_changes 1 "canonical declaration alone is a promotion, not a native change"
+  reset_fixture_git
+
+  printf '\n-- recipe edit\n' >> "$REPO/romdump/src/fixture.lua"
+  expect_changes 1 "ordinary producer recipe edit"
+  reset_fixture_git
+
+  git_fixture rm -q runtime/src/decoder.hpp
+  expect_changes 0 "staged native deletion"
+  reset_fixture_git
+
+  git_fixture mv runtime/src/decoder.hpp runtime/src/renamed.hpp
+  expect_changes 0 "staged native rename"
+  reset_fixture_git
+
+  expect_changes 2 "unknown changes option" --bogus
+  expect_changes 2 "unknown base revision" --base does-not-exist-ref
+
+  # A repository error is status 2, never a silent "no changes".
+  mv -- "$REPO/.git" "$TDIR/git-dir.bak"
+  reset_log
+  run_runtime changes
+  assert_eq 2 "$RR_CODE" "changes outside a Git repository must be an error: $RR_ERR"
+  assert_eq "" "$RR_OUT"
+  mv -- "$TDIR/git-dir.bak" "$REPO/.git"
+
+  # Committed diffs are visible on a clean tree through --base.
+  printf '\n// committed native edit\n' >> "$REPO/runtime/src/decoder.cpp"
+  git_fixture add runtime/src/decoder.cpp
+  git_fixture commit -qm native-edit
+  expect_changes 0 "committed native diff on a clean tree" --base HEAD~1
+  expect_changes 1 "empty committed diff" --base HEAD
+  expect_changes 1 "clean tree without --base after a commit"
+
+  printf '\n-- committed lua edit\n' >> "$REPO/app/src/example.lua"
+  git_fixture add app/src/example.lua
+  git_fixture commit -qm lua-edit
+  expect_changes 1 "committed Lua-only diff" --base HEAD~1
+  expect_changes 0 "range reaching the native commit" --base HEAD~2
+
+  printf '\n// committed native test edit\n' >> "$REPO/runtime/tests/case.cpp"
+  git_fixture add runtime/tests/case.cpp
+  git_fixture commit -qm native-test-edit
+  expect_changes 0 "committed native test diff" --base HEAD~1
+
+  local key_before_pin=""
+  key_before_pin="$(PATH="$ORIG_PATH" bash "$REPO/scripts/runtime.sh" key 2>/dev/null)"
+  printf 'schema\t1\nrelease\truntime-v1\n' > "$REPO/runtime/canonical.tsv"
+  git_fixture add runtime/canonical.tsv
+  git_fixture commit -qm pin-only-edit
+  expect_changes 1 "committed pin-only diff" --base HEAD~1
+  assert_eq "$key_before_pin" "$(PATH="$ORIG_PATH" bash "$REPO/scripts/runtime.sh" key 2>/dev/null)" "a pin-only commit must not change the native key"
+}
+
+test_format_changed_staged_and_worktree_views() {
+  setup_test_env "gate-format"
+  make_fixture_repo no
+  init_fixture_git
+  write_clang_format_stub
+
+  # Staged bad bytes cannot hide behind a repaired worktree file: check
+  # mode still fails, the index is untouched, and the checked bytes are
+  # the staged ones.
+  printf 'BAD_FORMAT staged bytes\n' > "$REPO/runtime/src/decoder.cpp"
+  git_fixture add runtime/src/decoder.cpp
+  printf 'GOOD_FORMAT worktree repair\n' > "$REPO/runtime/src/decoder.cpp"
+  reset_log
+  run_runtime format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "format-changed --check must fail on staged bad formatting behind a repaired worktree"; fi
+  assert_log_contains "BAD_FORMAT staged bytes"
+  assert_eq "BAD_FORMAT staged bytes" "$(git_fixture show :runtime/src/decoder.cpp)"
+  assert_eq "GOOD_FORMAT worktree repair" "$(cat "$REPO/runtime/src/decoder.cpp")"
+  assert_eq 0 "$(log_count 'cmake')" "format-changed must not configure CMake"
+  assert_eq 0 "$(log_count 'clang-tidy')" "format-changed must not run clang-tidy"
+  assert_eq 0 "$(log_count 'python3')" "format-changed must not invoke Python"
+
+  git_fixture add runtime/src/decoder.cpp
+  reset_log
+  run_runtime format-changed --check
+  assert_eq 0 "$RR_CODE" "format-changed --check must pass once the repair is staged: $RR_ERR"
+  assert_log_contains "GOOD_FORMAT worktree repair"
+  reset_fixture_git
+
+  # Ordinary formatting repairs the worktree in place but still checks
+  # the index and never stages the repair.
+  printf 'BAD_FORMAT same bytes\n' > "$REPO/runtime/src/decoder.cpp"
+  git_fixture add runtime/src/decoder.cpp
+  reset_log
+  run_runtime format-changed
+  if [ "$RR_CODE" -eq 0 ]; then fail "plain format-changed must still fail when the staged bytes are badly formatted"; fi
+  assert_eq "GOOD_FORMAT same bytes" "$(cat "$REPO/runtime/src/decoder.cpp")"
+  assert_eq "BAD_FORMAT same bytes" "$(git_fixture show :runtime/src/decoder.cpp)"
+  reset_fixture_git
+
+  # The staged view is checked with the staged .clang-format and the
+  # worktree view with the worktree .clang-format.
+  printf 'STAGED_STYLE\n' > "$REPO/runtime/.clang-format"
+  printf 'STAGED_A bytes\n' > "$REPO/runtime/src/decoder.cpp"
+  git_fixture add runtime/.clang-format runtime/src/decoder.cpp
+  printf 'WORKTREE_STYLE\n' > "$REPO/runtime/.clang-format"
+  printf 'WORKTREE_B bytes\n' > "$REPO/runtime/src/nested/inner.cpp"
+  reset_log
+  run_runtime format-changed --check
+  assert_eq 0 "$RR_CODE" "format-changed --check must pass with well-formed bytes in both views: $RR_ERR"
+  if ! grep -F "STAGED_STYLE" "$LOG" | grep -qF "STAGED_A bytes"; then
+    fail "the staged bytes must be checked with the staged style"
+  fi
+  if ! grep -F "WORKTREE_STYLE" "$LOG" | grep -qF "WORKTREE_B bytes"; then
+    fail "the worktree bytes must be checked with the worktree style"
+  fi
+  reset_fixture_git
+
+  # A .clang-format change in a view checks every owned file in that view.
+  printf 'NEW_POLICY\n' > "$REPO/runtime/.clang-format"
+  reset_log
+  run_runtime format-changed --check
+  assert_eq 0 "$RR_CODE" "a style-only change must check cleanly: $RR_ERR"
+  assert_log_contains "runtime/src/decoder.cpp"
+  assert_log_contains "runtime/src/decoder.hpp"
+  assert_log_contains "runtime/src/nested/inner.cpp"
+  assert_log_contains "runtime/tests/case.cpp"
+  assert_log_contains "runtime/digest_config.h"
+  reset_fixture_git
+
+  # A renamed destination is checked; a deletion alone is classified
+  # relevant but is never a formatting candidate.
+  git_fixture mv runtime/src/decoder.hpp runtime/src/renamed.hpp
+  printf 'BAD_FORMAT renamed bytes\n' > "$REPO/runtime/src/renamed.hpp"
+  reset_log
+  run_runtime format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "a renamed badly formatted destination must fail the check"; fi
+  assert_log_contains "renamed.hpp"
+  assert_log_contains "BAD_FORMAT renamed bytes"
+  reset_fixture_git
+
+  rm -- "$REPO/runtime/src/decoder.hpp"
+  printf '\n-- lua edit\n' >> "$REPO/app/src/example.lua"
+  reset_log
+  run_runtime format-changed --check
+  assert_eq 0 "$RR_CODE" "a deletion-only native change needs no formatter: $RR_ERR"
+  reset_fixture_git
+
+  # Untracked sources are candidates in both modes.
+  printf 'BAD_FORMAT untracked bytes\n' > "$REPO/runtime/tests/new-case.cpp"
+  reset_log
+  run_runtime format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "an untracked badly formatted source must fail the check"; fi
+  assert_log_contains "BAD_FORMAT untracked bytes"
+  reset_log
+  run_runtime format-changed
+  assert_eq 0 "$RR_CODE" "plain format-changed must repair an untracked source: $RR_ERR"
+  assert_eq "GOOD_FORMAT untracked bytes" "$(cat "$REPO/runtime/tests/new-case.cpp")"
+  reset_fixture_git
+
+  # No candidates need no formatter, however wrong the installed one is.
+  printf '\n-- lua edit\n' >> "$REPO/app/src/example.lua"
+  export FAKE_CLANG_FORMAT_VERSION="18.0.0"
+  reset_log
+  run_runtime format-changed --check
+  assert_eq 0 "$RR_CODE" "no formatting candidates must not require the formatter: $RR_ERR"
+  unset FAKE_CLANG_FORMAT_VERSION
+  reset_fixture_git
+
+  # A wrong formatter version fails when candidates exist.
+  printf 'BAD_FORMAT candidate bytes\n' > "$REPO/runtime/src/decoder.cpp"
+  export FAKE_CLANG_FORMAT_VERSION="18.0.0"
+  reset_log
+  run_runtime format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "a wrong clang-format version must fail when candidates require checks"; fi
+  unset FAKE_CLANG_FORMAT_VERSION
+  reset_fixture_git
+
+  # A missing formatter fails only with candidates, under a PATH with no
+  # clang-format at all.
+  local minbin="$TDIR/minbin" candidate_dir current_path_item
+  mkdir -p -- "$minbin"
+  local IFS_old="$IFS"
+  IFS=:
+  for current_path_item in /usr/bin /bin; do
+    local entry
+    for entry in "$current_path_item"/*; do
+      case "$(basename -- "$entry")" in
+        clang-format*|clang-tidy*) ;;
+        *) ln -s -- "$entry" "$minbin/" 2>/dev/null || true ;;
+      esac
+    done
+  done
+  IFS="$IFS_old"
+  if [ -e "$minbin/clang-format" ]; then fail "the minimal PATH must not contain clang-format"; fi
+  printf 'BAD_FORMAT candidate bytes\n' > "$REPO/runtime/src/decoder.cpp"
+  run_runtime_with_path "$minbin" format-changed --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "a missing clang-format must fail when candidates require checks"; fi
+  reset_fixture_git
+  run_runtime_with_path "$minbin" format-changed --check
+  assert_eq 0 "$RR_CODE" "a missing clang-format must not fail with no candidates: $RR_ERR"
+
+  run_runtime format-changed --bogus
+  assert_eq 2 "$RR_CODE" "an unknown format-changed option must be invalid input"
+}
+
+test_format_all_checks_every_owned_file() {
+  setup_test_env "gate-format-all"
+  make_fixture_repo no
+  init_fixture_git
+  write_clang_format_stub
+
+  reset_log
+  run_runtime format-all --check
+  assert_eq 0 "$RR_CODE" "format-all --check must pass on a clean formatted tree: $RR_ERR"
+  assert_log_contains "runtime/src/decoder.cpp"
+  assert_log_contains "runtime/src/decoder.hpp"
+  assert_log_contains "runtime/src/nested/inner.cpp"
+  assert_log_contains "runtime/tests/case.cpp"
+  assert_log_contains "runtime/digest_config.h"
+  assert_eq 0 "$(log_count 'cmake')" "format-all must not configure CMake"
+  assert_eq 0 "$(log_count 'clang-tidy')" "format-all must not run clang-tidy"
+
+  # Committed bad bytes are found even with a completely clean tree, so
+  # format-all cannot be a changed-files-only scan.
+  printf 'BAD_FORMAT committed bytes\n' > "$REPO/runtime/src/nested/inner.cpp"
+  git_fixture add runtime/src/nested/inner.cpp
+  git_fixture commit -qm bad-bytes
+  reset_log
+  run_runtime format-all --check
+  if [ "$RR_CODE" -eq 0 ]; then fail "format-all --check must fail on committed badly formatted bytes"; fi
+  assert_log_contains "BAD_FORMAT committed bytes"
+  assert_log_contains "runtime/src/nested/inner.cpp"
+  run_runtime format-changed --check
+  assert_eq 0 "$RR_CODE" "format-changed on a clean tree has no candidates: $RR_ERR"
+
+  run_runtime format-all
+  assert_eq 2 "$RR_CODE" "format-all without --check must be invalid input"
+  run_runtime format-all --bogus
+  assert_eq 2 "$RR_CODE" "an unknown format-all option must be invalid input"
+}
+
+test_lint_wiring_skips_native_tools_for_lua_only_changes() {
+  setup_test_env "lint-wiring"
+  make_fixture_repo no
+  copy_required "scripts/lint.sh"
+  copy_required "scripts/lib/dev.sh"
+  copy_required "scripts/lib/scope.sh"
+  copy_required "scripts/lib/check-repository.sh"
+  copy_required "scripts/lib/check-invariants.sh"
+  local native_log="$TDIR/native-spies.log" lint_log="$TDIR/lint-tools.log"
+  : > "$native_log"; : > "$lint_log"
+  cat > "$REPO/scripts/lib/repo-setup.sh" <<'REPO_SETUP_STUB_EOF'
+#!/usr/bin/env bash
+printf 'repo-setup\t%s\n' "$*" >> "${PORTEMON_TEST_LINT_LOG:-/dev/null}"
+REPO_SETUP_STUB_EOF
+  cat > "$REPO/scripts/lib/scope.sh" <<'SCOPE_STUB_EOF'
+#!/usr/bin/env bash
+printf 'scope\t%s\n' "$*" >> "${PORTEMON_TEST_LINT_LOG:-/dev/null}"
+printf '%s\n' "app/src/example.lua"
+SCOPE_STUB_EOF
+  cat > "$REPO/scripts/lib/check-repository.sh" <<'CHECK_STUB_EOF'
+#!/usr/bin/env bash
+printf 'check-repository\t%s\n' "$*" >> "${PORTEMON_TEST_LINT_LOG:-/dev/null}"
+CHECK_STUB_EOF
+  cat > "$REPO/scripts/lib/check-invariants.sh" <<'CHECK_STUB_EOF'
+#!/usr/bin/env bash
+printf 'check-invariants\t%s\n' "$*" >> "${PORTEMON_TEST_LINT_LOG:-/dev/null}"
+CHECK_STUB_EOF
+  chmod 755 "$REPO/scripts/lib/repo-setup.sh" "$REPO/scripts/lib/scope.sh" \
+    "$REPO/scripts/lib/check-repository.sh" "$REPO/scripts/lib/check-invariants.sh" \
+    || fail "cannot mark the lint seam stubs executable"
+  local tool
+  for tool in stylua lua-language-server; do
+    cat > "$STUBBIN/$tool" <<TOOL_STUB_EOF
+#!/bin/sh
+printf '$tool\\t%s\\n' "\$*" >> "\${PORTEMON_TEST_LINT_LOG:-/dev/null}"
+exit 0
+TOOL_STUB_EOF
+    chmod 755 "$STUBBIN/$tool" || fail "cannot mark the $tool stub executable"
+  done
+  write_clang_format_stub
+  init_fixture_git
+  LL_OUT=""; LL_ERR=""; LL_CODE=0
+  run_lint_check() {
+    local errfile="$TDIR/lint-stderr.txt"
+    LL_OUT="$(cd "$REPO" && env PATH="$STUBBIN:$ORIG_PATH" HOME="$HOME_DIR" \
+      PORTEMON_RUNTIME_CACHE="$CACHE" PORTEMON_TEST_REPO="$REPO" \
+      PORTEMON_TEST_TOOL_LOG="$native_log" PORTEMON_TEST_LINT_LOG="$lint_log" \
+      bash "$REPO/scripts/lint.sh" --check 2>"$errfile")"
+    LL_CODE=$?
+    LL_ERR="$(cat "$errfile" 2>/dev/null)"
+  }
+  printf '\n-- lua edit\n' >> "$REPO/app/src/example.lua"
+  : > "$native_log"; : > "$lint_log"
+  run_lint_check
+  assert_eq 0 "$LL_CODE" "lint must pass for a Lua-only change: $LL_ERR"
+  assert_contains "$(cat "$lint_log")" "stylua"
+  assert_contains "$(cat "$lint_log")" "lua-language-server"
+  assert_contains "$(cat "$lint_log")" "scope"
+  assert_eq "" "$(cat "$native_log")" "lint must not invoke native tools for a Lua-only change"
+  reset_fixture_git
+  printf '\n// native edit\n' >> "$REPO/runtime/src/decoder.cpp"
+  : > "$native_log"; : > "$lint_log"
+  run_lint_check
+  assert_eq 0 "$LL_CODE" "lint must pass with a formatted native change: $LL_ERR"
+  assert_contains "$(cat "$lint_log")" "stylua"
+  assert_contains "$(cat "$native_log")" "clang-format"
+  reset_fixture_git
+}
+
+test_release_archive_and_pin_round_trip() {
+  setup_test_env "release-round-trip"
+  make_fixture_repo yes
+  assert_release_script_present
+  local key asset
+  key="$(build_key)"; asset="$(build_asset_key)"
+  local flat="$TDIR/release-pairs"
+  mkdir -p -- "$flat"
+
+  local target root outdir
+  while IFS= read -r target; do
+    root="$(make_release_root "$target" "$key" "$asset")"
+    outdir="$TDIR/release-out/$target"
+    reset_log
+    run_release archive --target "$target" --root "$root" --output "$outdir"
+    assert_eq 0 "$RR_CODE" "release archive for $target must succeed: $RR_ERR"
+    assert_file "$outdir/runtime-$target.tar.gz"
+    assert_file "$outdir/runtime-$target.tsv"
+    local expected_meta="$TDIR/expected-$target.tsv"
+    {
+      printf 'schema\t1\n'
+      printf 'input\t%s\n' "$key"
+      printf 'asset\t%s\n' "$asset"
+      printf 'love\t%s\n' "$LOVE_COMMIT_VALUE"
+      printf 'target\t%s\t%s\n' "$target" "$(sha256_of_file "$outdir/runtime-$target.tar.gz")"
+    } > "$expected_meta"
+    if ! diff -u "$expected_meta" "$outdir/runtime-$target.tsv" >/dev/null; then
+      fail "release metadata for $target must be the exact schema/input/asset/love/target rows"
+    fi
+    cp -- "$outdir/runtime-$target.tar.gz" "$outdir/runtime-$target.tsv" "$flat/"
+  done <<EOF
+$ALL_TARGETS_SORTED
+EOF
+
+  # The archive payload carries no install receipt and no test, source,
+  # ROM, or game bytes; executable bits survive extraction.
+  local members
+  members="$(tar -tzf "$flat/runtime-$HOST_TARGET.tar.gz" 2>/dev/null)"
+  if [ -z "$HOST_TARGET" ]; then members="$(tar -tzf "$flat/runtime-linux-x86_64.tar.gz")"; fi
+  case "$members" in
+    *".portemon-runtime"*) fail "a release archive must not contain the install receipt" ;;
+  esac
+  case "$members" in
+    *"new-case"*|*"case.cpp"*|*".nds"*|*"game.love"*) fail "a release archive must not contain test, ROM, or game payload" ;;
+  esac
+  local extract_dir="$TDIR/extract-linux"
+  mkdir -p -- "$extract_dir"
+  tar -xzf "$flat/runtime-linux-x86_64.tar.gz" -C "$extract_dir" || fail "the linux release archive must extract"
+  if [ ! -x "$extract_dir/bin/love" ]; then fail "the linux release archive must preserve the host executable bit"; fi
+  local mac_extract="$TDIR/extract-macos"
+  mkdir -p -- "$mac_extract"
+  tar -xzf "$flat/runtime-macos-universal.tar.gz" -C "$mac_extract" || fail "the macos release archive must extract"
+  if [ ! -L "$mac_extract/love.app/Contents/Frameworks/Test.framework/Versions/Current" ]; then
+    fail "the macos release archive must preserve contained framework symlinks"
+  fi
+
+  local pin_file="$TDIR/canonical.tsv"
+  run_release pin --version 1 --input "$flat" --output "$pin_file"
+  assert_eq 0 "$RR_CODE" "release pin assembly must succeed for a complete set: $RR_ERR"
+  assert_file "$pin_file"
+  source_validator runtime_validate_pin "$pin_file"
+  assert_eq 0 "$VAL_CODE" "the assembled pin must validate through the runtime parser: $VAL_ERR"
+  local expected_pin="$TDIR/expected-pin.tsv"
+  {
+    printf 'schema\t1\n'
+    printf 'release\truntime-v1\n'
+    printf 'input\t%s\n' "$key"
+    printf 'asset\t%s\n' "$asset"
+    printf 'love\t%s\n' "$LOVE_COMMIT_VALUE"
+  } > "$expected_pin"
+  local pin_target
+  while IFS= read -r pin_target; do
+    printf 'target\t%s\t%s\n' "$pin_target" "$(sha256_of_file "$flat/runtime-$pin_target.tar.gz")" >> "$expected_pin"
+  done <<EOF
+$ALL_TARGETS_SORTED
+EOF
+  if ! diff -u "$expected_pin" "$pin_file" >/dev/null; then
+    fail "the assembled pin must be the exact canonical declaration with sorted targets"
+  fi
+
+  # The assembled pin and archives install through the ordinary resolver,
+  # and proposing the pin never changes the native key.
+  cp -- "$flat"/runtime-*.tar.gz "$ARCHIVE_DIR/"
+  cp -- "$pin_file" "$REPO/runtime/canonical.tsv"
+  assert_eq "$key" "$(build_key)" "a pin-only promotion must leave the native key unchanged"
+  if [ -n "$HOST_TARGET" ]; then
+    export FAKE_PROBE_INPUT="$key" FAKE_PROBE_ASSET="$asset" FAKE_PROBE_LOVE="$LOVE_COMMIT_VALUE" FAKE_PROBE_TARGET="$HOST_TARGET"
+    reset_log
+    run_runtime ensure --target "$HOST_TARGET"
+    assert_eq 0 "$RR_CODE" "the assembled canonical set must install through ensure: $RR_ERR"
+    assert_eq 0 "$(log_count 'runtime_build')" "the assembled canonical set must not trigger a source build"
+    unset FAKE_PROBE_INPUT FAKE_PROBE_ASSET FAKE_PROBE_LOVE FAKE_PROBE_TARGET
+  fi
+}
+
+test_release_archive_and_pin_fail_closed() {
+  setup_test_env "release-fail-closed"
+  make_fixture_repo yes
+  assert_release_script_present
+  local key asset
+  key="$(build_key)"; asset="$(build_asset_key)"
+  local flat="$TDIR/release-pairs"
+  mkdir -p -- "$flat"
+  local target root outdir
+  while IFS= read -r target; do
+    root="$(make_release_root "$target" "$key" "$asset")"
+    outdir="$TDIR/release-out/$target"
+    run_release archive --target "$target" --root "$root" --output "$outdir"
+    assert_eq 0 "$RR_CODE" "release archive for $target must succeed: $RR_ERR"
+    cp -- "$outdir/runtime-$target.tar.gz" "$outdir/runtime-$target.tsv" "$flat/"
+  done <<EOF
+$ALL_TARGETS_SORTED
+EOF
+
+  pin_must_fail() {
+    local label="$1"
+    local pin_out="$TDIR/rejected-pin.tsv"
+    rm -f -- "$pin_out"
+    run_release pin --version 1 --input "$flat" --output "$pin_out"
+    if [ "$RR_CODE" -eq 0 ]; then fail "pin assembly must reject: $label"; fi
+    assert_no_file "$pin_out"
+  }
+
+  archive_must_fail() {
+    local label="$1" bad_root="$2" bad_target="$3"
+    local bad_out="$TDIR/release-bad-out"
+    rm -rf -- "$bad_out"
+    mkdir -p -- "$bad_out"
+    run_release archive --target "$bad_target" --root "$bad_root" --output "$bad_out"
+    if [ "$RR_CODE" -eq 0 ]; then fail "release archive must reject: $label"; fi
+    assert_no_file "$bad_out/runtime-$bad_target.tar.gz"
+    assert_no_file "$bad_out/runtime-$bad_target.tsv"
+  }
+
+  # Archive-side rejections.
+  local wrong_key_root="$TDIR/release-roots/wrong-key"
+  mkdir -p -- "$wrong_key_root"
+  write_layout "$wrong_key_root" "linux-x86_64" "0000000000000000000000000000000000000000000000000000000000000000" "$asset" "$LOVE_COMMIT_VALUE"
+  write_receipt "$wrong_key_root" "0000000000000000000000000000000000000000000000000000000000000000" "$asset" "$LOVE_COMMIT_VALUE" "linux-x86_64" "local" ""
+  archive_must_fail "a receipt for another native key" "$wrong_key_root" "linux-x86_64"
+
+  local incomplete_root="$TDIR/release-roots/incomplete"
+  mkdir -p -- "$incomplete_root"
+  write_layout "$incomplete_root" "linux-x86_64" "$key" "$asset" "$LOVE_COMMIT_VALUE"
+  rm -- "$incomplete_root/lib/liblove.so"
+  write_receipt "$incomplete_root" "$key" "$asset" "$LOVE_COMMIT_VALUE" "linux-x86_64" "local" ""
+  archive_must_fail "an incomplete layout" "$incomplete_root" "linux-x86_64"
+
+  local escaping_root="$TDIR/release-roots/escaping"
+  mkdir -p -- "$escaping_root"
+  write_layout "$escaping_root" "linux-x86_64" "$key" "$asset" "$LOVE_COMMIT_VALUE"
+  ln -s ../../outside "$escaping_root/escape-link"
+  write_receipt "$escaping_root" "$key" "$asset" "$LOVE_COMMIT_VALUE" "linux-x86_64" "local" ""
+  archive_must_fail "an escaping symlink" "$escaping_root" "linux-x86_64"
+
+  # Archive output is fresh-only: a second run into the same directory
+  # must fail without replacing the first archive bytes.
+  local first_sha
+  first_sha="$(sha256_of_file "$flat/runtime-linux-x86_64.tar.gz")"
+  run_release archive --target linux-x86_64 --root "$(make_release_root linux-x86_64 "$key" "$asset")" --output "$flat"
+  if [ "$RR_CODE" -eq 0 ]; then fail "release archive must refuse a non-fresh output directory"; fi
+  assert_eq "$first_sha" "$(sha256_of_file "$flat/runtime-linux-x86_64.tar.gz")"
+
+  # Pin-side rejections on mutated copies of the valid flat set.
+  local saved="$TDIR/release-pairs-valid"
+  cp -R -- "$flat" "$saved"
+
+  rm -- "$flat/runtime-android-x86_64.tar.gz" "$flat/runtime-android-x86_64.tsv"
+  pin_must_fail "a missing target pair"
+  rm -rf -- "$flat"; cp -R -- "$saved" "$flat"
+
+  printf 'extra\n' > "$flat/unexpected.txt"
+  pin_must_fail "an extra file in the flat set"
+  rm -- "$flat/unexpected.txt"
+
+  cp -- "$flat/runtime-linux-x86_64.tar.gz" "$flat/runtime-linux-x86_64-copy.tar.gz"
+  cp -- "$flat/runtime-linux-x86_64.tsv" "$flat/runtime-linux-x86_64-copy.tsv"
+  pin_must_fail "a duplicate target pair"
+  rm -f -- "$flat/runtime-linux-x86_64-copy.tar.gz" "$flat/runtime-linux-x86_64-copy.tsv"
+
+  printf 'corrupt' >> "$flat/runtime-linux-x86_64.tar.gz"
+  pin_must_fail "an archive whose bytes do not match its metadata hash"
+  rm -rf -- "$flat"; cp -R -- "$saved" "$flat"
+
+  awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "input" { $2 = "0000000000000000000000000000000000000000000000000000000000000000" } { print }' "$saved/runtime-windows-x86_64.tsv" > "$flat/runtime-windows-x86_64.tsv"
+  pin_must_fail "a mixed source identity across targets"
+  rm -rf -- "$flat"; cp -R -- "$saved" "$flat"
+
+  awk -F '\t' '$1 != "love"' "$saved/runtime-ios-arm64.tsv" > "$flat/runtime-ios-arm64.tsv"
+  pin_must_fail "a metadata file missing its love row"
+  rm -rf -- "$flat"; cp -R -- "$saved" "$flat"
+
+  awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "asset" { $2 = "1111111111111111111111111111111111111111111111111111111111111111" } { print }' "$saved/runtime-macos-universal.tsv" > "$flat/runtime-macos-universal.tsv"
+  pin_must_fail "a mixed asset-contract identity across targets"
+  rm -rf -- "$flat"; cp -R -- "$saved" "$flat"
+
+  local bad_pin_out="$TDIR/rejected-pin.tsv"
+  local bad_version
+  for bad_version in 0 01 abc ""; do
+    rm -f -- "$bad_pin_out"
+    if [ -n "$bad_version" ]; then
+      run_release pin --version "$bad_version" --input "$flat" --output "$bad_pin_out"
+    else
+      run_release pin --input "$flat" --output "$bad_pin_out"
+    fi
+    if [ "$RR_CODE" -eq 0 ]; then fail "pin assembly must reject version [$bad_version]"; fi
+    assert_no_file "$bad_pin_out"
+  done
+
+  run_release archive --target bogus-target --root "$saved" --output "$TDIR/release-bad-out"
+  assert_eq 2 "$RR_CODE" "an unknown archive target must be invalid input"
+  run_release frobnicate
+  assert_eq 2 "$RR_CODE" "an unknown release command must be invalid input"
+
+  # No rejected assembly may have touched the checked-in declaration.
+  assert_eq "$(printf 'schema\t1\nrelease\tnone\n')" "$(cat "$REPO/runtime/canonical.tsv")"
+}
+
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
@@ -1493,7 +2261,13 @@ test_canonical_concurrent_install_one_download
 test_mobile_and_macos_canonical_without_execution
 test_cli_invalid_inputs
 test_launcher_entrypoints
-test_source_archive_without_git_and_timestamps"
+test_source_archive_without_git_and_timestamps
+test_changes_classifies_local_and_committed_gates
+test_format_changed_staged_and_worktree_views
+test_format_all_checks_every_owned_file
+test_lint_wiring_skips_native_tools_for_lua_only_changes
+test_release_archive_and_pin_round_trip
+test_release_archive_and_pin_fail_closed"
 
 main() {
   local pass=0 fail_count=0 skip_count=0

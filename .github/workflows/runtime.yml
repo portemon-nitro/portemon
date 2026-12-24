@@ -1,20 +1,77 @@
 name: Native runtime
 
+# Manual canonical runtime release only. Dispatch from the default
+# branch with a positive integer version: every job builds its targets
+# from the exact workflow commit, the platform jobs archive the nine
+# verified installations through the release assembler, and the final
+# job merges one complete same-identity set into the proposed pin and
+# creates a draft prerelease. Publishing that draft and committing
+# runtime/canonical.tsv are deliberate human steps after the run.
+
 on:
-  push:
-  pull_request:
-  workflow_call:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Canonical runtime version (positive integer, e.g. 1)
+        required: true
+        type: string
+
+concurrency:
+  group: runtime-release
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  linux:
+  preflight:
     runs-on: ubuntu-22.04
-    timeout-minutes: 50
+    timeout-minutes: 10
+    permissions:
+      contents: read
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Validate version and release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "$VERSION" in
+            ""|*[!0-9]*|0*)
+              echo "runtime version must be a positive decimal integer: $VERSION" >&2
+              exit 1
+              ;;
+          esac
+          tag="runtime-v$VERSION"
+          set +e
+          gh_out="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1)"
+          gh_status=$?
+          set -e
+          if [ "$gh_status" -eq 0 ]; then
+            echo "runtime release already exists: $tag" >&2
+            exit 1
+          fi
+          case "$gh_out" in
+            *"not found"*|*"Not Found"*) ;;
+            *) echo "could not check for existing runtime release $tag: $gh_out" >&2; exit 1 ;;
+          esac
+          echo "runtime-v$VERSION will be built from $GITHUB_SHA"
+
+  linux:
+    needs: preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
 
       - uses: KyleMayes/install-llvm-action@v2
         with:
@@ -24,7 +81,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build pkg-config python3 \
+            cmake ninja-build pkg-config zlib1g-dev \
             libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
             libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
             libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
@@ -40,19 +97,42 @@ jobs:
       - name: Run native host contracts with sanitizers
         run: bash scripts/runtime.sh test --sanitizers
 
-      - name: Build and probe the Linux release host
-        run: bash scripts/runtime.sh build --target linux-x86_64
+      - name: Build the Linux runtime from source
+        run: |
+          root="$(bash scripts/runtime.sh build --target linux-x86_64)"
+          echo "RUNTIME_ROOT=$root" >> "$GITHUB_ENV"
+
+      - name: Run the Lua suite on the verified host
+        run: scripts/test.sh
+
+      - name: Run runner self-tests on the verified host
+        run: scripts/test.sh --self-test
+
+      - name: Archive the Linux runtime
+        run: |
+          mkdir -p release-assets/linux-x86_64
+          bash scripts/lib/runtime-release.sh archive --target linux-x86_64 --root "$RUNTIME_ROOT" --output release-assets/linux-x86_64
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: runtime-linux-x86_64
+          path: |
+            release-assets/linux-x86_64/runtime-linux-x86_64.tar.gz
+            release-assets/linux-x86_64/runtime-linux-x86_64.tsv
+          if-no-files-found: error
+          retention-days: 2
 
   windows:
+    needs: preflight
     runs-on: windows-2022
     timeout-minutes: 50
+    permissions:
+      contents: read
 
     steps:
       - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          ref: ${{ github.sha }}
 
       - name: Enter the Visual Studio x64 toolchain
         shell: pwsh
@@ -66,47 +146,134 @@ jobs:
           }
           if (-not (Get-Command cl -ErrorAction SilentlyContinue)) { throw "MSVC x64 compiler is not on PATH" }
 
-      - name: Build, install and probe the Windows runtime
+      - name: Build the Windows runtime from source
         shell: pwsh
-        run: bash scripts/runtime.sh build --target windows-x86_64
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw "Visual Studio with the VC x64 tools was not found" }
+          $vcvars = Join-Path $installation "VC\Auxiliary\Build\vcvars64.bat"
+          & cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2]) }
+          }
+          $root = bash scripts/runtime.sh build --target windows-x86_64
+          if ($LASTEXITCODE -ne 0) { throw "Windows runtime build failed" }
+          "RUNTIME_ROOT=$root" >> $env:GITHUB_ENV
+
+      - name: Archive the Windows runtime
+        shell: bash
+        run: |
+          mkdir -p release-assets/windows-x86_64
+          bash scripts/lib/runtime-release.sh archive --target windows-x86_64 --root "$RUNTIME_ROOT" --output release-assets/windows-x86_64
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: runtime-windows-x86_64
+          path: |
+            release-assets/windows-x86_64/runtime-windows-x86_64.tar.gz
+            release-assets/windows-x86_64/runtime-windows-x86_64.tsv
+          if-no-files-found: error
+          retention-days: 2
 
   apple:
+    needs: preflight
     runs-on: macos-15
     timeout-minutes: 90
+    permissions:
+      contents: read
 
     steps:
       - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          ref: ${{ github.sha }}
 
-      - uses: KyleMayes/install-llvm-action@v2
+      - name: Build the macOS runtime from source
+        run: |
+          root="$(bash scripts/runtime.sh build --target macos-universal)"
+          echo "RUNTIME_ROOT=$root" >> "$GITHUB_ENV"
+
+      - name: Archive the macOS runtime
+        run: |
+          mkdir -p release-assets/macos-universal
+          bash scripts/lib/runtime-release.sh archive --target macos-universal --root "$RUNTIME_ROOT" --output release-assets/macos-universal
+
+      - uses: actions/upload-artifact@v6
         with:
-          version: 20.1.8
+          name: runtime-macos-universal
+          path: |
+            release-assets/macos-universal/runtime-macos-universal.tar.gz
+            release-assets/macos-universal/runtime-macos-universal.tsv
+          if-no-files-found: error
+          retention-days: 2
 
-      - name: Build and install the macOS universal runtime archive
-        run: bash scripts/runtime.sh build --target macos-universal
+      - name: Build the iOS device runtime from source
+        run: |
+          root="$(bash scripts/runtime.sh build --target ios-arm64)"
+          echo "RUNTIME_ROOT=$root" >> "$GITHUB_ENV"
 
-      - name: Build and install the iOS device runtime archive
-        run: bash scripts/runtime.sh build --target ios-arm64
+      - name: Archive the iOS device runtime
+        run: |
+          mkdir -p release-assets/ios-arm64
+          bash scripts/lib/runtime-release.sh archive --target ios-arm64 --root "$RUNTIME_ROOT" --output release-assets/ios-arm64
 
-      - name: Build and install the iOS arm64 simulator runtime archive
-        run: bash scripts/runtime.sh build --target ios-simulator-arm64
+      - uses: actions/upload-artifact@v6
+        with:
+          name: runtime-ios-arm64
+          path: |
+            release-assets/ios-arm64/runtime-ios-arm64.tar.gz
+            release-assets/ios-arm64/runtime-ios-arm64.tsv
+          if-no-files-found: error
+          retention-days: 2
 
-      - name: Build and install the iOS x86_64 simulator runtime archive
-        run: bash scripts/runtime.sh build --target ios-simulator-x86_64
+      - name: Build the iOS arm64 simulator runtime from source
+        run: |
+          root="$(bash scripts/runtime.sh build --target ios-simulator-arm64)"
+          echo "RUNTIME_ROOT=$root" >> "$GITHUB_ENV"
+
+      - name: Archive the iOS arm64 simulator runtime
+        run: |
+          mkdir -p release-assets/ios-simulator-arm64
+          bash scripts/lib/runtime-release.sh archive --target ios-simulator-arm64 --root "$RUNTIME_ROOT" --output release-assets/ios-simulator-arm64
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: runtime-ios-simulator-arm64
+          path: |
+            release-assets/ios-simulator-arm64/runtime-ios-simulator-arm64.tar.gz
+            release-assets/ios-simulator-arm64/runtime-ios-simulator-arm64.tsv
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Build the iOS x86_64 simulator runtime from source
+        run: |
+          root="$(bash scripts/runtime.sh build --target ios-simulator-x86_64)"
+          echo "RUNTIME_ROOT=$root" >> "$GITHUB_ENV"
+
+      - name: Archive the iOS x86_64 simulator runtime
+        run: |
+          mkdir -p release-assets/ios-simulator-x86_64
+          bash scripts/lib/runtime-release.sh archive --target ios-simulator-x86_64 --root "$RUNTIME_ROOT" --output release-assets/ios-simulator-x86_64
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: runtime-ios-simulator-x86_64
+          path: |
+            release-assets/ios-simulator-x86_64/runtime-ios-simulator-x86_64.tar.gz
+            release-assets/ios-simulator-x86_64/runtime-ios-simulator-x86_64.tsv
+          if-no-files-found: error
+          retention-days: 2
 
   android:
+    needs: preflight
     runs-on: ubuntu-22.04
     timeout-minutes: 70
+    permissions:
+      contents: read
 
     steps:
       - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          ref: ${{ github.sha }}
 
       - uses: android-actions/setup-android@v3
         with:
@@ -115,11 +282,119 @@ jobs:
       - name: Set the pinned Android NDK
         run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
-      - name: Build and install the Android armv7 runtime archive
-        run: bash scripts/runtime.sh build --target android-armeabi-v7a
+      - name: Build the Android armv7 runtime from source
+        run: |
+          root="$(bash scripts/runtime.sh build --target android-armeabi-v7a)"
+          echo "RUNTIME_ROOT=$root" >> "$GITHUB_ENV"
 
-      - name: Build and install the Android arm64 runtime archive
-        run: bash scripts/runtime.sh build --target android-arm64-v8a
+      - name: Archive the Android armv7 runtime
+        run: |
+          mkdir -p release-assets/android-armeabi-v7a
+          bash scripts/lib/runtime-release.sh archive --target android-armeabi-v7a --root "$RUNTIME_ROOT" --output release-assets/android-armeabi-v7a
 
-      - name: Build and install the Android x86_64 runtime archive
-        run: bash scripts/runtime.sh build --target android-x86_64
+      - uses: actions/upload-artifact@v6
+        with:
+          name: runtime-android-armeabi-v7a
+          path: |
+            release-assets/android-armeabi-v7a/runtime-android-armeabi-v7a.tar.gz
+            release-assets/android-armeabi-v7a/runtime-android-armeabi-v7a.tsv
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Build the Android arm64 runtime from source
+        run: |
+          root="$(bash scripts/runtime.sh build --target android-arm64-v8a)"
+          echo "RUNTIME_ROOT=$root" >> "$GITHUB_ENV"
+
+      - name: Archive the Android arm64 runtime
+        run: |
+          mkdir -p release-assets/android-arm64-v8a
+          bash scripts/lib/runtime-release.sh archive --target android-arm64-v8a --root "$RUNTIME_ROOT" --output release-assets/android-arm64-v8a
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: runtime-android-arm64-v8a
+          path: |
+            release-assets/android-arm64-v8a/runtime-android-arm64-v8a.tar.gz
+            release-assets/android-arm64-v8a/runtime-android-arm64-v8a.tsv
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Build the Android x86_64 runtime from source
+        run: |
+          root="$(bash scripts/runtime.sh build --target android-x86_64)"
+          echo "RUNTIME_ROOT=$root" >> "$GITHUB_ENV"
+
+      - name: Archive the Android x86_64 runtime
+        run: |
+          mkdir -p release-assets/android-x86_64
+          bash scripts/lib/runtime-release.sh archive --target android-x86_64 --root "$RUNTIME_ROOT" --output release-assets/android-x86_64
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: runtime-android-x86_64
+          path: |
+            release-assets/android-x86_64/runtime-android-x86_64.tar.gz
+            release-assets/android-x86_64/runtime-android-x86_64.tsv
+          if-no-files-found: error
+          retention-days: 2
+
+  release:
+    needs: [preflight, linux, windows, apple, android]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Download the nine runtime artifacts
+        uses: actions/download-artifact@v6
+        with:
+          pattern: runtime-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Assemble and validate the canonical pin
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/lib/runtime-release.sh pin --version "$VERSION" --input release-assets --output canonical.tsv
+
+      - name: Recheck the release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          tag="runtime-v$VERSION"
+          set +e
+          gh_out="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1)"
+          gh_status=$?
+          set -e
+          if [ "$gh_status" -eq 0 ]; then
+            echo "runtime release already exists: $tag" >&2
+            exit 1
+          fi
+          case "$gh_out" in
+            *"not found"*|*"Not Found"*) ;;
+            *) echo "could not check for existing runtime release $tag: $gh_out" >&2; exit 1 ;;
+          esac
+
+      - name: Create the draft runtime prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "runtime-v$VERSION" --repo "$GITHUB_REPOSITORY" --target ${{ github.sha }} --title "Portemon runtime v$VERSION" \
+            --draft --prerelease --latest=false \
+            canonical.tsv release-assets/runtime-*.tar.gz
+
+      - name: Report the promotion steps
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          echo "Draft runtime-v$VERSION created from $GITHUB_SHA with canonical.tsv and nine runtime archives."
+          echo "To promote: review the draft, publish it, verify the published canonical.tsv and archive digests,"
+          echo "then commit that exact canonical.tsv. The pin alone does not change the native key."

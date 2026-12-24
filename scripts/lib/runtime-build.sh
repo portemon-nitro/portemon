@@ -1274,8 +1274,8 @@ runtime_build() {
     printf 'usage: runtime_build TARGET PROFILE KEY ASSET\n' >&2
     return 2
   fi
-  if command -v _runtime_is_known_target >/dev/null 2>&1; then
-    _runtime_is_known_target "$target" || { printf 'unknown runtime target: %s\n' "$target" >&2; return 2; }
+  if command -v runtime_is_known_target >/dev/null 2>&1; then
+    runtime_is_known_target "$target" || { printf 'unknown runtime target: %s\n' "$target" >&2; return 2; }
   else
     case "$target" in
       linux-x86_64|windows-x86_64|macos-universal|ios-arm64|ios-simulator-arm64|ios-simulator-x86_64|android-armeabi-v7a|android-arm64-v8a|android-x86_64) ;;

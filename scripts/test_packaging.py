@@ -52,6 +52,19 @@ MACOS_BUILDER = REPO_ROOT / "scripts" / "build_macos.sh"
 IOS_BUILDER = REPO_ROOT / "scripts" / "build_ios.sh"
 IOS_SMOKE_DRIVER = REPO_ROOT / "scripts" / "packaging" / "ios" / "smoke.sh"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
+RUNTIME_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "runtime.yml"
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+RUNTIME_TARGETS = (
+    "android-arm64-v8a",
+    "android-armeabi-v7a",
+    "android-x86_64",
+    "ios-arm64",
+    "ios-simulator-arm64",
+    "ios-simulator-x86_64",
+    "linux-x86_64",
+    "macos-universal",
+    "windows-x86_64",
+)
 MACOS_JIT_PROBE_MARKER = "MACOS_JIT_SMOKE_OK"
 RELEASE_VERSION = "0.1.0-alpha.1"
 RUNTIME_INPUT_DIGEST = "1" * 64
@@ -1728,6 +1741,30 @@ class ReleaseVersionContractTest(unittest.TestCase):
                     self.assertIn("version code", result.stderr + result.stdout)
                     self.assertEqual(output.read_bytes(), b"previous validated APK\n")
 
+    def test_native_runtime_tag_never_blocks_product_version_order(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "scripts" / "packaging"))
+        try:
+            import check_release_order
+        finally:
+            sys.path.remove(str(REPO_ROOT / "scripts" / "packaging"))
+        self.assertEqual(
+            check_release_order.main(["--version", "0.2.0", "--tag", "runtime-v9", "--tag", "v0.1.0"]),
+            0,
+            "a native runtime release tag must never block a product release",
+        )
+        self.assertEqual(
+            check_release_order.main(
+                ["--version", "0.2.0-alpha.1", "--tag", "runtime-v9", "--tag", "v0.1.0"]
+            ),
+            0,
+        )
+        self.assertEqual(check_release_order.blocking_tags("0.2.0", ["runtime-v9"]), [])
+        self.assertNotEqual(
+            check_release_order.main(["--version", "0.2.0", "--tag", "runtime-v9", "--tag", "v0.2.0"]),
+            0,
+            "an actual product tag at the same precedence still blocks",
+        )
+
 
 class MacosMetadataContractTest(unittest.TestCase):
     def test_builder_metadata_sets_and_verifies_the_renamed_product_executable(self) -> None:
@@ -3091,6 +3128,187 @@ class IosReleaseContractTest(unittest.TestCase):
         if shutil.which("xcrun") is None:
             self.skipTest("unverified native iOS gate: required simulator tool is missing: xcrun")
         self.assertTrue(IOS_SMOKE_DRIVER.is_file(), "the simulator smoke driver must exist beside the builder")
+
+
+def workflow_trigger_section(text: str) -> str:
+    match = re.search(r"(?ms)^on:\n(.*?)(?=^permissions:|^jobs:)", text)
+    assert match is not None, "workflow has no trigger section"
+    return match.group(1)
+
+
+class RuntimeReleaseWorkflowContractTest(unittest.TestCase):
+    def test_runtime_workflow_is_manual_only_from_a_fixed_snapshot(self) -> None:
+        text = RUNTIME_WORKFLOW.read_text()
+        triggers = workflow_trigger_section(text)
+        self.assertIn("workflow_dispatch", triggers)
+        for forbidden in ("push", "pull_request", "workflow_call", "schedule"):
+            with self.subTest(trigger=forbidden):
+                self.assertIsNone(
+                    re.search(rf"(?m)^\s+{forbidden}:\s*$", triggers),
+                    f"the native runtime workflow must never run on {forbidden}",
+                )
+        self.assertIsNotNone(
+            re.search(r"(?m)^\s+version:\s*$", triggers), "manual dispatch needs a version input"
+        )
+        following = triggers.split("version:", 1)[1]
+        self.assertIn("required: true", following[:400])
+        self.assertIn("runtime-v", text, "the release tag is the fixed runtime-vN form")
+        self.assertIn("cancel-in-progress: false", text)
+        sections = workflow_job_sections(text)
+        writers = [name for name, body in sections.items() if "contents: write" in body]
+        self.assertEqual(len(writers), 1, "only the final draft job may write repository contents")
+        for name, body in sections.items():
+            if name == writers[0]:
+                continue
+            with self.subTest(job=name):
+                self.assertNotIn("contents: write", body)
+        checkout_jobs = [name for name, body in sections.items() if "actions/checkout" in body]
+        self.assertGreaterEqual(len(checkout_jobs), 4)
+        for name in checkout_jobs:
+            with self.subTest(job=name):
+                self.assertIsNotNone(
+                    re.search(r"ref:\s*\$\{\{\s*github\.sha\s*\}\}", sections[name]),
+                    "every job must check out the exact workflow snapshot",
+                )
+
+    def test_runtime_workflow_builds_archives_and_drafts_all_nine_targets(self) -> None:
+        text = RUNTIME_WORKFLOW.read_text()
+        sections = workflow_job_sections(text)
+        build_jobs = {
+            name
+            for name, body in sections.items()
+            if re.search(r"runtime\.sh[^\n]*\bbuild\b", body)
+        }
+        self.assertGreaterEqual(len(build_jobs), 4, "the platform build jobs must be retained")
+        for target in RUNTIME_TARGETS:
+            with self.subTest(target=target):
+                self.assertIsNotNone(
+                    re.search(rf"runtime\.sh[^\n]*build[^\n]*--target\s+{re.escape(target)}\b", text),
+                    f"{target} must be source-built from the exact snapshot",
+                )
+                self.assertIsNotNone(
+                    re.search(rf"runtime-release\.sh[^\n]*archive[^\n]*--target\s+{re.escape(target)}\b", text),
+                    f"{target} must be archived through the release assembler",
+                )
+        self.assertGreaterEqual(text.count("if-no-files-found: error"), len(RUNTIME_TARGETS))
+        self.assertIn("upload-artifact", text)
+        linux = next(
+            body for body in sections.values() if re.search(r"build[^\n]*--target\s+linux-x86_64\b", body)
+        )
+        for required in ("runtime.sh check", "runtime.sh test --sanitizers", "scripts/test.sh"):
+            with self.subTest(command=required):
+                self.assertIn(required, linux)
+        final_name, final = next(
+            (name, body) for name, body in sections.items() if "gh release create" in body
+        )
+        self.assertIn("download-artifact", final)
+        self.assertLess(final.index("runtime-release.sh"), final.index("gh release create"))
+        for name in build_jobs - {final_name}:
+            with self.subTest(needed=name):
+                self.assertIn(name, final, "the final job needs every successful build job")
+        create = final[final.index("gh release create") :]
+        for required in ("--draft", "--prerelease", "--latest=false", "runtime-v"):
+            with self.subTest(flag=required):
+                self.assertIn(required, create)
+        self.assertIsNotNone(re.search(r"--target\s+\$\{\{\s*github\.sha\s*\}\}", create))
+        self.assertNotIn("--clobber", text)
+        self.assertIsNone(re.search(r"(?<![\w-])--latest(?!\s*=\s*false)", create))
+
+    def test_ci_classifies_committed_changes_before_native_setup(self) -> None:
+        text = CI_WORKFLOW.read_text()
+        triggers = workflow_trigger_section(text)
+        for retained in ("push", "pull_request", "workflow_call"):
+            with self.subTest(trigger=retained):
+                self.assertIsNotNone(re.search(rf"(?m)^\s+{retained}:\s*$", triggers))
+        sections = workflow_job_sections(text)
+        static = sections["static"]
+        self.assertIn("scripts/runtime_test.sh", static)
+        self.assertIn("scripts/lint.sh", static)
+        test = sections["test"]
+        self.assertIn("runtime.sh changes", test)
+        self.assertIn("needs-build", test)
+        self.assertIn("pull_request.base.sha", test)
+        self.assertIn("github.event.before", test)
+        self.assertIsNotNone(
+            re.search(r"(?m)^\s+if:.*(needs-build|source_required|native_required|changes|steps\.)", test),
+            "pinned LLVM and native build setup must be conditional",
+        )
+        self.assertIn("install-llvm", test)
+        for required in ("runtime.sh check", "runtime.sh test --sanitizers", "build --target linux-x86_64"):
+            with self.subTest(command=required):
+                self.assertIn(required, test)
+        self.assertIn("scripts/test.sh", test)
+        self.assertIn("--self-test", test)
+        timeout = re.search(r"timeout-minutes:\s*(\d+)", test)
+        self.assertIsNotNone(timeout, "the combined test job needs an explicit timeout")
+        assert timeout is not None
+        self.assertLessEqual(int(timeout.group(1)), 90)
+        self.assertNotIn("continue-on-error", text)
+
+    def test_product_release_stays_independent_of_runtime_publication(self) -> None:
+        text = RELEASE_WORKFLOW.read_text()
+        triggers = workflow_trigger_section(text)
+        self.assertIn("workflow_dispatch", triggers)
+        self.assertIn("apple_only", triggers)
+        sections = workflow_job_sections(text)
+        for name in ("tests", "payload"):
+            with self.subTest(job=name):
+                self.assertIn(name, sections)
+        self.assertIn("pack_love.py", sections["payload"])
+        self.assertIn("needs-build", text, "product jobs install source-build prerequisites conditionally")
+        self.assertNotIn("runtime-release.sh", text)
+        self.assertNotIn("runtime-v", text)
+
+    def test_product_linux_source_dependencies_are_conditional_on_source_build(self) -> None:
+        sections = workflow_job_sections(RELEASE_WORKFLOW.read_text())
+        linux = sections["linux"]
+        marker = "- name: Install native build dependencies"
+        self.assertIn(marker, linux, "the Linux job must install native build dependencies")
+        step = linux.split(marker, 1)[1].split("\n      - ", 1)[0]
+        self.assertIn(
+            "if: ${{ steps.needs-build.outputs.source_required == 'true' }}",
+            step,
+            "native build dependencies install only when a source build is required",
+        )
+        for required in (
+            "ninja-build",
+            "zlib1g-dev",
+            "libasound2-dev",
+            "libfreetype-dev",
+            "libopenal-dev",
+            "libpulse-dev",
+            "libvorbis-dev",
+            "libx11-dev",
+        ):
+            with self.subTest(package=required):
+                self.assertIn(required, step)
+
+    def test_lint_runs_conditional_native_formatting(self) -> None:
+        lint = (REPO_ROOT / "scripts" / "lint.sh").read_text()
+        self.assertIn("runtime.sh", lint)
+        classify = lint.index("changes")
+        format_at = lint.index("format-changed")
+        self.assertLess(classify, format_at, "classification runs before any native formatting")
+        self.assertIn("failures=1", lint[format_at : format_at + 600])
+
+    def test_guidance_and_container_match_the_runtime_workflow(self) -> None:
+        guides = (
+            REPO_ROOT / "AGENTS.md",
+            REPO_ROOT / "runtime" / "AGENTS.md",
+            REPO_ROOT / "tests" / "AGENTS.md",
+        )
+        combined = ""
+        for guide in guides:
+            with self.subTest(guide=str(guide)):
+                text = guide.read_text()
+                combined += text
+                self.assertNotIn("runtime.py", text, "guidance must not require the Python runtime command")
+                self.assertIn("runtime.sh", text)
+        self.assertIn("canonical", combined)
+        container = (REPO_ROOT / "Containerfile").read_text()
+        self.assertNotIn("bartbes", container)
+        self.assertIsNone(re.search(r"(?m)^\s+love\s*\\\s*$", container), "stock love must not be installed")
+        self.assertIn("SDL_VIDEODRIVER=offscreen", container)
 
 
 class RuntimeScriptContractTest(unittest.TestCase):

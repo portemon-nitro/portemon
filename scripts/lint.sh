@@ -76,6 +76,21 @@ scripts/lib/check-invariants.sh || failures=1
 # re-staging must still fail here so lint and the hook agree.
 scripts/lib/check-invariants.sh --cached || failures=1
 
+# Native formatting is conditional on a cheap Git path classification:
+# with no relevant native change, no native tool is invoked at all.
+native_changes_status=0
+bash scripts/runtime.sh changes || native_changes_status=$?
+if [ "$native_changes_status" -eq 0 ]; then
+  if [ "${STYLUA_ARGS[*]-}" = "" ]; then
+    bash scripts/runtime.sh format-changed || failures=1
+  else
+    bash scripts/runtime.sh format-changed --check || failures=1
+  fi
+elif [ "$native_changes_status" -ne 1 ]; then
+  echo "lint: native change classification failed" >&2
+  failures=1
+fi
+
 # Reject references to the planning spec ("tmp/spec", "spec section N",
 # "Workstream N", "milestone N", "slice N", "WS N"), planning language
 # ("under development", "provisional", "may change in a future API"), and

@@ -18,11 +18,43 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
   branch discriminator.
 - Add every production translation unit once to `runtime/CMakeLists.txt`; tests belong in
   `runtime/tests/CMakeLists.txt` and never in the published source inventory.
-- Format with pinned LLVM 20.1.8. Keep warnings as errors, run clang-tidy against the actual
-  compilation database, and use the Linux ASan/UBSan profile for native changes.
-- Run `python3 scripts/runtime.py setup`, `build --target <id>`, `check`, and `test` through the
-  shared command owner. A missing exact tool, SDK, configured host, or sanitizer is a blocked
-  gate, never a pass.
+- Format with pinned LLVM 20.1.8 (`scripts/runtime.sh format-all --check` for every owned
+  file, `format-changed [--check]` for changed files and staged bytes). Keep warnings as
+  errors, run clang-tidy against the actual compilation database, and use the Linux
+  ASan/UBSan profile for native changes.
+- Run `scripts/runtime.sh ensure`, `build --target <id>`, `check`, `test`, and
+  `test --sanitizers` through the shared command owner; `key`, `asset-key`, and
+  `producer-key` name the native key, contract digest, and producer receipt separately.
+  Native prerequisites are the pinned LLVM 20.1.8 tools and CMake 3.20+ (with Ninja and the
+  platform SDKs each target needs) on `PATH`. A missing exact tool, SDK, configured host,
+  or sanitizer is a blocked gate, never a pass.
+- `runtime/canonical.tsv` is the one canonical pin and is not part of the native key. Its
+  empty bootstrap form (`schema`/`release none`) is valid and selects a source build.
+  `ensure` prefers a verified local installation, then a matching canonical release
+  (archive SHA-256 verified before extraction and probed on desktop hosts); a matching but
+  unavailable or corrupt canonical artifact fails with the explicit recovery
+  `scripts/runtime.sh build --target <id>` — never a stock or stale-runtime fallback.
+  Ordinary Lua recipes never inline the native key, and the pin is never discovered by
+  digest or `latest`.
+- Cheap gates stay cheap: `scripts/lint.sh` (and the pre-commit hook) first runs
+  `scripts/runtime.sh changes [--base REV]`; with no relevant native or gate change it
+  invokes no native tooling, hashing, or host. A relevant change runs only
+  `format-changed` (aligned with lint's mode; staged bytes are always checked against the
+  staged style and the index is never written). Full `check`, Debug/Release `test`, and
+  `test --sanitizers` are the explicit/native-change gates, required in CI whenever the
+  committed diff is relevant and before certifying native work; a committed Lua-only diff
+  with a mismatched or empty pin source-builds for the Lua suite without running the full
+  analyzer solely because of the mismatch.
+- Canonical releases are manual: dispatch `.github/workflows/runtime.yml` from the default
+  branch with a positive integer version. It builds all nine targets from the exact
+  workflow commit, archives each verified installation, merges one complete
+  same-identity pin, and creates a draft prerelease `runtime-v<N>` — no automatic
+  publication, tag overwrite, or `latest`. Human promotion: review and publish the draft,
+  verify the published `canonical.tsv` and archive digests, then commit that exact pin; a
+  pin-only commit leaves `scripts/runtime.sh key` unchanged, and a successful draft alone
+  is not canonical until published and pinned. Until the first promotion the empty pin
+  stands: a verified local installation is still reused without building, and a checkout
+  source-builds only on a local miss or identity mismatch.
 - The native producer session is the sole authority for job admission, dependency closure,
   committed facts, snapshot identity, and physical source/store lifetime. Lua planning mirrors
   demand policy only; never copy native facts, readiness, or dependency edges into Lua. Job

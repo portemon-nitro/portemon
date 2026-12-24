@@ -1,12 +1,15 @@
 name: CI
 
 # Binding correctness CI on every push and pull request. `static` owns
-# Python CI-tool contracts and static checks; `test` runs the full
-# repository test command with runner self-tests on Linux. The packaged
-# macOS boot is covered by the release pipeline's macOS build smoke. Unit,
-# component, and real graphics smoke tests are required. ROM-conformance and
-# acceptance tests report explicit optional skips because CI has no
-# user-owned cartridge dump.
+# Python CI-tool contracts, the runtime shell contracts, and static
+# checks. `test` runs committed-change native qualification on the
+# Linux reference runner when the shared classifier or the resolver
+# requires a source build, and always runs the real Lua suite with
+# runner self-tests through the verified embedded runtime. The
+# packaged macOS boot is covered by the release pipeline's macOS build
+# smoke. Unit, component, and real graphics smoke tests are required.
+# ROM-conformance and acceptance tests report explicit optional skips
+# because CI has no user-owned cartridge dump.
 
 on:
   push:
@@ -46,18 +49,109 @@ jobs:
 
   test:
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
-      - name: Install LÖVE runtime
-        run: scripts/lib/repo-setup.sh --yes
+      - name: Classify committed changes and source-build need
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          native_required=true
+          base=""
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE_SHA" ;;
+            push) base="$PUSH_BEFORE" ;;
+            *) echo "no trusted commit base for event $EVENT_NAME; running full native qualification" ;;
+          esac
+          if [ -n "$base" ]; then
+            case "$base" in
+              *[!0]*) ;;
+              *) echo "commit base is all-zero; running full native qualification"; base="" ;;
+            esac
+          fi
+          if [ -n "$base" ]; then
+            if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+              echo "commit base $base is not reachable; running full native qualification"
+              base=""
+            elif ! git merge-base --is-ancestor "$base" HEAD; then
+              echo "commit base $base is not an ancestor of HEAD; running full native qualification"
+              base=""
+            fi
+          fi
+          if [ -n "$base" ]; then
+            set +e
+            bash scripts/runtime.sh changes --base "$base"
+            changes_status=$?
+            set -e
+            case "$changes_status" in
+              0) native_required=true ;;
+              1) native_required=false ;;
+              *) echo "change classification failed (status $changes_status); running full native qualification" ;;
+            esac
+          fi
+          set +e
+          bash scripts/runtime.sh needs-build
+          needs_build_status=$?
+          set -e
+          case "$needs_build_status" in
+            0) source_required=true ;;
+            1) source_required=false ;;
+            *) echo "runtime resolution probe failed (status $needs_build_status)" >&2; exit "$needs_build_status" ;;
+          esac
+          echo "native_required=$native_required" >> "$GITHUB_OUTPUT"
+          echo "source_required=$source_required" >> "$GITHUB_OUTPUT"
 
-      - name: Install offscreen graphics dependencies
+      - name: Install LÖVE runtime shared libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0
+          sudo apt-get install -y --no-install-recommends \
+            libasound2 libdbus-1-3 libdecor-0-0 libegl1 libegl-mesa0 \
+            libfreetype6 libgl1 libgl1-mesa-dri libglx-mesa0 \
+            libmodplug1 libmpg123-0 libopenal1 libphysfs1 libpulse0 \
+            libtheora0 libudev1 libvorbis0 libvorbisfile3 \
+            libx11-6 libxcursor1 libxext6 libxi6 libxinerama1 \
+            libxrandr2 libxxf86vm1 zlib1g
+
+      - name: Install pinned LLVM
+        if: ${{ steps.classify.outputs.native_required == 'true' || steps.classify.outputs.source_required == 'true' }}
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
+
+      - name: Install native build dependencies
+        if: ${{ steps.classify.outputs.native_required == 'true' || steps.classify.outputs.source_required == 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config python3 zlib1g-dev \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
+            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
+            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
+            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
+
+      - name: Check native source and tool policy
+        if: ${{ steps.classify.outputs.native_required == 'true' }}
+        run: bash scripts/runtime.sh check
+
+      - name: Run native host contracts in Debug and Release
+        if: ${{ steps.classify.outputs.native_required == 'true' }}
+        run: bash scripts/runtime.sh test
+
+      - name: Run native host contracts with sanitizers
+        if: ${{ steps.classify.outputs.native_required == 'true' }}
+        run: bash scripts/runtime.sh test --sanitizers
+
+      - name: Build the Linux runtime from source
+        if: ${{ steps.classify.outputs.native_required == 'true' }}
+        run: bash scripts/runtime.sh build --target linux-x86_64
 
       - name: Run test suite
         run: scripts/test.sh
@@ -65,4 +159,3 @@ jobs:
       - name: Run runner self-tests
         if: ${{ !cancelled() }}
         run: scripts/test.sh --self-test
-

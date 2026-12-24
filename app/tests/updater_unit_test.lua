@@ -119,6 +119,48 @@ function T.candidate_selection_keeps_only_exact_matching_platform_assets()
   Assert.isNil(Release.select("dev", "windows", { good }), "a source checkout version is never a comparison base")
   Assert.isNil(Release.select("0.1.0", "plan9", { good }), "unknown hosts have no candidate")
 
+  local runtimeOnly = {
+    tag_name = "runtime-v1",
+    draft = false,
+    prerelease = true,
+    html_url = RELEASE_HOST .. "/releases/tag/runtime-v1",
+    assets = {
+      {
+        name = "runtime-windows-x86_64.tar.gz",
+        state = "uploaded",
+        size = 1024,
+        digest = "sha256:" .. string.rep("b", 64),
+        browser_download_url = RELEASE_HOST .. "/releases/download/runtime-v1/runtime-windows-x86_64.tar.gz",
+      },
+      {
+        name = "runtime-linux-x86_64.tar.gz",
+        state = "uploaded",
+        size = 1024,
+        digest = "sha256:" .. string.rep("b", 64),
+        browser_download_url = RELEASE_HOST .. "/releases/download/runtime-v1/runtime-linux-x86_64.tar.gz",
+      },
+      {
+        name = "canonical.tsv",
+        state = "uploaded",
+        size = 512,
+        digest = "sha256:" .. string.rep("b", 64),
+        browser_download_url = RELEASE_HOST .. "/releases/download/runtime-v1/canonical.tsv",
+      },
+    },
+  }
+  Assert.isNil(
+    Release.select("0.1.0", "windows", { runtimeOnly }),
+    "a native runtime release is never a product update"
+  )
+  Assert.isNil(
+    Release.select("0.1.0", "linux", { runtimeOnly }),
+    "a native runtime release is never a product update on any platform"
+  )
+  local besideRuntime = Release.select("0.1.0-alpha.9", "windows", { runtimeOnly, good })
+  Assert.notNil(besideRuntime, "a product release beside a runtime release stays selectable")
+  Assert.equal(besideRuntime.version, "0.1.0")
+  Assert.equal(besideRuntime.assetUrl, good.assets[1].browser_download_url)
+
   local sameBuildA = windowsRow("0.3.0")
   local sameBuildB = windowsRow("0.3.0")
   sameBuildB.tag_name = "v0.3.0+other"

@@ -9,9 +9,6 @@ ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends software-properties-common \
-    && add-apt-repository --yes ppa:bartbes/love-stable \
-    && apt-get update \
     && apt-get install -y --no-install-recommends \
         bash \
         build-essential \
@@ -30,12 +27,32 @@ RUN apt-get update \
         unzip \
         xz-utils \
         luajit \
-        love \
-        libgl1 \
+        libasound2t64 \
+        libdbus-1-3 \
+        libdecor-0-0 \
         libegl1 \
-        libgl1-mesa-dri \
         libegl-mesa0 \
+        libfreetype6 \
+        libgl1 \
+        libgl1-mesa-dri \
         libglx-mesa0 \
+        libmodplug1 \
+        libmpg123-0 \
+        libopenal1 \
+        libphysfs1 \
+        libpulse0 \
+        libtheora0 \
+        libudev1 \
+        libvorbis0 \
+        libvorbisfile3 \
+        libx11-6 \
+        libxcursor1 \
+        libxext6 \
+        libxi6 \
+        libxinerama1 \
+        libxrandr2 \
+        libxxf86vm1 \
+        zlib1g \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /home/dev \
     && chown "${USER_ID}" /home/dev
@@ -45,6 +62,12 @@ ENV XDG_CACHE_HOME=/home/dev/.cache
 ENV XDG_CONFIG_HOME=/home/dev/.config
 ENV XDG_DATA_HOME=/home/dev/.local/share
 ENV XDG_STATE_HOME=/home/dev/.local/state
+# No stock LÖVE is installed: scripts/runtime.sh resolves a verified local
+# or canonical installation, or source-builds when the pin is empty or does
+# not match (the source path additionally needs the pinned native
+# toolchain described in runtime/AGENTS.md, deliberately not added here).
+# The libraries above are the runtime-only shared libraries the embedded
+# host loads, plus LuaJIT for the Lua tooling.
 # The sandbox has no display and no GPU device, so LÖVE renders through SDL's
 # offscreen video driver against Mesa's llvmpipe software rasterizer. libgl1 and
 # libegl1 are the libglvnd dispatch libraries SDL dlopens; the mesa packages are
