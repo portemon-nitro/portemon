@@ -9,11 +9,35 @@ set(PORTEMON_LOVE_SOURCE_DIR "" CACHE PATH "Pinned LÖVE source tree")
 set(PORTEMON_LUA_INCLUDE_DIR "" CACHE PATH "Lua headers from the configured LÖVE build")
 set(PORTEMON_MBEDTLS_SOURCE_DIR "" CACHE PATH "Verified Mbed TLS source with digest subset")
 set(PORTEMON_JSON_INCLUDE_DIR "" CACHE PATH "Verified nlohmann/json include directory")
-foreach(identity PORTEMON_RUNTIME_INPUT_DIGEST PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST PORTEMON_RUNTIME_TARGET)
+foreach(identity PORTEMON_RUNTIME_INPUT_DIGEST PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST PORTEMON_RUNTIME_TARGET PORTEMON_LOVE_COMMIT)
     if(NOT DEFINED ${identity} OR "${${identity}}" STREQUAL "")
-        message(FATAL_ERROR "${identity} must be supplied by scripts/runtime.py build")
+        message(FATAL_ERROR "${identity} must be supplied by the runtime build command")
     endif()
 endforeach()
+string(LENGTH "${PORTEMON_RUNTIME_INPUT_DIGEST}" _portemon_input_length)
+if(NOT PORTEMON_RUNTIME_INPUT_DIGEST MATCHES "^[0-9a-f]+$" OR NOT _portemon_input_length EQUAL 64)
+    message(FATAL_ERROR "PORTEMON_RUNTIME_INPUT_DIGEST must be lowercase SHA-256")
+endif()
+string(LENGTH "${PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST}" _portemon_asset_length)
+if(NOT PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST MATCHES "^[0-9a-f]+$" OR NOT _portemon_asset_length EQUAL 64)
+    message(FATAL_ERROR "PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST must be lowercase SHA-256")
+endif()
+string(LENGTH "${PORTEMON_LOVE_COMMIT}" _portemon_love_length)
+if(NOT PORTEMON_LOVE_COMMIT MATCHES "^[0-9a-f]+$" OR NOT _portemon_love_length EQUAL 40)
+    message(FATAL_ERROR "PORTEMON_LOVE_COMMIT must be a lowercase 40-hex engine commit")
+endif()
+set(PORTEMON_RUNTIME_TARGETS
+    linux-x86_64 windows-x86_64 macos-universal
+    ios-arm64 ios-simulator-arm64 ios-simulator-x86_64
+    android-armeabi-v7a android-arm64-v8a android-x86_64)
+if(NOT PORTEMON_RUNTIME_TARGET IN_LIST PORTEMON_RUNTIME_TARGETS)
+    message(FATAL_ERROR "PORTEMON_RUNTIME_TARGET is not a known runtime target: ${PORTEMON_RUNTIME_TARGET}")
+endif()
+configure_file(
+    "${PROJECT_SOURCE_DIR}/src/runtime_identity.cpp.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/runtime_identity.cpp"
+    @ONLY)
+set(PORTEMON_RUNTIME_IDENTITY_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/runtime_identity.cpp")
 if(NOT EXISTS "${PORTEMON_LOVE_SOURCE_DIR}/src/common/Data.h")
     message(FATAL_ERROR "PORTEMON_LOVE_SOURCE_DIR must identify the pinned LÖVE source tree")
 endif()
@@ -166,7 +190,7 @@ target_include_directories(portemon_runtime_digest SYSTEM PRIVATE
 target_include_directories(portemon_runtime_digest PRIVATE "${PROJECT_SOURCE_DIR}")
 target_compile_definitions(portemon_runtime_digest PRIVATE MBEDTLS_CONFIG_FILE="digest_config.h")
 
-add_library(portemon_runtime STATIC ${PORTEMON_RUNTIME_SOURCES})
+add_library(portemon_runtime STATIC ${PORTEMON_RUNTIME_SOURCES} ${PORTEMON_RUNTIME_IDENTITY_SOURCE})
 target_link_libraries(portemon_runtime PRIVATE ZLIB::ZLIB)
 target_sources(portemon_runtime PRIVATE $<TARGET_OBJECTS:portemon_runtime_digest>)
 set_target_properties(portemon_runtime PROPERTIES
@@ -187,9 +211,6 @@ target_include_directories(portemon_runtime SYSTEM PRIVATE
 )
 target_include_directories(portemon_runtime PRIVATE "${PROJECT_SOURCE_DIR}")
 target_compile_definitions(portemon_runtime PRIVATE
-    PORTEMON_RUNTIME_INPUT_DIGEST="${PORTEMON_RUNTIME_INPUT_DIGEST}"
-    PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST="${PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST}"
-    PORTEMON_RUNTIME_TARGET="${PORTEMON_RUNTIME_TARGET}"
     MBEDTLS_CONFIG_FILE="digest_config.h"
 )
 

@@ -1505,9 +1505,11 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
         // plus the operation's selector validation, so a scoped forced
         // rebuild of a selector-bearing root and its own leaves works
         // while malformed selectors stay rejected.
-        auto selector_input = family != profile.families.end() ? selector_input_value(ref)
-                                                               : Result<InputValue>::failure(
-                                                                     Error{ErrorCode::invalid_input, "restore omission references an unknown family"});
+        auto selector_input =
+            family != profile.families.end()
+                ? selector_input_value(ref)
+                : Result<InputValue>::failure(Error{
+                      ErrorCode::invalid_input, "restore omission references an unknown family"});
         if (family == profile.families.end() || !selector_input ||
             !validate_selector(family->operation, selector_input.value()))
             return Result<std::shared_ptr<Session>>::failure(

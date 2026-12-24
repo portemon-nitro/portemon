@@ -482,8 +482,7 @@ void JobExecutor::worker_loop() noexcept {
         try {
             result = execute_operation(
                 job_task.operation, job_task.job, std::move(job_task.depends), job_task.source,
-                std::move(job_task.dependency_artifacts), job_task.accounting,
-                std::move(job_task.selector),
+                std::move(job_task.dependency_artifacts), job_task.accounting, job_task.selector,
                 job_task.producer_fingerprint != nullptr
                     ? std::string_view(*job_task.producer_fingerprint)
                     : std::string_view{},

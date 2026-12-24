@@ -98,13 +98,12 @@ struct PreparedArtifact final {
     OperationResult result;
 };
 
-[[nodiscard]] Result<PreparedArtifact>
-execute_operation(const Operation& operation, const JobRef& job, std::vector<JobRef> depends,
-                  const rom::SourceOwner& source,
-                  std::vector<DependencyArtifact> dependency_artifacts = {},
-                  const std::shared_ptr<storage::ByteAccounting>& accounting = nullptr,
-                  OperationSelector selector = {}, std::string_view producer_fingerprint = {},
-                  std::string_view version_id = {}, const BundleFinalize* finalize = nullptr);
+[[nodiscard]] Result<PreparedArtifact> execute_operation(
+    const Operation& operation, const JobRef& job, std::vector<JobRef> depends,
+    const rom::SourceOwner& source, std::vector<DependencyArtifact> dependency_artifacts = {},
+    const std::shared_ptr<storage::ByteAccounting>& accounting = nullptr,
+    const OperationSelector& selector = {}, std::string_view producer_fingerprint = {},
+    std::string_view version_id = {}, const BundleFinalize* finalize = nullptr);
 
 struct RequestPlan final {
     std::vector<JobRef> roots;

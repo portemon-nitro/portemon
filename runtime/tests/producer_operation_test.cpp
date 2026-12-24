@@ -2971,15 +2971,15 @@ void script_operation_schemas_are_strict_and_keep_cache_paths() {
     auto script_sources =
         record({std::string("mapMatrices"), std::string("scripts"), std::string("sound")},
                source("map_matrices.narc"), source("scripts.narc"), source("sound.sdat"));
-    auto map = record(
-        {std::string("id"), std::string("symbol"), std::string("mapCode"),
-                            std::string("matrixMemberId"), std::string("areaDataMemberId"),
-                            std::string("mapSection"), std::string("mapSectionNativeId"),
-                            std::string("followMode"), std::string("momCallIntroParam"),
-                            std::string("outgoingCalls"), std::string("incomingCalls")},
-        number(1), InputValue::string("MAP_TEST"), InputValue::string("TEST"), number(1),
-        number(1), InputValue::string("TEST"), number(1), InputValue::string("NORMAL"), number(0),
-        InputValue::boolean(false), InputValue::boolean(false));
+    auto map =
+        record({std::string("id"), std::string("symbol"), std::string("mapCode"),
+                std::string("matrixMemberId"), std::string("areaDataMemberId"),
+                std::string("mapSection"), std::string("mapSectionNativeId"),
+                std::string("followMode"), std::string("momCallIntroParam"),
+                std::string("outgoingCalls"), std::string("incomingCalls")},
+               number(1), InputValue::string("MAP_TEST"), InputValue::string("TEST"), number(1),
+               number(1), InputValue::string("TEST"), number(1), InputValue::string("NORMAL"),
+               number(0), InputValue::boolean(false), InputValue::boolean(false));
     const auto empty_array = [] { return table({}, {}); };
     auto std_catalog =
         record({std::string("names"), std::string("groups")}, empty_array(), empty_array());
@@ -3258,7 +3258,12 @@ void source_inventory_validation_tests() {
     inventory.message_bank_ids = {13, 219};
     inventory.map_data_ids = {2, 7};
     inventory.cells = {{11, 0}, {11, 3}};
-    inventory.cell_index = {{11, 2, 2, {{{11, 0}, 0, 0, 2, 0, 5, 4, false, std::nullopt}, {{11, 3}, 1, 1, 7, 0, 9, 4, false, std::nullopt}}, {}}};
+    inventory.cell_index = {{11,
+                             2,
+                             2,
+                             {{{11, 0}, 0, 0, 2, 0, 5, 4, false, std::nullopt},
+                              {{11, 3}, 1, 1, 7, 0, 9, 4, false, std::nullopt}},
+                             {}}};
     inventory.map_cells = {{2, {{11, 0}}}, {7, {{11, 3}}}};
     inventory.script_member_ids = {4, 9};
     inventory.script_members = {{4, {{0, "vanilla.hgss.scr_seq.0004.script_000"}}},
@@ -3623,7 +3628,8 @@ void canonical_map_scene_topology_uses_source_plan_and_centroid_cell() {
     record.matrix_member_id = 100;
     operation.map_catalog.push_back(record);
     const producer::SourceCellSelector selector{100, 0};
-    const producer::SourceCellDescriptor descriptor{selector, 0, 0, 61, 0, 7, 3, false, std::nullopt};
+    const producer::SourceCellDescriptor descriptor{selector, 0, 0,     61,          0,
+                                                    7,        3, false, std::nullopt};
     producer::SourceInventory inventory{};
     inventory.map_ids.push_back(61);
     inventory.cells.push_back(selector);

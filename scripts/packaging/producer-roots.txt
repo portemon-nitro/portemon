@@ -1,0 +1,10 @@
+romdump/src
+libs/assets/src
+libs/codec/src
+libs/errors/src
+libs/math/src
+libs/nds/src
+libs/script/src
+libs/storage/src
+gen4
+data/manifests

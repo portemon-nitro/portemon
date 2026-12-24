@@ -2,16 +2,12 @@
 
 #include "runtime/src/bridge/lua_producer.hpp"
 #include "runtime/src/bridge/runtime_data.hpp"
+#include "runtime/src/runtime_identity.hpp"
 
 #include "common/runtime.h"
 
 #include <mutex>
 #include <thread>
-
-#if !defined(PORTEMON_RUNTIME_INPUT_DIGEST) || !defined(PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST) ||  \
-    !defined(PORTEMON_RUNTIME_TARGET)
-#error "runtime identity definitions are required"
-#endif
 
 namespace {
 
@@ -23,13 +19,13 @@ int runtime_info(lua_State* state) {
     lua_createtable(state, 0, 5);
     lua_pushinteger(state, 1);
     lua_setfield(state, -2, "protocol");
-    lua_pushstring(state, PORTEMON_RUNTIME_INPUT_DIGEST);
+    lua_pushstring(state, portemon::runtime::input_digest());
     lua_setfield(state, -2, "inputDigest");
-    lua_pushstring(state, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST);
+    lua_pushstring(state, portemon::runtime::asset_contract_source_digest());
     lua_setfield(state, -2, "assetContractSourceDigest");
-    lua_pushliteral(state, "6eb8d546736d5915a8b5af30b2cf33456dfdcb1a");
+    lua_pushstring(state, portemon::runtime::love_commit());
     lua_setfield(state, -2, "loveCommit");
-    lua_pushstring(state, PORTEMON_RUNTIME_TARGET);
+    lua_pushstring(state, portemon::runtime::runtime_target());
     lua_setfield(state, -2, "target");
     return 1;
 }

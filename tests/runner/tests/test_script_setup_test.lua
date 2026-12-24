@@ -1,6 +1,6 @@
 -- Black-box shell-entrypoint environment contract: `scripts/test.sh` selects
 -- the host platform's headless graphics defaults. The pinned LÖVE runtime
--- identity is owned by `scripts/runtime.py` (its resolver/build gates), not
+-- identity is owned by `scripts/runtime.sh` (its resolver/build gates), not
 -- by the repository setup script, so no love-install behavior is asserted
 -- here. Environment selection is proved through generated fake executables
 -- (a platform-reporting `uname` and a recording `love` double), so no real

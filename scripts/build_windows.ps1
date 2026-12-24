@@ -11,6 +11,22 @@ $Output = [IO.Path]::GetFullPath($Output)
 if ($Love -eq $Output) { throw "build_windows: output must differ from payload" }
 if (-not (Test-Path -LiteralPath $Love -PathType Leaf)) { throw "build_windows: payload does not exist" }
 
+$gitExe = Get-Command git -ErrorAction SilentlyContinue
+$bashExe = $null
+if ($gitExe) {
+  $gitDir = Split-Path -Parent $gitExe.Source
+  $candidates = @((Join-Path $gitDir "..\bin\bash.exe"), (Join-Path $gitDir "bash.exe"), (Join-Path $env:ProgramFiles "Git\bin\bash.exe"))
+  foreach ($candidate in $candidates) {
+    $resolvedCandidate = [IO.Path]::GetFullPath($candidate)
+    if (Test-Path -LiteralPath $resolvedCandidate -PathType Leaf) { $bashExe = $resolvedCandidate; break }
+  }
+}
+if (-not $bashExe) { throw "build_windows: Git for Windows (Git Bash) is required to resolve the verified runtime" }
+$env:PORTEMON_REPO_ROOT = $repo
+$runtimeKey = (& $bashExe -c 'scripts/runtime.sh key').Trim()
+if ($LASTEXITCODE -ne 0 -or $runtimeKey -notmatch '^[0-9a-f]{64}$') { throw "build_windows: cannot resolve the current runtime identity" }
+$assetKey = (& $bashExe -c 'scripts/runtime.sh asset-key').Trim()
+if ($LASTEXITCODE -ne 0 -or $assetKey -notmatch '^[0-9a-f]{64}$') { throw "build_windows: cannot resolve the current asset contract identity" }
 $identity = @'
 from pathlib import Path
 import hashlib
@@ -20,6 +36,7 @@ import zipfile
 sys.path.insert(0, str(Path("scripts").resolve()))
 from pack_love import validate_identity
 payload, wanted = Path(sys.argv[1]), sys.argv[2]
+wanted_key, wanted_asset = sys.argv[3], sys.argv[4]
 if wanted == "dev":
     raise SystemExit("build_windows: release version must be a complete semantic version")
 with zipfile.ZipFile(payload) as archive:
@@ -28,10 +45,12 @@ with zipfile.ZipFile(payload) as archive:
     if version is None or version.group(1) != wanted:
         raise SystemExit("build_windows: payload identity does not match --version")
     validate_identity(version.group(1))
+    if 'runtimeProtocol = 1' not in identity or f'runtimeInputDigest = "{wanted_key}"' not in identity or f'assetContractSourceDigest = "{wanted_asset}"' not in identity:
+        raise SystemExit("build_windows: payload runtime identity does not match the verified runtime")
     if archive.testzip() is not None:
         raise SystemExit("build_windows: payload CRC verification failed")
 print(hashlib.sha256(payload.read_bytes()).hexdigest())
-'@ | python3 - $Love $Version
+'@ | python3 - $Love $Version $runtimeKey $assetKey
 if ($LASTEXITCODE -ne 0) { throw "build_windows: payload validation failed" }
 $payloadSha = $identity
 
@@ -41,9 +60,13 @@ if ($LASTEXITCODE -ne 0) { throw "build_windows: application icon source validat
 
 $pins = Get-Content -Raw -LiteralPath (Join-Path $repo "scripts/packaging/pins.json") | ConvertFrom-Json
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Output) | Out-Null
-$runtimeExecutable = python3 (Join-Path $repo "scripts/runtime.py") build --target windows-x86_64
-if ($LASTEXITCODE -ne 0) { throw "build_windows: verified MSVC runtime build failed" }
-$engine = Split-Path -Parent $runtimeExecutable
+$runtimeRootText = (& $bashExe -c 'scripts/runtime.sh ensure --target windows-x86_64').Trim()
+if ($LASTEXITCODE -ne 0) { throw "build_windows: verified MSVC runtime resolution failed" }
+$runtimeRootMsys = $runtimeRootText | Select-Object -First 1
+$runtimeRoot = (& $bashExe -c 'cygpath -m -- "$0"' $runtimeRootMsys).Trim()
+if ($LASTEXITCODE -ne 0) { throw "build_windows: cannot convert the runtime root to a Windows path" }
+$runtimeExecutable = Join-Path $runtimeRoot "bin\love.exe"
+$engine = Join-Path $runtimeRoot "bin"
 if (-not (Test-Path -LiteralPath $runtimeExecutable -PathType Leaf)) {
   throw "build_windows: verified runtime omitted its GUI host executable"
 }

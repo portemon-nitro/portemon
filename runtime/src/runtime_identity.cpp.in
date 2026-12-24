@@ -1,0 +1,18 @@
+// Generated runtime identity values, configured by CMake from the
+// verified build inputs. This template is the only translation unit
+// recompiled when the runtime identity changes.
+#include "runtime/src/runtime_identity.hpp"
+
+namespace portemon::runtime {
+
+const char* input_digest() noexcept { return "@PORTEMON_RUNTIME_INPUT_DIGEST@"; }
+
+const char* asset_contract_source_digest() noexcept {
+    return "@PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST@";
+}
+
+const char* runtime_target() noexcept { return "@PORTEMON_RUNTIME_TARGET@"; }
+
+const char* love_commit() noexcept { return "@PORTEMON_LOVE_COMMIT@"; }
+
+} // namespace portemon::runtime

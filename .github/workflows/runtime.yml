@@ -31,20 +31,17 @@ jobs:
             libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
             libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
 
-      - name: Verify native toolchain and stage pinned sources
-        run: python3 scripts/runtime.py setup
-
       - name: Check native source and tool policy
-        run: python3 scripts/runtime.py check
+        run: bash scripts/runtime.sh check
 
       - name: Run native host contracts in Debug and Release
-        run: python3 scripts/runtime.py test
+        run: bash scripts/runtime.sh test
 
       - name: Run native host contracts with sanitizers
-        run: python3 scripts/runtime.py test --sanitizers
+        run: bash scripts/runtime.sh test --sanitizers
 
       - name: Build and probe the Linux release host
-        run: python3 scripts/runtime.py build --target linux-x86_64
+        run: bash scripts/runtime.sh build --target linux-x86_64
 
   windows:
     runs-on: windows-2022
@@ -71,7 +68,7 @@ jobs:
 
       - name: Build, install and probe the Windows runtime
         shell: pwsh
-        run: python3 scripts/runtime.py build --target windows-x86_64
+        run: bash scripts/runtime.sh build --target windows-x86_64
 
   apple:
     runs-on: macos-15
@@ -88,20 +85,17 @@ jobs:
         with:
           version: 20.1.8
 
-      - name: Stage pinned native inputs
-        run: python3 scripts/runtime.py setup
-
       - name: Build and install the macOS universal runtime archive
-        run: python3 scripts/runtime.py build --target macos-universal
+        run: bash scripts/runtime.sh build --target macos-universal
 
       - name: Build and install the iOS device runtime archive
-        run: python3 scripts/runtime.py build --target ios-arm64
+        run: bash scripts/runtime.sh build --target ios-arm64
 
       - name: Build and install the iOS arm64 simulator runtime archive
-        run: python3 scripts/runtime.py build --target ios-simulator-arm64
+        run: bash scripts/runtime.sh build --target ios-simulator-arm64
 
       - name: Build and install the iOS x86_64 simulator runtime archive
-        run: python3 scripts/runtime.py build --target ios-simulator-x86_64
+        run: bash scripts/runtime.sh build --target ios-simulator-x86_64
 
   android:
     runs-on: ubuntu-22.04
@@ -122,10 +116,10 @@ jobs:
         run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: Build and install the Android armv7 runtime archive
-        run: python3 scripts/runtime.py build --target android-armeabi-v7a
+        run: bash scripts/runtime.sh build --target android-armeabi-v7a
 
       - name: Build and install the Android arm64 runtime archive
-        run: python3 scripts/runtime.py build --target android-arm64-v8a
+        run: bash scripts/runtime.sh build --target android-arm64-v8a
 
       - name: Build and install the Android x86_64 runtime archive
-        run: python3 scripts/runtime.py build --target android-x86_64
+        run: bash scripts/runtime.sh build --target android-x86_64

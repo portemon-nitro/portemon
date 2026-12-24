@@ -41,7 +41,8 @@ Result<InputValue> parse_framed_value(std::string_view text, std::size_t& pos, u
         return failure();
     const char kind = text[pos++];
     if (kind == 'b') {
-        if (pos + 1 >= text.size() || (text[pos] != '0' && text[pos] != '1') || text[pos + 1] != ';')
+        if (pos + 1 >= text.size() || (text[pos] != '0' && text[pos] != '1') ||
+            text[pos + 1] != ';')
             return failure();
         const bool value = text[pos] == '1';
         pos += 2;
@@ -52,8 +53,7 @@ Result<InputValue> parse_framed_value(std::string_view text, std::size_t& pos, u
         if (end == std::string_view::npos)
             return failure();
         std::int64_t value = 0;
-        const auto [last, error] =
-            std::from_chars(text.data() + pos, text.data() + end, value);
+        const auto [last, error] = std::from_chars(text.data() + pos, text.data() + end, value);
         if (error != std::errc{} || last != text.data() + end)
             return failure();
         pos = end + 1;
@@ -64,8 +64,7 @@ Result<InputValue> parse_framed_value(std::string_view text, std::size_t& pos, u
         if (end == std::string_view::npos)
             return failure();
         std::uint64_t bits = 0;
-        const auto [last, error] =
-            std::from_chars(text.data() + pos, text.data() + end, bits);
+        const auto [last, error] = std::from_chars(text.data() + pos, text.data() + end, bits);
         if (error != std::errc{} || last != text.data() + end)
             return failure();
         pos = end + 1;
@@ -78,10 +77,9 @@ Result<InputValue> parse_framed_value(std::string_view text, std::size_t& pos, u
         if (colon == std::string_view::npos)
             return failure();
         std::size_t length = 0;
-        const auto [last, error] =
-            std::from_chars(text.data() + pos, text.data() + colon, length);
-        if (error != std::errc{} || last != text.data() + colon || colon + 1 + length >= text.size() ||
-            text[colon + 1 + length] != ';')
+        const auto [last, error] = std::from_chars(text.data() + pos, text.data() + colon, length);
+        if (error != std::errc{} || last != text.data() + colon ||
+            colon + 1 + length >= text.size() || text[colon + 1 + length] != ';')
             return failure();
         std::string value(text.substr(colon + 1, length));
         pos = colon + 1 + length + 1;
@@ -599,9 +597,7 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle,
 
 } // namespace
 
-Result<InputValue> selector_input_value(const JobRef& ref) {
-    return selector_value(ref.selector);
-}
+Result<InputValue> selector_input_value(const JobRef& ref) { return selector_value(ref.selector); }
 
 Session::Session(rom::SourceOwner source)
     : source_(std::move(source)), accounting_(std::make_shared<storage::ByteAccounting>()) {
@@ -1980,7 +1976,8 @@ Observation Session::observe(const Ticket& ticket) const {
         // with a coincidentally equal counter never observes this
         // session's unrelated job.
         if (!ticket.belongs_to(barrier_owner_))
-            return Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"}, nullptr};
+            return Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"},
+                               nullptr};
         const auto found = observations_.find(ticket.value());
         if (found != observations_.end())
             observation = &found->second;

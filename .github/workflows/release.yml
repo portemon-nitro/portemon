@@ -59,7 +59,12 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           mkdir -p artifacts
+          RUNTIME_KEY="$(bash scripts/runtime.sh key)"
+          ASSET_KEY="$(bash scripts/runtime.sh asset-key)"
           python3 scripts/pack_love.py --version "$VERSION" \
+            --runtime-protocol 1 \
+            --runtime-input-digest "$RUNTIME_KEY" \
+            --asset-contract-source-digest "$ASSET_KEY" \
             --output "artifacts/portemon-nitro-$VERSION.love" \
             --listing artifacts/payload-listing.txt
       - name: Smoke the archive outside the checkout

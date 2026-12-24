@@ -522,14 +522,14 @@ Result<std::string> generic_bundle_stem(const InputValue& selector) {
             stem += '-';
         stem += part;
     }
-    const bool confined =
-        !stem.empty() && stem.size() <= 160U && stem.front() != '.' &&
-        stem.find("..") == std::string::npos &&
-        std::all_of(stem.begin(), stem.end(), [](char character) {
-            return (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
-                   (character >= '0' && character <= '9') || character == '.' || character == '_' ||
-                   character == '-';
-        });
+    const bool confined = !stem.empty() && stem.size() <= 160U && stem.front() != '.' &&
+                          stem.find("..") == std::string::npos &&
+                          std::all_of(stem.begin(), stem.end(), [](char character) {
+                              return (character >= 'A' && character <= 'Z') ||
+                                     (character >= 'a' && character <= 'z') ||
+                                     (character >= '0' && character <= '9') || character == '.' ||
+                                     character == '_' || character == '-';
+                          });
     if (!confined)
         return Result<std::string>::failure(invalid("bundle selector stem is not confined"));
     return Result<std::string>::success(std::move(stem));
@@ -649,10 +649,9 @@ Result<OperationSelector> validate_selector(const Operation& operation,
         // deriving its output stem generically. File-only bundles keep
         // the empty-selector contract (typed shapes above excepted).
         const auto& bundle = std::get<EmitBundle>(operation);
-        const bool needs_stem = std::any_of(bundle.outputs.begin(), bundle.outputs.end(),
-                                            [](const BundleOutput& output) {
-                                                return output.id_binding.has_value();
-                                            });
+        const bool needs_stem =
+            std::any_of(bundle.outputs.begin(), bundle.outputs.end(),
+                        [](const BundleOutput& output) { return output.id_binding.has_value(); });
         if (needs_stem) {
             auto stem = generic_bundle_stem(selector);
             if (!stem)
@@ -1336,7 +1335,7 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
                   const rom::SourceOwner& source_owner,
                   std::vector<DependencyArtifact> dependency_artifacts,
                   const std::shared_ptr<storage::ByteAccounting>& accounting,
-                  OperationSelector selector, std::string_view producer_fingerprint,
+                  const OperationSelector& selector, std::string_view producer_fingerprint,
                   std::string_view version_id, const BundleFinalize* finalize) {
     auto dependencies_valid = validate_dependency_artifacts(depends, dependency_artifacts);
     if (!dependencies_valid)

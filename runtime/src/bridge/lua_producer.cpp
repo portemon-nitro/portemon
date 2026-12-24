@@ -1410,7 +1410,8 @@ void push_input_value(lua_State* state, const producer::InputValue& value) {
         if (const auto* key = std::get_if<std::string>(&table.keys[index]))
             lua_pushlstring(state, key->data(), key->size());
         else
-            lua_pushinteger(state, static_cast<lua_Integer>(std::get<std::int64_t>(table.keys[index])));
+            lua_pushinteger(state,
+                            static_cast<lua_Integer>(std::get<std::int64_t>(table.keys[index])));
         push_input_value(state, table.values[index]);
         lua_settable(state, -3);
     }
@@ -1610,7 +1611,8 @@ int session_seal_scopes(lua_State* state) {
             if (!scopes) {
                 failure = scopes.error().context;
             } else {
-                auto sealed = check_session(state, 1)->value->seal_scopes(std::move(scopes).value());
+                auto sealed =
+                    check_session(state, 1)->value->seal_scopes(std::move(scopes).value());
                 if (!sealed)
                     failure = sealed.error().context;
             }
@@ -3205,6 +3207,8 @@ const luaL_Reg store_methods[] = {
 // method frame has unwound, never crossing the Lua boundary live.
 int guarded_dispatch(lua_State* state) {
     using MethodFunction = int (*)(lua_State*);
+    // Method function pointers round-trip through Lua light userdata as upvalues.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     auto* function = reinterpret_cast<MethodFunction>(lua_touserdata(state, lua_upvalueindex(1)));
     try {
         return function(state);
@@ -3217,6 +3221,8 @@ int guarded_dispatch(lua_State* state) {
 
 void register_guarded_methods(lua_State* state, const luaL_Reg* methods) {
     for (const luaL_Reg* method = methods; method->name != nullptr; ++method) {
+        // Method function pointers round-trip through Lua light userdata as upvalues.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         lua_pushlightuserdata(state, reinterpret_cast<void*>(method->func));
         lua_pushcclosure(state, guarded_dispatch, 1);
         lua_setfield(state, -2, method->name);
@@ -3287,6 +3293,8 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
     lua_setfield(state, -2, "__index");
     lua_pop(state, 1);
 
+    // Method function pointers round-trip through Lua light userdata as upvalues.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     lua_pushlightuserdata(state, reinterpret_cast<void*>(new_producer));
     lua_pushcclosure(state, guarded_dispatch, 1);
     lua_setfield(state, absolute_runtime_table_index, "newProducer");

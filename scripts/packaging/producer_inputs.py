@@ -9,18 +9,28 @@ import stat
 from typing import Mapping
 
 
-SOURCE_ROOTS = (
-    "romdump/src",
-    "libs/assets/src",
-    "libs/codec/src",
-    "libs/errors/src",
-    "libs/math/src",
-    "libs/nds/src",
-    "libs/script/src",
-    "libs/storage/src",
-    "gen4",
-    "data/manifests",
-)
+def _load_source_roots() -> tuple[str, ...]:
+    roots_path = Path(__file__).resolve().parent / "producer-roots.txt"
+    try:
+        lines = roots_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(f"producer roots list cannot be read: {error}") from error
+    roots: list[str] = []
+    for line in lines:
+        if not line or "\r" in line or "\\" in line:
+            raise ValueError(f"producer roots list contains an invalid entry: {line!r}")
+        if line in roots:
+            raise ValueError(f"producer roots list repeats a root: {line}")
+        parts = line.split("/")
+        if line.startswith("/") or any(part in {"", ".", ".."} for part in parts):
+            raise ValueError(f"producer roots list contains an invalid entry: {line!r}")
+        roots.append(line)
+    if not roots:
+        raise ValueError("producer roots list is empty")
+    return tuple(roots)
+
+
+SOURCE_ROOTS = _load_source_roots()
 
 
 STAMP_PATH = "data/manifests/producer_stamp.lua"
@@ -51,7 +61,7 @@ def capture_sources(root: Path) -> dict[str, bytes]:
                 raise ValueError(f"producer source is not a regular file: {relative}")
             if relative == STAMP_PATH:
                 continue
-            if any(character in relative for character in ("\t", "\n", "\0")):
+            if any(character in relative for character in ("\t", "\n", "\r", "\\", "\0")):
                 raise ValueError(f"producer path contains a reserved character: {relative!r}")
             try:
                 captured[relative] = path.read_bytes()

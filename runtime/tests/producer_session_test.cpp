@@ -1590,7 +1590,7 @@ void dependency_order_snapshot_restore_tests() {
         };
         return profile;
     };
-    const auto await_ready = [](producer::Session& session, producer::Ticket ticket) {
+    const auto await_ready = [](producer::Session& session, const producer::Ticket& ticket) {
         auto observation = session.observe(ticket);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
@@ -1992,7 +1992,7 @@ void bundle_finalizer_session_tests() {
         }
         auto session = std::move(selected).value();
         await_hydrated(*session);
-        const auto await_ready = [&session](producer::Ticket ticket) {
+        const auto await_ready = [&session](const producer::Ticket& ticket) {
             auto observation = session->observe(ticket);
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
@@ -3023,8 +3023,12 @@ void producer_session_tests() {
             inventory.message_bank_ids = {13, 219};
             inventory.map_data_ids = {2, 7};
             inventory.cells = {{11, 0}, {11, 3}};
-            inventory.cell_index = {
-                {11, 2, 2, {{{11, 0}, 0, 0, 2, 0, 5, 4, false, std::nullopt}, {{11, 3}, 1, 1, 7, 0, 9, 4, false, std::nullopt}}, {}}};
+            inventory.cell_index = {{11,
+                                     2,
+                                     2,
+                                     {{{11, 0}, 0, 0, 2, 0, 5, 4, false, std::nullopt},
+                                      {{11, 3}, 1, 1, 7, 0, 9, 4, false, std::nullopt}},
+                                     {}}};
             inventory.map_cells = {{2, {{11, 0}}}, {7, {{11, 3}}}};
             inventory.script_member_ids = {4, 9};
             inventory.script_members = {{4, {{0, "vanilla.hgss.scr_seq.0004.script_000"}}},

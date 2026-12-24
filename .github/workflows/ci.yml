@@ -32,7 +32,7 @@ jobs:
       - name: Run CI tool contract tests
         run: |
           python3 scripts/ci/source_scope_test.py
-          python3 scripts/runtime_test.py
+          bash scripts/runtime_test.sh
           python3 scripts/ci/check_invariants_test.py
           python3 scripts/ci/codehealth_report_test.py
           python3 scripts/ci/codehealth_compare_test.py

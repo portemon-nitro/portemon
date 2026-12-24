@@ -37,7 +37,9 @@ mkdir -p "$(dirname "$output")"
 output="$(realpath -m "$output")"
 [[ "$love_payload" != "$output" ]] || { echo "build_android: output must differ from payload" >&2; exit 2; }
 
-payload_info="$(python3 - "$love_payload" "$version" <<'PY'
+expected_runtime_key="$(bash "$repo/scripts/runtime.sh" key)" || { echo "build_android: cannot resolve the current runtime identity" >&2; exit 1; }
+expected_asset_key="$(bash "$repo/scripts/runtime.sh" asset-key)" || { echo "build_android: cannot resolve the current asset contract identity" >&2; exit 1; }
+payload_info="$(python3 - "$love_payload" "$version" "$expected_runtime_key" "$expected_asset_key" <<'PY'
 from pathlib import Path
 import hashlib
 import re
@@ -52,6 +54,8 @@ with zipfile.ZipFile(payload) as archive:
     if version is None or version.group(1) != wanted:
         raise SystemExit("build_android: payload identity does not match --version")
     validate_identity(version.group(1))
+    if 'runtimeProtocol = 1' not in identity or f'runtimeInputDigest = "{sys.argv[3]}"' not in identity or f'assetContractSourceDigest = "{sys.argv[4]}"' not in identity:
+        raise SystemExit("build_android: payload runtime identity does not match the verified runtime")
     if archive.testzip() is not None:
         raise SystemExit("build_android: payload CRC verification failed")
     print(version.group(1))
@@ -239,10 +243,10 @@ export PORTEMON_RUNTIME_SOURCE_ROOT="$repo"
 export PORTEMON_RUNTIME_ARCHIVE="portemon-runtime"
 for abi in armeabi-v7a arm64-v8a x86_64; do
   runtime_target="android-$abi"
-  runtime_artifact="$(python3 scripts/runtime.py build --target "$runtime_target")"
+  runtime_root="$(bash "$repo/scripts/runtime.sh" ensure --target "$runtime_target")"
   runtime_destination="$shell/love/src/jni/love/portemon-runtime/$abi"
   mkdir -p "$runtime_destination"
-  cp "$runtime_artifact/lib/$abi/libportemon_runtime.a" \
+  cp "$runtime_root/lib/$abi/libportemon_runtime.a" \
     "$runtime_destination/libportemon_runtime.a"
 done
 

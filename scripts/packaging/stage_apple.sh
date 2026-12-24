@@ -47,38 +47,29 @@ esac
   exit 2
 }
 
-pin_info="$(python3 - <<'PY'
-import json
-import re
-import sys
-pins = json.load(open("scripts/packaging/pins.json"))
-love = pins.get("love") or {}
-apple = pins.get("love_apple_dependencies") or {}
-love_url = love.get("url", "")
-love_sha = ((love.get("archive") or {}).get("value", ""))
-apple_url = apple.get("url", "")
-apple_commit = apple.get("commit", "")
-if not love_url or not re.fullmatch(r"[0-9a-f]{64}", love_sha or ""):
-    raise SystemExit("stage_apple: love source pin is missing its archive identity")
-if apple_url != "https://github.com/love2d/love-apple-dependencies.git":
-    raise SystemExit("stage_apple: Apple dependency pin has an unexpected source URL")
-if not re.fullmatch(r"[0-9a-f]{40}", apple_commit or ""):
-    raise SystemExit("stage_apple: Apple dependency pin is missing its exact commit")
-print(love_url)
-print(love_sha)
-print(apple_url)
-print(apple_commit)
-PY
-)"
-pin_fields=()
-while IFS= read -r line; do
-  [[ -n "$line" ]] && pin_fields+=("$line")
-done <<< "$pin_info"
-[[ ${#pin_fields[@]} -eq 4 ]] || { echo "stage_apple: invalid dependency pins" >&2; exit 1; }
-love_url="${pin_fields[0]}"
-love_sha="${pin_fields[1]}"
-apple_url="${pin_fields[2]}"
-apple_commit="${pin_fields[3]}"
+pin_file="$(mktemp "${TMPDIR:-/tmp}/portemon-apple-pins.XXXXXX")" || exit 1
+if ! cmake -DMODE=apple -DOUTPUT_FILE="$pin_file" -P "$repo/scripts/lib/runtime-pins.cmake"; then
+  echo "stage_apple: cannot read the pinned Apple dependency identities" >&2
+  rm -f -- "$pin_file"
+  exit 1
+fi
+love_url=""
+love_sha=""
+apple_url=""
+apple_commit=""
+pin_tab="$(printf '\t')"
+while IFS="$pin_tab" read -r pin_name pin_a pin_b || [ -n "$pin_name" ]; do
+  case "$pin_name" in
+    love) love_url="$pin_a"; love_sha="$pin_b" ;;
+    apple) apple_url="$pin_a"; apple_commit="$pin_b" ;;
+    *) echo "stage_apple: unexpected pin row: $pin_name" >&2; rm -f -- "$pin_file"; exit 1 ;;
+  esac
+done < "$pin_file"
+rm -f -- "$pin_file"
+[[ -n "$love_url" && -n "$love_sha" && -n "$apple_url" && -n "$apple_commit" ]] || {
+  echo "stage_apple: invalid dependency pins" >&2
+  exit 1
+}
 
 [[ "$(uname -s)" == "Darwin" ]] || {
   echo "stage_apple: Apple source staging requires macOS (this host is $(uname -s))" >&2

@@ -454,8 +454,7 @@ Result<Operation> decode_mon_icon_visual(const InputValue& sources, const InputV
     if (binding == nullptr || !exact_fields(*binding, {"kind", "directory", "suffix"}) ||
         !input_string(field(binding->as_table(), "kind"), kind) || kind != "id" ||
         !input_string(field(binding->as_table(), "directory"), operation.frames.directory) ||
-        !valid_generated_file_path(operation.frames.directory + "0" +
-                                   operation.frames.suffix) ||
+        !valid_generated_file_path(operation.frames.directory + "0" + operation.frames.suffix) ||
         !input_string(field(binding->as_table(), "suffix"), operation.frames.suffix) ||
         operation.frames.suffix != ".g4im")
         return Result<Operation>::failure(invalid("mon icon-visual outputs are invalid"));

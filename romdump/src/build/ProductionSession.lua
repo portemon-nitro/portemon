@@ -125,7 +125,6 @@ end
 -- Native owns executable DAG readiness between submitted jobs; this
 -- coordinator owns only root interests, their tickets, and failures.
 
----@param self ProductionSession
 ---@param ref table<string, unknown>
 ---@return boolean committed
 function ProductionSession:_committed(ref)
@@ -509,6 +508,7 @@ function ProductionSession.new(options)
       {}
     )
   end
+  assert(producer ~= nil, "production session requires the invocation producer")
   assert(
     type(receipt) == "table"
       and type(receipt.luaDigest) == "string"

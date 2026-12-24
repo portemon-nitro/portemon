@@ -206,6 +206,10 @@ def make_fixture(root: Path) -> None:
         producer_inputs = root / "scripts" / "packaging" / "producer_inputs.py"
         producer_inputs.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / "scripts" / "packaging" / "producer_inputs.py", producer_inputs)
+        shutil.copyfile(
+            REPO_ROOT / "scripts" / "packaging" / "producer-roots.txt",
+            producer_inputs.parent / "producer-roots.txt",
+        )
 
 
 def make_payload(root: Path, *, version: str = RELEASE_VERSION) -> Path:
@@ -320,8 +324,22 @@ def archive_probe_conf(original: bytes) -> bytes:
 
 
 def smoke_payload(payload: Path, listing: Path | None = None) -> None:
-    love = os.environ.get("LOVE_BIN") or shutil.which("love")
-    if love is None:
+    love = os.environ.get("LOVE_BIN") or ""
+    if not love:
+        smoke_targets = {
+            "linux": ("linux-x86_64", "bin/love"),
+            "windows": ("windows-x86_64", "bin/love.exe"),
+            "macos": ("macos-universal", "love.app/Contents/MacOS/love"),
+        }
+        smoke_target, smoke_executable = smoke_targets[host_smoke_platform()]
+        ensure_result = subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "runtime.sh"), "ensure", "--target", smoke_target],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        love = str(Path(ensure_result.stdout.strip()) / smoke_executable)
+    if not love:
         raise RuntimeError("LÖVE 11.5 is required for archive smoke")
     version_result = subprocess.run([love, "--version"], check=True, capture_output=True, text=True)
     if "11.5" not in version_result.stdout:
@@ -3073,6 +3091,156 @@ class IosReleaseContractTest(unittest.TestCase):
         if shutil.which("xcrun") is None:
             self.skipTest("unverified native iOS gate: required simulator tool is missing: xcrun")
         self.assertTrue(IOS_SMOKE_DRIVER.is_file(), "the simulator smoke driver must exist beside the builder")
+
+
+class RuntimeScriptContractTest(unittest.TestCase):
+    """The shell runtime command and the Python packager share one receipt."""
+
+    def test_fixture_carries_shared_producer_roots(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="portemon-runtime-roots-") as directory:
+            root = Path(directory) / "source"
+            make_fixture(root)
+            roots = root / "scripts/packaging/producer-roots.txt"
+            self.assertTrue(roots.is_file(), "the packaging fixture must carry the shared producer roots file")
+            self.assertEqual(
+                roots.read_text(encoding="utf-8").splitlines(),
+                [
+                    "romdump/src",
+                    "libs/assets/src",
+                    "libs/codec/src",
+                    "libs/errors/src",
+                    "libs/math/src",
+                    "libs/nds/src",
+                    "libs/script/src",
+                    "libs/storage/src",
+                    "gen4",
+                    "data/manifests",
+                ],
+            )
+
+    def test_shell_producer_receipt_matches_packaged_capture(self) -> None:
+        runtime_command = REPO_ROOT / "scripts/runtime.sh"
+        self.assertTrue(runtime_command.is_file(), "scripts/runtime.sh must exist for the producer parity check")
+        with tempfile.TemporaryDirectory(prefix="portemon-runtime-parity-") as directory:
+            root = Path(directory) / "source"
+            make_fixture(root)
+            # Give the fixture a complete runtime-command tree so the shell
+            # receipt is computed over exactly the captured packager bytes.
+            for relative in (
+                "scripts/runtime.sh",
+                "scripts/lib/runtime-inputs.sh",
+                "scripts/lib/runtime-build.sh",
+                "scripts/lib/runtime-gates.sh",
+                "scripts/lib/producer-inputs.sh",
+                "scripts/lib/runtime-pins.cmake",
+                "scripts/packaging/pins.json",
+                "scripts/packaging/stage_apple.sh",
+                "scripts/packaging/runtime.patch",
+                "scripts/packaging/macos/jit.patch",
+                "scripts/packaging/producer-roots.txt",
+                "runtime/CMakeLists.txt",
+                "runtime/digest_config.h",
+            ):
+                source = REPO_ROOT / relative
+                self.assertTrue(source.is_file(), f"parity fixture needs {relative}")
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+            (root / "runtime/src").mkdir(parents=True, exist_ok=True)
+            (root / "runtime/src/fixture.cpp").write_bytes(b"int fixture() { return 0; }\n")
+            (root / "runtime/canonical.tsv").write_bytes(b"schema\t1\nrelease\tnone\n")
+
+            def shell_receipt() -> str:
+                result = subprocess.run(
+                    ["bash", str(root / "scripts/runtime.sh"), "producer-key"],
+                    cwd=root,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            def packaged_receipt() -> str:
+                return PRODUCER_INPUTS_MODULE.producer_digest_from_captured(
+                    PRODUCER_INPUTS_MODULE.capture_sources(root)
+                )
+
+            first = shell_receipt()
+            self.assertEqual(first, packaged_receipt())
+            (root / "data/manifests/producer_stamp.lua").write_bytes(b"return {}\n")
+            self.assertEqual(shell_receipt(), first, "the stamp must exclude itself on both sides")
+            recipe = root / "romdump/src/source/RomImporter.lua"
+            recipe.write_bytes(recipe.read_bytes() + b"\n-- recipe edit\n")
+            edited = shell_receipt()
+            self.assertNotEqual(edited, first)
+            self.assertEqual(edited, packaged_receipt())
+
+    def test_smoke_payload_uses_runtime_ensure_host_without_love_bin(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="portemon-runtime-smoke-") as directory:
+            root = Path(directory)
+            payload = make_payload(root)
+            custom_root = root / "runtime-root"
+            custom_host = custom_root / "bin/love"
+            custom_host.parent.mkdir(parents=True)
+            custom_host.write_text("#!/bin/sh\n", encoding="utf-8")
+            custom_host.chmod(0o755)
+            ensure_commands: list[list[str]] = []
+            launch_commands: list[list[str]] = []
+
+            def run(command, **kwargs):
+                command = [str(part) for part in command]
+                if any("runtime.sh" in part for part in command) and "ensure" in command:
+                    ensure_commands.append(command)
+                    return subprocess.CompletedProcess(command, 0, f"{custom_root}\n", "")
+                launch_commands.append(command)
+                environment = kwargs.get("env") or {}
+                probe_output = environment.get("PORTEMON_RUNTIME_PROBE_OUTPUT")
+                if probe_output:
+                    Path(probe_output).write_text(
+                        f"protocol\t1\ninputDigest\t{RUNTIME_INPUT_DIGEST}\n"
+                        f"assetContractSourceDigest\t{ASSET_CONTRACT_SOURCE_DIGEST}\n"
+                        f"loveCommit\t6eb8d546736d5915a8b5af30b2cf33456dfdcb1a\n"
+                        "target\tlinux-x86_64\n",
+                        encoding="utf-8",
+                    )
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                if "--version" in command:
+                    return subprocess.CompletedProcess(command, 0, "LOVE 11.5 (fixture)\n", "")
+                return subprocess.CompletedProcess(
+                    command, 0, "ARCHIVE_SMOKE_OK version=fixture frames=2\n", ""
+                )
+
+            process = mock.Mock()
+            process.poll.return_value = None
+
+            def popen(command, **_kwargs):
+                launch_commands.append([str(part) for part in command])
+                return process
+
+            real_which = shutil.which
+
+            def which(name, *args, **kwargs):
+                if name == "love":
+                    return "/stock/love"
+                return real_which(name, *args, **kwargs)
+
+            with (
+                mock.patch.dict(os.environ, {"LOVE_BIN": ""}),
+                mock.patch(f"{__name__}.host_smoke_platform", return_value="linux"),
+                mock.patch.object(shutil, "which", side_effect=which),
+                mock.patch(f"{__name__}.subprocess.run", side_effect=run),
+                mock.patch(f"{__name__}.subprocess.Popen", side_effect=popen),
+                mock.patch(f"{__name__}.stop_process"),
+                mock.patch(f"{__name__}.time.sleep"),
+            ):
+                smoke_payload(payload)
+            self.assertEqual(len(ensure_commands), 1, "smoke must resolve the custom host through the runtime command once")
+            self.assertIn("--target", ensure_commands[0])
+            self.assertIn("linux-x86_64", ensure_commands[0])
+            for command in launch_commands:
+                self.assertEqual(command[0], str(custom_host), "smoke launches must use the ensured custom host")
 
 
 if __name__ == "__main__":

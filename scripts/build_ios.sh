@@ -79,7 +79,9 @@ if $simulator; then
   [[ ! -e "$output" ]] || { echo "build_ios: simulator output already exists, refusing to replace it: $output" >&2; exit 2; }
 fi
 
-payload_info="$(python3 - "$love_payload" "$version" <<'PY'
+expected_runtime_key="$(bash "$repo/scripts/runtime.sh" key)" || { echo "build_ios: cannot resolve the current runtime identity" >&2; exit 1; }
+expected_asset_key="$(bash "$repo/scripts/runtime.sh" asset-key)" || { echo "build_ios: cannot resolve the current asset contract identity" >&2; exit 1; }
+payload_info="$(python3 - "$love_payload" "$version" "$expected_runtime_key" "$expected_asset_key" <<'PY'
 from pathlib import Path
 import hashlib
 import re
@@ -99,6 +101,8 @@ with zipfile.ZipFile(payload) as archive:
     if version is None or version.group(1) != wanted:
         raise SystemExit("build_ios: payload identity does not match --version")
     validate_identity(version.group(1))
+    if 'runtimeProtocol = 1' not in identity or f'runtimeInputDigest = "{sys.argv[3]}"' not in identity or f'assetContractSourceDigest = "{sys.argv[4]}"' not in identity:
+        raise SystemExit("build_ios: payload runtime identity does not match the verified runtime")
     if archive.testzip() is not None:
         raise SystemExit("build_ios: payload CRC verification failed")
     if not archive.namelist():
@@ -186,8 +190,8 @@ else
 fi
 runtime_libraries=()
 for runtime_target in "${runtime_targets[@]}"; do
-  runtime_artifact="$(python3 scripts/runtime.py build --target "$runtime_target")"
-  runtime_library="$runtime_artifact/lib/libportemon_runtime.a"
+  runtime_root="$(bash "$repo/scripts/runtime.sh" ensure --target "$runtime_target")"
+  runtime_library="$runtime_root/lib/libportemon_runtime.a"
   [[ -s "$runtime_library" ]] || {
     echo "build_ios: verified native runtime archive is missing for $runtime_target" >&2
     exit 1

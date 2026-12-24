@@ -403,8 +403,9 @@ void source_plan_reads_map_cells_from_verified_narc() {
             PORTEMON_CHECK((inventory->cells == std::vector<producer::SourceCellSelector>{{1, 0}}));
             PORTEMON_CHECK(
                 (inventory->map_cells == std::vector<producer::SourceMapCells>{{7, {{1, 0}}}}));
-            PORTEMON_CHECK((inventory->cell_index == std::vector<producer::SourceCellMatrix>{
-                                                         {1, 1, 1, {{{1, 0}, 0, 0, 7, 0, 9, 0, false, std::nullopt}}, {}}}));
+            PORTEMON_CHECK((inventory->cell_index ==
+                            std::vector<producer::SourceCellMatrix>{
+                                {1, 1, 1, {{{1, 0}, 0, 0, 7, 0, 9, 0, false, std::nullopt}}, {}}}));
         }
     }
 }

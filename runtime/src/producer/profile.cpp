@@ -19,6 +19,7 @@
 #include "runtime/src/producer/ui/ui_data_operation.hpp"
 
 #include "runtime/src/codec/hash.hpp"
+#include "runtime/src/runtime_identity.hpp"
 
 #include <algorithm>
 #include <array>
@@ -202,7 +203,7 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
         !lowercase_hex(profile.asset_contract.source_digest)) {
         return invalid_profile("profile asset contract sourceDigest must be lowercase SHA-256 hex");
     }
-    if (profile.asset_contract.source_digest != PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST)
+    if (profile.asset_contract.source_digest != portemon::runtime::asset_contract_source_digest())
         return invalid_profile("profile asset contract sourceDigest does not match this runtime");
     if (profile.asset_contract.revision == 0 || profile.asset_contract.script_api == 0) {
         return invalid_profile("profile asset contract versions must be positive");
@@ -438,8 +439,8 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
     }
 
     codec::Sha256 producer_context("portemon-producer-id-v1");
-    producer_context.update_string(PORTEMON_RUNTIME_INPUT_DIGEST);
-    producer_context.update_string(PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST);
+    producer_context.update_string(portemon::runtime::input_digest());
+    producer_context.update_string(portemon::runtime::asset_contract_source_digest());
     producer_context.update_string(profile.lua_digest);
     producer_context.update_string(profile.version_id);
     producer_context.update_string(profile.rom_sha1);
