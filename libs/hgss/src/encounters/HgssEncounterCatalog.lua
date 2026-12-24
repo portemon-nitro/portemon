@@ -374,9 +374,20 @@ function HgssEncounterCatalog:talkSpecies(memberId, game)
     end
   end
   if type(rates.walking) == "number" and rates.walking > 0 and type(member.land) == "table" then
-    addSlots(member.land.morning)
-    addSlots(member.land.day)
-    addSlots(member.land.night)
+    -- The source interleaves the three land slot lists per slot index
+    -- (morning[i], day[i], night[i]), so the talk draw's modulo index
+    -- lands on the same species.
+    local morning = type(member.land.morning) == "table" and member.land.morning or {}
+    local day = type(member.land.day) == "table" and member.land.day or {}
+    local night = type(member.land.night) == "table" and member.land.night or {}
+    for index = 1, math.max(#morning, #day, #night) do
+      for _, slots in ipairs({ morning, day, night }) do
+        local slot = slots[index]
+        if type(slot) == "table" then
+          add(slot.species)
+        end
+      end
+    end
   end
   if type(rates.surfing) == "number" and rates.surfing > 0 then
     addSlots(member.surf)

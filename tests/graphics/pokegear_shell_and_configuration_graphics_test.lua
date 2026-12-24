@@ -43,6 +43,20 @@ local function visualRef(path, width, height)
   return { image = path, width = width, height = height, anchorX = 0, anchorY = 0 }
 end
 
+-- Per-skin radio text palette banks (title and window, sixteen colors
+-- each): the schema requires them on every validating manifest.
+local function radioTextPalette()
+  local bank = {}
+  for index = 1, 16 do
+    bank[index] = { r = index, g = index, b = index }
+  end
+  local palettes = {}
+  for skin = 0, 5 do
+    palettes[skin] = { title = bank, window = bank }
+  end
+  return palettes
+end
+
 -- Synthetic companion family mirroring the published manifest shape:
 -- per-skin shell, setup, phone, map, and radio planes, one shell cursor
 -- animation with source durations, and the immutable semantic catalogs.
@@ -150,7 +164,7 @@ local function fixtureManifest()
     mapUpper[skin] = visualRef("assets/generated/pokegear/map-upper-skin-" .. skin .. ".g4im", 256, 192)
   end
   return {
-    schema = "g4-pokegear-assets-v8",
+    schema = "g4-pokegear-assets-v9",
     skins = skins,
     shell = { foreground = shellForeground, information = shellInformation },
     configure = { foreground = configureForeground, patch = configurePatch, sprites = fixtureSprites() },
@@ -190,7 +204,13 @@ local function fixtureManifest()
       menuPalette = phoneMenuPalette,
       textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
     },
-    radio = { main = radioMain, second = radioSecond, upper = radioUpper },
+    radio = {
+      main = radioMain,
+      second = radioSecond,
+      upper = radioUpper,
+      sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 }, [5] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-5-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = radioTextPalette(),
+    },
     catalog = {
       contacts = {
         { key = "custom.elm", family = "elm", sortWeight = 10 },

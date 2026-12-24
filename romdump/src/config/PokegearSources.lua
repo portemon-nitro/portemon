@@ -138,6 +138,20 @@ function PokegearSources.phoneUpper(skin)
   return { char = 16 + skin, screen = 22 + skin, palette = 4 + skin }
 end
 
+-- The radio windows (all .palette = 0 in pokegear_radio_gfx.c) print
+-- in text colors (1,2,0): the title window resolves bank 0 of the
+-- MAIN palette member (10+skin, loaded to MAIN_BG), while the host and
+-- script windows resolve bank 0 of the SUB palette member (4+skin,
+-- loaded to SUB_BG). These are NCLR-local banks of those members.
+PokegearSources.radioTitlePaletteBank = 0
+PokegearSources.radioWindowPaletteBank = 0
+
+-- The radio lower screens run 38 tiles tall for main (256x304: the
+-- visible 24 rows plus the channel-button face rows at y192 and the
+-- empty rows below) and 24 tiles for second and upper (256x192).
+-- Main and second share the character member per skin; retail loads
+-- main in front of second, so neither plane is cropped or clipped to
+-- the visible rows by the producer.
 function PokegearSources.radioMain(skin)
   return { char = 16 + skin, screen = 22 + skin, palette = 10 + skin }
 end

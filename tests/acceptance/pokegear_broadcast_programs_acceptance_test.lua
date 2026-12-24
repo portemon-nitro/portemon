@@ -75,6 +75,7 @@ local function setup(catalog, opts)
     random = random,
     audio = audio,
     messages = messages,
+    glyphAdvance = Fixture.glyphAdvance,
   })
   return {
     state = state,
@@ -236,6 +237,7 @@ function T.tests.daily_broadcast_and_field_answers_share_one_identity_across_sav
     random = PokegearRandom.new(31337, { trace = {}, traceLimit = 8192 }),
     audio = Fixture.newAudioStandIn(),
     messages = Fixture.newMessageLog(),
+    glyphAdvance = Fixture.glyphAdvance,
   })
   local second = {
     state = state2,

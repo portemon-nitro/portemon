@@ -153,8 +153,9 @@ end
 
 -- Opens one episodic program: title and host read entry 0 and 1 of the
 -- show bank, the setup sequence starts, body lines queue in order, and
--- emitting the final line starts the shared outro jingle. The segment
--- ends once the jingle completes.
+-- emitting the outro message's first line starts the shared outro
+-- jingle. The segment ends once the printer completes and the jingle
+-- finishes playing.
 ---@param showKey string
 ---@param services table<string, unknown>
 ---@param bank integer
@@ -188,12 +189,16 @@ local function openProgram(showKey, services, bank, lineSpecs, hooks)
     segmentDone = false,
     jingleStarted = false,
   }
-  local lastIndex = #specs
+  -- The outro message queues last in every episodic program, so its
+  -- first line is the final queued line and the jingle starts when
+  -- that line prints.
+  local outroIndex = #specs
+  assert(outroIndex > 0, "episodic broadcasts end on their outro message")
   local function onEmit(index)
     if hooks.onEmit ~= nil then
       hooks.onEmit(index)
     end
-    if index == lastIndex and show.jingleStarted ~= true then
+    if index == outroIndex and show.jingleStarted ~= true then
       show.jingleStarted = true
       local playRadio = audio.playRadio
       assert(type(playRadio) == "function", "the audio facade starts radio sequences")
@@ -277,10 +282,11 @@ local function buildTalkLines(services)
     local uncaught = assert(candidate.uncaught, "talk candidates carry their uncaught lists")
     assert(type(all) == "table" and #all > 0, "talk candidate maps carry species")
     assert(type(uncaught) == "table", "talk candidate uncaught lists read as lists")
+    -- The source draws the priority coin only for a single priority
+    -- species, and its priority branch always draws the species index
+    -- (even modulo one), so the shared draw stream stays aligned.
     local species
-    if #uncaught == 1 and (draw(services, "talk-priority-coin-" .. pair) % 1000) >= 500 then
-      species = uncaught[1]
-    elseif #uncaught == 0 or #uncaught == 1 then
+    if #uncaught == 0 or (#uncaught == 1 and (draw(services, "talk-priority-coin-" .. pair) % 1000) < 500) then
       species = all[(draw(services, "talk-species-" .. pair) % #all) + 1]
     else
       species = uncaught[(draw(services, "talk-species-" .. pair) % #uncaught) + 1]
@@ -295,12 +301,12 @@ local function buildTalkLines(services)
   local swarm = world:dailySwarm()
   if swarm ~= nil then
     assert(type(swarm) == "table", "the daily swarm reads as a record")
-    local methods = assert(swarm.methods, "an active outbreak carries applicable methods")
-    assert(type(methods) == "table" and #methods > 0, "an active outbreak carries applicable methods")
-    local selected = assert(methods[1], "the outbreak announcement reads an actual applicable method")
+    -- The projection resolves the announced species for the stored
+    -- seed (its source-table pick); the broadcast voices that species
+    -- beside that map's section and never re-derives a method pick.
     specs[#specs + 1] = spec(TALK_BANK, 32, {
       landmark = assert(swarm.sectionEntry, "the outbreak announcement reads its selected map section"),
-      species = assert(selected.species, "the outbreak announcement reads its selected species"),
+      species = assert(swarm.species, "the outbreak announcement reads its resolved species"),
     })
   end
   for pair = 1, TALK_PAIR_COUNT do

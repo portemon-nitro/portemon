@@ -40,6 +40,20 @@ local function visualRef(path, width, height)
   return { image = path, width = width, height = height, anchorX = 0, anchorY = 0 }
 end
 
+-- Per-skin radio text palette banks (title and window, sixteen colors
+-- each): the schema requires them on every validating manifest.
+local function radioTextPalette()
+  local bank = {}
+  for index = 1, 16 do
+    bank[index] = { r = index, g = index, b = index }
+  end
+  local palettes = {}
+  for skin = 0, 5 do
+    palettes[skin] = { title = bank, window = bank }
+  end
+  return palettes
+end
+
 -- Synthetic companion family mirroring the published manifest shape:
 -- per-skin phone foreground, upper, and panel planes (closed and open
 -- cells get distinct paths), plus the remaining card planes the schema
@@ -140,7 +154,7 @@ local function fixtureManifest(contacts, order)
     menuPalette[index] = { r = (index * 23) % 256, g = (index * 51 + 60) % 256, b = (index * 11 + 90) % 256 }
   end
   return {
-    schema = "g4-pokegear-assets-v8",
+    schema = "g4-pokegear-assets-v9",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im", 256, 192) },
     configure = {
@@ -188,6 +202,7 @@ local function fixtureManifest(contacts, order)
       second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im", 32, 32) },
       upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im", 32, 32) },
       sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = radioTextPalette(),
     },
     catalog = {
       contacts = contacts,

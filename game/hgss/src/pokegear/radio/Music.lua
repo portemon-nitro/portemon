@@ -1,8 +1,9 @@
 -- The music broadcast: weekday, dex, and card-gated track selection in
 -- the retail pokemon_music.c shape. The tune-in sample selects the track
 -- and day line, the track starts at setup, the day line loops while the
--- civil date holds, and a changed date ends the segment so the next one
--- reselects from the new day.
+-- day-of-month still matches both the tune-in capture and the capture
+-- taken after the intro prints, and any other day ends the segment so
+-- the next one reselects from the new day.
 
 local Errors = require("libs.errors.src.Errors")
 local PokegearCalendar = require("game.hgss.src.pokegear.PokegearCalendar")
@@ -90,13 +91,6 @@ local function selectTrack(services, moment)
   return Music.MARCH_SEQUENCE, DAY_SUNDAY_NO_CARD
 end
 
----@param first table<string, integer>
----@param second table<string, integer>
----@return boolean
-local function sameCivilDay(first, second)
-  return first.year == second.year and first.month == second.month and first.day == second.day
-end
-
 -- Opens the music broadcast for one tune-in: the tune-in sample selects
 -- the track, the introduction and day line queue, and the selected track
 -- starts at once.
@@ -142,6 +136,10 @@ function Music.newShow(showKey, services)
     )
   end
 
+  local tuneDay = tuneSample.day
+  assert(type(tuneDay) == "number" and tuneDay % 1 == 0, "the tune-in sample carries its day-of-month")
+  ---@type integer?
+  local afterIntroDay = nil
   local show = {
     key = Music.SHOW_KEY,
     title = titleLine.text,
@@ -157,15 +155,33 @@ function Music.newShow(showKey, services)
     end
     local state = printer.state
     assert(type(state) == "function", "the line printer reports its progress")
-    if state(printer).complete ~= true then
+    local progress = state(printer)
+    -- The source captures afterIntroDate as the day line starts printing
+    -- (PKMUSSTATE_PRINT_DAY), after the intro printer finished. In this
+    -- queued model the intro is the first queued line, so its having
+    -- printed (emitted >= 1) is that same capture point.
+    if afterIntroDay == nil and progress.emitted >= 1 then
+      local introSample = clock.nowLocal(clock)
+      assert(type(introSample.day) == "number", "civil samples carry their day-of-month")
+      afterIntroDay = introSample.day
+    end
+    if progress.complete ~= true then
       return
     end
     local now = clock.nowLocal(clock)
-    if sameCivilDay(now, tuneSample) then
+    -- Day-of-month only, against both captures: a month rollover onto
+    -- the same numbered day loops, any other numbered day ends.
+    if now.day == afterIntroDay and now.day == tuneDay then
       local restart = printer.restart
       assert(type(restart) == "function", "the line printer restarts its held line")
       restart(printer, dayLine.text)
     else
+      -- The source hard-stops the radio player when the day rolls over,
+      -- so the old track never sounds through the scroll-off or past
+      -- an exit inside that window.
+      local stopRadio = audio.stopRadio
+      assert(type(stopRadio) == "function", "the audio facade stops radio sequences")
+      stopRadio(audio)
       self.segmentDone = true
     end
   end

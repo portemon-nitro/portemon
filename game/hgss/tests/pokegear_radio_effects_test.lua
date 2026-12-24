@@ -1,8 +1,8 @@
 -- Radio tuner edges, shared music effects, opportunity-rate staging, save
 -- migration, and runtime queries: exact rim resolution order on every
 -- channel table, diagonal key motion with X-before-Y rim gating, presets
--- through the fixed center table on short tables, mid-session story and
--- signal changes without new input, same-station static without audio
+-- through the fixed center table on short tables, story changes leaving
+-- the open card's frozen table untouched, same-station static without audio
 -- restarts, the closed sequence-to-effect mapping including paused and
 -- finished playback, native-ordered rate arithmetic with method gates, and
 -- legacy music migration that preserves every other fact. Coordinates,
@@ -176,6 +176,7 @@ local function freshProgram(seed)
     random = random,
     audio = audio,
     messages = messages,
+    glyphAdvance = BroadcastFixture.glyphAdvance,
   })
   return program, audio, state, record
 end
@@ -572,7 +573,7 @@ function T.tests.presets_snap_through_the_fixed_table_on_short_tables()
   checkSelection(alph, 255, 0, 152, 76)
 end
 
-function T.tests.story_and_signal_changes_recompute_without_new_input()
+function T.tests.story_changes_do_not_retune_while_the_card_is_open()
   requireFeature(
     "game.hgss.src.pokegear.RadioController",
     "radio tuning has no input owner yet: mid-session changes recompute nothing"
@@ -585,14 +586,25 @@ function T.tests.story_and_signal_changes_recompute_without_new_input()
     box.controller:updateFixed({})
   end
   Assert.equal(box.program:status().show, "radio.talk", "the talk show runs before the story change")
+  -- The channel table is fixed for the whole session: flipping the story
+  -- facts mid-session retunes nothing, with or without new input.
   flags.rocketTakeover = true
-  box.controller:updateFixed({})
-  checkSelection(box, 6, 2, 152, 76)
-  flags.rocketTakeover = false
-  box.controller:updateFixed({})
+  for _ = 1, 10 do
+    box.controller:updateFixed({})
+  end
   checkSelection(box, 1, 2, 152, 76)
-  -- Losing reception mid-session tears down without new input: a map that
-  -- forbids radio tunes nothing and latches nothing from a fresh open.
+  Assert.equal(box.program:status().show, "radio.talk", "the frozen table keeps the running show")
+  box.controller:updateFixed({ { type = "navigate", direction = "left" } })
+  checkSelection(box, 1, 2, 150, 76)
+  Assert.equal(box.program:status().show, "radio.talk", "input still retunes only inside the frozen table")
+  -- A fresh open captures the new story facts: the same remembered center
+  -- cursor now lands on the takeover table's single station.
+  local reopened = openController(40, mapFacts(), flags)
+  reopened.controller:updateFixed({})
+  checkSelection(reopened, 6, 2, 128, 128)
+  Assert.equal(reopened.program:status().show, "radio.rocket", "reopening applies the table captured at load")
+  -- A map that forbids radio tunes nothing and latches nothing from a
+  -- fresh open.
   local silent = openController(38, mapFacts({ allowsRadio = false }), worldFlags())
   dragTo(silent, 152, 76)
   checkSelection(silent, 255, 0, 152, 76)

@@ -16,6 +16,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field private _world table<string, unknown>
 ---@field private _clock table<string, unknown>
 ---@field private _random table<string, unknown>
+---@field private _glyphAdvance fun(char: string): integer
 ---@field private _audio table<string, unknown>
 ---@field private _messages table<string, unknown>
 ---@field private _signal string
@@ -24,21 +25,38 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field private _transition integer?
 ---@field private _nextSegment string?
 ---@field private _lastShow string?
----@field private _lastEpisodeId integer?
+---@field private _lastEpisodeId integer
 ---@field private _disposed boolean
 local RadioProgram = {}
 RadioProgram.__index = RadioProgram
 
--- Native print progression: the first line prints at setup, following
--- lines scroll at the in-episode cadence, and a completed segment
--- settles through its post-episode tail before the dispatcher scrolls
--- the window off and delays into the next segment.
+-- Native print progression (radio_show.c): the first line prints at
+-- setup, the second line waits out the 45-frame first-line delay,
+-- later lines wait out that delay plus the 8-frame scroll, and the
+-- printer completes after a 45-frame exit delay past the last line.
+-- The 2px-per-frame window scroll itself has no display state here;
+-- only its duration survives. A completed segment then settles
+-- through the dispatcher's scroll-off and delay into the next segment.
+local FIRST_LINE_DELAY_FRAMES = 45
 local SCROLL_FRAMES = 8
+local LINE_DELAY_FRAMES = 45
+local EXIT_DELAY_FRAMES = 45
 local POST_EPISODE_DELAY_FRAMES = 15
 local SCROLL_OFF_FRAMES = 16
 -- Weak reception corrupts the display copy of each printed line under this
--- parameter while the original stays immutable.
+-- parameter while the original stays immutable (String_RadioAddStatic,
+-- pm_string.c): every glyph but a space draws once from the MT stream, and
+-- a draw under the parameter replaces the glyph with the widest dot glyph
+-- its source width allows -- ellipsis at 6px or wider, two dots at 4px,
+-- one dot at 2px; narrower glyphs keep their shape.
 local STATIC_PARAMETER = 70
+local STATIC_DRAW_LABEL = "radio_static"
+local ELLIPSIS_MIN_WIDTH = 6
+local TWO_DOTS_MIN_WIDTH = 4
+local ONE_DOT_MIN_WIDTH = 2
+local ELLIPSIS_GLYPH = "…"
+local TWO_DOTS_GLYPH = "‥"
+local ONE_DOT_GLYPH = "․"
 
 local SIGNAL_CLEAR, SIGNAL_WEAK = "clear", "weak"
 local STATION_FIRST, STATION_LAST = 0, 7
@@ -50,6 +68,14 @@ local EPISODE_KEYS = {
   [Episodes.BUENA_KEY] = true,
   [Episodes.TRAINER_PROFILES_KEY] = true,
   [Episodes.TOWN_PEOPLE_KEY] = true,
+}
+
+-- Only Search Party and Serial Drama write the no-repeat episode
+-- memory (the source lastEpisodeID); every other show leaves it alone,
+-- so e.g. a Buena password can never pollute the next episode pick.
+local EPISODE_MEMORY_WRITERS = {
+  [Episodes.SEARCH_PARTY_KEY] = true,
+  [Episodes.SERIAL_DRAMA_KEY] = true,
 }
 
 local DISPATCH_KEYS = {
@@ -68,30 +94,43 @@ local DISPATCH_KEYS = {
 }
 
 ---@param text string
+---@param random table<string, unknown>
+---@param glyphAdvance fun(char: string): integer
 ---@return string
-local function applyStatic(text)
+local function applyStatic(text, random, glyphAdvance)
   local parts = {}
-  local index = 0
   for glyph in Utf8Glyphs.iter(text) do
-    index = index + 1
-    local corrupt = glyph ~= "*"
-      and glyph ~= " "
-      and glyph ~= "\t"
-      and glyph ~= "\n"
-      and glyph ~= "\r"
-      and glyph ~= "\f"
-      and ((index * STATIC_PARAMETER) % 100) < STATIC_PARAMETER
-    parts[#parts + 1] = corrupt and "*" or glyph
+    local replacement = glyph
+    if glyph ~= " " then
+      local drawMt = random.mt
+      assert(type(drawMt) == "function", "weak reception draws from the MT stream")
+      local draw = drawMt(random, STATIC_DRAW_LABEL)
+      assert(type(draw) == "number" and draw % 1 == 0, "static draws are integers")
+      if math.floor(draw / 256) % 101 < STATIC_PARAMETER then
+        local width = glyphAdvance(glyph)
+        assert(type(width) == "number" and width % 1 == 0 and width >= 0, "glyph advances are non-negative integers")
+        if width >= ELLIPSIS_MIN_WIDTH then
+          replacement = ELLIPSIS_GLYPH
+        elseif width >= TWO_DOTS_MIN_WIDTH then
+          replacement = TWO_DOTS_GLYPH
+        elseif width >= ONE_DOT_MIN_WIDTH then
+          replacement = ONE_DOT_GLYPH
+        end
+      end
+    end
+    parts[#parts + 1] = replacement
   end
   return table.concat(parts)
 end
 
 ---@param text string
 ---@param signal string
+---@param random table<string, unknown>
+---@param glyphAdvance fun(char: string): integer
 ---@return string
-local function renderLine(text, signal)
+local function renderLine(text, signal, random, glyphAdvance)
   if signal == SIGNAL_WEAK then
-    return applyStatic(text)
+    return applyStatic(text, random, glyphAdvance)
   end
   return text
 end
@@ -105,8 +144,10 @@ local Printer = {}
 Printer.__index = Printer
 
 ---@param signal string
+---@param random table<string, unknown>
+---@param glyphAdvance fun(char: string): integer
 ---@return table<string, unknown>
-local function newPrinter(signal)
+local function newPrinter(signal, random, glyphAdvance)
   return setmetatable({
     _originals = {},
     _display = {},
@@ -115,6 +156,8 @@ local function newPrinter(signal)
     _tail = 0,
     _complete = false,
     _signal = signal,
+    _random = random,
+    _glyphAdvance = glyphAdvance,
     onEmit = nil,
   }, Printer)
 end
@@ -128,6 +171,7 @@ function Printer:push(text)
   if self._complete == true then
     self._complete = false
     self._tail = 0
+    self._wait = 0
   end
 end
 
@@ -164,16 +208,25 @@ function Printer:tick()
     if self._wait <= 0 then
       self._emitted = self._emitted + 1
       local display = assert(self._display, "the line printer retains its display lines")
-      display[self._emitted] = renderLine(originals[self._emitted], assert(self._signal, "reception stays named"))
+      display[self._emitted] = renderLine(
+        originals[self._emitted],
+        assert(self._signal, "reception stays named"),
+        assert(self._random, "the line printer draws static corruption"),
+        assert(self._glyphAdvance, "the line printer tiers static corruption by glyph width")
+      )
       if self.onEmit ~= nil then
         self.onEmit(self._emitted)
       end
-      self._wait = SCROLL_FRAMES
+      if self._emitted == 1 then
+        self._wait = FIRST_LINE_DELAY_FRAMES
+      else
+        self._wait = LINE_DELAY_FRAMES + SCROLL_FRAMES
+      end
     end
     return
   end
   self._tail = assert(self._tail, "the line printer settles its episode") + 1
-  if self._tail >= POST_EPISODE_DELAY_FRAMES then
+  if self._tail >= EXIT_DELAY_FRAMES then
     self._complete = true
   end
 end
@@ -272,7 +325,7 @@ end
 -- catalog, world facts, civil clock, draw streams, audio facade, and
 -- message formatter. The dispatcher mapping is fixed; there is no plugin
 -- bus.
----@param opts { catalog: table<string, unknown>, world: table<string, unknown>, clock: table<string, unknown>, random: table<string, unknown>, audio: table<string, unknown>, messages: table<string, unknown> }
+---@param opts { catalog: table<string, unknown>, world: table<string, unknown>, clock: table<string, unknown>, random: table<string, unknown>, audio: table<string, unknown>, messages: table<string, unknown>, glyphAdvance: fun(char: string): integer }
 ---@return RadioProgram
 function RadioProgram.new(opts)
   assert(type(opts) == "table", "broadcast programs need their companions")
@@ -282,7 +335,11 @@ function RadioProgram.new(opts)
     type(opts.clock) == "table" and type(opts.clock.nowLocal) == "function",
     "broadcast programs need a civil clock"
   )
-  assert(type(opts.random) == "table" and type(opts.random.lc) == "function", "broadcast programs need a draw stream")
+  assert(
+    type(opts.random) == "table" and type(opts.random.lc) == "function" and type(opts.random.mt) == "function",
+    "broadcast programs need both draw streams"
+  )
+  assert(type(opts.glyphAdvance) == "function", "broadcast programs need glyph advances")
   local audio = opts.audio
   assert(type(audio) == "table", "broadcast programs need an audio facade")
   assert(type(audio.playRadio) == "function", "the audio facade starts radio sequences")
@@ -297,6 +354,7 @@ function RadioProgram.new(opts)
     _world = opts.world,
     _clock = opts.clock,
     _random = opts.random,
+    _glyphAdvance = opts.glyphAdvance,
     _audio = audio,
     _messages = opts.messages,
     _signal = SIGNAL_CLEAR,
@@ -305,7 +363,7 @@ function RadioProgram.new(opts)
     _transition = nil,
     _nextSegment = nil,
     _lastShow = nil,
-    _lastEpisodeId = nil,
+    _lastEpisodeId = 0,
     _disposed = false,
   }, RadioProgram)
 end
@@ -317,7 +375,7 @@ end
 ---@param showKey string
 ---@param signal string
 function RadioProgram:_startShow(showKey, signal)
-  local printer = newPrinter(signal)
+  local printer = newPrinter(signal, self._random, self._glyphAdvance)
   local show = openShow(showKey, {
     messages = self._messages,
     audio = self._audio,
@@ -333,14 +391,18 @@ function RadioProgram:_startShow(showKey, signal)
   self._active = show
   if showKey ~= Special.COMMERCIAL_KEY then
     self._lastShow = showKey
-    self._lastEpisodeId = show.episodeId
+    if EPISODE_MEMORY_WRITERS[showKey] == true then
+      self._lastEpisodeId = show.episodeId
+    end
   end
 end
 
--- Tunes one physical station: samples the civil hour once and opens the
--- scheduled show. Tuning never observes the civil moment into the shared
--- daily identity: the field clock owns day advancement and applies the
--- whole delta when the gear closes (the source field_time_events.c
+-- Tunes one physical station: a station at or past eight clamps to the
+-- music station like the source begin path, the civil hour is sampled
+-- once, and the scheduled show opens. Tuning never observes the civil
+-- moment into the shared daily identity: the field clock owns day
+-- advancement and applies the whole delta when the gear closes (the
+-- source field_time_events.c
 -- shape). A changed show resets the no-repeat episode memory; retuning
 -- tears the previous program down exactly once and never stops
 -- surviving audio.
@@ -349,10 +411,10 @@ end
 function RadioProgram:begin(station, signal)
   assert(self._disposed ~= true, "tuning after disposal is a programming error")
   assert(signal == SIGNAL_CLEAR or signal == SIGNAL_WEAK, "tuning names a native signal")
-  assert(
-    type(station) == "number" and station % 1 == 0 and station >= STATION_FIRST and station <= STATION_LAST,
-    "tuning names a native station"
-  )
+  assert(type(station) == "number" and station % 1 == 0 and station >= STATION_FIRST, "tuning names a native station")
+  if station > STATION_LAST then
+    station = 0
+  end
   self:_clearActive()
   self._transition = nil
   self._nextSegment = nil
@@ -362,7 +424,7 @@ function RadioProgram:begin(station, signal)
   assert(type(now) == "table" and type(now.hour) == "number", "civil samples carry their hour")
   local showKey = translateStation(station, now.hour)
   if showKey ~= self._lastShow then
-    self._lastEpisodeId = nil
+    self._lastEpisodeId = 0
   end
   self:_startShow(showKey, signal)
 end
@@ -398,7 +460,14 @@ function RadioProgram:_advanceSegment(nextSegment)
   end
   local now = self._clock:nowLocal(self._clock)
   assert(type(now) == "table" and type(now.hour) == "number", "civil samples carry their hour")
-  self:_startShow(translateStation(self._station, now.hour), self._signal)
+  local showKey = translateStation(self._station, now.hour)
+  -- The source resets the episode memory whenever a segment begins a
+  -- different station than the last one (commercials pass through
+  -- without touching it), including an hour rollover on this station.
+  if showKey ~= self._lastShow then
+    self._lastEpisodeId = 0
+  end
+  self:_startShow(showKey, self._signal)
 end
 
 -- Advances one source tick for the active program only. Render reads never

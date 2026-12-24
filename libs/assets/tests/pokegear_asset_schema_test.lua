@@ -12,6 +12,20 @@ local function visualRef(path)
   return { image = path, width = 64, height = 64, anchorX = 0, anchorY = 0 }
 end
 
+-- Per-skin radio text palette banks (title and window, sixteen colors
+-- each): the schema requires them on every validating manifest.
+local function radioTextPalette()
+  local bank = {}
+  for index = 1, 16 do
+    bank[index] = { r = index, g = index, b = index }
+  end
+  local palettes = {}
+  for skin = 0, 5 do
+    palettes[skin] = { title = bank, window = bank }
+  end
+  return palettes
+end
+
 -- The required phone call-dim roles beside the panel stub: the schema
 -- under test rejects any manifest without them.
 local function phoneDimSection()
@@ -56,7 +70,7 @@ end
 
 local function customManifest()
   return {
-    schema = "g4-pokegear-assets-v8",
+    schema = "g4-pokegear-assets-v9",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = {
@@ -91,6 +105,7 @@ local function customManifest()
       second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
       upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
       sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = radioTextPalette(),
     },
     catalog = {
       contacts = {
@@ -125,7 +140,7 @@ function T.valid_custom_records_validate_without_source_identities()
   local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
   local record, err = PokegearAssetSchema.validate(customManifest())
   Assert.notNil(record, "valid custom records must validate: " .. tostring(err and err.message or err))
-  Assert.equal(record.schema, "g4-pokegear-assets-v8", "validation preserves the schema identity")
+  Assert.equal(record.schema, "g4-pokegear-assets-v9", "validation preserves the schema identity")
 end
 
 function T.phone_dim_roles_are_required()
@@ -146,7 +161,7 @@ function T.runtime_draw_roles_are_required_per_section()
     map = { "foreground", "world", "markingPanel", "markingBackdrop", "upper", "previews", "sprites", "textPalette", "wordPalette" },
     fly = { "world", "foreground", "top", "upper", "previews", "menuTiles", "menuPalette", "textPalette" },
     configure = { "foreground", "patch", "sprites" },
-    radio = { "main", "second", "upper" },
+    radio = { "main", "second", "upper", "sprites", "textPalette" },
   }
   for section, roles in pairs(required) do
     for _, role in ipairs(roles) do

@@ -959,6 +959,15 @@ local function cardFactories(runtime, shared)
     local bindings = RadioAudioBindings.new(catalog.radioAudio)
     local radioAudio = bindRadioAudio(audio --[[@as table<string, unknown> ]], bindings)
     local lineMessages = PokegearComposition.radioMessages(runtime, catalog)
+    local function glyphAdvance(char)
+      local fontDef = checkOwner(runtime.fontDef, "the live field font")
+      assert(type(fontDef.charmap) == "table", "weak reception tiers read the live field charmap")
+      assert(type(fontDef.glyphs) == "table", "weak reception tiers read the live field glyphs")
+      local code = fontDef.charmap[char] or 0
+      local glyph = fontDef.glyphs[code] or fontDef.glyphs[0]
+      assert(type(glyph) == "table" and type(glyph.advance) == "number", "field glyphs carry their advances")
+      return glyph.advance
+    end
     local facts = PokegearComposition.radioFacts(runtime, catalog)
     local program = RadioProgram.new({
       catalog = catalog,
@@ -972,6 +981,7 @@ local function cardFactories(runtime, shared)
       random = random,
       audio = radioAudio,
       messages = lineMessages,
+      glyphAdvance = glyphAdvance,
     })
     local PokegearInterface = require("game.hgss.src.pokegear.PokegearInterface")
     local radioPlay = nil

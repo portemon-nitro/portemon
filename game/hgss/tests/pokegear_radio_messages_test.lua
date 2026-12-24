@@ -334,6 +334,7 @@ function T.tests.every_broadcast_show_opens_with_formatted_current_references()
         mapSymbol = "MAP_NEW_BARK",
         sectionEntry = 10,
         memberId = 0,
+        species = SPECIES_KEY,
         methods = { { method = "land", species = SPECIES_KEY } },
       }
     end,

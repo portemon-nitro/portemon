@@ -82,6 +82,20 @@ local function visualRef(path)
   return { image = path, width = 32, height = 32, anchorX = 0, anchorY = 0 }
 end
 
+-- Per-skin radio text palette banks (title and window, sixteen colors
+-- each): the schema requires them on every validating manifest.
+local function radioTextPalette()
+  local bank = {}
+  for index = 1, 16 do
+    bank[index] = { r = index, g = index, b = index }
+  end
+  local palettes = {}
+  for skin = 0, 5 do
+    palettes[skin] = { title = bank, window = bank }
+  end
+  return palettes
+end
+
 -- The required phone call-dim roles beside the panel stub: the suites
 -- below never paint the phone card, but the generated family identity
 -- requires the dim roles on every validating manifest, and a presented
@@ -138,7 +152,7 @@ end
 ---@return table
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v8",
+    schema = "g4-pokegear-assets-v9",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = {
@@ -173,6 +187,7 @@ local function fixtureManifest()
       second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
       upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
       sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = radioTextPalette(),
     },
     catalog = {
       contacts = {

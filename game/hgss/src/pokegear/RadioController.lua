@@ -12,15 +12,16 @@ local RadioAudioBindings = require("game.hgss.src.pokegear.RadioAudioBindings")
 ---@class RadioController
 ---@field _state table<string, unknown> the borrowed durable companion owner
 ---@field _program table<string, unknown> the borrowed broadcast program
----@field _reception table<string, unknown> the borrowed channel policy
 ---@field _map table<string, unknown> the borrowed live map facts
----@field _flags table<string, unknown>|fun(): table<string, unknown> live story flags or their reader
 ---@field _audio table<string, unknown>? the semantic radio audio facade
 ---@field _fieldAudio table<string, unknown>? the field audio settlement owner
 ---@field _receptionKey string the channel table behind the tracked selection
----@field _moved boolean whether input moved the tuner since the last recompute
+---@field _moved boolean whether input moved the tuner since the last recompute under the frozen table
 ---@field _cursor { x: integer, y: integer } the source tuner position
 ---@field _selectedButton integer the remembered preset button, 0..3
+---@field _presetShown boolean whether the selected preset button marker is lit
+---@field _started boolean whether the source Radio_Start resolution has run
+---@field _dragging boolean whether an accepted cursor grab owns the pad
 ---@field _station integer the tuned station, 0..7, or 255 for none
 ---@field _signal integer the tuned signal: 2 clear, 1 weak, 0 none
 ---@field _tuned boolean whether this session initiated or changed a tuning
@@ -182,7 +183,7 @@ end
 ---@field reception table<string, unknown> the channel selection policy
 ---@field presentation table<string, unknown> the borrowed presentation owner
 ---@field map table<string, unknown> the live map signal facts
----@field flags table<string, unknown>|fun(): table<string, unknown> live story flags or their reader
+---@field flags table<string, unknown>|fun(): table<string, unknown> story flags read once at construction
 ---@field audio table<string, unknown>? the semantic radio audio facade
 ---@field fieldAudio table<string, unknown>? the field audio settlement owner
 ---@field effect fun(sequence: string)? source UI sound effect boundary
@@ -212,7 +213,7 @@ function RadioController.new(opts)
   )
   assert(type(opts.presentation) == "table", "the radio card borrows its presentation owner")
   assert(type(opts.map) == "table", "the radio card borrows its live map facts")
-  assert(type(opts.flags) == "table" or type(opts.flags) == "function", "the radio card requires its live story flags")
+  assert(type(opts.flags) == "table" or type(opts.flags) == "function", "the radio card requires its story flags")
   local audio = opts.audio
   if audio ~= nil then
     assert(
@@ -243,17 +244,15 @@ function RadioController.new(opts)
   )
   assert(saved.x % 1 == 0 and saved.y % 1 == 0, "the saved tuner position stays integral")
   local flags = type(opts.flags) == "function" and opts.flags() or opts.flags
-  assert(type(flags) == "table", "channel selection reads its live story flags")
+  assert(type(flags) == "table", "channel selection reads its story flags")
   local initialKey = opts.reception.forContext(opts.map, flags)
   assert(type(initialKey) == "string", "channel selection names its reception table")
   local controller = setmetatable({
     _state = opts.state,
     _catalog = opts.catalog,
     _program = opts.program,
-    _reception = opts.reception,
     _presentation = opts.presentation,
     _map = opts.map,
-    _flags = opts.flags,
     _audio = audio,
     _fieldAudio = fieldAudio,
     _cursor = { x = saved.x, y = saved.y },
@@ -261,6 +260,9 @@ function RadioController.new(opts)
     _receptionKey = initialKey,
     _moved = false,
     _selectedButton = 3,
+    _presetShown = false,
+    _started = false,
+    _dragging = false,
     _station = NO_STATION,
     _signal = 0,
     _tuned = false,
@@ -268,42 +270,39 @@ function RadioController.new(opts)
     _fadedFieldMusic = false,
     _disposed = false,
   }, RadioController)
-  -- Entering the card resolves the remembered cursor exactly like the
-  -- source Radio_Start: a cursor inside a station opens that station at
-  -- once (its setup stops the field BGM). A stationless cursor fades
-  -- the field BGM out over six frames like the source FadeIn, and the
-  -- exit settlement below restores it unless a station takes over.
-  controller._moved = true
-  controller:_refreshReception()
-  if controller._station == NO_STATION and fieldAudio ~= nil then
-    fieldAudio:fadeMusicOut({ target = 0, durationTicks = 6 })
-    controller._fadedFieldMusic = true
-  end
+  -- Construction is the source Radio_Load: it records the remembered
+  -- cursor and channel table only and touches no audio. The shell may
+  -- build this card as a pending switch candidate that is never
+  -- committed, and such a candidate must stay silent and disposable
+  -- without consequence. Radio_Start runs on the first fixed tick (see
+  -- _start), which every committed card receives before any dispose.
   return controller
 end
 
--- Settles the field audio policy after an actual station loss through
--- the admitted radio latch. The station close already cleared the latch;
--- restoration is requested once when the session held a real radio latch.
----@param hadRadio boolean
-function RadioController:_settleAfterLoss(hadRadio)
-  if self._settled then
+-- The source Radio_Start resolution, deferred to the first fixed tick of
+-- a committed card: a cursor inside a station opens that station at
+-- once (its setup stops the field BGM). A stationless cursor stops any
+-- surviving radio latch and fades the field BGM out over six frames like
+-- the source FadeIn; the exit settlement restores it unless a station
+-- takes over.
+function RadioController:_start()
+  if self._started then
     return
   end
-  self._settled = true
-  if not hadRadio then
-    return
+  self._started = true
+  self._moved = true
+  self:_refreshReception()
+  if self._station == NO_STATION then
+    local audio = self._audio
+    if audio ~= nil and type(audio.stopRadio) == "function" then
+      audio.stopRadio(audio)
+    end
+    local fieldAudio = self._fieldAudio
+    if fieldAudio ~= nil then
+      fieldAudio:fadeMusicOut({ target = 0, durationTicks = 6 })
+      self._fadedFieldMusic = true
+    end
   end
-  local fieldAudio = self._fieldAudio
-  if fieldAudio == nil then
-    return
-  end
-  fieldAudio:finishRadioUi({
-    tuned = true,
-    kind = "transient",
-    mapMusic = fieldAudio:effectiveMusic(),
-    restore = true,
-  })
 end
 
 -- Settles the field audio policy on actual child exit. Continuing stable
@@ -373,13 +372,13 @@ function RadioController:_recompute(key)
   local program = self._program
   assert(type(program) == "table", "the tuner keeps its program")
   if station == NO_STATION then
-    local hadStation = self._station ~= NO_STATION
-    if hadStation then
-      local hadRadio = self._audio ~= nil and self._audio:currentRadioSequence() ~= nil
+    -- Station loss only closes the station, exactly like the source
+    -- Radio_CloseStation plus its BGM stop: the field music stays
+    -- silent inside the gear and returns at unload, when the exit
+    -- settlement's latch-nil branch restores it (or a retune replaces
+    -- it). Restoring here would restart the field BGM behind the card.
+    if self._station ~= NO_STATION then
       program:closeStation()
-      if self._tuned then
-        self:_settleAfterLoss(hadRadio)
-      end
     end
     self._station = NO_STATION
     self._signal = 0
@@ -482,6 +481,8 @@ function RadioController:beginPad(x, y)
   if dx * dx + dy * dy >= 64 then
     return false
   end
+  self._dragging = true
+  self._presetShown = false
   local cursorX, cursorY = quantizeCursor(x, y)
   self._cursor = { x = cursorX, y = cursorY }
   self._moved = true
@@ -498,6 +499,11 @@ end
 function RadioController:movePad(x, y)
   assert(not self._disposed, "a disposed radio card tunes nothing")
   assert(isFiniteCoordinate(x) and isFiniteCoordinate(y), "radio pad input needs finite coordinates")
+  -- Only an accepted grab drags (the source isDraggingCursor gate):
+  -- held motion after a rejected press never teleports the cursor.
+  if not self._dragging then
+    return false
+  end
   if not insideTuningRim(x, y) then
     return false
   end
@@ -515,6 +521,7 @@ end
 ---@param y number? logical-domain dial coordinate
 function RadioController:endPad(x, y)
   assert(not self._disposed, "a disposed radio card tunes nothing")
+  self._dragging = false
   if x == nil or y == nil then
     return
   end
@@ -533,6 +540,7 @@ function RadioController:setPreset(index)
     "preset buttons name one of four channels"
   )
   self._selectedButton = index
+  self._presetShown = true
   local center = PRESET_CENTERS[index + 1]
   assert(type(center) == "table", "preset buttons snap through the fixed center table")
   self._cursor = { x = center.x, y = center.y }
@@ -558,6 +566,7 @@ function RadioController:nudge(direction)
   if dx == 0 and dy == 0 then
     return
   end
+  self._presetShown = false
   local cursor = self._cursor
   assert(type(cursor) == "table", "key motion reads the tuner position")
   local beforeX, beforeY = cursor.x, cursor.y
@@ -574,6 +583,11 @@ end
 ---@param event table<string, unknown>
 function RadioController:_handle(event)
   local eventType = event.type
+  -- While a grab drags, the source input loop routes exclusively to the
+  -- drag handler: keys and new presses are ignored until release.
+  if self._dragging and eventType ~= "radio_tune_move" and eventType ~= "radio_tune_end" then
+    return
+  end
   if eventType == "navigate" and type(event.direction) == "string" then
     self:nudge(event.direction)
   elseif eventType == "confirm" then
@@ -593,28 +607,14 @@ function RadioController:_handle(event)
   end
 end
 
--- Reads the live story flag set and asks the channel policy for the
--- current reception table. Map facts stay frozen while the field map is
--- parked; only the small flag reads refresh each evaluation.
----@return string
-function RadioController:_currentReceptionKey()
-  local flags = type(self._flags) == "function" and self._flags() or self._flags
-  assert(type(flags) == "table", "channel selection reads its live story flags")
-  local reception = self._reception
-  assert(type(reception) == "table", "the tuner keeps its channel policy")
-  local key = reception.forContext(self._map, flags)
-  assert(type(key) == "string", "channel selection names its reception table")
-  return key
-end
-
--- Re-evaluates the current channel table and runs the station lifecycle
--- when input moved the cursor or the live story facts changed it.
+-- Runs the station lifecycle under the reception table captured once at
+-- construction (the source Radio_Load stationSelection) when input moved
+-- the cursor. Story facts are never re-read inside a session: only a
+-- reopened card captures a new table.
 function RadioController:_refreshReception()
-  local key = self:_currentReceptionKey()
-  if self._moved or key ~= self._receptionKey then
-    self._receptionKey = key
+  if self._moved then
     self._moved = false
-    self:_recompute(key)
+    self:_recompute(self._receptionKey)
   end
 end
 
@@ -627,18 +627,19 @@ function RadioController:setCursor(x, y)
   assert(not self._disposed, "a disposed radio card tunes nothing")
   local cursorX, cursorY = quantizeCursor(x, y)
   self._cursor = { x = cursorX, y = cursorY }
+  self._dragging = false
   self._moved = true
   self:_refreshReception()
 end
 
 -- One fixed tick over the shell input list. Input updates the tuner, the
--- live reception table is reprojected after any movement or flag change,
--- and the active broadcast advances exactly once; draws and status reads
--- never arrive here.
+-- frozen reception table re-resolves after any movement, and the active
+-- broadcast advances exactly once; draws and status reads never arrive here.
 ---@param uiInput table[]
 function RadioController:updateFixed(uiInput)
   assert(not self._disposed, "a disposed radio card steps nothing")
   assert(type(uiInput) == "table", "the radio card input must be an event list")
+  self:_start()
   for _, event in ipairs(uiInput) do
     if type(event) == "table" and type(event.type) == "string" then
       self:_handle(event)
@@ -655,7 +656,7 @@ end
 -- The detached tuner selection and broadcast snapshot: station, signal,
 -- cursor, and the program's own detached status. Fresh tables per call;
 -- status performs no mutation.
----@return { station: integer, signal: integer, cursor: { x: integer, y: integer }, program: table<string, unknown>? }
+---@return { station: integer, signal: integer, cursor: { x: integer, y: integer }, presetSelected: integer?, program: table<string, unknown>? }
 function RadioController:status()
   local cursor = self._cursor
   assert(type(cursor) == "table", "the tuner publishes its cursor")
@@ -667,6 +668,10 @@ function RadioController:status()
     station = self._station,
     signal = self._signal,
     cursor = { x = cursor.x, y = cursor.y },
+    -- The lit preset marker: the remembered button only while a preset
+    -- selection shows it. Walks and cursor grabs turn it off without
+    -- forgetting the button; A-key and preset touches light it again.
+    presetSelected = self._presetShown and self._selectedButton or nil,
     program = programStatus(program),
   }
 end

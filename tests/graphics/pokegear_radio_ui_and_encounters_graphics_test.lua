@@ -52,13 +52,29 @@ end
 ---@param green number
 ---@param blue number
 ---@return love.Image
-local function solidImage(scope, width, height, red, green, blue)
+---@param scope table
+---@param width integer
+---@param height integer
+---@param red number
+---@param green number
+---@param blue number
+---@param punchTransparent boolean? clear the top-left 64x64 window
+---@return love.Image
+local function solidImage(scope, width, height, red, green, blue, punchTransparent)
   local canvas = scope:own(love.graphics.newCanvas(width, height))
   love.graphics.setCanvas(canvas)
   love.graphics.setColor(red, green, blue, 1)
   love.graphics.rectangle("fill", 0, 0, width, height)
   love.graphics.setCanvas()
-  return scope:own(love.graphics.newImage(scope:own(canvas:newImageData())))
+  local data = scope:own(canvas:newImageData())
+  if punchTransparent then
+    for y = 0, 63 do
+      for x = 0, 63 do
+        data:setPixel(x, y, 0, 0, 0, 0)
+      end
+    end
+  end
+  return scope:own(love.graphics.newImage(data))
 end
 
 ---@param manifest table
@@ -89,7 +105,13 @@ local function seedPreparedImages(scope, manifest)
   local images = {}
   for path, visual in pairs(collectVisuals(manifest)) do
     local red, green, blue = colorFor(path)
-    local image = solidImage(scope, visual.width, visual.height, red, green, blue)
+    -- The second radio plane composites behind the main plane, so a
+    -- fully opaque main would hide it entirely (as on the retail
+    -- skins whose second screen is blank). Punch a transparent
+    -- window in the synthetic main so the painted second plane
+    -- stays observable through main-transparent pixels.
+    local punch = path:find("radio%-main%-") ~= nil
+    local image = solidImage(scope, visual.width, visual.height, red, green, blue, punch)
     pool:seedPhysical(path, PIXEL_SAMPLER, {
       image = image,
       width = visual.width,
@@ -570,13 +592,15 @@ function T.production_radio_surface_renders_live_status_on_every_layout(scope)
     local target = dragTarget(plan)
     local rect = assert(target.hitRect or target.dropRect, layout.kind .. " tuner control carries admitted geometry")
     local controlsPlacement = assert(findPane(liveStatus, "controls").placement, layout.kind .. " places controls")
-    local startX = rect.x + rect.width / 2
-    local startY = rect.y + rect.height / 2
+    local cursorBefore = child.cursor
+    -- Only a press within eight pixels of the cursor grabs it, so the
+    -- drag starts on the cursor itself.
+    local startX = cursorBefore.x
+    local startY = cursorBefore.y
     local endX = rect.x + rect.width * 0.22
     local endY = rect.y + rect.height * 0.77
     local hostStartX, hostStartY = toHost(controlsPlacement, startX, startY)
     local hostEndX, hostEndY = toHost(controlsPlacement, endX, endY)
-    local cursorBefore = child.cursor
     shell:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = hostStartX, y = hostStartY } })
     shell:updateFixed({ { type = "pointer_move", pointerId = "touch:1", x = hostEndX, y = hostEndY } })
     shell:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = hostEndX, y = hostEndY } })

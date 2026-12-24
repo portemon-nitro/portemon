@@ -26,14 +26,22 @@ local DOMAIN_CENTER_X, DOMAIN_CENTER_Y = 128, 92
 local PAD_RECT = { x = 76, y = 40, width = 104, height = 104 }
 local PAD_CENTER_X = PAD_RECT.x + PAD_RECT.width / 2
 local PAD_CENTER_Y = PAD_RECT.y + PAD_RECT.height / 2
-local SECOND_CLIP = { x = 56, y = 24, width = 144, height = 136 }
-local BODY_CLIP = { x = 4, y = 56, width = 248, height = 128 }
-local PRESET_POINTS = {
-  { x = 112, y = 76 },
-  { x = 152, y = 76 },
-  { x = 96, y = 108 },
-  { x = 136, y = 116 },
-}
+-- The three source text windows (pokegear_radio_gfx.c window templates,
+-- tile coordinates times eight): the title prints on the lower MAIN_1
+-- screen, the host and the two-line scrolling script window on the
+-- upper SUB_2 screen. Text is admitted only inside these boxes with
+-- matching clips, so no line can spill into the clock or the margins.
+local TITLE_RECT = { x = 40, y = 8, width = 176, height = 16 }
+local HOST_RECT = { x = 32, y = 128, width = 112, height = 16 }
+local SCRIPT_RECT = { x = 16, y = 152, width = 224, height = 32 }
+-- The channel-button on/off tile art rides the main plane below the
+-- visible 192 rows: the producer's main screen is 38 tiles tall
+-- (256x304), tile row 24 (pixel y192) carries the on/off button faces
+-- the on-state one button-width (32px) to the right of the off-state,
+-- and the buttons draw that art through the admitted clip instead of
+-- invented marker fills. The main plane is never cropped to 192 rows.
+local BUTTON_STRIP_Y = 192
+local BUTTON_ON_SHIFT = 32
 -- The four channel-selection button hit rects in source order
 -- (sTuningButtonHitboxes: top, bottom, left, right on the touch grid).
 local PRESET_RECTS = {
@@ -150,17 +158,6 @@ local function checkVisuals(visuals)
   isVisualRecord(assert(visuals.second, "the radio surface requires its second visual"))
   isVisualRecord(assert(visuals.upper, "the radio surface requires its upper visual"))
 end
-
----@param rgb number[]
----@param alpha number
----@return MenuSurface.Color
-local function color(rgb, alpha)
-  return { r = rgb[1], g = rgb[2], b = rgb[3], a = alpha }
-end
-
-local WHITE = { 1, 1, 1 }
-local DIM = { 0.25, 0.25, 0.3 }
-local HIGHLIGHT = { 0.95, 0.95, 0.55 }
 
 ---@param value unknown
 ---@param what string
@@ -282,25 +279,46 @@ function RadioMenuSurface.build(view, opts)
       )
     local interactive = not busy and not locked
 
+    -- Retail loads the main screen to the front background priority
+    -- and the second screen behind it, both full-screen over shared
+    -- character tiles with transparent index-0 pixels, so the second
+    -- plane draws first, unclipped, and the main plane composites
+    -- over it; only main-transparent pixels show the second plane.
+    nodes[#nodes + 1] = MenuSurface.image({
+      layer = "radioControls",
+      visual = visuals.second,
+      at = { x = 0, y = 0 },
+    })
     nodes[#nodes + 1] = MenuSurface.image({
       layer = "radioControls",
       visual = visuals.main,
       at = { x = 0, y = 0 },
     })
-    nodes[#nodes + 1] = MenuSurface.image({
-      layer = "radioControls",
-      visual = visuals.second,
-      at = { x = 0, y = 0 },
-      clip = SECOND_CLIP,
-    })
-    -- Preset markers show the fixed preset selection domain; the tuned
-    -- cursor lights its own marker when it sits on one.
-    for _, point in ipairs(PRESET_POINTS) do
-      local selected = cursor.x == point.x and cursor.y == point.y
-      nodes[#nodes + 1] = MenuSurface.fill({
+    -- Channel-button faces: the off-state button art for every button,
+    -- replaced by the on-state art for the one button the preset
+    -- selection currently lights. The published presetSelected is the
+    -- shown selection only; a walk or a cursor grab turns the markers
+    -- off without forgetting the remembered button.
+    local presetSelected = child.presetSelected
+    if presetSelected ~= nil then
+      assert(
+        type(presetSelected) == "number" and presetSelected % 1 == 0 and presetSelected >= 0 and presetSelected < 4,
+        "the radio preset selection names one of the four buttons"
+      )
+    end
+    for index, rect in ipairs(PRESET_RECTS) do
+      local selected = presetSelected == index - 1
+      nodes[#nodes + 1] = MenuSurface.image({
         layer = "radioControls",
-        rect = { x = point.x - 3, y = point.y - 3, width = 6, height = 6 },
-        color = selected and color(HIGHLIGHT, 1) or color(DIM, 0.75),
+        visual = {
+          image = visuals.main.image,
+          width = visuals.main.width,
+          height = visuals.main.height,
+          offsetX = -(rect.x + (selected and BUTTON_ON_SHIFT or 0)),
+          offsetY = -BUTTON_STRIP_Y,
+        },
+        at = { x = rect.x, y = rect.y },
+        clip = rect,
       })
     end
     if cursor.x >= 0 and cursor.x <= 256 and cursor.y >= 0 and cursor.y <= 192 then
@@ -335,38 +353,24 @@ function RadioMenuSurface.build(view, opts)
           end
         end
       end
-      if spriteVisual ~= nil then
-        nodes[#nodes + 1] = MenuSurface.image({
-          layer = "radioControls",
-          visual = spriteVisual,
-          at = { x = cursor.x, y = cursor.y },
-        })
-      else
-        nodes[#nodes + 1] = MenuSurface.fill({
-          layer = "radioControls",
-          rect = { x = cursor.x - 2, y = cursor.y - 2, width = 4, height = 4 },
-          color = color(WHITE, 1),
-        })
-      end
+      assert(spriteVisual ~= nil, "the radio tuner cursor sprite frame must resolve")
+      nodes[#nodes + 1] = MenuSurface.image({
+        layer = "radioControls",
+        visual = spriteVisual,
+        at = { x = cursor.x, y = cursor.y },
+      })
     end
-    if view.entered == true then
-      local corners = {
-        { PAD_RECT.x, PAD_RECT.y, 8, 2 },
-        { PAD_RECT.x, PAD_RECT.y, 2, 8 },
-        { PAD_RECT.x + PAD_RECT.width - 8, PAD_RECT.y, 8, 2 },
-        { PAD_RECT.x + PAD_RECT.width - 2, PAD_RECT.y, 2, 8 },
-        { PAD_RECT.x, PAD_RECT.y + PAD_RECT.height - 2, 8, 2 },
-        { PAD_RECT.x, PAD_RECT.y + PAD_RECT.height - 8, 2, 8 },
-        { PAD_RECT.x + PAD_RECT.width - 8, PAD_RECT.y + PAD_RECT.height - 2, 8, 2 },
-        { PAD_RECT.x + PAD_RECT.width - 2, PAD_RECT.y + PAD_RECT.height - 8, 2, 8 },
-      }
-      for _, corner in ipairs(corners) do
-        nodes[#nodes + 1] = MenuSurface.fill({
-          layer = "radioControls",
-          rect = { x = corner[1], y = corner[2], width = corner[3], height = corner[4] },
-          color = color(WHITE, 0.9),
-        })
-      end
+    -- The title window sits on the controls screen above the dial
+    -- (its source MAIN_1 layer is the front plane), boxed and clipped
+    -- to the window so a long title clips at the window edge.
+    if program ~= nil and type(program.title) == "string" and program.title ~= "" then
+      nodes[#nodes + 1] = MenuSurface.text({
+        layer = "radioControls",
+        value = program.title,
+        role = "radioTitle",
+        placement = { mode = "box", box = TITLE_RECT },
+        clip = TITLE_RECT,
+      })
     end
 
     nodes[#nodes + 1] = MenuSurface.image({
@@ -375,25 +379,19 @@ function RadioMenuSurface.build(view, opts)
       at = { x = 0, y = 0 },
     })
     if program ~= nil then
-      if type(program.title) == "string" and program.title ~= "" then
-        nodes[#nodes + 1] = MenuSurface.text({
-          layer = "radioInformation",
-          value = program.title,
-          role = "radioTitle",
-          placement = { mode = "point", at = { x = 8, y = 28 } },
-        })
-      end
       if type(program.host) == "string" and program.host ~= "" then
         nodes[#nodes + 1] = MenuSurface.text({
           layer = "radioInformation",
           value = program.host,
           role = "radioHost",
-          placement = { mode = "point", at = { x = 8, y = 44 } },
+          placement = { mode = "box", box = HOST_RECT },
+          clip = HOST_RECT,
         })
       end
-      -- The information pane shows the latest rows only, like the
-      -- source scrolling script window: long episodes scroll instead
-      -- of clipping their newest lines away.
+      -- The script window shows the latest two display lines at the
+      -- source 16px pitch inside its 224x32 box: earlier lines have
+      -- scrolled off, and overlong lines clip at the window edge
+      -- instead of running into the pane margins.
       local rows = {}
       for _, line in ipairs(program.body) do
         for _, rowText in ipairs(textRows(line)) do
@@ -402,15 +400,26 @@ function RadioMenuSurface.build(view, opts)
           end
         end
       end
-      local firstRow = math.max(1, #rows - 7)
+      local firstRow = math.max(1, #rows - 1)
       for rowIndex = firstRow, #rows do
         local bodyRow = rowIndex - firstRow
         nodes[#nodes + 1] = MenuSurface.text({
           layer = "radioInformation",
           value = rows[rowIndex],
           role = "radioBody",
-          placement = { mode = "point", at = { x = 8, y = 56 + bodyRow * 16 } },
-          clip = BODY_CLIP,
+          placement = {
+            mode = "box",
+            box = {
+              x = SCRIPT_RECT.x,
+              y = SCRIPT_RECT.y + bodyRow * 16,
+              width = SCRIPT_RECT.width,
+              height = 16,
+              alignment = "left",
+              textX = 0,
+              textY = 0,
+            },
+          },
+          clip = SCRIPT_RECT,
         })
       end
     end

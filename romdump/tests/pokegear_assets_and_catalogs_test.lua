@@ -18,6 +18,20 @@ local function visualRef(path)
   return { image = path, width = 64, height = 64, anchorX = 0, anchorY = 0 }
 end
 
+-- Per-skin radio text palette banks (title and window, sixteen colors
+-- each): the schema requires them on every validating manifest.
+local function radioTextPalette()
+  local bank = {}
+  for index = 1, 16 do
+    bank[index] = { r = index, g = index, b = index }
+  end
+  local palettes = {}
+  for skin = 0, 5 do
+    palettes[skin] = { title = bank, window = bank }
+  end
+  return palettes
+end
+
 -- The required phone call-dim roles beside the panel stub: the staged
 -- family validates, so the synthetic manifest carries them.
 local function phoneDimSection()
@@ -64,7 +78,7 @@ end
 -- section is present so validation exercises references, not missing keys.
 local function syntheticManifest()
   return {
-    schema = "g4-pokegear-assets-v8",
+    schema = "g4-pokegear-assets-v9",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = {
@@ -99,6 +113,7 @@ local function syntheticManifest()
       second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
       upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
       sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = radioTextPalette(),
     },
     catalog = {
       contacts = {
@@ -245,7 +260,7 @@ function T.failed_rebuild_preserves_the_prior_ready_family_and_warm_reads_avoid_
   local warmFs = CacheFs.forVersion("heartgold", backend)
   Assert.isTrue(PokegearCache.isReady(warmFs, newMarker), "the warm read must trust the current receipt")
   local warm = PokegearCache.loadManifest(warmFs)
-  Assert.equal(warm.schema, "g4-pokegear-assets-v8", "the warm read must return the published manifest")
+  Assert.equal(warm.schema, "g4-pokegear-assets-v9", "the warm read must return the published manifest")
 end
 
 local function walkKeys(node, seen)

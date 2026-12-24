@@ -101,6 +101,7 @@ local function captureTalkBulletin(game)
     random = assert(runtime.pokegearRandom, "the runtime owns companion draw streams"),
     audio = PokegearBroadcastFixture.newAudioStandIn(),
     messages = messages,
+    glyphAdvance = PokegearBroadcastFixture.glyphAdvance,
   })
   program:begin(1, "clear")
   local outbreakParams = nil

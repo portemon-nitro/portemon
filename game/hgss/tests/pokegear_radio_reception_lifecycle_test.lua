@@ -45,8 +45,10 @@ local function message(glyph, text)
   return { glyph(text), FieldMessageFixture.eos() }
 end
 
+---@param dramaLines string[]?
 ---@return table messages, table requests
-local function syntheticProvider()
+local function syntheticProvider(dramaLines)
+  local lines = dramaLines or DRAMA_LINES
   local glyph = glyphFactory()
   local bank412 = {}
   for id = 0, 40 do
@@ -60,11 +62,11 @@ local function syntheticProvider()
     elseif id == 1 then
       text = "DRAMA HOST"
     elseif id == 2 then
-      text = DRAMA_LINES[1]
+      text = lines[1]
     elseif id == 3 then
-      text = DRAMA_LINES[3]
+      text = lines[3]
     elseif id >= 4 then
-      text = DRAMA_LINES[2]
+      text = lines[2]
     else
       text = "unused"
     end
@@ -91,9 +93,12 @@ local function syntheticProvider()
   return { line = line }, requests
 end
 
-local function freshProgram(seed, signal)
+---@param seed integer
+---@param signal string
+---@param dramaLines string[]?
+local function freshProgram(seed, signal, dramaLines)
   local manifest = BroadcastFixture.fixtureManifest()
-  local messages, requests = syntheticProvider()
+  local messages, requests = syntheticProvider(dramaLines)
   local civil = BroadcastFixture.newCivilCell({
     year = 2024,
     month = 1,
@@ -102,7 +107,8 @@ local function freshProgram(seed, signal)
     minute = 0,
     second = 0,
   })
-  local random = PokegearRandom.new(seed, { trace = {}, traceLimit = 8192 })
+  local trace = {}
+  local random = PokegearRandom.new(seed, { trace = trace, traceLimit = 8192 })
   local audio = BroadcastFixture.newAudioStandIn()
   local program = RadioProgram.new({
     catalog = manifest.catalog,
@@ -131,9 +137,23 @@ local function freshProgram(seed, signal)
     random = random,
     audio = audio,
     messages = messages,
+    glyphAdvance = BroadcastFixture.glyphAdvance,
   })
   program:begin(3, signal)
-  return program, civil, random, requests, audio
+  return program, civil, random, requests, audio, trace
+end
+
+-- The MT draws recorded under the static label, in draw order.
+---@param trace table
+---@return integer[]
+local function staticDraws(trace)
+  local draws = {}
+  for _, record in ipairs(trace) do
+    if record.stream == "mt" and record.label == "radio_static" then
+      draws[#draws + 1] = record.value
+    end
+  end
+  return draws
 end
 
 ---@param text string
@@ -260,7 +280,7 @@ function T.tests.interrupted_show_resumes_on_the_latest_reception()
 end
 
 function T.tests.weak_static_corrupts_whole_glyphs_at_emission_clear_never_rewrites()
-  local program, _, random, requests = freshProgram(1, "weak")
+  local program, _, random, requests, _, trace = freshProgram(1, "weak")
   Assert.equal(program:status().show, "radio.serial-drama", "the tuned station opens directly without interruption")
   for _ = 1, 300 do
     program:updateFixed()
@@ -278,12 +298,33 @@ function T.tests.weak_static_corrupts_whole_glyphs_at_emission_clear_never_rewri
   local changed = 0
   for index, glyph in ipairs(weakGlyphs) do
     local original = originalGlyphs[index]
-    Assert.isTrue(glyph == original or glyph == "*", "weak reception replaces whole glyphs only")
+    Assert.isTrue(
+      glyph == original or glyph == "…" or glyph == "‥" or glyph == "․",
+      "weak reception replaces whole glyphs with dot-tier glyphs only"
+    )
     if glyph ~= original then
       changed = changed + 1
     end
   end
   Assert.isTrue(changed > 0, "weak reception corrupts at least one glyph of the retained display")
+
+  -- One MT draw per non-space glyph of every emitted line, and the seeded
+  -- draws corrupt exactly the glyphs their tier formula selects.
+  local draws = staticDraws(trace)
+  local expectedDraws = 0
+  for _, line in ipairs(DRAMA_LINES) do
+    for glyph in Utf8Glyphs.iter(line) do
+      if glyph ~= " " then
+        expectedDraws = expectedDraws + 1
+      end
+    end
+  end
+  Assert.equal(#draws, expectedDraws, "weak reception draws once per non-space glyph")
+  Assert.deepEqual(
+    weakBody,
+    { "c…f…", "naï…e", "r……u……" },
+    "the seeded MT stream corrupts each line by glyph-width tier"
+  )
 
   local requestsBefore = #requests
   local rngBefore = random:capture()
@@ -297,6 +338,39 @@ function T.tests.weak_static_corrupts_whole_glyphs_at_emission_clear_never_rewri
   Assert.deepEqual(program:status().body, weakBody, "clear reception never rewrites already-printed lines")
   Assert.equal(#requests, requestsBefore, "clearing reception requests no new lines")
   Assert.deepEqual(random:capture(), rngBefore, "clearing reception draws no randomness")
+  program:dispose()
+end
+
+function T.tests.clear_signal_consumes_no_static_draws_and_corrupts_nothing()
+  local program, _, _, _, _, trace = freshProgram(1, "clear")
+  Assert.equal(program:status().show, "radio.serial-drama", "the clear scenario opens the same drama")
+  for _ = 1, 300 do
+    program:updateFixed()
+    if #program:status().body == #DRAMA_LINES then
+      break
+    end
+  end
+  Assert.deepEqual(program:status().body, DRAMA_LINES, "clear reception prints every line pristine")
+  Assert.equal(#staticDraws(trace), 0, "clear reception draws no static randomness")
+  program:dispose()
+end
+
+function T.tests.weak_static_tiers_glyphs_by_width_and_skips_spaces()
+  local lines = { "fi", "il", "a f" }
+  local program, _, _, _, _, trace = freshProgram(2, "weak", lines)
+  Assert.equal(program:status().show, "radio.serial-drama", "the tier scenario opens the same drama")
+  for _ = 1, 300 do
+    program:updateFixed()
+    if #program:status().body == #lines then
+      break
+    end
+  end
+  Assert.deepEqual(
+    program:status().body,
+    { "‥․", "․‥", "… ‥" },
+    "wide glyphs become ellipses, mid glyphs two dots, narrow glyphs one dot"
+  )
+  Assert.equal(#staticDraws(trace), 6, "spaces draw no static randomness")
   program:dispose()
 end
 

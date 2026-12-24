@@ -55,6 +55,19 @@ local function perSkin(prefix, width, height)
   return visuals
 end
 
+---@return table radio textPalette section
+local function radioTextPalette()
+  local bank = {}
+  for index = 1, 16 do
+    bank[index] = { r = index, g = index, b = index }
+  end
+  local palettes = {}
+  for skin = 0, 5 do
+    palettes[skin] = { title = bank, window = bank }
+  end
+  return palettes
+end
+
 ---@return table<string, unknown>
 local function phoneSection()
   local palette = {}
@@ -261,10 +274,11 @@ function Fixture.manifest()
       textPalette = { upper = { { r = 1, g = 1, b = 1 } }, lower = { { r = 1, g = 1, b = 1 } } },
     },
     radio = {
-      main = perSkin("radio-main", 256, 192),
+      main = perSkin("radio-main", 256, 304),
       second = perSkin("radio-second", 256, 192),
       upper = perSkin("radio-upper", 256, 192),
       sprites = { radio = spriteSet("radio-sprite-radio", 5) },
+      textPalette = radioTextPalette(),
     },
     catalog = {
       contacts = {
@@ -464,7 +478,7 @@ function Fixture.compose(opts)
         return { name = "EEVEE" }
       end,
     },
-    fontDef = { charmap = {} },
+    fontDef = { charmap = {}, glyphs = { [0] = { advance = 6 } } },
     messageProvider = provider,
     pokegearRandom = random,
     pokegearCalendar = calendar,

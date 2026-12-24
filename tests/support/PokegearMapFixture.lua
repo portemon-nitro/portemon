@@ -200,7 +200,7 @@ function PokegearMapFixture.manifest()
     textPalette[skin] = { upper = paletteBank(16), lower = paletteBank(16) }
   end
   return {
-    schema = "g4-pokegear-assets-v8",
+    schema = "g4-pokegear-assets-v9",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = {
@@ -241,6 +241,7 @@ function PokegearMapFixture.manifest()
       second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
       upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
       sprites = { radio = { [1] = { frames = { { image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im", width = 16, height = 16, anchorX = -8, anchorY = -8, duration = 1 } }, playMode = "forward", loopStartFrameIdx = 0 } } },
+      textPalette = { [0] = { title = paletteBank(16), window = paletteBank(16) } },
     },
     catalog = {
       contacts = { { key = "test.caller.falkner", sortWeight = 10 } },

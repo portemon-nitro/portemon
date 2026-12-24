@@ -381,13 +381,21 @@ function T.tests.finite_exit_and_reception_loss_restore_field_music_once()
     Assert.equal(lost.signal, 0, "moving off every station reads no signal")
     Assert.isNil(audio:currentRadioSequence(), "reception loss clears the radio latch")
     Assert.isFalse(audio:radioIsPlaying(), "reception loss stops radio playback")
-    Assert.equal(audio:currentMusic(), mapMusic, "reception loss restores the effective field music")
-    Assert.equal(log:count("playMusic"), 1, "reception loss restores field music exactly once")
+    -- The source stays silent inside the gear after a loss: the field
+    -- music returns only when the gear unloads (the exit settlement).
+    Assert.equal(log:count("playMusic"), 0, "reception loss restores nothing inside the gear")
     for _ = 1, 60 do
       game:step()
     end
-    Assert.equal(log:count("playMusic"), 1, "reception loss never restores field music a second time")
+    Assert.equal(log:count("playMusic"), 0, "the lost station stays silent while the gear is open")
     Assert.isNil(audio:currentRadioSequence(), "the lost station stays silent")
+    Fixture.closeGearThroughMenu(game)
+    Assert.equal(log:count("playMusic"), 1, "unloading after a loss restores field music exactly once")
+    Assert.equal(audio:currentMusic(), mapMusic, "unload restores the effective field music")
+    for _ = 1, 60 do
+      game:step()
+    end
+    Assert.equal(log:count("playMusic"), 1, "unload restoration never repeats")
   end, debug.traceback)
   game:close()
   pcall(function()

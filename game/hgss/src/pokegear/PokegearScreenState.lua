@@ -696,7 +696,6 @@ function PokegearScreenState:_commitGeneration(candidate, pendingSwitch)
   end
   if pendingSwitch ~= nil then
     self:_beginTransition("switch")
-    self:_playSound(APPLY_SOUND)
   elseif previous == nil then
     self:_beginTransition("open")
   end
@@ -839,6 +838,9 @@ function PokegearScreenState:_selectTab(tab)
     tab = tab,
     child = child --[[@as table<string, unknown>]],
   }
+  -- The source plays the apply tone at the tap that accepts the switch,
+  -- not when the pending image preparation later commits it.
+  self:_playSound(APPLY_SOUND)
 end
 
 -- Takes the map card's pending word request after its tick and parks the

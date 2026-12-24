@@ -389,7 +389,7 @@ local function _compile(romFs, versionId)
   local configureForeground, configurePatch = {}, {}
   local phoneForeground, phoneUpper, phoneListPalette, phoneTooltipPalette, phoneWindowPalette = {}, {}, {}, {}, {}
   local phoneForegroundDim, phoneForegroundDimChoice, phoneDimShellForeground, phoneListPaletteDim = {}, {}, {}, {}
-  local radioMain, radioSecond, radioUpper = {}, {}, {}
+  local radioMain, radioSecond, radioUpper, radioTextPalette = {}, {}, {}, {}
   local mapForeground, mapWorld, mapMarkingPanel, mapMarkingBackdrop, mapUpper, mapPreviews = {}, {}, {}, {}, {}, {}
   local mapTextPalette = {}
   for _, skin in ipairs(PokegearSources.skins) do
@@ -513,6 +513,22 @@ local function _compile(romFs, versionId)
     selections["radio.upper.skin" .. skin] = { path = PokegearSources.archives.radio.path, members = radioUp }
     radioUpper[skin] =
       renderTriple(radioArchive, radioUp, "radio.upper.skin" .. skin, assets, "radio-upper-skin-" .. skin)
+    -- The radio text windows print in colors (1,2,0) of palette bank 0:
+    -- the title from the MAIN member, host/script from the SUB member.
+    radioTextPalette[skin] = {
+      title = paletteBank(
+        radioArchive,
+        radioMainSel.palette,
+        PokegearSources.radioTitlePaletteBank,
+        "radio.textPalette.title.skin" .. skin
+      ),
+      window = paletteBank(
+        radioArchive,
+        radioUp.palette,
+        PokegearSources.radioWindowPaletteBank,
+        "radio.textPalette.window.skin" .. skin
+      ),
+    }
 
     local mapFg = PokegearSources.mapForeground(skin)
     selections["map.foreground.skin" .. skin] = { path = PokegearSources.archives.map.path, members = mapFg }
@@ -787,7 +803,13 @@ local function _compile(romFs, versionId)
       ),
     },
     fly = fly,
-    radio = { main = radioMain, second = radioSecond, upper = radioUpper, sprites = radioSprites },
+    radio = {
+      main = radioMain,
+      second = radioSecond,
+      upper = radioUpper,
+      sprites = radioSprites,
+      textPalette = radioTextPalette,
+    },
     catalog = catalogBundle.catalog,
     text = catalogBundle.text,
     sequences = sequences,

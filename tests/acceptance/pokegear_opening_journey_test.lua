@@ -573,7 +573,9 @@ function T.tests.normal_field_radio_ui_journey_persists_through_siblings_save_an
     tapApplicationSource(game, 80, 176)
     game:advanceUntil("the radio tab returns", function()
       local current = application(game)
-      return current.tab == "radio" and current.child ~= nil
+      -- The returned card resolves its saved cursor on its first tick
+      -- (Radio_Start), so wait for the station, not just the tab.
+      return current.tab == "radio" and current.child ~= nil and current.child.station == 1
     end, 120)
     local returned = radioChild(application(game), "returned radio")
     Assert.equal(returned.station, 1, "returning to radio keeps the tuned talk station")

@@ -554,6 +554,27 @@ local function shellContent(assets, skin, view)
       upper = menuVisual(upperVisual, "upper"),
       sprites = radio.sprites,
     }
+    -- The radio text roles resolve against the compiled per-skin
+    -- palette banks: the title window prints from the MAIN bank, the
+    -- host and script windows from the SUB bank, all in colors
+    -- (1,2,0). Presented composition requires them; fixture shapes
+    -- without a palette keep the renderer's plain-text fallback.
+    local radioPaletteRecord = type(radio.textPalette) == "table" and radio.textPalette[skin] or nil
+    if strict then
+      assert(
+        type(radioPaletteRecord) == "table"
+          and type(radioPaletteRecord.title) == "table"
+          and type(radioPaletteRecord.window) == "table",
+        "the radio text windows need their compiled palette banks"
+      )
+    end
+    if type(radioPaletteRecord) == "table" then
+      content.radioTextPalettes = {
+        radioTitle = radioPaletteRecord.title,
+        radioHost = radioPaletteRecord.window,
+        radioBody = radioPaletteRecord.window,
+      }
+    end
     appendImagePath(paths, seen, radioVisuals.main.image)
     appendImagePath(paths, seen, radioVisuals.second.image)
     appendImagePath(paths, seen, radioVisuals.upper.image)

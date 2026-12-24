@@ -327,6 +327,7 @@ local function freshBroadcast(opts)
     random = random,
     audio = audio,
     messages = messages,
+    glyphAdvance = BroadcastFixture.glyphAdvance,
   })
   return program, audio, messages, civil
 end

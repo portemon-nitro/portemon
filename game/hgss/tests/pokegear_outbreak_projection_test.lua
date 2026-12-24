@@ -1,9 +1,11 @@
 -- Authoritative daily outbreak projection: the field runtime builds its
--- immutable eligible map choices once from compiled map bindings, the
--- supplied source order, and the encounter catalog's actual game-specific
--- replacement facts, selects only one event from the shared daily seed,
--- filters methods to the selected family, keeps special/empty choices out,
--- reports malformed compiled bindings, and admits only the selected map,
+-- immutable map choices once from compiled map bindings, the supplied
+-- source order, and the encounter catalog's actual game-specific
+-- replacement facts, indexes the full source order by the shared daily
+-- seed exactly like the retail swarm table, resolves the selected
+-- entry's species, filters methods to the selected family, projects
+-- nothing on days whose selected entry admits no method, reports
+-- malformed compiled bindings, and admits only the selected map,
 -- member and method in field encounter paths.
 
 local Assert = require("tests.support.Assert")
@@ -110,6 +112,7 @@ function T.tests.current_outbreak_selects_one_actual_eligible_event_and_caches_o
   Assert.equal(selected.mapSymbol, "MAP_SECOND", "the selected map names its catalog symbol")
   Assert.equal(selected.sectionEntry, 11, "the selected event carries its map section entry")
   Assert.equal(selected.memberId, 14, "the selected event carries its encounter member")
+  Assert.equal(selected.species, "SHEDINJA", "the selected event resolves its family species for the seed")
   Assert.deepEqual(selected.methods, {
     { method = "old_rod", species = "SHEDINJA" },
     { method = "good_rod", species = "SHEDINJA" },
@@ -122,25 +125,32 @@ function T.tests.current_outbreak_selects_one_actual_eligible_event_and_caches_o
   selected.methods[1].species = "MUTATED"
   Assert.equal(h.runtime:currentOutbreak().methods[1].species, "SHEDINJA", "the projection returns detached methods")
 
+  -- Seed one indexes the second source-order entry, whose member admits
+  -- no replacement: the full source index is kept, so that day projects
+  -- no event instead of sliding to the next eligible entry.
   h.seed.value = 1
+  Assert.isNil(h.runtime:currentOutbreak(), "a seed landing on an ineligible entry projects no event")
+
+  h.seed.value = 2
   local nextEvent = assert(h.runtime:currentOutbreak(), "a seed change selects another event")
-  Assert.equal(nextEvent.mapId, 63, "the next daily identity follows the next source-ordered eligible map")
+  Assert.equal(nextEvent.mapId, 63, "the next daily identity follows the next source-ordered entry")
+  Assert.equal(nextEvent.species, "TOTODILE", "a surf entry resolves its surf species")
   Assert.deepEqual(
     nextEvent.methods,
     { { method = "surf", species = "TOTODILE" } },
     "land and surf replacements filter to the selected family only"
   )
 
-  h.seed.value = 2
+  h.seed.value = 3
   Assert.equal(
     assert(h.runtime:currentOutbreak()).mapId,
     65,
     "a shared member on another map stays a distinct candidate"
   )
-  h.seed.value = 3
-  Assert.equal(assert(h.runtime:currentOutbreak()).mapId, 60, "the final ordered candidate selects on its own seed")
   h.seed.value = 4
-  Assert.equal(assert(h.runtime:currentOutbreak()).mapId, 61, "selection wraps across the eligible source order")
+  Assert.equal(assert(h.runtime:currentOutbreak()).mapId, 60, "the final ordered candidate selects on its own seed")
+  h.seed.value = 5
+  Assert.equal(assert(h.runtime:currentOutbreak()).mapId, 61, "selection wraps across the full source order")
 
   h.active.value = false
   Assert.isNil(h.runtime:currentOutbreak(), "an inactive field owner projects no event")
@@ -215,7 +225,7 @@ function T.tests.swarm_admission_is_limited_to_the_selected_map_member_and_metho
 
   h.map.mapId = 63
   h.map.fieldData = { wildEncounterMemberId = 15 }
-  h.seed.value = 1
+  h.seed.value = 2
   Assert.isTrue(h.runtime:_stepSwarmActive("surf"), "the selected surf event admits surf")
   Assert.isFalse(h.runtime:_stepSwarmActive("land"), "the same map does not admit land when surf was selected")
   Assert.isFalse(
@@ -223,7 +233,7 @@ function T.tests.swarm_admission_is_limited_to_the_selected_map_member_and_metho
     "the same map does not admit rod methods when surf was selected"
   )
 
-  h.seed.value = 2
+  h.seed.value = 3
   h.map.mapId = 60
   h.map.fieldData = { wildEncounterMemberId = 11 }
   Assert.isFalse(

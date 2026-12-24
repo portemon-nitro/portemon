@@ -23,6 +23,7 @@ local RadioProgram = require("game.hgss.src.pokegear.RadioProgram")
 local RadioShellFixture = require("tests.support.PokegearRadioShellFixture")
 local RadioWorldContext = require("game.hgss.src.pokegear.RadioWorldContext")
 local Fixture = require("tests.support.PokegearBroadcastFixture")
+local RadioMenuSurface = require("game.hgss.src.pokegear.RadioMenuSurface")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local T = {
@@ -133,6 +134,7 @@ local function freshProgram(seed)
     random = random,
     audio = audio,
     messages = messages,
+    glyphAdvance = Fixture.glyphAdvance,
   })
   return program, audio, messages, state, record
 end
@@ -162,6 +164,9 @@ local function openController(seed, map, flags, effect)
     flags = flags,
     effect = effect,
   })
+  -- A committed card receives its first fixed tick at entry: that tick
+  -- runs Radio_Start against the remembered cursor.
+  controller:updateFixed({})
   return { controller = controller, program = program, audio = audio, state = state }
 end
 
@@ -618,15 +623,16 @@ end
 ---@return number moveX
 ---@return number moveY
 local function dragPoints(status, placement)
+  -- Only a press within eight pixels of the cursor grabs it (the
+  -- source touch-new shape), so drags start on the cursor itself.
+  local cursor = assert(status.child.cursor, "the radio card publishes its cursor")
+  local startX, startY = hostPoint(placement, cursor.x, cursor.y)
   local target = findDragTarget(status)
   if target ~= nil then
     local rect = assert(target.hitRect or target.dropRect, "the tuned drag control carries admitted geometry")
-    local startX, startY = hostPoint(placement, rect.x + rect.width / 2, rect.y + rect.height / 2)
     local endX, endY = hostPoint(placement, rect.x + rect.width * 0.2, rect.y + rect.height * 0.8)
     return startX, startY, endX, endY
   end
-  local cursor = assert(status.child.cursor, "the radio card publishes its cursor")
-  local startX, startY = hostPoint(placement, cursor.x, cursor.y)
   local endX, endY = hostPoint(placement, 152, 76)
   return startX, startY, endX, endY
 end
@@ -783,6 +789,7 @@ function T.tests.keyboard_preset_back_and_saved_cursor_round_trip()
     end
     reopened:updateFixed({})
   end
+  reopened:updateFixed({})
   local reopenedCursor = assert(reopened:status().child.cursor, "reopening restores the tuner cursor")
   Assert.deepEqual(reopenedCursor, persisted, "reopening restores the saved integral cursor")
   Assert.equal(reopened:status().child.station, 1, "reopening restores the saved station")
@@ -817,6 +824,117 @@ function T.tests.unregistered_radio_stays_unavailable_in_the_production_shell()
   Assert.isNil(findDragTarget(shell:status()), "an unregistered radio publishes no tuner controls")
   shell:dispose()
   pool:dispose()
+end
+
+-- The second radio plane sits behind the main plane: retail loads the
+-- main screen at the front priority and the second screen behind it,
+-- both full-screen with transparent index-0 pixels, so the admitted
+-- plan draws the second image first with no clip and the main image
+-- over it.
+function T.tests.radio_planes_composite_second_behind_main_without_a_clip()
+  local function visual(image, width, height)
+    return { image = image, width = width, height = height }
+  end
+  local plan = RadioMenuSurface.build({
+    tab = "radio",
+    busy = true,
+    locked = false,
+    cards = { radio = true },
+    child = {
+      cursor = { x = 128, y = 92 },
+      station = 0,
+      signal = 0,
+      busy = true,
+      locked = false,
+    },
+  }, {
+    visuals = {
+      main = visual("assets/generated/pokegear/radio-main-skin-0.g4im", 256, 304),
+      second = visual("assets/generated/pokegear/radio-second-skin-0.g4im", 256, 192),
+      upper = visual("assets/generated/pokegear/radio-upper-skin-0.g4im", 256, 192),
+      sprites = {
+        radio = {
+          [5] = {
+            frames = {
+              {
+                image = "assets/generated/pokegear/radio-sprite-radio-5-1.g4im",
+                width = 16,
+                height = 16,
+                anchorX = -8,
+                anchorY = -8,
+                duration = 1,
+              },
+            },
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+          },
+        },
+      },
+    },
+  })
+  local ops = {}
+  local sink = {
+    clip = function(_, draw)
+      draw()
+    end,
+    fill = function(op)
+      ops[#ops + 1] = op
+    end,
+    image = function(op)
+      ops[#ops + 1] = op
+    end,
+    text = function(op)
+      ops[#ops + 1] = op
+    end,
+    custom = function(op)
+      ops[#ops + 1] = op
+    end,
+  }
+  MenuSurface.emitTrusted(plan, "radioControls", sink)
+  local images = {}
+  for _, op in ipairs(ops) do
+    if op.kind == "image" then
+      images[#images + 1] = op
+    end
+  end
+  Assert.isTrue(#images >= 2, "the radio controls plan carries both background planes")
+  Assert.equal(images[1].visual.image, "assets/generated/pokegear/radio-second-skin-0.g4im", "the second plane draws first")
+  Assert.isNil(images[1].clip, "the second plane carries no clip")
+  Assert.equal(images[2].visual.image, "assets/generated/pokegear/radio-main-skin-0.g4im", "the main plane draws over the second")
+  local cursorDrawn = false
+  for _, op in ipairs(images) do
+    if op.visual.image == "assets/generated/pokegear/radio-sprite-radio-5-1.g4im" then
+      cursorDrawn = true
+    end
+  end
+  Assert.isTrue(cursorDrawn, "the resolved cursor sprite frame draws at the tuner cursor")
+end
+
+function T.tests.radio_cursor_requires_a_resolved_sprite_frame()
+  local function visual(image, width, height)
+    return { image = image, width = width, height = height }
+  end
+  Assert.throws(function()
+    RadioMenuSurface.build({
+      tab = "radio",
+      busy = true,
+      locked = false,
+      cards = { radio = true },
+      child = {
+        cursor = { x = 128, y = 92 },
+        station = 0,
+        signal = 0,
+        busy = true,
+        locked = false,
+      },
+    }, {
+      visuals = {
+        main = visual("assets/generated/pokegear/radio-main-skin-0.g4im", 256, 304),
+        second = visual("assets/generated/pokegear/radio-second-skin-0.g4im", 256, 192),
+        upper = visual("assets/generated/pokegear/radio-upper-skin-0.g4im", 256, 192),
+      },
+    })
+  end, "a missing cursor sprite frame is a loud failure, never an invented marker")
 end
 
 return T

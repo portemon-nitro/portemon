@@ -278,6 +278,8 @@ return {
     [0x01E8] = "°",
     [0x01E9] = "_",
     [0x01EA] = "＿",
+    [0x01EB] = "․",
+    [0x01EC] = "‥",
   },
   -- extended-control code unit -> source name (classification is the
   -- tokenizer's policy; this is the source-backed name registry).

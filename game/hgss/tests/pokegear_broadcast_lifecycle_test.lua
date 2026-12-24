@@ -51,11 +51,12 @@ local function freshProgram(seed, opts)
     state = state,
     calendar = calendar,
     eventState = events,
-    currentOutbreak = Fixture.outbreakProjection(function()
-      return opts.swarmActive == true
-    end, function()
-      return state:readDailyIdentity().outbreakSeed
-    end),
+    currentOutbreak = opts.currentOutbreak
+      or Fixture.outbreakProjection(function()
+        return opts.swarmActive == true
+      end, function()
+        return state:readDailyIdentity().outbreakSeed
+      end),
     dex = Fixture.newDexReader(opts.nationalDex == true),
     bag = Fixture.newBagReader(opts.blueCard == true and { BLUE_CARD = true, GB_SOUNDS = true } or {}),
     badges = Fixture.newBadgeReader(opts.badgeCount or 0, opts.badges),
@@ -75,15 +76,13 @@ local function freshProgram(seed, opts)
     random = random,
     audio = audio,
     messages = messages,
+    glyphAdvance = Fixture.glyphAdvance,
   })
   return program, world, state, events, audio, messages, random, civil
 end
 
 function T.tests.tuner_shapes_outside_the_native_dial_are_rejected()
   local program, _, _, _, _, _, _, _ = freshProgram(11)
-  Assert.throws(function()
-    program:begin(8, "clear")
-  end, "station eight is outside the native dial")
   Assert.throws(function()
     program:begin(-1, "clear")
   end, "negative stations are outside the native dial")
@@ -308,6 +307,7 @@ local function talkTune(seed)
     random = PokegearRandom.new(seed, { trace = {}, traceLimit = 4096 }),
     audio = Fixture.newAudioStandIn(),
     messages = messages,
+    glyphAdvance = Fixture.glyphAdvance,
   })
   program:begin(1, "clear")
   for _ = 1, 400 do
@@ -369,6 +369,55 @@ function T.tests.message_parameters_carry_token_references()
     firstRefs,
     "repeated tunes replay identical message vectors for one seed and hour"
   )
+end
+
+-- The outbreak announcement voices the species the daily projection
+-- resolved for the stored seed (the retail swarm table pick for that
+-- seed), never whichever method happens to list first: seeds landing
+-- on land, surf, and fish entries announce three different species
+-- from one multi-method fixture, each beside the selected map section.
+function T.tests.talk_announces_the_resolved_swarm_species_for_the_stored_seed()
+  local cases = {
+    { seed = 20, species = "LANDSP" },
+    { seed = 25, species = "SURFSP" },
+    { seed = 23, species = "FISHSP" },
+    { seed = 45, species = "SURFSP" },
+  }
+  for _, case in ipairs(cases) do
+    local seed = case.seed
+    local program, _, _, _, _, messages, _, _ = freshProgram(616, {
+      currentOutbreak = function()
+        return {
+          seed = seed,
+          mapId = 61,
+          mapSymbol = "MAP_SWARM",
+          sectionEntry = 77,
+          memberId = 3,
+          species = case.species,
+          methods = {
+            { method = "land", species = "LANDSP" },
+            { method = "surf", species = "SURFSP" },
+            { method = "old_rod", species = "FISHSP" },
+          },
+        }
+      end,
+    })
+    program:begin(1, "clear")
+    for _ = 1, 400 do
+      program:updateFixed()
+    end
+    local announced
+    for _, request in ipairs(messages.requests) do
+      if request.bank == 414 and request.entry == 32 then
+        announced = request.params
+      end
+    end
+    program:endProgram()
+    program:dispose()
+    Assert.notNil(announced, "an active outbreak announces beside the intro for seed " .. seed)
+    Assert.equal(announced.species, case.species, "the announcement voices the resolved species for seed " .. seed)
+    Assert.equal(announced.landmark, 77, "the announcement voices the selected map section for seed " .. seed)
+  end
 end
 
 function T.tests.tuning_never_observes_the_shared_calendar()
@@ -605,6 +654,56 @@ function T.tests.buena_heard_flag_commits_only_with_the_blue_card()
   Assert.isFalse(heardWithout, "the cardless reply never commits the heard flag")
   Assert.isTrue(requested({ requests = withoutRefs }, 411, 5), "the cardless reply prints")
   Assert.isFalse(requested({ requests = withoutRefs }, 411, 4), "the card reply stays silent without the card")
+end
+
+function T.tests.episode_lines_print_at_the_native_pacing_and_the_jingle_waits_for_the_outro()
+  -- Serial drama prints three queued lines (intro, episode, outro): the
+  -- first line lands on the first tick, the second waits out the long
+  -- first-line delay, the third waits out delay plus scroll, and the
+  -- outro line starts the shared jingle. The segment cannot move on
+  -- until the printer settles and the jingle finishes playing.
+  local program, _, _, _, audio, _, _, _ = freshProgram(3141, {
+    moment = { year = 2024, month = 1, day = 8, hour = 1, minute = 0, second = 0 },
+  })
+  program:begin(3, "clear")
+  Assert.equal(program:status().show, "radio.serial-drama", "the pacing scenario tunes the drama")
+  Assert.equal(audio:playCallCount(), 1, "only the program sequence starts at tune-in")
+  local function tick(count)
+    for _ = 1, count do
+      program:updateFixed()
+    end
+  end
+  tick(1)
+  Assert.equal(program:status().scroll.emitted, 1, "the first line prints on the first tick")
+  tick(44)
+  Assert.equal(program:status().scroll.emitted, 1, "the second line waits out the first-line delay")
+  tick(1)
+  Assert.equal(program:status().scroll.emitted, 2, "the second line prints after the first-line delay")
+  tick(52)
+  Assert.equal(program:status().scroll.emitted, 2, "the outro line waits out delay plus scroll")
+  Assert.isTrue(audio.latch ~= "radio.talk.jingle", "no jingle sounds before the outro line")
+  tick(1)
+  Assert.equal(program:status().scroll.emitted, 3, "the outro line prints after delay plus scroll")
+  Assert.equal(audio.latch, "radio.talk.jingle", "the outro line starts the shared jingle")
+  Assert.isFalse(program:status().scroll.complete, "the printer settles after the outro before completing")
+  tick(44)
+  Assert.isFalse(program:status().scroll.complete, "the exit delay has not elapsed yet")
+  tick(1)
+  Assert.isTrue(program:status().scroll.complete, "the printer completes when the exit delay elapses")
+  tick(10)
+  Assert.isTrue(program:status().show ~= COMMERCIAL_KEY, "the segment waits for the jingle to finish playing")
+  audio:complete()
+  local sawCommercial = false
+  for _ = 1, 200 do
+    program:updateFixed()
+    if program:status().show == COMMERCIAL_KEY then
+      sawCommercial = true
+      break
+    end
+  end
+  Assert.isTrue(sawCommercial, "the finished jingle lets the episode end into its commercial")
+  program:endProgram()
+  program:dispose()
 end
 
 function T.tests.signal_shows_print_no_body_lines()

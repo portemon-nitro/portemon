@@ -133,7 +133,9 @@ local PRESET_OPS = {
   },
   ["kanto-expn-spotlight"] = {
     { op = "registerCard", args = { "radio" } },
-    { op = "setPreference", args = { "radioCursor", { x = 200, y = 200 } } },
+    -- The EXPN clear circle center inside the tuning dial: this cursor
+    -- actually resolves to the EXPN station in the Kanto table.
+    { op = "setPreference", args = { "radioCursor", { x = 128, y = 48 } } },
   },
   -- The first Baoba standby slot (gear.trigger.7): raising it stages
   -- the pending Safari test call exactly as the runtime selector does

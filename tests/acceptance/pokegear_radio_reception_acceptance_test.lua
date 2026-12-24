@@ -1,7 +1,7 @@
--- Live reception refresh through the real field and pocket-gear composition:
--- the opened radio card keeps its live story flags current while the field
--- map stays parked, so toggling the takeover state changes the admitted
--- station table without reopening the card or restarting the shell. Only the
+-- Frozen reception through the real field and pocket-gear composition:
+-- the opened radio card captures its station table once at load while the
+-- field map stays parked, so toggling the takeover state mid-session
+-- retunes nothing; only reopening the card admits the new table. Only the
 -- host audio output and save root are recording boundaries; runtime, maps,
 -- provider and flags remain production-owned and the render trap stays on.
 
@@ -90,7 +90,7 @@ local function application(game)
   )
 end
 
-function T.tests.live_story_flags_refresh_reception_while_the_card_is_parked()
+function T.tests.story_flags_apply_only_when_the_card_reopens()
   local versionId = AcceptanceHarness.defaultVersion()
   local overlay = GeneratedCacheFixture.overlay(versionId, syntheticBanks())
   local harness = AcceptanceHarness.new({
@@ -125,33 +125,50 @@ function T.tests.live_story_flags_refresh_reception_while_the_card_is_parked()
     Assert.equal(initial.signal, 2, "the regular Johto table reads clear reception")
     Assert.equal(initial.program.show, "radio.music", "the regular table opens the music show")
 
-    -- Setting the live takeover scene variable changes the map's table
-    -- from Johto to the Rocket takeover table while the same parked
-    -- cursor lands on station six.
+    -- Setting the live takeover scene variable mid-session changes
+    -- nothing: the table captured at load stays frozen while the card is
+    -- open, and repeated reads keep the original station and show.
     local takeoverState = assert(runtime.scripts and runtime.scripts.worldState, "the field owns its world state")
     takeoverState:setVar(TAKEOVER_VARIABLE, 2)
-    game:step()
-    local takeover = assert(application(game).child, "the radio card keeps its tuner status")
-    Assert.equal(takeover.station, 6, "the live takeover flag refreshes the admitted station table")
-    Assert.equal(takeover.signal, 2, "the takeover table reads clear reception at the same cursor")
-    Assert.equal(takeover.program.show, "radio.rocket", "the refreshed table opens its own scheduled show")
-
     local provider = assert(runtime.messageProvider, "the field owns its real provider")
     local statsBefore = provider:stats()
     for _ = 1, 12 do
-      local read = application(game).child
-      Assert.equal(read.station, 6, "repeated reads retain the refreshed station")
-      Assert.equal(read.program.show, "radio.rocket", "repeated reads retain the refreshed show")
+      game:step()
+      local frozen = assert(application(game).child, "the radio card keeps its tuner status")
+      Assert.equal(frozen.station, 0, "the mid-session takeover flag retunes nothing")
+      Assert.equal(frozen.signal, 2, "the frozen table still reads clear reception")
+      Assert.equal(frozen.program.show, "radio.music", "the frozen table keeps the running show")
     end
     Assert.equal(provider:stats().loads, statsBefore.loads, "status reads load no new message banks")
     Assert.equal(provider:stats().references, statsBefore.references, "status reads leak no message lease")
 
-    -- Clearing the scene variable returns the live table to Johto and
-    -- station zero.
+    -- Reopening the card captures the takeover table: the same saved
+    -- cursor now lands on station six under its own scheduled show.
+    Fixture.closeGearThroughMenu(game)
+    Fixture.openGearThroughMenu(game)
+    if not application(game).entered then
+      confirm(game)
+    end
+    game:step()
+    local takeover = assert(application(game).child, "the reopened radio card publishes its tuner status")
+    Assert.equal(takeover.station, 6, "reopening admits the takeover station table")
+    Assert.equal(takeover.signal, 2, "the takeover table reads clear reception at the saved cursor")
+    Assert.equal(takeover.program.show, "radio.rocket", "the captured table opens its own scheduled show")
+
+    -- Clearing the scene variable likewise applies only on the next
+    -- reopen, returning to the regular Johto table and station zero.
     takeoverState:setVar(TAKEOVER_VARIABLE, 0)
     game:step()
-    local regular = assert(application(game).child, "the radio card keeps its tuner status")
-    Assert.equal(regular.station, 0, "clearing the live flag restores the regular Johto table")
+    local stillFrozen = assert(application(game).child, "the radio card keeps its tuner status")
+    Assert.equal(stillFrozen.station, 6, "clearing the flag mid-session retunes nothing")
+    Fixture.closeGearThroughMenu(game)
+    Fixture.openGearThroughMenu(game)
+    if not application(game).entered then
+      confirm(game)
+    end
+    game:step()
+    local regular = assert(application(game).child, "the reopened radio card publishes its tuner status")
+    Assert.equal(regular.station, 0, "reopening after clearing restores the regular Johto table")
     Assert.equal(regular.signal, 2, "the restored table reads clear reception")
     Assert.equal(regular.program.show, "radio.music", "the restored table opens its scheduled show")
   end, debug.traceback)

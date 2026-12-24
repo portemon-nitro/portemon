@@ -279,6 +279,30 @@ function T.pokegear_shell_cursor_compiles_per_skin(romFs, versionId)
   Assert.equal(staged, expected, "the staged skin-three digit frame matches the independent render")
 end
 
+-- The radio lower screens bake at their source screen sizes for every
+-- skin: main is 38 tiles tall (256x304; rows at y192 and below carry
+-- the channel-button face art the surface draws through its clip, so
+-- cropping main to the visible 192 rows would lose the button faces),
+-- while second and upper are the visible 256x192. The source-neutral
+-- asset schema accepts any positive dims for custom records; this
+-- producer contract is pinned here, at the ROM layer that owns it.
+function T.pokegear_radio_planes_keep_their_screen_dimensions(romFs, versionId)
+  local compiled = compileFamily(romFs, versionId)
+  local manifest = assert(compiled.manifest, "the bundle carries its manifest")
+  local radio = assert(manifest.radio, "the manifest carries its radio section")
+  for skin = 0, 5 do
+    local main = assert(radio.main[skin], "radio.main carries skin " .. skin)
+    Assert.equal(main.width, 256, "radio.main skin " .. skin .. " keeps the 256px screen width")
+    Assert.equal(main.height, 304, "radio.main skin " .. skin .. " keeps the 38-tile screen height")
+    local second = assert(radio.second[skin], "radio.second carries skin " .. skin)
+    Assert.equal(second.width, 256, "radio.second skin " .. skin .. " keeps the screen width")
+    Assert.equal(second.height, 192, "radio.second skin " .. skin .. " keeps the visible screen height")
+    local upper = assert(radio.upper[skin], "radio.upper carries skin " .. skin)
+    Assert.equal(upper.width, 256, "radio.upper skin " .. skin .. " keeps the screen width")
+    Assert.equal(upper.height, 192, "radio.upper skin " .. skin .. " keeps the visible screen height")
+  end
+end
+
 local suite = RomSuite.fromFacts(T)
 suite.metadata.capabilities = { "rom_dump" }
 return suite

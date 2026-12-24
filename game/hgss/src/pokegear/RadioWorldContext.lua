@@ -126,10 +126,11 @@ end
 
 -- The shared daily outbreak selection: reads the live owner at a show
 -- boundary and returns one detached event carrying the current sampled
--- identity and its actual applicable replacement methods, or nil while
--- inactive or when no eligible event exists. The broadcast never invents
--- a species or map outside the supplied projection.
----@return { seed: integer, mapId: integer, mapSymbol: string, sectionEntry: integer, memberId: integer, methods: table<integer, { method: string, species: string }> }?
+-- identity, its actual applicable replacement methods, and the species
+-- that projection resolved for the stored seed, or nil while inactive
+-- or when no eligible event exists. The broadcast never invents a
+-- species or map outside the supplied projection.
+---@return { seed: integer, mapId: integer, mapSymbol: string, sectionEntry: integer, memberId: integer, species: string, methods: table<integer, { method: string, species: string }> }?
 function RadioWorldContext:dailySwarm()
   local read = self._currentOutbreak
   assert(type(read) == "function", "the broadcast projection keeps the live outbreak callback")
@@ -140,8 +141,8 @@ function RadioWorldContext:dailySwarm()
   if type(event) ~= "table" then
     failFact("the detached daily outbreak selection")
   end
-  local seed, mapId, mapSymbol, sectionEntry, memberId =
-    event.seed, event.mapId, event.mapSymbol, event.sectionEntry, event.memberId
+  local seed, mapId, mapSymbol, sectionEntry, memberId, species =
+    event.seed, event.mapId, event.mapSymbol, event.sectionEntry, event.memberId, event.species
   if
     type(seed) ~= "number"
     or seed % 1 ~= 0
@@ -158,6 +159,8 @@ function RadioWorldContext:dailySwarm()
     or memberId % 1 ~= 0
     or memberId < 0
     or memberId >= 255
+    or type(species) ~= "string"
+    or species == ""
   then
     failFact("the daily outbreak identity")
   end
@@ -187,6 +190,7 @@ function RadioWorldContext:dailySwarm()
     mapSymbol = mapSymbol,
     sectionEntry = sectionEntry,
     memberId = memberId,
+    species = species,
     methods = methods,
   }
 end

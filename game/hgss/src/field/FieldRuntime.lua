@@ -7520,10 +7520,13 @@ end
 
 -- Builds the immutable daily outbreak choices once over the compiled
 -- catalog, the live world ids, the encounter catalog's factual replacement
--- options, and the supplied source order. A compiled binding or order
--- entry that no longer matches the world catalog is corrupt generated data
--- and fails loudly instead of yielding an unrelated map; missing owners
--- before normal composition simply expose no event.
+-- options, and the supplied source order. Every order entry keeps its
+-- source index (see the selection in currentOutbreak); an entry whose
+-- factual methods admit nothing simply projects no event on its days.
+-- A compiled binding or order entry that no longer matches the world
+-- catalog is corrupt generated data and fails loudly instead of yielding
+-- an unrelated map; missing owners before normal composition simply
+-- expose no event.
 ---@return table<integer, table<string, unknown>>? choices
 function FieldRuntime:_ensureOutbreakOptions()
   if self._outbreakOptions ~= nil then
@@ -7690,26 +7693,32 @@ function FieldRuntime:_ensureOutbreakOptions()
         end
       end
     end
-    if #selectedMethods > 0 then
-      options[#options + 1] = {
-        mapId = binding.mapId,
-        mapSymbol = binding.mapSymbol,
-        memberId = binding.memberId,
-        sectionEntry = binding.sectionEntry,
-        methods = selectedMethods,
-      }
-    end
+    -- Every source-order entry keeps its index even when no replacement
+    -- admits it: the daily seed indexes the full source table first
+    -- (swarm.c::GetSwarmInfoFromRand), and only then does the selected
+    -- entry's factual method list decide whether an event projects.
+    options[#options + 1] = {
+      mapId = binding.mapId,
+      mapSymbol = binding.mapSymbol,
+      memberId = binding.memberId,
+      sectionEntry = binding.sectionEntry,
+      methods = selectedMethods,
+    }
   end
   self._outbreakOptions = options
   return options
 end
 
 -- The one authoritative daily outbreak projection: nil while the field
--- owner is inactive or no eligible event exists, otherwise a detached
--- selection over the shared saved outbreak seed from the current game's
--- actual eligible replacements. No random source is drawn and no map data
--- is loaded per step.
----@return { seed: integer, mapId: integer, mapSymbol: string, sectionEntry: integer, memberId: integer, methods: table<integer, { method: string, species: string }> }?
+-- owner is inactive or the seed-selected entry projects no eligible
+-- method, otherwise a detached selection indexing the full source
+-- order by the shared saved outbreak seed (the stored daily rand;
+-- swarm.c indexes its fixed table by rand % count before reading the
+-- selected map). The returned species is that entry's resolved method
+-- species -- the one name every consumer (field encounters and the
+-- talk announcement alike) voices or admits. No random source is
+-- drawn and no map data is loaded per step.
+---@return { seed: integer, mapId: integer, mapSymbol: string, sectionEntry: integer, memberId: integer, species: string, methods: table<integer, { method: string, species: string }> }?
 function FieldRuntime:currentOutbreak()
   local roamers = self.roamerState
   if type(roamers) ~= "table" or type(roamers.isSwarmActive) ~= "function" then
@@ -7733,6 +7742,9 @@ function FieldRuntime:currentOutbreak()
     return nil
   end
   local selected = options[(seed % #options) + 1]
+  if #selected.methods == 0 then
+    return nil
+  end
   local methods = {}
   for index, method in ipairs(selected.methods) do
     methods[index] = { method = method.method, species = method.species }
@@ -7743,6 +7755,7 @@ function FieldRuntime:currentOutbreak()
     mapSymbol = selected.mapSymbol,
     sectionEntry = selected.sectionEntry,
     memberId = selected.memberId,
+    species = methods[1].species,
     methods = methods,
   }
 end
@@ -7752,6 +7765,10 @@ end
 -- contributes its landmark section and factual species list from the
 -- encounter catalog, split by the live dex caught facts. Routes 47
 -- and 48 join only when the caller allows them behind their flypoint.
+-- A map whose factual species list is empty cannot be sampled (the
+-- source draws modulo its count), so it contributes no candidate;
+-- compiled catalogs name none -- the rom-layer broadcast conformance
+-- suite proves every compiled talk map yields at least one species.
 ---@param regionName string "johto" or "kanto"
 ---@param includeRoutes4748 boolean
 ---@return table<integer, { section: integer, species: table<integer, string>, uncaught: table<integer, string> }>

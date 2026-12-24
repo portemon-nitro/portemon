@@ -886,13 +886,43 @@ function GameSound:_stopRadioForBgm(_)
   end
 end
 
+local function stopRadioNow(self, fadeFrames)
+  if fadeFrames ~= nil then
+    assert(
+      type(fadeFrames) == "number" and fadeFrames % 1 == 0 and fadeFrames > 0,
+      "radio stop fade must be a positive frame count"
+    )
+  end
+  self._radioSequenceId = nil
+  self._radioSymbol = nil
+  self._radioPaused = false
+  self._faderTimeline:cancel(RADIO_PLAYER_ID)
+  if self._radioHandle ~= nil and self._player:isHandlePlaying(self._radioHandle) then
+    if fadeFrames ~= nil then
+      local handle = self._radioHandle
+      self._faderTimeline:replace(RADIO_PLAYER_ID, 0, fadeFrames, function(level)
+        if level > PLAYER_FADER_FULL then
+          level = PLAYER_FADER_FULL
+        end
+        self._player:setHandleFader(handle, level)
+        return level
+      end, function()
+        self._player:stopHandle(handle)
+      end)
+    else
+      self._player:stopHandle(self._radioHandle)
+    end
+  end
+end
+
 -- Starts `sequenceKey` as radio through the dedicated radio player. The
 -- engine routes from a detached shallow sequence record (radio player and
 -- radio priority, retaining the original bank identity, initial volume,
 -- channel priority, and immutable program), so the cached sequence keeps
--- its ordinary player binding and is never mutated. Required assets resolve
--- before any live change, so an unknown sequence or a missing bank leaves
--- committed playback intact. The audible BGM stops first while its
+-- its ordinary player binding and is never mutated. Like the source
+-- SndRadio_StartSeq, the previous radio latch stops before the new
+-- sequence resolves, so a failed start leaves silence rather than the
+-- previous station. The audible BGM stops first while its
 -- reference is retained for later policy comparisons; every explicit
 -- start restarts the sequence (the source SndRadio_StartSeq shape),
 -- including a same-sequence retune. The radio handle is created once
@@ -901,6 +931,7 @@ end
 ---@param sequenceKey integer|string
 ---@return boolean
 function GameSound:playRadio(sequenceKey)
+  stopRadioNow(self)
   local sequence = self._provider:sequence(sequenceKey)
   local bank = self._provider:bank(sequence.bankId)
   if self._radioHandle == nil then
@@ -941,32 +972,7 @@ end
 -- already clear while the tail finishes, and a fresh start cancels it.
 ---@param fadeFrames integer?
 function GameSound:stopRadio(fadeFrames)
-  if fadeFrames ~= nil then
-    assert(
-      type(fadeFrames) == "number" and fadeFrames % 1 == 0 and fadeFrames > 0,
-      "radio stop fade must be a positive frame count"
-    )
-  end
-  self._radioSequenceId = nil
-  self._radioSymbol = nil
-  self._radioPaused = false
-  self._faderTimeline:cancel(RADIO_PLAYER_ID)
-  if self._radioHandle ~= nil and self._player:isHandlePlaying(self._radioHandle) then
-    if fadeFrames ~= nil then
-      local handle = self._radioHandle
-      self._faderTimeline:replace(RADIO_PLAYER_ID, 0, fadeFrames, function(level)
-        if level > PLAYER_FADER_FULL then
-          level = PLAYER_FADER_FULL
-        end
-        self._player:setHandleFader(handle, level)
-        return level
-      end, function()
-        self._player:stopHandle(handle)
-      end)
-    else
-      self._player:stopHandle(self._radioHandle)
-    end
-  end
+  stopRadioNow(self, fadeFrames)
 end
 
 -- Freezes radio playback while retaining its latch; resuming never restarts

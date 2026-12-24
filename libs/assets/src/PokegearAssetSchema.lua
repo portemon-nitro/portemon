@@ -1136,7 +1136,7 @@ local REQUIRED_SECTION_ROLES = {
   },
   fly = { "world", "foreground", "top", "upper", "previews", "menuTiles", "menuPalette", "textPalette" },
   configure = { "foreground", "patch", "sprites" },
-  radio = { "main", "second", "upper" },
+  radio = { "main", "second", "upper", "sprites", "textPalette" },
 }
 
 ---@param sectionName string
@@ -1239,6 +1239,64 @@ local function checkPhoneDimRoles(phone)
   return nil
 end
 
+-- The radio text windows print through their compiled palette banks
+-- (title and window, sixteen source colors each, per skin); a skin
+-- without them would draw the wrong text colors, so every skin's
+-- banks are required exactly like the phone dim palettes.
+---@param radio table<string, unknown>
+---@return Errors.Error? err
+local function checkRadioTextPalette(radio)
+  local textPalette = radio.textPalette
+  if type(textPalette) ~= "table" then
+    return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, "radio.textPalette must carry its per-skin banks", {})
+  end
+  -- Every skin the radio visuals carry must carry its banks; a
+  -- palette record for a skin without visuals is checked too.
+  local skins = {}
+  for skin in pairs(type(radio.main) == "table" and radio.main or {}) do
+    skins[skin] = true
+  end
+  for skin in pairs(textPalette) do
+    skins[skin] = true
+  end
+  for skin in pairs(skins) do
+    local record = textPalette[skin]
+    if type(record) ~= "table" then
+      return fail(
+        PokegearAssetSchema.ERROR.SHAPE_INVALID,
+        "radio.textPalette." .. skin .. " must carry its title and window banks",
+        {}
+      )
+    end
+    for _, role in ipairs({ "title", "window" }) do
+      local bank = record[role]
+      if type(bank) ~= "table" or #bank ~= 16 then
+        return fail(
+          PokegearAssetSchema.ERROR.SHAPE_INVALID,
+          "radio.textPalette." .. skin .. "." .. role .. " must carry sixteen source colors",
+          {}
+        )
+      end
+      for index = 1, 16 do
+        local color = bank[index]
+        if
+          type(color) ~= "table"
+          or type(color.r) ~= "number"
+          or type(color.g) ~= "number"
+          or type(color.b) ~= "number"
+        then
+          return fail(
+            PokegearAssetSchema.ERROR.SHAPE_INVALID,
+            "radio.textPalette." .. skin .. "." .. role .. "[" .. index .. "] must be an RGB record",
+            {}
+          )
+        end
+      end
+    end
+  end
+  return nil
+end
+
 ---@param manifest unknown
 ---@return table<string, unknown>|nil record
 ---@return Errors.Error|nil
@@ -1283,6 +1341,10 @@ function PokegearAssetSchema.validate(manifest)
   local dimError = checkPhoneDimRoles(phone)
   if dimError then
     return nil, dimError
+  end
+  local radioPaletteError = checkRadioTextPalette(manifest.radio --[[@as table<string, unknown>]])
+  if radioPaletteError then
+    return nil, radioPaletteError
   end
   local catalogError = checkCatalog(manifest.catalog)
   if catalogError then

@@ -117,6 +117,7 @@ local function freshProgram(catalog, opts)
     random = random,
     audio = audio,
     messages = messages,
+    glyphAdvance = Fixture.glyphAdvance,
   })
   return program, audio, messages, world, events, civil
 end
@@ -607,6 +608,35 @@ function T.compiled_reception_sets_carry_the_source_channel_maps(romFs, versionI
     "MAP_SAFARI_ZONE_01",
     "the compiled forbidden set keeps its Safari Zone members"
   )
+end
+
+-- The talk candidate pool and its species lists against the compiled
+-- catalogs: every pool map (the source pool is every wild-encounter map
+-- in the region outside the landmark filter) yields at least one talk
+-- species, so excluding an empty list can never drop a pool map; and
+-- the night-fish species enters exactly when it names a real entry
+-- (the source adds it whenever it is not the NONE sentinel), so the
+-- version-gated and ungated readings of the compiled list agree.
+function T.talk_pool_maps_yield_species_and_night_fish_agrees_ungated(romFs, versionId)
+  local EncounterCatalogCompiler = require("romdump.src.digest.encounters.EncounterCatalogCompiler")
+  local HgssEncounterCatalog = require("libs.hgss.src.encounters.HgssEncounterCatalog")
+  local compiled = assert(EncounterCatalogCompiler.compileFromDump(romFs, { versionId = versionId }))
+  local encounters = HgssEncounterCatalog.new(compiled)
+  local catalog = compileCatalog(romFs, versionId)
+  local talkMaps = assert(catalog.talkMaps, versionId .. " publishes its talk candidate maps")
+  Assert.isTrue(#talkMaps > 0, "the talk pool carries candidate maps")
+  for _, entry in ipairs(talkMaps) do
+    local gated = encounters:talkSpecies(entry.memberId, versionId)
+    Assert.isTrue(
+      #gated > 0,
+      "talk map " .. entry.mapSymbol .. " yields at least one talk species in " .. versionId
+    )
+    Assert.deepEqual(
+      gated,
+      encounters:talkSpecies(entry.memberId, nil),
+      "talk species for " .. entry.mapSymbol .. " read the same gated and ungated in " .. versionId
+    )
+  end
 end
 
 local suite = RomSuite.fromFacts(T)
