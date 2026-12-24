@@ -609,6 +609,31 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
         },
       }, "required")
     )
+    -- Distinct selector identities whose naive joins collide must
+    -- still publish to distinct stems in one generation: string
+    -- "a/b" vs "a-b", and string "7" vs number 7.
+    for _, keyedZone in ipairs({ "a/b", "a-b", "7" }) do
+      awaitReady(
+        session,
+        session:request({
+          roots = { { family = "zz-witness.keyed", selector = { zoneId = keyedZone } } },
+          jobs = {
+            {
+              family = "zz-witness.keyed",
+              selector = { zoneId = keyedZone },
+              depends = { reference("zz-witness.screen-a") },
+              finalize = {
+                records = {
+                  { role = "record", kind = "lua", value = literal({ zone = keyedZone, schema = schema }) },
+                  { role = "complete", kind = "bytes", value = "zz-keyed-complete" },
+                },
+                references = { "data/generated/zz-witness/a.g4im" },
+              },
+            },
+          },
+        }, "required")
+      )
+    end
     awaitReady(
       session,
       session:request({
@@ -673,14 +698,26 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
     screens = 2,
   }, "the emit.bundle root composes the witness leaves")
   Assert.equal(cacheA:readData("data/generated/zz-witness/bundle-complete"):getString(), "zz-witness-complete")
-  Assert.deepEqual(assert(cacheA:loadLua("data/generated/zz-witness/zones/7.lua")), {
+  Assert.deepEqual(assert(cacheA:loadLua("data/generated/zz-witness/zones/nzoneId-7.lua")), {
     zone = 7,
     schema = "zz-witness-manifest-v1",
   }, "the selector-bearing root publishes under its generic stem")
   Assert.equal(
-    cacheA:readData("data/generated/zz-witness/zones/7.complete"):getString(),
+    cacheA:readData("data/generated/zz-witness/zones/nzoneId-7.complete"):getString(),
     "zz-keyed-complete"
   )
+  Assert.deepEqual(assert(cacheA:loadLua("data/generated/zz-witness/zones/szoneId-7.lua")), {
+    zone = "7",
+    schema = "zz-witness-manifest-v1",
+  }, "string and numeric selector identities publish distinct stems")
+  Assert.deepEqual(assert(cacheA:loadLua("data/generated/zz-witness/zones/szoneId-a--db.lua")), {
+    zone = "a-b",
+    schema = "zz-witness-manifest-v1",
+  }, "dash-bearing selector values publish under their escaped stem")
+  Assert.deepEqual(assert(cacheA:loadLua("data/generated/zz-witness/zones/szoneId-a--x2fb.lua")), {
+    zone = "a/b",
+    schema = "zz-witness-manifest-v1",
+  }, "slash-bearing selector values do not collide with dash-bearing ones")
   Assert.equal(runtime.info().inputDigest, buildIdentity, "arbitrary app selection leaves the binary identity unchanged")
   local generationA = sessionA:status().identity.generationId
   local familiesB = witnessFamilies("zz-witness-manifest-v2", false)
@@ -702,7 +739,7 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
   }, "the bundle root recomposes without the removed screen role")
   Assert.isTrue(cacheB:readData("data/generated/zz-witness/bundle-complete") ~= nil, "the recomposed bundle completes")
   Assert.isNil(cacheB:readData("data/generated/zz-witness/b.g4im"), "removed screen role stays absent")
-  Assert.deepEqual(assert(cacheB:loadLua("data/generated/zz-witness/zones/7.lua")), {
+  Assert.deepEqual(assert(cacheB:loadLua("data/generated/zz-witness/zones/nzoneId-7.lua")), {
     zone = 7,
     schema = "zz-witness-manifest-v2",
   }, "the selector-bearing root recomposes under the changed schema")

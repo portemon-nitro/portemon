@@ -485,42 +485,81 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
     return Result<Operation>::failure(invalid("operation name is unknown"));
 }
 
-// Derive the output stem for a generic finalizer selector record: its
-// scalar values in record order, slash-folded and confined to a single
-// safe path component. The recipe owns which fields its selector
-// carries; the native owner only joins and confines them.
+// Escape one selector component into the stem alphabet: alphanumerics,
+// '.' and '_' pass through; '-' becomes "--d" and any other byte becomes
+// "--x" followed by two lowercase hex digits. A lone '-' therefore only
+// ever separates components, so the encoding decodes unambiguously and
+// distinct canonical selectors never share a stem.
+void escape_bundle_component(std::string& out, const std::string& value) {
+    constexpr char hex[] = "0123456789abcdef";
+    for (const char raw : value) {
+        const auto character = static_cast<unsigned char>(raw);
+        if ((character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
+            (character >= '0' && character <= '9') || character == '.' || character == '_') {
+            out += static_cast<char>(character);
+        } else if (character == '-') {
+            out += "--d";
+        } else {
+            out += "--x";
+            out += hex[character >> 4U];
+            out += hex[character & 0xFU];
+        }
+    }
+}
+
+// Derive the output stem for a generic finalizer selector record: one
+// typed, escaped component per field in canonical key order, joined by
+// lone '-' separators. Field names, type identity, and value bytes all
+// survive distinctly (number 7 and string "7" differ by tag), so the
+// stem is an injective, confined binding of the canonical selector.
+// The recipe owns which fields its selector carries; the native owner
+// only encodes and confines them.
 Result<std::string> generic_bundle_stem(const InputValue& selector) {
     if (!selector.is_table())
         return Result<std::string>::failure(invalid("bundle selector must be a record"));
     const auto& table = selector.as_table();
     if (table.keys.size() > 8U)
         return Result<std::string>::failure(invalid("bundle selector has too many fields"));
-    std::string stem;
+    std::vector<std::size_t> order(table.keys.size());
+    for (std::size_t index = 0; index < order.size(); ++index)
+        order[index] = index;
     for (std::size_t index = 0; index < table.keys.size(); ++index) {
-        if (const auto* key = std::get_if<std::string>(&table.keys[index]);
-            key == nullptr ? false : key->empty() || key->size() > 32U)
+        const auto* key = std::get_if<std::string>(&table.keys[index]);
+        if (key == nullptr || key->empty() || key->size() > 32U)
             return Result<std::string>::failure(invalid("bundle selector field name is invalid"));
+    }
+    std::sort(order.begin(), order.end(), [&table](std::size_t left, std::size_t right) {
+        return std::get<std::string>(table.keys[left]) < std::get<std::string>(table.keys[right]);
+    });
+    std::string stem;
+    for (const std::size_t index : order) {
+        const auto& key = std::get<std::string>(table.keys[index]);
         const InputValue& value = table.values[index];
         std::string part;
         if (value.is_string()) {
             part = value.as_string();
             if (part.empty() || part.size() > 128U)
                 return Result<std::string>::failure(invalid("bundle selector value is invalid"));
-            std::replace(part.begin(), part.end(), '/', '-');
+            part.insert(part.begin(), 's');
         } else if (value.is_number()) {
             const double number = value.as_number();
             if (!std::isfinite(number) || std::trunc(number) != number ||
                 number < -9007199254740991.0 || number > 9007199254740991.0)
                 return Result<std::string>::failure(invalid("bundle selector value is invalid"));
-            part = std::to_string(static_cast<std::int64_t>(number));
+            part = "n" + std::to_string(static_cast<std::int64_t>(number));
         } else if (value.is_boolean()) {
-            part = value.as_boolean() ? "true" : "false";
+            part = value.as_boolean() ? "btrue" : "bfalse";
         } else {
             return Result<std::string>::failure(invalid("bundle selector values must be scalar"));
         }
+        std::string component;
+        component += part.front();
+        escape_bundle_component(component, key);
+        component += '-';
+        escape_bundle_component(component, part.substr(1));
         if (!stem.empty())
             stem += '-';
-        stem += part;
+        stem += component;
     }
     const bool confined = !stem.empty() && stem.size() <= 160U && stem.front() != '.' &&
                           stem.find("..") == std::string::npos &&
@@ -546,8 +585,10 @@ Result<std::string> bundle_id_stem(const OperationSelector& selector) {
     if (const auto* effect = std::get_if<BattleEffectSelector>(&selector))
         return Result<std::string>::success(effect->effect_key);
     if (const auto* scene = std::get_if<BattleSceneSelector>(&selector)) {
-        std::string stem = scene->scene_key;
-        std::replace(stem.begin(), stem.end(), '/', '-');
+        // Escape with the generic component alphabet instead of folding
+        // '/' to '-', which collided "a/b" with "a-b".
+        std::string stem;
+        escape_bundle_component(stem, scene->scene_key);
         return Result<std::string>::success(std::move(stem));
     }
     if (const auto* opening = std::get_if<OpeningSceneSelector>(&selector))
