@@ -2386,10 +2386,70 @@ void retired_store_release_tests() {
     PORTEMON_CHECK(host->close_count == 1);
 }
 
+// One admission of a large layered DAG (512 chained definitions in
+// a single request) settles through the indexed admission,
+// closure, and ticket paths: every layer commits exactly once and
+// the incremental scheduler counters return to quiescence.
+void large_layered_dag_admission_tests() {
+    auto host = std::make_shared<RecordingHostIo>();
+    producer::Producer producer(host);
+    constexpr std::size_t layers = 512;
+    producer::Profile profile;
+    profile.version_id = "dag";
+    profile.rom_sha1 = std::string(40, 'f');
+    profile.lua_digest = "d" + std::string(64, '7');
+    profile.asset_contract =
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+    std::vector<producer::JobDefinition> definitions;
+    for (std::size_t index = 0; index < layers; ++index) {
+        const std::string family = "dag.f" + std::to_string(index);
+        profile.families.push_back(producer::Family{
+            family,
+            producer::EmitBytes{
+                source_buffer(std::as_bytes(std::span("x", std::size_t{1}))),
+                producer::FileOutput{"data/generated/dag/" + std::to_string(index) + ".bin"}},
+            producer::JobSize::normal});
+        producer::JobDefinition definition;
+        definition.ref = producer::JobRef{family, ""};
+        if (index != 0)
+            definition.depends = {producer::JobRef{"dag.f" + std::to_string(index - 1), ""}};
+        definitions.push_back(std::move(definition));
+    }
+    auto selected = producer.select(std::move(profile), std::nullopt, producer::Mode::interactive,
+                                    producer::Restore{});
+    PORTEMON_CHECK(selected);
+    if (!selected) {
+        static_cast<void>(producer.shutdown());
+        return;
+    }
+    auto session = std::move(selected).value();
+    await_hydrated(*session);
+    const producer::JobRef tip{"dag.f" + std::to_string(layers - 1), ""};
+    auto ticket =
+        session->request(producer::RequestPlan{{tip}, definitions}, producer::Urgency::required);
+    PORTEMON_CHECK(ticket);
+    if (ticket) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        auto observation = session->observe(ticket.value());
+        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            observation = session->observe(ticket.value());
+        }
+        PORTEMON_CHECK(observation.state == "ready");
+    }
+    const auto statistics = session->statistics();
+    PORTEMON_CHECK(statistics.committed_jobs == layers);
+    PORTEMON_CHECK(statistics.queued_jobs == 0);
+    PORTEMON_CHECK(statistics.running_jobs == 0);
+    PORTEMON_CHECK(producer.shutdown());
+    PORTEMON_CHECK(host->close_count == 1);
+}
+
 void producer_session_tests() {
     admission_allocation_retry_tests();
     held_ticket_lifetime_tests();
     retired_store_release_tests();
+    large_layered_dag_admission_tests();
     bundle_finalizer_session_tests();
     dependency_job_handoff_tests();
     dependency_order_snapshot_restore_tests();

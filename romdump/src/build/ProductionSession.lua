@@ -373,19 +373,34 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
       end
     end
   end
-  local changed = true
-  while changed do
-    changed = false
-    for _, job in ipairs(request.jobs) do
-      local jobKey = refKeyOf({ family = job.family, selector = job.selector })
-      if not deferred[jobKey] then
-        for _, dependency in ipairs(job.depends or {}) do
-          if deferred[refKeyOf(dependency)] then
-            deferred[jobKey] = true
-            changed = true
-            break
-          end
-        end
+  -- Transitive deferral through a reverse index worklist: each
+  -- edge is walked once when its dependency defers, instead of
+  -- repeated whole-expansion passes until a fixpoint.
+  local dependents = {}
+  for _, job in ipairs(request.jobs) do
+    local jobKey = refKeyOf({ family = job.family, selector = job.selector })
+    for _, dependency in ipairs(job.depends or {}) do
+      local depKey = refKeyOf(dependency)
+      local list = dependents[depKey]
+      if list == nil then
+        list = {}
+        dependents[depKey] = list
+      end
+      list[#list + 1] = jobKey
+    end
+  end
+  local queue = {}
+  for jobKey in pairs(deferred) do
+    queue[#queue + 1] = jobKey
+  end
+  local queueIndex = 1
+  while queueIndex <= #queue do
+    local deferredKey = queue[queueIndex]
+    queueIndex = queueIndex + 1
+    for _, dependentKey in ipairs(dependents[deferredKey] or {}) do
+      if not deferred[dependentKey] then
+        deferred[dependentKey] = true
+        queue[#queue + 1] = dependentKey
       end
     end
   end
@@ -514,6 +529,10 @@ end
 ---@param budget table<string, integer>
 ---@return boolean admitted
 function ProductionSession:_admitHandle(handle, budget)
+  if self._sessionFailure ~= nil then
+    self:_failRequest(handle, self._sessionFailure)
+    return false
+  end
   if self._readOnly then
     self:_failRequest(handle, "read-only production session refuses demand")
     return false
@@ -1301,7 +1320,11 @@ function ProductionSession:update(now, loading)
   if status ~= nil then
     self:_stampGeneration(status.identity)
   end
-  if status ~= nil and status.state == "failed" and status.error ~= nil then
+  if status ~= nil and status.state == "failed" and status.error ~= nil and self._sessionFailure == nil then
+    -- Latch once: handles registered after the failure fail in
+    -- _admitHandle from the latched cause, so settled failure does
+    -- not rescan every request on every update.
+    self._sessionFailure = status.error
     for _, handle in pairs(self._requests) do
       if handle.failure == nil and not handle.admitted then
         self:_failRequest(handle, status.error)

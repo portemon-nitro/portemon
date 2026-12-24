@@ -1440,30 +1440,38 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                 return Result<Ticket>::failure(asset_refs_valid.error());
         }
 
+        // Kahn resolution with an in-request reverse index: each
+        // definition is visited once per dependency edge instead of
+        // once per repeated scan-and-find pass over the whole plan.
+        std::map<JobRef, std::size_t> unresolved_deps;
+        std::map<JobRef, std::vector<JobRef>> request_dependents;
         std::vector<JobRef> resolved;
         resolved.reserve(request_definitions.size());
-        while (resolved.size() < request_definitions.size()) {
-            bool advanced = false;
-            for (const auto& [ref, definition] : request_definitions) {
-                if (std::find(resolved.begin(), resolved.end(), ref) != resolved.end())
-                    continue;
-                const bool dependencies_ready =
-                    std::all_of(definition.depends.begin(), definition.depends.end(),
-                                [&](const JobRef& dependency) {
-                                    return store_.lookup(dependency) != nullptr ||
-                                           definitions_.contains(dependency) ||
-                                           std::find(resolved.begin(), resolved.end(),
-                                                     dependency) != resolved.end();
-                                });
-                if (dependencies_ready) {
-                    resolved.push_back(ref);
-                    advanced = true;
+        for (const auto& [ref, definition] : request_definitions) {
+            std::size_t pending = 0;
+            for (const JobRef& dependency : definition.depends) {
+                if (request_definitions.contains(dependency) &&
+                    store_.lookup(dependency) == nullptr && !definitions_.contains(dependency)) {
+                    ++pending;
+                    request_dependents[dependency].push_back(ref);
                 }
             }
-            if (!advanced)
-                return Result<Ticket>::failure(
-                    Error{ErrorCode::invalid_input, "request dependency graph contains a cycle"});
+            unresolved_deps.emplace(ref, pending);
+            if (pending == 0)
+                resolved.push_back(ref);
         }
+        for (std::size_t index = 0; index < resolved.size(); ++index) {
+            const auto dependents = request_dependents.find(resolved[index]);
+            if (dependents == request_dependents.end())
+                continue;
+            for (const JobRef& dependent : dependents->second) {
+                if (--unresolved_deps[dependent] == 0)
+                    resolved.push_back(dependent);
+            }
+        }
+        if (resolved.size() < request_definitions.size())
+            return Result<Ticket>::failure(
+                Error{ErrorCode::invalid_input, "request dependency graph contains a cycle"});
 
         std::vector<ScheduledJob> scheduled;
         scheduled.reserve(request_definitions.size());
@@ -1498,12 +1506,12 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             return nullptr;
         };
         std::vector<JobRef> promotion;
+        std::set<JobRef> promoted_seen;
         std::vector<JobRef> pending_roots = plan.roots;
         while (!pending_roots.empty()) {
             JobRef ref = std::move(pending_roots.back());
             pending_roots.pop_back();
-            if (store_.lookup(ref) != nullptr ||
-                std::find(promotion.begin(), promotion.end(), ref) != promotion.end())
+            if (store_.lookup(ref) != nullptr || !promoted_seen.insert(ref).second)
                 continue;
             promotion.push_back(ref);
             if (const auto* definition = find_definition(ref); definition != nullptr)
@@ -1512,18 +1520,26 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
         }
         const std::uint64_t id = next_ticket_;
 
+        std::map<JobRef, const Error*> closure_memo;
         const auto closure_error = [&](const auto& self, const JobRef& root) -> const Error* {
             if (store_.lookup(root) != nullptr)
                 return nullptr;
+            if (const auto cached = closure_memo.find(root); cached != closure_memo.end())
+                return cached->second;
+            closure_memo.emplace(root, nullptr);
             const auto failure = job_failures_.find(root);
-            if (failure != job_failures_.end())
+            if (failure != job_failures_.end()) {
+                closure_memo[root] = &failure->second;
                 return &failure->second;
+            }
             const auto* definition = find_definition(root);
             if (definition == nullptr)
                 return nullptr;
             for (const JobRef& dependency : definition->depends) {
-                if (const Error* error = self(self, dependency); error != nullptr)
+                if (const Error* error = self(self, dependency); error != nullptr) {
+                    closure_memo[root] = error;
                     return error;
+                }
             }
             return nullptr;
         };
@@ -1876,6 +1892,7 @@ void Session::update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept 
         // which serializes record access against observe()/retire().
         std::vector<std::uint64_t> settled;
         settled.reserve(ticket_roots_.size());
+        std::map<JobRef, const Error*> closure_memo;
         for (const auto& [id, roots] : ticket_roots_) {
             const auto pending = pending_observations_.find(id);
             std::shared_ptr<Observation> record =
@@ -1887,7 +1904,7 @@ void Session::update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept 
             }
             const Error* closure_error = nullptr;
             for (const JobRef& root : roots) {
-                closure_error = closure_failure_locked(root);
+                closure_error = closure_failure_locked(root, closure_memo);
                 if (closure_error != nullptr)
                     break;
             }
@@ -1933,18 +1950,31 @@ void Session::update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept 
     }
 }
 
-const Error* Session::closure_failure_locked(const JobRef& root) const noexcept {
+const Error* Session::closure_failure_locked(const JobRef& root,
+                                             std::map<JobRef, const Error*>& memo) const {
     if (store_.lookup(root) != nullptr)
         return nullptr;
+    const auto cached = memo.find(root);
+    if (cached != memo.end())
+        return cached->second;
     const auto failure = job_failures_.find(root);
-    if (failure != job_failures_.end())
+    if (failure != job_failures_.end()) {
+        memo.emplace(root, &failure->second);
         return &failure->second;
+    }
     const auto definition = definitions_.find(root);
-    if (definition == definitions_.end())
+    if (definition == definitions_.end()) {
+        memo.emplace(root, nullptr);
         return nullptr;
+    }
+    // Placeholder first: admitted definitions are acyclic, but a
+    // malformed cycle must terminate instead of recursing forever.
+    memo.emplace(root, nullptr);
     for (const JobRef& dependency : definition->second.depends) {
-        if (const Error* error = closure_failure_locked(dependency); error != nullptr)
+        if (const Error* error = closure_failure_locked(dependency, memo); error != nullptr) {
+            memo[root] = error;
             return error;
+        }
     }
     return nullptr;
 }
@@ -1954,13 +1984,21 @@ void Session::update_scope_status(std::unique_lock<std::mutex>& lock) noexcept {
         return;
     assert(scopes_owner_ != nullptr);
     const auto scopes = scopes_owner_;
+    const std::uint64_t revision = store_.revision();
+    const std::size_t failures = job_failures_.size();
+    const bool terminal = terminal_error_.has_value();
+    if (scope_cache_valid_ && scope_cache_revision_ == revision &&
+        scope_cache_failures_ == failures && scope_cache_terminal_ == terminal)
+        return;
     lock.unlock();
     try {
-        const auto state_for = [this](const std::vector<JobRef>& roots) -> std::string {
+        std::map<JobRef, const Error*> closure_memo;
+        const auto state_for = [this,
+                                &closure_memo](const std::vector<JobRef>& roots) -> std::string {
             if (terminal_error_)
                 return "failed";
             for (const JobRef& root : roots) {
-                if (closure_failure_locked(root) != nullptr)
+                if (closure_failure_locked(root, closure_memo) != nullptr)
                     return "failed";
             }
             return std::all_of(
@@ -1978,6 +2016,10 @@ void Session::update_scope_status(std::unique_lock<std::mutex>& lock) noexcept {
         for (std::size_t index = 0; index < states.size(); ++index)
             scope_status_.milestones[index].state.swap(states[index]);
         scope_status_.complete.swap(complete);
+        scope_cache_revision_ = revision;
+        scope_cache_failures_ = failures;
+        scope_cache_terminal_ = terminal;
+        scope_cache_valid_ = true;
     } catch (const std::bad_alloc&) {
         if (!lock.owns_lock())
             lock.lock();

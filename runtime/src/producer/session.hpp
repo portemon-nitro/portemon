@@ -234,7 +234,11 @@ class Session final : public std::enable_shared_from_this<Session> {
     // hold their own shared state and are unaffected.
     void release_resident_store_locked() noexcept;
     void update_scope_status(std::unique_lock<std::mutex>& lock) noexcept;
-    [[nodiscard]] const Error* closure_failure_locked(const JobRef& root) const noexcept;
+    // Memoized per pass by the caller: layered DAGs share subtrees
+    // across roots, so each distinct ref is walked once per pass
+    // instead of once per (root, path) pair.
+    [[nodiscard]] const Error* closure_failure_locked(const JobRef& root,
+                                                      std::map<JobRef, const Error*>& memo) const;
     [[nodiscard]] std::size_t admission_capacity_locked() const noexcept;
     void begin_source_check_locked(SourceStatus missing_binding_status);
     void launch_source_check() noexcept;
@@ -277,6 +281,15 @@ class Session final : public std::enable_shared_from_this<Session> {
     std::map<std::uint64_t, std::weak_ptr<Observation>> pending_observations_;
     std::shared_ptr<const ScopePlan> scopes_owner_;
     ScopeStatus scope_status_;
+    // Scope-status cache key: scope outcomes can only change when
+    // the store commits (revision), a job failure is recorded
+    // (count), or the terminal latch sets - repeated status reads
+    // and the second update on a successful commit reuse the last
+    // computation instead of rescanning every sealed root.
+    std::optional<std::uint64_t> scope_cache_revision_;
+    std::size_t scope_cache_failures_ = 0;
+    bool scope_cache_terminal_ = false;
+    bool scope_cache_valid_ = false;
     std::shared_ptr<const std::string> first_play_owner_;
     SourceStatus source_status_;
     std::optional<IoToken> source_token_;

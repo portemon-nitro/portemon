@@ -19,6 +19,8 @@ void Scheduler::swap(Scheduler& other) noexcept {
     sweep_.swap(other.sweep_);
     std::swap(next_sequence_, other.next_sequence_);
     std::swap(next_attempt_, other.next_attempt_);
+    std::swap(queued_count_, other.queued_count_);
+    std::swap(running_count_, other.running_count_);
     std::swap(loading_, other.loading_);
     std::swap(wake_failed_, other.wake_failed_);
     std::swap(stopped_, other.stopped_);
@@ -105,6 +107,7 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
                 for (const JobRef& dependency : depends)
                     dependents_[dependency].push_back(ref);
                 jobs_.emplace(ref, std::move(record));
+                ++queued_count_;
             } catch (...) {
                 for (const JobRef& dependency : depends)
                     remove_edge(dependency, ref);
@@ -127,6 +130,8 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
                 for (const JobRef& dependency : found->second.job.definition.depends)
                     remove_edge(dependency, ref);
                 jobs_.erase(found);
+                if (queued_count_ != 0)
+                    --queued_count_;
             }
         }
         next_sequence_ = sequence_before;
@@ -158,6 +163,8 @@ void Scheduler::retract(const std::vector<JobRef>& refs) noexcept {
                 dependents_.erase(dependents);
         }
         jobs_.erase(found);
+        if (queued_count_ != 0)
+            --queued_count_;
     }
 }
 
@@ -212,7 +219,7 @@ Result<std::monostate> Scheduler::promote(const std::vector<JobRef>& roots, Urge
 }
 
 std::optional<StartedJob> Scheduler::admit(std::size_t capacity) {
-    if (stopped_ || statistics().occupied >= capacity) {
+    if (stopped_ || running_count_ >= capacity) {
         return std::nullopt;
     }
     // Ready queues hold only jobs whose dependencies have succeeded
@@ -230,6 +237,9 @@ std::optional<StartedJob> Scheduler::admit(std::size_t capacity) {
                 continue;
             }
             found->second.state = State::running;
+            if (queued_count_ != 0)
+                --queued_count_;
+            ++running_count_;
             return StartedJob{found->first, next_attempt_++};
         }
         return std::nullopt;
@@ -245,6 +255,9 @@ std::optional<StartedJob> Scheduler::admit(std::size_t capacity) {
         for (auto& [ref, record] : jobs_) {
             if (record.state == State::queued && record.pending_deps == 0) {
                 record.state = State::running;
+                if (queued_count_ != 0)
+                    --queued_count_;
+                ++running_count_;
                 return StartedJob{ref, next_attempt_++};
             }
         }
@@ -262,6 +275,8 @@ Result<std::monostate> Scheduler::finish(const JobRef& ref, Result<PreparedArtif
     }
     found->second.job.source.reset();
     found->second.state = result ? State::succeeded : State::failed;
+    if (running_count_ != 0)
+        --running_count_;
     if (result) {
         // Wake dependents whose last pending dependency this was, in
         // two phases so a readiness-push allocation failure can never
@@ -314,6 +329,8 @@ void Scheduler::cancel_epoch(std::uint64_t epoch) noexcept {
         if (record.job.epoch.value == epoch && record.state == State::queued) {
             record.job.source.reset();
             record.state = State::failed;
+            if (queued_count_ != 0)
+                --queued_count_;
         }
     }
 }
@@ -330,23 +347,11 @@ Result<std::monostate> Scheduler::shutdown() {
 }
 
 SchedulerStatistics Scheduler::statistics() const noexcept {
+    // O(1): counts are maintained incrementally at every transition
+    // site, never rescanned from the retained record map.
     SchedulerStatistics result;
-    for (const auto& [_, record] : jobs_) {
-        switch (record.state) {
-        case State::queued:
-            ++result.queued;
-            break;
-        case State::running:
-            ++result.running;
-            break;
-        case State::prepared:
-            ++result.prepared;
-            break;
-        case State::succeeded:
-        case State::failed:
-            break;
-        }
-    }
+    result.queued = queued_count_;
+    result.running = running_count_;
     result.occupied = result.running + result.prepared;
     return result;
 }

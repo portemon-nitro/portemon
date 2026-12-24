@@ -438,6 +438,32 @@ function T.sweep_in_flight_is_capped_by_settlement_not_submission()
   Assert.isTrue(#session.submitted > 64, "settled sweep roots release their slots for later roots")
 end
 
+-- Pending-handle visits are budgeted separately from expansions: a
+-- pass whose first handles only hit re-expansion backoff must stop
+-- after the visit bound instead of walking the whole pending list
+-- (and expanding later handles) for free within one update.
+function T.pending_handle_visits_are_bounded_when_expansions_back_off()
+  local expansions = 0
+  local coordinator = fakeCoordinator({
+    requestImpl = function(family, selector)
+      expansions = expansions + 1
+      local ref = { family = family, selector = selector or {} }
+      -- Empty jobs keep every handle pending (attempted but never
+      -- submitted), so the first pass backoff-stamps exactly the
+      -- handles the second pass visits first.
+      return { roots = { ref }, jobs = {} }
+    end,
+  })
+  for n = 1, 40 do
+    coordinator:request("fam", { n = n }, "required")
+  end
+  coordinator:update(1000, false)
+  Assert.equal(expansions, 8, "the first pass expands only the ordinary admission budget")
+  expansions = 0
+  coordinator:update(1000.1, false)
+  Assert.equal(expansions, 0, "backed-off handles consume visits, so the pass stops at the visit bound")
+end
+
 function T.ordinary_admission_is_bounded_per_update_and_loading_raises_the_bound()
   local coordinator, session = fakeCoordinator()
   local handles = {}

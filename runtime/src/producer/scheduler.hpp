@@ -79,6 +79,13 @@ class Scheduler final {
     std::deque<JobRef> sweep_;
     std::uint64_t next_sequence_ = 1;
     std::uint64_t next_attempt_ = 1;
+    // Incremental state counts: statistics() and the admission
+    // occupancy gate read these instead of rescanning every
+    // retained record (succeeded/failed records stay in jobs_ for
+    // dependency checks, so a scan grows with settled history).
+    // Updated at every state transition site below.
+    std::size_t queued_count_ = 0;
+    std::size_t running_count_ = 0;
     bool loading_ = false;
     bool stopped_ = false;
     // Set only when a readiness wake-up allocation failed mid-finish;
