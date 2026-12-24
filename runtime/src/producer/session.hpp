@@ -68,19 +68,29 @@ struct SessionStatus final {
     std::optional<Error> error;
 };
 
+struct Observation;
+
+// A ticket owns its observation record: the session references the
+// record weakly while the ticket is pending and releases it at
+// settlement, so a held ticket stays observable through any amount
+// of later work and dropping the last ticket handle frees the
+// record. There is no history cap to invalidate a live ticket.
 class Ticket final {
   public:
     Ticket() = default;
-    Ticket(std::uint64_t value, std::shared_ptr<const void> owner)
-        : value_(value), owner_(std::move(owner)) {}
+    Ticket(std::uint64_t value, std::shared_ptr<const void> owner,
+           std::shared_ptr<Observation> record = nullptr)
+        : value_(value), owner_(std::move(owner)), record_(std::move(record)) {}
     [[nodiscard]] std::uint64_t value() const noexcept { return value_; }
     [[nodiscard]] bool belongs_to(const std::shared_ptr<const void>& owner) const noexcept {
         return owner_ == owner;
     }
+    [[nodiscard]] const std::shared_ptr<Observation>& record() const noexcept { return record_; }
 
   private:
     std::uint64_t value_ = 0;
     std::shared_ptr<const void> owner_;
+    std::shared_ptr<Observation> record_;
 };
 
 class Barrier final {
@@ -252,7 +262,9 @@ class Session final : public std::enable_shared_from_this<Session> {
     std::map<JobRef, Error> job_failures_;
     std::map<std::uint64_t, std::vector<JobRef>> ticket_roots_;
     std::uint64_t next_ticket_ = 1;
-    std::map<std::uint64_t, Observation> observations_;
+    // Pending ticket records only, held weakly: settlement moves
+    // sole ownership to the issued ticket handle.
+    std::map<std::uint64_t, std::weak_ptr<Observation>> pending_observations_;
     std::shared_ptr<const ScopePlan> scopes_owner_;
     ScopeStatus scope_status_;
     std::shared_ptr<const std::string> first_play_owner_;

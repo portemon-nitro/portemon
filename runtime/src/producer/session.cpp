@@ -1575,7 +1575,12 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
         // mutex_ is always retractable even if recording its JobRef
         // copy would have thrown after insertion.
         std::vector<std::size_t> inserted_definitions;
+        // The observation record is created before any admission
+        // mutation; the issued ticket will own it outright and the
+        // session keeps only a weak pending reference.
+        std::shared_ptr<Observation> ticket_record;
         try {
+            ticket_record = std::make_shared<Observation>(new_observation);
             inserted_definitions.reserve(scheduled_refs.size());
             auto admitted = scheduler_.enqueue(std::move(scheduled));
             if (!admitted)
@@ -1592,9 +1597,10 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                 if (definitions_.emplace(ref, request_definitions.at(ref)).second)
                     inserted_definitions.push_back(index);
             }
-            if (!terminal)
+            if (!terminal) {
                 ticket_roots_.emplace(id, plan.roots);
-            observations_.emplace(id, std::move(new_observation));
+                pending_observations_.emplace(id, ticket_record);
+            }
             ++next_ticket_;
         } catch (const std::bad_alloc&) {
             scheduler_.retract(scheduled_refs);
@@ -1602,12 +1608,12 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             for (const std::size_t index : inserted_definitions)
                 definitions_.erase(scheduled_refs[index]);
             ticket_roots_.erase(id);
-            observations_.erase(id);
+            pending_observations_.erase(id);
             throw;
         }
         control_lock.unlock();
         schedule_jobs();
-        return Result<Ticket>::success(Ticket{id, barrier_owner_});
+        return Result<Ticket>::success(Ticket{id, barrier_owner_, std::move(ticket_record)});
     } catch (const std::bad_alloc&) {
         return Result<Ticket>::failure(
             Error{ErrorCode::allocation_failed, "could not admit production request"});
@@ -1863,63 +1869,67 @@ void Session::fail_job(std::unique_lock<std::mutex>& lock, const JobRef& job, co
 void Session::update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept {
     lock.unlock();
     try {
-        auto staged = observations_;
-        for (auto& [id, observation] : staged) {
-            if (observation.state != "pending")
-                continue;
-            const auto roots = ticket_roots_.find(id);
-            if (roots == ticket_roots_.end()) {
-                observation = Observation{
-                    "failed", Error{ErrorCode::terminal, "ticket lost its roots"}, nullptr};
+        // Only pending tickets are visited: ticket_roots_ holds
+        // exactly the pending set (entries retire at settlement),
+        // and each record is owned by its ticket handle, so this
+        // never clones settled history. Callers hold control_mutex_,
+        // which serializes record access against observe()/retire().
+        std::vector<std::uint64_t> settled;
+        settled.reserve(ticket_roots_.size());
+        for (const auto& [id, roots] : ticket_roots_) {
+            const auto pending = pending_observations_.find(id);
+            std::shared_ptr<Observation> record =
+                pending == pending_observations_.end() ? nullptr : pending->second.lock();
+            if (record == nullptr) {
+                // The last handle is gone; retire the interest.
+                settled.push_back(id);
                 continue;
             }
             const Error* closure_error = nullptr;
-            for (const JobRef& root : roots->second) {
+            for (const JobRef& root : roots) {
                 closure_error = closure_failure_locked(root);
                 if (closure_error != nullptr)
                     break;
             }
             if (closure_error != nullptr) {
-                observation = Observation{"failed", *closure_error, nullptr};
+                record->state = "failed";
+                record->error = *closure_error;
+                record->metadata = nullptr;
+                settled.push_back(id);
                 continue;
             }
             if (terminal_error_) {
-                observation = Observation{"failed", terminal_error_, nullptr};
+                record->state = "failed";
+                record->error = terminal_error_;
+                record->metadata = nullptr;
+                settled.push_back(id);
                 continue;
             }
-            const bool ready =
-                std::all_of(roots->second.begin(), roots->second.end(),
-                            [this](const JobRef& root) { return store_.lookup(root) != nullptr; });
+            const bool ready = std::all_of(roots.begin(), roots.end(), [this](const JobRef& root) {
+                return store_.lookup(root) != nullptr;
+            });
             if (ready) {
-                observation.state = "ready";
-                if (roots->second.size() == 1) {
-                    auto fact = store_.lookup_owner(roots->second.front());
+                record->state = "ready";
+                record->error = std::nullopt;
+                if (roots.size() == 1) {
+                    auto fact = store_.lookup_owner(roots.front());
                     if (fact != nullptr && !std::holds_alternative<std::monostate>(fact->result)) {
                         const auto* result = &fact->result;
-                        observation.metadata =
+                        record->metadata =
                             std::shared_ptr<const OperationResult>(std::move(fact), result);
                     }
                 }
+                settled.push_back(id);
             }
         }
         lock.lock();
-        observations_.swap(staged);
-        // Terminal tickets retire their root lists immediately, and
-        // the observation map itself is capped: oldest terminal
-        // entries drop first (ids are issued monotonically, so map
-        // order is age order). Pending roots are never pruned.
-        for (auto it = observations_.begin(); it != observations_.end();) {
-            if (it->second.state != "pending") {
-                ticket_roots_.erase(it->first);
-                if (observations_.size() > 16384U) {
-                    it = observations_.erase(it);
-                    continue;
-                }
-            }
-            ++it;
+        for (const std::uint64_t id : settled) {
+            ticket_roots_.erase(id);
+            pending_observations_.erase(id);
         }
     } catch (const std::bad_alloc&) {
-        lock.lock();
+        if (!lock.owns_lock())
+            lock.lock();
     }
 }
 
@@ -1976,22 +1986,15 @@ void Session::update_scope_status(std::unique_lock<std::mutex>& lock) noexcept {
 
 Observation Session::observe(const Ticket& ticket) const {
     std::lock_guard control_lock(control_mutex_);
-    const Observation* observation = nullptr;
-    {
-        std::lock_guard lock(mutex_);
-        // Tickets are bound to their issuing session: a foreign ticket
-        // with a coincidentally equal counter never observes this
-        // session's unrelated job.
-        if (!ticket.belongs_to(barrier_owner_))
-            return Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"},
-                               nullptr};
-        const auto found = observations_.find(ticket.value());
-        if (found != observations_.end())
-            observation = &found->second;
-    }
-    return observation != nullptr
-               ? *observation
-               : Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"}, nullptr};
+    // Tickets are bound to their issuing session: a foreign ticket
+    // with a coincidentally equal counter never observes this
+    // session's unrelated job. The observation itself rides on the
+    // ticket record, so a held ticket remains observable after the
+    // session has retired its pending interest at settlement.
+    if (!ticket.belongs_to(barrier_owner_) || ticket.record() == nullptr)
+        return Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"}, nullptr};
+    std::lock_guard lock(mutex_);
+    return *ticket.record();
 }
 
 Result<LookupResult> Session::lookup(const JobRef& ref) const {
@@ -2331,18 +2334,6 @@ Result<std::monostate> Session::request_for_test() const {
 Result<Barrier> Session::retire() {
     std::unique_lock control_lock(control_mutex_);
     Error barrier_error{ErrorCode::overflow, "session barrier identity exhausted"};
-    std::map<std::uint64_t, Observation> cancelled_observations;
-    try {
-        cancelled_observations = observations_;
-        for (auto& [_, observation] : cancelled_observations) {
-            if (observation.state == "pending")
-                observation = Observation{
-                    "cancelled", Error{ErrorCode::cancelled, "session is retired"}, nullptr};
-        }
-    } catch (const std::bad_alloc&) {
-        return Result<Barrier>::failure(
-            Error{ErrorCode::allocation_failed, "could not stage session retirement"});
-    }
     std::optional<IoToken> source_token;
     std::optional<IoToken> hydration_token;
     std::optional<IoToken> write_token;
@@ -2372,7 +2363,17 @@ Result<Barrier> Session::retire() {
         source = std::move(source_);
         pending_source = std::move(pending_offered_source_);
         snapshot_permit_.revoke();
-        observations_.swap(cancelled_observations);
+        // Pending records still held by ticket handles settle as
+        // cancelled in place; settled records are untouched. The
+        // session then drops its weak pending references entirely.
+        for (auto& [_, pending] : pending_observations_) {
+            if (auto record = pending.lock(); record != nullptr && record->state == "pending") {
+                record->state = "cancelled";
+                record->error = Error{ErrorCode::cancelled, "session is retired"};
+                record->metadata = nullptr;
+            }
+        }
+        pending_observations_.clear();
         ticket_roots_.clear();
         snapshot_.state = SnapshotState::closed;
     }

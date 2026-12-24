@@ -2235,8 +2235,64 @@ void admission_allocation_retry_tests() {
     PORTEMON_CHECK(saw_ready_after_injection);
 }
 
+// A held ticket owns its observation record: settling any number of
+// later independent tickets must never invalidate it (the previous
+// age-pruned history cap turned a still-held ready ticket into
+// "unknown"), and unheld tickets leave no session-side residue
+// because the session keeps only weak pending references.
+void held_ticket_lifetime_tests() {
+    auto host = std::make_shared<RecordingHostIo>();
+    producer::Producer producer(host);
+    producer::Profile profile;
+    profile.version_id = "held-ticket";
+    profile.rom_sha1 = std::string(40, 'f');
+    profile.lua_digest = "d" + std::string(64, '5');
+    profile.asset_contract =
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+    profile.families = {producer::Family{
+        "held.root",
+        producer::EmitBytes{source_buffer(std::as_bytes(std::span("held", std::size_t{4}))),
+                            producer::FileOutput{"data/generated/held/root.bin"}},
+        producer::JobSize::normal}};
+    auto selected = producer.select(std::move(profile), std::nullopt, producer::Mode::interactive,
+                                    producer::Restore{});
+    PORTEMON_CHECK(selected);
+    if (!selected) {
+        static_cast<void>(producer.shutdown());
+        return;
+    }
+    auto session = std::move(selected).value();
+    await_hydrated(*session);
+    const producer::JobRef root{"held.root", ""};
+    const producer::RequestPlan plan{{root}, {producer::JobDefinition{root, {}}}};
+    auto held = session->request(plan, producer::Urgency::required);
+    PORTEMON_CHECK(held.has_value());
+    if (!held) {
+        static_cast<void>(producer.shutdown());
+        return;
+    }
+    auto observation = session->observe(held.value());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        observation = session->observe(held.value());
+    }
+    PORTEMON_CHECK(observation.state == "ready");
+    // Far beyond the old 16384-entry history cap: every ticket here
+    // is dropped immediately, only `held` stays alive.
+    for (std::size_t index = 0; index < 17000; ++index) {
+        auto dropped = session->request(plan, producer::Urgency::required);
+        PORTEMON_CHECK(dropped.has_value());
+    }
+    observation = session->observe(held.value());
+    PORTEMON_CHECK(observation.state == "ready");
+    PORTEMON_CHECK(producer.shutdown());
+    PORTEMON_CHECK(host->close_count == 1);
+}
+
 void producer_session_tests() {
     admission_allocation_retry_tests();
+    held_ticket_lifetime_tests();
     bundle_finalizer_session_tests();
     dependency_job_handoff_tests();
     dependency_order_snapshot_restore_tests();

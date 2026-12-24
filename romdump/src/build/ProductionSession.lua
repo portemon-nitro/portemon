@@ -162,8 +162,31 @@ function ProductionSession:_rootState(ref)
       metadata = nil,
     }
     self._roots[key] = state
+    if self._activeRoots == nil then
+      self._activeRoots = {}
+    end
+    self._activeRoots[key] = state
   end
   return state
+end
+
+-- Retire a settled root from the active polling set and release its
+-- sweep in-flight slot. Settled roots keep only their minimal
+-- terminal state (done/failure plus any metadata a live consumer
+-- has not yet read); native tickets are dropped so their records
+-- are freed unless an outside holder owns them.
+---@param state ProductionSessionRootState
+function ProductionSession:_deactivateRoot(state)
+  state.rootTicket = nil
+  state.tickets = {}
+  state.submittedJobs = {}
+  if self._activeRoots ~= nil then
+    self._activeRoots[state.key] = nil
+  end
+  if self._sweepInFlight ~= nil and self._sweepInFlight[state.key] then
+    self._sweepInFlight[state.key] = nil
+    self._sweepInFlightCount = (self._sweepInFlightCount or 1) - 1
+  end
 end
 
 -- Promote every job this root already submitted to the native
@@ -225,6 +248,8 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
     local promoted, cause = self:_promoteSubmitted(state, urgency)
     if not promoted then
       state.failure = cause
+      self:_deactivateRoot(state)
+      self._settledCount = (self._settledCount or 0) + 1
       return "failed"
     end
   end
@@ -247,6 +272,7 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
   end
   if self:_committed(ref) then
     state.done = true
+    self:_deactivateRoot(state)
     return "submitted"
   end
   if budget.remaining <= 0 then
@@ -263,6 +289,8 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
       if outcome == "failed" then
         local prerequisiteState = self._roots[refKeyOf(prerequisite)]
         state.failure = prerequisiteState ~= nil and prerequisiteState.failure or "production prerequisite failed"
+        self:_deactivateRoot(state)
+        self._settledCount = (self._settledCount or 0) + 1
         return "failed"
       end
     end
@@ -302,6 +330,8 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
     if outcome == "failed" then
       local depState = self._roots[refKeyOf(depRef)]
       state.failure = depState ~= nil and depState.failure or "production prerequisite failed"
+      self:_deactivateRoot(state)
+      self._settledCount = (self._settledCount or 0) + 1
       return false
     end
     return true
@@ -402,10 +432,10 @@ end
 -- that cause regardless of order, ready non-root tickets drop out,
 -- and a ready root ticket adopts the root fact and settles the root.
 function ProductionSession:_pollRoots()
-  if self._roots == nil then
+  if self._activeRoots == nil then
     return
   end
-  for _, state in pairs(self._roots) do
+  for _, state in pairs(self._activeRoots) do
     if not state.done and state.failure == nil then
       local index = 1
       while index <= #state.tickets do
@@ -413,16 +443,14 @@ function ProductionSession:_pollRoots()
         local observation = self.session:observe(ticket)
         if observation.state == "failed" or observation.state == "cancelled" then
           state.failure = observation.error or ("production root " .. state.ref.family .. " failed")
-          state.tickets = {}
-          state.submittedJobs = {}
+          self:_deactivateRoot(state)
           self._settledCount = (self._settledCount or 0) + 1
           break
         elseif observation.state == "ready" then
           if ticket == state.rootTicket then
             state.metadata = observation.metadata
             state.done = true
-            state.tickets = {}
-            state.submittedJobs = {}
+            self:_deactivateRoot(state)
             self:_adopt(state.ref)
             self._settledCount = (self._settledCount or 0) + 1
             break
@@ -629,6 +657,9 @@ function ProductionSession.new(options)
     _scopes = nil,
     _sweepEnabled = false,
     _composites = {},
+    _activeRoots = {},
+    _sweepInFlight = {},
+    _sweepInFlightCount = 0,
     _sweepBuffer = {},
     _sweepExhausted = false,
     _settledCount = 0,
@@ -860,6 +891,9 @@ end
 ---@param handle ProductionSessionRequest
 ---@return table<string, unknown> observation
 function ProductionSession:_pollComposite(handle)
+  if handle._ready then
+    return { state = "ready" }
+  end
   if handle.failure ~= nil then
     return { state = "failed", error = handle.failure }
   end
@@ -874,23 +908,27 @@ function ProductionSession:_pollComposite(handle)
     for _, memberReq in ipairs(handle.memberHandles) do
       local observation = self:observe(memberReq)
       if observation.state == "failed" then
+        handle.failure = observation.error
         return { state = "failed", error = observation.error }
       end
       if observation.state ~= "ready" then
         return { state = "pending" }
       end
     end
+    handle._ready = true
     return { state = "ready" }
   end
   -- field: logical closure plus visual map and cells.
   self:_enrollFieldCells(handle)
   self:_expandLogical(handle.logical)
   if handle.logical.failure ~= nil then
+    handle.failure = handle.logical.failure
     return { state = "failed", error = handle.logical.failure }
   end
   for _, subHandle in ipairs(handle.handles) do
     local observation = self:observe(subHandle)
     if observation.state == "failed" then
+      handle.failure = observation.error
       return { state = "failed", error = observation.error }
     end
     if observation.state ~= "ready" then
@@ -899,11 +937,13 @@ function ProductionSession:_pollComposite(handle)
   end
   local logicalObservation = self:observe(handle.logical)
   if logicalObservation.state == "failed" then
+    handle.failure = logicalObservation.error
     return { state = "failed", error = logicalObservation.error }
   end
   if logicalObservation.state ~= "ready" then
     return { state = "pending" }
   end
+  handle._ready = true
   return { state = "ready" }
 end
 
@@ -1056,6 +1096,8 @@ function ProductionSession:request(kind, key, urgency)
               local promoted, cause = self:_promoteSubmitted(state, urgency)
               if not promoted then
                 state.failure = cause
+                self:_deactivateRoot(state)
+                self._settledCount = (self._settledCount or 0) + 1
                 if existing.failure == nil then
                   existing.failure = cause
                 end
@@ -1191,7 +1233,15 @@ function ProductionSession:_feedSweep(now, budget)
     end
     return
   end
-  while #self._sweepBuffer < SWEEP_LOOKAHEAD and not self._sweepExhausted do
+  -- Refill is capped by roots still in flight (submitted but not
+  -- settled), not merely by the unsubmitted buffer: submitted
+  -- roots leave the buffer, so a submission-only cap would let
+  -- repeated updates fill the native queue far past the lookahead.
+  while
+    #self._sweepBuffer < SWEEP_LOOKAHEAD
+    and (self._sweepInFlightCount or 0) < SWEEP_LOOKAHEAD
+    and not self._sweepExhausted
+  do
     local ref, state = self.plan:nextSweep()
     if state == "done" then
       self._sweepExhausted = true
@@ -1207,7 +1257,7 @@ function ProductionSession:_feedSweep(now, budget)
   -- the root state then tracks completion, so a leaf that commits
   -- later still unblocks its finalizer here.
   local index = 1
-  while index <= #self._sweepBuffer and budget.remaining > 0 do
+  while index <= #self._sweepBuffer and budget.remaining > 0 and (self._sweepInFlightCount or 0) < SWEEP_LOOKAHEAD do
     local ref = self._sweepBuffer[index]
     local outcome = self:_admitRoot(ref, "sweep", budget, {})
     if outcome == "failed" then
@@ -1217,6 +1267,19 @@ function ProductionSession:_feedSweep(now, budget)
       end
       table.remove(self._sweepBuffer, index)
     elseif outcome == "submitted" then
+      local state = self._roots[refKeyOf(ref)]
+      if
+        state ~= nil
+        and not state.done
+        and state.failure == nil
+        and not (self._sweepInFlight ~= nil and self._sweepInFlight[state.key])
+      then
+        if self._sweepInFlight == nil then
+          self._sweepInFlight = {}
+        end
+        self._sweepInFlight[state.key] = true
+        self._sweepInFlightCount = (self._sweepInFlightCount or 0) + 1
+      end
       table.remove(self._sweepBuffer, index)
     else
       index = index + 1
@@ -1251,8 +1314,14 @@ function ProductionSession:update(now, loading)
   self:_refreshReader()
   self:_adoptDiscovery()
   self:_pollRoots()
-  for _, composite in ipairs(self._composites) do
-    if composite.kind == "field" then
+  -- Settled composites leave the active list permanently; the
+  -- backwards compaction visits each composite once on its way out
+  -- instead of traversing every settled composite every frame.
+  for index = #self._composites, 1, -1 do
+    local composite = self._composites[index]
+    if composite._ready or composite.failure ~= nil then
+      table.remove(self._composites, index)
+    elseif composite.kind == "field" then
       self:_enrollFieldCells(composite)
       self:_expandLogical(composite.logical)
     else
@@ -1295,12 +1364,17 @@ function ProductionSession:update(now, loading)
     -- expansion (including recursive prerequisites), so a pass is
     -- bounded no matter how many handles or sweep roots are waiting.
     local budget = { remaining = loading == true and LOADING_ADMISSION or ORDINARY_ADMISSION }
+    -- Visits are budgeted too: a handle that cannot expand yet
+    -- (backoff, unresolved prerequisites) must not let one update
+    -- walk the whole pending list for free.
+    local visits = budget.remaining
     local index = 1
-    while index <= #self._pending and budget.remaining > 0 do
+    while index <= #self._pending and budget.remaining > 0 and visits > 0 do
       local handle = self._pending[index]
       if handle.failure ~= nil or handle.admitted then
         table.remove(self._pending, index)
       else
+        visits = visits - 1
         self:_admitHandle(handle, budget)
         if handle.admitted or handle.failure ~= nil then
           table.remove(self._pending, index)

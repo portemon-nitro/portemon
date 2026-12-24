@@ -136,7 +136,11 @@ function T.interactive_and_batch_sessions_share_identity_and_fail_demand_without
       binding = nil,
     }))
     local batchIdentity = awaitIdentity(batch)
-    Assert.equal(batchIdentity.producerId, interactiveIdentity.producerId, "batch and interactive share one producer identity")
+    Assert.equal(
+      batchIdentity.producerId,
+      interactiveIdentity.producerId,
+      "batch and interactive share one producer identity"
+    )
     Assert.equal(
       batchIdentity.generationId,
       interactiveIdentity.generationId,
@@ -189,7 +193,11 @@ function T.readonly_session_refuses_demand_and_persists_nothing()
       binding = nil,
       readOnly = true,
     }))
-    Assert.equal(awaitIdentity(readOnly).generationId, identity.generationId, "read-only hydration sees the same generation")
+    Assert.equal(
+      awaitIdentity(readOnly).generationId,
+      identity.generationId,
+      "read-only hydration sees the same generation"
+    )
     Assert.notNil(awaitReader(readOnly), "read-only hydration exposes the native store")
     local before = readOnly.session:snapshotStatus()
     local admitted, handle = pcall(function()
@@ -292,10 +300,8 @@ local function fakeCoordinator(planOverrides)
   function plan:pruneAdoptedResult(_)
     return false
   end
-  function plan:releaseFinalizeConsumers(...)
-  end
-  function plan:dropFinalizeCache(_)
-  end
+  function plan:releaseFinalizeConsumers(...) end
+  function plan:dropFinalizeCache(_) end
   function plan:request(family, selector)
     if self.requestImpl ~= nil then
       return self.requestImpl(family, selector)
@@ -389,6 +395,47 @@ function T.sweep_submits_roots_beyond_the_reorder_window_once_each_until_exhaust
     Assert.equal(submission.plan.roots[1].selector.n, index, "sweep roots submit once each in plan order")
     Assert.equal(submission.urgency, "sweep", "sweep roots submit at sweep urgency")
   end
+end
+
+function T.settled_roots_drop_tickets_and_leave_the_active_poll_set()
+  local coordinator, session = fakeCoordinator()
+  session.readyFamilies["fam"] = true
+  coordinator:request("fam", { n = 1 }, "required")
+  coordinator:update(1000, false)
+  coordinator:update(1001, false)
+  local found
+  for _, state in pairs(coordinator._roots) do
+    found = state
+  end
+  Assert.isTrue(found ~= nil and found.done, "the root settles done once its ticket reports ready")
+  Assert.isNil(found.rootTicket, "a settled root drops its native ticket handle")
+  Assert.equal(#found.tickets, 0, "a settled root drops its ticket list")
+  Assert.isNil(coordinator._activeRoots[found.key], "a settled root leaves the active poll set")
+end
+
+function T.sweep_in_flight_is_capped_by_settlement_not_submission()
+  local rootCount = 200
+  local cursor = 0
+  local coordinator, session = fakeCoordinator({
+    nextSweep = function(_)
+      cursor = cursor + 1
+      if cursor > rootCount then
+        return nil, "done"
+      end
+      return { family = "sweepfam", selector = { n = cursor } }, "pending"
+    end,
+  })
+  coordinator:enableSweep()
+  for _ = 1, 30 do
+    coordinator:update(1000, false)
+  end
+  Assert.isTrue(#session.submitted <= 64, "unsettled sweep submissions stay within the lookahead cap")
+  Assert.equal(coordinator._sweepInFlightCount, #session.submitted, "every submission holds an in-flight slot")
+  session.readyFamilies["sweepfam"] = true
+  for _ = 1, 40 do
+    coordinator:update(1001, false)
+  end
+  Assert.isTrue(#session.submitted > 64, "settled sweep roots release their slots for later roots")
 end
 
 function T.ordinary_admission_is_bounded_per_update_and_loading_raises_the_bound()
@@ -497,7 +544,12 @@ function T.nested_marker_root_settles_through_its_own_continuation()
     local ref = { family = family, selector = selector or {} }
     if family == "outer" then
       local innerJob = plan._committed.inner
-          and { family = "inner", selector = {}, depends = { { family = "leaf", selector = {} } }, finalize = { marker = true } }
+          and {
+            family = "inner",
+            selector = {},
+            depends = { { family = "leaf", selector = {} } },
+            finalize = { marker = true },
+          }
         or { family = "inner", selector = {}, depends = { { family = "leaf", selector = {} } }, bundleMarker = true }
       return {
         roots = { ref },
@@ -525,7 +577,11 @@ function T.nested_marker_root_settles_through_its_own_continuation()
   session.lookupReadyFamilies = {}
   local handle = coordinator:request("outer", {}, "required")
   coordinator:update(1000, false)
-  Assert.equal(coordinator:observe(handle).state, "pending", "the outer root waits while its nested bundle is unresolved")
+  Assert.equal(
+    coordinator:observe(handle).state,
+    "pending",
+    "the outer root waits while its nested bundle is unresolved"
+  )
   local leafSubmitted = false
   for _, submission in ipairs(session.submitted) do
     for _, job in ipairs(submission.plan.jobs) do
@@ -554,7 +610,11 @@ function T.nested_marker_root_settles_through_its_own_continuation()
   Assert.isTrue(handle.admitted, "the outer root submits after its nested bundle commits")
   session.readyFamilies.outer = true
   coordinator:update(1003, false)
-  Assert.equal(coordinator:observe(handle).state, "ready", "the outer root settles ready through the nested continuation")
+  Assert.equal(
+    coordinator:observe(handle).state,
+    "ready",
+    "the outer root settles ready through the nested continuation"
+  )
 end
 
 function T.restored_nested_bundle_satisfies_outer_root_without_leaf_adoption()
