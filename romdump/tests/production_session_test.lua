@@ -438,19 +438,22 @@ function T.sweep_in_flight_is_capped_by_settlement_not_submission()
   Assert.isTrue(#session.submitted > 64, "settled sweep roots release their slots for later roots")
 end
 
--- Pending-handle visits are budgeted separately from expansions: a
--- pass whose first handles only hit re-expansion backoff must stop
--- after the visit bound instead of walking the whole pending list
--- (and expanding later handles) for free within one update.
+-- Pending-handle visits are budgeted separately from expansions,
+-- and rotation is fair within an urgency class: a pass whose first
+-- handles only hit re-expansion backoff stops after the visit bound,
+-- but the next pass rotates to handles the first pass never reached
+-- instead of re-visiting the same backed-off prefix forever.
 function T.pending_handle_visits_are_bounded_when_expansions_back_off()
   local expansions = 0
+  local attempted = {}
   local coordinator = fakeCoordinator({
     requestImpl = function(family, selector)
       expansions = expansions + 1
+      attempted[selector.n] = true
       local ref = { family = family, selector = selector or {} }
       -- Empty jobs keep every handle pending (attempted but never
-      -- submitted), so the first pass backoff-stamps exactly the
-      -- handles the second pass visits first.
+      -- submitted), so each pass backoff-stamps exactly the handles
+      -- it visited and rotation must carry later passes onward.
       return { roots = { ref }, jobs = {} }
     end,
   })
@@ -461,7 +464,82 @@ function T.pending_handle_visits_are_bounded_when_expansions_back_off()
   Assert.equal(expansions, 8, "the first pass expands only the ordinary admission budget")
   expansions = 0
   coordinator:update(1000.1, false)
-  Assert.equal(expansions, 0, "backed-off handles consume visits, so the pass stops at the visit bound")
+  Assert.equal(expansions, 8, "the second pass rotates to the next handles within the visit bound")
+  for pass = 3, 5 do
+    coordinator:update(1000 + (pass - 1) * 0.1, false)
+  end
+  local distinct = 0
+  for _ in pairs(attempted) do
+    distinct = distinct + 1
+  end
+  Assert.equal(distinct, 40, "fair rotation eventually visits every pending handle")
+end
+
+-- Urgency beats queue position: stuck near handles (backoff, empty
+-- expansions) must not starve a fresh required handle behind them,
+-- and promoting an already-queued near handle to required moves it
+-- to the front of the required class immediately.
+function T.required_work_is_not_starved_by_stuck_near_handles()
+  local flags = { promoted = false }
+  local expansions = 0
+  local coordinator, session = fakeCoordinator({
+    requestImpl = function(family, selector)
+      expansions = expansions + 1
+      local ref = { family = family, selector = selector or {} }
+      local admitted = selector.n == 100 or (selector.n == 1 and flags.promoted)
+      if not admitted then
+        return { roots = { ref }, jobs = {} }
+      end
+      return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
+    end,
+  })
+  local stuck = {}
+  for n = 1, 12 do
+    stuck[n] = coordinator:request("fam", { n = n }, "near")
+  end
+  coordinator:update(1000, false)
+  Assert.equal(expansions, 8, "the first pass is bounded by the ordinary visit budget")
+  local fresh = coordinator:request("fam", { n = 100 }, "required")
+  local promoted = coordinator:request("fam", { n = 1 }, "required")
+  Assert.equal(promoted, stuck[1], "promotion upgrades the queued handle instead of duplicating it")
+  flags.promoted = true
+  expansions = 0
+  coordinator:update(1000.1, false)
+  Assert.isTrue(fresh.admitted, "fresh required work admits ahead of the stuck near prefix")
+  Assert.isTrue(expansions <= 8, "the pass stays within the visit bound")
+  local sawRequired = false
+  for _, submission in ipairs(session.submitted) do
+    if submission.urgency == "required" and submission.plan.roots[1].selector.n == 100 then
+      sawRequired = true
+    end
+  end
+  Assert.isTrue(sawRequired, "the required handle reached the native session at required urgency")
+  coordinator:update(1000.3, false)
+  Assert.isTrue(promoted.admitted, "the promoted handle admits once its backoff expires")
+end
+
+-- Leftover expansion budget is not sweep budget while required or
+-- near work is still waiting for admission.
+function T.sweep_waits_while_required_work_is_pending()
+  local coordinator, session = fakeCoordinator({
+    nextSweep = function(_)
+      return { family = "fam", selector = { n = 555 } }, "pending"
+    end,
+    requestImpl = function(family, selector)
+      local ref = { family = family, selector = selector or {} }
+      if selector.n == 555 then
+        return { roots = { ref }, jobs = { { family = family, selector = selector, depends = {} } } }
+      end
+      return { roots = { ref }, jobs = {} }
+    end,
+  })
+  coordinator:enableSweep()
+  for n = 1, 8 do
+    coordinator:request("fam", { n = n }, "required")
+  end
+  coordinator:update(1000, false)
+  coordinator:update(1000.1, false)
+  Assert.equal(#session.submitted, 0, "the sweep spends no leftover budget ahead of waiting required work")
 end
 
 function T.ordinary_admission_is_bounded_per_update_and_loading_raises_the_bound()

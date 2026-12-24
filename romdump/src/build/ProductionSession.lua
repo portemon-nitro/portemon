@@ -113,6 +113,8 @@ end
 ---@field tickets userdata[] legacy ticket list, kept empty for composite compatibility
 ---@field failure table<string, unknown>|string|nil causal prerequisite failure
 ---@field admitted boolean
+---@field _queued boolean? whether the handle sits in an urgency queue
+---@field _queuedUrgency string? urgency class queue the handle sits in
 ---@field _rootRefs table<string, unknown>[]? resolved semantic roots
 
 -- One admission continuation for every semantic root: foreground
@@ -187,6 +189,92 @@ function ProductionSession:_deactivateRoot(state)
     self._sweepInFlight[state.key] = nil
     self._sweepInFlightCount = (self._sweepInFlightCount or 1) - 1
   end
+end
+
+-- Pending admission is urgency-ordered with fair rotation inside
+-- each class: a visited-but-unadmitted handle rejoins the tail of
+-- its class, so backoff-stuck handles cannot pin the head of the
+-- queue ahead of required work enrolled (or promoted) behind them.
+local PENDING_URGENCIES = { "required", "near", "sweep" }
+
+---@param urgency string
+---@return table<string, unknown>[] queue
+function ProductionSession:_pendingQueue(urgency)
+  if self._pendingByUrgency == nil then
+    self._pendingByUrgency = {}
+  end
+  local queue = self._pendingByUrgency[urgency]
+  if queue == nil then
+    queue = {}
+    self._pendingByUrgency[urgency] = queue
+  end
+  return queue
+end
+
+---@param handle ProductionSessionRequest
+function ProductionSession:_enqueuePending(handle)
+  if handle._queued or handle.admitted or handle.failure ~= nil then
+    return
+  end
+  local queue = self:_pendingQueue(handle.urgency)
+  queue[#queue + 1] = handle
+  handle._queued = true
+  handle._queuedUrgency = handle.urgency
+end
+
+---@param handle ProductionSessionRequest
+function ProductionSession:_removePending(handle)
+  if not handle._queued then
+    return
+  end
+  local queue = self:_pendingQueue(handle._queuedUrgency)
+  for index, queued in ipairs(queue) do
+    if queued == handle then
+      table.remove(queue, index)
+      break
+    end
+  end
+  handle._queued = false
+  handle._queuedUrgency = nil
+end
+
+---@return boolean
+function ProductionSession:_hasPending()
+  if self._pendingByUrgency == nil then
+    return false
+  end
+  for _, urgency in ipairs(PENDING_URGENCIES) do
+    if #self:_pendingQueue(urgency) > 0 then
+      return true
+    end
+  end
+  return false
+end
+
+-- Pop the head of the strongest nonempty urgency class, skipping
+-- handles already visited in this pass (rotated to their class tail).
+---@param visited table<table<string, unknown>, boolean>
+---@return ProductionSessionRequest?
+function ProductionSession:_popNextPending(visited)
+  for _, urgency in ipairs(PENDING_URGENCIES) do
+    local queue = self:_pendingQueue(urgency)
+    local scanned = 0
+    while #queue > 0 and scanned < #queue do
+      local handle = queue[1]
+      table.remove(queue, 1)
+      handle._queued = false
+      handle._queuedUrgency = nil
+      if visited[handle] then
+        queue[#queue + 1] = handle
+        handle._queued = true
+        handle._queuedUrgency = urgency
+        scanned = scanned + 1
+      else
+        return handle
+      end
+    end
+  end
+  return nil
 end
 
 -- Promote every job this root already submitted to the native
@@ -667,7 +755,7 @@ function ProductionSession.new(options)
     _reader = nil,
     _resident = nil,
     _requests = {},
-    _pending = {},
+    _pendingByUrgency = { required = {}, near = {}, sweep = {} },
     _roots = {},
     _sweepFailure = nil,
     _flushDueAt = nil,
@@ -1126,15 +1214,13 @@ function ProductionSession:request(kind, key, urgency)
         end
       else
         if existing.failure == nil then
-          local queued = false
-          for _, pending in ipairs(self._pending) do
-            if pending == existing then
-              queued = true
-            end
-          end
-          if not queued then
-            self._pending[#self._pending + 1] = existing
-          end
+          -- Promotion reprioritizes immediately: the handle moves to
+          -- the head of its new, stronger urgency class.
+          self:_removePending(existing)
+          local queue = self:_pendingQueue(existing.urgency)
+          table.insert(queue, 1, existing)
+          existing._queued = true
+          existing._queuedUrgency = existing.urgency
         end
       end
     end
@@ -1154,7 +1240,7 @@ function ProductionSession:request(kind, key, urgency)
     handle._rootRefs = { self.plan:reference(kind, selector) }
   end
   self._requests[dedupeKey] = handle
-  self._pending[#self._pending + 1] = handle
+  self:_enqueuePending(handle)
   if URGENCY_RANK[urgency] < URGENCY_RANK.sweep then
     self._lastForegroundAt = nowSeconds()
   end
@@ -1360,7 +1446,7 @@ function ProductionSession:update(now, loading)
   -- proceed so committed work still reads ready and new work fails
   -- with its causal source error.
   local sourceGateOpen = true
-  if not self._readOnly and (#self._pending > 0 or self._sweepEnabled) then
+  if not self._readOnly and (self:_hasPending() or self._sweepEnabled) then
     local current = self.session:status()
     if current == nil or current.state ~= "active" then
       -- Native lookup/request/seal all refuse while hydration is
@@ -1391,22 +1477,31 @@ function ProductionSession:update(now, loading)
     -- (backoff, unresolved prerequisites) must not let one update
     -- walk the whole pending list for free.
     local visits = budget.remaining
-    local index = 1
-    while index <= #self._pending and budget.remaining > 0 and visits > 0 do
-      local handle = self._pending[index]
+    local visited = {}
+    while budget.remaining > 0 and visits > 0 do
+      local handle = self:_popNextPending(visited)
+      if handle == nil then
+        break
+      end
       if handle.failure ~= nil or handle.admitted then
-        table.remove(self._pending, index)
+        -- Stale queue entry: drop it without charging a visit.
       else
+        visited[handle] = true
         visits = visits - 1
         self:_admitHandle(handle, budget)
-        if handle.admitted or handle.failure ~= nil then
-          table.remove(self._pending, index)
-        else
-          index = index + 1
+        if not handle.admitted and handle.failure == nil then
+          -- Fair rotation: the unadmitted handle rejoins the tail of
+          -- its (possibly upgraded) urgency class.
+          self:_enqueuePending(handle)
         end
       end
     end
-    self:_feedSweep(now, budget)
+    -- Required work before sweep: leftover expansion budget is not
+    -- spent on sweep roots while required or near handles still
+    -- wait for admission.
+    if #self:_pendingQueue("required") == 0 and #self:_pendingQueue("near") == 0 then
+      self:_feedSweep(now, budget)
+    end
     self:_maybeFlush(now)
   end
 end
@@ -1416,7 +1511,7 @@ function ProductionSession:close()
     return self._barrier
   end
   self._closed = true
-  self._pending = {}
+  self._pendingByUrgency = { required = {}, near = {}, sweep = {} }
   self._composites = {}
   self._requests = {}
   self._roots = {}
