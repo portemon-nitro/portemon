@@ -310,6 +310,186 @@ void producer_scheduler_tests() {
         break;
     }
     PORTEMON_CHECK(preserved_existing_graph);
+
+    // Retract + re-enroll: the retracted attempt's reverse edges must
+    // not survive, or finishing one dependency would decrement the
+    // re-enrolled job's pending count twice and admit it early.
+    {
+        producer::Scheduler candidate;
+        const producer::JobRef dep_d{"retry.dep-d", ""};
+        const producer::JobRef dep_e{"retry.dep-e", ""};
+        const producer::JobRef dependent{"retry.dependent", ""};
+        const auto job = [&dependent, &dep_d, &dep_e]() {
+            return std::vector<producer::ScheduledJob>{
+                producer::ScheduledJob{producer::JobDefinition{dependent, {dep_d, dep_e}},
+                                       producer::SessionEpoch{5},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}},
+                producer::ScheduledJob{producer::JobDefinition{dep_d, {}},
+                                       producer::SessionEpoch{5},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}},
+                producer::ScheduledJob{producer::JobDefinition{dep_e, {}},
+                                       producer::SessionEpoch{5},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}},
+            };
+        };
+        PORTEMON_CHECK(candidate.enqueue(job()));
+        candidate.retract({dependent});
+        PORTEMON_CHECK(candidate.enqueue(job()));
+        auto start_d = candidate.admit(10);
+        PORTEMON_CHECK(start_d && start_d->ref == dep_d);
+        if (!start_d)
+            return;
+        PORTEMON_CHECK(candidate.finish(dep_d, completion(dep_d)));
+        auto start_e = candidate.admit(10);
+        PORTEMON_CHECK(start_e && start_e->ref == dep_e);
+        if (!start_e)
+            return;
+        // The dependent still waits on dep_e: nothing else may start.
+        PORTEMON_CHECK(!candidate.admit(10).has_value());
+        PORTEMON_CHECK(candidate.finish(dep_e, completion(dep_e)));
+        auto start_dependent = candidate.admit(10);
+        PORTEMON_CHECK(start_dependent && start_dependent->ref == dependent);
+        if (start_dependent)
+            PORTEMON_CHECK(candidate.finish(dependent, completion(dependent)));
+        PORTEMON_CHECK(candidate.statistics().occupied == 0);
+    }
+
+    // Mid-edge-construction allocation failure: every injected point
+    // must leave the pre-existing graph untouched, and retrying the
+    // same admission on the same scheduler must then run in clean
+    // dependency order (no stale edge decrementing the retry twice).
+    {
+        bool saw_edge_injection = false;
+        for (std::size_t allocation = 0; allocation < 96; ++allocation) {
+            producer::Scheduler candidate;
+            const producer::JobRef dep_one{"edge.dep-one", ""};
+            const producer::JobRef dep_two{"edge.dep-two", ""};
+            const producer::JobRef dependent{"edge.dependent", ""};
+            PORTEMON_CHECK(candidate.enqueue(std::vector<producer::ScheduledJob>{
+                producer::ScheduledJob{producer::JobDefinition{dep_one, {}},
+                                       producer::SessionEpoch{6},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}},
+                producer::ScheduledJob{producer::JobDefinition{dep_two, {}},
+                                       producer::SessionEpoch{6},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}},
+            }));
+            const auto admission = [&dependent, &dep_one, &dep_two]() {
+                return std::vector<producer::ScheduledJob>{
+                    producer::ScheduledJob{producer::JobDefinition{dependent, {dep_one, dep_two}},
+                                           producer::SessionEpoch{6},
+                                           producer::Urgency::required,
+                                           producer::JobSize::normal,
+                                           {}}};
+            };
+            AllocationFailureSeam::fail_after(allocation);
+            bool admitted = false;
+            try {
+                admitted = candidate.enqueue(admission()).has_value();
+            } catch (const std::bad_alloc&) {
+            }
+            const bool injected = AllocationFailureSeam::triggered();
+            AllocationFailureSeam::disable();
+            if (!injected) {
+                continue;
+            }
+            saw_edge_injection = true;
+            PORTEMON_CHECK(!admitted || candidate.statistics().queued == 3);
+            if (!admitted) {
+                PORTEMON_CHECK(candidate.statistics().queued == 2);
+                PORTEMON_CHECK(candidate.enqueue(admission()));
+            }
+            auto start_one = candidate.admit(10);
+            PORTEMON_CHECK(start_one && start_one->ref == dep_one);
+            if (!start_one)
+                return;
+            PORTEMON_CHECK(candidate.finish(dep_one, completion(dep_one)));
+            auto start_two = candidate.admit(10);
+            PORTEMON_CHECK(start_two && start_two->ref == dep_two);
+            if (!start_two)
+                return;
+            PORTEMON_CHECK(!candidate.admit(10).has_value());
+            PORTEMON_CHECK(candidate.finish(dep_two, completion(dep_two)));
+            auto start_dependent = candidate.admit(10);
+            PORTEMON_CHECK(start_dependent && start_dependent->ref == dependent);
+            if (start_dependent)
+                PORTEMON_CHECK(candidate.finish(dependent, completion(dependent)));
+            PORTEMON_CHECK(candidate.statistics().occupied == 0);
+            PORTEMON_CHECK(candidate.statistics().queued == 0);
+        }
+        PORTEMON_CHECK(saw_edge_injection);
+    }
+
+    // Fanout wake allocation failure: decrementing every dependent
+    // happens before any readiness push, so a failed push delays only
+    // that dependent (recovered from its zero count at admission)
+    // and never strands the later dependents.
+    {
+        bool saw_fanout_injection = false;
+        for (std::size_t allocation = 0; allocation < 64; ++allocation) {
+            producer::Scheduler candidate;
+            const producer::JobRef fan_prerequisite{"fanout.prerequisite", ""};
+            const producer::JobRef fan_a{"fanout.dependent-a", ""};
+            const producer::JobRef fan_b{"fanout.dependent-b", ""};
+            const producer::JobRef fan_c{"fanout.dependent-c", ""};
+            PORTEMON_CHECK(candidate.enqueue(std::vector<producer::ScheduledJob>{
+                producer::ScheduledJob{producer::JobDefinition{fan_prerequisite, {}},
+                                       producer::SessionEpoch{7},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}},
+                producer::ScheduledJob{producer::JobDefinition{fan_a, {fan_prerequisite}},
+                                       producer::SessionEpoch{7},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}},
+                producer::ScheduledJob{producer::JobDefinition{fan_b, {fan_prerequisite}},
+                                       producer::SessionEpoch{7},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}},
+                producer::ScheduledJob{producer::JobDefinition{fan_c, {fan_prerequisite}},
+                                       producer::SessionEpoch{7},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}},
+            }));
+            auto start_pre = candidate.admit(10);
+            PORTEMON_CHECK(start_pre && start_pre->ref == fan_prerequisite);
+            if (!start_pre)
+                return;
+            auto prerequisite_done = completion(fan_prerequisite);
+            AllocationFailureSeam::fail_after(allocation);
+            const auto finished = candidate.finish(fan_prerequisite, std::move(prerequisite_done));
+            const bool injected = AllocationFailureSeam::triggered();
+            AllocationFailureSeam::disable();
+            PORTEMON_CHECK(finished);
+            if (!injected) {
+                continue;
+            }
+            saw_fanout_injection = true;
+            std::vector<producer::JobRef> admitted_refs;
+            for (;;) {
+                auto started = candidate.admit(10);
+                if (!started)
+                    break;
+                admitted_refs.push_back(started->ref);
+                PORTEMON_CHECK(candidate.finish(started->ref, completion(started->ref)));
+            }
+            PORTEMON_CHECK(admitted_refs.size() == 3);
+            PORTEMON_CHECK(candidate.statistics().occupied == 0);
+        }
+        PORTEMON_CHECK(saw_fanout_injection);
+    }
 }
 
 } // namespace portemon::runtime::tests

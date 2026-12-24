@@ -7,6 +7,7 @@
 #include "runtime/src/storage/buffer.hpp"
 #include "runtime/src/storage/snapshot.hpp"
 #include "runtime/src/storage/store.hpp"
+#include "runtime/tests/allocation_failure_seam.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
@@ -2152,7 +2153,90 @@ void bundle_finalizer_session_tests() {
     }
 }
 
+// Allocation failure at any point of request publication (including
+// after definitions are inserted) must never strand a retry ticket
+// pending forever: either publication rolls back and the retry runs
+// to readiness, or staging failed the job terminally. An orphaned
+// definition whose scheduler job was retracted would pin the retry
+// pending, which is the defect this sweep watches for. Each point
+// uses a fresh session because a staging failure is terminal for
+// the session that owns it.
+void admission_allocation_retry_tests() {
+    bool saw_injected_failure = false;
+    bool saw_ready_after_injection = false;
+    for (std::size_t allocation = 0; allocation < 160; ++allocation) {
+        auto host = std::make_shared<RecordingHostIo>();
+        producer::Producer producer(host);
+        producer::Profile profile;
+        profile.version_id = "admission-retry";
+        profile.rom_sha1 = std::string(40, 'e');
+        profile.lua_digest = "d" + std::string(64, '4');
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        profile.families = {
+            producer::Family{
+                "retry.leaf",
+                producer::EmitBytes{source_buffer(std::as_bytes(std::span("leaf", std::size_t{4}))),
+                                    producer::FileOutput{"data/generated/retry/leaf.bin"}},
+                producer::JobSize::normal},
+            producer::Family{
+                "retry.root",
+                producer::EmitBytes{source_buffer(std::as_bytes(std::span("root", std::size_t{4}))),
+                                    producer::FileOutput{"data/generated/retry/root.bin"}},
+                producer::JobSize::normal},
+        };
+        auto selected = producer.select(std::move(profile), std::nullopt,
+                                        producer::Mode::interactive, producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (!selected) {
+            static_cast<void>(producer.shutdown());
+            return;
+        }
+        auto session = std::move(selected).value();
+        await_hydrated(*session);
+        const producer::JobRef leaf{"retry.leaf", ""};
+        const producer::JobRef root{"retry.root", ""};
+        const producer::RequestPlan plan{
+            {root}, {producer::JobDefinition{leaf, {}}, producer::JobDefinition{root, {leaf}}}};
+        tests::AllocationFailureSeam::fail_after(allocation);
+        // The by-value plan copy at the call site is itself subject
+        // to the injected failure, so admit via a guarded call.
+        auto ticket =
+            Result<producer::Ticket>::failure(Error{ErrorCode::allocation_failed, "injected"});
+        try {
+            ticket = session->request(plan, producer::Urgency::required);
+        } catch (const std::bad_alloc&) {
+        }
+        const bool injected = tests::AllocationFailureSeam::triggered();
+        tests::AllocationFailureSeam::disable();
+        saw_injected_failure = saw_injected_failure || injected;
+        if (!ticket) {
+            PORTEMON_CHECK(injected);
+            ticket = session->request(plan, producer::Urgency::required);
+        }
+        PORTEMON_CHECK(ticket.has_value());
+        if (!ticket)
+            continue;
+        auto observation = session->observe(ticket.value());
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            observation = session->observe(ticket.value());
+        }
+        // Ready or failed are both settled; pending after the
+        // deadline is the orphaned-admission defect.
+        PORTEMON_CHECK(observation.state == "ready" || observation.state == "failed");
+        saw_ready_after_injection =
+            saw_ready_after_injection || (injected && observation.state == "ready");
+        PORTEMON_CHECK(producer.shutdown());
+        PORTEMON_CHECK(host->close_count == 1);
+    }
+    PORTEMON_CHECK(saw_injected_failure);
+    PORTEMON_CHECK(saw_ready_after_injection);
+}
+
 void producer_session_tests() {
+    admission_allocation_retry_tests();
     bundle_finalizer_session_tests();
     dependency_job_handoff_tests();
     dependency_order_snapshot_restore_tests();

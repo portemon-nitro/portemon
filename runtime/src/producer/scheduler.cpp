@@ -46,6 +46,17 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
     const std::uint64_t sequence_before = next_sequence_;
     std::vector<JobRef> inserted;
     std::vector<std::pair<JobRef, Urgency>> promoted;
+    // Erase one reverse edge plus its (now possibly empty) index entry.
+    // Never allocates, so it is safe on every rollback path.
+    const auto remove_edge = [this](const JobRef& dependency, const JobRef& ref) noexcept {
+        const auto dependents = dependents_.find(dependency);
+        if (dependents == dependents_.end())
+            return;
+        auto& list = dependents->second;
+        list.erase(std::remove(list.begin(), list.end(), ref), list.end());
+        if (list.empty())
+            dependents_.erase(dependents);
+    };
     const auto push_ready = [this](const JobRef& ref, Urgency urgency) {
         switch (urgency) {
         case Urgency::required:
@@ -60,6 +71,8 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
         }
     };
     try {
+        inserted.reserve(jobs.size());
+        promoted.reserve(jobs.size());
         for (ScheduledJob& job : jobs) {
             const auto existing = jobs_.find(job.definition.ref);
             if (existing != jobs_.end()) {
@@ -84,10 +97,19 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
             const std::vector<JobRef> depends = record.job.definition.depends;
             // Log the insertion before any further allocation can
             // throw, so rollback always knows to erase this record.
+            // Edge construction and record insertion are one staged
+            // step: a failure in either removes exactly the edges
+            // this attempt added, even when the record never landed.
             inserted.push_back(ref);
-            for (const JobRef& dependency : depends)
-                dependents_[dependency].push_back(ref);
-            jobs_.emplace(ref, std::move(record));
+            try {
+                for (const JobRef& dependency : depends)
+                    dependents_[dependency].push_back(ref);
+                jobs_.emplace(ref, std::move(record));
+            } catch (...) {
+                for (const JobRef& dependency : depends)
+                    remove_edge(dependency, ref);
+                throw;
+            }
             if (pending_deps == 0)
                 push_ready(ref, urgency);
         }
@@ -102,13 +124,8 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
         for (const JobRef& ref : inserted) {
             const auto found = jobs_.find(ref);
             if (found != jobs_.end()) {
-                for (const JobRef& dependency : found->second.job.definition.depends) {
-                    if (auto dependents = dependents_.find(dependency);
-                        dependents != dependents_.end()) {
-                        auto& list = dependents->second;
-                        list.erase(std::remove(list.begin(), list.end(), ref), list.end());
-                    }
-                }
+                for (const JobRef& dependency : found->second.job.definition.depends)
+                    remove_edge(dependency, ref);
                 jobs_.erase(found);
             }
         }
@@ -124,9 +141,22 @@ void Scheduler::retract(const std::vector<JobRef>& refs) noexcept {
         const auto found = jobs_.find(ref);
         if (found == jobs_.end() || found->second.state != State::queued)
             continue;
-        // Queue entries for the retracted ref are skipped lazily by
-        // admission; dependents registered on it can never become
-        // ready, matching a job that was never admitted.
+        // Remove this job's own reverse edges so a later re-enrollment
+        // of the same ref does not inherit duplicate edges that would
+        // decrement its pending count more than once per dependency.
+        // Edges other jobs registered on this ref stay: their pending
+        // counts still include it, and they remove themselves when
+        // they are retracted. Queue entries for the retracted ref are
+        // skipped lazily by admission.
+        for (const JobRef& dependency : found->second.job.definition.depends) {
+            const auto dependents = dependents_.find(dependency);
+            if (dependents == dependents_.end())
+                continue;
+            auto& list = dependents->second;
+            list.erase(std::remove(list.begin(), list.end(), ref), list.end());
+            if (list.empty())
+                dependents_.erase(dependents);
+        }
         jobs_.erase(found);
     }
 }
@@ -233,43 +263,45 @@ Result<std::monostate> Scheduler::finish(const JobRef& ref, Result<PreparedArtif
     found->second.job.source.reset();
     found->second.state = result ? State::succeeded : State::failed;
     if (result) {
-        // Wake dependents whose last pending dependency this was.
-        // Allocation failure here only delays readiness: the job stays
-        // queued with a nonzero count and a later finish of another
-        // dependency cannot re-push it, so guard the push by counting
-        // through the map without allocating where possible. The
-        // dependents list copy is the allocation risk; on failure the
-        // dependent remains queued (never admitted early), which the
-        // session surfaces as its ticket staying pending.
-        try {
-            const auto dependents = dependents_.find(ref);
-            if (dependents != dependents_.end()) {
-                for (const JobRef& dependent_ref : dependents->second) {
-                    const auto dependent = jobs_.find(dependent_ref);
-                    if (dependent == jobs_.end() || dependent->second.state != State::queued ||
-                        dependent->second.pending_deps == 0) {
-                        continue;
+        // Wake dependents whose last pending dependency this was, in
+        // two phases so a readiness-push allocation failure can never
+        // strand a counter: first decrement every dependent (map
+        // finds only, no allocation), then push each newly ready
+        // dependent onto its queue. A failed push flags wake_failed_
+        // and admission recovers that job from its zero count, while
+        // later dependents are still pushed normally.
+        const auto dependents = dependents_.find(ref);
+        if (dependents != dependents_.end()) {
+            for (const JobRef& dependent_ref : dependents->second) {
+                const auto dependent = jobs_.find(dependent_ref);
+                if (dependent == jobs_.end() || dependent->second.state != State::queued ||
+                    dependent->second.pending_deps == 0) {
+                    continue;
+                }
+                --dependent->second.pending_deps;
+            }
+            for (const JobRef& dependent_ref : dependents->second) {
+                const auto dependent = jobs_.find(dependent_ref);
+                if (dependent == jobs_.end() || dependent->second.state != State::queued ||
+                    dependent->second.pending_deps != 0) {
+                    continue;
+                }
+                try {
+                    switch (dependent->second.job.urgency) {
+                    case Urgency::required:
+                        required_.push_back(dependent_ref);
+                        break;
+                    case Urgency::near:
+                        near_.push_back(dependent_ref);
+                        break;
+                    case Urgency::sweep:
+                        sweep_.push_back(dependent_ref);
+                        break;
                     }
-                    if (--dependent->second.pending_deps == 0) {
-                        switch (dependent->second.job.urgency) {
-                        case Urgency::required:
-                            required_.push_back(dependent_ref);
-                            break;
-                        case Urgency::near:
-                            near_.push_back(dependent_ref);
-                            break;
-                        case Urgency::sweep:
-                            sweep_.push_back(dependent_ref);
-                            break;
-                        }
-                    }
+                } catch (const std::bad_alloc&) {
+                    wake_failed_ = true;
                 }
             }
-        } catch (const std::bad_alloc&) {
-            // Readiness wake-up is best-effort under allocation
-            // failure; admission rescans for stranded ready jobs via
-            // wake_failed_ instead of stranding them forever.
-            wake_failed_ = true;
         }
     }
     return Result<std::monostate>::success();

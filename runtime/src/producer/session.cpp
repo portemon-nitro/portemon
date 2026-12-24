@@ -1569,8 +1569,14 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
         // scheduled jobs and erases the inserted entries, preserving
         // the copy-and-swap atomicity contract without cloning the
         // whole definitions/ticket/observation state per request.
-        std::vector<JobRef> inserted_definitions;
+        // The rollback log holds indices into scheduled_refs, which
+        // outlives publication: recording an index in a reserved
+        // vector cannot allocate, so a definition inserted under
+        // mutex_ is always retractable even if recording its JobRef
+        // copy would have thrown after insertion.
+        std::vector<std::size_t> inserted_definitions;
         try {
+            inserted_definitions.reserve(scheduled_refs.size());
             auto admitted = scheduler_.enqueue(std::move(scheduled));
             if (!admitted)
                 return Result<Ticket>::failure(admitted.error());
@@ -1581,9 +1587,10 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             }
             const bool terminal = new_observation.state != "pending";
             std::lock_guard lock(mutex_);
-            for (const JobRef& ref : scheduled_refs) {
+            for (std::size_t index = 0; index < scheduled_refs.size(); ++index) {
+                const JobRef& ref = scheduled_refs[index];
                 if (definitions_.emplace(ref, request_definitions.at(ref)).second)
-                    inserted_definitions.push_back(ref);
+                    inserted_definitions.push_back(index);
             }
             if (!terminal)
                 ticket_roots_.emplace(id, plan.roots);
@@ -1592,8 +1599,8 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
         } catch (const std::bad_alloc&) {
             scheduler_.retract(scheduled_refs);
             std::lock_guard lock(mutex_);
-            for (const JobRef& ref : inserted_definitions)
-                definitions_.erase(ref);
+            for (const std::size_t index : inserted_definitions)
+                definitions_.erase(scheduled_refs[index]);
             ticket_roots_.erase(id);
             observations_.erase(id);
             throw;
