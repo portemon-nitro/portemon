@@ -15,13 +15,19 @@ int trampoline(lua_State* state) {
     auto* call = static_cast<ProtectedCall*>(lua_touserdata(state, 1));
     try {
         return call->entry(state, call->context);
-    } catch (...) {
+    } catch (const std::exception&) {
         // Record only: pushing a Lua string here would allocate
         // (and could raise) while the exception is still live.
         // invoke_protected translates the stored exception after
         // lua_pcall has returned, outside any handler scope.
         call->exception = std::current_exception();
         return 0;
+    } catch (...) {
+        // Lua-originated errors unwind with LuaJIT's own exception
+        // class, which no C++ catch type matches: rethrow untouched
+        // so lua_pcall recovers the error object verbatim for
+        // invoke_protected to report.
+        throw;
     }
 }
 

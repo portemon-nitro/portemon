@@ -1303,7 +1303,7 @@ int raise_message(lua_State* state, std::string message) {
 }
 
 // Protected Lua emission: serialization runs under lua_pcall so an
-// allocation failure longjmp lands inside Lua, never across the
+// allocation failure is recovered inside Lua, never across the
 // owning C++ holder in the caller frame. The caller destroys its
 // holder before raising any failure.
 struct EmitContext final {
@@ -1320,7 +1320,11 @@ int emit_adapter(lua_State* state) {
     } catch (const std::exception& error) {
         context->failure = error.what();
     } catch (...) {
-        context->failure = "native exception in producer bridge call";
+        // Lua-originated errors (lua_error and friends) unwind with
+        // LuaJIT's own exception class, which no C++ catch type
+        // matches: rethrow untouched so lua_pcall recovers the
+        // error object verbatim instead of flattening it here.
+        throw;
     }
     context->failed = true;
     return 0;
@@ -3378,6 +3382,11 @@ int producer_select(lua_State* state) {
     const char* mode_text = "batch";
     if (lua_type(state, 4) != LUA_TNONE && lua_type(state, 4) != LUA_TNIL)
         mode_text = luaL_checkstring(state, 4);
+    // Capture optional-argument presence before staging: the staged
+    // userdata occupies the next stack slot, so a trailing index
+    // checked afterwards would read it instead of LUA_TNONE.
+    const bool has_binding = lua_type(state, 3) != LUA_TNONE && lua_type(state, 3) != LUA_TNIL;
+    const bool has_restore = lua_type(state, 5) != LUA_TNONE && lua_type(state, 5) != LUA_TNIL;
     // Stage the session userdata before decode and the irreversible
     // native selection: a Lua allocation failure after selection
     // must never lose the committed session handle.
@@ -3399,7 +3408,7 @@ int producer_select(lua_State* state) {
             goto select_done;
         }
         std::optional<producer::SourceBinding> binding;
-        if (lua_type(state, 3) != LUA_TNONE && lua_type(state, 3) != LUA_TNIL) {
+        if (has_binding) {
             auto binding_value = LuaReader::read(state, 3);
             if (!binding_value || !binding_value.value().is_table()) {
                 failure = "source binding must be a table or nil";
@@ -3461,7 +3470,7 @@ int producer_select(lua_State* state) {
             goto select_done;
         }
         producer::Restore restore;
-        if (lua_type(state, 5) != LUA_TNONE && lua_type(state, 5) != LUA_TNIL) {
+        if (has_restore) {
             auto restore_value = LuaReader::read(state, 5);
             if (!restore_value) {
                 failure = restore_value.error().context;
@@ -3600,33 +3609,63 @@ const luaL_Reg store_methods[] = {
 
 } // namespace
 
+namespace {
+
+struct DispatchContext final {
+    int (*method)(lua_State*) = nullptr;
+    std::array<char, 1024> failure{};
+    bool failed = false;
+};
+
+// Runs the method where guarded_dispatch's lua_pcall can recover
+// Lua-originated errors itself: lua_error and friends unwind with
+// LuaJIT's own exception class, which no C++ catch type matches,
+// so those must pass through untouched. std::exceptions are
+// recorded/copied here instead, because LuaJIT would otherwise
+// flatten them to a generic error when they cross lua_pcall. This
+// frame owns nothing beyond the context pointer.
+int dispatch_trampoline(lua_State* state) {
+    auto* context = static_cast<DispatchContext*>(lua_touserdata(state, lua_upvalueindex(1)));
+    try {
+        return context->method(state);
+    } catch (const std::exception& error) {
+        std::snprintf(context->failure.data(), context->failure.size(), "%s", error.what());
+        context->failed = true;
+        return 0;
+    } catch (...) {
+        throw;
+    }
+}
+
+} // namespace
+
 // Central guarded dispatch: every registered producer/session/store
-// method runs through this trampoline so a C++ exception escaping a
-// method body is contained and converted to a Lua error after the
-// method frame has unwound, never crossing the Lua boundary live.
+// method runs under lua_pcall through dispatch_trampoline, so a
+// Lua-originated error reaches the Lua caller verbatim (recovered
+// by lua_pcall, then re-raised from this non-owning frame with the
+// error object still on the stack top) while a C++ exception
+// escaping a method body is contained in the trampoline's fixed
+// buffer and converted to a Lua error after the method frame has
+// unwound, never crossing the Lua boundary live.
 int guarded_dispatch(lua_State* state) {
     using MethodFunction = int (*)(lua_State*);
     // Method function pointers round-trip through Lua light userdata as upvalues.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     auto* function = reinterpret_cast<MethodFunction>(lua_touserdata(state, lua_upvalueindex(1)));
-    // The catch handlers copy only into a fixed buffer and leave the
-    // handler scope before raising: no exception object (and no
-    // owning temporary) is alive in this frame when luaL_error
-    // unwinds across it.
-    std::array<char, 1024> failure{};
-    bool failed = false;
-    try {
-        return function(state);
-    } catch (const std::exception& error) {
-        std::snprintf(failure.data(), failure.size(), "%s", error.what());
-        failed = true;
-    } catch (...) {
-        std::snprintf(failure.data(), failure.size(), "%s", "native producer call failed");
-        failed = true;
+    DispatchContext context{function, {}, false};
+    const int argument_count = lua_gettop(state);
+    lua_pushlightuserdata(state, &context);
+    lua_pushcclosure(state, dispatch_trampoline, 1);
+    lua_insert(state, 1);
+    const int status = lua_pcall(state, argument_count, LUA_MULTRET, 0);
+    if (context.failed) {
+        lua_settop(state, 0);
+        lua_pushstring(state, context.failure.data());
+        return lua_error(state);
     }
-    if (failed)
-        return luaL_error(state, "%s", failure.data());
-    return 0;
+    if (status != 0)
+        return lua_error(state);
+    return lua_gettop(state);
 }
 
 void register_guarded_methods(lua_State* state, const luaL_Reg* methods) {
