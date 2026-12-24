@@ -246,6 +246,11 @@ function T.source_archive_facts_match_the_retail_layout(romFs, versionId)
 
   local cells = decodeMember(archive, 7, "decodeCell", versionId .. " sprite cells")
   Assert.equal(#cells.cells, 4, versionId .. " sprite cell bank carries four cells")
+  local cellMapping = assert(
+    G2dDecoder.decodeCellMapping(plainMember(archive, 7), { label = versionId .. " sprite cells" }),
+    versionId .. " sprite cell bank header carries its OBJ mapping"
+  )
+  Assert.equal(cellMapping, 1, versionId .. " sprite cell bank selects OBJ mapping 1")
 
   local anim = decodeMember(archive, 8, "decodeAnimation", versionId .. " sprite animation")
   Assert.equal(#anim.anims, 2, versionId .. " sprite bank carries the panel and cursor sequences")
@@ -342,6 +347,12 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
   local objPal = decodeMember(archive, 5, "decodePalette", versionId .. " witness object palette")
   local objPalData = { colors = objPal.colors }
   local cells = decodeMember(archive, 7, "decodeCell", versionId .. " witness sprite cells")
+  -- The witness rasterizes under the mapping the bank header itself
+  -- selects, never a declared producer value.
+  local witnessMapping = assert(
+    G2dDecoder.decodeCellMapping(plainMember(archive, 7), { label = versionId .. " witness sprite cells" }),
+    versionId .. " witness cell bank header carries its OBJ mapping"
+  )
   local anim = decodeMember(archive, 8, "decodeAnimation", versionId .. " witness sprite animation")
   local animations = assert(manifest.animations, versionId .. " manifest carries its animations")
   local function assertSequence(sequence, sourceSequence, bank, label)
@@ -372,7 +383,7 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
           index,
           { role = label },
           bank,
-          0
+          witnessMapping
         )
       end
       assertFragmentPixels(bundle, frame, rendered, label .. " frame " .. (index - 1))

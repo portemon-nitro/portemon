@@ -199,7 +199,22 @@ local function _compilePresentation(romFs, versionId)
   local panelChar = decodeMember("decodeChar", members.panelChar, "panel-char")
   local objectChar = decodeMember("decodeChar", members.objectChar, "object-char")
   local objectPalette = decodeMember("decodePalette", members.objectPalette, "object-palette")
-  local cells = decodeMember("decodeCell", members.cells, "cells")
+  local cellsBytes = readMember(archive, members.cells, "cells", alias, dependencies)
+  assert(type(cellsBytes) == "string", "cell bank members read as bytes")
+  local cellsMapping, cellsMappingErr = G2dDecoder.decodeCellMapping(cellsBytes, { label = "bug-contest-swap:cells" })
+  if cellsMapping == nil then
+    sourceError("cell bank mapping is unreadable: " .. tostring(cellsMappingErr and cellsMappingErr.message), {
+      role = "cells",
+    })
+  end
+  if cellsMapping ~= BugContestSwapSources.archive.cellMapping then
+    sourceError("declared cell mapping disagrees with the cell bank header", {
+      role = "cells",
+      declared = BugContestSwapSources.archive.cellMapping,
+      decoded = cellsMapping,
+    })
+  end
+  local cells = decode("decodeCell", cellsBytes, "cells")
   local animation = decodeMember("decodeAnimation", members.animation, "animation")
 
   -- The overlay's font palette (LoadFontPal0, graphic_font member 7)

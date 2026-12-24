@@ -38,11 +38,13 @@ BugContestSwapSources.archive = {
   -- top 256x192.
   visibleHeight = 192,
   -- Sprite sequences: 0 is the panel frame, 1 the choice cursor under
-  -- palette override bank 1. Cells select numeric OBJ mapping zero.
+  -- palette override bank 1. The cell bank header selects OBJ mapping
+  -- 1 (tile indices count in 64-byte units); the compiler refuses a
+  -- declaration that disagrees with the decoded bank header.
   panelSequenceId = 0,
   cursorSequenceId = 1,
   cursorPaletteBank = 1,
-  cellMapping = 0,
+  cellMapping = 1,
 }
 
 -- Health-bar tiles on the panel-window character set (DrawHpBar): six
