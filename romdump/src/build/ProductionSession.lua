@@ -87,7 +87,7 @@ end
 ---@field key string root dedupe key
 ---@field urgency string strongest urgency enrolled for this root
 ---@field tickets userdata[] native tickets submitted for this root, dropped as they settle
----@field submittedJobs table<string, boolean> native-submitted job keys for this root
+---@field submittedJobs table<string, table<string, unknown>> native-submitted job refs by key for this root
 ---@field rootTicket userdata? ticket carrying this root, once submitted
 ---@field done boolean root fact committed and adopted
 ---@field failure table<string, unknown>|string|nil causal failure, retained for dependents
@@ -166,6 +166,40 @@ function ProductionSession:_rootState(ref)
   return state
 end
 
+-- Promote every job this root already submitted to the native
+-- session at a stronger urgency. Native promotion expands the
+-- dependency closure of each promoted root, so prerequisite jobs
+-- submitted under this root (or reachable through its definition)
+-- escalate without resubmission. Failure surfaces to the caller
+-- instead of latching a stronger Lua rank that never took effect.
+---@param state ProductionSessionRootState
+---@param urgency string
+---@return boolean promoted
+---@return string? cause
+function ProductionSession:_promoteSubmitted(state, urgency)
+  local roots = {}
+  local seenRefs = {}
+  for key, ref in pairs(state.submittedJobs) do
+    if type(ref) == "table" and not seenRefs[key] then
+      seenRefs[key] = true
+      roots[#roots + 1] = copyRef(ref)
+    end
+  end
+  if state.rootTicket ~= nil and not seenRefs[state.key] then
+    roots[#roots + 1] = copyRef(state.ref)
+  end
+  if #roots == 0 then
+    return true, nil
+  end
+  local ok, cause = pcall(function()
+    return self.session:request({ roots = roots, jobs = {} }, urgency)
+  end)
+  if not ok then
+    return false, tostring(cause)
+  end
+  return true, nil
+end
+
 -- Admit one semantic root through the single continuation. Returns
 -- "submitted" once the root's own job (or its committed fact) is in
 -- flight, "pending" while prerequisites are unresolved or the update
@@ -188,6 +222,11 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
   end
   if URGENCY_RANK[urgency] < URGENCY_RANK[state.urgency] then
     state.urgency = urgency
+    local promoted, cause = self:_promoteSubmitted(state, urgency)
+    if not promoted then
+      state.failure = cause
+      return "failed"
+    end
   end
   if state.rootTicket ~= nil then
     return "submitted"
@@ -331,7 +370,7 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
       and not depCommitted(jobRef)
       and not state.submittedJobs[jobKey]
     then
-      state.submittedJobs[jobKey] = true
+      state.submittedJobs[jobKey] = copyRef(jobRef)
       submitJobs[#submitJobs + 1] = job
       submitRoots[#submitRoots + 1] = copyRef(jobRef)
       if jobKey == state.key then
@@ -867,6 +906,21 @@ function ProductionSession:requestLogical(mapId, urgency)
   if existing ~= nil then
     if URGENCY_RANK[urgency] < URGENCY_RANK[existing.urgency] then
       existing.urgency = urgency
+      -- Propagate to every already-enrolled phase/member handle so
+      -- their root continuations promote natively; members enrolled
+      -- later read the upgraded urgency from this handle.
+      local subHandles = {}
+      for _, sub in ipairs(existing.phase1 or {}) do
+        subHandles[#subHandles + 1] = sub
+      end
+      for _, sub in ipairs(existing.memberHandles or {}) do
+        subHandles[#subHandles + 1] = sub
+      end
+      for _, sub in ipairs(subHandles) do
+        if sub ~= nil and sub.kind ~= nil then
+          self:request(sub.kind, sub.selector, urgency)
+        end
+      end
     end
     return existing
   end
@@ -899,7 +953,12 @@ function ProductionSession:requestField(mapId, urgency)
   if existing ~= nil then
     if URGENCY_RANK[urgency] < URGENCY_RANK[existing.urgency] then
       existing.urgency = urgency
-      existing.logical.urgency = urgency
+      self:requestLogical(mapId, urgency)
+      for _, sub in ipairs(existing.handles) do
+        if sub ~= nil and sub.kind ~= nil then
+          self:request(sub.kind, sub.selector, urgency)
+        end
+      end
     end
     return existing
   end
@@ -982,10 +1041,12 @@ function ProductionSession:request(kind, key, urgency)
             local state = self._roots ~= nil and self._roots[refKeyOf(root)] or nil
             if state ~= nil and not state.done and state.failure == nil then
               state.urgency = urgency
-              if state.rootTicket ~= nil or #state.tickets > 0 then
-                pcall(function()
-                  self.session:request({ roots = { copyRef(root) }, jobs = {} }, urgency)
-                end)
+              local promoted, cause = self:_promoteSubmitted(state, urgency)
+              if not promoted then
+                state.failure = cause
+                if existing.failure == nil then
+                  existing.failure = cause
+                end
               end
             end
           end

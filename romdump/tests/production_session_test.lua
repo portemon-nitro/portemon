@@ -597,6 +597,56 @@ function T.restored_nested_bundle_satisfies_outer_root_without_leaf_adoption()
   Assert.equal(coordinator:observe(handle).state, "ready", "the outer root settles ready against the restored bundle")
 end
 
+function T.required_demand_promotes_a_sweep_submitted_root()
+  local coordinator, session = fakeCoordinator({
+    nextSweep = function(_)
+      return { family = "fam", selector = { n = 1 } }, "pending"
+    end,
+  })
+  coordinator:enableSweep()
+  coordinator:update(1000, false)
+  local sweepSubmissions = #session.submitted
+  Assert.isTrue(sweepSubmissions > 0, "the sweep submitted the root at sweep urgency")
+  local handle = coordinator:request("fam", { n = 1 }, "required")
+  Assert.notNil(handle, "foreground demand registers against the swept root")
+  coordinator:update(1001, false)
+  local promoted = false
+  for _, submission in ipairs(session.submitted) do
+    if submission.urgency == "required" and #submission.plan.jobs == 0 then
+      for _, root in ipairs(submission.plan.roots) do
+        if root.family == "fam" then
+          promoted = true
+        end
+      end
+    end
+  end
+  Assert.isTrue(promoted, "the new required handle promotes the sweep-submitted root natively")
+end
+
+function T.composite_upgrade_propagates_to_member_and_phase_handles()
+  local coordinator, session = fakeCoordinator()
+  local logical = coordinator:requestLogical(5, "sweep")
+  coordinator:update(1000, false)
+  local mapData = coordinator._requests["map-data|mapId=5"]
+  Assert.notNil(mapData, "logical expansion enrolled its map-data phase handle")
+  Assert.equal(mapData.urgency, "sweep", "phase handles start at the composite urgency")
+  coordinator:requestLogical(5, "required")
+  Assert.equal(logical.urgency, "required", "the composite itself upgrades")
+  Assert.equal(mapData.urgency, "required", "the upgrade propagates to already-enrolled phase handles")
+  coordinator.plan.adopted["source-plan"] = {
+    mapCells = { { mapId = 7, cells = { { matrixMemberId = 3, index = 0 } } } },
+    audioSequences = {},
+  }
+  local field = coordinator:requestField(7, "sweep")
+  local cell = field.handles[#field.handles]
+  coordinator:requestField(7, "required")
+  Assert.equal(field.logical.urgency, "required", "a field upgrade propagates to its logical closure")
+  if cell ~= nil and cell.kind == "field-cell" then
+    Assert.equal(cell.urgency, "required", "a field upgrade propagates to cell handles")
+  end
+  Assert.isTrue(session ~= nil, "fake session present")
+end
+
 function T.sweep_root_with_prerequisites_settles_its_finalizer()
   local coordinator, session, plan = fakeCoordinator()
   local swept = false
