@@ -882,4 +882,78 @@ function T.complete_only_sweep_enrolls_discovery_and_settles_its_failure()
   Assert.notNil(failing:sweepFailure(), "a discovery failure settles the complete sweep with its cause")
 end
 
+-- A sweep root leaves the buffer once submitted; its later ticket
+-- failure must still settle the sweep with its cause instead of
+-- leaving the complete gate waiting on stale scope state.
+function T.sweep_root_failure_after_submission_settles_the_sweep_with_its_cause()
+  local coordinator, session = fakeCoordinator()
+  local swept = false
+  coordinator.plan.nextSweep = function(_)
+    if swept then
+      return nil, "done"
+    end
+    swept = true
+    return { family = "sweepfam", selector = {} }, "pending"
+  end
+  coordinator:enableSweep()
+  coordinator:update(1000, false)
+  Assert.equal(#session.submitted, 1, "the sweep root submitted and left the buffer")
+  Assert.equal(#coordinator._sweepBuffer, 0, "the submitted root is no longer buffered")
+  Assert.isNil(coordinator:sweepFailure(), "no sweep failure while the root is in flight")
+  session.failedFamilies.sweepfam = true
+  coordinator:update(1001, false)
+  Assert.notNil(coordinator:sweepFailure(), "the submitted root's failure settles the sweep")
+  Assert.isTrue(
+    failureText({ error = coordinator:sweepFailure() }):find("prerequisite boom", 1, true) ~= nil,
+    "the sweep failure carries the causal ticket error"
+  )
+end
+
+-- Settled roots retain no metadata payload: the ticket's projection
+-- is dropped at settlement, and explicit observation fetches the
+-- metadata from the committed owner (cold and warm paths alike).
+function T.settled_roots_drop_metadata_until_explicit_observation()
+  local coordinator, session, plan = fakeCoordinator()
+  session.readyFamilies.fam = true
+  plan.adoptResult = function(_, _)
+    return true
+  end
+  local ticketMetadata = { coverage = 999, blob = string.rep("x", 100) }
+  session.observe = function(_, _)
+    return { state = "ready", metadata = ticketMetadata }
+  end
+  local handle = coordinator:request("fam", { n = 5 }, "required")
+  coordinator:update(1000, false)
+  coordinator:update(1001, false)
+  -- The committed owner now answers the lookup the cold ticket path
+  -- never retained; explicit observation must fetch from it.
+  session.lookupState = "ready"
+  session.lookupMetadata = { coverage = 7 }
+  local state
+  for _, rootState in pairs(coordinator._roots) do
+    state = rootState
+  end
+  Assert.isTrue(state ~= nil and state.done, "the root settles done")
+  Assert.isNil(state.metadata, "the settled root retains no metadata payload")
+  local observation = coordinator:observe(handle)
+  Assert.equal(observation.state, "ready")
+  Assert.equal(
+    observation.metadata and observation.metadata.coverage,
+    7,
+    "explicit observation fetches metadata from the committed owner"
+  )
+  -- Warm parity: a root already committed (no ticket metadata at
+  -- all) observes the same committed metadata.
+  plan._committed.fam = true
+  local warm = coordinator:request("fam", { n = 9 }, "required")
+  coordinator:update(1002, false)
+  local warmObservation = coordinator:observe(warm)
+  Assert.equal(warmObservation.state, "ready", "the warm committed root reads ready")
+  Assert.equal(
+    warmObservation.metadata and warmObservation.metadata.coverage,
+    7,
+    "warm observation returns the same committed metadata"
+  )
+end
+
 return { tests = T }

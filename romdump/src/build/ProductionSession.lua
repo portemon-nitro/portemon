@@ -91,7 +91,7 @@ end
 ---@field rootTicket userdata? ticket carrying this root, once submitted
 ---@field done boolean root fact committed and adopted
 ---@field failure table<string, unknown>|string|nil causal failure, retained for dependents
----@field metadata table<string, unknown>? root ticket metadata once ready
+---@field metadata table<string, unknown>? never retained at rest; committed metadata is fetched on explicit observation
 ---@field _attemptedSettled integer?
 ---@field _attemptedAt number?
 
@@ -174,14 +174,17 @@ end
 
 -- Retire a settled root from the active polling set and release its
 -- sweep in-flight slot. Settled roots keep only their minimal
--- terminal state (done/failure plus any metadata a live consumer
--- has not yet read); native tickets are dropped so their records
--- are freed unless an outside holder owns them.
+-- terminal state (done/failure): the ticket's metadata projection
+-- is dropped here, and explicit observation fetches the committed
+-- metadata from the native owner instead. Native tickets are
+-- dropped so their records are freed unless an outside holder
+-- owns them.
 ---@param state ProductionSessionRootState
 function ProductionSession:_deactivateRoot(state)
   state.rootTicket = nil
   state.tickets = {}
   state.submittedJobs = {}
+  state.metadata = nil
   if self._activeRoots ~= nil then
     self._activeRoots[state.key] = nil
   end
@@ -546,12 +549,16 @@ function ProductionSession:_pollRoots()
         local observation = self.session:observe(ticket)
         if observation.state == "failed" or observation.state == "cancelled" then
           state.failure = observation.error or ("production root " .. state.ref.family .. " failed")
+          if self._sweepInFlight ~= nil and self._sweepInFlight[state.key] and self._sweepFailure == nil then
+            -- The root left the sweep buffer at submission; its
+            -- failure still settles the sweep with its cause.
+            self._sweepFailure = state.failure
+          end
           self:_deactivateRoot(state)
           self._settledCount = (self._settledCount or 0) + 1
           break
         elseif observation.state == "ready" then
           if ticket == state.rootTicket then
-            state.metadata = observation.metadata
             state.done = true
             self:_deactivateRoot(state)
             self:_adopt(state.ref)
@@ -1247,6 +1254,21 @@ function ProductionSession:request(kind, key, urgency)
   return handle
 end
 
+-- Fetch one committed root's metadata from the native owner on
+-- explicit observation; settled roots retain no projection.
+---@param ref table<string, unknown>
+---@return table<string, unknown>?
+function ProductionSession:_committedMetadata(ref)
+  if self.session == nil or type(self.session.lookup) ~= "function" then
+    return nil
+  end
+  local lookup = self.session:lookup(ref)
+  if lookup == nil or lookup.state ~= "ready" then
+    return nil
+  end
+  return lookup.metadata
+end
+
 ---@param handle ProductionSessionRequest
 ---@return table<string, unknown> observation { state, error?, metadata? }
 function ProductionSession:observe(handle)
@@ -1284,7 +1306,7 @@ function ProductionSession:observe(handle)
       return { state = "pending" }
     end
     if metadata == nil then
-      metadata = state.metadata
+      metadata = self:_committedMetadata(ref)
     end
   end
   handle._ready = true

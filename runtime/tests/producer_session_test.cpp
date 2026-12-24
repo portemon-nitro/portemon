@@ -110,6 +110,19 @@ struct SessionTestAccess final {
         std::lock_guard lock(session.mutex_);
         return session.early_source_completion_.has_value();
     }
+
+    static std::size_t store_clone_count(Session& session) { return session.store_.clone_count_; }
+
+    static std::size_t scope_root_visits(Session& session) { return session.scope_root_visits_; }
+
+    static std::optional<Urgency> queued_urgency(Session& session, const JobRef& ref) {
+        return session.scheduler_.queued_urgency(ref);
+    }
+
+    static std::shared_ptr<const storage::GenerationStore::State> store_state(Session& session) {
+        std::lock_guard lock(session.mutex_);
+        return session.store_.working_owner();
+    }
 };
 
 } // namespace portemon::runtime::producer
@@ -1881,6 +1894,311 @@ void early_open_completion_retirement_tests() {
     }
 }
 
+// Sealing a scope over an undefined root, failing an unrelated leaf,
+// then late-registering the root against that leaf must fail the
+// scope with the same cause the new ticket immediately reports.
+void late_scope_root_against_failed_leaf_tests() {
+    auto host = std::make_shared<RecordingHostIo>();
+    producer::Producer producer(host);
+    producer::Profile profile;
+    profile.version_id = "scope-late-root";
+    profile.rom_sha1 = std::string(40, 'b');
+    profile.lua_digest = "d" + std::string(64, 'a');
+    profile.asset_contract =
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+    profile.families = {
+        producer::Family{"scope.leaf",
+                         producer::ScriptSummaryOperation{
+                             producer::FileOutput{"data/generated/script/active/index.lua"},
+                             producer::FileOutput{"data/generated/script/active/coverage.md"}},
+                         producer::JobSize::normal},
+        producer::Family{
+            "scope.root",
+            producer::EmitBytes{source_buffer(std::as_bytes(std::span("root", std::size_t{4}))),
+                                producer::FileOutput{"data/generated/scope/root.bin"}},
+            producer::JobSize::normal}};
+    auto selected = producer.select(std::move(profile), std::nullopt, producer::Mode::interactive,
+                                    producer::Restore{});
+    PORTEMON_CHECK(selected);
+    if (!selected) {
+        static_cast<void>(producer.shutdown());
+        return;
+    }
+    auto session = std::move(selected).value();
+    await_hydrated(*session);
+    const producer::JobRef leaf{"scope.leaf", ""};
+    const producer::JobRef root{"scope.root", ""};
+    producer::ScopePlan scopes;
+    scopes.milestones = {producer::ScopeRoots{"milestone", {root}}};
+    scopes.complete = {root};
+    PORTEMON_CHECK(session->seal_scopes(std::move(scopes)));
+    PORTEMON_CHECK(session->status().scopes.complete == "pending");
+    auto leaf_ticket =
+        session->request(producer::RequestPlan{{leaf}, {producer::JobDefinition{leaf, {}}}},
+                         producer::Urgency::required);
+    PORTEMON_CHECK(leaf_ticket);
+    if (!leaf_ticket) {
+        static_cast<void>(producer.shutdown());
+        return;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    auto leaf_observation = session->observe(leaf_ticket.value());
+    while (leaf_observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        leaf_observation = session->observe(leaf_ticket.value());
+    }
+    PORTEMON_CHECK(leaf_observation.state == "failed");
+    PORTEMON_CHECK(session->status().scopes.complete == "pending");
+    auto root_ticket =
+        session->request(producer::RequestPlan{{root}, {producer::JobDefinition{root, {leaf}}}},
+                         producer::Urgency::required);
+    PORTEMON_CHECK(root_ticket);
+    if (root_ticket) {
+        const auto observation = session->observe(root_ticket.value());
+        PORTEMON_CHECK(observation.state == "failed");
+        PORTEMON_CHECK(observation.error.has_value());
+    }
+    const auto status = session->status();
+    PORTEMON_CHECK(status.scopes.complete == "failed");
+    PORTEMON_CHECK(status.scopes.milestones.size() == 1);
+    if (status.scopes.milestones.size() == 1)
+        PORTEMON_CHECK(status.scopes.milestones[0].state == "failed");
+    PORTEMON_CHECK(producer.shutdown());
+}
+
+// Sequential independent commits must not clone the committed
+// index or rescan the sealed scope per job: transient dependency
+// resolution and reader access freeze nothing, so the clone count
+// and scope-root visits stay at zero while N doubles.
+void scope_and_store_scaling_tests() {
+    const auto run_count = [](std::size_t roots) {
+        auto host = std::make_shared<RecordingHostIo>();
+        producer::Producer producer(host);
+        producer::Profile profile;
+        profile.version_id = "scale-" + std::to_string(roots);
+        profile.rom_sha1 = std::string(40, 'c');
+        profile.lua_digest = "d" + std::string(64, 'b');
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        std::vector<producer::JobRef> refs;
+        for (std::size_t index = 0; index < roots; ++index) {
+            const std::string family = "scale.f" + std::to_string(index);
+            profile.families.push_back(producer::Family{
+                family,
+                producer::EmitBytes{
+                    source_buffer(std::as_bytes(std::span("x", std::size_t{1}))),
+                    producer::FileOutput{"data/generated/scale/" + std::to_string(index) + ".bin"}},
+                producer::JobSize::normal});
+            refs.push_back(producer::JobRef{family, ""});
+        }
+        auto selected = producer.select(std::move(profile), std::nullopt,
+                                        producer::Mode::interactive, producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (!selected) {
+            static_cast<void>(producer.shutdown());
+            return;
+        }
+        auto session = std::move(selected).value();
+        await_hydrated(*session);
+        producer::ScopePlan scopes;
+        scopes.complete = refs;
+        PORTEMON_CHECK(session->seal_scopes(std::move(scopes)));
+        PORTEMON_CHECK(producer::SessionTestAccess::scope_root_visits(*session) == 0);
+        auto initial_state = producer::SessionTestAccess::store_state(*session);
+        for (std::size_t index = 0; index < roots; ++index) {
+            const producer::JobRef& ref = refs[index];
+            auto ticket =
+                session->request(producer::RequestPlan{{ref}, {producer::JobDefinition{ref, {}}}},
+                                 producer::Urgency::required);
+            PORTEMON_CHECK(ticket);
+            if (!ticket)
+                break;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            auto observation = session->observe(ticket.value());
+            while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                observation = session->observe(ticket.value());
+            }
+            PORTEMON_CHECK(observation.state == "ready");
+            if (index + 1 == roots / 2) {
+                auto handle = session->store();
+                PORTEMON_CHECK(handle != nullptr);
+                if (handle) {
+                    PORTEMON_CHECK(handle->resolve_asset("data/generated/scale/0.bin").has_value());
+                    PORTEMON_CHECK(handle->paths("data/generated/scale").size() == roots / 2);
+                    PORTEMON_CHECK(handle->exists("data/generated/scale/0.bin", "file"));
+                }
+            }
+        }
+        PORTEMON_CHECK(session->status().scopes.complete == "ready");
+        PORTEMON_CHECK(producer::SessionTestAccess::store_clone_count(*session) == 0);
+        PORTEMON_CHECK(producer::SessionTestAccess::scope_root_visits(*session) == 0);
+        PORTEMON_CHECK(producer::SessionTestAccess::store_state(*session) == initial_state);
+        PORTEMON_CHECK(producer.shutdown());
+    };
+    run_count(24);
+    run_count(48);
+}
+
+// A rejected request that promoted existing jobs before its own
+// publication failed must undo those promotions: the dependent
+// stays at its original urgency and a clean retry promotes it.
+void promotion_rollback_allocation_tests() {
+    bool saw_injected = false;
+    bool saw_rollback_case = false;
+    for (std::size_t allocation = 0; allocation < 160; ++allocation) {
+        auto host = std::make_shared<RecordingHostIo>();
+        producer::Producer producer(host);
+        producer::Profile profile;
+        profile.version_id = "promotion-rollback";
+        profile.rom_sha1 = std::string(40, 'd');
+        profile.lua_digest = "d" + std::string(64, 'c');
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        std::vector<producer::JobDefinition> definitions;
+        std::vector<producer::JobRef> leaves;
+        for (std::size_t index = 0; index < 40; ++index) {
+            const std::string family = "rollback.leaf" + std::to_string(index);
+            profile.families.push_back(producer::Family{
+                family,
+                producer::EmitBytes{source_buffer(std::as_bytes(std::span("x", std::size_t{1}))),
+                                    producer::FileOutput{"data/generated/rollback/" +
+                                                         std::to_string(index) + ".bin"}},
+                producer::JobSize::normal});
+            leaves.push_back(producer::JobRef{family, ""});
+        }
+        const producer::JobRef dependent{"rollback.dep", ""};
+        const producer::JobRef extra{"rollback.extra", ""};
+        profile.families.push_back(producer::Family{
+            "rollback.dep",
+            producer::EmitBytes{source_buffer(std::as_bytes(std::span("dep", std::size_t{3}))),
+                                producer::FileOutput{"data/generated/rollback/dep.bin"}},
+            producer::JobSize::normal});
+        profile.families.push_back(producer::Family{
+            "rollback.extra",
+            producer::EmitBytes{source_buffer(std::as_bytes(std::span("extra", std::size_t{5}))),
+                                producer::FileOutput{"data/generated/rollback/extra.bin"}},
+            producer::JobSize::normal});
+        for (const producer::JobRef& leaf : leaves)
+            definitions.push_back(producer::JobDefinition{leaf, {}});
+        definitions.push_back(producer::JobDefinition{dependent, leaves});
+        auto selected = producer.select(std::move(profile), std::nullopt,
+                                        producer::Mode::interactive, producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (!selected) {
+            static_cast<void>(producer.shutdown());
+            return;
+        }
+        auto session = std::move(selected).value();
+        await_hydrated(*session);
+        auto first = session->request(producer::RequestPlan{{dependent}, definitions},
+                                      producer::Urgency::sweep);
+        PORTEMON_CHECK(first);
+        if (!first) {
+            static_cast<void>(producer.shutdown());
+            return;
+        }
+        const producer::RequestPlan promotion_plan{{dependent},
+                                                   {producer::JobDefinition{extra, {}}}};
+        tests::AllocationFailureSeam::fail_after(allocation);
+        auto ticket =
+            Result<producer::Ticket>::failure(Error{ErrorCode::allocation_failed, "injected"});
+        bool threw = false;
+        try {
+            ticket = session->request(promotion_plan, producer::Urgency::required);
+        } catch (const std::bad_alloc&) {
+            threw = true;
+        }
+        const bool injected = tests::AllocationFailureSeam::triggered();
+        tests::AllocationFailureSeam::disable();
+        saw_injected = saw_injected || injected;
+        if (!ticket) {
+            PORTEMON_CHECK(injected || threw);
+            // The dependent cannot have run yet: its forty leaves are
+            // admitted two at a time, so it is still queued here.
+            if (const auto urgency =
+                    producer::SessionTestAccess::queued_urgency(*session, dependent)) {
+                saw_rollback_case = true;
+                PORTEMON_CHECK(*urgency == producer::Urgency::sweep);
+            }
+            ticket = session->request(promotion_plan, producer::Urgency::required);
+            PORTEMON_CHECK(ticket);
+        }
+        if (ticket) {
+            if (const auto urgency =
+                    producer::SessionTestAccess::queued_urgency(*session, dependent))
+                PORTEMON_CHECK(*urgency == producer::Urgency::required);
+        }
+        PORTEMON_CHECK(session->retire());
+        PORTEMON_CHECK(producer.shutdown());
+        PORTEMON_CHECK(host->close_count == 1);
+    }
+    PORTEMON_CHECK(saw_injected);
+    PORTEMON_CHECK(saw_rollback_case);
+}
+
+// Releasing the resident store during retirement must be
+// allocation-free and idempotent: under an active allocation
+// failpoint the barrier still settles and the store still empties.
+void retired_store_release_allocation_free_tests() {
+    auto host = std::make_shared<RecordingHostIo>();
+    producer::Producer producer(host);
+    producer::Profile profile;
+    profile.version_id = "retire-release";
+    profile.rom_sha1 = std::string(40, 'e');
+    profile.lua_digest = "d" + std::string(64, 'd');
+    profile.asset_contract =
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+    profile.families = {producer::Family{
+        "release.root",
+        producer::EmitBytes{source_buffer(std::as_bytes(std::span("held", std::size_t{4}))),
+                            producer::FileOutput{"data/generated/release/root.bin"}},
+        producer::JobSize::normal}};
+    auto selected = producer.select(std::move(profile), std::nullopt, producer::Mode::interactive,
+                                    producer::Restore{});
+    PORTEMON_CHECK(selected);
+    if (!selected) {
+        static_cast<void>(producer.shutdown());
+        return;
+    }
+    auto session = std::move(selected).value();
+    await_hydrated(*session);
+    const producer::JobRef root{"release.root", ""};
+    auto ticket =
+        session->request(producer::RequestPlan{{root}, {producer::JobDefinition{root, {}}}},
+                         producer::Urgency::required);
+    PORTEMON_CHECK(ticket);
+    if (ticket) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        auto observation = session->observe(ticket.value());
+        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            observation = session->observe(ticket.value());
+        }
+        PORTEMON_CHECK(observation.state == "ready");
+    }
+    PORTEMON_CHECK(session->statistics().committed_jobs == 1);
+    producer::SessionTestAccess::source_task_started(*session);
+    auto barrier = session->retire();
+    PORTEMON_CHECK(barrier);
+    if (!barrier) {
+        static_cast<void>(producer.shutdown());
+        return;
+    }
+    tests::AllocationFailureSeam::fail_after(0);
+    PORTEMON_CHECK(session->barrier_status(barrier.value()).state == "pending");
+    producer::SessionTestAccess::source_task_finished(*session);
+    tests::AllocationFailureSeam::fail_after(0);
+    const std::string ready = session->barrier_status(barrier.value()).state;
+    const std::string ready_again = session->barrier_status(barrier.value()).state;
+    tests::AllocationFailureSeam::disable();
+    PORTEMON_CHECK(ready == "ready");
+    PORTEMON_CHECK(ready_again == "ready");
+    PORTEMON_CHECK(session->statistics().committed_jobs == 0);
+    PORTEMON_CHECK(session->statistics().resident_packed_bytes == 0);
+    PORTEMON_CHECK(producer.shutdown());
+}
+
 producer::SnapshotStatus await_snapshot_state(producer::Session& session,
                                               producer::SnapshotState expected) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -2862,6 +3180,10 @@ void producer_session_tests() {
     source_permit_waits_for_retired_physical_users();
     retired_settlement_outlives_public_handles_tests();
     early_open_completion_retirement_tests();
+    late_scope_root_against_failed_leaf_tests();
+    scope_and_store_scaling_tests();
+    promotion_rollback_allocation_tests();
+    retired_store_release_allocation_free_tests();
     source_cancellation_keeps_admission_until_the_read_lease_closes();
     managed_stage_cancellation_waits_for_ordered_physical_cleanup();
 

@@ -8,6 +8,7 @@ namespace portemon::runtime::tests {
 namespace {
 
 thread_local std::size_t remaining_allocations = static_cast<std::size_t>(-1);
+thread_local std::size_t failures_remaining = 0;
 thread_local bool failure_triggered = false;
 
 void release_allocation(void* memory) noexcept {
@@ -21,13 +22,21 @@ void AllocationFailureSeam::fail_after(std::size_t successful_allocations) noexc
     failure_triggered = false;
 }
 
+void AllocationFailureSeam::fail_next(std::size_t count) noexcept { failures_remaining = count; }
+
 void AllocationFailureSeam::disable() noexcept {
     remaining_allocations = static_cast<std::size_t>(-1);
+    failures_remaining = 0;
 }
 
 bool AllocationFailureSeam::triggered() noexcept { return failure_triggered; }
 
 bool allocation_failure_requested() noexcept {
+    if (failures_remaining != 0) {
+        --failures_remaining;
+        failure_triggered = true;
+        return true;
+    }
     if (remaining_allocations == static_cast<std::size_t>(-1)) {
         return false;
     }

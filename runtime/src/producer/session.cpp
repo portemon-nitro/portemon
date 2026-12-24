@@ -28,6 +28,38 @@ Error copy_error_or_allocation_failure(const Error& error) noexcept {
     }
 }
 
+// Staged incremental scope accounting, built before the scopes are
+// installed under the session lock: group indices follow the
+// milestone order with the complete group last, and remaining counts
+// exclude roots already committed at seal time.
+struct ScopeTrackerBuild final {
+    std::map<JobRef, std::vector<std::size_t>> root_groups;
+    std::vector<std::size_t> remaining;
+    std::vector<char> failed;
+};
+
+template <typename HasFact>
+ScopeTrackerBuild
+build_scope_tracker(const std::vector<std::pair<std::string, std::vector<JobRef>>>& milestones,
+                    const std::vector<JobRef>& complete, HasFact has_fact) {
+    ScopeTrackerBuild build;
+    build.remaining.reserve(milestones.size() + 1);
+    build.failed.assign(milestones.size() + 1, 0);
+    const auto account = [&build, &has_fact](const std::vector<JobRef>& roots, std::size_t group) {
+        std::size_t remaining = 0;
+        for (const JobRef& root : roots) {
+            build.root_groups[root].push_back(group);
+            if (!has_fact(root))
+                ++remaining;
+        }
+        build.remaining.push_back(remaining);
+    };
+    for (std::size_t index = 0; index < milestones.size(); ++index)
+        account(milestones[index].second, index);
+    account(complete, milestones.size());
+    return build;
+}
+
 // Inverse of the bridge's generic canonical selector encoding
 // (length-framed, typed: t{ s<len>:key=value... }, i<digits>;, s<len>:bytes;,
 // b0;/b1;, d<bits>;). Selector shapes no operation-specific legacy key
@@ -743,6 +775,7 @@ void Session::process_completion(IoCompletion completion) noexcept {
         std::vector<MilestoneStatus> prepared_statuses;
         std::shared_ptr<const ScopePlan> prepared_scopes;
         std::shared_ptr<const std::string> prepared_first_play;
+        std::optional<ScopeTrackerBuild> prepared_tracker;
         if (candidate && candidate->scopes) {
             ScopePlan scopes;
             prepared_milestones.reserve(candidate->scopes->milestones.size());
@@ -751,6 +784,11 @@ void Session::process_completion(IoCompletion completion) noexcept {
                 prepared_milestones.push_back(ScopeRoots{name, roots});
                 prepared_statuses.push_back(MilestoneStatus{name, "pending", std::nullopt});
             }
+            prepared_tracker =
+                build_scope_tracker(candidate->scopes->milestones, candidate->scopes->complete,
+                                    [&candidate](const JobRef& ref) {
+                                        return candidate->store.lookup(ref) != nullptr;
+                                    });
             scopes.milestones = std::move(prepared_milestones);
             scopes.complete = std::move(candidate->scopes->complete);
             prepared_scopes = std::make_shared<const ScopePlan>(std::move(scopes));
@@ -799,6 +837,14 @@ void Session::process_completion(IoCompletion completion) noexcept {
                     scopes_owner_ = std::move(prepared_scopes);
                     scope_status_.milestones = std::move(prepared_statuses);
                     first_play_owner_ = std::move(prepared_first_play);
+                    if (prepared_tracker) {
+                        scope_root_groups_ = std::move(prepared_tracker->root_groups);
+                        scope_group_remaining_ = std::move(prepared_tracker->remaining);
+                        scope_group_failed_ = std::move(prepared_tracker->failed);
+                        scope_tracker_ready_ = true;
+                        scope_definition_dirty_ = true;
+                        scope_scan_failures_ = 0;
+                    }
                     update_scope_status(lock);
                     if (first_play_owner_ != nullptr) {
                         const auto recorded = std::find_if(
@@ -1596,6 +1642,11 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
         // mutex_ is always retractable even if recording its JobRef
         // copy would have thrown after insertion.
         std::vector<std::size_t> inserted_definitions;
+        // Prior urgencies of existing jobs this request promotes,
+        // captured after enqueue and before promote: if any later
+        // publication step fails, the catch restores them so a
+        // rejected request never changes another job's priority.
+        std::vector<std::pair<JobRef, Urgency>> prior_promotions;
         // The observation record is created before any admission
         // mutation; the issued ticket will own it outright and the
         // session keeps only a weak pending reference.
@@ -1606,8 +1657,15 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             auto admitted = scheduler_.enqueue(std::move(scheduled));
             if (!admitted)
                 return Result<Ticket>::failure(admitted.error());
+            prior_promotions.reserve(promotion.size());
+            for (const JobRef& ref : promotion) {
+                if (const auto prior = scheduler_.queued_urgency(ref);
+                    prior.has_value() && urgency > *prior)
+                    prior_promotions.emplace_back(ref, *prior);
+            }
             auto promoted = scheduler_.promote(promotion, urgency);
             if (!promoted) {
+                scheduler_.restore_urgencies(prior_promotions);
                 scheduler_.retract(scheduled_refs);
                 return Result<Ticket>::failure(promoted.error());
             }
@@ -1622,8 +1680,11 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
                 ticket_roots_.emplace(id, plan.roots);
                 pending_observations_.emplace(id, ticket_record);
             }
+            if (!inserted_definitions.empty())
+                scope_definition_dirty_ = true;
             ++next_ticket_;
         } catch (const std::bad_alloc&) {
+            scheduler_.restore_urgencies(prior_promotions);
             scheduler_.retract(scheduled_refs);
             std::lock_guard lock(mutex_);
             for (const std::size_t index : inserted_definitions)
@@ -1631,6 +1692,14 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             ticket_roots_.erase(id);
             pending_observations_.erase(id);
             throw;
+        }
+        {
+            // Publishing definitions can link a sealed root to a
+            // failure recorded before the root was defined; refresh
+            // scope status under the same publication so the native
+            // ticket and scope agree immediately.
+            std::unique_lock lock(mutex_);
+            update_scope_status(lock);
         }
         control_lock.unlock();
         schedule_jobs();
@@ -1702,31 +1771,27 @@ void Session::schedule_jobs() {
             std::shared_ptr<const std::string> version_id = version_id_;
             std::vector<DependencyArtifact> dependency_artifacts;
             std::optional<Error> dependency_error;
-            for (;;) {
-                std::shared_ptr<const storage::GenerationStore::State> basis;
-                {
-                    std::lock_guard lock(mutex_);
-                    basis = store_.state_owner();
-                }
+            {
+                // Transient resolution reads under the session lock
+                // and copies only the owned dependency artifacts out:
+                // it never freezes the whole index, so the next
+                // commit publishes in place instead of cloning it.
+                // Genuinely retained cuts (snapshot flush) still
+                // freeze through GenerationStore::freeze.
+                std::unique_lock lock(mutex_);
+                auto basis = store_.working_owner();
                 auto resolved = resolve_dependency_artifacts(*basis, depends);
                 if (!resolved) {
-                    std::unique_lock lock(mutex_);
-                    if (store_.working_owner() != basis)
-                        continue;
                     dependency_error = resolved.error();
                     auto scheduler_result = Result<PreparedArtifact>::failure(*dependency_error);
                     static_cast<void>(scheduler_.finish(started->ref, std::move(scheduler_result)));
                     terminal_error_ = *dependency_error;
                     update_ticket_states(lock);
-                    break;
+                } else {
+                    dependency_artifacts = std::move(resolved).value();
+                    ++active_job_tasks_;
+                    reserved = true;
                 }
-                std::lock_guard lock(mutex_);
-                if (store_.working_owner() != basis)
-                    continue;
-                dependency_artifacts = std::move(resolved).value();
-                ++active_job_tasks_;
-                reserved = true;
-                break;
             }
             if (dependency_error)
                 continue;
@@ -1844,6 +1909,15 @@ void Session::complete_job(JobRef job, Result<PreparedArtifact> result) {
                          "store changed while artifact was prepared");
                 update_ticket_states(lock);
                 return;
+            }
+            if (scope_tracker_ready_) {
+                const auto groups = scope_root_groups_.find(job);
+                if (groups != scope_root_groups_.end()) {
+                    for (const std::size_t group : groups->second) {
+                        if (scope_group_remaining_[group] != 0)
+                            --scope_group_remaining_[group];
+                    }
+                }
             }
             const auto family =
                 std::find_if(families_.begin(), families_.end(),
@@ -1985,46 +2059,59 @@ const Error* Session::closure_failure_locked(const JobRef& root,
 }
 
 void Session::update_scope_status(std::unique_lock<std::mutex>& lock) noexcept {
-    if (!scope_status_.sealed)
+    if (!scope_status_.sealed || !scope_tracker_ready_)
         return;
     assert(scopes_owner_ != nullptr);
     const auto scopes = scopes_owner_;
-    const std::uint64_t revision = store_.revision();
-    const std::size_t failures = job_failures_.size();
     const bool terminal = terminal_error_.has_value();
-    if (scope_cache_valid_ && scope_cache_revision_ == revision &&
-        scope_cache_failures_ == failures && scope_cache_terminal_ == terminal)
+    const auto apply_states = [this, terminal] {
+        for (std::size_t index = 0; index < scope_status_.milestones.size(); ++index) {
+            scope_status_.milestones[index].state =
+                (terminal || scope_group_failed_[index])
+                    ? "failed"
+                    : (scope_group_remaining_[index] == 0 ? "ready" : "pending");
+        }
+        const std::size_t complete_group = scope_status_.milestones.size();
+        scope_status_.complete =
+            (terminal || scope_group_failed_[complete_group])
+                ? "failed"
+                : (scope_group_remaining_[complete_group] == 0 ? "ready" : "pending");
+    };
+    // Failure flags rescan only when the failure set changed or
+    // definitions published since the last scan: a late definition
+    // can link a sealed root to a failure recorded before the root
+    // had any definition, and no other event changes closure
+    // failure. The commit hot path only derives states from the
+    // maintained remaining/failed counts.
+    const bool needs_scan =
+        !job_failures_.empty() &&
+        (scope_definition_dirty_ || job_failures_.size() != scope_scan_failures_);
+    if (!needs_scan) {
+        apply_states();
         return;
+    }
     lock.unlock();
     try {
         std::map<JobRef, const Error*> closure_memo;
-        const auto state_for = [this,
-                                &closure_memo](const std::vector<JobRef>& roots) -> std::string {
-            if (terminal_error_)
-                return "failed";
+        std::vector<char> failed = scope_group_failed_;
+        const auto scan_group = [this, &closure_memo, &failed](const std::vector<JobRef>& roots,
+                                                               std::size_t group) {
             for (const JobRef& root : roots) {
-                if (closure_failure_locked(root, closure_memo) != nullptr)
-                    return "failed";
+                ++scope_root_visits_;
+                if (closure_failure_locked(root, closure_memo) != nullptr) {
+                    failed[group] = 1;
+                    return;
+                }
             }
-            return std::all_of(
-                       roots.begin(), roots.end(),
-                       [this](const JobRef& root) { return store_.lookup(root) != nullptr; })
-                       ? "ready"
-                       : "pending";
         };
-        std::vector<std::string> states;
-        states.reserve(scopes->milestones.size());
-        for (const ScopeRoots& milestone : scopes->milestones)
-            states.push_back(state_for(milestone.roots));
-        std::string complete = state_for(scopes->complete);
+        for (std::size_t index = 0; index < scopes->milestones.size(); ++index)
+            scan_group(scopes->milestones[index].roots, index);
+        scan_group(scopes->complete, scopes->milestones.size());
         lock.lock();
-        for (std::size_t index = 0; index < states.size(); ++index)
-            scope_status_.milestones[index].state.swap(states[index]);
-        scope_status_.complete.swap(complete);
-        scope_cache_revision_ = revision;
-        scope_cache_failures_ = failures;
-        scope_cache_terminal_ = terminal;
-        scope_cache_valid_ = true;
+        scope_group_failed_.swap(failed);
+        scope_scan_failures_ = job_failures_.size();
+        scope_definition_dirty_ = false;
+        apply_states();
     } catch (const std::bad_alloc&) {
         if (!lock.owns_lock())
             lock.lock();
@@ -2105,6 +2192,7 @@ Result<std::monostate> Session::seal_scopes(ScopePlan scopes) {
             return Result<std::monostate>::failure(std::move(conflict_error));
     }
     std::shared_ptr<const ScopePlan> prepared_scopes;
+    ScopeTrackerBuild prepared_tracker;
     std::vector<MilestoneStatus> statuses;
     try {
         std::set<std::string> names;
@@ -2129,6 +2217,14 @@ Result<std::monostate> Session::seal_scopes(ScopePlan scopes) {
         statuses.reserve(scopes.milestones.size());
         for (const ScopeRoots& milestone : scopes.milestones)
             statuses.push_back(MilestoneStatus{milestone.name, "pending", std::nullopt});
+        std::vector<std::pair<std::string, std::vector<JobRef>>> milestone_roots;
+        milestone_roots.reserve(scopes.milestones.size());
+        for (const ScopeRoots& milestone : scopes.milestones)
+            milestone_roots.emplace_back(milestone.name, milestone.roots);
+        prepared_tracker =
+            build_scope_tracker(milestone_roots, scopes.complete, [this](const JobRef& ref) {
+                return store_.lookup(ref) != nullptr;
+            });
         prepared_scopes = std::make_shared<const ScopePlan>(std::move(scopes));
     } catch (const std::bad_alloc&) {
         return Result<std::monostate>::failure(
@@ -2144,6 +2240,12 @@ Result<std::monostate> Session::seal_scopes(ScopePlan scopes) {
     scopes_owner_ = std::move(prepared_scopes);
     scope_status_.sealed = true;
     scope_status_.milestones = std::move(statuses);
+    scope_root_groups_ = std::move(prepared_tracker.root_groups);
+    scope_group_remaining_ = std::move(prepared_tracker.remaining);
+    scope_group_failed_ = std::move(prepared_tracker.failed);
+    scope_tracker_ready_ = true;
+    scope_definition_dirty_ = true;
+    scope_scan_failures_ = 0;
     update_scope_status(lock);
     ++snapshot_.revision;
     snapshot_.state = SnapshotState::dirty;
@@ -2481,7 +2583,7 @@ Result<Barrier> Session::quiesce() {
 
 void Session::release_resident_store_locked() noexcept {
     if (retired_ && active_source_tasks_ == 0)
-        store_ = storage::GenerationStore{};
+        store_.release();
 }
 
 BarrierStatus Session::barrier_status(const Barrier& barrier) noexcept {

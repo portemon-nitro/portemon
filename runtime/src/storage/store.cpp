@@ -124,6 +124,7 @@ GenerationStore::prepare_commit(producer::PreparedArtifact artifact,
 
         if (basis_frozen) {
             prepared.replacement_ = std::make_shared<State>(*prepared.basis_);
+            ++clone_count_;
             while (!prepared.entries_.empty()) {
                 auto node = prepared.entries_.extract(prepared.entries_.begin());
                 const auto inserted = prepared.replacement_->entries.insert(std::move(node));
@@ -156,6 +157,7 @@ Result<std::monostate> GenerationStore::rebase_commit(PreparedCommit& prepared) 
         return Result<std::monostate>::success();
     try {
         prepared.replacement_ = std::make_shared<State>(*prepared.basis_);
+        ++clone_count_;
         while (!prepared.entries_.empty()) {
             auto node = prepared.entries_.extract(prepared.entries_.begin());
             const auto inserted = prepared.replacement_->entries.insert(std::move(node));
@@ -310,6 +312,11 @@ std::uint64_t GenerationStore::fact_count() const noexcept {
     return static_cast<std::uint64_t>(state_->facts.size());
 }
 
+void GenerationStore::release() noexcept {
+    state_ = empty_state_;
+    state_frozen_ = false;
+}
+
 StoreHandle::StoreHandle(std::shared_ptr<const producer::Session> session, std::string version_id,
                          std::string generation_id, std::shared_ptr<std::atomic<bool>> epoch)
     : session_owner_(std::move(session)), epoch_(std::move(epoch)),
@@ -328,15 +335,17 @@ std::optional<StoreReference> StoreHandle::resolve_asset(const std::string& path
     if (!active() || session_owner_ == nullptr)
         return std::nullopt;
     const auto session = session_owner_;
-    std::shared_ptr<const GenerationStore::State> state;
+    // Copy the entry under the session lock: transient reader access
+    // must not freeze the whole index for the next commit.
+    StoredBlob blob;
     {
         std::lock_guard lock(session->mutex_);
-        state = session->store_.state_owner();
+        const auto state = session->store_.working_owner();
+        const auto entry = state->entries.find(path);
+        if (entry == state->entries.end())
+            return std::nullopt;
+        blob = entry->second.blob;
     }
-    const auto entry = state->entries.find(path);
-    if (entry == state->entries.end())
-        return std::nullopt;
-    StoredBlob blob = entry->second.blob;
     const std::string compressed_digest = codec::sha256_hex(blob.buffer->bytes());
     std::string content_id = generation_id_;
     content_id.push_back('\0');
@@ -350,11 +359,8 @@ std::vector<std::string> StoreHandle::paths(const std::string& prefix) const {
     if (!active() || session_owner_ == nullptr)
         return {};
     const auto session = session_owner_;
-    std::shared_ptr<const GenerationStore::State> state;
-    {
-        std::lock_guard lock(session->mutex_);
-        state = session->store_.state_owner();
-    }
+    std::lock_guard lock(session->mutex_);
+    const auto state = session->store_.working_owner();
     return GenerationStore::paths(*state, prefix);
 }
 
@@ -362,11 +368,8 @@ std::vector<std::string> StoreHandle::get_directory_items(const std::string& pat
     if (!active() || session_owner_ == nullptr)
         return {};
     const auto session = session_owner_;
-    std::shared_ptr<const GenerationStore::State> state;
-    {
-        std::lock_guard lock(session->mutex_);
-        state = session->store_.state_owner();
-    }
+    std::lock_guard lock(session->mutex_);
+    const auto state = session->store_.working_owner();
     std::string prefix = path;
     while (!prefix.empty() && prefix.back() == '/')
         prefix.pop_back();
@@ -389,11 +392,8 @@ bool StoreHandle::exists(const std::string& path, const std::string& expected_ty
     if (!active() || session_owner_ == nullptr)
         return false;
     const auto session = session_owner_;
-    std::shared_ptr<const GenerationStore::State> state;
-    {
-        std::lock_guard lock(session->mutex_);
-        state = session->store_.state_owner();
-    }
+    std::lock_guard lock(session->mutex_);
+    const auto state = session->store_.working_owner();
     if (expected_type == "file")
         return state->entries.contains(path);
     if (expected_type == "directory") {
@@ -410,11 +410,8 @@ std::optional<StoreInfo> StoreHandle::get_info(const std::string& path) const {
     if (!active() || session_owner_ == nullptr)
         return std::nullopt;
     const auto session = session_owner_;
-    std::shared_ptr<const GenerationStore::State> state;
-    {
-        std::lock_guard lock(session->mutex_);
-        state = session->store_.state_owner();
-    }
+    std::lock_guard lock(session->mutex_);
+    const auto state = session->store_.working_owner();
     if (const auto entry = state->entries.find(path); entry != state->entries.end())
         return StoreInfo{"file", entry->second.blob.logical_size};
     std::string prefix = path;

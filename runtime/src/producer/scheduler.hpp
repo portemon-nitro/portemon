@@ -11,6 +11,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace portemon::runtime::producer {
@@ -49,6 +50,13 @@ class Scheduler final {
 
     [[nodiscard]] Result<std::monostate> enqueue(std::vector<ScheduledJob> jobs);
     [[nodiscard]] Result<std::monostate> promote(const std::vector<JobRef>& roots, Urgency urgency);
+    // The queued record's urgency, if the job is still queued.
+    [[nodiscard]] std::optional<Urgency> queued_urgency(const JobRef& ref) const;
+    // Roll back a promotion whose enclosing transaction failed:
+    // records return to their prior urgency (ready entries pushed
+    // at the stronger urgency become stale and are skipped by
+    // admission). Callers restore before admission resumes.
+    void restore_urgencies(const std::vector<std::pair<JobRef, Urgency>>& prior) noexcept;
     // Remove still-queued jobs admitted by a request that later failed
     // to publish: the session's request rollback path retracts exactly
     // the scheduled refs it added. Running jobs are untouched.

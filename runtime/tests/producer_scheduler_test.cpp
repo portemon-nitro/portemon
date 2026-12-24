@@ -490,6 +490,105 @@ void producer_scheduler_tests() {
         }
         PORTEMON_CHECK(saw_fanout_injection);
     }
+
+    // Admission staging: copying the started ref (a long family name
+    // forces a heap allocation) must happen before any queue/state
+    // mutation, so an injected failure leaves the job queued and a
+    // retry admits it cleanly instead of stranding a running attempt.
+    {
+        bool saw_staging_injection = false;
+        for (std::size_t allocation = 0; allocation < 4; ++allocation) {
+            producer::Scheduler candidate;
+            const producer::JobRef staged{"admit.long.family.name.for.staging", ""};
+            PORTEMON_CHECK(candidate.enqueue(std::vector<producer::ScheduledJob>{
+                producer::ScheduledJob{producer::JobDefinition{staged, {}},
+                                       producer::SessionEpoch{8},
+                                       producer::Urgency::required,
+                                       producer::JobSize::normal,
+                                       {}}}));
+            AllocationFailureSeam::fail_after(allocation);
+            std::optional<producer::StartedJob> started;
+            bool threw = false;
+            try {
+                started = candidate.admit(1);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            const bool injected = AllocationFailureSeam::triggered();
+            AllocationFailureSeam::disable();
+            if (!injected) {
+                PORTEMON_CHECK(!threw && started.has_value());
+                if (started)
+                    PORTEMON_CHECK(candidate.finish(staged, completion(staged)));
+                continue;
+            }
+            saw_staging_injection = true;
+            PORTEMON_CHECK(!started.has_value());
+            PORTEMON_CHECK(candidate.statistics().queued == 1);
+            PORTEMON_CHECK(candidate.statistics().running == 0);
+            started = candidate.admit(1);
+            PORTEMON_CHECK(started && started->ref == staged);
+            if (started)
+                PORTEMON_CHECK(candidate.finish(staged, completion(staged)));
+            PORTEMON_CHECK(candidate.statistics().occupied == 0);
+        }
+        PORTEMON_CHECK(saw_staging_injection);
+    }
+
+    // Multiple fanout readiness pushes can each fail under sustained
+    // pressure: recovery must remain available until every missed
+    // job is admitted again, in urgency order.
+    {
+        producer::Scheduler candidate;
+        const producer::JobRef wake_prerequisite{"wake.long.prerequisite.family.name", ""};
+        const producer::JobRef sweep_a{"wake.aaa.sweep.family.name.long", ""};
+        const producer::JobRef sweep_b{"wake.bbb.sweep.family.name.long", ""};
+        const producer::JobRef mid_ref{"wake.mmm.near.family.name.long", ""};
+        const producer::JobRef required_ref{"wake.zzz.required.family.name.long", ""};
+        const auto job = [](const producer::JobRef& ref, const producer::JobRef& dependency,
+                            producer::Urgency urgency) {
+            return producer::ScheduledJob{
+                producer::JobDefinition{ref, dependency.family.empty()
+                                                 ? std::vector<producer::JobRef>{}
+                                                 : std::vector<producer::JobRef>{dependency}},
+                producer::SessionEpoch{9},
+                urgency,
+                producer::JobSize::normal,
+                {}};
+        };
+        PORTEMON_CHECK(candidate.enqueue(std::vector<producer::ScheduledJob>{
+            job(wake_prerequisite, producer::JobRef{"", ""}, producer::Urgency::required),
+            job(sweep_a, wake_prerequisite, producer::Urgency::sweep),
+            job(sweep_b, wake_prerequisite, producer::Urgency::sweep),
+            job(mid_ref, wake_prerequisite, producer::Urgency::near),
+            job(required_ref, wake_prerequisite, producer::Urgency::required),
+        }));
+        auto start_pre = candidate.admit(10);
+        PORTEMON_CHECK(start_pre && start_pre->ref == wake_prerequisite);
+        if (!start_pre)
+            return;
+        auto prerequisite_done = completion(wake_prerequisite);
+        AllocationFailureSeam::fail_next(1000);
+        const auto finished = candidate.finish(wake_prerequisite, std::move(prerequisite_done));
+        AllocationFailureSeam::disable();
+        PORTEMON_CHECK(finished);
+        std::vector<producer::JobRef> admitted_refs;
+        for (;;) {
+            auto started = candidate.admit(10);
+            if (!started)
+                break;
+            admitted_refs.push_back(started->ref);
+            PORTEMON_CHECK(candidate.finish(started->ref, completion(started->ref)));
+        }
+        PORTEMON_CHECK(admitted_refs.size() == 4);
+        if (admitted_refs.size() == 4) {
+            PORTEMON_CHECK(admitted_refs[0] == required_ref);
+            PORTEMON_CHECK(admitted_refs[1] == mid_ref);
+            PORTEMON_CHECK(admitted_refs[2] == sweep_a);
+            PORTEMON_CHECK(admitted_refs[3] == sweep_b);
+        }
+        PORTEMON_CHECK(candidate.statistics().occupied == 0);
+    }
 }
 
 } // namespace portemon::runtime::tests

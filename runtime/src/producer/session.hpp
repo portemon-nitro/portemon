@@ -281,15 +281,21 @@ class Session final : public std::enable_shared_from_this<Session> {
     std::map<std::uint64_t, std::weak_ptr<Observation>> pending_observations_;
     std::shared_ptr<const ScopePlan> scopes_owner_;
     ScopeStatus scope_status_;
-    // Scope-status cache key: scope outcomes can only change when
-    // the store commits (revision), a job failure is recorded
-    // (count), or the terminal latch sets - repeated status reads
-    // and the second update on a successful commit reuse the last
-    // computation instead of rescanning every sealed root.
-    std::optional<std::uint64_t> scope_cache_revision_;
-    std::size_t scope_cache_failures_ = 0;
-    bool scope_cache_terminal_ = false;
-    bool scope_cache_valid_ = false;
+    // Incremental scope accounting: group indices are the milestone
+    // positions in scope_status_.milestones, with the complete group
+    // last. Commits decrement remaining counts through the
+    // root-to-group reverse index; failure flags are rescanned only
+    // when the failure set changes or definitions publish (a late
+    // definition can link a sealed root to an existing failure).
+    std::map<JobRef, std::vector<std::size_t>> scope_root_groups_;
+    std::vector<std::size_t> scope_group_remaining_;
+    std::vector<char> scope_group_failed_;
+    bool scope_tracker_ready_ = false;
+    bool scope_definition_dirty_ = false;
+    std::size_t scope_scan_failures_ = 0;
+    // Roots visited by failure rescans; read by tests to prove the
+    // commit hot path performs no whole-scope traversal.
+    std::size_t scope_root_visits_ = 0;
     std::shared_ptr<const std::string> first_play_owner_;
     SourceStatus source_status_;
     std::optional<IoToken> source_token_;

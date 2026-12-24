@@ -15,7 +15,8 @@
 
 namespace portemon::runtime::producer {
 class Session;
-}
+struct SessionTestAccess;
+} // namespace portemon::runtime::producer
 
 namespace portemon::runtime::storage {
 
@@ -129,10 +130,19 @@ class GenerationStore final {
     lookup_owner(const producer::JobRef& ref) const noexcept;
     [[nodiscard]] std::uint64_t revision() const noexcept;
     [[nodiscard]] std::uint64_t fact_count() const noexcept;
+    // Drop resident ownership allocation-free and idempotently:
+    // the pre-staged empty state takes over, so releasing under
+    // memory pressure can never terminate by allocating.
+    void release() noexcept;
 
   private:
+    friend struct producer::SessionTestAccess;
     mutable std::shared_ptr<State> state_ = std::make_shared<State>();
+    mutable std::shared_ptr<State> empty_state_ = std::make_shared<State>();
     mutable bool state_frozen_ = false;
+    // Whole-index clones performed for frozen bases; read by tests
+    // to prove transient lookups never force one.
+    mutable std::size_t clone_count_ = 0;
 };
 
 } // namespace portemon::runtime::storage

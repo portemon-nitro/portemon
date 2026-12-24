@@ -218,49 +218,87 @@ Result<std::monostate> Scheduler::promote(const std::vector<JobRef>& roots, Urge
     return Result<std::monostate>::success();
 }
 
+std::optional<Urgency> Scheduler::queued_urgency(const JobRef& ref) const {
+    const auto found = jobs_.find(ref);
+    if (found == jobs_.end() || found->second.state != State::queued)
+        return std::nullopt;
+    return found->second.job.urgency;
+}
+
+void Scheduler::restore_urgencies(const std::vector<std::pair<JobRef, Urgency>>& prior) noexcept {
+    for (const auto& [ref, urgency] : prior) {
+        const auto found = jobs_.find(ref);
+        if (found != jobs_.end() && found->second.state == State::queued)
+            found->second.job.urgency = urgency;
+    }
+}
+
 std::optional<StartedJob> Scheduler::admit(std::size_t capacity) {
     if (stopped_ || running_count_ >= capacity) {
         return std::nullopt;
     }
-    // Ready queues hold only jobs whose dependencies have succeeded
-    // (pushed exactly when their pending count reaches zero), so each
-    // admission is a bounded front-pop with stale-entry skipping for
-    // retracted or urgency-promoted refs.
-    const auto take = [this](std::deque<JobRef>& queue,
-                             Urgency urgency) -> std::optional<StartedJob> {
-        while (!queue.empty()) {
-            JobRef ref = std::move(queue.front());
-            queue.pop_front();
-            const auto found = jobs_.find(ref);
-            if (found == jobs_.end() || found->second.state != State::queued ||
-                found->second.job.urgency != urgency || found->second.pending_deps != 0) {
-                continue;
-            }
-            found->second.state = State::running;
-            if (queued_count_ != 0)
-                --queued_count_;
-            ++running_count_;
-            return StartedJob{found->first, next_attempt_++};
-        }
-        return std::nullopt;
-    };
-    if (auto start = take(required_, Urgency::required))
-        return start;
-    if (auto start = take(near_, Urgency::near))
-        return start;
-    if (auto start = take(sweep_, Urgency::sweep))
-        return start;
-    if (wake_failed_) {
-        wake_failed_ = false;
-        for (auto& [ref, record] : jobs_) {
-            if (record.state == State::queued && record.pending_deps == 0) {
-                record.state = State::running;
+    // Every StartedJob copy is staged before any queue or state
+    // mutation: an allocation failure there leaves admission exactly
+    // as it was, discoverable again on the next attempt.
+    try {
+        // Ready queues hold only jobs whose dependencies have succeeded
+        // (pushed exactly when their pending count reaches zero), so each
+        // admission is a bounded front-pop with stale-entry skipping for
+        // retracted or urgency-promoted refs.
+        const auto take = [this](std::deque<JobRef>& queue,
+                                 Urgency urgency) -> std::optional<StartedJob> {
+            while (!queue.empty()) {
+                const JobRef& front = queue.front();
+                const auto found = jobs_.find(front);
+                if (found == jobs_.end() || found->second.state != State::queued ||
+                    found->second.job.urgency != urgency || found->second.pending_deps != 0) {
+                    queue.pop_front();
+                    continue;
+                }
+                StartedJob started{found->first, next_attempt_};
+                queue.pop_front();
+                found->second.state = State::running;
                 if (queued_count_ != 0)
                     --queued_count_;
                 ++running_count_;
-                return StartedJob{ref, next_attempt_++};
+                ++next_attempt_;
+                return started;
+            }
+            return std::nullopt;
+        };
+        if (auto start = take(required_, Urgency::required))
+            return start;
+        if (auto start = take(near_, Urgency::near))
+            return start;
+        if (auto start = take(sweep_, Urgency::sweep))
+            return start;
+        if (wake_failed_) {
+            // Recovery stays armed until a scan finds no ready job:
+            // several pushes may have failed, and the missed jobs are
+            // recovered one per admission in urgency order.
+            Record* best = nullptr;
+            const JobRef* best_ref = nullptr;
+            for (auto& [ref, record] : jobs_) {
+                if (record.state == State::queued && record.pending_deps == 0 &&
+                    (best == nullptr || record.job.urgency > best->job.urgency)) {
+                    best = &record;
+                    best_ref = &ref;
+                }
+            }
+            if (best == nullptr) {
+                wake_failed_ = false;
+            } else {
+                StartedJob started{*best_ref, next_attempt_};
+                best->state = State::running;
+                if (queued_count_ != 0)
+                    --queued_count_;
+                ++running_count_;
+                ++next_attempt_;
+                return started;
             }
         }
+    } catch (const std::bad_alloc&) {
+        return std::nullopt;
     }
     return std::nullopt;
 }
