@@ -252,9 +252,14 @@ bool write_text(const std::filesystem::path& path, std::string_view text) {
     return static_cast<bool>(file);
 }
 
-void* budgeting_alloc(void* user_data, void* pointer, std::size_t old_size, std::size_t new_size) {
+// Lua itself owns this allocation contract: the state-supplied
+// allocator must serve raw realloc/free pairs to the VM.
+void* budgeting_alloc(void* user_data, void* pointer,
+                      std::size_t old_size, // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+                      std::size_t new_size) {
     auto* countdown = static_cast<std::size_t*>(user_data);
     if (new_size == 0) {
+        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
         std::free(pointer);
         return nullptr;
     }
@@ -263,6 +268,7 @@ void* budgeting_alloc(void* user_data, void* pointer, std::size_t old_size, std:
             return nullptr;
         --*countdown;
     }
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
     return std::realloc(pointer, new_size);
 }
 

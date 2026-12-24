@@ -1701,8 +1701,9 @@ int state_error_emit(lua_State* state, void* data) {
 template <typename T>
 int emit_state_error(lua_State* state, EmitContext& context, std::unique_ptr<T>& holder,
                      const std::optional<Error> T::* error_field) {
-    StateErrorData parts{&holder->state, &((*holder).*error_field)};
-    context.data = &parts;
+    auto parts =
+        std::make_unique<StateErrorData>(StateErrorData{&holder->state, &((*holder).*error_field)});
+    context.data = parts.get();
     if (run_protected_emit(state, context))
         return 1;
     holder.reset();
