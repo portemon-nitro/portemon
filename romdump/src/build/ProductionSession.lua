@@ -68,6 +68,7 @@ local function copyRef(ref)
 end
 
 ---@class ProductionSession
+---@field _mode string coordinator mode: interactive sessions debounce-flush, batch sessions never do
 ---@field session PortemonRuntimeSession the owned native production session
 ---@field plan table<string, unknown> the Lua production plan (scopes, requests, adoption)
 ---@field reader fun(self: ProductionSession): table<string, unknown>?
@@ -482,6 +483,12 @@ end
 -- that advances during the write re-dirties and re-arms on a later
 -- update. Gameplay never blocks on the write itself.
 function ProductionSession:_maybeFlush(now)
+  if self._mode ~= "interactive" then
+    -- Batch durability is the batch owner's explicit flush-to-target;
+    -- a periodic write here could overlap the batch's settled cut and
+    -- let a deduplicating flush report the older revision as success.
+    return
+  end
   if type(self.session.snapshotStatus) ~= "function" or type(self.session.flush) ~= "function" then
     return
   end
@@ -566,6 +573,7 @@ function ProductionSession.new(options)
   plan._payloadFetcher = fetchPayload
 
   return setmetatable({
+    _mode = mode,
     session = session,
     plan = plan,
     _readOnly = options.readOnly == true,

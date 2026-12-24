@@ -333,6 +333,39 @@ local function fakeCoordinator(planOverrides)
   return coordinator, session, plan
 end
 
+function T.batch_sessions_never_flush_periodically()
+  local coordinator, session = fakeCoordinator()
+  coordinator._mode = "batch"
+  local flushCalls = 0
+  function session:snapshotStatus()
+    return { state = "dirty", revision = 1 }
+  end
+  function session:flush()
+    flushCalls = flushCalls + 1
+    return 1
+  end
+  coordinator:update(1000, false)
+  coordinator:update(1010, false)
+  coordinator:update(1020, false)
+  Assert.equal(flushCalls, 0, "batch sessions leave snapshot writes to the explicit batch flush")
+end
+
+function T.interactive_sessions_flush_periodically_when_dirty()
+  local coordinator, session = fakeCoordinator()
+  coordinator._mode = "interactive"
+  local flushCalls = 0
+  function session:snapshotStatus()
+    return { state = "dirty", revision = 1 }
+  end
+  function session:flush()
+    flushCalls = flushCalls + 1
+    return 1
+  end
+  coordinator:update(1000, false)
+  coordinator:update(1010, false)
+  Assert.isTrue(flushCalls > 0, "interactive sessions debounce-flush dirty revisions")
+end
+
 function T.sweep_submits_roots_beyond_the_reorder_window_once_each_until_exhaustion()
   local rootCount = 20
   local cursor = 0

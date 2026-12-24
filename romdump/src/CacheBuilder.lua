@@ -162,6 +162,41 @@ local function pumpUntil(coordinator, settled)
   end
 end
 
+-- Drive snapshot persistence to the revision current when the
+-- requested scopes settled. A native flush deduplicates an in-flight
+-- write by returning its older writing revision, so the return value
+-- is never the target: after any earlier write settles below the
+-- target, a fresh flush captures the target cut and the wait repeats
+-- until that revision (or a later one) is durable.
+---@param coordinator ProductionSession
+---@return integer? target the durable revision proven, or nil on failure/timeout
+local function driveDurable(coordinator)
+  local initial = coordinator.session:snapshotStatus()
+  if initial == nil then
+    return nil
+  end
+  local target = initial.revision or 0
+  coordinator.session:flush()
+  local deadline = love.timer.getTime() + COMPLETE_PUMP_DEADLINE_SECONDS
+  while true do
+    coordinator:update(love.timer.getTime(), true)
+    local snapshot = coordinator.session:snapshotStatus()
+    if snapshot == nil or snapshot.state == "failed" then
+      return nil
+    end
+    if snapshot.durableRevision ~= nil and snapshot.durableRevision >= target then
+      return target
+    end
+    if snapshot.state == "dirty" then
+      coordinator.session:flush()
+    end
+    if love.timer.getTime() >= deadline then
+      return nil
+    end
+    love.timer.sleep(0.001)
+  end
+end
+
 local function failureText(cause)
   if type(cause) == "table" then
     return tostring(cause.message or cause.code or cause)
@@ -346,21 +381,13 @@ function CacheBuilder.prepareVersion(versionId, options)
       })
     end
     local outcome = driveRequirements(coordinator, parsed, exhaustive)
-    -- Durability is part of success: flush the exact target revision and
-    -- wait until the native snapshot reports it durable.
-    local revision = coordinator.session:flush()
-    local durable = pumpUntil(coordinator, function()
-      local snapshot = coordinator.session:snapshotStatus()
-      if snapshot == nil then
-        return false
-      end
-      -- A failed snapshot write settles the wait immediately: the
-      -- durability check below raises with the snapshot's causal error
-      -- instead of pumping until the deadline.
-      return snapshot.state == "failed" or (snapshot.durableRevision ~= nil and snapshot.durableRevision >= revision)
-    end)
+    -- Durability is part of success: drive the flush until the
+    -- revision current at settle time is durable. A failed write
+    -- settles the wait immediately so the check below raises with
+    -- the snapshot's causal error instead of pumping to the deadline.
+    local revision = driveDurable(coordinator)
     local snapshot = coordinator.session:snapshotStatus()
-    if not durable or snapshot == nil or snapshot.durableRevision == nil or snapshot.durableRevision < revision then
+    if revision == nil or snapshot == nil or snapshot.durableRevision == nil or snapshot.durableRevision < revision then
       Errors.raise("CACHE_PERSISTENCE_FAILED", "cache preparation snapshot was not persisted", {
         versionId = versionId,
         cause = failureText(snapshot ~= nil and snapshot.error or nil),
