@@ -25,6 +25,7 @@ local URGENCY_ORDER = { required = 0, near = 10, sweep = 100 }
 ---@field _coordinators table<integer, ProductionSession> live coordinator by epoch (at most one)
 ---@field _retired table<integer, table<string, unknown>> retired epoch -> { session, barrier } minimal settlement refs
 ---@field _barrierEpoch table<userdata, integer> native barrier token -> owning epoch
+---@field _barrierTerminal table<userdata, table<string, unknown>> settled token -> { epoch, state } lightweight record
 ---@field _failure string? terminal native failure, never restarted
 ---@field _records table<integer, table<string, table<string, unknown>>> epoch -> semantic key -> record
 ---@field _loading table<integer, boolean> last execution policy per epoch
@@ -73,6 +74,7 @@ function CacheService.new(options)
     _coordinators = {},
     _retired = {},
     _barrierEpoch = {},
+    _barrierTerminal = {},
     _failure = nil,
     _records = {},
     _loading = {},
@@ -416,6 +418,7 @@ function CacheService:retire(epoch)
   for token, tokenEpoch in pairs(self._barrierEpoch) do
     if tokenEpoch ~= epoch then
       self._barrierEpoch[token] = nil
+      self._barrierTerminal[token] = nil
     end
   end
   local barrier = coordinator:close()
@@ -536,6 +539,11 @@ function CacheService:quiesce(epoch)
   return barrier
 end
 
+-- Settlement is not acknowledgement: observing a terminal state
+-- releases the heavy retired session, but every still-held barrier
+-- wrapper keeps reporting that immutable state from a lightweight
+-- terminal record until it is superseded. Foreign/stale tokens
+-- (unmapped, or mapped to another epoch) never gain rights.
 ---@param epoch integer
 ---@param barrier userdata
 ---@return string? "pending", "ready", "failed", or nil for an unknown barrier
@@ -545,6 +553,10 @@ function CacheService:barrierStatus(epoch, barrier)
   end
   if self._failure ~= nil then
     return "failed"
+  end
+  local terminal = self._barrierTerminal[barrier]
+  if terminal ~= nil then
+    return terminal.state
   end
   local retired = self._retired[epoch]
   local session = retired ~= nil and retired.session
@@ -556,15 +568,15 @@ function CacheService:barrierStatus(epoch, barrier)
   if status == nil then
     return nil
   end
-  if status.state == "ready" then
-    -- Settlement observed: the retired refs are no longer needed.
-    -- Every barrier wrapper minted for this epoch (retire plus any
-    -- quiesce calls) maps to the same settlement, so sweep them all
-    -- instead of leaking the unpolled wrappers.
+  if status.state ~= "pending" then
+    -- Terminal settlement: drop the heavy session refs and record
+    -- the immutable outcome for every wrapper minted for this epoch
+    -- (retire plus any quiesce calls). The mapping itself survives
+    -- so each holder can still acknowledge the settlement.
     self._retired[epoch] = nil
     for token, tokenEpoch in pairs(self._barrierEpoch) do
       if tokenEpoch == epoch then
-        self._barrierEpoch[token] = nil
+        self._barrierTerminal[token] = { epoch = epoch, state = status.state }
       end
     end
   end
@@ -744,6 +756,7 @@ function CacheService:shutdown()
   self._coordinators = {}
   self._retired = {}
   self._barrierEpoch = {}
+  self._barrierTerminal = {}
   self._liveEpoch = nil
   self._retiringEpoch = nil
 end

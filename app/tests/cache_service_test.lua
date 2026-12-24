@@ -401,7 +401,16 @@ function T.retired_epoch_settlement_is_reaped_by_update_without_a_new_selection(
       love.timer.sleep(0.001)
     end
     Assert.isNil(service._retired[epoch], "update reaps the settled retired epoch with no new selection")
-    Assert.isNil(service._barrierEpoch[barrier], "the reaped epoch leaves no barrier mapping behind")
+    Assert.equal(
+      service._barrierEpoch[barrier],
+      epoch,
+      "the reaped epoch keeps only its lightweight barrier record"
+    )
+    Assert.equal(
+      service:barrierStatus(epoch, barrier),
+      "ready",
+      "a holder still observes the settled barrier after the reaper ran"
+    )
     -- A -> B with no C: retiring B supersedes an unobserved barrier
     -- mapping from A without leaking it.
     local second = assert(service:select({ versionId = "heartgold" }))
@@ -409,6 +418,62 @@ function T.retired_epoch_settlement_is_reaped_by_update_without_a_new_selection(
     local secondBarrier = assert(service:retire(second))
     Assert.isNil(service._barrierEpoch[barrier], "a superseded barrier mapping is cleaned")
     Assert.equal(service._barrierEpoch[secondBarrier], second)
+    service:shutdown()
+  end)
+  producer:shutdown()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- Production order (App.update): the service update runs before the
+-- modal waiter polls its barrier. Settlement observed by the
+-- background reaper must release the heavy retired session without
+-- consuming the waiter's acknowledgement: a still-held barrier keeps
+-- reporting its terminal state to every wrapper minted for the epoch,
+-- while foreign epochs/tokens stay rightless.
+function T.retired_barrier_survives_the_reaper_for_its_holder()
+  local producer, service = nativeService()
+  local ok, err = pcall(function()
+    -- Immediately ready barrier: no physical source work is outstanding.
+    local epoch = assert(service:select({ versionId = "heartgold" }))
+    awaitNativeStatistics(service, epoch)
+    local barrier = assert(service:retire(epoch))
+    local waiter = assert(service:quiesce(epoch), "a second wrapper for the same epoch is minted")
+    service:update()
+    Assert.isNil(service._retired[epoch], "the reaper releases the heavy retired session at settlement")
+    Assert.equal(service:barrierStatus(epoch, waiter), "ready", "the waiter observes ready after the reaper")
+    Assert.equal(service:barrierStatus(epoch, barrier), "ready", "the retire wrapper also observes ready")
+    Assert.isNil(service:barrierStatus(epoch + 1, waiter), "a foreign epoch gains no rights from the record")
+    Assert.isNil(service:barrierStatus(epoch, "not-a-barrier"), "a non-barrier token gains no rights")
+
+    -- Delayed-ready barrier: boot-source work is outstanding at
+    -- retirement. Repeating the production order (update, then poll)
+    -- must never turn the waiter's pending/ready into nil.
+    local second = assert(service:select({ versionId = "heartgold" }))
+    awaitNativeStatistics(service, second)
+    Assert.isTrue(service:requestBootSource(second) == true)
+    local secondBarrier = assert(service:retire(second))
+    local secondWaiter = assert(service:quiesce(second))
+    local deadline = love.timer.getTime() + 15
+    local status = nil
+    while status ~= "ready" do
+      service:update()
+      status = service:barrierStatus(second, secondWaiter)
+      Assert.isTrue(
+        status == "pending" or status == "ready",
+        "the waiter reads pending or ready, never nil: " .. tostring(status)
+      )
+      Assert.isTrue(love.timer.getTime() < deadline, "the delayed barrier settles for its waiter")
+      if status ~= "ready" then
+        love.timer.sleep(0.001)
+      end
+    end
+    Assert.equal(
+      service:barrierStatus(second, secondBarrier),
+      "ready",
+      "the delayed retire wrapper observes the same settlement"
+    )
     service:shutdown()
   end)
   producer:shutdown()
