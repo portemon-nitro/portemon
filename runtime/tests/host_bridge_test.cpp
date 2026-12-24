@@ -16,6 +16,7 @@ extern "C" {
 #include "lauxlib.h"
 #include "lua.h"
 #include "lualib.h"
+int luaopen_portemon_runtime(lua_State* state);
 }
 
 #include <algorithm>
@@ -251,10 +252,96 @@ bool write_text(const std::filesystem::path& path, std::string_view text) {
     return static_cast<bool>(file);
 }
 
+void* budgeting_alloc(void* user_data, void* pointer, std::size_t old_size, std::size_t new_size) {
+    auto* countdown = static_cast<std::size_t*>(user_data);
+    if (new_size == 0) {
+        std::free(pointer);
+        return nullptr;
+    }
+    if (new_size > old_size) {
+        if (*countdown == 0)
+            return nullptr;
+        --*countdown;
+    }
+    return std::realloc(pointer, new_size);
+}
+
+bool run_chunk(lua_State* state, const char* source) {
+    if (luaL_loadstring(state, source) != 0) {
+        lua_pop(state, 1);
+        return false;
+    }
+    const int status = lua_pcall(state, 0, 1, 0);
+    const bool ok = status == 0 && lua_toboolean(state, -1) != 0;
+    lua_pop(state, 1);
+    return ok;
+}
+
+// Malformed profile/mode/restore/catalog inputs and a Lua-memory-
+// exhausted emission must surface as ordinary Lua errors while the
+// producer/ticket owners stay intact and usable afterwards: the
+// bridge raises only from non-owning frames, so accounting and
+// handles survive every failure path.
+void producer_bridge_tests() {
+    std::size_t countdown = 1000000;
+    lua_State* state = lua_newstate(budgeting_alloc, &countdown);
+    PORTEMON_CHECK(state != nullptr);
+    if (state == nullptr) {
+        return;
+    }
+    luaL_openlibs(state);
+    luaopen_portemon_runtime(state);
+    lua_setglobal(state, "RT");
+    PORTEMON_CHECK(run_chunk(state, R"lua(
+        local producer = RT.newProducer()
+        local function fails(fn)
+            local ok = pcall(fn)
+            return not ok
+        end
+        local bad_profile = fails(function() return producer:select("notatable", nil, "interactive", nil) end)
+        local bad_mode = fails(function() return producer:select({}, nil, "nope-mode", nil) end)
+        local bad_restore = fails(function() return producer:select({}, nil, "interactive", {bogus = 1}) end)
+        local bad_catalog = fails(function()
+            return producer:beginSource(
+                {kind = "bytes", data = "ROMDATA!", displayName = "x.nds", format = "nds"},
+                {[2] = {id = "x", label = "x", displayName = "x", sha1 = "x", gameCode = "TEST", expectedSize = 8}},
+                "x")
+        end)
+        local ticket = producer:beginSource(
+            {kind = "bytes", data = "ROMDATA!", displayName = "x.nds", format = "nds"},
+            {{id = "t", label = "t", displayName = "t", sha1 = string.rep("f", 40), gameCode = "TEST", expectedSize = 8}},
+            "t")
+        local bad_stage = fails(function() return ticket:stageManaged({bogus = 1}) end)
+        local status_after = ticket:status()
+        local bad_inspect = fails(function() return producer:inspectSource(nil, {kind = "bogus"}) end)
+        RULES = {producer = producer, ticket = ticket}
+        return bad_profile and bad_mode and bad_restore and bad_catalog and bad_stage and bad_inspect
+            and status_after ~= nil and type(status_after.state) == "string"
+    )lua"));
+    // Exhaust Lua allocation growth: the next emission must fail as
+    // a catchable Lua error, not tear the ticket owner down.
+    PORTEMON_CHECK(run_chunk(state, "return RULES ~= nil"));
+    PORTEMON_CHECK(luaL_loadstring(state, "return RULES.ticket:status()") == 0);
+    countdown = 0;
+    PORTEMON_CHECK(lua_pcall(state, 0, 1, 0) != 0);
+    lua_pop(state, 1);
+    countdown = 1000000;
+    PORTEMON_CHECK(run_chunk(state, R"lua(
+        local status = RULES.ticket:status()
+        local cancel_ok = pcall(function() return RULES.ticket:cancel() end)
+        RULES.producer:shutdown()
+        local second = RT.newProducer()
+        second:shutdown()
+        return status ~= nil and type(status.state) == "string" and cancel_ok
+    )lua"));
+    lua_close(state);
+}
+
 } // namespace
 
 void host_bridge_tests() {
     lua_value_tests();
+    producer_bridge_tests();
     auto* filesystem =
         love::Module::getInstance<love::filesystem::Filesystem>(love::Module::M_FILESYSTEM);
     auto* image = love::Module::getInstance<love::image::Image>(love::Module::M_IMAGE);

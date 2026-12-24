@@ -15,14 +15,14 @@ int trampoline(lua_State* state) {
     auto* call = static_cast<ProtectedCall*>(lua_touserdata(state, 1));
     try {
         return call->entry(state, call->context);
-    } catch (const std::exception& error) {
-        call->exception = std::current_exception();
-        lua_pushstring(state, error.what());
     } catch (...) {
+        // Record only: pushing a Lua string here would allocate
+        // (and could raise) while the exception is still live.
+        // invoke_protected translates the stored exception after
+        // lua_pcall has returned, outside any handler scope.
         call->exception = std::current_exception();
-        lua_pushliteral(state, "native exception in protected runtime call");
+        return 0;
     }
-    return lua_error(state);
 }
 
 } // namespace
@@ -32,7 +32,7 @@ void push_protected_trampoline(lua_State* state) { lua_pushcfunction(state, tram
 Result<std::monostate> invoke_protected(lua_State* state, int original_top, int argument_count,
                                         ProtectedCall& call) {
     const int status = lua_pcall(state, argument_count, 0, 0);
-    if (status == 0) {
+    if (status == 0 && !call.exception) {
         lua_settop(state, original_top);
         return Result<std::monostate>::success();
     }

@@ -42,7 +42,12 @@ int materialize_runtime_data(lua_State* state) {
         error_context = "native materialization allocation failed";
     }
     if (!logical) {
-        return luaL_error(state, "%s", error_context.c_str());
+        // Release the owning message before raising: luaL_error
+        // unwinds this frame, and no owner may be alive across it.
+        lua_pushlstring(state, error_context.data(), error_context.size());
+        error_context.clear();
+        error_context.shrink_to_fit();
+        return lua_error(state);
     }
     if (is_store) {
         lua_pushvalue(state, 1);
