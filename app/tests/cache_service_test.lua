@@ -70,7 +70,15 @@ function T.native_service_requires_its_producer_and_reports_native_statistics()
   local ok, err = pcall(function()
     local epoch = assert(service:select({ versionId = "heartgold" }), "native selection succeeds")
     local statistics = awaitNativeStatistics(service, epoch)
-    for _, field in ipairs({ "sourceBytes", "indexBytes", "residentPackedBytes", "preparedBytes", "committedJobs", "queuedJobs", "runningJobs" }) do
+    for _, field in ipairs({
+      "sourceBytes",
+      "indexBytes",
+      "residentPackedBytes",
+      "preparedBytes",
+      "committedJobs",
+      "queuedJobs",
+      "runningJobs",
+    }) do
       Assert.equal(type(statistics[field]), "number", "native statistics carry " .. field)
     end
     Assert.equal(
@@ -215,7 +223,6 @@ function T.native_service_barrier_is_opaque_and_offer_takes_a_verified_source()
   end
 end
 
-
 function T.stale_epochs_grant_no_rights_and_live_epochs_answer_honestly()
   local producer, service = nativeService()
   local ok, err = pcall(function()
@@ -313,6 +320,62 @@ function T.boot_gate_is_unknown_before_request_and_source_required_without_a_sou
       status == "source-required" or status == "failed",
       "a source-less selection cannot pass the boot gate: " .. tostring(status)
     )
+    service:shutdown()
+  end)
+  producer:shutdown()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- Every live provisioner demand variant routes through the actual
+-- service to a registered plan family: an unmapped kind or a missing
+-- producer family fails here by name instead of at first consumer use.
+function T.every_live_provisioner_demand_kind_routes_to_a_registered_family()
+  local producer, service = nativeService()
+  local ok, err = pcall(function()
+    local epoch = sourcelessSelect(service)
+    awaitNativeStatistics(service, epoch)
+    local demands = {
+      { requestKind = "milestone", name = "bootstrap", urgency = "required" },
+      { requestKind = "logical-field", mapId = 0, urgency = "required" },
+      { requestKind = "field", mapId = 0, urgency = "required" },
+      { requestKind = "cell", matrixMemberId = 0, index = 0, urgency = "required" },
+      { requestKind = "portrait", pageId = 0, urgency = "required" },
+      { requestKind = "icon-page", pageId = 0, urgency = "required" },
+      { requestKind = "audio-bank", bankId = 0, urgency = "required" },
+      { requestKind = "battle-scene", sceneKey = "route1", urgency = "required" },
+      { requestKind = "pokedex", urgency = "required" },
+      { requestKind = "easy-chat", urgency = "required" },
+      { requestKind = "battle-effect", effectKey = "effect", urgency = "required" },
+      { requestKind = "battle-presentation", urgency = "required" },
+      { requestKind = "battle-trainer-picture", trainerSelector = "front:ACE_TRAINER", urgency = "required" },
+      { requestKind = "battle-ball", ballSelector = "ball:ITEM_POTION", urgency = "required" },
+      { requestKind = "battle-evolution", urgency = "required" },
+      { requestKind = "ending", urgency = "required" },
+      { requestKind = "startup-walker", urgency = "required" },
+      { requestKind = "opening-scene", sceneNumber = 1, urgency = "required" },
+      { requestKind = "pokewalker", urgency = "required" },
+      { requestKind = "alph-inscription", urgency = "required" },
+      { requestKind = "alph-puzzle", urgency = "required" },
+      { requestKind = "unown-report", urgency = "required" },
+      { requestKind = "berry-pots", urgency = "required" },
+      { requestKind = "safari-object-models", urgency = "required" },
+      { requestKind = "safari-area-customizer", urgency = "required" },
+      { requestKind = "safari-decoration", urgency = "required" },
+      { requestKind = "voltorb-flip", urgency = "required" },
+      { requestKind = "bug-contest-swap", urgency = "required" },
+    }
+    local failures = {}
+    for _, selector in ipairs(demands) do
+      local routed, cause = pcall(function()
+        return service:request(epoch, selector)
+      end)
+      if not routed or cause ~= true then
+        failures[#failures + 1] = selector.requestKind .. ": " .. tostring(cause)
+      end
+    end
+    Assert.equal(#failures, 0, "every live demand kind routes: " .. table.concat(failures, "; "))
     service:shutdown()
   end)
   producer:shutdown()

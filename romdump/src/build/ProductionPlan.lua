@@ -17,6 +17,7 @@ local ProductionPlan = {}
 ---@field adoptedResults table<string, unknown>
 ---@field summaryBankIds integer[]?
 ---@field _payloadFetcher (fun(jobRef: table<string, unknown>): table<string, unknown>?))?
+---@field _bytesFetcher (fun(path: string): string?))? committed store byte reader injected by the session owner
 ---@field _generationId string?
 ---@field scopes fun(self: ProductionPlanInstance): PortemonRuntimeScopes?, table<string, unknown>[]?
 ---@field validate fun(self: ProductionPlanInstance, cacheFs: CacheFs, jobRef: table<string, unknown>): boolean, string?
@@ -34,6 +35,8 @@ local BUG_CONTEST_SWAP_REQUIRED_NAMES = PlanRegistries.BUG_CONTEST_SWAP_REQUIRED
 local UNOWN_REPORT_REQUIRED_NAMES = PlanRegistries.UNOWN_REPORT_REQUIRED_NAMES
 local VOLTORB_FLIP_REQUIRED_NAMES = PlanRegistries.VOLTORB_FLIP_REQUIRED_NAMES
 local SAFARI_OBJECT_MODEL_REQUIRED_NAMES = PlanRegistries.SAFARI_OBJECT_MODEL_REQUIRED_NAMES
+local SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES = PlanRegistries.SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES
+local SAFARI_DECORATION_REQUIRED_NAMES = PlanRegistries.SAFARI_DECORATION_REQUIRED_NAMES
 local POKEWALKER_REQUIRED_NAMES = PlanRegistries.POKEWALKER_REQUIRED_NAMES
 local SUMMARY_LEAF_NAMES = PlanRegistries.SUMMARY_LEAF_NAMES
 local summaryLeafRefs = PlanRegistries.summaryLeafRefs
@@ -95,6 +98,8 @@ local bugContestSwapLeafRefs = PlanRegistries.bugContestSwapLeafRefs
 local unownReportLeafRefs = PlanRegistries.unownReportLeafRefs
 local voltorbFlipLeafRefs = PlanRegistries.voltorbFlipLeafRefs
 local safariObjectModelLeafRefs = PlanRegistries.safariObjectModelLeafRefs
+local safariAreaCustomizerLeafRefs = PlanRegistries.safariAreaCustomizerLeafRefs
+local safariDecorationLeafRefs = PlanRegistries.safariDecorationLeafRefs
 local pokewalkerLeafRefs = PlanRegistries.pokewalkerLeafRefs
 local bankSpriteRefs = PlanRegistries.bankSpriteRefs
 local fieldEntryLeafRefs = PlanRegistries.fieldEntryLeafRefs
@@ -647,6 +652,32 @@ function Plan:safariObjectModelLeafRefs()
   return safariObjectModelLeafRefs(self)
 end
 
+function Plan:safariAreaCustomizerMissingRefs()
+  for _, name in ipairs(SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES) do
+    if not self:hasAdoptedResult(self:reference(name)) then
+      return safariAreaCustomizerLeafRefs(self)
+    end
+  end
+  return nil
+end
+
+function Plan:safariAreaCustomizerLeafRefs()
+  return safariAreaCustomizerLeafRefs(self)
+end
+
+function Plan:safariDecorationMissingRefs()
+  for _, name in ipairs(SAFARI_DECORATION_REQUIRED_NAMES) do
+    if not self:hasAdoptedResult(self:reference(name)) then
+      return safariDecorationLeafRefs(self)
+    end
+  end
+  return nil
+end
+
+function Plan:safariDecorationLeafRefs()
+  return safariDecorationLeafRefs(self)
+end
+
 function Plan:bugContestSwapMissingRefs()
   for _, name in ipairs(BUG_CONTEST_SWAP_REQUIRED_NAMES) do
     if not self:hasAdoptedResult(self:reference(name)) then
@@ -729,6 +760,28 @@ function Plan:safariObjectModelsFinalize()
       assert(self:adoptedResult(self:reference(name)), "safari-object-model leaf result is not adopted: " .. name)
   end
   return Menus.buildSafariObjectModelsFinalize(results, self.version.sha1)
+end
+
+function Plan:safariAreaCustomizerFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES) do
+    results[name] =
+      assert(self:adoptedResult(self:reference(name)), "safari-area-customizer leaf result is not adopted: " .. name)
+  end
+  assert(self._bytesFetcher ~= nil, "safari-area-customizer finalize needs the session byte reader")
+  local mainBytes = self._bytesFetcher(assert(results["safari-area-customizer.screen-main"].path))
+  return Menus.buildSafariAreaCustomizerFinalize(results, self.version.sha1, mainBytes)
+end
+
+function Plan:safariDecorationFinalize()
+  local Menus = require("romdump.src.build.recipes.Menus")
+  local results = {}
+  for _, name in ipairs(SAFARI_DECORATION_REQUIRED_NAMES) do
+    results[name] =
+      assert(self:adoptedResult(self:reference(name)), "safari-decoration leaf result is not adopted: " .. name)
+  end
+  return Menus.buildSafariDecorationFinalize(results, self.version.sha1)
 end
 
 function Plan:bugContestSwapFinalize()
@@ -994,6 +1047,18 @@ function Plan:request(kind, selector)
   end
   if kind == "safari-object-models" then
     local missingRefs = self:safariObjectModelMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
+  if kind == "safari-area-customizer" then
+    local missingRefs = self:safariAreaCustomizerMissingRefs()
+    if missingRefs ~= nil then
+      return nil, missingRefs
+    end
+  end
+  if kind == "safari-decoration" then
+    local missingRefs = self:safariDecorationMissingRefs()
     if missingRefs ~= nil then
       return nil, missingRefs
     end
@@ -1694,6 +1759,16 @@ function Plan:request(kind, selector)
     if refKind == "safari-object-models" then
       return self:safariObjectModelLeafRefs()
     end
+    if refKind == "safari-area-customizer" then
+      -- Two-phase root: every leaf must commit before the emit.bundle
+      -- finalizer is admitted (see request()). No source-plan gate.
+      return self:safariAreaCustomizerLeafRefs()
+    end
+    if refKind == "safari-decoration" then
+      -- Two-phase root: every leaf must commit before the emit.bundle
+      -- finalizer is admitted (see request()). No source-plan gate.
+      return self:safariDecorationLeafRefs()
+    end
     if refKind == "pokewalker" then
       return self:pokewalkerLeafRefs()
     end
@@ -2136,6 +2211,12 @@ function Plan:request(kind, selector)
       end
       if ref.family == "safari-object-models" then
         job.finalize = self:safariObjectModelsFinalize()
+      end
+      if ref.family == "safari-area-customizer" then
+        job.finalize = self:safariAreaCustomizerFinalize()
+      end
+      if ref.family == "safari-decoration" then
+        job.finalize = self:safariDecorationFinalize()
       end
       if ref.family == "pokewalker" then
         job.finalize = self:pokewalkerFinalize()

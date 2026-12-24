@@ -15,6 +15,8 @@ local BugContestSwap = require("romdump.src.build.recipes.menus.BugContestSwap")
 local UnownReport = require("romdump.src.build.recipes.menus.UnownReport")
 local VoltorbFlip = require("romdump.src.build.recipes.menus.VoltorbFlip")
 local SafariObjectModels = require("romdump.src.build.recipes.menus.SafariObjectModels")
+local SafariAreaCustomizer = require("romdump.src.build.recipes.menus.SafariAreaCustomizer")
+local SafariDecoration = require("romdump.src.build.recipes.menus.SafariDecoration")
 local Pokewalker = require("romdump.src.build.recipes.menus.Pokewalker")
 local Mart = require("romdump.src.build.recipes.menus.Mart")
 local Party = require("romdump.src.build.recipes.menus.Party")
@@ -32,6 +34,8 @@ local PcCache = require("libs.assets.src.PcCache")
 local PokegearCache = require("libs.assets.src.PokegearCache")
 local EasyChatCache = require("libs.assets.src.EasyChatCache")
 local PokedexCache = require("libs.assets.src.PokedexCache")
+local SafariAreaCustomizerCache = require("libs.assets.src.SafariAreaCustomizerCache")
+local SafariDecorationCache = require("libs.assets.src.SafariDecorationCache")
 
 local pokegearFamilies = Pokegear.families
 Menus.buildPokegearFinalize = Pokegear.buildPokegearFinalize
@@ -71,6 +75,12 @@ Menus.buildVoltorbFlipFinalize = VoltorbFlip.buildVoltorbFlipFinalize
 
 local safariObjectModelsFamilies = SafariObjectModels.families
 Menus.buildSafariObjectModelsFinalize = SafariObjectModels.buildSafariObjectModelsFinalize
+
+local safariAreaCustomizerFamilies = SafariAreaCustomizer.families
+Menus.buildSafariAreaCustomizerFinalize = SafariAreaCustomizer.buildSafariAreaCustomizerFinalize
+
+local safariDecorationFamilies = SafariDecoration.families
+Menus.buildSafariDecorationFinalize = SafariDecoration.buildSafariDecorationFinalize
 
 local pokewalkerFamilies = Pokewalker.families
 Menus.buildPokewalkerFinalize = Pokewalker.buildPokewalkerFinalize
@@ -130,6 +140,12 @@ function Menus.families(version)
     families[#families + 1] = family
   end
   for _, family in ipairs(safariObjectModelsFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(safariAreaCustomizerFamilies(version)) do
+    families[#families + 1] = family
+  end
+  for _, family in ipairs(safariDecorationFamilies(version)) do
     families[#families + 1] = family
   end
   for _, family in ipairs(pokewalkerFamilies(version)) do
@@ -213,6 +229,19 @@ local function validatePokedexData(cacheFs)
   return auditReady(cacheFs, "pokedex-data", PokedexCache.dataMarkerPath(), PokedexCache.isDataReady)
 end
 
+local function validateSafariAreaCustomizer(cacheFs)
+  return auditReady(
+    cacheFs,
+    "safari-area-customizer",
+    SafariAreaCustomizerCache.markerPath(),
+    SafariAreaCustomizerCache.isReady
+  )
+end
+
+local function validateSafariDecoration(cacheFs)
+  return auditReady(cacheFs, "safari-decoration", SafariDecorationCache.markerPath(), SafariDecorationCache.isReady)
+end
+
 local function validatePokedex(cacheFs)
   return auditReady(cacheFs, "pokedex", PokedexCache.markerPath(), PokedexCache.isReady)
 end
@@ -230,6 +259,8 @@ Menus.validators = {
   ["easy-chat"] = validateEasyChat,
   ["pokedex-data"] = validatePokedexData,
   pokedex = validatePokedex,
+  ["safari-area-customizer"] = validateSafariAreaCustomizer,
+  ["safari-decoration"] = validateSafariDecoration,
 }
 
 return Menus

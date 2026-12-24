@@ -123,6 +123,8 @@ local FAMILIES = {
   ["unown-report"] = true,
   ["voltorb-flip"] = true,
   ["safari-object-models"] = true,
+  ["safari-area-customizer"] = true,
+  ["safari-decoration"] = true,
   ["pokewalker"] = true,
   ["pokewalker.icon-fingerprint"] = true,
   party = true,
@@ -414,6 +416,30 @@ local ALPH_INSCRIPTION_LEAF_NAMES = {
   "alph-inscription.messages",
 }
 local ALPH_INSCRIPTION_REQUIRED_NAMES = ALPH_INSCRIPTION_LEAF_NAMES
+local SAFARI_AREA_CUSTOMIZER_LEAF_NAMES = {}
+for _, role in ipairs({ "main", "mainAlt", "locked", "unlocked", "subAlt", "page", "selectFrame" }) do
+  SAFARI_AREA_CUSTOMIZER_LEAF_NAMES[#SAFARI_AREA_CUSTOMIZER_LEAF_NAMES + 1] = "safari-area-customizer.screen-" .. role
+end
+for areaType = 0, 11 do
+  SAFARI_AREA_CUSTOMIZER_LEAF_NAMES[#SAFARI_AREA_CUSTOMIZER_LEAF_NAMES + 1] = "safari-area-customizer.area-" .. areaType
+end
+for _, sequenceId in ipairs(require("romdump.src.config.SafariAreaCustomizerSources").cursorSequences) do
+  SAFARI_AREA_CUSTOMIZER_LEAF_NAMES[#SAFARI_AREA_CUSTOMIZER_LEAF_NAMES + 1] = "safari-area-customizer.cursor-"
+    .. sequenceId
+end
+SAFARI_AREA_CUSTOMIZER_LEAF_NAMES[#SAFARI_AREA_CUSTOMIZER_LEAF_NAMES + 1] = "safari-area-customizer.list-menu-tiles"
+SAFARI_AREA_CUSTOMIZER_LEAF_NAMES[#SAFARI_AREA_CUSTOMIZER_LEAF_NAMES + 1] = "safari-area-customizer.list-menu-palette"
+SAFARI_AREA_CUSTOMIZER_LEAF_NAMES[#SAFARI_AREA_CUSTOMIZER_LEAF_NAMES + 1] = "safari-area-customizer.messages"
+local SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES = SAFARI_AREA_CUSTOMIZER_LEAF_NAMES
+local SAFARI_DECORATION_LEAF_NAMES = {}
+for _, role in ipairs({ "model", "backdrop", "list", "confirm", "listFrame" }) do
+  SAFARI_DECORATION_LEAF_NAMES[#SAFARI_DECORATION_LEAF_NAMES + 1] = "safari-decoration.screen-" .. role
+end
+for _, sequenceId in ipairs(require("romdump.src.config.SafariDecorationSources").spriteSequences) do
+  SAFARI_DECORATION_LEAF_NAMES[#SAFARI_DECORATION_LEAF_NAMES + 1] = "safari-decoration.sprite-" .. sequenceId
+end
+SAFARI_DECORATION_LEAF_NAMES[#SAFARI_DECORATION_LEAF_NAMES + 1] = "safari-decoration.messages"
+local SAFARI_DECORATION_REQUIRED_NAMES = SAFARI_DECORATION_LEAF_NAMES
 local ALPH_PUZZLE_LEAF_NAMES = {}
 for _, role in ipairs({ "main", "sub", "subOverlay", "hover" }) do
   ALPH_PUZZLE_LEAF_NAMES[#ALPH_PUZZLE_LEAF_NAMES + 1] = "alph-puzzle.screen-" .. role
@@ -633,6 +659,12 @@ for _, alphPuzzleLeafName in ipairs(ALPH_PUZZLE_LEAF_NAMES) do
 end
 for _, alphLeafName in ipairs(ALPH_INSCRIPTION_LEAF_NAMES) do
   FAMILIES[alphLeafName] = true
+end
+for _, safariLeafName in ipairs(SAFARI_AREA_CUSTOMIZER_LEAF_NAMES) do
+  FAMILIES[safariLeafName] = true
+end
+for _, safariLeafName in ipairs(SAFARI_DECORATION_LEAF_NAMES) do
+  FAMILIES[safariLeafName] = true
 end
 
 local BANK_REQUIRED_NAMES = {
@@ -1436,6 +1468,8 @@ local COMPLETE_STATIC = {
   "opening-scene:3",
   "opening-scene:4",
   "opening-scene:5",
+  "safari-area-customizer",
+  "safari-decoration",
   "message-summary",
   "audio-summary",
   "script-summary",
@@ -2012,6 +2046,22 @@ local function alphPuzzleLeafRefs(plan)
   return refs
 end
 
+local function safariAreaCustomizerLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(SAFARI_AREA_CUSTOMIZER_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
+local function safariDecorationLeafRefs(plan)
+  local refs = {}
+  for _, name in ipairs(SAFARI_DECORATION_LEAF_NAMES) do
+    refs[#refs + 1] = plan:reference(name)
+  end
+  return refs
+end
+
 local function alphInscriptionLeafRefs(plan)
   local refs = {}
   for _, name in ipairs(ALPH_INSCRIPTION_LEAF_NAMES) do
@@ -2145,6 +2195,10 @@ local function forcedRebuildRefs(plan, ref)
     leaves = voltorbFlipLeafRefs(plan)
   elseif family == "safari-object-models" then
     leaves = safariObjectModelLeafRefs(plan)
+  elseif family == "safari-area-customizer" then
+    leaves = safariAreaCustomizerLeafRefs(plan)
+  elseif family == "safari-decoration" then
+    leaves = safariDecorationLeafRefs(plan)
   elseif family == "pokewalker" then
     leaves = pokewalkerLeafRefs(plan)
   elseif family == "pokegear" then
@@ -2235,6 +2289,8 @@ return {
   UNOWN_REPORT_REQUIRED_NAMES = UNOWN_REPORT_REQUIRED_NAMES,
   VOLTORB_FLIP_REQUIRED_NAMES = VOLTORB_FLIP_REQUIRED_NAMES,
   SAFARI_OBJECT_MODEL_REQUIRED_NAMES = SAFARI_OBJECT_MODEL_REQUIRED_NAMES,
+  SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES = SAFARI_AREA_CUSTOMIZER_REQUIRED_NAMES,
+  SAFARI_DECORATION_REQUIRED_NAMES = SAFARI_DECORATION_REQUIRED_NAMES,
   POKEWALKER_REQUIRED_NAMES = POKEWALKER_REQUIRED_NAMES,
   SUMMARY_LEAF_NAMES = SUMMARY_LEAF_NAMES,
   summaryLeafRefs = summaryLeafRefs,
@@ -2283,6 +2339,8 @@ return {
   unownReportLeafRefs = unownReportLeafRefs,
   voltorbFlipLeafRefs = voltorbFlipLeafRefs,
   safariObjectModelLeafRefs = safariObjectModelLeafRefs,
+  safariAreaCustomizerLeafRefs = safariAreaCustomizerLeafRefs,
+  safariDecorationLeafRefs = safariDecorationLeafRefs,
   pokewalkerLeafRefs = pokewalkerLeafRefs,
   bankSpriteRefs = bankSpriteRefs,
   fieldEntryLeafRefs = fieldEntryLeafRefs,

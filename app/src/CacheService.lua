@@ -323,6 +323,8 @@ function CacheService:request(epoch, selector)
     or kind == "unown-report"
     or kind == "berry-pots"
     or kind == "safari-object-models"
+    or kind == "safari-area-customizer"
+    or kind == "safari-decoration"
     or kind == "voltorb-flip"
     or kind == "bug-contest-swap"
   then

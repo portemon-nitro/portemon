@@ -611,7 +611,7 @@ function ProductionSession.new(options)
   end
   plan._payloadFetcher = fetchPayload
 
-  return setmetatable({
+  local coordinator = setmetatable({
     _mode = mode,
     session = session,
     plan = plan,
@@ -634,6 +634,18 @@ function ProductionSession.new(options)
     _settledCount = 0,
     _lastForegroundAt = nowSeconds(),
   }, ProductionSession)
+  -- Finalizers that derive manifest facts from a committed raster
+  -- (the safari customizer exit mask) read its bytes through the
+  -- coordinator's resident reader; metadata projections carry no bytes.
+  local function fetchBytes(path)
+    local reader = coordinator:_refreshReader()
+    if reader == nil or not reader:exists(path, "file") then
+      return nil
+    end
+    return reader:read(path)
+  end
+  plan._bytesFetcher = fetchBytes
+  return coordinator
 end
 
 -- Adopt one committed fact through a read-only lookup. Discovery metadata
