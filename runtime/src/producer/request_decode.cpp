@@ -387,11 +387,17 @@ Result<RequestPlan> decode_request_plan(const InputValue& value) {
         if (!definition_fields)
             return Result<RequestPlan>::failure(
                 Error{ErrorCode::invalid_input, "request job has unknown or missing fields"});
-        auto ref = decode_job_ref(definition);
         const auto* depends = request_field(definition, "depends");
-        if (!ref || depends == nullptr)
+        auto family = request_string_field(definition, "family");
+        const auto* selector = request_field(definition, "selector");
+        if (!family || selector == nullptr || !selector->is_table() || depends == nullptr)
             return Result<RequestPlan>::failure(
                 Error{ErrorCode::invalid_input, "request job definition is invalid"});
+        auto encoded_selector = encode_selector(family.value(), *selector);
+        if (!encoded_selector)
+            return Result<RequestPlan>::failure(encoded_selector.error());
+        Result<JobRef> ref =
+            Result<JobRef>::success(JobRef{std::move(family).value(), std::move(encoded_selector).value()});
         auto decoded_depends = decode_job_refs(*depends);
         if (!decoded_depends)
             return Result<RequestPlan>::failure(decoded_depends.error());

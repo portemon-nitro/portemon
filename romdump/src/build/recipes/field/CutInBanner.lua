@@ -3,7 +3,6 @@
 local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local FieldMoveCutInBannerSources = require("romdump.src.config.FieldMoveCutInBannerSources")
 
-local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
 local HgssArchives = require("romdump.src.config.HgssArchives")
 
 -- Builds the field-move cut-in banner emit.bundle finalize payload from
@@ -121,9 +120,9 @@ local function buildFieldMoveCutInBannerFinalize(results, romSha1, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = literal(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = literal(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

@@ -6,7 +6,6 @@ local FieldUiAssets = require("romdump.src.config.FieldUiAssets")
 local OptionsSources = require("romdump.src.config.OptionsSources")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 
-local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 
@@ -1205,9 +1204,9 @@ local function buildFieldUiFinalize(results, romSha1)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = literal(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = literal(provenance) },
+      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }

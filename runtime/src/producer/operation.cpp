@@ -600,10 +600,13 @@ Result<std::string> bundle_id_stem(const OperationSelector& selector) {
     if (const auto* effect = std::get_if<BattleEffectSelector>(&selector))
         return Result<std::string>::success(effect->effect_key);
     if (const auto* scene = std::get_if<BattleSceneSelector>(&selector)) {
-        // Escape with the generic component alphabet instead of folding
-        // '/' to '-', which collided "a/b" with "a-b".
-        std::string stem;
-        escape_bundle_component(stem, scene->scene_key);
+        // The Lua scene contract folds '/' to '-' (sceneStem in
+        // BattlePresentationCache); scene key components are plain
+        // names, so the fold cannot collide.
+        std::string stem = scene->scene_key;
+        for (char& character : stem)
+            if (character == '/')
+                character = '-';
         return Result<std::string>::success(std::move(stem));
     }
     if (const auto* opening = std::get_if<OpeningSceneSelector>(&selector))

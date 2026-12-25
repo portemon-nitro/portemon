@@ -830,7 +830,7 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
                 pattern = "standard";
                 break;
             case 1U:
-                battler = "target";
+                battler = "defender";
                 pattern = "standard";
                 break;
             case 2U:
@@ -838,7 +838,7 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
                 pattern = "reversed";
                 break;
             case 3U:
-                battler = "target";
+                battler = "defender";
                 pattern = "reversed";
                 break;
             default:

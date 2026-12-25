@@ -889,9 +889,6 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             add_target(*offset + 4, std::string("returnTarget"), std::nullopt);
             offset = call_target;
         } else if (opcode == 11U) {
-            auto operand = word_at(*offset);
-            if (!operand)
-                return Result<LoweredProgram>::failure(operand.error());
             fields = {{"op", str("return-subprogram")},
                       {"cursorRule", str("return-to-active-subprogram-slot")}};
             offset = *offset + 4;

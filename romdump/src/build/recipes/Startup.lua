@@ -26,7 +26,6 @@ local StarterChoiceSources = require("romdump.src.config.StarterChoiceSources")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 
-local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
 
 local Startup = {}
 
@@ -101,7 +100,7 @@ function Startup.buildNewGameInitFinalize(results, romSha1, versionId)
   local marker = NewGameInitCache.marker(romSha1, Hashing.hashLua(artifact))
   return {
     records = {
-      { role = "init", kind = "lua", value = literal(artifact) },
+      { role = "init", kind = "lua", value = artifact },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = {},
@@ -317,7 +316,7 @@ function Startup.buildStartupLoaderFinalize(results, romSha1, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "catalog", kind = "lua", value = literal(manifest) },
+      { role = "catalog", kind = "lua", value = manifest },
     },
     references = references,
   }
@@ -886,8 +885,8 @@ function Startup.buildIntroFinalize(results, romSha1, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = literal(manifest) },
-      { role = "provenance", kind = "lua", value = literal(provenance) },
+      { role = "manifest", kind = "lua", value = manifest },
+      { role = "provenance", kind = "lua", value = provenance },
       { role = "marker", kind = "bytes", value = IntroAssetCache.marker(romSha1, Hashing.hashLua(dependencies)) },
     },
     references = references,
@@ -1541,10 +1540,10 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "registration", kind = "lua", value = literal(registration) },
-      { role = "showcase", kind = "lua", value = literal(showcase) },
-      { role = "credits", kind = "lua", value = literal(credits) },
-      { role = "index", kind = "lua", value = literal(index) },
+      { role = "registration", kind = "lua", value = registration },
+      { role = "showcase", kind = "lua", value = showcase },
+      { role = "credits", kind = "lua", value = credits },
+      { role = "index", kind = "lua", value = index },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
@@ -2097,7 +2096,7 @@ function Startup.buildStarterChoiceFinalize(results, romSha1, _)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = literal(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
@@ -2468,7 +2467,7 @@ function Startup.buildStartupTitleFinalize(results, romSha1, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = literal(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
     },
     references = references,
   }
@@ -2796,7 +2795,7 @@ function Startup.buildOpeningSceneFinalize(results, romSha1, versionId, sceneNum
     or ("opening-scene-" .. sceneNumber .. "-" .. Hashing.hashLua({ romSha1 = romSha1, manifest = manifest }))
   return {
     records = {
-      { role = "manifest", kind = "lua", value = literal(manifest) },
+      { role = "manifest", kind = "lua", value = manifest },
     },
     references = sortedKeys(assets),
   }

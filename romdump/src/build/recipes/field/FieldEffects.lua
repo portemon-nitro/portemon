@@ -3,7 +3,6 @@
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 local FieldEffects = require("romdump.src.config.FieldEffects")
 
-local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
 local HgssArchives = require("romdump.src.config.HgssArchives")
 
 local function effectKeyBinding(path, key, suffix)
@@ -952,11 +951,11 @@ local function buildFieldEffectsFinalize(results, romSha1, versionId)
   })
   local marker = FieldEffectAssetCache.marker(romSha1, depHash)
   local records = {
-    { role = "index", kind = "lua", value = literal(index) },
+    { role = "index", kind = "lua", value = index },
     { role = "marker", kind = "bytes", value = marker },
   }
   for kind, definition in pairs(effects) do
-    records[#records + 1] = { role = kind, kind = "lua", value = literal(definition) }
+    records[#records + 1] = { role = kind, kind = "lua", value = definition }
   end
   local seenReferences = {}
   local sortedReferences = {}

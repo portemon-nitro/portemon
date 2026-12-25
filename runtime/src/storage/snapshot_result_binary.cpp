@@ -1889,9 +1889,11 @@ void fields(auto& visit, Is<producer::ScriptEventKey> auto& aggregate) {
 }
 void fields(auto& visit, Is<producer::ScriptMemberOperation> auto& aggregate) {
     auto& [scripts_path, command_catalog, movement_catalog, production_needs, std_script_names,
-           variable_names, badge_keys, ribbon_fields, event_keys, member_banks, bundle] = aggregate;
+           variable_names, spawn_names, badge_keys, ribbon_fields, event_keys, member_banks,
+           bundle] = aggregate;
     visit(scripts_path), visit(command_catalog), visit(movement_catalog), visit(production_needs);
-    visit(std_script_names), visit(variable_names), visit(badge_keys), visit(ribbon_fields);
+    visit(std_script_names), visit(variable_names), visit(spawn_names), visit(badge_keys),
+        visit(ribbon_fields);
     visit(event_keys), visit(member_banks), visit(bundle);
 }
 void fields(auto& visit, Is<producer::ScriptMemberResourceFacts> auto& aggregate) {

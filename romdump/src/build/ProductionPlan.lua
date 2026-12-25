@@ -224,6 +224,14 @@ function Plan:profile(luaDigest, assetContract)
   table.sort(variableNames, function(left, right)
     return left.id < right.id
   end)
+  local Spawns = require("romdump.src.catalog.hgss.spawns")
+  local spawnNames = {}
+  for id, name in pairs(Spawns.byId) do
+    spawnNames[#spawnNames + 1] = { id = id, value = name }
+  end
+  table.sort(spawnNames, function(left, right)
+    return left.id < right.id
+  end)
   local sequences = {}
   for sequenceId, symbol in pairs(SequenceCatalog) do
     sequences[#sequences + 1] = { sequenceId = sequenceId, symbol = symbol }
@@ -357,6 +365,7 @@ function Plan:profile(luaDigest, assetContract)
       productionNeeds = copy(ScriptSchema.productionNeeds()),
       stdScriptNames = copy(scriptNames),
       variableNames = variableNames,
+      spawnNames = spawnNames,
       badgeKeys = copy(FieldMoveSources.BADGE_KEYS),
       ribbonFields = (function()
         local records = {}

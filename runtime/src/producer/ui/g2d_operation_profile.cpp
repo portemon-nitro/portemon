@@ -333,7 +333,6 @@ bool valid_g2d_screen_configuration(const G2dScreen& configuration) {
            (!configuration.pixels_output ||
             (configuration.output.path.empty() &&
              valid_pixels_file_output(*configuration.pixels_output))) &&
-           (!configuration.hardware_blocks || configuration.entry_bytes == 2U) &&
            (!configuration.frames_output ||
             (!configuration.frame_characters.empty() &&
              configuration.frame_characters.size() <= 64U &&

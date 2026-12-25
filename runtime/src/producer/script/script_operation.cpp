@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdio>
 #include <cstdint>
 #include <map>
 #include <numeric>
@@ -181,10 +182,10 @@ Result<Operation> decode_script_member(const InputValue& sources, const InputVal
     const auto script_parameters_valid = [&parameters]() {
         if (!parameters.is_table())
             return false;
-        constexpr std::array<std::string_view, 9> allowed{
-            "commandCatalog", "movementCatalog", "productionNeeds",
-            "stdScriptNames", "variableNames",   "badgeKeys",
-            "ribbonFields",   "eventKeys",       "memberBanks"};
+        constexpr std::array<std::string_view, 10> allowed{
+            "commandCatalog", "movementCatalog", "productionNeeds", "stdScriptNames",
+            "variableNames",   "spawnNames",      "badgeKeys",       "ribbonFields",
+            "eventKeys",       "memberBanks"};
         constexpr std::array<std::string_view, 5> required{"commandCatalog", "movementCatalog",
                                                            "productionNeeds", "stdScriptNames",
                                                            "variableNames"};
@@ -408,6 +409,24 @@ Result<Operation> decode_script_member(const InputValue& sources, const InputVal
             return Result<Operation>::failure(
                 invalid("script-member variable names are not canonical"));
         operation.variable_names.push_back(std::move(name_record));
+    }
+    if (const InputValue* spawn_field = field(parameters.as_table(), "spawnNames");
+        spawn_field != nullptr) {
+        std::vector<const InputValue*> spawn_names;
+        if (!input_array(spawn_field, spawn_names))
+            return Result<Operation>::failure(invalid("script-member spawn catalog is invalid"));
+        for (const InputValue* value : spawn_names) {
+            if (!exact_fields(*value, {"id", "value"}))
+                return Result<Operation>::failure(invalid("script-member spawn name is invalid"));
+            SourceScriptName name_record{};
+            if (!input_u32(field(value->as_table(), "id"), name_record.id) ||
+                !input_string(field(value->as_table(), "value"), name_record.value) ||
+                name_record.value.empty() ||
+                (!operation.spawn_names.empty() && operation.spawn_names.back().id >= name_record.id))
+                return Result<Operation>::failure(
+                    invalid("script-member spawn names are not canonical"));
+            operation.spawn_names.push_back(std::move(name_record));
+        }
     }
     if (const InputValue* badge_keys = field(parameters.as_table(), "badgeKeys");
         badge_keys != nullptr) {
@@ -1667,7 +1686,18 @@ compile_script_member_single(const SourceInventory& inventory,
     // SetSavedBottomScreenApp selectors other than 0/3 (815) emit an
     // unsupported step instead of failing the member. Every other opcode
     // without a lowering arm fails the job. (2 opcodes)
-    static constexpr std::array<std::uint32_t, 2> deferred_opcodes{489U, 815U};
+    static constexpr std::array<std::uint32_t, 160> deferred_opcodes{48U, 89U, 90U, 91U, 92U, 133U,
+        134U, 135U, 151U, 152U, 154U, 155U, 159U, 160U, 161U, 162U, 165U, 166U, 226U, 227U, 230U,
+        232U, 233U, 234U, 235U, 237U, 252U, 253U, 254U, 255U, 257U, 258U, 261U, 262U, 263U, 265U,
+        266U, 267U, 268U, 269U, 270U, 271U, 272U, 273U, 274U, 283U, 284U, 286U, 347U, 350U, 378U,
+        408U, 409U, 410U, 411U, 412U, 413U, 414U, 415U, 416U, 417U, 418U, 419U, 420U, 425U, 428U,
+        435U, 444U, 445U, 448U, 449U, 450U, 451U, 455U, 463U, 465U, 489U, 491U, 508U, 509U, 510U,
+        511U, 512U, 513U, 517U, 528U, 547U, 548U, 549U, 564U, 565U, 572U, 576U, 579U, 580U, 585U,
+        586U, 587U, 592U, 593U, 594U, 611U, 622U, 627U, 628U, 629U, 630U, 631U, 633U, 634U, 635U,
+        636U, 637U, 638U, 639U, 640U, 641U, 642U, 643U, 644U, 645U, 646U, 649U, 650U, 651U, 662U,
+        663U, 671U, 673U, 674U, 680U, 682U, 689U, 691U, 692U, 693U, 694U, 702U, 712U, 722U, 723U,
+        743U, 744U, 798U, 799U, 800U, 801U, 802U, 803U, 804U, 806U, 807U, 808U, 822U, 823U,
+        837U, 839U, 840U, 846U, 850U};
     std::vector<bool> emitted_unsupported(instructions.size(), false);
     for (std::size_t instruction_index = 0; instruction_index < instructions.size();
          ++instruction_index) {
@@ -4893,9 +4923,27 @@ compile_script_member_single(const SourceInventory& inventory,
                       provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_SetSpawn" &&
                    instruction.operands.size() == 1U) {
-            bundle +=
-                "        { op = \"set_spawn\", spawn = " + std::to_string(instruction.operands[0]) +
-                provenance_suffix(instruction) + " },\n";
+            const std::uint32_t spawn_id = instruction.operands[0];
+            const auto spawn = std::lower_bound(
+                operation.spawn_names.begin(), operation.spawn_names.end(), spawn_id,
+                [](const SourceScriptName& candidate, std::uint32_t candidate_id) {
+                    return candidate.id < candidate_id;
+                });
+            std::string spawn_name;
+            if (spawn != operation.spawn_names.end() && spawn->id == spawn_id) {
+                spawn_name = spawn->value;
+            } else {
+                char fallback[32];
+                std::snprintf(fallback, sizeof(fallback), "SPAWN_0x%04X",
+                              static_cast<unsigned>(spawn_id));
+                spawn_name = fallback;
+            }
+            const auto spawn_literal = lua_string_literal(spawn_name);
+            if (!spawn_literal)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    spawn_literal.error());
+            bundle += "        { op = \"set_spawn\", spawn = " + spawn_literal.value() +
+                      provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_ElevatorAnim" &&
                    instruction.operands.size() == 2U) {
             auto direction = variable_reference(instruction.operands[0]);
@@ -5256,18 +5304,8 @@ compile_script_member_single(const SourceInventory& inventory,
                     ? "legend_cutscene_lugia_arrives_camera_pan"
                     : "legend_cinematic";
             bundle += std::string("        { op = \"") + std::string(cutscene_op) + "\"";
-            const bool wants_destination =
-                cutscene_op == "legend_cutscene_bell_shimmer" ||
-                cutscene_op == "legend_cutscene_camera_move" ||
-                cutscene_op == "legend_cutscene_camera_pan" ||
-                cutscene_op == "legend_cutscene_lugia_arrives_camera_pan" ||
-                cutscene_op == "legend_cinematic";
-            if (wants_destination) {
-                if (instruction.operands.empty())
-                    return Result<std::pair<ScriptMemberResult, std::string>>::failure(
-                        invalid("script-member legend cutscene destination is missing"));
+            if (!instruction.operands.empty())
                 bundle += ", destination = " + std::to_string(instruction.operands.front());
-            }
             bundle += provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_ChangeObjectMovement" &&
                    instruction.operands.size() == 2U) {

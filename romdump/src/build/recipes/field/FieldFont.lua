@@ -4,7 +4,6 @@ local FieldMessages = require("romdump.src.config.FieldMessages")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 
-local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
 local FieldFontDecoder = require("romdump.src.build.recipes.support.FieldFontDecoder")
 
 -- Builds the field-font emit.bundle finalize payload from adopted leaf
@@ -115,7 +114,7 @@ local function buildFieldFontFinalize(results, romSha1)
     }
     local valid, reason = FieldFontCache.validateDefinition(definition)
     assert(valid, "field-font definition is invalid for font " .. fontId .. ": " .. tostring(reason))
-    records[#records + 1] = { role = "def-" .. fontId, kind = "lua", value = literal(definition) }
+    records[#records + 1] = { role = "def-" .. fontId, kind = "lua", value = definition }
     references[#references + 1] = leaf.atlasPath
     references[#references + 1] = leaf.maskAtlasPath
     references[#references + 1] = leaf.focusIndicatorsPath
@@ -149,7 +148,7 @@ local function buildFieldFontFinalize(results, romSha1)
   }
   local marker = FieldFontCache.marker(romSha1, Hashing.hashLua(dependencies))
   local provenance = { schema = "g4-field-font-provenance-v1", dependencies = dependencies }
-  records[#records + 1] = { role = "provenance", kind = "lua", value = literal(provenance) }
+  records[#records + 1] = { role = "provenance", kind = "lua", value = provenance }
   records[#records + 1] = { role = "marker", kind = "bytes", value = marker }
   table.sort(references)
   return { records = records, references = references }

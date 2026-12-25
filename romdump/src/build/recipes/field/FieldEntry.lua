@@ -275,5 +275,4 @@ end
 return {
   buildFieldEntryFinalize = buildFieldEntryFinalize,
   families = families,
-  literal = literal,
 }

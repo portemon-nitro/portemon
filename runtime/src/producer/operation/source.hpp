@@ -143,6 +143,7 @@ struct ScriptMemberOperation final {
     std::vector<ScriptProductionNeed> production_needs;
     std::vector<SourceScriptName> std_script_names;
     std::vector<SourceScriptName> variable_names;
+    std::vector<SourceScriptName> spawn_names;
     std::vector<std::string> badge_keys;
     std::vector<ScriptRibbonField> ribbon_fields;
     std::vector<ScriptEventKey> event_keys;

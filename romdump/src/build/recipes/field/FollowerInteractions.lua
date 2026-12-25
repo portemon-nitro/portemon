@@ -12,7 +12,6 @@ local FieldEffects = require("romdump.src.config.FieldEffects")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local MonSources = require("romdump.src.config.MonSources")
 
-local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
 
 local LEAF_NAME = "follower-interactions.catalog"
 
@@ -149,8 +148,8 @@ local function buildFollowerInteractionsFinalize(results, romSha1, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "catalog", kind = "lua", value = literal(catalog) },
-      { role = "provenance", kind = "lua", value = literal(provenance) },
+      { role = "catalog", kind = "lua", value = catalog },
+      { role = "provenance", kind = "lua", value = provenance },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,

@@ -13,7 +13,6 @@ local MapCatalog = require("romdump.src.config.MapSources").catalog
 local PlayerAvatar = require("romdump.src.catalog.hgss.player_avatar")
 local ApricornSources = require("romdump.src.config.ApricornSources")
 
-local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
 
 local LEAF_NAME = "actors.visuals"
 
@@ -367,8 +366,8 @@ local function buildActorsFinalize(results, romSha1, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "index", kind = "lua", value = literal(index) },
-      { role = "provenance", kind = "lua", value = literal(provenance) },
+      { role = "index", kind = "lua", value = index },
+      { role = "provenance", kind = "lua", value = provenance },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = references,

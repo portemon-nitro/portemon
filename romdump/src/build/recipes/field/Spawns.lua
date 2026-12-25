@@ -4,7 +4,6 @@
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
 
-local literal = require("romdump.src.build.recipes.field.FieldEntry").literal
 
 -- Builds the spawns finalize payload. The root is leafless: the index is
 -- a pure projection of the frozen FieldMoveSources destination tables,
@@ -107,7 +106,7 @@ local function buildSpawnsFinalize(romSha1)
   )
   return {
     records = {
-      { role = "index", kind = "lua", value = literal(index) },
+      { role = "index", kind = "lua", value = index },
       { role = "marker", kind = "bytes", value = marker },
     },
     references = {},
