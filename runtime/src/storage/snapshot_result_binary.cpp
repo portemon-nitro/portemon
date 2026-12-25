@@ -670,17 +670,6 @@ void fields(auto& visit, Is<producer::FieldMessageGlyph> auto& aggregate) {
     auto& [code, text] = aggregate;
     visit(code), visit(text);
 }
-void fields(auto& visit, Is<producer::FieldWeatherDate> auto& aggregate) {
-    auto& [month, day] = aggregate;
-    visit(month), visit(day);
-}
-void fields(auto& visit, Is<producer::FieldWeatherOperation> auto& aggregate) {
-    auto& [diamond_dust_dates, mt_silver_summit_map_id, lake_of_rage_map_id, defog_flag_id,
-           flash_flag_id, catalog, provenance, marker] = aggregate;
-    visit(diamond_dust_dates), visit(mt_silver_summit_map_id), visit(lake_of_rage_map_id),
-        visit(defog_flag_id);
-    visit(flash_flag_id), visit(catalog), visit(provenance), visit(marker);
-}
 void fields(auto& visit, Is<producer::FileOutput> auto& aggregate) {
     auto& [path] = aggregate;
     visit(path);
@@ -840,14 +829,8 @@ void fields(auto& visit, Is<producer::G2dCatalogResourceEntryResult> auto& aggre
     visit(geometry), visit(payload);
 }
 void fields(auto& visit, Is<producer::G2dCatalogResourceOperation> auto& aggregate) {
-    auto& [resource, kind, normalize_depth, selections, resources_output, resource_key] = aggregate;
-    visit(resource), visit(kind), visit(normalize_depth), visit(selections);
-    visit(resources_output), visit(resource_key);
-}
-void fields(auto& visit, Is<producer::G2dCatalogResourceResult> auto& aggregate) {
-    auto& [kind, content_identity, format, geometry, payload] = aggregate;
-    visit(kind), visit(content_identity), visit(format), visit(geometry);
-    visit(payload);
+    auto& [resource, selections, resources_output] = aggregate;
+    visit(resource), visit(selections), visit(resources_output);
 }
 void fields(auto& visit, Is<producer::G2dCatalogResourcesResult> auto& aggregate) {
     auto& [resources] = aggregate;
@@ -1218,13 +1201,13 @@ void fields(auto& visit, Is<producer::MapDataOperation> auto& aggregate) {
     auto& [source_paths, archives, map_catalog, trainer_ranges, trainer_sight_types,
            transition_environments, battle_backgrounds, field_move_policy, obstacle_kinds, apricorn,
            movement_types, std_scripts, mon_species_keys, audio, rock_smash_tables,
-           headbutt_slot_weights, field, dependencies, marker] = aggregate;
+           headbutt_slot_weights, fog_presets, field, dependencies, marker] = aggregate;
     visit(source_paths), visit(archives), visit(map_catalog), visit(trainer_ranges);
     visit(trainer_sight_types), visit(transition_environments), visit(battle_backgrounds),
         visit(field_move_policy);
     visit(obstacle_kinds), visit(apricorn), visit(movement_types), visit(std_scripts);
     visit(mon_species_keys), visit(audio), visit(rock_smash_tables), visit(headbutt_slot_weights);
-    visit(field), visit(dependencies), visit(marker);
+    visit(fog_presets), visit(field), visit(dependencies), visit(marker);
 }
 void fields(auto& visit, Is<producer::MapDataRockSmashTable> auto& aggregate) {
     auto& [table_type, items] = aggregate;
@@ -1276,9 +1259,14 @@ void fields(auto& visit, Is<producer::MapDirectoryOutput> auto& aggregate) {
     visit(directory), visit(suffix), visit(min_digits);
 }
 void fields(auto& visit, Is<producer::MapOperation> auto& aggregate) {
-    auto& [area_data_path, light_profile_path, map_catalog, map_directory, starter_lab] = aggregate;
+    auto& [area_data_path, light_profile_path, map_catalog, map_directory, starter_lab,
+           fog_presets] = aggregate;
     visit(area_data_path), visit(light_profile_path), visit(map_catalog), visit(map_directory);
-    visit(starter_lab);
+    visit(starter_lab), visit(fog_presets);
+}
+void fields(auto& visit, Is<producer::FogPreset> auto& aggregate) {
+    auto& [enabled, slope, offset, color, alpha, flash_table] = aggregate;
+    visit(enabled), visit(slope), visit(offset), visit(color), visit(alpha), visit(flash_table);
 }
 void fields(auto& visit, Is<producer::MessageEntriesOperation> auto& aggregate) {
     auto& [archive, asset_ref, bank_id, message_ids, bank_mode, resources_output, resource_key,
@@ -1648,8 +1636,8 @@ void fields(auto& visit, Is<producer::PokemonCareOperation> auto& aggregate) {
            trade_ot_name_offset, tutor_moves, tutor_npc_names, tutor_entry_size,
            tutor_species_count, tutor_first_species, tutor_last_species, tutor_egg_species,
            tutor_bad_egg_species, tutor_last_form_species, trade_languages, incense_rows,
-           species_keys, move_keys, item_keys, form_members, ditto, manaphy, phione,
-           egg_gender_male, charmap_version, glyphs, text_controls, catalog] = aggregate;
+           species_keys, move_keys, item_keys, form_members, charmap_version, glyphs, text_controls,
+           catalog] = aggregate;
     visit(egg_species), visit(egg_moves), visit(trades), visit(messages);
     visit(tutor_learnsets), visit(egg_entry_size), visit(egg_first_species),
         visit(egg_last_species);
@@ -1661,8 +1649,7 @@ void fields(auto& visit, Is<producer::PokemonCareOperation> auto& aggregate) {
         visit(tutor_bad_egg_species);
     visit(tutor_last_form_species), visit(trade_languages), visit(incense_rows),
         visit(species_keys);
-    visit(move_keys), visit(item_keys), visit(form_members), visit(ditto);
-    visit(manaphy), visit(phione), visit(egg_gender_male), visit(charmap_version);
+    visit(move_keys), visit(item_keys), visit(form_members), visit(charmap_version);
     visit(glyphs), visit(text_controls), visit(catalog);
 }
 void fields(auto& visit, Is<producer::RasterAnimationLayer> auto& aggregate) {

@@ -64,6 +64,31 @@ bool decode_starter_lab(const InputValue* value, std::optional<StarterLabSelecti
     return true;
 }
 
+// The recipe-owned fog preset table: exactly 14 entries indexed by
+// weather id (element i + 1 addresses weather i).
+bool decode_fog_presets(const InputValue* value, std::vector<FogPreset>& output) {
+    std::vector<const InputValue*> records;
+    if (!input_array(value, records) || records.size() != 14U)
+        return false;
+    output.clear();
+    for (const InputValue* record : records) {
+        if (record == nullptr ||
+            !exact_fields(*record, {"enabled", "slope", "offset", "color", "alpha", "flashTable"}))
+            return false;
+        const auto& entry = record->as_table();
+        FogPreset preset{};
+        if (!input_boolean(field(entry, "enabled"), preset.enabled) ||
+            !input_u32(field(entry, "slope"), preset.slope) ||
+            !input_u32(field(entry, "offset"), preset.offset) ||
+            !input_u32(field(entry, "color"), preset.color) ||
+            !input_u32(field(entry, "alpha"), preset.alpha) ||
+            !input_boolean(field(entry, "flashTable"), preset.flash_table))
+            return false;
+        output.push_back(preset);
+    }
+    return true;
+}
+
 // Shared full map-catalog record decoding for the map scene and map-data
 // operations. Both consume the same frozen MapCatalog projection.
 Result<MapCatalogRecord> decode_map_catalog_record(const InputValue* value,
@@ -241,8 +266,8 @@ Result<Operation> decode_world_catalog(const InputValue& sources, const InputVal
 Result<Operation> decode_map(const InputValue& sources, const InputValue& parameters,
                              const InputValue& outputs) {
     if (!exact_fields(sources, {"areaData", "lightProfile"}) ||
-        !(exact_fields(parameters, {"mapCatalog"}) ||
-          exact_fields(parameters, {"mapCatalog", "starterLab"})) ||
+        !(exact_fields(parameters, {"mapCatalog", "fogPresets"}) ||
+          exact_fields(parameters, {"mapCatalog", "starterLab", "fogPresets"})) ||
         !exact_fields(outputs, {"mapDirectory"}))
         return Result<Operation>::failure(invalid("map profile bindings are invalid"));
     MapOperation operation{};
@@ -262,6 +287,8 @@ Result<Operation> decode_map(const InputValue& sources, const InputValue& parame
             return Result<Operation>::failure(record.error());
         operation.map_catalog.push_back(std::move(record).value());
     }
+    if (!decode_fog_presets(field(parameters.as_table(), "fogPresets"), operation.fog_presets))
+        return Result<Operation>::failure(invalid("map fog presets are invalid"));
     if (!decode_starter_lab(field(parameters.as_table(), "starterLab"), operation.starter_lab))
         return Result<Operation>::failure(invalid("map starterLab selection is invalid"));
     const InputValue* output = field(outputs.as_table(), "mapDirectory");
@@ -288,7 +315,7 @@ Result<Operation> decode_map_data(const InputValue& sources, const InputValue& p
     constexpr std::array<std::string_view, 7> map_data_sources{
         "zoneEvents", "scriptHeaders", "mapMatrices", "landData",
         "areaData",   "rockSmash",     "headbutt"};
-    constexpr std::array<std::string_view, 15> map_data_parameters{"mapCatalog",
+    constexpr std::array<std::string_view, 16> map_data_parameters{"mapCatalog",
                                                                    "archives",
                                                                    "trainerRanges",
                                                                    "trainerSightTypes",
@@ -302,7 +329,8 @@ Result<Operation> decode_map_data(const InputValue& sources, const InputValue& p
                                                                    "monSpeciesKeys",
                                                                    "audio",
                                                                    "rockSmashTables",
-                                                                   "headbuttSlotWeights"};
+                                                                   "headbuttSlotWeights",
+                                                                   "fogPresets"};
     if (!exact_fields(sources, map_data_sources) ||
         !exact_fields(parameters, map_data_parameters) ||
         !exact_fields(outputs, {"field", "dependencies", "marker"}))
@@ -330,6 +358,8 @@ Result<Operation> decode_map_data(const InputValue& sources, const InputValue& p
             return Result<Operation>::failure(invalid("map-data encounter member is out of range"));
         operation.map_catalog.push_back(std::move(record).value());
     }
+    if (!decode_fog_presets(field(parameters.as_table(), "fogPresets"), operation.fog_presets))
+        return Result<Operation>::failure(invalid("map-data fog presets are invalid"));
     constexpr std::array<std::string_view, 7> map_data_aliases{
         "zone_events", "field_script_headers", "map_matrices",       "land_data",
         "area_data",   "rock_smash_items",     "headbutt_encounters"};
@@ -2601,74 +2631,16 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     const std::string marker_path = map_directory + "/complete";
     if (profile_map->weather > 13)
         return Result<PreparedArtifact>::failure(invalid("map weather is outside HGSS presets"));
-    std::uint32_t fog_offset = 0;
-    std::uint32_t fog_color = 0;
-    std::uint32_t fog_slope = 0;
-    std::uint32_t fog_alpha = 0;
-    bool fog_enabled = false;
-    bool flash_fog = false;
-    switch (profile_map->weather) {
-    case 0:
-    case 7:
-        break;
-    case 1:
-    case 2:
-    case 3:
-        fog_enabled = true;
-        fog_offset = 0x726f;
-        fog_color = 26 + 26 * 32 + 26 * 1024;
-        fog_slope = 3;
-        fog_alpha = 31;
-        break;
-    case 4:
-    case 5:
-    case 6:
-        fog_enabled = true;
-        fog_offset = 0x726f;
-        fog_color = 24 + 24 * 32 + 24 * 1024;
-        fog_slope = 3;
-        fog_alpha = 31;
-        break;
-    case 8:
-        fog_enabled = true;
-        fog_offset = 0x716f;
-        fog_color = 26 + 26 * 32 + 26 * 1024;
-        fog_slope = 3;
-        fog_alpha = 31;
-        break;
-    case 9:
-    case 10:
-        fog_enabled = true;
-        fog_offset = 0x7555;
-        fog_color = 0x7fff;
-        fog_slope = 6;
-        fog_alpha = 31;
-        break;
-    case 11:
-    case 12:
-        fog_enabled = true;
-        fog_slope = 10;
-        flash_fog = true;
-        break;
-    case 13:
-        fog_enabled = true;
-        fog_offset = 0x4b6f;
-        fog_color = 1 + 32 + 1024;
-        fog_slope = 1;
-        fog_alpha = 31;
-        break;
-    default:
-        return Result<PreparedArtifact>::failure(invalid("map weather preset is unavailable"));
-    }
+    const FogPreset& fog_preset = map_operation.fog_presets[profile_map->weather];
     std::vector<LiteralValue> fog_table;
     fog_table.reserve(32);
     for (std::uint32_t index = 0; index < 32; ++index)
-        fog_table.push_back(literal_number(flash_fog ? 255U : index * 4U));
-    const LiteralValue fog = literal_record({{"enabled", literal_boolean(fog_enabled)},
-                                             {"slope", literal_number(fog_slope)},
-                                             {"offset", literal_number(fog_offset)},
-                                             {"color", literal_number(fog_color)},
-                                             {"alpha", literal_number(fog_alpha)},
+        fog_table.push_back(literal_number(fog_preset.flash_table ? 255U : index * 4U));
+    const LiteralValue fog = literal_record({{"enabled", literal_boolean(fog_preset.enabled)},
+                                             {"slope", literal_number(fog_preset.slope)},
+                                             {"offset", literal_number(fog_preset.offset)},
+                                             {"color", literal_number(fog_preset.color)},
+                                             {"alpha", literal_number(fog_preset.alpha)},
                                              {"table", literal_array(std::move(fog_table))}});
     LiteralValue scene_texture_srt = literal_boolean(false);
     if (const auto* clip =

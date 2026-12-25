@@ -58,8 +58,7 @@ bool is_blank(const std::string& text) {
 // Trade nickname/OT-name projection: the token stream must carry only glyph
 // tokens before its first EOS, mirroring tradeName in the Lua oracle.
 Result<std::string> trade_name(const std::vector<std::uint16_t>& words,
-                               const std::map<std::uint16_t, std::string>& glyphs,
-                               const char* role) {
+                               const std::map<std::uint16_t, std::string>& glyphs) {
     std::string name;
     bool terminated = false;
     for (std::size_t cursor = 0; cursor < words.size();) {
@@ -80,7 +79,6 @@ Result<std::string> trade_name(const std::vector<std::uint16_t>& words,
         name += found->second;
         ++cursor;
     }
-    (void)role;
     if (!terminated)
         return Result<std::string>::failure(invalid("the trade name has no terminator"));
     if (is_blank(name))
@@ -288,8 +286,8 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
         const auto ot_index = trade_id + operation.trade_ot_name_offset;
         if (nickname_index >= trade_bank.value().size() || ot_index >= trade_bank.value().size())
             return Result<LiteralValue>::failure(invalid("the trade name index is missing"));
-        auto nickname = trade_name(trade_bank.value()[nickname_index].words, glyph_map, "nickname");
-        auto ot_name = trade_name(trade_bank.value()[ot_index].words, glyph_map, "ot-name");
+        auto nickname = trade_name(trade_bank.value()[nickname_index].words, glyph_map);
+        auto ot_name = trade_name(trade_bank.value()[ot_index].words, glyph_map);
         if (!nickname || !ot_name)
             return Result<LiteralValue>::failure(!nickname ? nickname.error() : ot_name.error());
         std::vector<LiteralValue> ivs{literal_number(columns[1]), literal_number(columns[2]),
@@ -318,10 +316,6 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
                             {"otName", literal_string(std::move(ot_name).value())},
                             {"unusedFlag", literal_number(columns[20])}}));
     }
-    if (trades.size() != operation.trade_count)
-        return Result<LiteralValue>::failure(
-            invalid("the trade archive does not carry every source record"));
-
     // Move-tutor inventory.
     std::set<std::string> npc_set(operation.tutor_npc_names.begin(),
                                   operation.tutor_npc_names.end());
@@ -396,8 +390,6 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
                 form_moves[form + 1U] = learnable;
             }
         }
-        if (form_moves.empty() || !form_moves.contains(1U))
-            return Result<LiteralValue>::failure(invalid("a species misses its base tutor row"));
         const std::uint32_t max_key = form_moves.rbegin()->first;
         std::vector<LiteralValue> rows;
         for (std::uint32_t key = 1U; key <= max_key; ++key) {

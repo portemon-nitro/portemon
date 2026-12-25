@@ -38,7 +38,7 @@ bool valid_map_configuration(const MapOperation& configuration) {
                                    configuration.map_directory.suffix) ||
         (configuration.map_directory.suffix.find('/') != std::string::npos) ||
         configuration.map_directory.min_digits > 10U ||
-        !valid_starter_lab(configuration.starter_lab))
+        !valid_starter_lab(configuration.starter_lab) || configuration.fog_presets.size() != 14U)
         return false;
     for (std::size_t index = 0; index < configuration.map_catalog.size(); ++index) {
         const auto& map = configuration.map_catalog[index];
@@ -51,9 +51,9 @@ bool valid_map_configuration(const MapOperation& configuration) {
 }
 
 bool valid_map_data_configuration(const MapDataOperation& configuration) {
-    if (configuration.map_catalog.empty() || configuration.source_paths.size() != 7U ||
-        configuration.archives.size() != 7U || configuration.trainer_ranges.size() != 2U ||
-        configuration.trainer_sight_types.empty() ||
+    if (configuration.map_catalog.empty() || configuration.fog_presets.size() != 14U ||
+        configuration.source_paths.size() != 7U || configuration.archives.size() != 7U ||
+        configuration.trainer_ranges.size() != 2U || configuration.trainer_sight_types.empty() ||
         configuration.transition_environments.empty() || configuration.battle_backgrounds.empty() ||
         configuration.field_move_policy.union_colosseum.empty() ||
         configuration.field_move_policy.entry_flypoints.empty() ||

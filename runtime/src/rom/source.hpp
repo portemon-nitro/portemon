@@ -54,7 +54,9 @@ class VerifiedSource final {
                                                       const std::string&, std::string);
     friend Result<FileInspection> inspect_file(const std::shared_ptr<const VerifiedSource>&,
                                                std::uint32_t,
-                                               std::shared_ptr<storage::ByteAccounting>);
+                                               std::shared_ptr<storage::ByteAccounting>, bool);
+    friend Result<std::string> file_sha1(const std::shared_ptr<const VerifiedSource>&,
+                                         std::uint32_t);
     friend Result<storage::ImmutableBuffer> read_file(const std::shared_ptr<const VerifiedSource>&,
                                                       const std::string&,
                                                       std::shared_ptr<storage::ByteAccounting>);
@@ -90,6 +92,8 @@ class VerifiedSource final {
     std::vector<OverlayTableEntry> arm7_overlays_;
     mutable std::mutex narc_mutex_;
     mutable std::map<std::uint32_t, std::shared_ptr<NarcEntry>> narc_directories_;
+    mutable std::mutex file_digest_mutex_;
+    mutable std::map<std::uint32_t, std::string> file_digests_;
 };
 
 using SourceOwner = std::shared_ptr<const VerifiedSource>;
@@ -507,9 +511,15 @@ verify_cartridge_selection(const storage::ImmutableBuffer& bytes,
                            const std::string& format, std::optional<std::string> zip_entry,
                            const std::shared_ptr<storage::ByteAccounting>& accounting = nullptr);
 
+// The digest is computed only when compute_digest is set: read_file
+// passes false so plain reads never hash bytes nobody keeps.
 [[nodiscard]] Result<FileInspection>
 inspect_file(const SourceOwner& source, std::uint32_t file_id,
-             std::shared_ptr<storage::ByteAccounting> accounting = nullptr);
+             std::shared_ptr<storage::ByteAccounting> accounting = nullptr,
+             bool compute_digest = true);
+// Session-cached SHA-1 of one cartridge file, hashed over the pinned
+// cartridge bytes with no copy.
+[[nodiscard]] Result<std::string> file_sha1(const SourceOwner& source, std::uint32_t file_id);
 [[nodiscard]] Result<storage::ImmutableBuffer>
 read_file(const SourceOwner& source, const std::string& path,
           std::shared_ptr<storage::ByteAccounting> accounting = nullptr);

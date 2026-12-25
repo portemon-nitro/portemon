@@ -47,14 +47,17 @@ Result<LiteralValue> parse_light_profile_text(std::span<const std::byte> bytes) 
                      bytes.size());
     std::vector<std::vector<std::int32_t>> lines;
     std::size_t start = 0;
+    bool saw_eof = false;
     while (start <= text.size()) {
         const std::size_t end = text.find('\n', start);
         std::string_view line(text.data() + start,
                               (end == std::string::npos ? text.size() : end) - start);
         if (!line.empty() && line.back() == '\r')
             line.remove_suffix(1);
-        if (line == "EOF")
+        if (line == "EOF") {
+            saw_eof = true;
             break;
+        }
         std::vector<std::int32_t> values;
         std::size_t cursor = 0;
         while (cursor < line.size()) {
@@ -80,6 +83,9 @@ Result<LiteralValue> parse_light_profile_text(std::span<const std::byte> bytes) 
             break;
         start = end + 1;
     }
+    if (!saw_eof)
+        return Result<LiteralValue>::failure(
+            invalid_light("field light profile has no EOF record"));
     if (lines.empty() || lines.size() % 9 != 0)
         return Result<LiteralValue>::failure(
             invalid_light("field light profile has incomplete records"));

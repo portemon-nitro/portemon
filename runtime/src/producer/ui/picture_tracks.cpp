@@ -176,6 +176,7 @@ struct Fade final {
     i32 counter = 0;
     i32 length = 0;
     i32 target = 0;
+    friend auto operator<=>(const Fade&, const Fade&) = default;
 };
 
 struct Channel final {
@@ -193,7 +194,9 @@ struct Channel final {
 };
 
 struct Machine final {
-    std::vector<i32> words;
+    // The program words are owned by the caller (one read per program
+    // id); the machine only borrows them for the simulation.
+    std::span<const i32> words;
     i64 pc = 0;
     std::array<i32, 8> regs{0, 0, 0, 0, 0, 0, 0, 0};
     std::array<i64, 7> acc{0, 0, 0, 0, 0, 0, 0};
@@ -1126,62 +1129,74 @@ struct FrameState final {
            (!left.has_blend || left.blend == right.blend);
 }
 
-[[nodiscard]] std::string bool_text(bool value) { return value ? "true" : "false"; }
+// Typed cycle-detection key: exactly the machine/frame fields the old
+// string key serialized, compared memberwise instead of per-tick text.
+struct ChannelKey final {
+    bool live = false;
+    i32 kind = 0;
+    i64 count = 0;
+    i64 delay = 0;
+    i64 output = 0;
+    std::vector<i32> params;
+    friend auto operator<=>(const ChannelKey&, const ChannelKey&) = default;
+};
 
-[[nodiscard]] std::string attr_text(const Machine& machine, i32 attr) {
-    const auto value = attr_or(machine, attr);
-    return value ? std::to_string(*value) : "nil";
-}
+struct StateKey final {
+    i64 pc = 0;
+    i64 delay = 0;
+    std::optional<i64> loop_start;
+    i64 loop_count = 0;
+    i64 loop_total = 0;
+    bool restore_flag = false;
+    i32 fade_mode = 0;
+    bool fade_wait = false;
+    std::array<i32, 8> regs{0, 0, 0, 0, 0, 0, 0, 0};
+    std::array<i64, 7> acc{0, 0, 0, 0, 0, 0, 0};
+    std::array<std::optional<i32>, 6> attrs;
+    Fade fade;
+    bool frame_active = false;
+    i32 frame_id = 0;
+    i32 frame_step = 0;
+    i32 frame_delay = 0;
+    i32 frame_x_offset = 0;
+    std::array<i32, script_count> frame_timers{0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    std::array<ChannelKey, 4> channels;
+    friend auto operator<=>(const StateKey&, const StateKey&) = default;
+};
 
-[[nodiscard]] std::string state_key(const Machine& machine, const FrameState& frame) {
-    std::string key = "pc=" + std::to_string(machine.pc);
-    key += "|delay=" + std::to_string(machine.delay);
-    key +=
-        "|loop=" + (machine.loop_start ? std::to_string(*machine.loop_start) : std::string{"nil"}) +
-        ":" + std::to_string(machine.loop_count) + ":" + std::to_string(machine.loop_total);
-    key += "|flags=" + bool_text(machine.restore_flag) + "," + std::to_string(machine.fade_mode) +
-           "," + bool_text(machine.fade_wait);
-    key += "|regs=";
-    for (std::size_t index = 0; index < machine.regs.size(); ++index) {
-        if (index > 0)
-            key += ",";
-        key += std::to_string(machine.regs[index]);
-    }
-    key += "|acc=";
-    for (std::size_t index = 0; index < machine.acc.size(); ++index) {
-        if (index > 0)
-            key += ",";
-        key += std::to_string(machine.acc[index]);
-    }
-    key += "|attrs=" + attr_text(machine, attr_x) + "," + attr_text(machine, attr_y) + "," +
-           attr_text(machine, attr_zrot) + "," + attr_text(machine, attr_affinew) + "," +
-           attr_text(machine, attr_affineh) + "," + attr_text(machine, attr_visible);
-    key += "|fade=" + bool_text(machine.fade.active) + "," + std::to_string(machine.fade.cur) +
-           "," + std::to_string(machine.fade.end_value) + "," +
-           std::to_string(machine.fade.counter) + "," + std::to_string(machine.fade.length) + "," +
-           std::to_string(machine.fade.target);
-    key += "|frame=" + bool_text(frame.active) + "," + std::to_string(frame.id) + "," +
-           std::to_string(frame.step) + "," + std::to_string(frame.delay) + "," +
-           std::to_string(frame.x_offset) + ",";
-    for (std::size_t index = 0; index < frame.timers.size(); ++index) {
-        if (index > 0)
-            key += ",";
-        key += std::to_string(frame.timers[index]);
-    }
+[[nodiscard]] StateKey state_key(const Machine& machine, const FrameState& frame) {
+    StateKey key;
+    key.pc = machine.pc;
+    key.delay = machine.delay;
+    key.loop_start = machine.loop_start;
+    key.loop_count = machine.loop_count;
+    key.loop_total = machine.loop_total;
+    key.restore_flag = machine.restore_flag;
+    key.fade_mode = machine.fade_mode;
+    key.fade_wait = machine.fade_wait;
+    key.regs = machine.regs;
+    key.acc = machine.acc;
+    key.attrs = {attr_or(machine, attr_x),       attr_or(machine, attr_y),
+                 attr_or(machine, attr_zrot),    attr_or(machine, attr_affinew),
+                 attr_or(machine, attr_affineh), attr_or(machine, attr_visible)};
+    key.fade = machine.fade;
+    key.frame_active = frame.active;
+    key.frame_id = frame.id;
+    key.frame_step = frame.step;
+    key.frame_delay = frame.delay;
+    key.frame_x_offset = frame.x_offset;
+    key.frame_timers = frame.timers;
     for (std::size_t index = 0; index < machine.channels.size(); ++index) {
         const Channel& channel = machine.channels[index];
-        key += "|ch" + std::to_string(index + 1) + "=";
-        if (!channel.present || !channel.active) {
-            key += "-";
+        ChannelKey& target = key.channels[index];
+        if (!channel.present || !channel.active)
             continue;
-        }
-        key += std::to_string(channel.kind) + ":" + std::to_string(channel.count) + ":" +
-               std::to_string(channel.delay) + ":" + std::to_string(channel.output) + ":";
-        for (std::size_t param = 0; param < channel.params.size(); ++param) {
-            if (param > 0)
-                key += ",";
-            key += std::to_string(channel.params[param]);
-        }
+        target.live = true;
+        target.kind = channel.kind;
+        target.count = channel.count;
+        target.delay = channel.delay;
+        target.output = channel.output;
+        target.params = channel.params;
     }
     return key;
 }
@@ -1199,7 +1214,7 @@ struct MotionOnlyResult final {
 
 // Motion+fade lanes only (no frame lane), mirroring the battle motion
 // program bake: samples run-length merge equal consecutive states.
-[[nodiscard]] Result<MotionOnlyResult> simulate_motion_only(const std::vector<i32>& words,
+[[nodiscard]] Result<MotionOnlyResult> simulate_motion_only(std::span<const i32> words,
                                                             i32 motion_delay) {
     Machine machine;
     machine.words = words;
@@ -1208,12 +1223,12 @@ struct MotionOnlyResult final {
         {attr_x, 208}, {attr_y, 104}, {attr_affinew, 256}, {attr_affineh, 256}, {attr_visible, 1}};
     FrameState frame;
     MotionOnlyResult out;
-    std::map<std::string, std::size_t> seen;
+    std::map<StateKey, std::size_t> seen;
     i64 tick = 0;
     while (true) {
         if (tick >= tick_budget)
             return failure<MotionOnlyResult>("the picture animation exceeds its tick budget");
-        const std::string key = state_key(machine, frame);
+        const StateKey key = state_key(machine, frame);
         if (seen.contains(key))
             return failure<MotionOnlyResult>("the picture motion program cycles");
         seen.emplace(key, out.samples.size());
@@ -1256,7 +1271,7 @@ struct MotionOnlyResult final {
     return Result<i32>::success(tick);
 }
 
-[[nodiscard]] Result<SimResult> simulate(const std::vector<i32>& words, const Record& record) {
+[[nodiscard]] Result<SimResult> simulate(std::span<const i32> words, const Record& record) {
     Machine machine;
     machine.words = words;
     machine.delay = record.motion_delay;
@@ -1270,12 +1285,12 @@ struct MotionOnlyResult final {
         frame.x_offset = record.script[0].x_offset;
     }
     SimResult out;
-    std::map<std::string, std::size_t> seen;
+    std::map<StateKey, std::size_t> seen;
     i64 tick = 0;
     while (true) {
         if (tick >= tick_budget)
             return failure<SimResult>("the picture animation exceeds its tick budget");
-        const std::string key = state_key(machine, frame);
+        const StateKey key = state_key(machine, frame);
         const auto first = seen.find(key);
         if (first != seen.end()) {
             out.loop_from = static_cast<i32>(first->second) + 1;

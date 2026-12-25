@@ -464,8 +464,8 @@ Result<Operation> decode_mon_icon_visual(const InputValue& sources, const InputV
     if (binding == nullptr || !exact_fields(*binding, {"kind", "directory", "suffix"}) ||
         !input_string(field(binding->as_table(), "kind"), kind) || kind != "id" ||
         !input_string(field(binding->as_table(), "directory"), operation.frames.directory) ||
-        !valid_generated_file_path(operation.frames.directory + "0" + operation.frames.suffix) ||
         !input_string(field(binding->as_table(), "suffix"), operation.frames.suffix) ||
+        !valid_generated_file_path(operation.frames.directory + "0" + operation.frames.suffix) ||
         operation.frames.suffix != ".g4im")
         return Result<Operation>::failure(invalid("mon icon-visual outputs are invalid"));
     return Result<Operation>::success(Operation{std::move(operation)});
@@ -1081,7 +1081,11 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
                                        "mon evolution references an unknown method");
             auto target = required_key(config.species, slot.target,
                                        "mon evolution references an unknown target species");
-            if (!method || !target || slot.target == 0U || slot.target > 493U)
+            if (!method)
+                return Result<PreparedArtifact>::failure(method.error());
+            if (!target)
+                return Result<PreparedArtifact>::failure(target.error());
+            if (slot.target == 0U || slot.target > 493U)
                 return Result<PreparedArtifact>::failure(
                     invalid("mon evolution has an unsupported target or method"));
             const std::string& method_key = method.value();
@@ -1129,22 +1133,21 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
         }
 
         std::string portrait_selector;
-        if (!form.male_portrait_source || !form.female_portrait_source)
-            return Result<PreparedArtifact>::failure(invalid("mon form lacks portrait candidates"));
         const auto read_portrait_source =
-            [&read_member](const std::pair<bool, std::uint32_t>& source) -> Result<bool> {
-            auto member = read_member(source.first ? 9U : 8U, source.second);
-            if (!member)
-                return Result<bool>::failure(member.error());
-            return Result<bool>::success(!member.value()->bytes().empty());
+            [&archives](const std::pair<bool, std::uint32_t>& source) -> Result<bool> {
+            const auto& members = archives[source.first ? 9U : 8U]->members;
+            if (source.second >= members.size())
+                return Result<bool>::failure(
+                    Error{ErrorCode::out_of_range, "mon portrait source member is absent"});
+            return Result<bool>::success(members[source.second].size != 0U);
         };
-        auto male_has_data = read_portrait_source(*form.male_portrait_source);
+        auto male_has_data = read_portrait_source(form.male_portrait_source);
         if (!male_has_data)
             return Result<PreparedArtifact>::failure(male_has_data.error());
         if (male_has_data.value()) {
             portrait_selector = form.male_portrait_selector;
         } else {
-            auto female_has_data = read_portrait_source(*form.female_portrait_source);
+            auto female_has_data = read_portrait_source(form.female_portrait_source);
             if (!female_has_data)
                 return Result<PreparedArtifact>::failure(female_has_data.error());
             if (!female_has_data.value())
@@ -1228,9 +1231,14 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
                                  "mon move name is absent from its message bank");
         auto description = indexed_text(text_banks[2], move_key.native_id,
                                         "mon move description is absent from its message bank");
-        if (!category || !type || !name || !description)
-            return Result<PreparedArtifact>::failure(
-                invalid("mon move has an incomplete semantic record"));
+        if (!category)
+            return Result<PreparedArtifact>::failure(category.error());
+        if (!type)
+            return Result<PreparedArtifact>::failure(type.error());
+        if (!name)
+            return Result<PreparedArtifact>::failure(name.error());
+        if (!description)
+            return Result<PreparedArtifact>::failure(description.error());
         std::vector<std::pair<std::string, LiteralValue>> fields{
             {"nativeId", literal_number(move_key.native_id)},
             {"name", literal_string(std::move(name).value())},
@@ -1292,8 +1300,10 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
                                  "mon ability name is absent from its message bank");
         auto description = indexed_text(text_banks[4], ability.native_id,
                                         "mon ability description is absent from its message bank");
-        if (!name || !description)
-            return Result<PreparedArtifact>::failure(invalid("mon ability has incomplete text"));
+        if (!name)
+            return Result<PreparedArtifact>::failure(name.error());
+        if (!description)
+            return Result<PreparedArtifact>::failure(description.error());
         ability_entries.push_back(
             {LiteralKey{ability.key},
              literal_record({{"nativeId", literal_number(ability.native_id)},
@@ -1372,8 +1382,12 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
         rom::inspect_narc(context.source_owner, layout_operation.source_paths[1]);
     const auto other_archive =
         rom::inspect_narc(context.source_owner, layout_operation.source_paths[2]);
-    if (!icon_archive || !graphics_archive || !other_archive)
-        return Result<PreparedArtifact>::failure(invalid("mon layout source NARC is invalid"));
+    if (!icon_archive)
+        return Result<PreparedArtifact>::failure(icon_archive.error());
+    if (!graphics_archive)
+        return Result<PreparedArtifact>::failure(graphics_archive.error());
+    if (!other_archive)
+        return Result<PreparedArtifact>::failure(other_archive.error());
     const auto read_member = [&context, &layout_operation](std::size_t archive,
                                                            std::uint32_t member_id) {
         return rom::read_narc_member(context.source_owner, layout_operation.source_paths[archive],
@@ -1383,7 +1397,9 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
     if (!animation_member)
         return Result<PreparedArtifact>::failure(animation_member.error());
     auto animation = nitro::g2d::decode_nanr(animation_member.value()->bytes());
-    if (!animation || animation.value().animations.empty())
+    if (!animation)
+        return Result<PreparedArtifact>::failure(animation.error());
+    if (animation.value().animations.empty())
         return Result<PreparedArtifact>::failure(invalid("mon icon animation is invalid"));
     std::array<std::optional<std::uint32_t>, 2> durations{};
     for (const auto& sequence : animation.value().animations) {
@@ -1395,7 +1411,10 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
                 durations[frame.cell] = frame.duration;
         }
     }
-    if (!durations[0] || !durations[1])
+    if (!durations[0])
+        return Result<PreparedArtifact>::failure(
+            invalid("mon icon animation does not show both shared frames"));
+    if (!durations[1])
         return Result<PreparedArtifact>::failure(
             invalid("mon icon animation does not show both shared frames"));
 
@@ -1602,14 +1621,13 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
             catalog_form_keys.emplace(species.key + "/f" + std::to_string(form), true);
     for (const auto& selection : layout_operation.config.icons) {
         const std::size_t separator = selection.selector.find('/');
-        if (separator == std::string::npos ||
+        if (separator == std::string::npos || separator + 1U >= selection.selector.size() ||
             species_by_key(selection.selector.substr(0, separator)) == nullptr)
             return Result<PreparedArtifact>::failure(
                 invalid("mon icon selector is absent from catalog"));
+        const std::string selector_suffix = selection.selector.substr(separator + 1U);
         const std::string form_key = selection.selector.substr(0, separator) + "/f" +
-                                     (selection.selector.substr(separator + 1U) == "egg"
-                                          ? "0"
-                                          : selection.selector.substr(separator + 1U).substr(1U));
+                                     (selector_suffix == "egg" ? "0" : selector_suffix.substr(1U));
         if (!catalog_form_keys.contains(form_key))
             return Result<PreparedArtifact>::failure(
                 invalid("mon icon form is absent from catalog"));
@@ -1634,10 +1652,14 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
         const auto probe_key = std::pair{selection.probe_other, selection.probe_member_id};
         auto present = member_presence.find(probe_key);
         if (present == member_presence.end()) {
-            auto probe = read_member(selection.probe_other ? 2U : 1U, selection.probe_member_id);
-            if (!probe)
-                return Result<PreparedArtifact>::failure(probe.error());
-            present = member_presence.emplace(probe_key, probe.value()->size() != 0U).first;
+            const auto& probe_archive = selection.probe_other ? other_archive : graphics_archive;
+            const auto& probe_members = probe_archive.value()->members;
+            if (selection.probe_member_id >= probe_members.size())
+                return Result<PreparedArtifact>::failure(
+                    invalid("mon layout probe member is absent from its archive"));
+            present = member_presence
+                          .emplace(probe_key, probe_members[selection.probe_member_id].size != 0U)
+                          .first;
         }
         if (!present->second)
             continue;
@@ -1675,8 +1697,12 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
     auto portrait_digest = digest(portraits_manifest);
     auto combined_digest =
         digest(literal_record({{"icons", icons_manifest}, {"portraits", portraits_manifest}}));
-    if (!icon_digest || !portrait_digest || !combined_digest)
-        return Result<PreparedArtifact>::failure(invalid("mon layout manifest encoding failed"));
+    if (!icon_digest)
+        return Result<PreparedArtifact>::failure(icon_digest.error());
+    if (!portrait_digest)
+        return Result<PreparedArtifact>::failure(portrait_digest.error());
+    if (!combined_digest)
+        return Result<PreparedArtifact>::failure(combined_digest.error());
     layout_result.icon_manifest_digest = icon_digest.value();
     layout_result.portrait_manifest_digest = portrait_digest.value();
     layout_result.marker = std::string(schema_ids::mon_cache_format) + ":" +
@@ -1719,9 +1745,11 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
             return false;
         return generated.emplace(std::move(path), std::move(encoded).value()).second;
     };
-    if (!insert_literal(layout_operation.icons.path, icons_manifest) ||
-        !insert_literal(layout_operation.portraits.path, portraits_manifest) ||
-        !insert_literal(layout_operation.source_index.path,
+    if (!insert_literal(layout_operation.icons.path, icons_manifest))
+        return Result<PreparedArtifact>::failure(invalid("mon layout manifest staging failed"));
+    if (!insert_literal(layout_operation.portraits.path, portraits_manifest))
+        return Result<PreparedArtifact>::failure(invalid("mon layout manifest staging failed"));
+    if (!insert_literal(layout_operation.source_index.path,
                         literal_record({{"schema", literal_string("g4-mon-source-layout-v1")},
                                         {"generationId", literal_string(generation_id)},
                                         {"layoutMarker", literal_string(layout_result.marker)},
@@ -1833,7 +1861,9 @@ Result<PreparedArtifact> execute_mon_icon_visual(const MonIconVisualOperation& v
             invalid("mon icon-visual requires its naix/palette selector"));
     const auto archive =
         rom::inspect_narc(context.source_owner, visual_operation.icon_archive_path);
-    if (!archive || selected->naix >= archive.value()->members.size())
+    if (!archive)
+        return Result<PreparedArtifact>::failure(archive.error());
+    if (selected->naix >= archive.value()->members.size())
         return Result<PreparedArtifact>::failure(
             invalid("mon icon-visual references a missing character member"));
     auto palette_member = rom::read_narc_member(
@@ -1841,15 +1871,20 @@ Result<PreparedArtifact> execute_mon_icon_visual(const MonIconVisualOperation& v
     auto character_member =
         rom::read_narc_member(context.source_owner, visual_operation.icon_archive_path,
                               selected->naix, context.accounting);
-    if (!palette_member || !character_member)
-        return Result<PreparedArtifact>::failure(
-            invalid("mon icon-visual source members are unavailable"));
+    if (!palette_member)
+        return Result<PreparedArtifact>::failure(palette_member.error());
+    if (!character_member)
+        return Result<PreparedArtifact>::failure(character_member.error());
     auto palette = nitro::g2d::decode_nclr(palette_member.value()->bytes());
     auto character = nitro::g2d::decode_ncgr(character_member.value()->bytes());
-    if (!palette || palette.value().depth != 3U || palette.value().colors.size() != 256U)
+    if (!palette)
+        return Result<PreparedArtifact>::failure(palette.error());
+    if (palette.value().depth != 3U || palette.value().colors.size() != 256U)
         return Result<PreparedArtifact>::failure(
             invalid("mon icon palette is not one 256-color bank"));
-    if (!character || character.value().depth != 3U || character.value().tiles.size() != 32U * 32U)
+    if (!character)
+        return Result<PreparedArtifact>::failure(character.error());
+    if (character.value().depth != 3U || character.value().tiles.size() != 32U * 32U)
         return Result<PreparedArtifact>::failure(
             invalid("mon icon character is not an exact two-frame 4bpp image"));
     std::vector<std::pair<std::string, std::string>> generated;
@@ -1923,7 +1958,9 @@ execute_mon_portrait_visual(const MonPortraitVisualOperation& visual_operation,
             invalid("mon portrait-visual requires its archive/member selector"));
     const std::string& archive_path = visual_operation.archive_paths[selected->archive_id];
     const auto archive = rom::inspect_narc(context.source_owner, archive_path);
-    if (!archive || selected->character_member_id >= archive.value()->members.size() ||
+    if (!archive)
+        return Result<PreparedArtifact>::failure(archive.error());
+    if (selected->character_member_id >= archive.value()->members.size() ||
         selected->palette_member_id >= archive.value()->members.size())
         return Result<PreparedArtifact>::failure(
             invalid("mon portrait-visual references a missing NARC member"));
@@ -1931,16 +1968,20 @@ execute_mon_portrait_visual(const MonPortraitVisualOperation& visual_operation,
         context.source_owner, archive_path, selected->character_member_id, context.accounting);
     auto palette_member = rom::read_narc_member(context.source_owner, archive_path,
                                                 selected->palette_member_id, context.accounting);
-    if (!character_member || !palette_member)
-        return Result<PreparedArtifact>::failure(
-            invalid("mon portrait-visual source members are unavailable"));
+    if (!character_member)
+        return Result<PreparedArtifact>::failure(character_member.error());
+    if (!palette_member)
+        return Result<PreparedArtifact>::failure(palette_member.error());
     auto character = nitro::g2d::decode_ncgr(character_member.value()->bytes());
     auto palette = nitro::g2d::decode_nclr(palette_member.value()->bytes());
-    if (!character || character.value().depth != 3U || character.value().tiles.size() != 6400U)
+    if (!character)
+        return Result<PreparedArtifact>::failure(character.error());
+    if (character.value().depth != 3U || character.value().tiles.size() != 6400U)
         return Result<PreparedArtifact>::failure(
             invalid("mon portrait character must contain 160x80 indexed pixels"));
-    if (!palette || palette.value().colors.size() != 16U ||
-        palette.value().color_words.size() != 16U)
+    if (!palette)
+        return Result<PreparedArtifact>::failure(palette.error());
+    if (palette.value().colors.size() != 16U || palette.value().color_words.size() != 16U)
         return Result<PreparedArtifact>::failure(
             invalid("mon portrait palette must contain sixteen colors"));
     std::string palettes;
@@ -2043,7 +2084,9 @@ execute_mon_indexed_portrait(const MonIndexedPortraitOperation& indexed_operatio
             invalid("mon indexed-portrait requires its archive/member selector"));
     const std::string& archive_path = indexed_operation.archive_paths[selected->archive_id];
     const auto archive = rom::inspect_narc(context.source_owner, archive_path);
-    if (!archive || selected->character_member_id >= archive.value()->members.size() ||
+    if (!archive)
+        return Result<PreparedArtifact>::failure(archive.error());
+    if (selected->character_member_id >= archive.value()->members.size() ||
         selected->palette_member_id >= archive.value()->members.size())
         return Result<PreparedArtifact>::failure(
             invalid("mon indexed-portrait references a missing NARC member"));
@@ -2051,9 +2094,10 @@ execute_mon_indexed_portrait(const MonIndexedPortraitOperation& indexed_operatio
         context.source_owner, archive_path, selected->character_member_id, context.accounting);
     auto palette_member = rom::read_narc_member(context.source_owner, archive_path,
                                                 selected->palette_member_id, context.accounting);
-    if (!character_member || !palette_member)
-        return Result<PreparedArtifact>::failure(
-            invalid("mon indexed-portrait source members are unavailable"));
+    if (!character_member)
+        return Result<PreparedArtifact>::failure(character_member.error());
+    if (!palette_member)
+        return Result<PreparedArtifact>::failure(palette_member.error());
     auto decoded = mon_indexed_portrait::decode_indexed_portrait(character_member.value()->bytes(),
                                                                  palette_member.value()->bytes());
     if (!decoded)
@@ -2152,7 +2196,9 @@ Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_
             if (!body)
                 return Result<PreparedArtifact>::failure(body.error());
             auto image = raster::decode_g4im(body.value()->bytes());
-            if (!image || !place_frame(image.value(), slot * 2U + frame))
+            if (!image)
+                return Result<PreparedArtifact>::failure(image.error());
+            if (!place_frame(image.value(), slot * 2U + frame))
                 return Result<PreparedArtifact>::failure(
                     invalid("mon page-pack visual frame is malformed"));
             if (pack_operation.portraits) {
@@ -2160,8 +2206,10 @@ Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_
                                                "-" + std::to_string(frame) + ".r8";
                 auto index_body = resolve_asset_ref(context.dependency_artifacts,
                                                     AssetRef{visual_ref, index_path});
-                if (!index_body || index_body.value()->bytes().size() !=
-                                       static_cast<std::size_t>(plan->cell) * plan->cell)
+                if (!index_body)
+                    return Result<PreparedArtifact>::failure(index_body.error());
+                if (index_body.value()->bytes().size() !=
+                    static_cast<std::size_t>(plan->cell) * plan->cell)
                     return Result<PreparedArtifact>::failure(
                         invalid("mon page-pack index frame is malformed"));
                 const std::size_t cell_number = slot * 2U + frame;
@@ -2179,7 +2227,9 @@ Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_
                 "assets/generated/mon/portrait-visuals/" + stem + ".rgb555";
             auto palette_body =
                 resolve_asset_ref(context.dependency_artifacts, AssetRef{visual_ref, palette_path});
-            if (!palette_body || palette_body.value()->bytes().size() != 32U)
+            if (!palette_body)
+                return Result<PreparedArtifact>::failure(palette_body.error());
+            if (palette_body.value()->bytes().size() != 32U)
                 return Result<PreparedArtifact>::failure(
                     invalid("mon page-pack palette is malformed"));
             const auto& bytes = palette_body.value()->bytes();

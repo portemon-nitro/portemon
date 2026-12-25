@@ -113,12 +113,26 @@ struct MapDirectoryOutput final {
     friend bool operator==(const MapDirectoryOutput&, const MapDirectoryOutput&) = default;
 };
 
+// One HGSS fog preset by weather id, supplied by the Lua recipe: the
+// single preset table lives in the recipe, and the map/map-data
+// compilers only project the selected entry.
+struct FogPreset final {
+    bool enabled = false;
+    std::uint32_t slope = 0;
+    std::uint32_t offset = 0;
+    std::uint32_t color = 0;
+    std::uint32_t alpha = 0;
+    bool flash_table = false;
+    friend bool operator==(const FogPreset&, const FogPreset&) = default;
+};
+
 struct MapOperation final {
     std::string area_data_path;
     std::string light_profile_path;
     std::vector<MapCatalogRecord> map_catalog;
     MapDirectoryOutput map_directory;
     std::optional<StarterLabSelection> starter_lab;
+    std::vector<FogPreset> fog_presets;
 };
 
 // Closed single-map field-data policy for hgss.map_data. Every table below
@@ -253,6 +267,7 @@ struct MapDataOperation final {
     MapDataAudio audio;
     std::vector<MapDataRockSmashTable> rock_smash_tables;
     std::array<std::uint32_t, 6> headbutt_slot_weights;
+    std::vector<FogPreset> fog_presets;
     SelectorIdOutput field;
     SelectorIdOutput dependencies;
     SelectorIdOutput marker;

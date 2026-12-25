@@ -2818,12 +2818,6 @@ Result<PreparedArtifact> execute_g2d_cell(const G2dCellOperation& cell_operation
         cell_path, dimensions.value().width, dimensions.value().height, origin_x,
         origin_y,  cell_bytes_sha1};
     OperationResult cell_result{cell_value};
-    auto valid_result = validate_operation_result(context.operation, cell_result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
-    auto valid_paths = validate_operation_result_paths(cell_result, {cell_path});
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(
         PreparedArtifact{context.job,
                          std::move(context.depends),
@@ -2878,12 +2872,6 @@ Result<PreparedArtifact> execute_g2d_cell_bank(const G2dCellBankOperation& bank_
         outputs.push_back(PreparedOutput{path, std::move(blob).value()});
     }
     OperationResult result{std::move(bank_result)};
-    auto valid_result = validate_operation_result(context.operation, result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
-    auto valid_paths = validate_operation_result_paths(result, output_paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(result)});
 }
@@ -2938,12 +2926,6 @@ Result<PreparedArtifact> execute_g2d_archive_scan(const G2dArchiveScanOperation&
                                                                  std::move(kind), compressed});
     }
     OperationResult result{std::move(scan_result)};
-    auto valid_result = validate_operation_result(context.operation, result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
-    auto valid_paths = validate_operation_result_paths(result, {});
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(
         PreparedArtifact{context.job, std::move(context.depends), {}, std::move(result)});
 }
@@ -3039,13 +3021,6 @@ Result<PreparedArtifact> execute_g2d_tiles(const G2dTilesOperation& tiles_operat
             shadow_result.pixels_sha1 =
                 codec::sha1_hex(std::as_bytes(std::span<const std::uint8_t>(image.pixels)));
         OperationResult tiles_result{std::move(shadow_result)};
-        auto valid_result = validate_operation_result(context.operation, tiles_result);
-        if (!valid_result)
-            return Result<PreparedArtifact>::failure(valid_result.error());
-        auto valid_paths =
-            validate_operation_result_paths(tiles_result, {tiles_operation.output.path});
-        if (!valid_paths)
-            return Result<PreparedArtifact>::failure(valid_paths.error());
         return Result<PreparedArtifact>::success(
             PreparedArtifact{context.job,
                              std::move(context.depends),
@@ -3331,16 +3306,10 @@ Result<PreparedArtifact> execute_g2d_tiles(const G2dTilesOperation& tiles_operat
         shaped_result
             ? std::move(*shaped_result)
             : G2dTilesResult{tiles_operation.output.path, tiles_width * 8U, tiles_height * 8U}};
-    auto valid_result = validate_operation_result(context.operation, tiles_result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
     std::vector<std::string> result_paths{tiles_operation.output.path};
     if (const auto* shaped = std::get_if<G2dTilesResult>(&tiles_result);
         shaped != nullptr && !shaped->source_index_path.empty())
         result_paths.push_back(shaped->source_index_path);
-    auto valid_paths = validate_operation_result_paths(tiles_result, result_paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     std::vector<PreparedOutput> outputs;
     outputs.push_back(PreparedOutput{tiles_operation.output.path, std::move(blob).value()});
     for (PreparedOutput& output : shaped_outputs)
@@ -3602,16 +3571,10 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
             bank_result.sequences.push_back(std::move(sequence_result));
         }
         OperationResult result{std::move(bank_result)};
-        auto valid_result = validate_operation_result(context.operation, result);
-        if (!valid_result)
-            return Result<PreparedArtifact>::failure(valid_result.error());
         std::vector<std::string> paths;
         paths.reserve(outputs.size());
         for (const PreparedOutput& output : outputs)
             paths.push_back(output.path);
-        auto valid_paths = validate_operation_result_paths(result, paths);
-        if (!valid_paths)
-            return Result<PreparedArtifact>::failure(valid_paths.error());
         return Result<PreparedArtifact>::success(PreparedArtifact{
             context.job, std::move(context.depends), std::move(outputs), std::move(result)});
     }
@@ -3677,16 +3640,10 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
             animation_result.frames.push_back(std::move(frame_result));
         }
         OperationResult result{std::move(animation_result)};
-        auto valid_result = validate_operation_result(context.operation, result);
-        if (!valid_result)
-            return Result<PreparedArtifact>::failure(valid_result.error());
         std::vector<std::string> paths;
         paths.reserve(outputs.size());
         for (const PreparedOutput& output : outputs)
             paths.push_back(output.path);
-        auto valid_paths = validate_operation_result_paths(result, paths);
-        if (!valid_paths)
-            return Result<PreparedArtifact>::failure(valid_paths.error());
         return Result<PreparedArtifact>::success(PreparedArtifact{
             context.job, std::move(context.depends), std::move(outputs), std::move(result)});
     }
@@ -4056,9 +4013,6 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
             return Result<PreparedArtifact>::failure(published.error());
     }
     OperationResult result{std::move(animation_result)};
-    auto valid_result = validate_operation_result(context.operation, result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
     std::vector<std::string> paths;
     paths.reserve(outputs.size());
     for (const PreparedOutput& output : outputs)
@@ -4082,11 +4036,6 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
               paths.end()));
     if (!atlas_paths_valid)
         return Result<PreparedArtifact>::failure(invalid("G2D animation output paths are invalid"));
-    auto valid_paths = animation_operation.atlas_output
-                           ? Result<std::monostate>::success()
-                           : validate_operation_result_paths(result, paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(result)});
 }
@@ -4319,16 +4268,10 @@ Result<PreparedArtifact> execute_g2d_column_frames(const G2dColumnFramesOperatio
         outputs.push_back(PreparedOutput{path, std::move(blob).value()});
     }
     OperationResult operation_result{result};
-    auto valid_result = validate_operation_result(context.operation, operation_result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
     std::vector<std::string> paths;
     paths.reserve(outputs.size());
     for (const PreparedOutput& output : outputs)
         paths.push_back(output.path);
-    auto valid_paths = validate_operation_result_paths(operation_result, paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(operation_result)});
 }
@@ -4396,12 +4339,6 @@ execute_g2d_animation_metadata(const G2dAnimationMetadataOperation& metadata_ope
         metadata_result.sequences.push_back(std::move(sequence_result));
     }
     OperationResult result{std::move(metadata_result)};
-    auto valid_result = validate_operation_result(context.operation, result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
-    auto valid_paths = validate_operation_result_paths(result, {});
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(
         PreparedArtifact{context.job, std::move(context.depends), {}, std::move(result)});
 }
@@ -4688,16 +4625,10 @@ Result<PreparedArtifact> execute_g2d_resdat_frames(const G2dResdatFramesOperatio
         resdat_result.first_frame_path = resdat_operation.first_frame_path;
     }
     OperationResult result{std::move(resdat_result)};
-    auto valid_result = validate_operation_result(context.operation, result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
     std::vector<std::string> paths;
     paths.reserve(outputs.size());
     for (const PreparedOutput& output : outputs)
         paths.push_back(output.path);
-    auto valid_paths = validate_operation_result_paths(result, paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(result)});
 }
@@ -4742,12 +4673,6 @@ Result<PreparedArtifact> execute_g2d_palette(const G2dPaletteOperation& palette_
         }
     }
     OperationResult result{std::move(palette_result)};
-    auto valid_result = validate_operation_result(context.operation, result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
-    auto valid_paths = validate_operation_result_paths(result, {});
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(
         PreparedArtifact{context.job, std::move(context.depends), {}, std::move(result)});
 }
@@ -4863,13 +4788,6 @@ Result<PreparedArtifact> execute_g2d_picture_tracks(const PictureTracksOperation
         result.header_programs.push_back(std::move(projected));
     }
     OperationResult operation_result{std::move(result)};
-    auto valid_result =
-        validate_operation_result(context.operation, context.selector, operation_result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
-    auto valid_paths = validate_operation_result_paths(operation_result, {});
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(
         PreparedArtifact{context.job, std::move(context.depends), {}, std::move(operation_result)});
 }
@@ -4926,12 +4844,6 @@ execute_g2d_resdat_validate(const ResdatValidateOperation& resdat_operation,
     }
     resdat_result.header_record_count = static_cast<std::uint32_t>(row_count - 1U);
     OperationResult result{std::move(resdat_result)};
-    auto valid_result = validate_operation_result(context.operation, result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
-    auto valid_paths = validate_operation_result_paths(result, {});
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(
         PreparedArtifact{context.job, std::move(context.depends), {}, std::move(result)});
 }
@@ -5071,16 +4983,10 @@ Result<PreparedArtifact> execute_g2d_screen_frames(OperationExecutionContext con
         outputs.push_back(PreparedOutput{path, std::move(packed).value()});
     }
     OperationResult result{std::move(screen_result)};
-    auto valid_result = validate_operation_result(context.operation, result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
     std::vector<std::string> paths;
     paths.reserve(outputs.size());
     for (const PreparedOutput& output : outputs)
         paths.push_back(output.path);
-    auto valid_paths = validate_operation_result_paths(result, paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(result)});
 }
@@ -5465,16 +5371,10 @@ Result<PreparedArtifact> execute_g2d_tile_grid_screen(OperationExecutionContext 
         outputs.push_back(PreparedOutput{std::move(extra_path), std::move(extra_packed).value()});
     }
     if (std::holds_alternative<G2dScreenResult>(branch_result)) {
-        auto valid_result = validate_operation_result(context.operation, branch_result);
-        if (!valid_result)
-            return Result<PreparedArtifact>::failure(valid_result.error());
         std::vector<std::string> output_paths;
         output_paths.reserve(outputs.size());
         for (const PreparedOutput& output : outputs)
             output_paths.push_back(output.path);
-        auto valid_paths = validate_operation_result_paths(branch_result, output_paths);
-        if (!valid_paths)
-            return Result<PreparedArtifact>::failure(valid_paths.error());
     }
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(branch_result)});
@@ -5487,7 +5387,7 @@ Result<PreparedArtifact> execute_g2d_tile_grid(const G2dTileGrid&,
     return execute_g2d_tile_grid_screen(std::move(context));
 }
 
-Result<PreparedArtifact> execute_g2d_screen_renders(OperationExecutionContext context) {
+static Result<PreparedArtifact> execute_g2d_screen_renders(OperationExecutionContext context) {
     const G2dScreen& resolved = std::get<G2dScreen>(context.operation);
     const auto resolve =
         [&](const std::optional<G2dSourceReference>& source_reference,
@@ -5741,16 +5641,10 @@ Result<PreparedArtifact> execute_g2d_screen_renders(OperationExecutionContext co
         result.renders.push_back(std::move(entry));
     }
     OperationResult operation_result{std::move(result)};
-    auto valid_result = validate_operation_result(context.operation, operation_result);
-    if (!valid_result)
-        return Result<PreparedArtifact>::failure(valid_result.error());
     std::vector<std::string> output_paths;
     output_paths.reserve(outputs.size());
     for (const PreparedOutput& output : outputs)
         output_paths.push_back(output.path);
-    auto valid_paths = validate_operation_result_paths(operation_result, output_paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(operation_result)});
 }

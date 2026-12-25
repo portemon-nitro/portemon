@@ -1,10 +1,9 @@
-// Field camera/weather/emotes operation decode arms.
+// Field camera/emotes operation decode arms.
 #include "runtime/src/producer/field/field_operation.hpp"
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/nitro/g3d.hpp"
 #include "runtime/src/producer/field/cameras.hpp"
-#include "runtime/src/producer/field/weather.hpp"
 #include "runtime/src/producer/model/model.hpp"
 #include "runtime/src/rom/source.hpp"
 #include "runtime/src/storage/blob.hpp"
@@ -80,59 +79,6 @@ Result<Operation> decode_field_camera(const InputValue& sources, const InputValu
     return Result<Operation>::success(Operation{std::move(operation)});
 }
 
-Result<Operation> decode_field_weather(const InputValue& sources, const InputValue& parameters,
-                                       const InputValue& outputs) {
-    if (!empty_record(sources) ||
-        !exact_fields(parameters, {"diamondDustDates", "mtSilverSummitMapId", "lakeOfRageMapId",
-                                   "defogFlagId", "flashFlagId"}) ||
-        !exact_fields(outputs, {"catalog", "provenance", "marker"}))
-        return Result<Operation>::failure(invalid("field-weather profile is invalid"));
-    FieldWeatherOperation operation{};
-    std::vector<const InputValue*> dates;
-    if (!input_array(field(parameters.as_table(), "diamondDustDates"), dates) || dates.empty())
-        return Result<Operation>::failure(invalid("field-weather calendar dates are invalid"));
-    for (const InputValue* value : dates) {
-        if (!exact_fields(*value, {"month", "day"}))
-            return Result<Operation>::failure(invalid("field-weather calendar date is invalid"));
-        FieldWeatherDate date{};
-        if (!input_u32(field(value->as_table(), "month"), date.month) || date.month < 1 ||
-            date.month > 12 || !input_u32(field(value->as_table(), "day"), date.day) ||
-            date.day < 1 || date.day > 31)
-            return Result<Operation>::failure(
-                invalid("field-weather calendar date is out of range"));
-        operation.diamond_dust_dates.push_back(date);
-    }
-    if (!input_u32(field(parameters.as_table(), "mtSilverSummitMapId"),
-                   operation.mt_silver_summit_map_id) ||
-        !input_u32(field(parameters.as_table(), "lakeOfRageMapId"),
-                   operation.lake_of_rage_map_id) ||
-        !input_u32(field(parameters.as_table(), "defogFlagId"), operation.defog_flag_id) ||
-        operation.defog_flag_id > 65535 ||
-        !input_u32(field(parameters.as_table(), "flashFlagId"), operation.flash_flag_id) ||
-        operation.flash_flag_id > 65535)
-        return Result<Operation>::failure(invalid("field-weather source identities are invalid"));
-    const auto read_output = [&](std::string_view role, std::string_view path, FileOutput& output) {
-        const InputValue* descriptor = field(outputs.as_table(), role);
-        if (descriptor == nullptr || !exact_fields(*descriptor, {"kind", "path"}))
-            return false;
-        const auto& binding = descriptor->as_table();
-        const InputValue* kind = field(binding, "kind");
-        const InputValue* destination = field(binding, "path");
-        if (kind == nullptr || !kind->is_string() || kind->as_string() != "file" ||
-            destination == nullptr || !destination->is_string() ||
-            destination->as_string() != path || !valid_generated_file_path(path))
-            return false;
-        output.path = destination->as_string();
-        return true;
-    };
-    if (!read_output("catalog", "data/generated/field/weather/catalog.lua", operation.catalog) ||
-        !read_output("provenance", "data/generated/field/weather/provenance.lua",
-                     operation.provenance) ||
-        !read_output("marker", "data/generated/field/weather/complete", operation.marker))
-        return Result<Operation>::failure(invalid("field-weather outputs are invalid"));
-    return Result<Operation>::success(Operation{std::move(operation)});
-}
-
 Result<Operation> decode_field_emotes(const InputValue& sources, const InputValue& parameters,
                                       const InputValue& outputs) {
     if (!exact_fields(sources, {"fieldStaticModels"}) ||
@@ -189,13 +135,6 @@ Result<PreparedArtifact> execute_field_camera(const FieldCameraOperation& camera
                                               OperationExecutionContext context) {
     return field_camera::compile_cameras(camera_operation, context.job, std::move(context.depends),
                                          context.source_owner, context.accounting);
-}
-
-Result<PreparedArtifact> execute_field_weather(const FieldWeatherOperation& weather_operation,
-                                               OperationExecutionContext context) {
-    return field_weather::compile_weather(weather_operation, context.job,
-                                          std::move(context.depends), context.source_owner,
-                                          context.accounting);
 }
 
 Result<PreparedArtifact> execute_field_emotes(const FieldEmotesOperation& emotes_operation,

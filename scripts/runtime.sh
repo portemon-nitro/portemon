@@ -1240,19 +1240,24 @@ _runtime_main() {
       return $?
       ;;
     test)
-      local sanitizers=""
+      local sanitizers="" thread_sanitizers=""
       while [ $# -gt 0 ]; do
         case "$1" in
           --sanitizers)
-            if [ -n "$sanitizers" ]; then _runtime_usage_error "usage: test [--sanitizers]"; return 2; fi
+            if [ -n "$sanitizers" ] || [ -n "$thread_sanitizers" ]; then _runtime_usage_error "usage: test [--sanitizers|--thread-sanitizers]"; return 2; fi
             sanitizers="1"; shift ;;
+          --thread-sanitizers)
+            if [ -n "$sanitizers" ] || [ -n "$thread_sanitizers" ]; then _runtime_usage_error "usage: test [--sanitizers|--thread-sanitizers]"; return 2; fi
+            thread_sanitizers="1"; shift ;;
           *)
-            _runtime_usage_error "usage: test [--sanitizers]"
+            _runtime_usage_error "usage: test [--sanitizers|--thread-sanitizers]"
             return 2 ;;
         esac
       done
       if ! command -v runtime_test >/dev/null 2>&1; then printf 'native test helper is unavailable: scripts/lib/runtime-gates.sh\n' >&2; return 2; fi
-      if [ -n "$sanitizers" ]; then
+      if [ -n "$thread_sanitizers" ]; then
+        runtime_test --thread-sanitizers
+      elif [ -n "$sanitizers" ]; then
         runtime_test --sanitizers
       else
         runtime_test

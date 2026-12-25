@@ -1479,7 +1479,7 @@ evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Nod
         case 0x05: // SHP
             if (node_visible[current_node])
                 draws.push_back(EvaluatedDraw{current_node, current_material, arg(0),
-                                              material_reapplied, current, matrix_slots, billboard,
+                                              material_reapplied, current, billboard,
                                               billboard_base});
             material_reapplied = false;
             break;

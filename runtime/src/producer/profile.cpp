@@ -279,9 +279,6 @@ struct ConfigurationValidator final {
     bool operator()(const FieldCameraOperation& configuration) const {
         return valid_field_camera_configuration(configuration);
     }
-    bool operator()(const FieldWeatherOperation& configuration) const {
-        return valid_field_weather_configuration(configuration);
-    }
     bool operator()(const FieldEmotesOperation& configuration) const {
         return valid_field_emotes_configuration(configuration);
     }

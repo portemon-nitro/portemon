@@ -1,5 +1,10 @@
+if(PORTEMON_RUNTIME_THREAD_SANITIZERS)
+  set(PORTEMON_ALLOCATION_SEAM_SOURCE allocation_failure_seam_stub.cpp)
+else()
+  set(PORTEMON_ALLOCATION_SEAM_SOURCE allocation_failure_seam.cpp)
+endif()
 set(PORTEMON_RUNTIME_TEST_SOURCES
-    allocation_failure_seam.cpp
+    ${PORTEMON_ALLOCATION_SEAM_SOURCE}
     test_main.cpp
     producer_session_test.cpp
     producer_operation_test.cpp
@@ -41,7 +46,15 @@ if(PORTEMON_RUNTIME_SANITIZERS)
   target_compile_options(portemon_runtime_tests PRIVATE
       -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
   )
+  target_compile_definitions(portemon_runtime_tests PRIVATE _GLIBCXX_ASSERTIONS=1
+                                                      _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
   target_link_options(portemon_runtime_tests PRIVATE -fsanitize=address,undefined)
+endif()
+if(PORTEMON_RUNTIME_THREAD_SANITIZERS)
+  target_compile_options(portemon_runtime_tests PRIVATE -O1 -g -fsanitize=thread -fno-omit-frame-pointer)
+  target_compile_definitions(portemon_runtime_tests PRIVATE _GLIBCXX_ASSERTIONS=1
+                                                      _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
+  target_link_options(portemon_runtime_tests PRIVATE -fsanitize=thread)
 endif()
 foreach(suite IN ITEMS
     nitro_spl audio_sbnk nitro_g3d nitro_g2d mon_catalog buffer host value codec

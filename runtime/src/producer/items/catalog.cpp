@@ -140,9 +140,24 @@ Result<DecodedRow> decode_row(std::span<const std::byte> member, const ItemsOper
     const auto battle_use_func = byte_at(operation.battle_use_func_offset);
     const auto field_use_func = byte_at(operation.field_use_func_offset);
     const auto party_use = byte_at(operation.party_use_offset);
-    if (!hold || !hold_param || !fling_effect || !fling_power || !natural_gift_power || !word ||
-        !battle_use_func || !field_use_func || !party_use)
-        return Result<DecodedRow>::failure(invalid("item_data member is truncated"));
+    if (!hold)
+        return Result<DecodedRow>::failure(hold.error());
+    if (!hold_param)
+        return Result<DecodedRow>::failure(hold_param.error());
+    if (!fling_effect)
+        return Result<DecodedRow>::failure(fling_effect.error());
+    if (!fling_power)
+        return Result<DecodedRow>::failure(fling_power.error());
+    if (!natural_gift_power)
+        return Result<DecodedRow>::failure(natural_gift_power.error());
+    if (!word)
+        return Result<DecodedRow>::failure(word.error());
+    if (!battle_use_func)
+        return Result<DecodedRow>::failure(battle_use_func.error());
+    if (!field_use_func)
+        return Result<DecodedRow>::failure(field_use_func.error());
+    if (!party_use)
+        return Result<DecodedRow>::failure(party_use.error());
     row.hold_effect = hold.value();
     row.hold_param = hold_param.value();
     row.fling_effect = fling_effect.value();
@@ -152,9 +167,12 @@ Result<DecodedRow> decode_row(std::span<const std::byte> member, const ItemsOper
     row.natural_gift_type = bits % 32U;
     row.prevent_toss = ((bits >> operation.prevent_toss_bit) & 1U) == 1U;
     row.selectable = ((bits >> operation.selectable_bit) & 1U) == 1U;
-    row.field_pocket = (bits >> operation.field_pocket_shift) % (operation.field_pocket_mask + 1U);
+    row.field_pocket =
+        static_cast<std::uint32_t>((bits >> operation.field_pocket_shift) %
+                                   (static_cast<std::uint64_t>(operation.field_pocket_mask) + 1U));
     row.battle_pocket =
-        (bits >> operation.battle_pocket_shift) % (operation.battle_pocket_mask + 1U);
+        static_cast<std::uint32_t>((bits >> operation.battle_pocket_shift) %
+                                   (static_cast<std::uint64_t>(operation.battle_pocket_mask) + 1U));
     row.battle_use_func = battle_use_func.value();
     row.field_use_func = field_use_func.value();
     row.party_use = party_use.value() == 1U;
@@ -339,27 +357,38 @@ LiteralValue friendship_record(const DecodedParty& party) {
 }
 
 // Normalizes one identity's party-use record exactly like the Lua oracle.
-// Reports through battle_only whether the deferred record carries the
-// battle-only reason (the caller then stages the battle-use riders).
-Result<LiteralValue> normalize_party_use(std::uint32_t native_id, const std::string& key,
-                                         const std::string& pocket_key, bool is_machine,
-                                         const DecodedRow& decoded,
-                                         std::optional<std::int32_t> mood,
-                                         const std::set<std::string>& form_change_keys,
-                                         const ItemsOperation& operation, bool* battle_only) {
-    *battle_only = false;
-    (void)native_id;
-    if (is_machine)
-        return Result<LiteralValue>::success(literal_record({{"kind", literal_string("machine")}}));
-    if (pocket_key == "mail")
-        return Result<LiteralValue>::success(literal_record(
-            {{"kind", literal_string("deferred")}, {"reason", literal_string("mail")}}));
-    if (form_change_keys.contains(key))
-        return Result<LiteralValue>::success(literal_record(
-            {{"kind", literal_string("deferred")}, {"reason", literal_string("form_change")}}));
+// battle_only marks the deferred record carrying the battle-only reason
+// (the caller then stages the battle-use riders).
+struct PartyUse final {
+    LiteralValue record;
+    bool battle_only = false;
+};
+
+Result<PartyUse> normalize_party_use(const std::string& key, const std::string& pocket_key,
+                                     bool is_machine, const DecodedRow& decoded,
+                                     std::optional<std::int32_t> mood,
+                                     const std::set<std::string>& form_change_keys,
+                                     const ItemsOperation& operation) {
+    PartyUse result;
+    if (is_machine) {
+        result.record = literal_record({{"kind", literal_string("machine")}});
+        return Result<PartyUse>::success(std::move(result));
+    }
+    if (pocket_key == "mail") {
+        result.record = literal_record(
+            {{"kind", literal_string("deferred")}, {"reason", literal_string("mail")}});
+        return Result<PartyUse>::success(std::move(result));
+    }
+    if (form_change_keys.contains(key)) {
+        result.record = literal_record(
+            {{"kind", literal_string("deferred")}, {"reason", literal_string("form_change")}});
+        return Result<PartyUse>::success(std::move(result));
+    }
     const DecodedParty& party = decoded.party;
-    if (!decoded.party_use)
-        return Result<LiteralValue>::success(literal_record({{"kind", literal_string("none")}}));
+    if (!decoded.party_use) {
+        result.record = literal_record({{"kind", literal_string("none")}});
+        return Result<PartyUse>::success(std::move(result));
+    }
     const bool has_friendship = party.friendship_lo || party.friendship_med || party.friendship_hi;
     if (party.level_up) {
         FieldList fields{{"kind", literal_string("deferred")},
@@ -368,18 +397,22 @@ Result<LiteralValue> normalize_party_use(std::uint32_t native_id, const std::str
             fields.emplace_back("friendship", friendship_record(party));
         if (mood.has_value())
             fields.emplace_back("mood", literal_number(*mood));
-        return Result<LiteralValue>::success(literal_record(std::move(fields)));
+        result.record = literal_record(std::move(fields));
+        return Result<PartyUse>::success(std::move(result));
     }
-    if (party.evolve)
-        return Result<LiteralValue>::success(literal_record(
-            {{"kind", literal_string("deferred")}, {"reason", literal_string("evolution")}}));
+    if (party.evolve) {
+        result.record = literal_record(
+            {{"kind", literal_string("deferred")}, {"reason", literal_string("evolution")}});
+        return Result<PartyUse>::success(std::move(result));
+    }
     const std::uint32_t stages = party.atk_stages + party.def_stages + party.spatk_stages +
                                  party.spdef_stages + party.speed_stages + party.accuracy_stages +
                                  party.critical_stages;
     const bool riders = party.guard_spec || party.cfs_heal || party.inf_heal || stages != 0U;
-    if (party.revive_all)
-        return Result<LiteralValue>::success(
-            literal_record({{"kind", literal_string("revive_all")}}));
+    if (party.revive_all) {
+        result.record = literal_record({{"kind", literal_string("revive_all")}});
+        return Result<PartyUse>::success(std::move(result));
+    }
     const bool has_medicine = party.slp_heal || party.psn_heal || party.brn_heal ||
                               party.frz_heal || party.prz_heal || party.hp_restore || party.revive;
     const bool has_pp = party.pp_up || party.pp_max || party.pp_restore || party.pp_restore_all;
@@ -388,33 +421,30 @@ Result<LiteralValue> normalize_party_use(std::uint32_t native_id, const std::str
     const std::uint32_t families =
         (has_medicine ? 1U : 0U) + (has_pp ? 1U : 0U) + (has_ev ? 1U : 0U);
     if (families > 1U)
-        return Result<LiteralValue>::failure(
+        return Result<PartyUse>::failure(
             Error{ErrorCode::invalid_input,
                   std::string("item ") + key + " carries flags from several effect families"});
-    Result<FieldList> fields = Result<FieldList>::failure(invalid("unreachable"));
-    if (families == 0U) {
-        if (riders) {
-            *battle_only = true;
-            FieldList deferred{{"kind", literal_string("deferred")},
-                               {"reason", literal_string("battle_only")}};
-            if (mood.has_value())
-                deferred.emplace_back("mood", literal_number(*mood));
-            return Result<LiteralValue>::success(literal_record(std::move(deferred)));
-        }
-        fields = medicine_fields(party, mood.value_or(0), operation, key);
-    } else if (has_pp) {
-        fields = pp_fields(party, mood.value_or(0), operation, key);
-    } else if (has_ev) {
-        fields = ev_fields(party, mood.value_or(0), key);
-    } else {
-        fields = medicine_fields(party, mood.value_or(0), operation, key);
+    if (families == 0U && riders) {
+        result.battle_only = true;
+        FieldList deferred{{"kind", literal_string("deferred")},
+                           {"reason", literal_string("battle_only")}};
+        if (mood.has_value())
+            deferred.emplace_back("mood", literal_number(*mood));
+        result.record = literal_record(std::move(deferred));
+        return Result<PartyUse>::success(std::move(result));
     }
+    auto fields =
+        has_pp && families != 0U
+            ? pp_fields(party, mood.value_or(0), operation, key)
+            : (has_ev && families != 0U ? ev_fields(party, mood.value_or(0), key)
+                                        : medicine_fields(party, mood.value_or(0), operation, key));
     if (!fields)
-        return Result<LiteralValue>::failure(fields.error());
+        return Result<PartyUse>::failure(fields.error());
     FieldList record = std::move(fields).value();
     if (has_friendship)
         record.emplace_back("friendship", friendship_record(party));
-    return Result<LiteralValue>::success(literal_record(std::move(record)));
+    result.record = literal_record(std::move(record));
+    return Result<PartyUse>::success(std::move(result));
 }
 
 } // namespace
@@ -596,11 +626,11 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
                 invalid("source item identity has no description"));
         const std::optional<std::int32_t> mood =
             moods.contains(key) ? std::optional<std::int32_t>(moods[key]) : std::nullopt;
-        bool battle_only = false;
-        auto party_use = normalize_party_use(native_id, key, pocket_key, is_machine, decoded, mood,
-                                             form_change_keys, operation, &battle_only);
+        auto party_use = normalize_party_use(key, pocket_key, is_machine, decoded, mood,
+                                             form_change_keys, operation);
         if (!party_use)
             return Result<LiteralValue>::failure(party_use.error());
+        const bool battle_only = party_use.value().battle_only;
 
         const auto binding = bindings.find(key);
         if (binding == bindings.end())
@@ -676,7 +706,7 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
             {"canHold",
              literal_boolean(pocket_key != "key_items" && pocket_key != "mail" && !is_hm)},
             {"heldFormEffect", literal_string(held_form_effect)},
-            {"partyUse", std::move(party_use).value()},
+            {"partyUse", std::move(party_use).value().record},
         };
         if (direct_use.has_value()) {
             const auto field_use_it =

@@ -916,9 +916,6 @@ void extended_result_snapshot_tests() {
         variant_round_trip(producer::JobRef{"fixture.archive-scan", ""}, {},
                            producer::OperationResult{std::move(result)}, "g2d_archive_scan");
     }
-    variant_round_trip(producer::JobRef{"fixture.catalog-resource", ""}, {},
-                       producer::OperationResult{producer::G2dCatalogResourceResult{}},
-                       "g2d_catalog_resource");
     {
         producer::G2dCatalogResourcesResult result;
         producer::G2dCatalogResourceEntryResult entry;

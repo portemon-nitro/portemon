@@ -732,11 +732,8 @@ Result<std::vector<std::byte>> compile_bank(std::span<const std::byte> member,
 }
 
 Result<LiteralValue> tokenize_words(const std::vector<std::uint16_t>& words,
-                                    const std::vector<Glyph>& glyphs) {
-    std::map<std::uint16_t, std::string> glyph_map;
-    for (const Glyph& glyph : glyphs)
-        glyph_map[glyph.code] = glyph.text;
-    return tokenize_words_internal(words, glyph_map);
+                                    const std::map<std::uint16_t, std::string>& glyphs) {
+    return tokenize_words_internal(words, glyphs);
 }
 
 } // namespace portemon::runtime::producer::messages

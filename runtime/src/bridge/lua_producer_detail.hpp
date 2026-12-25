@@ -58,8 +58,6 @@ void push_audio_catalog_metadata(lua_State* state, const producer::AudioCatalogR
 void push_audio_summary_metadata(lua_State* state, const producer::AudioSummaryResult& summary);
 void push_pokemon_care_catalog_metadata(lua_State* state,
                                         const producer::PokemonCareCatalogResult& care);
-void push_g2d_catalog_resource_metadata(lua_State* state,
-                                        const producer::G2dCatalogResourceResult& result);
 void push_g2d_catalog_resources_metadata(lua_State* state,
                                          const producer::G2dCatalogResourcesResult& result);
 void push_battle_scene_metadata(lua_State* state, const producer::BattleSceneResult& result);

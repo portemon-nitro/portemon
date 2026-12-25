@@ -65,6 +65,130 @@ Field.buildFollowerInteractionsFinalize = FollowerInteractions.buildFollowerInte
 local Actors = require("romdump.src.build.recipes.field.Actors")
 Field.buildActorsFinalize = Actors.buildActorsFinalize
 
+-- The single HGSS fog preset table, indexed by weather id + 1 for the
+-- native map/map-data parameters and by weather id for the published
+-- weather catalog. Colors are packed RGB555.
+local function rgb555(r, g, b)
+  return r + g * 32 + b * 1024
+end
+
+local function fogPreset(enabled, slope, offset, color, alpha, flashTable)
+  return {
+    enabled = enabled,
+    slope = slope,
+    offset = offset,
+    color = color,
+    alpha = alpha,
+    flashTable = flashTable == true,
+  }
+end
+
+local FOG_PRESETS = {
+  fogPreset(false, 0, 0, 0, 0),
+  fogPreset(true, 3, 0x726f, rgb555(26, 26, 26), 31),
+  fogPreset(true, 3, 0x726f, rgb555(26, 26, 26), 31),
+  fogPreset(true, 3, 0x726f, rgb555(26, 26, 26), 31),
+  fogPreset(true, 3, 0x726f, rgb555(24, 24, 24), 31),
+  fogPreset(true, 3, 0x726f, rgb555(24, 24, 24), 31),
+  fogPreset(true, 3, 0x726f, rgb555(24, 24, 24), 31),
+  fogPreset(false, 0, 0, 0, 0),
+  fogPreset(true, 3, 0x716f, rgb555(26, 26, 26), 31),
+  fogPreset(true, 6, 0x7555, rgb555(31, 31, 31), 31),
+  fogPreset(true, 6, 0x7555, rgb555(31, 31, 31), 31),
+  fogPreset(true, 10, 0, 0, 0, true),
+  fogPreset(true, 10, 0, 0, 0, true),
+  fogPreset(true, 1, 0x4b6f, rgb555(1, 1, 1), 31),
+}
+
+local function fogCatalogPreset(preset)
+  local density = {}
+  for index = 1, 32 do
+    density[index] = preset.flashTable and 255 or (index - 1) * 4
+  end
+  return {
+    enabled = preset.enabled,
+    slope = preset.slope,
+    offset = preset.offset,
+    color = preset.color,
+    alpha = preset.alpha,
+    table = density,
+  }
+end
+
+-- Builds the field-weather emit.bundle finalize payload: the catalog
+-- (fog presets plus ordered effective-weather rules), its provenance,
+-- and the completion marker. The catalog is pure recipe data, so the
+-- bundle has no leaves; `romSha1` is the verified source identity from
+-- the frozen profile.
+local function buildFieldWeatherFinalize(_, romSha1)
+  local Hashing = require("romdump.src.build.Hashing")
+  local presets = {}
+  for index, preset in ipairs(FOG_PRESETS) do
+    presets[index - 1] = fogCatalogPreset(preset)
+  end
+  local dates = {}
+  for _, date in ipairs(FieldWeatherSources.diamondDustDates) do
+    dates[#dates + 1] = { month = date.month, day = date.day }
+  end
+  local catalog = {
+    schema = FieldWeatherCache.SCHEMA,
+    presets = presets,
+    rules = {
+      {
+        kind = "calendar_map_override",
+        mapId = MapCatalog.idForSymbol(FieldWeatherSources.mtSilverSummitMapSymbol)
+          or FieldWeatherSources.mtSilverSummitMapId,
+        weatherId = 8,
+        requireNoPenalty = true,
+        dates = dates,
+      },
+      {
+        kind = "map_var_equals",
+        mapId = MapCatalog.idForSymbol(FieldWeatherSources.lakeOfRageMapSymbol)
+          or FieldWeatherSources.lakeOfRageMapId,
+        varId = 0x4037,
+        value = 0xf229,
+        weatherId = 0,
+      },
+      {
+        kind = "weather_flag_override",
+        fromWeatherId = 9,
+        flagId = FieldScriptSymbols.flagsByName[FieldWeatherSources.defogFlagName]
+          or FieldWeatherSources.defogFlagId,
+        weatherId = 0,
+      },
+      {
+        kind = "weather_flag_override",
+        fromWeatherId = 11,
+        flagId = FieldScriptSymbols.flagsByName[FieldWeatherSources.flashFlagName]
+          or FieldWeatherSources.flashFlagId,
+        weatherId = 12,
+      },
+    },
+  }
+  local valid, reason = FieldWeatherCache.validateCatalog(catalog)
+  assert(valid, "field-weather catalog is invalid: " .. tostring(reason))
+  local depHash = Hashing.hashLua(catalog)
+  local provenance = {
+    schema = "g4-field-weather-provenance-v1",
+    dependencies = {
+      { name = "HgssFieldFog", sha1 = Hashing.sha1hex("HgssFieldFog-v1") },
+      { name = "catalog", sha1 = depHash },
+    },
+  }
+  local marker = FieldWeatherCache.marker(romSha1, depHash)
+  return {
+    records = {
+      { role = "catalog", kind = "lua", value = catalog },
+      { role = "provenance", kind = "lua", value = provenance },
+      { role = "marker", kind = "bytes", value = marker },
+    },
+    references = {},
+  }
+end
+
+Field.buildFieldWeatherFinalize = buildFieldWeatherFinalize
+
 local function keyBinding(path, key, suffix)
   local ending = key .. suffix
   assert(path:sub(-#ending) == ending, "MapAssetCache output path has an unexpected key suffix")
@@ -531,7 +655,7 @@ function Field.families(version, catalog)
         areaData = { kind = "rom_file", path = HgssArchives.resolve("area_data", version.id).path },
         lightProfile = { kind = "rom_file", path = "data/area01light.txt" },
       },
-      parameters = { mapCatalog = fullMapCatalog, starterLab = starterLabParam() },
+      parameters = { mapCatalog = fullMapCatalog, starterLab = starterLabParam(), fogPresets = FOG_PRESETS },
       outputs = {
         mapDirectory = { kind = "id", directory = "data/generated/maps/", suffix = "", minDigits = 4 },
       },
@@ -628,19 +752,9 @@ function Field.families(version, catalog)
     },
     {
       name = "field-weather",
-      operation = "hgss.field_weather",
+      operation = "emit.bundle",
       sources = {},
-      parameters = {
-        diamondDustDates = FieldWeatherSources.diamondDustDates,
-        mtSilverSummitMapId = MapCatalog.idForSymbol(FieldWeatherSources.mtSilverSummitMapSymbol)
-          or FieldWeatherSources.mtSilverSummitMapId,
-        lakeOfRageMapId = MapCatalog.idForSymbol(FieldWeatherSources.lakeOfRageMapSymbol)
-          or FieldWeatherSources.lakeOfRageMapId,
-        defogFlagId = FieldScriptSymbols.flagsByName[FieldWeatherSources.defogFlagName]
-          or FieldWeatherSources.defogFlagId,
-        flashFlagId = FieldScriptSymbols.flagsByName[FieldWeatherSources.flashFlagName]
-          or FieldWeatherSources.flashFlagId,
-      },
+      parameters = {},
       outputs = {
         catalog = { kind = "file", path = FieldWeatherCache.catalogPath() },
         provenance = { kind = "file", path = FieldWeatherCache.provenancePath() },
@@ -957,6 +1071,7 @@ function Field.families(version, catalog)
       },
       parameters = {
         mapCatalog = mapDataCatalog,
+        fogPresets = FOG_PRESETS,
         archives = (function()
           local identities = {}
           for _, alias in ipairs({

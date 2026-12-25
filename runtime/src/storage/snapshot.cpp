@@ -367,76 +367,45 @@ Result<std::map<std::string, ZipMemberInfo>> read_zip_members(std::span<const st
     using ResultType = Result<std::map<std::string, ZipMemberInfo>>;
     if (bytes.size() < 22)
         return ResultType::failure(malformed("snapshot archive is truncated"));
-    const std::size_t search_start = bytes.size() > 65557 ? bytes.size() - 65557 : 0;
-    std::optional<std::size_t> end_offset;
-    for (std::size_t offset = bytes.size() - 22;; --offset) {
-        if (codec::read_zip_u32(bytes, offset) == 0x06054b50U) {
-            end_offset = offset;
-            break;
-        }
-        if (offset == search_start)
-            break;
-    }
-    if (!end_offset)
-        return ResultType::failure(malformed("snapshot ZIP end record is missing"));
-    const std::size_t end = *end_offset;
-    if (codec::read_zip_u16(bytes, end + 4) != 0 || codec::read_zip_u16(bytes, end + 6) != 0 ||
-        codec::read_zip_u16(bytes, end + 8) != codec::read_zip_u16(bytes, end + 10) ||
-        codec::read_zip_u16(bytes, end + 20) != 0 || end + 22 != bytes.size())
+    auto directory = codec::read_zip_directory(bytes, "snapshot");
+    if (!directory)
+        return ResultType::failure(malformed(directory.error().context.c_str()));
+    const auto& parsed = directory.value();
+    directory_offset = parsed.directory_offset;
+    if (parsed.end_offset + 22 != bytes.size())
         return ResultType::failure(malformed("snapshot ZIP end record is unsupported"));
-    const std::size_t member_count = codec::read_zip_u16(bytes, end + 10);
-    const std::size_t directory_size = codec::read_zip_u32(bytes, end + 12);
-    directory_offset = codec::read_zip_u32(bytes, end + 16);
-    if (directory_offset > end || directory_size > end - directory_offset ||
-        directory_offset + directory_size != end)
-        return ResultType::failure(malformed("snapshot central directory range is invalid"));
     std::map<std::string, ZipMemberInfo> members;
-    std::size_t cursor = directory_offset;
-    for (std::size_t member_index = 0; member_index < member_count; ++member_index) {
-        if (end - cursor < 46 || codec::read_zip_u32(bytes, cursor) != 0x02014b50U)
-            return ResultType::failure(malformed("snapshot central directory entry is invalid"));
-        const std::uint16_t method = codec::read_zip_u16(bytes, cursor + 10);
-        const std::uint16_t flags = codec::read_zip_u16(bytes, cursor + 8);
-        const std::uint32_t crc = codec::read_zip_u32(bytes, cursor + 16);
-        const std::uint32_t packed_size = codec::read_zip_u32(bytes, cursor + 20);
-        const std::uint32_t logical_size = codec::read_zip_u32(bytes, cursor + 24);
-        const std::size_t name_size = codec::read_zip_u16(bytes, cursor + 28);
-        const std::size_t extra_size = codec::read_zip_u16(bytes, cursor + 30);
-        const std::size_t comment_size = codec::read_zip_u16(bytes, cursor + 32);
-        const std::size_t local_offset = codec::read_zip_u32(bytes, cursor + 42);
-        const std::size_t record_size = 46 + name_size + extra_size + comment_size;
-        if (record_size > end - cursor || (method != 0 && method != 8) || flags != 0 ||
-            codec::read_zip_u16(bytes, cursor + 34) != 0)
+    for (const codec::ZipDirectoryEntry& entry : parsed.entries) {
+        if (entry.flags != 0 || entry.internal_attributes != 0)
             return ResultType::failure(malformed("snapshot member metadata is invalid"));
-        const std::string name(as_chars(bytes.data() + cursor + 46), name_size);
+        const std::size_t local_offset = entry.local_offset;
         if (local_offset > directory_offset || directory_offset - local_offset < 30 ||
             codec::read_zip_u32(bytes, local_offset) != 0x04034b50U ||
-            codec::read_zip_u16(bytes, local_offset + 6) != flags ||
-            codec::read_zip_u16(bytes, local_offset + 8) != method ||
-            codec::read_zip_u32(bytes, local_offset + 14) != crc ||
-            codec::read_zip_u32(bytes, local_offset + 18) != packed_size ||
-            codec::read_zip_u32(bytes, local_offset + 22) != logical_size)
+            codec::read_zip_u16(bytes, local_offset + 6) != entry.flags ||
+            codec::read_zip_u16(bytes, local_offset + 8) != entry.method ||
+            codec::read_zip_u32(bytes, local_offset + 14) != entry.crc32 ||
+            codec::read_zip_u32(bytes, local_offset + 18) != entry.packed_size ||
+            codec::read_zip_u32(bytes, local_offset + 22) != entry.logical_size)
             return ResultType::failure(malformed("snapshot local member header is invalid"));
         const std::size_t local_name_size = codec::read_zip_u16(bytes, local_offset + 26);
         const std::size_t local_extra_size = codec::read_zip_u16(bytes, local_offset + 28);
-        if (local_name_size != name_size ||
+        if (local_name_size != entry.name.size() ||
             local_name_size + local_extra_size > directory_offset - local_offset - 30 ||
-            packed_size >
+            entry.packed_size >
                 directory_offset - local_offset - 30 - local_name_size - local_extra_size ||
-            std::string(as_chars(bytes.data() + local_offset + 30), name_size) != name)
+            std::string(as_chars(bytes.data() + local_offset + 30), local_name_size) != entry.name)
             return ResultType::failure(malformed("snapshot member bounds are invalid"));
         const std::size_t body_offset = local_offset + 30 + local_name_size + local_extra_size;
         if (!members
-                 .emplace(name, ZipMemberInfo{crc, packed_size, logical_size, method, body_offset})
+                 .emplace(entry.name, ZipMemberInfo{entry.crc32, entry.packed_size,
+                                                    entry.logical_size, entry.method, body_offset})
                  .second)
             return ResultType::failure(malformed("snapshot contains duplicate members"));
-        cursor += record_size;
     }
-    if (cursor != end || members.size() != member_count)
+    if (members.size() != parsed.entries.size())
         return ResultType::failure(malformed("snapshot central directory size is inconsistent"));
     return ResultType::success(std::move(members));
 }
-
 } // namespace
 
 SnapshotCursor::SnapshotCursor(SnapshotCut cut, std::shared_ptr<ByteAccounting> accounting)

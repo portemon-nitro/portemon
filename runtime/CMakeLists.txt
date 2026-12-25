@@ -89,7 +89,6 @@ set(PORTEMON_RUNTIME_SOURCES
     "${PROJECT_SOURCE_DIR}/src/producer/field/cameras.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/field/data.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/field/effects.cpp"
-    "${PROJECT_SOURCE_DIR}/src/producer/field/weather.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/field/field_operation.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/field/field_operation_profile.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/model/model.cpp"
@@ -148,6 +147,7 @@ set(PORTEMON_RUNTIME_SOURCES
     "${PROJECT_SOURCE_DIR}/src/producer/producer.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/session.cpp"
     "${PROJECT_SOURCE_DIR}/src/rom/source.cpp"
+    "${PROJECT_SOURCE_DIR}/src/rom/inspect.cpp"
     "${PROJECT_SOURCE_DIR}/src/rom/overlay.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/scheduler.cpp"
     "${PROJECT_SOURCE_DIR}/src/codec/value.cpp"
@@ -211,7 +211,7 @@ else()
   target_compile_options(portemon_runtime PRIVATE
       -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow
       -Wold-style-cast -Wcast-align -Wnon-virtual-dtor -Woverloaded-virtual
-      -Wformat=2 -Werror -fno-fast-math -ffp-contract=off
+      -Wformat=2 -Werror -Wmissing-prototypes -fno-fast-math -ffp-contract=off
   )
 endif()
 
@@ -220,6 +220,8 @@ if(PORTEMON_RUNTIME_THREAD_SANITIZERS)
     message(FATAL_ERROR "The runtime thread sanitizer profile is supported only with Clang/GCC on Linux, without the ASan/UBSan profile")
   endif()
   target_compile_options(portemon_runtime PRIVATE -O1 -g -fsanitize=thread -fno-omit-frame-pointer)
+  target_compile_definitions(portemon_runtime PRIVATE _GLIBCXX_ASSERTIONS=1
+                                                      _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
   target_link_options(portemon_runtime INTERFACE -fsanitize=thread)
 endif()
 
@@ -230,6 +232,8 @@ if(PORTEMON_RUNTIME_SANITIZERS)
   target_compile_options(portemon_runtime PRIVATE
       -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
   )
+  target_compile_definitions(portemon_runtime PRIVATE _GLIBCXX_ASSERTIONS=1
+                                                      _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
   target_link_options(portemon_runtime INTERFACE -fsanitize=address,undefined)
 endif()
 

@@ -2213,6 +2213,8 @@ local function forcedRebuildRefs(plan, ref)
     leaves = cutInBannerLeafRefs(plan)
   elseif family == "field-font" then
     leaves = fieldFontLeafRefs(plan)
+  elseif family == "field-weather" then
+    leaves = {}
   elseif family == "field-effects" then
     leaves = fieldEffectsLeafRefs(plan)
   elseif family == "field-ui" then

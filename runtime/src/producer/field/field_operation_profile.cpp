@@ -1,4 +1,4 @@
-// Field camera/weather/emotes operation profile validation.
+// Field camera/emotes operation profile validation.
 #include "runtime/src/producer/field/field_operation.hpp"
 
 namespace portemon::runtime::producer::operation_detail {
@@ -10,13 +10,6 @@ bool valid_field_camera_configuration(const FieldCameraOperation& configuration)
            configuration.profiles.path == "data/generated/field/camera/profiles.lua" &&
            configuration.provenance.path == "data/generated/field/camera/provenance.lua" &&
            configuration.marker.path == "data/generated/field/camera/complete";
-}
-
-bool valid_field_weather_configuration(const FieldWeatherOperation& configuration) {
-    return !configuration.diamond_dust_dates.empty() &&
-           configuration.catalog.path == "data/generated/field/weather/catalog.lua" &&
-           configuration.provenance.path == "data/generated/field/weather/provenance.lua" &&
-           configuration.marker.path == "data/generated/field/weather/complete";
 }
 
 bool valid_field_emotes_configuration(const FieldEmotesOperation& configuration) {

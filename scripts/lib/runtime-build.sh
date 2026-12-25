@@ -737,12 +737,13 @@ _build_linux() {
   mkdir -p -- "$workspace" || return 1
   local jobs=""
   jobs="$(_builder_jobs)" || return 1
-  local build_type="Release" sanitizers="OFF" test_host="OFF"
+  local build_type="Release" sanitizers="OFF" test_host="OFF" thread_sanitizers="OFF"
   case "$profile" in
     release) ;;
     host-tests-debug) build_type="Debug"; test_host="ON" ;;
     host-tests-release) test_host="ON" ;;
     host-tests-sanitized) test_host="ON"; sanitizers="ON" ;;
+    host-tests-tsan) test_host="ON"; thread_sanitizers="ON" ;;
     *) printf 'unsupported Linux build profile: %s\n' "$profile" >&2; return 1 ;;
   esac
   local clang_c="" clang_cxx=""
@@ -761,6 +762,7 @@ _build_linux() {
     "-DPORTEMON_JSON_INCLUDE_DIR=$_JSON_INCLUDE_DIR" \
     "-DPORTEMON_RUNTIME_BUILD_TEST_HOST=$test_host" \
     "-DPORTEMON_RUNTIME_SANITIZERS=$sanitizers" \
+    "-DPORTEMON_RUNTIME_THREAD_SANITIZERS=$thread_sanitizers" \
     "-DBUILD_TESTING=$test_host" \
     "-DCMAKE_BUILD_TYPE=$build_type" \
     "-DCMAKE_POSITION_INDEPENDENT_CODE=ON" \
@@ -768,7 +770,9 @@ _build_linux() {
     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" || return 1
   if [ "$test_host" = "ON" ]; then
     _builder_run cmake --build "$workspace" --target love portemon_runtime_tests --parallel "$jobs" || return 1
-    if [ "$sanitizers" = "ON" ]; then
+    if [ "$thread_sanitizers" = "ON" ]; then
+      TSAN_OPTIONS="halt_on_error=1" _builder_run ctest --test-dir "$workspace/portemon-runtime" --output-on-failure || return 1
+    elif [ "$sanitizers" = "ON" ]; then
       ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" _builder_run ctest --test-dir "$workspace/portemon-runtime" --output-on-failure || return 1
     else
       _builder_run ctest --test-dir "$workspace/portemon-runtime" --output-on-failure || return 1

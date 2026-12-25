@@ -5,6 +5,7 @@
 #include "runtime/src/error.hpp"
 
 #include <cstdint>
+#include <map>
 #include <span>
 #include <string>
 #include <utility>
@@ -50,7 +51,10 @@ decode_g4msg_entries(std::span<const std::byte> bytes, const std::vector<TextCon
 
 // Lossless tokenization of one decrypted message word stream into the
 // oracle token record shape (glyph/control/eos tokens with raw units).
-[[nodiscard]] Result<LiteralValue> tokenize_words(const std::vector<std::uint16_t>& words,
-                                                  const std::vector<Glyph>& glyphs);
+// The caller builds the glyph map once per bank and reuses it for every
+// message.
+[[nodiscard]] Result<LiteralValue>
+tokenize_words(const std::vector<std::uint16_t>& words,
+               const std::map<std::uint16_t, std::string>& glyphs);
 
 } // namespace portemon::runtime::producer::messages

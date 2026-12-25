@@ -1608,75 +1608,79 @@ void operation_decode_tests() {
                std::string("buildAnim"), std::string("fieldTextureAnimations"),
                std::string("fieldAreaTextureSrt")},
               std::move(cell_source_values));
-    std::vector<InputValue> map_values;
-    map_values.push_back(number(100));
-    map_values.push_back(InputValue::string("MAP_TEST"));
-    map_values.push_back(InputValue::string("100"));
-    map_values.push_back(number(0));
-    map_values.push_back(number(2));
-    map_values.push_back(number(0));
-    map_values.push_back(number(0));
-    map_values.push_back(number(0));
-    map_values.push_back(number(11));
-    map_values.push_back(number(0));
-    map_values.push_back(number(0));
-    map_values.push_back(number(0));
-    map_values.push_back(InputValue::string("DUMMY"));
-    map_values.push_back(InputValue::string("DUMMY"));
-    map_values.push_back(number(0));
-    map_values.push_back(InputValue::string("TEST"));
-    map_values.push_back(number(1));
-    map_values.push_back(number(0));
-    map_values.push_back(number(0));
-    map_values.push_back(InputValue::string("JOHTO"));
-    map_values.push_back(number(0));
-    map_values.push_back(InputValue::string("ROUTE"));
-    map_values.push_back(number(0));
-    map_values.push_back(InputValue::string("walk"));
-    map_values.push_back(InputValue::string("FOREST"));
-    map_values.push_back(InputValue::boolean(true));
-    map_values.push_back(InputValue::boolean(false));
-    map_values.push_back(InputValue::boolean(true));
-    map_values.push_back(InputValue::boolean(true));
-    map_values.push_back(InputValue::boolean(false));
-    map_values.push_back(InputValue::boolean(false));
-    map_values.push_back(InputValue::boolean(false));
-    auto map_record = table({std::string("id"),
-                             std::string("symbol"),
-                             std::string("mapCode"),
-                             std::string("wildEncounterMemberId"),
-                             std::string("areaDataMemberId"),
-                             std::string("moveModelBank"),
-                             std::string("worldMapX"),
-                             std::string("worldMapY"),
-                             std::string("matrixMemberId"),
-                             std::string("scriptsMemberId"),
-                             std::string("scriptHeaderMemberId"),
-                             std::string("messageMemberId"),
-                             std::string("dayMusic"),
-                             std::string("nightMusic"),
-                             std::string("eventMemberId"),
-                             std::string("mapSection"),
-                             std::string("mapSectionNativeId"),
-                             std::string("areaIcon"),
-                             std::string("momCallIntroParam"),
-                             std::string("region"),
-                             std::string("weather"),
-                             std::string("mapType"),
-                             std::string("cameraType"),
-                             std::string("followMode"),
-                             std::string("battleBackground"),
-                             std::string("bikeAllowed"),
-                             std::string("runningAllowedUnused"),
-                             std::string("escapeRopeAllowed"),
-                             std::string("flyAllowed"),
-                             std::string("outgoingCalls"),
-                             std::string("incomingCalls"),
-                             std::string("radioSignal")},
-                            std::move(map_values));
-    std::vector<InputValue> map_records;
-    map_records.push_back(std::move(map_record));
-    auto catalog = table({std::int64_t{1}}, std::move(map_records));
+    const auto make_map_catalog = [&] {
+        std::vector<InputValue> map_values;
+        map_values.push_back(number(100));
+        map_values.push_back(InputValue::string("MAP_TEST"));
+        map_values.push_back(InputValue::string("100"));
+        map_values.push_back(number(0));
+        map_values.push_back(number(2));
+        map_values.push_back(number(0));
+        map_values.push_back(number(0));
+        map_values.push_back(number(0));
+        map_values.push_back(number(11));
+        map_values.push_back(number(0));
+        map_values.push_back(number(0));
+        map_values.push_back(number(0));
+        map_values.push_back(InputValue::string("DUMMY"));
+        map_values.push_back(InputValue::string("DUMMY"));
+        map_values.push_back(number(0));
+        map_values.push_back(InputValue::string("TEST"));
+        map_values.push_back(number(1));
+        map_values.push_back(number(0));
+        map_values.push_back(number(0));
+        map_values.push_back(InputValue::string("JOHTO"));
+        map_values.push_back(number(0));
+        map_values.push_back(InputValue::string("ROUTE"));
+        map_values.push_back(number(0));
+        map_values.push_back(InputValue::string("walk"));
+        map_values.push_back(InputValue::string("FOREST"));
+        map_values.push_back(InputValue::boolean(true));
+        map_values.push_back(InputValue::boolean(false));
+        map_values.push_back(InputValue::boolean(true));
+        map_values.push_back(InputValue::boolean(true));
+        map_values.push_back(InputValue::boolean(false));
+        map_values.push_back(InputValue::boolean(false));
+        map_values.push_back(InputValue::boolean(false));
+        auto map_record = table({std::string("id"),
+                                 std::string("symbol"),
+                                 std::string("mapCode"),
+                                 std::string("wildEncounterMemberId"),
+                                 std::string("areaDataMemberId"),
+                                 std::string("moveModelBank"),
+                                 std::string("worldMapX"),
+                                 std::string("worldMapY"),
+                                 std::string("matrixMemberId"),
+                                 std::string("scriptsMemberId"),
+                                 std::string("scriptHeaderMemberId"),
+                                 std::string("messageMemberId"),
+                                 std::string("dayMusic"),
+                                 std::string("nightMusic"),
+                                 std::string("eventMemberId"),
+                                 std::string("mapSection"),
+                                 std::string("mapSectionNativeId"),
+                                 std::string("areaIcon"),
+                                 std::string("momCallIntroParam"),
+                                 std::string("region"),
+                                 std::string("weather"),
+                                 std::string("mapType"),
+                                 std::string("cameraType"),
+                                 std::string("followMode"),
+                                 std::string("battleBackground"),
+                                 std::string("bikeAllowed"),
+                                 std::string("runningAllowedUnused"),
+                                 std::string("escapeRopeAllowed"),
+                                 std::string("flyAllowed"),
+                                 std::string("outgoingCalls"),
+                                 std::string("incomingCalls"),
+                                 std::string("radioSignal")},
+                                std::move(map_values));
+        std::vector<InputValue> map_records;
+        map_records.push_back(std::move(map_record));
+        auto catalog = table({std::int64_t{1}}, std::move(map_records));
+        return catalog;
+    };
+    auto catalog = make_map_catalog();
     auto cell_parameters = field("mapCatalog", std::move(catalog));
     auto output_file = [](std::string path) {
         std::vector<InputValue> values;
@@ -1786,8 +1790,36 @@ void operation_decode_tests() {
         values.push_back(std::move(map_directory));
         return values;
     }());
+    const auto fog_preset = [&] {
+        std::vector<InputValue> fields;
+        fields.push_back(InputValue::boolean(false));
+        fields.push_back(number(0));
+        fields.push_back(number(0));
+        fields.push_back(number(0));
+        fields.push_back(number(0));
+        fields.push_back(InputValue::boolean(false));
+        return table({std::string("enabled"), std::string("slope"), std::string("offset"),
+                      std::string("color"), std::string("alpha"), std::string("flashTable")},
+                     std::move(fields));
+    };
+    auto fog_presets =
+        table({std::int64_t{1}, std::int64_t{2}, std::int64_t{3}, std::int64_t{4}, std::int64_t{5},
+               std::int64_t{6}, std::int64_t{7}, std::int64_t{8}, std::int64_t{9}, std::int64_t{10},
+               std::int64_t{11}, std::int64_t{12}, std::int64_t{13}, std::int64_t{14}},
+              [&] {
+                  std::vector<InputValue> values;
+                  for (int index = 0; index < 14; ++index)
+                      values.push_back(fog_preset());
+                  return values;
+              }());
+    auto map_parameters = table({InputKey{"mapCatalog"}, InputKey{"fogPresets"}}, [&] {
+        std::vector<InputValue> values;
+        values.push_back(make_map_catalog());
+        values.push_back(std::move(fog_presets));
+        return values;
+    }());
     auto map_operation =
-        producer::decode_operation("hgss.map", map_sources, cell_parameters, map_outputs);
+        producer::decode_operation("hgss.map", map_sources, map_parameters, map_outputs);
     PORTEMON_CHECK(map_operation);
     if (map_operation) {
         PORTEMON_CHECK(std::holds_alternative<producer::MapOperation>(map_operation.value()));
@@ -1859,8 +1891,18 @@ void operation_decode_tests() {
                 PORTEMON_CHECK(decoded_starter_cell.starter_lab->positions[0][2] == 65);
             }
         }
-        auto starter_map =
-            producer::decode_operation("hgss.map", map_sources, starter_parameters, map_outputs);
+        auto starter_map_parameters =
+            table({InputKey{"mapCatalog"}, InputKey{"starterLab"}, InputKey{"fogPresets"}}, [&] {
+                std::vector<InputValue> values;
+                values.push_back(make_map_catalog());
+                auto& starter_table = const_cast<InputValue::Table&>(starter_parameters.as_table());
+                values.push_back(std::move(starter_table.values[1]));
+                auto& map_table = const_cast<InputValue::Table&>(map_parameters.as_table());
+                values.push_back(std::move(map_table.values[1]));
+                return values;
+            }());
+        auto starter_map = producer::decode_operation("hgss.map", map_sources,
+                                                      starter_map_parameters, map_outputs);
         PORTEMON_CHECK(starter_map);
         if (starter_map) {
             PORTEMON_CHECK(std::holds_alternative<producer::MapOperation>(starter_map.value()));
@@ -1999,68 +2041,8 @@ void operation_decode_tests() {
     PORTEMON_CHECK(!producer::decode_operation("hgss.field_camera", camera_sources,
                                                camera_parameters, world_outputs));
 
-    auto weather_sources = table({}, {});
-    const auto weather_date = [&](std::uint32_t month, std::uint32_t day) {
-        std::vector<InputValue> fields;
-        fields.push_back(number(month));
-        fields.push_back(number(day));
-        return table({std::string("month"), std::string("day")}, std::move(fields));
-    };
-    auto weather_dates = table({std::int64_t{1}, std::int64_t{2}}, [&] {
-        std::vector<InputValue> values;
-        values.push_back(weather_date(1, 1));
-        values.push_back(weather_date(12, 31));
-        return values;
-    }());
-    auto weather_parameters = table(
-        {std::string("diamondDustDates"), std::string("mtSilverSummitMapId"),
-         std::string("lakeOfRageMapId"), std::string("defogFlagId"), std::string("flashFlagId")},
-        [&] {
-            std::vector<InputValue> values;
-            values.push_back(std::move(weather_dates));
-            values.push_back(number(465));
-            values.push_back(number(88));
-            values.push_back(number(2420));
-            values.push_back(number(2419));
-            return values;
-        }());
-    auto weather_outputs =
-        table({std::string("catalog"), std::string("provenance"), std::string("marker")}, [&] {
-            std::vector<InputValue> values;
-            values.push_back(output_file("data/generated/field/weather/catalog.lua"));
-            values.push_back(output_file("data/generated/field/weather/provenance.lua"));
-            values.push_back(output_file("data/generated/field/weather/complete"));
-            return values;
-        }());
-    auto weather_operation = producer::decode_operation("hgss.field_weather", weather_sources,
-                                                        weather_parameters, weather_outputs);
-    PORTEMON_CHECK(weather_operation);
-    if (weather_operation) {
-        const auto& config = std::get<producer::FieldWeatherOperation>(weather_operation.value());
-        PORTEMON_CHECK(config.diamond_dust_dates.size() == 2);
-        PORTEMON_CHECK((config.diamond_dust_dates[0] == producer::FieldWeatherDate{1, 1}));
-        PORTEMON_CHECK(config.mt_silver_summit_map_id == 465);
-        PORTEMON_CHECK(config.defog_flag_id == 2420);
-    }
-    auto bad_weather_dates = table({std::int64_t{1}}, [&] {
-        std::vector<InputValue> values;
-        values.push_back(weather_date(13, 1));
-        return values;
-    }());
-    auto bad_weather_parameters = table(
-        {std::string("diamondDustDates"), std::string("mtSilverSummitMapId"),
-         std::string("lakeOfRageMapId"), std::string("defogFlagId"), std::string("flashFlagId")},
-        [&] {
-            std::vector<InputValue> values;
-            values.push_back(std::move(bad_weather_dates));
-            values.push_back(number(465));
-            values.push_back(number(88));
-            values.push_back(number(2420));
-            values.push_back(number(2419));
-            return values;
-        }());
-    PORTEMON_CHECK(!producer::decode_operation("hgss.field_weather", weather_sources,
-                                               bad_weather_parameters, weather_outputs));
+    PORTEMON_CHECK(!producer::decode_operation("hgss.field_weather", table({}, {}), table({}, {}),
+                                               table({}, {})));
 
     const auto message_glyph = [&](std::uint32_t code, std::string value) {
         return record({std::string("id"), std::string("value")}, number(code),
@@ -5243,7 +5225,13 @@ void g2d_extension_operation_tests() {
         operation.sha1_frames_output->directory = "assets/generated/g2d/sha1-frames/";
         operation.atlas_output = producer::FileOutput{"assets/generated/g2d/atlas.g4im"};
         PORTEMON_CHECK(!producer::validate_profile(profile_with(producer::Operation{operation})));
-        PORTEMON_CHECK(!execute(producer::Operation{operation}, "fixture.animation-sha1"));
+        // Admission rejects this combination (above); the executor no
+        // longer re-validates, so a direct call is still caught by the
+        // result validator applied to whatever it produced.
+        auto invalid_combo = execute(producer::Operation{operation}, "fixture.animation-sha1");
+        PORTEMON_CHECK(invalid_combo &&
+                       !producer::validate_operation_result(producer::Operation{operation},
+                                                            invalid_combo.value().result));
     }
     // raster.compose palette copies + screen edits and frame-origin
     // placement: dest 0 <- bank 1 turns value 1 blue; an out-of-range or
@@ -5529,7 +5517,10 @@ void g2d_extension_operation_tests() {
                        again.value().outputs.front().path == artifact.value().outputs.front().path);
         operation.output = {"assets/generated/g2d/also-file.g4im"};
         PORTEMON_CHECK(!producer::validate_profile(profile_with(producer::Operation{operation})));
-        PORTEMON_CHECK(!execute(producer::Operation{operation}, "fixture.screen-sha1"));
+        auto invalid_combo = execute(producer::Operation{operation}, "fixture.screen-sha1");
+        PORTEMON_CHECK(invalid_combo &&
+                       !producer::validate_operation_result(producer::Operation{operation},
+                                                            invalid_combo.value().result));
     }
     // hgss.message_entries: MAT archive bytes and committed G4MSG.
     {
@@ -8085,225 +8076,6 @@ void battle_scene_effect_decode_and_selector_tests() {
     }
 }
 
-void battle_catalog_resource_decode_and_exec() {
-    const auto u16le = [](std::uint16_t value) {
-        return std::string{static_cast<char>(value & 0xffU), static_cast<char>(value >> 8U)};
-    };
-    const auto u32le = [](std::uint32_t value) {
-        std::string result;
-        for (unsigned shift = 0; shift < 32U; shift += 8U)
-            result.push_back(static_cast<char>((value >> shift) & 0xffU));
-        return result;
-    };
-    const auto container = [&](const std::string& magic, std::string block,
-                               const std::string& payload) {
-        const std::string chunk = std::string(block.rbegin(), block.rend()) +
-                                  u32le(static_cast<std::uint32_t>(8U + payload.size())) + payload;
-        return magic + std::string("\xff\xfe", 2) + u16le(0x0100U) +
-               u32le(static_cast<std::uint32_t>(0x10U + chunk.size())) + u16le(0x10U) + u16le(1U) +
-               chunk;
-    };
-    std::string palette_words;
-    for (std::uint32_t index = 0; index < 32U; ++index) {
-        std::uint16_t word = 0;
-        if (index == 1U)
-            word = 0x001fU;
-        else if (index == 2U)
-            word = 0x03e0U;
-        else if (index == 17U)
-            word = 0x7c00U;
-        palette_words += u16le(word);
-    }
-    const std::string palette =
-        container("NCLR", "PLTT",
-                  std::string("\x03\0", 2) + u16le(32U) + u32le(0U) + u32le(12U) + palette_words);
-    const std::string character =
-        container("RGCN", "CHAR",
-                  u16le(8U) + u16le(96U) + u32le(3U) + u16le(0U) + u16le(0U) + u32le(0U) +
-                      u32le(96U) + u32le(0x18U) + std::string(96U, '\x11'));
-    const std::string screen_payload = u16le(16U) + u16le(16U) + u32le(0U) + u32le(8U) + u16le(0U) +
-                                       u16le(1U) + u16le(0x2400U) + u16le(3U);
-    const std::string screen = container("RCSN", "SCRN", screen_payload);
-    // NCER: one cell, one object, tile 3, mapping 1.
-    const std::string cells =
-        container("RECN", "CEBK",
-                  u16le(1U) + u16le(0U) + u32le(0x18U) + u32le(1U) + std::string(12U, '\0') +
-                      u16le(1U) + u16le(0U) + u32le(0U) + u16le(0U) + u16le(0U) + u16le(3U));
-    const std::string animation = container(
-        "RNAN", "ABNK",
-        u16le(1U) + u16le(2U) + u32le(0x18U) + u32le(0x28U) + u32le(0x38U) + std::string(8U, '\0') +
-            u16le(2U) + u16le(1U) + u32le(0x00010000U) + u32le(2U) + u32le(0U) + u32le(0U) +
-            u16le(3U) + u16le(0U) + u32le(2U) + u16le(5U) + u16le(0U) + u16le(0U) + u16le(0U));
-    const auto num = [](double value) {
-        auto result = InputValue::number(value);
-        PORTEMON_CHECK(result);
-        return std::move(result).value();
-    };
-    const auto byte_source = [](const std::string& content) {
-        return record({std::string("kind"), std::string("data")}, InputValue::string("bytes"),
-                      InputValue::string(content));
-    };
-    const auto decode_catalog = [&](const std::string& content, const std::string& kind,
-                                    std::optional<double> depth = std::nullopt) {
-        auto parameters = depth ? record({std::string("kind"), std::string("normalizeDepth")},
-                                         InputValue::string(kind), num(*depth))
-                                : record({std::string("kind")}, InputValue::string(kind));
-        return producer::decode_operation("nitro.g2d.catalog_resource",
-                                          field("resource", byte_source(content)), parameters,
-                                          table({}, {}));
-    };
-    const auto execute_catalog = [&](const producer::Operation& operation) {
-        return producer::execute_operation(operation, producer::JobRef{"fixture.catalog", ""}, {},
-                                           nullptr, {}, nullptr, {}, {}, "");
-    };
-    const auto number_field = [](const producer::LiteralValue& value, std::string_view key) {
-        const auto* field_value = literal_field(value, key);
-        return field_value != nullptr ? *field_value : producer::LiteralValue{};
-    };
-    // Closed-kind dispatch rejects before any decode.
-    PORTEMON_CHECK(!decode_catalog(palette, "sprite"));
-    PORTEMON_CHECK(!decode_catalog(cells, "cell", 5.0));
-    PORTEMON_CHECK(!decode_catalog(palette, "palette", 3.0));
-    PORTEMON_CHECK(!producer::decode_operation(
-        "nitro.g2d.catalog_resource", table({}, {}),
-        record({std::string("kind")}, InputValue::string("palette")), table({}, {})));
-    PORTEMON_CHECK(!producer::decode_operation(
-        "nitro.g2d.catalog_resource", field("resource", byte_source(palette)),
-        record({std::string("kind")}, InputValue::string("palette")),
-        field("image",
-              record({std::string("kind"), std::string("path")}, InputValue::string("file"),
-                     InputValue::string("assets/generated/x.g4im")))));
-    // Palette: format, geometry, payload and stored-byte identity.
-    {
-        auto decoded = decode_catalog(palette, "palette");
-        PORTEMON_CHECK(decoded && std::holds_alternative<producer::G2dCatalogResourceOperation>(
-                                      decoded.value()));
-        PORTEMON_CHECK(producer::validate_profile(profile_with(decoded.value())));
-        auto artifact = execute_catalog(decoded.value());
-        PORTEMON_CHECK(artifact);
-        if (artifact) {
-            const auto* result =
-                std::get_if<producer::G2dCatalogResourceResult>(&artifact.value().result);
-            PORTEMON_CHECK(result != nullptr);
-            if (result != nullptr) {
-                PORTEMON_CHECK(
-                    result->kind == "palette" && result->format == "nitro-palette-rgb888-v1" &&
-                    result->content_identity == codec::sha1_hex(std::as_bytes(std::span(palette))));
-                const auto count = number_field(result->geometry, "colorCount");
-                PORTEMON_CHECK(std::holds_alternative<double>(count.value) &&
-                               std::get<double>(count.value) == 32.0);
-                const auto* colors = literal_field(result->payload, "colors");
-                PORTEMON_CHECK(colors != nullptr);
-                if (colors != nullptr) {
-                    const auto* table_value =
-                        std::get_if<producer::LiteralValue::TableOwner>(&colors->value);
-                    PORTEMON_CHECK(table_value != nullptr && *table_value != nullptr &&
-                                   (*table_value)->entries.size() == 32U);
-                }
-            }
-            PORTEMON_CHECK(artifact.value().outputs.empty());
-        }
-    }
-    // Texture + map + animation shapes.
-    {
-        auto decoded = decode_catalog(character, "texture");
-        PORTEMON_CHECK(decoded);
-        auto artifact = execute_catalog(decoded.value());
-        PORTEMON_CHECK(artifact);
-        if (artifact) {
-            const auto* result =
-                std::get_if<producer::G2dCatalogResourceResult>(&artifact.value().result);
-            PORTEMON_CHECK(result != nullptr && result->format == "nitro-char-4bpp-v1");
-            if (result != nullptr) {
-                const auto tiles_count = number_field(result->geometry, "tileCount");
-                PORTEMON_CHECK(std::holds_alternative<double>(tiles_count.value) &&
-                               std::get<double>(tiles_count.value) == 3.0);
-            }
-        }
-    }
-    {
-        auto decoded = decode_catalog(screen, "map");
-        PORTEMON_CHECK(decoded);
-        auto artifact = execute_catalog(decoded.value());
-        PORTEMON_CHECK(artifact);
-        if (artifact) {
-            const auto* result =
-                std::get_if<producer::G2dCatalogResourceResult>(&artifact.value().result);
-            PORTEMON_CHECK(result != nullptr && result->format == "nitro-bg-map-v1");
-            if (result != nullptr) {
-                const auto entries = number_field(result->geometry, "entryCount");
-                PORTEMON_CHECK(std::holds_alternative<double>(entries.value) &&
-                               std::get<double>(entries.value) == 4.0);
-            }
-        }
-    }
-    {
-        auto decoded = decode_catalog(animation, "animation");
-        PORTEMON_CHECK(decoded);
-        auto artifact = execute_catalog(decoded.value());
-        PORTEMON_CHECK(artifact);
-        if (artifact) {
-            const auto* result =
-                std::get_if<producer::G2dCatalogResourceResult>(&artifact.value().result);
-            PORTEMON_CHECK(result != nullptr && result->format == "nitro-obj-animation-v1");
-            if (result != nullptr) {
-                const auto frames = number_field(result->geometry, "frameCount");
-                PORTEMON_CHECK(std::holds_alternative<double>(frames.value) &&
-                               std::get<double>(frames.value) == 2.0);
-            }
-        }
-    }
-    // Cell normalization: mapping 1 at depth 3 scales tile 3 to 6; at
-    // depth 4 the scale is 1; without normalizeDepth the tile is raw.
-    const auto cell_tile = [&](const producer::G2dCatalogResourceResult& result) {
-        const auto* cells_value = literal_field(result.payload, "cells");
-        if (cells_value == nullptr)
-            return -1.0;
-        const auto* cells_table =
-            std::get_if<producer::LiteralValue::TableOwner>(&cells_value->value);
-        if (cells_table == nullptr || *cells_table == nullptr || (*cells_table)->entries.empty())
-            return -1.0;
-        const auto* objs = literal_field((*cells_table)->entries.front().value, "objs");
-        if (objs == nullptr)
-            return -1.0;
-        const auto* objs_table = std::get_if<producer::LiteralValue::TableOwner>(&objs->value);
-        if (objs_table == nullptr || *objs_table == nullptr || (*objs_table)->entries.empty())
-            return -1.0;
-        const auto tile = number_field((*objs_table)->entries.front().value, "tile");
-        return std::holds_alternative<double>(tile.value) ? std::get<double>(tile.value) : -1.0;
-    };
-    {
-        auto plain = decode_catalog(cells, "cell");
-        PORTEMON_CHECK(plain);
-        auto artifact = execute_catalog(plain.value());
-        PORTEMON_CHECK(artifact);
-        if (artifact) {
-            const auto* result =
-                std::get_if<producer::G2dCatalogResourceResult>(&artifact.value().result);
-            PORTEMON_CHECK(result != nullptr && cell_tile(*result) == 3.0);
-        }
-        auto depth3 = decode_catalog(cells, "cell", 3.0);
-        PORTEMON_CHECK(depth3);
-        artifact = execute_catalog(depth3.value());
-        PORTEMON_CHECK(artifact);
-        if (artifact) {
-            const auto* result =
-                std::get_if<producer::G2dCatalogResourceResult>(&artifact.value().result);
-            PORTEMON_CHECK(result != nullptr && cell_tile(*result) == 6.0);
-        }
-        auto depth4 = decode_catalog(cells, "cell", 4.0);
-        PORTEMON_CHECK(depth4);
-        artifact = execute_catalog(depth4.value());
-        PORTEMON_CHECK(artifact);
-        if (artifact) {
-            const auto* result =
-                std::get_if<producer::G2dCatalogResourceResult>(&artifact.value().result);
-            PORTEMON_CHECK(result != nullptr && cell_tile(*result) == 3.0);
-        }
-        PORTEMON_CHECK(producer::validate_profile(profile_with(depth3.value())));
-    }
-}
-
 void battle_catalog_resources_multi_tests() {
     const auto num = [](double value) {
         auto result = InputValue::number(value);
@@ -8372,6 +8144,10 @@ void battle_catalog_resources_multi_tests() {
         "nitro.g2d.catalog_resource", field("resource", archive_source()),
         field("selections", selections_value(selections_of(selection("x", "palette", 1)))),
         table({}, {})));
+    // The single-resource form (resource source + kind parameter) is gone.
+    PORTEMON_CHECK(!producer::decode_operation(
+        "nitro.g2d.catalog_resource", field("resource", archive_source()),
+        field("kind", InputValue::string("palette")), table({}, {})));
 }
 
 void battle_spl_embed_decode_tests() {
@@ -9717,7 +9493,6 @@ void producer_operation_tests() {
     raster_operation_tests();
     g2d_extension_operation_tests();
     battle_scene_effect_decode_and_selector_tests();
-    battle_catalog_resource_decode_and_exec();
     battle_catalog_resources_multi_tests();
     battle_spl_embed_decode_tests();
     battle_screen_renders_tests();

@@ -27,11 +27,10 @@ enum class G2dCatalogKind : std::uint8_t {
     trainer_pairs
 };
 
-// nitro.g2d.catalog_resource: decode one member by closed kind into its
-// staged payload record, format and geometry, with the SHA-1 of the
-// stored member bytes as its content identity. The optional
-// normalize_depth (cell kind only) applies the transition cell
-// normalization scale for the sibling character depth.
+// nitro.g2d.catalog_resource: decode archive members by closed kind
+// into staged payload records, formats and geometry, with the SHA-1 of
+// each stored member as its content identity. Selections are required;
+// there is no single-resource form.
 struct G2dCatalogSelection final {
     std::string key;
     G2dCatalogKind kind = G2dCatalogKind::palette;
@@ -47,17 +46,13 @@ struct G2dCatalogSelection final {
 };
 
 struct G2dCatalogResourceOperation final {
+    // `resource` names the whole archive and each selection decodes
+    // one member.
     RasterSourceInput resource;
-    G2dCatalogKind kind = G2dCatalogKind::palette;
-    std::optional<std::uint32_t> normalize_depth;
-    // Multi-selection form: `resource` names the whole archive and each
-    // selection decodes one member; empty selects the single form.
     std::vector<G2dCatalogSelection> selections;
     // Optional lua payload publishing: each decoded payload also writes
-    // at resources_output.directory + key + suffix (single form keyed
-    // by resource_key, multi form by selection key).
+    // at resources_output.directory + selection key + suffix.
     std::optional<SelectorIdOutput> resources_output;
-    std::optional<std::string> resource_key;
 };
 
 struct G2dCatalogResourceEntryResult final {
@@ -75,16 +70,6 @@ struct G2dCatalogResourcesResult final {
     std::vector<G2dCatalogResourceEntryResult> resources;
     friend bool operator==(const G2dCatalogResourcesResult&,
                            const G2dCatalogResourcesResult&) = default;
-};
-
-struct G2dCatalogResourceResult final {
-    std::string kind;
-    std::string content_identity;
-    std::string format;
-    LiteralValue geometry;
-    LiteralValue payload;
-    friend bool operator==(const G2dCatalogResourceResult&,
-                           const G2dCatalogResourceResult&) = default;
 };
 
 } // namespace portemon::runtime::producer

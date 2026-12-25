@@ -576,7 +576,6 @@ compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
                                            bank_shape_index,
                                            batch.material_reapplied,
                                            matrix,
-                                           {},
                                            batch.billboard,
                                            batch.base_transform});
     }
@@ -1124,10 +1123,9 @@ Result<StaticModelProjection> compile_static_model_projection(
     const auto field = [](std::uint32_t word, unsigned shift, unsigned width) {
         return (word >> shift) & ((1U << width) - 1U);
     };
-    const auto wrap_mode = [&bit](std::uint32_t parameter, unsigned repeat_bit, unsigned flip_bit) {
+    const auto wrap_mode = [&bit](std::uint32_t parameter, unsigned repeat_bit) {
         if (!bit(parameter, repeat_bit))
             return std::string("clamp");
-        (void)flip_bit;
         return std::string("repeat");
     };
     const auto cull_mode = [&bit](std::uint32_t attr) {
@@ -1188,8 +1186,8 @@ Result<StaticModelProjection> compile_static_model_projection(
         material.name = source_material.name;
         material.wrap =
             source_material.texture_name
-                ? FieldCellWrap{wrap_mode(source_material.texture_image_parameter_raw, 16, 18),
-                                wrap_mode(source_material.texture_image_parameter_raw, 17, 19)}
+                ? FieldCellWrap{wrap_mode(source_material.texture_image_parameter_raw, 16),
+                                wrap_mode(source_material.texture_image_parameter_raw, 17)}
                 : FieldCellWrap{"clamp", "clamp"};
         material.flip = source_material.texture_name
                             ? FieldCellFlip{bit(source_material.texture_image_parameter_raw, 18),

@@ -1035,11 +1035,11 @@ bool valid_screen_edits(const std::vector<G2dScreenEdit>& edits) noexcept {
 
 bool valid_raster_source(const RasterSourceInput& input) noexcept;
 
-bool valid_key_color(const RasterKeyColor& color) noexcept {
+static bool valid_key_color(const RasterKeyColor& color) noexcept {
     return valid_raster_source(color.palette) && color.bank <= 255U && color.index <= 255U;
 }
 
-bool valid_ink_rows(const std::vector<std::string>& rows) noexcept {
+static bool valid_ink_rows(const std::vector<std::string>& rows) noexcept {
     if (rows.empty() || rows.size() > 4096U || rows.front().empty() || rows.front().size() > 4096U)
         return false;
     for (const std::string& row : rows) {

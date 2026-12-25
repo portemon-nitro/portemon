@@ -674,61 +674,17 @@ MatrixChoice analyze_matrix(const map::MapMatrix& matrix, std::uint32_t map_id) 
     return MatrixChoice{true, "", chosen->land_data_member_id};
 }
 
-LiteralValue fog_literal(std::uint32_t weather) {
-    const auto ramp = [] {
-        std::vector<LiteralValue> table;
-        table.reserve(32);
-        for (std::uint32_t index = 0; index < 32; ++index)
-            table.push_back(data_number(index * 4U));
-        return data_array(std::move(table));
-    };
-    const auto flash = [] {
-        std::vector<LiteralValue> table;
-        table.reserve(32);
-        for (std::uint32_t index = 0; index < 32; ++index)
-            table.push_back(data_number(255U));
-        return data_array(std::move(table));
-    };
-    const auto steady = [&](std::uint32_t offset, std::uint32_t color, std::uint32_t slope) {
-        return data_record({{"enabled", data_boolean(true)},
-                            {"slope", data_number(slope)},
-                            {"offset", data_number(offset)},
-                            {"color", data_number(color)},
-                            {"alpha", data_number(31U)},
-                            {"table", ramp()}});
-    };
-    switch (weather) {
-    case 1:
-    case 2:
-    case 3:
-        return steady(0x726fU, 26U + 26U * 32U + 26U * 1024U, 3U);
-    case 4:
-    case 5:
-    case 6:
-        return steady(0x726fU, 24U + 24U * 32U + 24U * 1024U, 3U);
-    case 8:
-        return steady(0x716fU, 26U + 26U * 32U + 26U * 1024U, 3U);
-    case 9:
-    case 10:
-        return steady(0x7555U, 0x7fffU, 6U);
-    case 11:
-    case 12:
-        return data_record({{"enabled", data_boolean(true)},
-                            {"slope", data_number(10U)},
-                            {"offset", data_number(0U)},
-                            {"color", data_number(0U)},
-                            {"alpha", data_number(0U)},
-                            {"table", flash()}});
-    case 13:
-        return steady(0x4b6fU, 1U + 1U * 32U + 1U * 1024U, 1U);
-    default:
-        return data_record({{"enabled", data_boolean(false)},
-                            {"slope", data_number(0U)},
-                            {"offset", data_number(0U)},
-                            {"color", data_number(0U)},
-                            {"alpha", data_number(0U)},
-                            {"table", ramp()}});
-    }
+LiteralValue fog_literal(const FogPreset& preset) {
+    std::vector<LiteralValue> table;
+    table.reserve(32);
+    for (std::uint32_t index = 0; index < 32; ++index)
+        table.push_back(data_number(preset.flash_table ? 255U : index * 4U));
+    return data_record({{"enabled", data_boolean(preset.enabled)},
+                        {"slope", data_number(preset.slope)},
+                        {"offset", data_number(preset.offset)},
+                        {"color", data_number(preset.color)},
+                        {"alpha", data_number(preset.alpha)},
+                        {"table", data_array(std::move(table))}});
 }
 
 } // namespace
@@ -775,9 +731,6 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
                                  std::uint32_t member_id) -> Result<storage::ImmutableBuffer> {
         return rom::read_narc_member(source, operation.source_paths[source_index], member_id,
                                      accounting);
-    };
-    const auto read_archive = [&](std::size_t source_index) -> Result<storage::ImmutableBuffer> {
-        return rom::read_file(source, operation.source_paths[source_index], accounting);
     };
 
     auto zone_member = read_member(0U, profile_map->event_member_id);
@@ -1130,7 +1083,7 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
         data_record({{"lighting", data_record(std::move(lighting_fields))},
                      {"edgeColors", data_numeric_record(std::move(edge_colors))},
                      {"weatherId", data_number(profile_map->weather)},
-                     {"fog", fog_literal(profile_map->weather)}});
+                     {"fog", fog_literal(operation.fog_presets[profile_map->weather])}});
 
     std::string environment;
     bool environment_found = false;
@@ -1366,20 +1319,20 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
 
     // Only the event and script-header archives (0 and 1) are recorded
     // as dependencies; hashing the remaining archives (land data alone
-    // is ~19 MB) per map job bought nothing.
+    // is ~19 MB) per map job bought nothing. The two digests come from
+    // the session-cached rom::file_sha1 over the pinned cartridge
+    // bytes, so each archive is hashed once per session, not per map.
     std::array<std::string, 7> archive_bytes_sha1;
-    for (std::size_t index = 0; index < 2; ++index) {
-        auto bytes = read_archive(index);
-        if (!bytes)
-            return Result<PreparedArtifact>::failure(bytes.error());
-        archive_bytes_sha1[index] = codec::sha1_hex(bytes.value()->bytes());
-    }
     std::array<std::uint32_t, 7> archive_file_ids{};
     for (std::size_t index = 0; index < 2; ++index) {
         auto file_id = rom::file_id_for_path(source, operation.source_paths[index]);
         if (!file_id)
             return Result<PreparedArtifact>::failure(file_id.error());
         archive_file_ids[index] = file_id.value();
+        auto digest = rom::file_sha1(source, file_id.value());
+        if (!digest)
+            return Result<PreparedArtifact>::failure(digest.error());
+        archive_bytes_sha1[index] = std::move(digest).value();
     }
     const auto archive_record = [&](std::size_t index) {
         const MapDataArchiveIdentity& identity = operation.archives[index];

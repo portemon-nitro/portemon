@@ -44,6 +44,9 @@ local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local UnownReportCache = require("libs.assets.src.UnownReportCache")
 local VoltorbFlipCache = require("libs.assets.src.VoltorbFlipCache")
 local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
+local PokedexAssetSchema = require("libs.assets.src.PokedexAssetSchema")
+local EasyChatAssetSchema = require("libs.assets.src.EasyChatAssetSchema")
+local MonCache = require("libs.assets.src.MonCache")
 
 local pokegearFamilies = Pokegear.families
 Menus.buildPokegearFinalize = Pokegear.buildPokegearFinalize
@@ -226,7 +229,23 @@ local function validatePokegear(cacheFs)
 end
 
 local function validateEasyChatData(cacheFs)
-  return auditReady(cacheFs, "easy-chat-data", EasyChatCache.dataMarkerPath(), EasyChatCache.isDataReady)
+  local ok, result = auditReady(
+    cacheFs,
+    "easy-chat-data",
+    EasyChatCache.dataMarkerPath(),
+    EasyChatCache.isDataReady
+  )
+  if not ok then
+    return ok, result
+  end
+  -- The catalog is written by the native easy-chat operation; run the
+  -- full schema over the loaded payload in the audit path.
+  local validated, err = EasyChatAssetSchema.validateCatalog(cacheFs:loadLua(EasyChatCache.catalogPath()))
+  if validated == nil then
+    return false,
+      "easy-chat-data audit: catalog is invalid: " .. tostring(err and err.message or err)
+  end
+  return true
 end
 
 local function validateEasyChat(cacheFs)
@@ -234,7 +253,27 @@ local function validateEasyChat(cacheFs)
 end
 
 local function validatePokedexData(cacheFs)
-  return auditReady(cacheFs, "pokedex-data", PokedexCache.dataMarkerPath(), PokedexCache.isDataReady)
+  local ok, result = auditReady(
+    cacheFs,
+    "pokedex-data",
+    PokedexCache.dataMarkerPath(),
+    PokedexCache.isDataReady
+  )
+  if not ok then
+    return ok, result
+  end
+  -- The catalog is written by the native pokedex-data operation and the
+  -- presentation finalizer never sees its bytes, so the audit path is
+  -- where the full schema runs over the loaded payload.
+  local monOk, monCatalog = pcall(MonCache.loadCatalog, cacheFs)
+  local validated, err = PokedexAssetSchema.validateCatalog(
+    PokedexCache.loadCatalog(cacheFs),
+    monOk and monCatalog or nil
+  )
+  if validated == nil then
+    return false, "pokedex-data audit: catalog is invalid: " .. tostring(err and err.message or err)
+  end
+  return true
 end
 
 local function validateSafariAreaCustomizer(cacheFs)

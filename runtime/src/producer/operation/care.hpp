@@ -72,10 +72,6 @@ struct PokemonCareOperation final {
     std::vector<MonCatalogKey> move_keys;
     std::vector<MonCatalogKey> item_keys;
     std::vector<CareFormMember> form_members;
-    std::string ditto;
-    std::string manaphy;
-    std::string phione;
-    std::uint32_t egg_gender_male = 0;
     std::string charmap_version;
     std::vector<ItemsGlyph> glyphs;
     std::vector<ItemsTextControl> text_controls;

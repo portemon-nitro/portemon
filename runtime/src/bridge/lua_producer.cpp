@@ -531,9 +531,6 @@ void push_result_metadata(lua_State* state, const producer::FollowerModelTexture
 void push_result_metadata(lua_State* state, const producer::PokedexResult& result) {
     lua_producer_detail::push_pokedex_metadata(state, result);
 }
-void push_result_metadata(lua_State* state, const producer::G2dCatalogResourceResult& result) {
-    lua_producer_detail::push_g2d_catalog_resource_metadata(state, result);
-}
 void push_result_metadata(lua_State* state, const producer::G2dCatalogResourcesResult& result) {
     lua_producer_detail::push_g2d_catalog_resources_metadata(state, result);
 }
@@ -2395,35 +2392,45 @@ int store_close(lua_State* state) {
     return 0;
 }
 
-int producer_begin_source(lua_State* state) {
-    ProducerUserdata* userdata = check_producer(state, 1);
-    const char* expected_version_text = nullptr;
-    if (lua_type(state, 4) != LUA_TNONE && lua_type(state, 4) != LUA_TNIL)
-        expected_version_text = luaL_checkstring(state, 4);
-    // Stage the ticket userdata before any owning decode or the
-    // irreversible native admission: a Lua allocation failure
-    // refuses the call instead of losing an admitted ticket.
-    auto* memory = lua_newuserdata(state, sizeof(SourceTicketUserdata));
-    new (memory) SourceTicketUserdata{};
-    luaL_getmetatable(state, source_ticket_metatable);
+// Runs one staged-userdata producer call: the userdata is staged before
+// the body decodes or admits anything, the body returns a Result from
+// its own frame (so its owners are destroyed before any raise), and
+// this wrapper publishes the value or raises the failure.
+template <typename StagedUserdata, typename MakeValue>
+int staged_producer_call(lua_State* state, const char* metatable_name, MakeValue&& make_value) {
+    void* memory = lua_newuserdata(state, sizeof(StagedUserdata));
+    new (memory) StagedUserdata{};
+    luaL_getmetatable(state, metatable_name);
     lua_setmetatable(state, -2);
-    std::optional<Error> failure;
-    {
-        auto input = read_source_argument(state, 2);
-        auto catalog_value = LuaReader::read(state, 3);
-        if (!input || !catalog_value) {
-            failure = !input ? input.error() : catalog_value.error();
-            goto admission_done;
-        }
-        SourceArgument source_argument = std::move(input).value();
-        const auto& input_value = source_argument.value;
-        const bool has_zip_entry = field(input_value, "zipEntry") != nullptr;
-        const auto* input_kind = field(input_value, "kind");
-        const bool located = input_kind != nullptr && input_kind->is_string() &&
-                             input_kind->as_string() == "located";
-        const bool valid_shape =
-            located
-                ? (has_zip_entry
+    auto result = make_value();
+    if (!result) {
+        auto failure = result.error();
+        lua_pop(state, 1);
+        return raise_error(state, std::move(failure));
+    }
+    static_cast<StagedUserdata*>(memory)->value = std::move(result).value();
+    return 1;
+}
+
+Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* userdata,
+                                                           lua_State* state,
+                                                           const char* expected_version_text) {
+    const auto return_failure = [](Error error) {
+        return Result<producer::SourceTicket>::failure(std::move(error));
+    };
+    auto input = read_source_argument(state, 2);
+    auto catalog_value = LuaReader::read(state, 3);
+    if (!input || !catalog_value) {
+        return return_failure(!input ? input.error() : catalog_value.error());
+    }
+    SourceArgument source_argument = std::move(input).value();
+    const auto& input_value = source_argument.value;
+    const bool has_zip_entry = field(input_value, "zipEntry") != nullptr;
+    const auto* input_kind = field(input_value, "kind");
+    const bool located =
+        input_kind != nullptr && input_kind->is_string() && input_kind->as_string() == "located";
+    const bool valid_shape =
+        located ? (has_zip_entry
                        ? exact_fields(input_value,
                                       {"kind", "locator", "displayName", "format", "zipEntry"})
                        : exact_fields(input_value, {"kind", "locator", "displayName", "format"}))
@@ -2431,149 +2438,138 @@ int producer_begin_source(lua_State* state) {
                        ? exact_fields(input_value,
                                       {"kind", "data", "displayName", "format", "zipEntry"})
                        : exact_fields(input_value, {"kind", "data", "displayName", "format"}));
-        if (!valid_shape || !catalog_value.value().is_table()) {
-            failure =
-                Error{ErrorCode::invalid_input, "source admission input or catalog is malformed"};
-            goto admission_done;
-        }
-        const auto* kind = field(input_value, "kind");
-        const auto* data = field(input_value, located ? "locator" : "data");
-        const auto* display_name = field(input_value, "displayName");
-        const auto* format = field(input_value, "format");
-        const auto* zip_entry_value = field(input_value, "zipEntry");
-        if (kind == nullptr || !kind->is_string() ||
-            kind->as_string() != (located ? "located" : "bytes") || data == nullptr ||
-            (!located && !data->is_string() && !data->is_bytes()) ||
-            (located && !data->is_table()) || display_name == nullptr ||
-            !display_name->is_string() || display_name->as_string().empty() || format == nullptr ||
-            !format->is_string() ||
-            (format->as_string() != "nds" && format->as_string() != "zip") ||
-            (has_zip_entry && (zip_entry_value == nullptr || !zip_entry_value->is_string())) ||
-            (format->as_string() == "nds" && has_zip_entry)) {
-            failure = Error{ErrorCode::invalid_input, "source admission input is invalid"};
-            goto admission_done;
-        }
+    if (!valid_shape || !catalog_value.value().is_table()) {
+        return return_failure(
+            Error{ErrorCode::invalid_input, "source admission input or catalog is malformed"});
+    }
+    const auto* kind = field(input_value, "kind");
+    const auto* data = field(input_value, located ? "locator" : "data");
+    const auto* display_name = field(input_value, "displayName");
+    const auto* format = field(input_value, "format");
+    const auto* zip_entry_value = field(input_value, "zipEntry");
+    if (kind == nullptr || !kind->is_string() ||
+        kind->as_string() != (located ? "located" : "bytes") || data == nullptr ||
+        (!located && !data->is_string() && !data->is_bytes()) || (located && !data->is_table()) ||
+        display_name == nullptr || !display_name->is_string() ||
+        display_name->as_string().empty() || format == nullptr || !format->is_string() ||
+        (format->as_string() != "nds" && format->as_string() != "zip") ||
+        (has_zip_entry && (zip_entry_value == nullptr || !zip_entry_value->is_string())) ||
+        (format->as_string() == "nds" && has_zip_entry)) {
+        return return_failure(Error{ErrorCode::invalid_input, "source admission input is invalid"});
+    }
 
-        storage::ImmutableBuffer source_bytes;
-        std::optional<producer::SourceInput> source_input;
-        if (located) {
-            auto locator_kind = string_field(*data, "kind");
-            if (!locator_kind) {
-                failure = Error{ErrorCode::invalid_input, "source locator kind is invalid"};
-                goto admission_done;
+    storage::ImmutableBuffer source_bytes;
+    std::optional<producer::SourceInput> source_input;
+    if (located) {
+        auto locator_kind = string_field(*data, "kind");
+        if (!locator_kind) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "source locator kind is invalid"});
+        }
+        if (locator_kind.value() == "external_path" && exact_fields(*data, {"kind", "path"})) {
+            auto path = string_field(*data, "path");
+            if (!path || path.value().empty()) {
+                return return_failure(
+                    Error{ErrorCode::invalid_input, "external source path is invalid"});
             }
-            if (locator_kind.value() == "external_path" && exact_fields(*data, {"kind", "path"})) {
-                auto path = string_field(*data, "path");
-                if (!path || path.value().empty()) {
-                    failure = Error{ErrorCode::invalid_input, "external source path is invalid"};
-                    goto admission_done;
-                }
-                source_input = producer::ExternalPath{path.value()};
-            } else if (locator_kind.value() == "owned_temporary" &&
-                       exact_fields(*data, {"kind", "relativePath"})) {
-                auto path = string_field(*data, "relativePath");
-                if (!path || path.value().empty()) {
-                    failure =
-                        Error{ErrorCode::invalid_input, "owned temporary source path is invalid"};
-                    goto admission_done;
-                }
-                source_input = producer::OwnedTemporary{path.value()};
-            } else if (locator_kind.value() == "managed_archive" &&
-                       exact_fields(*data, {"kind", "relativePath"})) {
-                auto path = string_field(*data, "relativePath");
-                if (!path || path.value().empty()) {
-                    failure =
-                        Error{ErrorCode::invalid_input, "managed archive source path is invalid"};
-                    goto admission_done;
-                }
-                source_input = producer::ManagedArchive{path.value()};
-            } else if (locator_kind.value() == "dropped_file" &&
-                       exact_fields(*data, {"kind", "file"}) &&
-                       source_argument.dropped_file != nullptr) {
-                source_input = producer::DroppedFile{};
-            } else {
-                {
-                    failure = Error{ErrorCode::invalid_input,
-                                    "source locator kind or fields are unsupported"};
-                    goto admission_done;
-                }
+            source_input = producer::ExternalPath{path.value()};
+        } else if (locator_kind.value() == "owned_temporary" &&
+                   exact_fields(*data, {"kind", "relativePath"})) {
+            auto path = string_field(*data, "relativePath");
+            if (!path || path.value().empty()) {
+                return return_failure(
+                    Error{ErrorCode::invalid_input, "owned temporary source path is invalid"});
             }
-        } else if (data->is_bytes()) {
-            source_bytes = data->as_bytes();
-            if (!source_bytes->ensure_charge(userdata->value->accounting(),
-                                             storage::ByteCategory::source)) {
-                failure = Error{ErrorCode::invalid_input, "input byte accounting overflow"};
-                goto admission_done;
+            source_input = producer::OwnedTemporary{path.value()};
+        } else if (locator_kind.value() == "managed_archive" &&
+                   exact_fields(*data, {"kind", "relativePath"})) {
+            auto path = string_field(*data, "relativePath");
+            if (!path || path.value().empty()) {
+                return return_failure(
+                    Error{ErrorCode::invalid_input, "managed archive source path is invalid"});
             }
+            source_input = producer::ManagedArchive{path.value()};
+        } else if (locator_kind.value() == "dropped_file" &&
+                   exact_fields(*data, {"kind", "file"}) &&
+                   source_argument.dropped_file != nullptr) {
+            source_input = producer::DroppedFile{};
         } else {
-            const std::string& text = data->as_string();
-            auto builder = storage::BufferBuilder::create(
-                text.size(), userdata->value->accounting(), storage::ByteCategory::source);
-            if (!builder) {
-                failure = builder.error();
-                goto admission_done;
+            {
+                return return_failure(Error{ErrorCode::invalid_input,
+                                            "source locator kind or fields are unsupported"});
             }
-            auto appended = builder.value().append(std::as_bytes(std::span(text)));
-            if (!appended) {
-                failure = appended.error();
-                goto admission_done;
-            }
-            auto sealed = std::move(builder).value().seal();
-            if (!sealed) {
-                failure = sealed.error();
-                goto admission_done;
-            }
-            source_bytes = std::move(sealed).value();
         }
+    } else if (data->is_bytes()) {
+        source_bytes = data->as_bytes();
+        if (!source_bytes->ensure_charge(userdata->value->accounting(),
+                                         storage::ByteCategory::source)) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "input byte accounting overflow"});
+        }
+    } else {
+        const std::string& text = data->as_string();
+        auto builder = storage::BufferBuilder::create(text.size(), userdata->value->accounting(),
+                                                      storage::ByteCategory::source);
+        if (!builder) {
+            return return_failure(builder.error());
+        }
+        auto appended = builder.value().append(std::as_bytes(std::span(text)));
+        if (!appended) {
+            return return_failure(appended.error());
+        }
+        auto sealed = std::move(builder).value().seal();
+        if (!sealed) {
+            return return_failure(sealed.error());
+        }
+        source_bytes = std::move(sealed).value();
+    }
 
-        const auto& catalog_table = catalog_value.value().as_table();
-        std::vector<std::pair<std::int64_t, const producer::InputValue*>> ordered;
-        ordered.reserve(catalog_table.keys.size());
-        for (std::size_t index = 0; index < catalog_table.keys.size(); ++index) {
-            const auto* position = std::get_if<std::int64_t>(&catalog_table.keys[index]);
-            if (position == nullptr || *position <= 0) {
-                failure =
-                    Error{ErrorCode::invalid_input, "source catalog must be a dense sequence"};
-                goto admission_done;
-            }
-            ordered.emplace_back(*position, &catalog_table.values[index]);
+    const auto& catalog_table = catalog_value.value().as_table();
+    std::vector<std::pair<std::int64_t, const producer::InputValue*>> ordered;
+    ordered.reserve(catalog_table.keys.size());
+    for (std::size_t index = 0; index < catalog_table.keys.size(); ++index) {
+        const auto* position = std::get_if<std::int64_t>(&catalog_table.keys[index]);
+        if (position == nullptr || *position <= 0) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "source catalog must be a dense sequence"});
         }
-        std::sort(ordered.begin(), ordered.end(),
-                  [](const auto& left, const auto& right) { return left.first < right.first; });
-        std::vector<rom::CartridgeVersion> catalog;
-        catalog.reserve(ordered.size());
-        for (std::size_t index = 0; index < ordered.size(); ++index) {
-            if (ordered[index].first != static_cast<std::int64_t>(index + 1) ||
-                !exact_fields(*ordered[index].second,
-                              {"id", "label", "displayName", "sha1", "gameCode", "expectedSize"})) {
-                failure = Error{ErrorCode::invalid_input, "source catalog record is invalid"};
-                goto admission_done;
-            }
-            const auto& record = *ordered[index].second;
-            auto id = string_field(record, "id");
-            auto sha1 = string_field(record, "sha1");
-            auto game_code = string_field(record, "gameCode");
-            auto expected_size = integer_field(record, "expectedSize");
-            const auto* label = field(record, "label");
-            const auto* edition_name = field(record, "displayName");
-            if (!id || !sha1 || !game_code || !expected_size || label == nullptr ||
-                !label->is_string() || edition_name == nullptr || !edition_name->is_string()) {
-                failure = Error{ErrorCode::invalid_input, "source catalog record is incomplete"};
-                goto admission_done;
-            }
-            catalog.push_back(rom::CartridgeVersion{id.value(), sha1.value(), game_code.value(),
-                                                    expected_size.value(), label->as_string(),
-                                                    edition_name->as_string()});
+        ordered.emplace_back(*position, &catalog_table.values[index]);
+    }
+    std::sort(ordered.begin(), ordered.end(),
+              [](const auto& left, const auto& right) { return left.first < right.first; });
+    std::vector<rom::CartridgeVersion> catalog;
+    catalog.reserve(ordered.size());
+    for (std::size_t index = 0; index < ordered.size(); ++index) {
+        if (ordered[index].first != static_cast<std::int64_t>(index + 1) ||
+            !exact_fields(*ordered[index].second,
+                          {"id", "label", "displayName", "sha1", "gameCode", "expectedSize"})) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "source catalog record is invalid"});
         }
-        std::optional<std::string> expected_version_id;
-        if (expected_version_text != nullptr && expected_version_text[0] != '\0')
-            expected_version_id = expected_version_text;
-        if (source_argument.dropped_file != nullptr) {
-            source_input = producer::DroppedFile{retain_dropped_file(source_argument.dropped_file)};
+        const auto& record = *ordered[index].second;
+        auto id = string_field(record, "id");
+        auto sha1 = string_field(record, "sha1");
+        auto game_code = string_field(record, "gameCode");
+        auto expected_size = integer_field(record, "expectedSize");
+        const auto* label = field(record, "label");
+        const auto* edition_name = field(record, "displayName");
+        if (!id || !sha1 || !game_code || !expected_size || label == nullptr ||
+            !label->is_string() || edition_name == nullptr || !edition_name->is_string()) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "source catalog record is incomplete"});
         }
-        auto ticket =
-            located
-                ? userdata->value->begin_source(
+        catalog.push_back(rom::CartridgeVersion{id.value(), sha1.value(), game_code.value(),
+                                                expected_size.value(), label->as_string(),
+                                                edition_name->as_string()});
+    }
+    std::optional<std::string> expected_version_id;
+    if (expected_version_text != nullptr && expected_version_text[0] != '\0')
+        expected_version_id = expected_version_text;
+    if (source_argument.dropped_file != nullptr) {
+        source_input = producer::DroppedFile{retain_dropped_file(source_argument.dropped_file)};
+    }
+    auto ticket =
+        located ? userdata->value->begin_source(
                       std::move(*source_input), std::move(catalog), std::move(expected_version_id),
                       display_name->as_string(), format->as_string(),
                       zip_entry_value == nullptr
@@ -2585,19 +2581,116 @@ int producer_begin_source(lua_State* state) {
                       zip_entry_value == nullptr
                           ? std::nullopt
                           : std::optional<std::string>(zip_entry_value->as_string()));
-        if (!ticket) {
-            source_input.reset();
-            {
-                failure = ticket.error();
-                goto admission_done;
-            }
-        }
-        static_cast<SourceTicketUserdata*>(memory)->value = std::move(ticket).value();
-        return 1;
+    if (!ticket)
+        return return_failure(ticket.error());
+    return Result<producer::SourceTicket>::success(std::move(ticket).value());
+}
+
+int producer_begin_source(lua_State* state) {
+    ProducerUserdata* userdata = check_producer(state, 1);
+    const char* expected_version_text = nullptr;
+    if (lua_type(state, 4) != LUA_TNONE && lua_type(state, 4) != LUA_TNIL)
+        expected_version_text = luaL_checkstring(state, 4);
+    // Stage the ticket userdata before any owning decode or the
+    // irreversible native admission: a Lua allocation failure
+    // refuses the call instead of losing an admitted ticket.
+    return staged_producer_call<SourceTicketUserdata>(state, source_ticket_metatable, [&] {
+        return producer_begin_source_value(userdata, state, expected_version_text);
+    });
+}
+
+Result<producer::InspectionTicket>
+producer_inspect_source_value(ProducerUserdata* userdata, lua_State* state,
+                              const rom::SourceOwner& source_owner) {
+    const auto return_failure = [](Error error) {
+        return Result<producer::InspectionTicket>::failure(std::move(error));
+    };
+    auto request = LuaReader::read(state, 3);
+    if (!request || !request.value().is_table()) {
+        return return_failure(
+            Error{ErrorCode::invalid_input, "source inspection request is malformed"});
     }
-admission_done:
-    lua_pop(state, 1);
-    return raise_error(state, std::move(*failure));
+    auto kind = string_field(request.value(), "kind");
+    const auto checked_id = [](const producer::InputValue* value) -> std::optional<std::uint32_t> {
+        if (value == nullptr || !value->is_number() || value->as_number() < 0 ||
+            std::trunc(value->as_number()) != value->as_number() ||
+            value->as_number() > std::numeric_limits<std::uint32_t>::max())
+            return std::nullopt;
+        return static_cast<std::uint32_t>(value->as_number());
+    };
+    if (!kind) {
+        return return_failure(
+            Error{ErrorCode::invalid_input, "source inspection query kind is malformed"});
+    }
+    rom::SourceInspectionQuery query{};
+    if (kind.value() == "file" || kind.value() == "narc") {
+        if (!exact_fields(request.value(), {"kind", "fileId"})) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "source inspection request is malformed"});
+        }
+        const auto file_id = checked_id(field(request.value(), "fileId"));
+        if (!file_id) {
+            return return_failure(Error{ErrorCode::invalid_input,
+                                        "source inspection requires a zero-based FAT file id"});
+        }
+        query.file_id = *file_id;
+        query.kind = kind.value() == "file" ? rom::SourceInspectionQuery::Kind::file
+                                            : rom::SourceInspectionQuery::Kind::narc;
+    } else if (kind.value() == "member") {
+        if (!exact_fields(request.value(), {"kind", "fileId", "memberId", "detail"})) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "source inspection request is malformed"});
+        }
+        const auto* member_id = field(request.value(), "memberId");
+        const auto* detail = field(request.value(), "detail");
+        const auto file_id = checked_id(field(request.value(), "fileId"));
+        const auto checked_member = checked_id(member_id);
+        if (!file_id || !checked_member || detail == nullptr || !detail->is_boolean()) {
+            return return_failure(Error{ErrorCode::invalid_input,
+                                        "member inspection requires a member ID and detail flag"});
+        }
+        query.file_id = *file_id;
+        query.kind = rom::SourceInspectionQuery::Kind::member;
+        query.member_id = *checked_member;
+        query.detail = detail->as_boolean();
+    } else if (kind.value() == "arm9") {
+        if (!exact_fields(request.value(), {"kind"})) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "ARM9 inspection request is malformed"});
+        }
+        query.kind = rom::SourceInspectionQuery::Kind::arm9;
+    } else if (kind.value() == "overlay") {
+        if (!exact_fields(request.value(), {"kind", "cpu", "overlayId"})) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "overlay inspection request is malformed"});
+        }
+        auto cpu = string_field(request.value(), "cpu");
+        const auto overlay_id = checked_id(field(request.value(), "overlayId"));
+        if (!cpu || !overlay_id) {
+            return return_failure(
+                Error{ErrorCode::invalid_input,
+                      "overlay inspection requires a CPU and zero-based overlay ID"});
+        }
+        query.kind = rom::SourceInspectionQuery::Kind::overlay;
+        query.cpu = std::move(cpu).value();
+        query.overlay_id = *overlay_id;
+    } else if (kind.value() == "cartridge") {
+        if (!exact_fields(request.value(), {"kind"})) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "cartridge inspection request is malformed"});
+        }
+        query.kind = rom::SourceInspectionQuery::Kind::cartridge;
+    } else {
+        {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "source inspection query kind is unsupported"});
+        }
+    }
+    auto ticket = userdata->value->inspect_source(source_owner, query);
+    if (!ticket) {
+        return return_failure(ticket.error());
+    }
+    return Result<producer::InspectionTicket>::success(std::move(ticket).value());
 }
 
 int producer_inspect_source(lua_State* state) {
@@ -2606,114 +2699,108 @@ int producer_inspect_source(lua_State* state) {
     // Stage the inspection-ticket userdata before decoding or the
     // native call, so a Lua allocation failure cannot lose a
     // started inspection.
-    auto* memory = lua_newuserdata(state, sizeof(InspectionTicketUserdata));
-    new (memory) InspectionTicketUserdata{};
-    luaL_getmetatable(state, inspection_ticket_metatable);
-    lua_setmetatable(state, -2);
-    std::optional<Error> failure;
-    {
-        auto request = LuaReader::read(state, 3);
-        if (!request || !request.value().is_table()) {
-            failure = Error{ErrorCode::invalid_input, "source inspection request is malformed"};
-            goto inspection_done;
-        }
-        auto kind = string_field(request.value(), "kind");
-        const auto checked_id =
-            [](const producer::InputValue* value) -> std::optional<std::uint32_t> {
-            if (value == nullptr || !value->is_number() || value->as_number() < 0 ||
-                std::trunc(value->as_number()) != value->as_number() ||
-                value->as_number() > std::numeric_limits<std::uint32_t>::max())
-                return std::nullopt;
-            return static_cast<std::uint32_t>(value->as_number());
-        };
-        if (!kind) {
-            failure = Error{ErrorCode::invalid_input, "source inspection query kind is malformed"};
-            goto inspection_done;
-        }
-        rom::SourceInspectionQuery query{};
-        if (kind.value() == "file" || kind.value() == "narc") {
-            if (!exact_fields(request.value(), {"kind", "fileId"})) {
-                failure = Error{ErrorCode::invalid_input, "source inspection request is malformed"};
-                goto inspection_done;
-            }
-            const auto file_id = checked_id(field(request.value(), "fileId"));
-            if (!file_id) {
-                failure = Error{ErrorCode::invalid_input,
-                                "source inspection requires a zero-based FAT file id"};
-                goto inspection_done;
-            }
-            query.file_id = *file_id;
-            query.kind = kind.value() == "file" ? rom::SourceInspectionQuery::Kind::file
-                                                : rom::SourceInspectionQuery::Kind::narc;
-        } else if (kind.value() == "member") {
-            if (!exact_fields(request.value(), {"kind", "fileId", "memberId", "detail"})) {
-                failure = Error{ErrorCode::invalid_input, "source inspection request is malformed"};
-                goto inspection_done;
-            }
-            const auto* member_id = field(request.value(), "memberId");
-            const auto* detail = field(request.value(), "detail");
-            const auto file_id = checked_id(field(request.value(), "fileId"));
-            const auto checked_member = checked_id(member_id);
-            if (!file_id || !checked_member || detail == nullptr || !detail->is_boolean()) {
-                failure = Error{ErrorCode::invalid_input,
-                                "member inspection requires a member ID and detail flag"};
-                goto inspection_done;
-            }
-            query.file_id = *file_id;
-            query.kind = rom::SourceInspectionQuery::Kind::member;
-            query.member_id = *checked_member;
-            query.detail = detail->as_boolean();
-        } else if (kind.value() == "arm9") {
-            if (!exact_fields(request.value(), {"kind"})) {
-                failure = Error{ErrorCode::invalid_input, "ARM9 inspection request is malformed"};
-                goto inspection_done;
-            }
-            query.kind = rom::SourceInspectionQuery::Kind::arm9;
-        } else if (kind.value() == "overlay") {
-            if (!exact_fields(request.value(), {"kind", "cpu", "overlayId"})) {
-                failure =
-                    Error{ErrorCode::invalid_input, "overlay inspection request is malformed"};
-                goto inspection_done;
-            }
-            auto cpu = string_field(request.value(), "cpu");
-            const auto overlay_id = checked_id(field(request.value(), "overlayId"));
-            if (!cpu || !overlay_id) {
-                failure = Error{ErrorCode::invalid_input,
-                                "overlay inspection requires a CPU and zero-based overlay ID"};
-                goto inspection_done;
-            }
-            query.kind = rom::SourceInspectionQuery::Kind::overlay;
-            query.cpu = std::move(cpu).value();
-            query.overlay_id = *overlay_id;
-        } else if (kind.value() == "cartridge") {
-            if (!exact_fields(request.value(), {"kind"})) {
-                failure =
-                    Error{ErrorCode::invalid_input, "cartridge inspection request is malformed"};
-                goto inspection_done;
-            }
-            query.kind = rom::SourceInspectionQuery::Kind::cartridge;
-        } else {
-            {
-                failure =
-                    Error{ErrorCode::invalid_input, "source inspection query kind is unsupported"};
-                goto inspection_done;
-            }
-        }
-        auto ticket = userdata->value->inspect_source(source->value, query);
-        if (!ticket) {
-            failure = ticket.error();
-            goto inspection_done;
-        }
-        static_cast<InspectionTicketUserdata*>(memory)->value = std::move(ticket).value();
-        return 1;
-    }
-inspection_done:
-    lua_pop(state, 1);
-    return raise_error(state, std::move(*failure));
+    return staged_producer_call<InspectionTicketUserdata>(state, inspection_ticket_metatable, [&] {
+        return producer_inspect_source_value(userdata, state, source->value);
+    });
 }
 
 int session_gc(lua_State* state) {
     return finalize_userdata<SessionUserdata>(state, session_metatable);
+}
+
+Result<std::shared_ptr<producer::Session>>
+producer_select_value(ProducerUserdata* userdata, lua_State* state, const char* mode_text,
+                      bool has_binding, bool has_restore) {
+    const auto return_failure = [](Error error) {
+        return Result<std::shared_ptr<producer::Session>>::failure(std::move(error));
+    };
+    auto accounting = std::make_shared<storage::ByteAccounting>();
+    auto value = LuaReader::read(state, 2);
+    if (!value) {
+        return return_failure(value.error());
+    }
+    auto profile = producer::decode_profile(value.value(), accounting);
+    if (!profile) {
+        return return_failure(profile.error());
+    }
+    std::optional<producer::SourceBinding> binding;
+    if (has_binding) {
+        auto binding_value = LuaReader::read(state, 3);
+        if (!binding_value || !binding_value.value().is_table()) {
+            return return_failure(
+                Error{ErrorCode::invalid_input, "source binding must be a table or nil"});
+        }
+        if (binding_value.value().as_table().keys.empty()) {
+            // Empty table means no binding.
+        } else {
+            auto kind = string_field(binding_value.value(), "kind");
+            if (!kind) {
+                return return_failure(kind.error());
+            }
+            if (kind.value() == "managed_archive") {
+                if (!exact_fields(binding_value.value(),
+                                  {"kind", "relativePath", "romSha1", "zipEntry"})) {
+                    return return_failure(
+                        Error{ErrorCode::invalid_input,
+                              "managed archive binding has unknown or missing fields"});
+                }
+                auto path = string_field(binding_value.value(), "relativePath");
+                auto sha1 = string_field(binding_value.value(), "romSha1");
+                auto entry = string_field(binding_value.value(), "zipEntry");
+                if (!path || !sha1 || !entry) {
+                    return return_failure(
+                        Error{ErrorCode::invalid_input, "managed archive binding is invalid"});
+                }
+                binding =
+                    producer::ManagedArchiveBinding{path.value(), sha1.value(), entry.value()};
+            } else if (kind.value() == "external_path") {
+                if (!exact_fields(binding_value.value(), {"kind", "path", "zipEntry"})) {
+                    return return_failure(
+                        Error{ErrorCode::invalid_input,
+                              "external path binding has unknown or missing fields"});
+                }
+                auto path = string_field(binding_value.value(), "path");
+                const auto* entry = field(binding_value.value(), "zipEntry");
+                if (!path || entry == nullptr || (!entry->is_string() && !entry->is_boolean())) {
+                    return return_failure(
+                        Error{ErrorCode::invalid_input, "external path binding is invalid"});
+                }
+                binding = producer::ExternalPathBinding{
+                    path.value(), entry->is_string()
+                                      ? std::variant<bool, std::string>(entry->as_string())
+                                      : std::variant<bool, std::string>(entry->as_boolean())};
+            } else {
+                {
+                    return return_failure(
+                        Error{ErrorCode::invalid_input, "source binding kind is invalid"});
+                }
+            }
+        }
+    }
+    const producer::Mode mode = std::string_view(mode_text) == "interactive"
+                                    ? producer::Mode::interactive
+                                    : producer::Mode::batch;
+    if (std::string_view(mode_text) != "interactive" && std::string_view(mode_text) != "batch") {
+        return return_failure(Error{ErrorCode::invalid_input, "producer mode is invalid"});
+    }
+    producer::Restore restore;
+    if (has_restore) {
+        auto restore_value = LuaReader::read(state, 5);
+        if (!restore_value) {
+            return return_failure(restore_value.error());
+        }
+        auto decoded = producer::decode_restore(restore_value.value());
+        if (!decoded) {
+            return return_failure(decoded.error());
+        }
+        restore = std::move(decoded).value();
+    }
+    auto selected = userdata->value->select(std::move(profile).value(), std::move(binding), mode,
+                                            std::move(restore), accounting);
+    if (!selected) {
+        return return_failure(selected.error());
+    }
+    return Result<std::shared_ptr<producer::Session>>::success(std::move(selected).value());
 }
 
 int producer_select(lua_State* state) {
@@ -2729,115 +2816,9 @@ int producer_select(lua_State* state) {
     // Stage the session userdata before decode and the irreversible
     // native selection: a Lua allocation failure after selection
     // must never lose the committed session handle.
-    auto* memory = lua_newuserdata(state, sizeof(SessionUserdata));
-    new (memory) SessionUserdata{};
-    luaL_getmetatable(state, session_metatable);
-    lua_setmetatable(state, -2);
-    std::optional<Error> failure;
-    {
-        auto accounting = std::make_shared<storage::ByteAccounting>();
-        auto value = LuaReader::read(state, 2);
-        if (!value) {
-            failure = value.error();
-            goto select_done;
-        }
-        auto profile = producer::decode_profile(value.value(), accounting);
-        if (!profile) {
-            failure = profile.error();
-            goto select_done;
-        }
-        std::optional<producer::SourceBinding> binding;
-        if (has_binding) {
-            auto binding_value = LuaReader::read(state, 3);
-            if (!binding_value || !binding_value.value().is_table()) {
-                failure = Error{ErrorCode::invalid_input, "source binding must be a table or nil"};
-                goto select_done;
-            }
-            if (binding_value.value().as_table().keys.empty()) {
-                // Empty table means no binding.
-            } else {
-                auto kind = string_field(binding_value.value(), "kind");
-                if (!kind) {
-                    failure = kind.error();
-                    goto select_done;
-                }
-                if (kind.value() == "managed_archive") {
-                    if (!exact_fields(binding_value.value(),
-                                      {"kind", "relativePath", "romSha1", "zipEntry"})) {
-                        failure = Error{ErrorCode::invalid_input,
-                                        "managed archive binding has unknown or missing fields"};
-                        goto select_done;
-                    }
-                    auto path = string_field(binding_value.value(), "relativePath");
-                    auto sha1 = string_field(binding_value.value(), "romSha1");
-                    auto entry = string_field(binding_value.value(), "zipEntry");
-                    if (!path || !sha1 || !entry) {
-                        failure =
-                            Error{ErrorCode::invalid_input, "managed archive binding is invalid"};
-                        goto select_done;
-                    }
-                    binding =
-                        producer::ManagedArchiveBinding{path.value(), sha1.value(), entry.value()};
-                } else if (kind.value() == "external_path") {
-                    if (!exact_fields(binding_value.value(), {"kind", "path", "zipEntry"})) {
-                        failure = Error{ErrorCode::invalid_input,
-                                        "external path binding has unknown or missing fields"};
-                        goto select_done;
-                    }
-                    auto path = string_field(binding_value.value(), "path");
-                    const auto* entry = field(binding_value.value(), "zipEntry");
-                    if (!path || entry == nullptr ||
-                        (!entry->is_string() && !entry->is_boolean())) {
-                        failure =
-                            Error{ErrorCode::invalid_input, "external path binding is invalid"};
-                        goto select_done;
-                    }
-                    binding = producer::ExternalPathBinding{
-                        path.value(), entry->is_string()
-                                          ? std::variant<bool, std::string>(entry->as_string())
-                                          : std::variant<bool, std::string>(entry->as_boolean())};
-                } else {
-                    {
-                        failure = Error{ErrorCode::invalid_input, "source binding kind is invalid"};
-                        goto select_done;
-                    }
-                }
-            }
-        }
-        const producer::Mode mode = std::string_view(mode_text) == "interactive"
-                                        ? producer::Mode::interactive
-                                        : producer::Mode::batch;
-        if (std::string_view(mode_text) != "interactive" &&
-            std::string_view(mode_text) != "batch") {
-            failure = Error{ErrorCode::invalid_input, "producer mode is invalid"};
-            goto select_done;
-        }
-        producer::Restore restore;
-        if (has_restore) {
-            auto restore_value = LuaReader::read(state, 5);
-            if (!restore_value) {
-                failure = restore_value.error();
-                goto select_done;
-            }
-            auto decoded = producer::decode_restore(restore_value.value());
-            if (!decoded) {
-                failure = decoded.error();
-                goto select_done;
-            }
-            restore = std::move(decoded).value();
-        }
-        auto selected = userdata->value->select(std::move(profile).value(), std::move(binding),
-                                                mode, std::move(restore), accounting);
-        if (!selected) {
-            failure = selected.error();
-            goto select_done;
-        }
-        static_cast<SessionUserdata*>(memory)->value = std::move(selected).value();
-        return 1;
-    }
-select_done:
-    lua_pop(state, 1);
-    return raise_error(state, std::move(*failure));
+    return staged_producer_call<SessionUserdata>(state, session_metatable, [&] {
+        return producer_select_value(userdata, state, mode_text, has_binding, has_restore);
+    });
 }
 
 int producer_shutdown(lua_State* state) {
@@ -2996,7 +2977,7 @@ int dispatch_entry(lua_State* state, void* opaque) {
 // never crossing the Lua boundary live. Owners inside the method
 // are destroyed before any raise here because raise happens after
 // dispatch_entry's frame (and the method's) has exited.
-int guarded_dispatch(lua_State* state) {
+static int guarded_dispatch(lua_State* state) {
     using MethodFunction = int (*)(lua_State*);
     // Method function pointers round-trip through Lua light userdata as upvalues.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -3019,7 +3000,7 @@ int guarded_dispatch(lua_State* state) {
     return lua_gettop(state);
 }
 
-void register_guarded_methods(lua_State* state, const luaL_Reg* methods) {
+static void register_guarded_methods(lua_State* state, const luaL_Reg* methods) {
     for (const luaL_Reg* method = methods; method->name != nullptr; ++method) {
         // Method function pointers round-trip through Lua light userdata as upvalues.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)

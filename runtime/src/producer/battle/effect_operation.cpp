@@ -728,7 +728,7 @@ resolve_particle_action_staging(EffectState& state, const std::vector<std::uint3
     return Result<Lit>::success(literal_record(std::move(fields)));
 }
 
-[[nodiscard]] Result<Lit> resolve_callback_operation(const Lit& selection) {
+[[nodiscard]] static Result<Lit> resolve_callback_operation(const Lit& selection) {
     const std::string op_name = lit_string(lit_get(selection, "op")).value_or("");
     if (op_name == "noop")
         return Result<Lit>::success(rec({{"op", str("noop")}}));
@@ -990,7 +990,7 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
     return Result<std::vector<std::int64_t>>::success(std::move(values));
 }
 
-[[nodiscard]] Lit axis_row_record(const std::vector<std::int64_t>& words, std::size_t at) {
+[[nodiscard]] static Lit axis_row_record(const std::vector<std::int64_t>& words, std::size_t at) {
     return rec({{"x", literal_number(static_cast<double>(words[at * 4U]) / 4096.0)},
                 {"y", literal_number(static_cast<double>(words[at * 4U + 1U]) / 4096.0)},
                 {"z", literal_number(static_cast<double>(words[at * 4U + 2U]) / 4096.0)},
@@ -1299,7 +1299,8 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
     return Result<std::monostate>::success();
 }
 
-Lit rename_resource_keys(const Lit& value, const std::map<std::string, std::string>& renames) {
+static Lit rename_resource_keys(const Lit& value,
+                                const std::map<std::string, std::string>& renames) {
     if (const auto* text = std::get_if<std::string>(&value.value)) {
         const auto rename = renames.find(*text);
         return rename != renames.end() ? literal_string(rename->second) : value;
@@ -1465,7 +1466,8 @@ Lit rename_resource_keys(const Lit& value, const std::map<std::string, std::stri
     return Result<std::pair<bool, bool>>::success({flags % 128U < 64U, flags % 256U >= 128U});
 }
 
-void collect_required_context(const Lit& node, std::map<std::string, std::string>& required) {
+static void collect_required_context(const Lit& node,
+                                     std::map<std::string, std::string>& required) {
     static const std::map<std::string, std::vector<std::string>> callback_context{
         {"pokemon-picture-affine-blend-palette-transition", {"spriteContextTable"}},
         {"battle-particle-emitter-battler-sine-motion", {"battlerTopology"}},

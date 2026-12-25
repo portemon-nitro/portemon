@@ -495,11 +495,13 @@ runtime_check() {
 }
 
 runtime_test() {
-  local sanitizers=""
+  local sanitizers="" thread_sanitizers=""
   if [ $# -eq 1 ] && [ "$1" = "--sanitizers" ]; then
     sanitizers="1"
+  elif [ $# -eq 1 ] && [ "$1" = "--thread-sanitizers" ]; then
+    thread_sanitizers="1"
   elif [ $# -ne 0 ]; then
-    printf 'usage: runtime_test [--sanitizers]\n' >&2
+    printf 'usage: runtime_test [--sanitizers|--thread-sanitizers]\n' >&2
     return 2
   fi
   local repo=""
@@ -520,7 +522,9 @@ runtime_test() {
   local key="" asset=""
   key="$(native_key "$repo")" || return 1
   asset="$(asset_key "$repo")" || return 1
-  if [ -n "$sanitizers" ]; then
+  if [ -n "$thread_sanitizers" ]; then
+    runtime_build linux-x86_64 host-tests-tsan "$key" "$asset" >/dev/null || return 1
+  elif [ -n "$sanitizers" ]; then
     runtime_build linux-x86_64 host-tests-sanitized "$key" "$asset" >/dev/null || return 1
   else
     runtime_build linux-x86_64 host-tests-debug "$key" "$asset" >/dev/null || return 1

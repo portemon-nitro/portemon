@@ -315,7 +315,7 @@ Result<DecodedPalette> apply_palette_bank_copies(DecodedPalette base, const Pale
     return Result<DecodedPalette>::success(std::move(base));
 }
 
-Result<storage::ImmutableBuffer>
+static Result<storage::ImmutableBuffer>
 render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::byte> palette_bytes,
                    std::span<const std::byte> screen_bytes, bool transparent_zero, bool backdrop,
                    std::shared_ptr<storage::ByteAccounting> accounting, bool force_palette_zero,

@@ -21,6 +21,17 @@ Checks: >-
   modernize-use-default-member-init,
   modernize-make-unique,
   modernize-use-nodiscard,
+  bugprone-string-literal-with-embedded-nul,
+  bugprone-implicit-widening-of-multiplication-result,
+  bugprone-misplaced-widening-cast,
+  bugprone-empty-catch,
+  bugprone-unused-local-non-trivial-variable,
+  misc-use-internal-linkage,
+  readability-redundant-control-flow,
+  readability-redundant-declaration,
+  cppcoreguidelines-avoid-goto,
+  readability-function-size,
+  readability-function-cognitive-complexity,
   readability-identifier-naming
 WarningsAsErrors: '*'
 HeaderFilterRegex: 'runtime/src/.*'
@@ -38,3 +49,7 @@ CheckOptions:
     value: lower_case
   - key: readability-identifier-naming.PrivateMemberSuffix
     value: '_'
+  - key: readability-function-size.LineThreshold
+    value: 150
+  - key: readability-function-cognitive-complexity.Threshold
+    value: 50

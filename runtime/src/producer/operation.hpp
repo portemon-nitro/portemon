@@ -54,22 +54,22 @@ namespace portemon::runtime::producer {
 
 using Operation = std::variant<
     EmitBytes, EmitLuaData, G2dScreen, G2dTileGrid, FieldCellOperation, MapOperation,
-    FieldCameraOperation, FieldWeatherOperation, FieldEmotesOperation, FieldMessageBankOperation,
-    FieldFontOperation, AudioBankOperation, AudioCatalogOperation, MonCatalogOperation,
-    MonLayoutOperation, MonIconVisualOperation, MonPortraitVisualOperation,
-    MonIndexedPortraitOperation, MonFootprintAtlasOperation, MonPagePackOperation, ItemsOperation,
-    PokemonCareOperation, FollowerInteractionsOperation, FieldActorVisualsOperation,
-    FieldActorLoaderVisualsOperation, AudioSummaryOperation, ScriptMemberOperation,
-    ScriptSummaryOperation, TrainersOperation, EmitBundle, RasterComposeOperation,
-    RasterMetricsOperation, G2dCellOperation, G2dCellBankOperation, G2dArchiveScanOperation,
-    G2dTilesOperation, G2dAnimationOperation, G2dColumnFramesOperation, G2dPaletteOperation,
-    MessageEntriesOperation, SourceFactsOperation, PhonebookOperation, ResdatValidateOperation,
-    G2dAnimationMetadataOperation, RasterPackOperation, G2dResdatFramesOperation, G3dModelOperation,
-    PatternModelOperation, BuildingModelOperation, RasterIndexedHighlightsOperation,
-    SplParticlesOperation, OverlayWordsOperation, SourcePlan, FieldCellIndexOperation,
-    WorldCatalogOperation, MapDataOperation, BattleDataOperation, PokedexDataOperation,
-    EncountersOperation, PictureTracksOperation, EasyChatDataOperation, G2dCatalogResourceOperation,
-    BattleSceneOperation, BattleEffectOperation, FollowerModelTexturesOperation>;
+    FieldCameraOperation, FieldEmotesOperation, FieldMessageBankOperation, FieldFontOperation,
+    AudioBankOperation, AudioCatalogOperation, MonCatalogOperation, MonLayoutOperation,
+    MonIconVisualOperation, MonPortraitVisualOperation, MonIndexedPortraitOperation,
+    MonFootprintAtlasOperation, MonPagePackOperation, ItemsOperation, PokemonCareOperation,
+    FollowerInteractionsOperation, FieldActorVisualsOperation, FieldActorLoaderVisualsOperation,
+    AudioSummaryOperation, ScriptMemberOperation, ScriptSummaryOperation, TrainersOperation,
+    EmitBundle, RasterComposeOperation, RasterMetricsOperation, G2dCellOperation,
+    G2dCellBankOperation, G2dArchiveScanOperation, G2dTilesOperation, G2dAnimationOperation,
+    G2dColumnFramesOperation, G2dPaletteOperation, MessageEntriesOperation, SourceFactsOperation,
+    PhonebookOperation, ResdatValidateOperation, G2dAnimationMetadataOperation, RasterPackOperation,
+    G2dResdatFramesOperation, G3dModelOperation, PatternModelOperation, BuildingModelOperation,
+    RasterIndexedHighlightsOperation, SplParticlesOperation, OverlayWordsOperation, SourcePlan,
+    FieldCellIndexOperation, WorldCatalogOperation, MapDataOperation, BattleDataOperation,
+    PokedexDataOperation, EncountersOperation, PictureTracksOperation, EasyChatDataOperation,
+    G2dCatalogResourceOperation, BattleSceneOperation, BattleEffectOperation,
+    FollowerModelTexturesOperation>;
 
 // Immutable ownership handle for an admitted operation configuration.
 // Session/job adoption is tracked outside this header; new owned
@@ -162,8 +162,8 @@ using OperationResult = std::variant<
     RasterIndexedHighlightsResult, SplParticlesResult, PokemonCareCatalogResult,
     FollowerInteractionsCatalogResult, FieldActorVisualsResult, FieldActorLoaderVisualsResult,
     G2dScreenResult, G2dScreenRendersResult, OverlayWordsResult, FieldFontResult,
-    PictureTracksResult, PokedexResult, G2dCatalogResourceResult, G2dCatalogResourcesResult,
-    BattleSceneResult, BattleEffectResult, FollowerModelTexturesResult>;
+    PictureTracksResult, PokedexResult, G2dCatalogResourcesResult, BattleSceneResult,
+    BattleEffectResult, FollowerModelTexturesResult>;
 
 [[nodiscard]] Result<std::monostate> validate_source_inventory(const SourceInventory& inventory);
 [[nodiscard]] Result<std::monostate> validate_field_cell_result(const FieldCellResult& result);

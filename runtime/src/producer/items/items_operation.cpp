@@ -295,9 +295,11 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
         !read_u32_field("bitfield", "fieldPocketShift", operation.field_pocket_shift) ||
         operation.field_pocket_shift > 15U ||
         !read_u32_field("bitfield", "fieldPocketMask", operation.field_pocket_mask) ||
+        operation.field_pocket_mask == 0xffffffffU ||
         !read_u32_field("bitfield", "battlePocketShift", operation.battle_pocket_shift) ||
         operation.battle_pocket_shift > 15U ||
         !read_u32_field("bitfield", "battlePocketMask", operation.battle_pocket_mask) ||
+        operation.battle_pocket_mask == 0xffffffffU ||
         !read_u32_field("layout", "size", operation.item_data_size) ||
         operation.item_data_size == 0U || operation.item_data_size > 1024U ||
         !read_u32_field("layout", "holdEffectOffset", operation.hold_effect_offset) ||
@@ -693,14 +695,25 @@ Result<PreparedArtifact> execute_pokemon_care(const PokemonCareOperation& care_o
     auto trades_buffer = resolve_archive(care_operation.trades);
     auto messages_buffer = resolve_archive(care_operation.messages);
     auto tutor_buffer = resolve_archive(care_operation.tutor_learnsets);
-    if (!egg_species_buffer || !egg_moves_buffer || !trades_buffer || !messages_buffer ||
-        !tutor_buffer)
-        return Result<PreparedArtifact>::failure(invalid("pokemon-care source is missing"));
+    if (!egg_species_buffer)
+        return Result<PreparedArtifact>::failure(egg_species_buffer.error());
+    if (!egg_moves_buffer)
+        return Result<PreparedArtifact>::failure(egg_moves_buffer.error());
+    if (!trades_buffer)
+        return Result<PreparedArtifact>::failure(trades_buffer.error());
+    if (!messages_buffer)
+        return Result<PreparedArtifact>::failure(messages_buffer.error());
+    if (!tutor_buffer)
+        return Result<PreparedArtifact>::failure(tutor_buffer.error());
     auto egg_moves_members = parse_narc_members(egg_moves_buffer.value()->bytes());
     auto trade_members = parse_narc_members(trades_buffer.value()->bytes());
     auto message_members = parse_narc_members(messages_buffer.value()->bytes());
-    if (!egg_moves_members || !trade_members || !message_members)
-        return Result<PreparedArtifact>::failure(invalid("pokemon-care archive is malformed"));
+    if (!egg_moves_members)
+        return Result<PreparedArtifact>::failure(egg_moves_members.error());
+    if (!trade_members)
+        return Result<PreparedArtifact>::failure(trade_members.error());
+    if (!message_members)
+        return Result<PreparedArtifact>::failure(message_members.error());
     care::CareMemberLists members{
         egg_species_buffer.value()->bytes(),
         std::span<const std::vector<std::byte>>(egg_moves_members.value().data(),

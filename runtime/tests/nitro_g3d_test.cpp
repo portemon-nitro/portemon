@@ -1363,11 +1363,8 @@ void sbc_static_evaluation_snapshots_matrix_slots_in_draw_order() {
     PORTEMON_CHECK(draws.value()[0].shape_index == 0);
     PORTEMON_CHECK(draws.value()[0].matrix[0] == 2.0F);
     PORTEMON_CHECK(draws.value()[0].matrix[12] == 0.0F);
-    PORTEMON_CHECK(draws.value()[0].restore_stack[2].has_value());
-    PORTEMON_CHECK(draws.value()[0].restore_stack[2]->at(0) == 1.0F);
     PORTEMON_CHECK(draws.value()[1].shape_index == 1);
     PORTEMON_CHECK(draws.value()[1].matrix[0] == 1.0F);
-    PORTEMON_CHECK(draws.value()[1].restore_stack[2]->at(0) == 1.0F);
 }
 
 void sbc_billboard_captures_base_then_submits_identity_local_matrix() {

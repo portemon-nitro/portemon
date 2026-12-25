@@ -333,7 +333,6 @@ struct EvaluatedDraw final {
     std::uint32_t shape_index;
     bool material_reapplied;
     std::array<float, 16> matrix;
-    std::array<std::optional<std::array<float, 16>>, 32> restore_stack;
     bool billboard;
     std::optional<std::array<float, 16>> base_transform;
 };

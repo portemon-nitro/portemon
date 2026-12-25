@@ -46,9 +46,9 @@ struct MonCatalogForm final {
     std::optional<std::uint32_t> performance_member;
     std::string icon_selector;
     std::string male_portrait_selector;
-    std::optional<std::pair<bool, std::uint32_t>> male_portrait_source;
+    std::pair<bool, std::uint32_t> male_portrait_source{};
     std::string female_portrait_selector;
-    std::optional<std::pair<bool, std::uint32_t>> female_portrait_source;
+    std::pair<bool, std::uint32_t> female_portrait_source{};
     std::optional<std::uint32_t> follower_member;
     std::optional<std::uint32_t> follower_visual_id;
     std::optional<std::uint32_t> female_follower_member;

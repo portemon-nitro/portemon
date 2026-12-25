@@ -29,23 +29,6 @@ struct FieldCameraOperation final {
     FileOutput marker;
 };
 
-struct FieldWeatherDate final {
-    std::uint32_t month;
-    std::uint32_t day;
-    friend bool operator==(const FieldWeatherDate&, const FieldWeatherDate&) = default;
-};
-
-struct FieldWeatherOperation final {
-    std::vector<FieldWeatherDate> diamond_dust_dates;
-    std::uint32_t mt_silver_summit_map_id;
-    std::uint32_t lake_of_rage_map_id;
-    std::uint32_t defog_flag_id;
-    std::uint32_t flash_flag_id;
-    FileOutput catalog;
-    FileOutput provenance;
-    FileOutput marker;
-};
-
 struct FieldEmotesOperation final {
     std::string field_static_models_path;
     std::uint32_t exclamation_member_id;

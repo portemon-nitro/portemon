@@ -1268,6 +1268,13 @@ Result<PreparedArtifact> execute_message_entries(const MessageEntriesOperation& 
     if (!labeled)
         return Result<PreparedArtifact>::failure(labeled.error());
     MessageEntriesResult entries_result;
+    // Build the glyph lookup once for the whole bank; tokenize_words is
+    // then called per selected message without rebuilding it.
+    std::map<std::uint16_t, std::string> glyph_map;
+    if (entries_operation.bank_mode) {
+        for (const messages::Glyph& glyph : glyphs)
+            glyph_map[glyph.code] = glyph.text;
+    }
     std::vector<std::uint32_t> selected_ids = entries_operation.message_ids;
     if (selected_ids.empty())
         for (std::size_t index = 0; index < labeled.value().size(); ++index)
@@ -1279,7 +1286,7 @@ Result<PreparedArtifact> execute_message_entries(const MessageEntriesOperation& 
         const messages::LabeledMessage& message = labeled.value()[message_id];
         MessageEntryResult entry{message_id, message.text, message.words, false, {}};
         if (entries_operation.bank_mode) {
-            auto tokens = messages::tokenize_words(message.units, glyphs);
+            auto tokens = messages::tokenize_words(message.units, glyph_map);
             if (!tokens)
                 return Result<PreparedArtifact>::failure(tokens.error());
             entry.has_token_records = true;

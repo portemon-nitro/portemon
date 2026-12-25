@@ -1654,6 +1654,11 @@ function Plan:request(kind, selector)
       -- the emit.bundle finalizer is admitted (see request()).
       return startupTitleLeafRefs(self)
     end
+    if refKind == "field-weather" then
+      -- Leaf-free emit.bundle root: the finalizer runs as soon as the
+      -- root itself is admitted; there are no leaves to gate on.
+      return {}
+    end
     if refKind == "opening-scene" then
       -- Two-phase root: every leaf of the selected scene must commit
       -- before the emit.bundle finalizer is admitted (see request()).
@@ -2045,6 +2050,10 @@ function Plan:request(kind, selector)
         else
           job.bundleMarker = true
         end
+      end
+      if ref.family == "field-weather" then
+        local Field = require("romdump.src.build.recipes.Field")
+        job.finalize = Field.buildFieldWeatherFinalize({}, self.version.sha1)
       end
       if ref.family == "field-effects" then
         -- As with field-font, attach the finalize only once every leaf is

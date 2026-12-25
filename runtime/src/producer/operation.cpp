@@ -10,7 +10,6 @@
 #include "runtime/src/producer/field/data.hpp"
 #include "runtime/src/producer/field/effects.hpp"
 #include "runtime/src/producer/field/field_operation.hpp"
-#include "runtime/src/producer/field/weather.hpp"
 #include "runtime/src/producer/job.hpp"
 #include "runtime/src/producer/ui/easy_chat_data.hpp"
 #include "runtime/src/producer/ui/follower_model_textures.hpp"
@@ -402,9 +401,6 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
     if (name == "hgss.field_camera") {
         return decode_field_camera(sources, parameters, outputs);
     }
-    if (name == "hgss.field_weather") {
-        return decode_field_weather(sources, parameters, outputs);
-    }
     if (name == "hgss.field_emotes") {
         return decode_field_emotes(sources, parameters, outputs);
     }
@@ -505,7 +501,7 @@ Result<DecodedOperation> decode_operation_with_digest(const std::string& name,
 // "--x" followed by two lowercase hex digits. A lone '-' therefore only
 // ever separates components, so the encoding decodes unambiguously and
 // distinct canonical selectors never share a stem.
-void escape_bundle_component(std::string& out, const std::string& value) {
+static void escape_bundle_component(std::string& out, const std::string& value) {
     constexpr char hex[] = "0123456789abcdef";
     for (const char raw : value) {
         const auto character = static_cast<unsigned char>(raw);
@@ -529,7 +525,7 @@ void escape_bundle_component(std::string& out, const std::string& value) {
 // stem is an injective, confined binding of the canonical selector.
 // The recipe owns which fields its selector carries; the native owner
 // only encodes and confines them.
-Result<std::string> generic_bundle_stem(const InputValue& selector) {
+static Result<std::string> generic_bundle_stem(const InputValue& selector) {
     if (!selector.is_table())
         return Result<std::string>::failure(invalid("bundle selector must be a record"));
     const auto& table = selector.as_table();
@@ -1878,13 +1874,6 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
     if (const auto* camera_operation = std::get_if<FieldCameraOperation>(&operation)) {
         return execute_field_camera(
             *camera_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* weather_operation = std::get_if<FieldWeatherOperation>(&operation)) {
-        return execute_field_weather(
-            *weather_operation,
             OperationExecutionContext{operation, job, std::move(depends), source_owner,
                                       std::move(dependency_artifacts), accounting, selector,
                                       producer_fingerprint, version_id, finalize});

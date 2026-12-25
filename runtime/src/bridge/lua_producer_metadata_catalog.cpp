@@ -8,22 +8,6 @@ extern "C" {
 
 namespace portemon::runtime::bridge::lua_producer_detail {
 
-void push_g2d_catalog_resource_metadata(lua_State* state,
-                                        const producer::G2dCatalogResourceResult& result) {
-    lua_createtable(state, 0, 5);
-    const int table = lua_gettop(state);
-    lua_pushlstring(state, result.kind.data(), result.kind.size());
-    lua_setfield(state, table, "kind");
-    lua_pushlstring(state, result.content_identity.data(), result.content_identity.size());
-    lua_setfield(state, table, "contentIdentity");
-    lua_pushlstring(state, result.format.data(), result.format.size());
-    lua_setfield(state, table, "format");
-    push_literal_value(state, result.geometry);
-    lua_setfield(state, table, "geometry");
-    push_literal_value(state, result.payload);
-    lua_setfield(state, table, "payload");
-}
-
 void push_g2d_catalog_resources_metadata(lua_State* state,
                                          const producer::G2dCatalogResourcesResult& result) {
     lua_createtable(state, 0, 1);
