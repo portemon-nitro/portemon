@@ -136,7 +136,8 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
                        const std::optional<std::string>& descriptor_key, bool require_loaded,
                        std::string_view geometry_directory, std::string_view geometry_suffix,
                        std::string_view texture_directory, std::string_view texture_suffix,
-                       const std::shared_ptr<storage::ByteAccounting>& accounting) {
+                       const std::shared_ptr<storage::ByteAccounting>& accounting,
+                       std::span<const BuildingExtraClipBinding> extra_bindings) {
     const char* const invalid_message = "building model inputs are invalid";
     if (area.area_type_raw != 0U && area.area_type_raw != 1U)
         return Result<BuiltBuildingModelCore>::failure(
@@ -163,70 +164,60 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
         }
         if (!loaded)
             return Result<BuiltBuildingModelCore>::failure(
-                Error{ErrorCode::invalid_input,
-                      "fixture building model is absent from area build config"});
+                Error{ErrorCode::invalid_input, "building model is absent from area build config"});
     }
-    const std::string& animation_path =
-        interior ? archives.interior_anim_list : archives.exterior_anim_list;
+    const std::string animation_path = archives.explicit_anim_list.value_or(
+        interior ? archives.interior_anim_list : archives.exterior_anim_list);
     auto animation_member =
         rom::read_narc_member(source, animation_path, model_member_id, accounting);
     if (!animation_member)
         return Result<BuiltBuildingModelCore>::failure(animation_member.error());
-    // Anim-list records are 0x18 bytes in retail archives; accept the
-    // shorter fixture form (marker + resources + terminator) with the
-    // same resource semantics as decode_build_model_animation_list.
-    std::vector<std::uint32_t> anim_resource_ids;
-    std::uint32_t door_sound_type = 0;
+    // Anim-list records are exactly 0x18 bytes; decode through the one
+    // shared decoder so banded (policy 0x08) records keep their slots.
+    auto anim_list = decode_build_model_animation_list(animation_member.value()->bytes());
+    if (!anim_list)
+        return Result<BuiltBuildingModelCore>::failure(anim_list.error());
+    std::vector<std::uint32_t> anim_resource_ids = anim_list.value().resource_ids;
+    std::uint32_t door_sound_type = anim_list.value().door_sound_type;
     bool has_door_clips = false;
-    // Ordinary-policy records (registration 1, policy/control/area gate 0)
-    // stamp ambientLoop on every clip (oracle annotatePolicy).
-    bool ordinary_policy = false;
-    {
-        const auto list_bytes = animation_member.value()->bytes();
-        if (list_bytes.size() >= 4U) {
-            const auto byte_at = [&list_bytes](std::size_t offset) {
-                return std::to_integer<unsigned int>(list_bytes[offset]);
-            };
-            ordinary_policy =
-                byte_at(0) == 1U && byte_at(1) == 0U && byte_at(2) == 0U && byte_at(3) == 0U;
-            if (list_bytes.size() >= 5U)
-                door_sound_type = byte_at(4);
-        }
-        const codec::Reader list_reader(list_bytes);
-        const auto marker = list_reader.u16le(0);
-        if (!marker)
-            return Result<BuiltBuildingModelCore>::failure(marker.error());
-        if (marker.value() != 0xffffU) {
-            for (std::size_t offset = 8; offset + 4U <= list_bytes.size(); offset += 4U) {
-                const auto resource_id = list_reader.u32le(offset);
-                if (!resource_id)
-                    return Result<BuiltBuildingModelCore>::failure(resource_id.error());
-                if (resource_id.value() == 0xffffffffU)
-                    break;
-                anim_resource_ids.push_back(resource_id.value());
-            }
-        }
-    }
-    const std::string& model_path = interior ? archives.interior_models : archives.exterior_models;
+    const bool ordinary_policy =
+        anim_list.value().registration == 1U && anim_list.value().policy == 0U &&
+        anim_list.value().control == 0U && anim_list.value().area_gate == 0U;
+    const bool preview_static =
+        archives.preview_static_policy &&
+        (anim_list.value().policy == 8U || anim_list.value().registration == 0U);
+    const std::string model_path = archives.explicit_model.value_or(
+        interior ? archives.interior_models : archives.exterior_models);
     auto model_member = rom::read_narc_member(source, model_path, model_member_id, accounting);
     if (!model_member)
         return Result<BuiltBuildingModelCore>::failure(model_member.error());
-    auto texture_member = rom::read_narc_member(source, archives.building_textures,
-                                                area.building_texture_pack_id, accounting);
-    if (!texture_member)
-        return Result<BuiltBuildingModelCore>::failure(texture_member.error());
+    // Explicit-archive mode without a texture pack binds textures only
+    // from the model's embedded pack (the Safari preview closure).
+    const bool embedded_only = archives.explicit_model && !archives.explicit_texture_pack;
+    std::optional<storage::ImmutableBuffer> texture_member;
+    std::string texture_pack_sha1;
+    if (!embedded_only) {
+        const std::string& pack_path =
+            archives.explicit_texture_pack.value_or(archives.building_textures);
+        const std::uint32_t pack_member_id =
+            archives.explicit_texture_pack_member_id.value_or(area.building_texture_pack_id);
+        auto member = rom::read_narc_member(source, pack_path, pack_member_id, accounting);
+        if (!member)
+            return Result<BuiltBuildingModelCore>::failure(member.error());
+        texture_pack_sha1 = codec::sha1_hex(member.value()->bytes());
+        texture_member = std::move(member).value();
+    }
     // The dummy box (member 0) carries its own embedded TEX0 pack;
     // placed models resolve textures from the area texture pack.
-    // Standalone preview models (the Safari decoration closure) carry
-    // their embedded pack in the model member instead: when a material
-    // texture is absent from the area pack but present in the embedded
-    // pack, the embedded pack is authoritative for this model.
-    auto textures = model_member_id == 0U
+    // Standalone preview models carry their embedded pack in the model
+    // member instead: when a material texture is absent from the area
+    // pack but present in the embedded pack, it is authoritative.
+    auto textures = (embedded_only || model_member_id == 0U)
                         ? nitro::g3d::decode_model_texture_pack(model_member.value()->bytes())
                         : nitro::g3d::decode_btx0(texture_member.value()->bytes());
     if (!textures)
         return Result<BuiltBuildingModelCore>::failure(textures.error());
-    if (model_member_id != 0U) {
+    if (!embedded_only && model_member_id != 0U) {
         auto embedded = nitro::g3d::decode_model_texture_pack(model_member.value()->bytes());
         if (embedded) {
             auto file = nitro::g3d::decode_file(model_member.value()->bytes(), "BMD0");
@@ -284,8 +275,23 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
     // replaces it below when no descriptor key was supplied (identity
     // hashing strips the key field either way).
     const std::string stamp_key = descriptor_key.value_or("building");
+    // Recipe extra clip bindings applicable to this member (interior
+    // scope only where declared): a foreign source member contributes
+    // copied clips, so the descriptor is dynamic even when this
+    // member's own record carries no resources.
+    std::vector<const BuildingExtraClipBinding*> applicable_bindings;
+    for (const BuildingExtraClipBinding& binding : extra_bindings) {
+        if (binding.target_member_id != model_member_id)
+            continue;
+        if (binding.interior_only && interior == false)
+            continue;
+        applicable_bindings.push_back(&binding);
+    }
+    const bool has_foreign_clips = std::any_of(
+        applicable_bindings.begin(), applicable_bindings.end(),
+        [](const BuildingExtraClipBinding* binding) { return binding->first_clip_only == false; });
     LiteralValue descriptor;
-    if (anim_resource_ids.empty()) {
+    if (anim_resource_ids.empty() && !has_foreign_clips) {
         auto projection = compile_static_model_projection(
             model_member.value()->bytes(), textures.value(), geometry_directory, geometry_suffix,
             texture_directory, texture_suffix);
@@ -407,8 +413,68 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
             }
             if (ordinary_policy)
                 clip = literal_with_field(clip, "ambientLoop", LiteralValue{true});
+            if (anim_list.value().banded) {
+                // Band slots follow the source record order (morn, day,
+                // eve, nite); slots past the fourth carry no band.
+                constexpr std::array<std::string_view, 4> bands{"morn", "day", "eve", "nite"};
+                if (clips.size() < bands.size())
+                    clip = literal_with_field(clip, "timeBand",
+                                              LiteralValue{std::string(bands[clips.size()])});
+            }
             clips.push_back(std::move(clip));
             result.source_hashes.push_back({resource_id, sha1});
+        }
+        for (const BuildingExtraClipBinding* binding : applicable_bindings) {
+            if (binding->first_clip_only) {
+                if (clips.empty())
+                    return Result<BuiltBuildingModelCore>::failure(
+                        Error{ErrorCode::invalid_input,
+                              "extra clip binding target carries no first clip"});
+                const LiteralValue* id_value = literal_field(clips.front(), "id");
+                const auto* id_text =
+                    id_value == nullptr ? nullptr : std::get_if<std::string>(&id_value->value);
+                if (id_text == nullptr)
+                    return Result<BuiltBuildingModelCore>::failure(
+                        Error{ErrorCode::invalid_input, "extra clip binding clip has no id"});
+                clips.front() = literal_with_field(clips.front(), "id",
+                                                   LiteralValue{binding->id_prefix + *id_text});
+                continue;
+            }
+            auto source_compiled =
+                compile_building_model(source, archives, area, nullptr, binding->source_member_id,
+                                       std::nullopt, false, geometry_directory, geometry_suffix,
+                                       texture_directory, texture_suffix, accounting, {});
+            if (!source_compiled)
+                return Result<BuiltBuildingModelCore>::failure(source_compiled.error());
+            const LiteralValue* animations =
+                literal_field(source_compiled.value().descriptor, "animations");
+            const auto* animations_table =
+                animations == nullptr ? nullptr
+                                      : std::get_if<LiteralValue::TableOwner>(&animations->value);
+            if (animations_table == nullptr || !*animations_table)
+                return Result<BuiltBuildingModelCore>::failure(
+                    Error{ErrorCode::invalid_input, "extra clip binding source has no clips"});
+            std::size_t record_index = 0;
+            for (const LiteralEntry& entry : (*animations_table)->entries) {
+                ++record_index;
+                const LiteralValue* id_value = literal_field(entry.value, "id");
+                const auto* id_text =
+                    id_value == nullptr ? nullptr : std::get_if<std::string>(&id_value->value);
+                if (id_text == nullptr)
+                    return Result<BuiltBuildingModelCore>::failure(
+                        Error{ErrorCode::invalid_input, "extra clip binding clip has no id"});
+                std::string new_id = binding->id_prefix;
+                if (binding->per_record_index)
+                    new_id += std::to_string(record_index) + ".";
+                new_id += *id_text;
+                clips.push_back(literal_with_field(entry.value, "id", LiteralValue{new_id}));
+            }
+            for (const BuildingClipFrameCount& frame_count :
+                 source_compiled.value().clip_frame_counts)
+                result.clip_frame_counts.push_back(frame_count);
+            for (const field_effects::SourceMemberHash& hash :
+                 source_compiled.value().source_hashes)
+                result.source_hashes.push_back(hash);
         }
         auto projection = compile_dynamic_model_projection(
             model_member.value()->bytes(), stamp_key, model_member_id, textures.value(),
@@ -420,7 +486,7 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
         result.texture_banks = std::move(projection.value().texture_banks);
     }
     result.source_hashes.push_back(
-        {area.building_texture_pack_id, codec::sha1_hex(texture_member.value()->bytes())});
+        {area.building_texture_pack_id, embedded_only ? result.model_sha1 : texture_pack_sha1});
     if (has_door_clips) {
         if (door_sound_type < 1U || door_sound_type > 4U)
             return Result<BuiltBuildingModelCore>::failure(Error{
@@ -428,6 +494,8 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
         descriptor = literal_with_field(descriptor, "doorSoundType",
                                         LiteralValue{static_cast<double>(door_sound_type)});
     }
+    if (preview_static)
+        descriptor = literal_with_field(descriptor, "previewStatic", LiteralValue{true});
     // The oracle identity/returned descriptor always carries memberId
     // (dynamic projections already do; static records gain it here).
     descriptor = literal_with_field(descriptor, "memberId",

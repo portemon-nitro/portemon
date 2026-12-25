@@ -75,13 +75,22 @@ bool valid_building_model_configuration(const BuildingModelOperation& configurat
             (selection.descriptor_key && selection.descriptor_key->empty()))
             selections_valid = false;
     }
+    const bool explicit_valid = configuration.explicit_model && configuration.explicit_anim_list &&
+                                valid_rom_file_path(*configuration.explicit_model) &&
+                                valid_rom_file_path(*configuration.explicit_anim_list) &&
+                                (!configuration.explicit_texture_pack ||
+                                 (valid_rom_file_path(*configuration.explicit_texture_pack) &&
+                                  configuration.explicit_texture_pack_member_id.has_value())) &&
+                                valid_rom_file_path(configuration.source_paths[9]);
     const bool paths_valid =
+        explicit_valid ||
         std::all_of(configuration.source_paths.begin(), configuration.source_paths.end(),
                     [](const std::string& path) { return valid_rom_file_path(path); });
-    return paths_valid && selections_valid && !configuration.map_record.symbol.empty() &&
-           !configuration.map_record.map_code.empty() &&
-           !configuration.map_record.map_section.empty() &&
-           !configuration.map_record.follow_mode.empty() &&
+    return paths_valid && selections_valid &&
+           (explicit_valid || (!configuration.map_record.symbol.empty() &&
+                               !configuration.map_record.map_code.empty() &&
+                               !configuration.map_record.map_section.empty() &&
+                               !configuration.map_record.follow_mode.empty())) &&
            valid_output_path(configuration.geometry_banks.directory + "key" +
                              configuration.geometry_banks.suffix) &&
            valid_output_path(configuration.texture_banks.directory + "key" +

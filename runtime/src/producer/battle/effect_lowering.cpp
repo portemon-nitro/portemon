@@ -297,23 +297,6 @@ struct LoweringState final {
             }
             fields.emplace_back("typeOffsets", literal_array(std::move(type_offsets)));
         }
-        if (config[5] == 2U) {
-            auto camera_count = trailer_word(offset + 4);
-            if (!camera_count)
-                return Result<Literal>::failure(camera_count.error());
-            if (camera_count.value() != 4U)
-                return Result<Literal>::failure(
-                    decode_error(offset, "emitter camera count disagrees with the source reader"));
-            auto x = trailer_word(offset + 12);
-            auto y = trailer_word(offset + 16);
-            auto z = trailer_word(offset + 20);
-            if (!x || !y || !z)
-                return Result<Literal>::failure(invalid("emitter camera angles are truncated"));
-            fields.emplace_back("cameraAngles", literal_record({{"x", num(x.value())},
-                                                                {"y", num(y.value())},
-                                                                {"z", num(z.value())}}));
-            offset += 8 + static_cast<std::int64_t>(camera_count.value()) * 4;
-        }
         if (position_mode == 3U || position_mode == 4U || position_mode == 5U ||
             position_mode == 12U || position_mode == 13U) {
             auto offset_count = trailer_word(offset + 4);
@@ -362,6 +345,25 @@ struct LoweringState final {
         }
         if (!field_scripts.empty())
             fields.emplace_back("fieldScripts", literal_array(std::move(field_scripts)));
+        // The camera trailer is consumed last (position, then flags,
+        // then camera).
+        if (config[5] == 2U) {
+            auto camera_count = trailer_word(offset + 4);
+            if (!camera_count)
+                return Result<Literal>::failure(camera_count.error());
+            if (camera_count.value() != 4U)
+                return Result<Literal>::failure(
+                    decode_error(offset, "emitter camera count disagrees with the source reader"));
+            auto x = trailer_word(offset + 12);
+            auto y = trailer_word(offset + 16);
+            auto z = trailer_word(offset + 20);
+            if (!x || !y || !z)
+                return Result<Literal>::failure(invalid("emitter camera angles are truncated"));
+            fields.emplace_back("cameraAngles", literal_record({{"x", num(x.value())},
+                                                                {"y", num(y.value())},
+                                                                {"z", num(z.value())}}));
+            offset += 8 + static_cast<std::int64_t>(camera_count.value()) * 4;
+        }
     }
     if (callback_index >= 5U && callback_index <= 16U) {
         std::vector<Literal> script_vectors;
@@ -720,8 +722,10 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             if (!task_kind)
                 return Result<LoweredProgram>::failure(
                     decode_error(start, "invalid visual update task selector", *offset + 12));
-            const auto update_kind =
-                resolve_update_kind(static_cast<std::int64_t>(packed_update.value() / 65536U));
+            // Native packing: kind is the low s16 of packedUpdate and the
+            // signed amount is its high half.
+            const auto update_kind = resolve_update_kind(
+                static_cast<std::int64_t>(signed16_of(packed_update.value() % 65536U)));
             if (!update_kind)
                 return Result<LoweredProgram>::failure(
                     decode_error(start, "invalid visual axis adjustment", *offset + 12));
@@ -730,7 +734,27 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
                       {"updateKind", str(*update_kind)},
                       {"values",
                        literal_array({num(first.value()), num(packed_task.value() / 65536U),
-                                      num_signed(signed16_of(packed_update.value() % 65536U))})}};
+                                      num_signed(signed16_of(packed_update.value() / 65536U))})}};
+            {
+                Resolution resolved = resolver("battle-background", {first.value()});
+                if (!resolved.resolved)
+                    return Result<LoweredProgram>::failure(decode_error(
+                        start,
+                        "handler " + *label + " requires unresolved battle background resource",
+                        *offset + 12));
+                if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
+                    std::string("battle-background-screen-selection"))
+                    return Result<LoweredProgram>::failure(decode_error(
+                        start, "source resolver returned an unknown battle background selection",
+                        *offset + 12));
+                auto resource_keys = check_source_result(
+                    *offset + 12, resolved.value,
+                    {"character", "palette", "screenDefault", "screenAlternate"}, {});
+                if (!resource_keys)
+                    return Result<LoweredProgram>::failure(resource_keys.error());
+                fields.emplace_back("resourceKeys", resource_keys.value());
+                fields.emplace_back("runtimeSelection", str("battle-background-screen-selection"));
+            }
             offset = *offset + 12;
         } else if (opcode == 53U) {
             auto value = word_at(*offset);
@@ -806,16 +830,19 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             if (!action || !packed)
                 return Result<LoweredProgram>::failure(
                     invalid("visual task operands are truncated"));
-            const std::int64_t task_selector =
-                static_cast<std::int64_t>(packed.value() % 65536U) + (opcode == 18U ? 3 : 0);
-            const auto task_kind = resolve_task_kind(task_selector);
-            if (!task_kind)
+            // SwitchBackground (16) always loads the background and
+            // RestoreBackground (18) always cleans up; the low word only
+            // picks the transition func (0-5, or low+3 for restore).
+            const std::uint32_t source_selector = packed.value() % 65536U;
+            const std::string task_kind = opcode == 16U ? "battle-background-resource-load"
+                                                        : "battle-presentation-resource-cleanup";
+            if ((opcode == 16U && source_selector > 5U) || (opcode == 18U && source_selector > 2U))
                 return Result<LoweredProgram>::failure(
                     decode_error(start, "invalid visual task selector", *offset + 8));
             fields = {{"op", str("start-visual-task")},
-                      {"taskKind", str(*task_kind)},
+                      {"taskKind", str(task_kind)},
                       {"values", words_array({action.value(), packed.value() / 65536U})}};
-            if (*task_kind == "battle-background-resource-load") {
+            if (task_kind == "battle-background-resource-load") {
                 Resolution resolved = resolver("battle-background", {action.value()});
                 if (!resolved.resolved)
                     return Result<LoweredProgram>::failure(decode_error(
@@ -1071,8 +1098,15 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
                     fields.emplace_back("resourceKeys", resource_keys.value());
                 if (const Literal* selection = lit_get(resolved.value, "runtimeSelection"))
                     fields.emplace_back("runtimeSelection", *selection);
-                if (const Literal* args = lit_get(resolved.value, "args"))
+                if (const Literal* args = lit_get(resolved.value, "args")) {
                     fields.emplace_back("args", *args);
+                } else {
+                    // Native CallFunc copies every script word into the
+                    // scratch context before invoking.
+                    fields.emplace_back(
+                        "args", words_array(std::vector<std::uint32_t>(source_operands.begin() + 2,
+                                                                       source_operands.end())));
+                }
                 offset = *offset + 8 + static_cast<std::int64_t>(count.value()) * 4;
             }
         } else if (opcode == 60U) {
@@ -1291,7 +1325,9 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
                       {"parameters", *parameters},
                       {"taskKind", str(*task_kind)},
                       {"taskContext", str(*context)},
-                      {"resourceKeys", resource_keys.value()}};
+                      {"resourceKeys", resource_keys.value()},
+                      {"args", words_array(std::vector<std::uint32_t>(source_operands.begin() + 9,
+                                                                      source_operands.end()))}};
             offset = instruction_offset;
         } else if (opcode >= 74U && opcode <= 77U) {
             auto manager_slot = word_at(*offset);

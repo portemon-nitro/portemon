@@ -53,6 +53,11 @@ struct ItemsMood final {
     std::int32_t mood;
 };
 
+struct ItemsDirectFlute final {
+    std::string key;
+    std::string flute;
+};
+
 struct ItemsDataMember final {
     std::uint32_t native_id;
     std::uint32_t member;
@@ -105,6 +110,10 @@ struct ItemsOperation final {
     std::vector<std::uint32_t> johto_ball_ids;
     std::vector<ItemsHeldBinding> held_bindings;
     std::vector<ItemsMood> moods;
+    std::vector<std::string> direct_use_repel_keys;
+    std::vector<ItemsDirectFlute> direct_use_flutes;
+    std::vector<std::string> direct_use_honey_keys;
+    std::vector<std::string> icon_representatives;
     std::vector<std::string> form_change_keys;
     std::vector<ItemsPocketSpec> pocket_specs;
     std::vector<ItemsDataMember> data_members;
@@ -121,6 +130,7 @@ struct ItemsOperation final {
     std::uint32_t battle_pocket_mask = 0;
     std::uint32_t item_data_size = 0;
     std::uint32_t hold_effect_offset = 0;
+    std::uint32_t field_use_func_offset = 0;
     std::uint32_t battle_use_func_offset = 0;
     std::uint32_t party_use_offset = 0;
     std::uint32_t party_param_offset = 0;

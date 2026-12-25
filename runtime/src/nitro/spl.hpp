@@ -1,5 +1,5 @@
 // Strict byte decoder for the retail SPL particle resource file.
-// Mirrors libs/nds/src/nitro/spl/SplResource.lua: 0x20-byte header with
+// 0x20-byte header with
 // the emitter/texture counts, one emitter record after another with
 // flag-selected optional scale/color/alpha/texture-animation/child and
 // field blocks, then the texture blocks. Only structural decoding happens
@@ -41,7 +41,7 @@ struct TextureRecord final {
 };
 
 struct FieldRecord final {
-    std::string kind;
+    std::string_view kind;
     std::size_t offset = 0;
 };
 

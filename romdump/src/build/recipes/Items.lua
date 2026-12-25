@@ -90,6 +90,23 @@ local function itemsParameters(version)
     formChangeKeys[#formChangeKeys + 1] = key
   end
   table.sort(formChangeKeys)
+  local directUseRepelKeys = {}
+  for key in pairs(ItemSources.DIRECT_USE_REPEL_KEYS) do
+    directUseRepelKeys[#directUseRepelKeys + 1] = key
+  end
+  table.sort(directUseRepelKeys)
+  local directUseFluteKeys = {}
+  for key, flute in pairs(ItemSources.DIRECT_USE_FLUTE_KEYS) do
+    directUseFluteKeys[#directUseFluteKeys + 1] = { key = key, flute = flute }
+  end
+  table.sort(directUseFluteKeys, function(left, right)
+    return left.key < right.key
+  end)
+  local directUseHoneyKeys = {}
+  for key in pairs(ItemSources.DIRECT_USE_HONEY_KEYS) do
+    directUseHoneyKeys[#directUseHoneyKeys + 1] = key
+  end
+  table.sort(directUseHoneyKeys)
   local pocketKeys = {}
   for pocketId = 0, 7 do
     pocketKeys[#pocketKeys + 1] = { id = pocketId, key = ItemSources.pocketKeys[pocketId] }
@@ -140,6 +157,12 @@ local function itemsParameters(version)
     typeKeys = keyRows(MonSources.typeKeys),
     heldBindings = heldBindings,
     moodByKey = moods,
+    directUse = {
+      repelKeys = directUseRepelKeys,
+      fluteKeys = directUseFluteKeys,
+      honeyKeys = directUseHoneyKeys,
+    },
+    iconRepresentatives = { "POKE_BALL", "POTION", "CHERI_BERRY" },
     formChangeKeys = formChangeKeys,
     pocketSpecs = pocketSpecs,
     dataMembers = dataMembers,
@@ -161,6 +184,7 @@ local function itemsParameters(version)
     layout = {
       size = ItemSources.ITEM_DATA_SIZE,
       holdEffectOffset = ItemSources.ITEM_DATA_HOLD_EFFECT_OFFSET,
+      fieldUseFuncOffset = ItemSources.ITEM_DATA_FIELD_USE_FUNC_OFFSET,
       battleUseFuncOffset = ItemSources.ITEM_DATA_BATTLE_USE_FUNC_OFFSET,
       partyUseOffset = ItemSources.ITEM_DATA_PARTY_USE_OFFSET,
       partyParamOffset = ItemSources.ITEM_DATA_PARTY_PARAM_OFFSET,

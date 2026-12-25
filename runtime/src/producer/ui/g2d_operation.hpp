@@ -5,9 +5,9 @@
 
 namespace portemon::runtime::producer::operation_detail {
 
-bool valid_sha1_file_output(const Sha1FileOutput& output) noexcept;
-bool valid_pixels_file_output(const PixelsFileOutput& output) noexcept;
-bool valid_pixels_file_path(std::string_view path, const PixelsFileOutput& output) noexcept;
+bool valid_sha1_file_output(const Sha1FileOutput& output);
+bool valid_pixels_file_output(const PixelsFileOutput& output);
+bool valid_pixels_file_path(std::string_view path, const PixelsFileOutput& output);
 std::string pixels_file_path(const PixelsFileOutput& output, std::uint32_t width,
                              std::uint32_t height, std::span<const std::uint8_t> pixels);
 

@@ -242,13 +242,11 @@ Result<Geometry> decode_display_list(std::span<const std::byte> source) {
                     }
                 } else {
                     const std::size_t dimension = opcode == 0x16 || opcode == 0x18 ? 4U : 3U;
-                    const bool three_by_three = opcode == 0x1a;
-                    for (std::size_t index = 0; index < words.size(); ++index) {
+                    for (std::size_t index = 0; index < parameter_count; ++index) {
                         const std::size_t column = index / dimension;
                         const std::size_t row = index % dimension;
                         operand[column * 4U + row] = fx32(words[index]);
                     }
-                    (void)three_by_three;
                 }
                 if (matrix_mode == 0 || matrix_mode == 1) {
                     if (load)
@@ -397,6 +395,7 @@ Result<std::vector<DynamicSegment>> decode_dynamic_display_list(std::span<const 
     std::array<DynamicPush, 32> push_stack{};
     std::size_t push_depth = 0;
     bool run_split = false;
+    std::size_t run_parity = 0;
     std::size_t position = 0;
 
     const auto append_segment = [&]() {
@@ -451,11 +450,13 @@ Result<std::vector<DynamicSegment>> decode_dynamic_display_list(std::span<const 
             current.restore_slot = new_source;
             current.geometry.vertices = std::move(leading);
             current.straddle_sources = std::move(sources);
+            run_parity += run.size() - carried;
             run.resize(carried);
             run_sources.resize(carried);
             for (std::size_t index = 0; index < carried; ++index)
                 run[index] = static_cast<std::uint32_t>(index);
         } else {
+            run_parity += run.size();
             append_segment();
             current.restore_slot = new_source;
             run.clear();
@@ -550,6 +551,7 @@ Result<std::vector<DynamicSegment>> decode_dynamic_display_list(std::span<const 
                 in_primitive = true;
                 primitive = static_cast<std::uint8_t>(words[0]);
                 run_split = false;
+                run_parity = 0;
                 run.clear();
                 run_sources.clear();
             } else if (opcode == 0x21) {
@@ -630,7 +632,7 @@ Result<std::vector<DynamicSegment>> decode_dynamic_display_list(std::span<const 
                     const auto a = run[run.size() - 3U];
                     const auto b = run[run.size() - 2U];
                     const auto c = run[run.size() - 1U];
-                    if (run.size() % 2U == 1U)
+                    if ((run.size() + run_parity) % 2U == 1U)
                         current.geometry.indices.insert(current.geometry.indices.end(), {a, b, c});
                     else
                         current.geometry.indices.insert(current.geometry.indices.end(), {b, a, c});
@@ -685,7 +687,7 @@ Result<std::vector<DynamicSegment>> decode_dynamic_display_list(std::span<const 
                     operand[14] = fx32(words[2]);
                 } else {
                     const std::size_t dimension = opcode == 0x16 || opcode == 0x18 ? 4U : 3U;
-                    const std::size_t count = opcode == 0x1a ? 9U : dimension * dimension;
+                    const std::size_t count = parameter_count;
                     for (std::size_t index = 0; index < count; ++index) {
                         const std::size_t column = index / dimension;
                         const std::size_t row = index % dimension;
@@ -749,10 +751,10 @@ Result<DecodedTexturePixels> texture_failure(std::string_view message) {
         Error{ErrorCode::invalid_input, std::string(message)});
 }
 
-// Row-major straight-alpha RGBA8 decode of one Nitro texture image.
-// Mirrors libs/nds/src/gx/TextureDecoder.lua for the indexed and
-// direct-color formats the particle compiler stages. The compressed
-// format needs index data the SPL texture blocks do not carry and fails.
+// Row-major straight-alpha RGBA8 decode of one Nitro texture image
+// for the indexed and direct-color formats the particle compiler
+// stages. The compressed format needs index data the SPL texture
+// blocks do not carry and fails.
 constexpr std::uint32_t texture_dimension_limit = 1024U;
 
 } // namespace
@@ -782,7 +784,7 @@ Result<DecodedTexturePixels> decode_texture_pixels(std::uint8_t format, std::uin
         return texture_failure("texel data has an unexpected length");
     std::uint32_t palette_count = 0;
     if (format != 7U) {
-        for (std::uint64_t pixel = 0; pixel < pixel_count; ++pixel) {
+        for (std::size_t pixel = 0; pixel < static_cast<std::size_t>(pixel_count); ++pixel) {
             std::uint32_t index = 0;
             if (format == 1U) {
                 index =
@@ -813,16 +815,17 @@ Result<DecodedTexturePixels> decode_texture_pixels(std::uint8_t format, std::uin
     palette_colors.reserve(palette_count);
     for (std::uint32_t index = 0; index < palette_count; ++index) {
         const std::uint16_t word =
-            static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(palette[index * 2U])) |
             static_cast<std::uint16_t>(
-                static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(palette[index * 2U + 1U]))
-                << 8U);
+                std::to_integer<std::uint8_t>(palette[static_cast<std::size_t>(index) * 2U])) |
+            static_cast<std::uint16_t>(static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(
+                                           palette[static_cast<std::size_t>(index) * 2U + 1U]))
+                                       << 8U);
         palette_colors.push_back(
             {rgb5(word & 31U), rgb5((word >> 5U) & 31U), rgb5((word >> 10U) & 31U)});
     }
     DecodedTexturePixels decoded{width, height, {}, false, false, false};
     decoded.rgba.resize(static_cast<std::size_t>(pixel_count) * 4U);
-    for (std::uint64_t pixel = 0; pixel < pixel_count; ++pixel) {
+    for (std::size_t pixel = 0; pixel < static_cast<std::size_t>(pixel_count); ++pixel) {
         std::array<std::uint8_t, 4> rgba{0, 0, 0, 255};
         if (format == 7U) {
             const std::size_t at = static_cast<std::size_t>(pixel) * 2U;

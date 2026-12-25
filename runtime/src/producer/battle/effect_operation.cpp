@@ -1292,11 +1292,30 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
     return Result<std::monostate>::success();
 }
 
-[[nodiscard]] Result<std::monostate>
-rasterize_pending_characters(EffectState& state, const std::vector<Lit>& instructions) {
+Lit rename_resource_keys(const Lit& value, const std::map<std::string, std::string>& renames) {
+    if (const auto* text = std::get_if<std::string>(&value.value)) {
+        const auto rename = renames.find(*text);
+        return rename != renames.end() ? literal_string(rename->second) : value;
+    }
+    const auto* owner = std::get_if<Lit::TableOwner>(&value.value);
+    if (owner == nullptr || *owner == nullptr)
+        return value;
+    auto table = std::make_shared<Lit::Table>();
+    table->entries.reserve((*owner)->entries.size());
+    for (const LitEntry& entry : (*owner)->entries)
+        table->entries.push_back(LitEntry{entry.key, rename_resource_keys(entry.value, renames)});
+    return Lit{Lit::TableOwner(std::move(table))};
+}
+
+// The drawable identity is the character and palette pair: effects pairing
+// one character set with different palettes publish distinct shared
+// resources instead of contradicting one content-addressed artifact.
+[[nodiscard]] Result<std::monostate> rasterize_pending_characters(EffectState& state,
+                                                                  std::vector<Lit>& instructions) {
     if (state.pending_characters.empty())
         return Result<std::monostate>::success();
     std::map<std::string, std::string> pair_by_character;
+    std::map<std::string, std::string> renames;
     for (const Lit& instruction : instructions) {
         const Literal* resource_keys = lit_get(instruction, "resourceKeys");
         if (resource_keys == nullptr || !lit_is_table(*resource_keys))
@@ -1381,13 +1400,37 @@ rasterize_pending_characters(EffectState& state, const std::vector<Lit>& instruc
         auto decoded = raster::decode_g4im(raster.value()->bytes());
         if (!decoded)
             return Result<std::monostate>::failure(decoded.error());
-        state.resource_payloads[pending.payload_path] = rec({
+        if (!palette_key)
+            return Result<std::monostate>::failure(
+                invalid("battle effect character has no paired palette"));
+        const auto palette_descriptor = state.resolved_resources.find(*palette_key);
+        const auto character_descriptor = state.resolved_resources.find(character_key);
+        if (palette_descriptor == state.resolved_resources.end() ||
+            character_descriptor == state.resolved_resources.end())
+            return Result<std::monostate>::failure(
+                invalid("battle effect rasterized character and palette descriptors are staged"));
+        const std::string raster_key =
+            character_key + "/palette/" + palette_descriptor->second.content_identity;
+        const std::string raster_path = state.payload_path_for(raster_key);
+        const std::string identity_input = character_descriptor->second.content_identity + ":" +
+                                           palette_descriptor->second.content_identity;
+        const std::string raster_identity = codec::sha1_hex(
+            std::as_bytes(std::span<const char>(identity_input.data(), identity_input.size())));
+        const ResolvedResource raster_resource{character_descriptor->second.kind, raster_identity,
+                                               raster_path};
+        state.resource_payloads.erase(pending.payload_path);
+        state.resolved_resources.erase(character_key);
+        state.resolved_resources.emplace(raster_key, raster_resource);
+        state.resource_payloads[raster_path] = rec({
             {"width", num(decoded.value().width)},
             {"height", num(decoded.value().height)},
             {"rgba8888",
              literal_string(bytes_string(std::as_bytes(std::span(decoded.value().pixels))))},
         });
+        renames.emplace(character_key, raster_key);
     }
+    for (Lit& instruction : instructions)
+        instruction = rename_resource_keys(instruction, renames);
     return Result<std::monostate>::success();
 }
 
@@ -1418,13 +1461,14 @@ rasterize_pending_characters(EffectState& state, const std::vector<Lit>& instruc
 void collect_required_context(const Lit& node, std::map<std::string, std::string>& required) {
     static const std::map<std::string, std::vector<std::string>> callback_context{
         {"pokemon-picture-affine-blend-palette-transition", {"spriteContextTable"}},
-        {"battle-sprite-sinusoidal-position-animation", {"battlerTopology", "spriteContextTable"}},
-        {"battle-sprite-priority-appearance-transition", {"battlerTopology", "spriteContextTable"}},
+        {"battle-particle-emitter-battler-sine-motion", {"battlerTopology"}},
+        {"battle-particle-emitter-battler-vertical-path", {"battlerTopology"}},
+        {"battle-sprite-stepwise-drop", {"battlerTopology", "spriteContextTable"}},
         {"battle-background-alpha-scroll-transition", {"battlerTopology"}},
         {"battle-background-sprite-slide-transition", {"battlerTopology"}},
         {"pokemon-picture-selected-position-offset-transition", {"battlerTopology"}},
         {"pokemon-picture-offset-transition", {"battlerTopology"}},
-        {"pokemon-picture-cyclic-two-phase-position-transition", {"battlerTopology"}},
+        {"pokemon-picture-stretch-battler-transition", {"battlerTopology"}},
         {"pokemon-picture-linear-offscreen-transition", {"battlerTopology"}},
         {"battle-background-four-picture-move-power-transition", {"movePower"}},
     };

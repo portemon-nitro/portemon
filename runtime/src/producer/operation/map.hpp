@@ -26,11 +26,25 @@ struct StarterLabSelection final {
     std::vector<std::array<std::int64_t, 3>> positions;
 };
 
+// Recipe-declared rebinding of one interior build model's animation
+// records onto another's descriptor (the Cianwood water/winch records).
+struct FieldCellExtraClipBinding final {
+    std::uint32_t target_member_id = 0;
+    std::uint32_t source_member_id = 0;
+    std::string id_prefix;
+    bool per_record_index = false;
+    bool first_clip_only = false;
+    bool interior_only = false;
+    friend bool operator==(const FieldCellExtraClipBinding&,
+                           const FieldCellExtraClipBinding&) = default;
+};
+
 struct FieldCellOperation final {
     std::array<std::string, 13> source_paths;
     std::vector<SourceMapRecord> map_catalog;
     std::optional<StarterLabSelection> starter_lab;
     std::vector<std::uint32_t> terminal_model_members;
+    std::vector<FieldCellExtraClipBinding> extra_clip_bindings;
     SelectorIdOutput cell;
     SelectorIdOutput collision;
     SelectorIdOutput terrain;

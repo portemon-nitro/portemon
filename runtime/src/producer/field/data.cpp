@@ -1099,6 +1099,21 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     auto light_records = map::parse_light_profile_text(light_bytes.value()->bytes());
     if (!light_records)
         return Result<PreparedArtifact>::failure(light_records.error());
+    // Dungeon areas (raw light type 2) carry the second dungeon
+    // profile (dun20_02) beside the selected first profile: the
+    // lighthouse light switch swaps it in for the visit.
+    std::optional<LiteralValue> second_dungeon_records;
+    std::string second_light_source_sha1;
+    if (area.value().light_type_raw == 2) {
+        auto second_bytes = rom::read_file(source, std::string(light_paths[4]), accounting);
+        if (!second_bytes)
+            return Result<PreparedArtifact>::failure(second_bytes.error());
+        second_light_source_sha1 = codec::sha1_hex(second_bytes.value()->bytes());
+        auto second_records = map::parse_light_profile_text(second_bytes.value()->bytes());
+        if (!second_records)
+            return Result<PreparedArtifact>::failure(second_records.error());
+        second_dungeon_records = std::move(second_records).value();
+    }
     std::vector<std::pair<std::int64_t, LiteralValue>> edge_colors;
     for (std::int64_t index = 0; index < 8; ++index) {
         const std::uint32_t color = (index == 0 && area.value().light_type_raw == 0) ? 0U : 4228U;
@@ -1107,8 +1122,12 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     if (profile_map->weather > 13U)
         return Result<PreparedArtifact>::failure(
             invalid_data("map weather is outside HGSS presets"));
+    std::vector<std::pair<std::string, LiteralValue>> lighting_fields{
+        {"records", std::move(light_records).value()}};
+    if (second_dungeon_records)
+        lighting_fields.emplace_back("secondDungeonRecords", std::move(*second_dungeon_records));
     LiteralValue render_environment =
-        data_record({{"lighting", data_record({{"records", std::move(light_records).value()}})},
+        data_record({{"lighting", data_record(std::move(lighting_fields))},
                      {"edgeColors", data_numeric_record(std::move(edge_colors))},
                      {"weatherId", data_number(profile_map->weather)},
                      {"fog", fog_literal(profile_map->weather)}});
@@ -1254,7 +1273,7 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
                                          {"slots", std::move(headbutt_slots)}});
 
     std::vector<std::pair<std::string, LiteralValue>> field_entries{
-        {"schema", data_string("g4-field-map-v19")},
+        {"schema", data_string("g4-field-map-v20")},
         {"mapId", data_number(profile_map->id)},
         {"mapSymbol", data_string(profile_map->symbol)},
         {"cameraType", data_number(profile_map->camera_type)},
@@ -1345,15 +1364,18 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     field_entries.emplace_back("renderEnvironment", std::move(render_environment));
     LiteralValue field = data_record(std::move(field_entries));
 
+    // Only the event and script-header archives (0 and 1) are recorded
+    // as dependencies; hashing the remaining archives (land data alone
+    // is ~19 MB) per map job bought nothing.
     std::array<std::string, 7> archive_bytes_sha1;
-    for (std::size_t index = 0; index < 7; ++index) {
+    for (std::size_t index = 0; index < 2; ++index) {
         auto bytes = read_archive(index);
         if (!bytes)
             return Result<PreparedArtifact>::failure(bytes.error());
         archive_bytes_sha1[index] = codec::sha1_hex(bytes.value()->bytes());
     }
-    std::array<std::uint32_t, 7> archive_file_ids;
-    for (std::size_t index = 0; index < 7; ++index) {
+    std::array<std::uint32_t, 7> archive_file_ids{};
+    for (std::size_t index = 0; index < 2; ++index) {
         auto file_id = rom::file_id_for_path(source, operation.source_paths[index]);
         if (!file_id)
             return Result<PreparedArtifact>::failure(file_id.error());
@@ -1390,6 +1412,12 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     dependency_entries.emplace_back("fieldLightSourcePath",
                                     data_string(std::string(light_paths[light_profile])));
     dependency_entries.emplace_back("fieldLightSourceSha1", data_string(light_source_sha1));
+    if (area.value().light_type_raw == 2) {
+        dependency_entries.emplace_back("secondDungeonFieldLightSourcePath",
+                                        data_string(std::string(light_paths[4])));
+        dependency_entries.emplace_back("secondDungeonFieldLightSourceSha1",
+                                        data_string(second_light_source_sha1));
+    }
     dependency_entries.emplace_back("rockSmashMemberSha1", data_string(rock_member_sha1));
     dependency_entries.emplace_back("headbuttMemberSha1", data_string(headbutt_member_sha1));
     LiteralValue dependencies = data_record(std::move(dependency_entries));

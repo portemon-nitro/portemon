@@ -58,6 +58,7 @@ void personal_record_preserves_lua_projection_fields() {
     PORTEMON_CHECK(record.growth_curve == 3U);
     PORTEMON_CHECK(record.color == 5U && record.flip);
     PORTEMON_CHECK(record.tmhm == (std::vector<std::uint16_t>{0U, 2U, 33U}));
+    PORTEMON_CHECK(record.marsh_rate == 9U);
 }
 
 void personal_record_rejects_reserved_tmhm_bits_and_bad_size() {

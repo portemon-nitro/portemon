@@ -43,40 +43,13 @@ if(PORTEMON_RUNTIME_SANITIZERS)
   )
   target_link_options(portemon_runtime_tests PRIVATE -fsanitize=address,undefined)
 endif()
-add_test(NAME portemon_runtime_tests COMMAND portemon_runtime_tests)
-add_test(NAME portemon_runtime_producer_session
-    COMMAND portemon_runtime_tests producer_session
-)
-add_test(NAME portemon_runtime_producer_operation
-    COMMAND portemon_runtime_tests producer_operation
-)
-add_test(NAME portemon_runtime_codec
-    COMMAND portemon_runtime_tests codec
-)
-add_test(NAME portemon_runtime_nitro_g3d
-    COMMAND portemon_runtime_tests nitro_g3d
-)
-add_test(NAME portemon_runtime_nitro_g2d
-    COMMAND portemon_runtime_tests nitro_g2d
-)
-add_test(NAME portemon_runtime_nitro_spl
-    COMMAND portemon_runtime_tests nitro_spl
-)
-add_test(NAME portemon_runtime_rom_source
-    COMMAND portemon_runtime_tests rom_source
-)
-add_test(NAME portemon_runtime_producer_scheduler
-    COMMAND portemon_runtime_tests producer_scheduler
-)
-add_test(NAME portemon_runtime_storage_store
-    COMMAND portemon_runtime_tests storage_store
-)
-add_test(NAME portemon_runtime_storage_snapshot
-    COMMAND portemon_runtime_tests storage_snapshot
-)
-add_test(NAME portemon_runtime_storage_blob
-    COMMAND portemon_runtime_tests storage_blob
-)
+foreach(suite IN ITEMS
+    nitro_spl audio_sbnk nitro_g3d nitro_g2d mon_catalog buffer host value codec
+    rom_source g2d_palette_bank producer_operation producer_session producer_scheduler
+    storage_store storage_snapshot storage_blob)
+  add_test(NAME portemon_runtime_${suite} COMMAND portemon_runtime_tests ${suite})
+  set_tests_properties(portemon_runtime_${suite} PROPERTIES TIMEOUT 120)
+endforeach()
 
 add_library(portemon_runtime_host_tests OBJECT host_bridge_test.cpp)
 target_link_libraries(portemon_runtime_host_tests PRIVATE portemon_runtime)

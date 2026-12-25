@@ -94,6 +94,8 @@ void push_field_actor_visuals_metadata(lua_State* state,
         lua_setfield(state, entry, "kind");
         lua_pushboolean(state, fact.all_directions_idle_walk ? 1 : 0);
         lua_setfield(state, entry, "allDirectionsIdleWalk");
+        lua_pushboolean(state, fact.all_directions_shiny_idle ? 1 : 0);
+        lua_setfield(state, entry, "allDirectionsShinyIdle");
         lua_pushinteger(state, static_cast<lua_Integer>(fact.distinct_idle_walk_frames));
         lua_setfield(state, entry, "distinctIdleWalkFrames");
         lua_rawseti(state, facts, static_cast<int>(index + 1U));

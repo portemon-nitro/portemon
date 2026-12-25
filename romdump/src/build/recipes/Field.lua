@@ -565,6 +565,25 @@ function Field.families(version, catalog)
         mapCatalog = fullMapCatalog,
         starterLab = starterLabParam(),
         terminalModels = terminalModelsParam(),
+        -- Cianwood Gym (src/field/gymmick/cianwood.c): the waterfall
+        -- records of interior model 174 rebind onto model 173 with
+        -- per-record `cianwood.water.<n>.` ids, and model 175's first
+        -- clip takes the `cianwood.winch.0.` id.
+        extraClipBindings = {
+          {
+            targetMemberId = 173,
+            sourceMemberId = 174,
+            idPrefix = "cianwood.water.",
+            perRecordIndex = true,
+            interiorOnly = true,
+          },
+          {
+            targetMemberId = 175,
+            idPrefix = "cianwood.winch.0.",
+            firstClipOnly = true,
+            interiorOnly = true,
+          },
+        },
       },
       outputs = {
         cell = { kind = "id", directory = FieldCellCache.dir(), suffix = "/cell.lua", minDigits = 0 },

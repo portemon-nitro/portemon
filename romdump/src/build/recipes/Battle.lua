@@ -391,7 +391,7 @@ function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, palett
         rasterOffset = frame.emptyCell and { x = 0, y = 0 } or { x = frame.originX, y = frame.originY },
         durationTicks = frame.duration,
         sourceFrame = frame.frameId,
-        userAttr = 0,
+        userAttr = frame.userAttr or 0,
         sourceIndices = {
           format = "source-index-rgba8",
           plane = "mainObj",
@@ -772,7 +772,7 @@ function Battle.buildBattleEvolutionFinalize(
         rasterOffset = frame.emptyCell and { x = 0, y = 0 } or { x = frame.originX, y = frame.originY },
         durationTicks = frame.duration,
         sourceFrame = index - 1,
-        userAttr = 0,
+        userAttr = frame.userAttr or 0,
       }
     end
     return {
@@ -911,6 +911,7 @@ local function battleSceneParameters()
       lowerObjPalette = roles.lowerObjPalette,
       cursorPalette = roles.cursorPalette,
       hudPalette = roles.hudPalette,
+      safariHudPalette = roles.safariHudPalette,
       backdropScreen = roles.backdropScreen,
       terrainCells0 = roles.terrainCells0,
       terrainAnim0 = roles.terrainAnim0,

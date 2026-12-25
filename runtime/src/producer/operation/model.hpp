@@ -134,6 +134,16 @@ struct BuildingModelOperation final {
     // interiorBuildModels, interiorBuildAnimList, exteriorBuildModels,
     // exteriorBuildAnimList, buildAnim
     std::array<std::string, 10> source_paths;
+    // Explicit-archive mode: when explicit_model is set the operation
+    // borrows no map context -- model/anim-list archives are named
+    // directly and textures bind from the embedded pack unless an
+    // explicit texture pack member is supplied. map_record is then
+    // unused and has_map_record stays false.
+    std::optional<std::string> explicit_model;
+    std::optional<std::string> explicit_anim_list;
+    std::optional<std::string> explicit_texture_pack;
+    std::optional<std::uint32_t> explicit_texture_pack_member_id;
+    bool has_map_record = false;
     SourceMapRecord map_record;
     std::vector<BuildingModelSelection> selections;
     SelectorIdOutput geometry_banks;

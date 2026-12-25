@@ -141,10 +141,12 @@ void fields(auto& visit, Is<producer::BattleSceneResult> auto& aggregate) {
     visit(scene_key), visit(record), visit(marker), visit(paths);
 }
 void fields(auto& visit, Is<producer::BattleSceneRoles> auto& aggregate) {
-    auto& [lower_palette, lower_obj_palette, cursor_palette, hud_palette, backdrop_screen,
-           terrain_cells0, terrain_anim0, terrain_cells1, terrain_anim1] = aggregate;
+    auto& [lower_palette, lower_obj_palette, cursor_palette, hud_palette, safari_hud_palette,
+           backdrop_screen, terrain_cells0, terrain_anim0, terrain_cells1, terrain_anim1] =
+        aggregate;
     visit(lower_palette), visit(lower_obj_palette), visit(cursor_palette), visit(hud_palette);
-    visit(backdrop_screen), visit(terrain_cells0), visit(terrain_anim0), visit(terrain_cells1);
+    visit(safari_hud_palette), visit(backdrop_screen), visit(terrain_cells0), visit(terrain_anim0),
+        visit(terrain_cells1);
     visit(terrain_anim1);
 }
 void fields(auto& visit, Is<producer::BattleSceneSelector> auto& aggregate) {
@@ -351,10 +353,10 @@ void fields(auto& visit, Is<producer::FieldActorFacingShift> auto& aggregate) {
     visit(direction), visit(x), visit(z);
 }
 void fields(auto& visit, Is<producer::FieldActorFollowerFact> auto& aggregate) {
-    auto& [visual_id, sprite_id, kind, all_directions_idle_walk, distinct_idle_walk_frames] =
-        aggregate;
+    auto& [visual_id, sprite_id, kind, all_directions_idle_walk, all_directions_shiny_idle,
+           distinct_idle_walk_frames] = aggregate;
     visit(visual_id), visit(sprite_id), visit(kind), visit(all_directions_idle_walk);
-    visit(distinct_idle_walk_frames);
+    visit(all_directions_shiny_idle), visit(distinct_idle_walk_frames);
 }
 void fields(auto& visit, Is<producer::FieldActorGestureBinding> auto& aggregate) {
     auto& [range_index, name, offset_x, offset_y, offset_z] = aggregate;
@@ -718,10 +720,11 @@ void fields(auto& visit, Is<producer::G2dAnimationBankSequenceResult> auto& aggr
 }
 void fields(auto& visit, Is<producer::G2dAnimationFrameResult> auto& aggregate) {
     auto& [path, frame_id, width, height, origin_x, origin_y, duration, empty_cell, pixels_sha1,
-           bytes_sha1, mask_path, source_indices] = aggregate;
+           bytes_sha1, mask_path, source_indices, user_attr] = aggregate;
     visit(path), visit(frame_id), visit(width), visit(height);
     visit(origin_x), visit(origin_y), visit(duration), visit(empty_cell);
     visit(pixels_sha1), visit(bytes_sha1), visit(mask_path), visit(source_indices);
+    visit(user_attr);
 }
 void fields(auto& visit, Is<producer::G2dAnimationMetadataFrameResult> auto& aggregate) {
     auto& [frame_id, cell, translate_x, translate_y, duration, element, scale_x, scale_y, rotation,
@@ -1070,18 +1073,23 @@ void fields(auto& visit, Is<producer::ItemsMood> auto& aggregate) {
     auto& [key, mood] = aggregate;
     visit(key), visit(mood);
 }
+void fields(auto& visit, Is<producer::ItemsDirectFlute> auto& aggregate) {
+    auto& [key, flute] = aggregate;
+    visit(key), visit(flute);
+}
 void fields(auto& visit, Is<producer::ItemsOperation> auto& aggregate) {
     auto& [item_data, messages, item_icons, version_id, language, item_keys, type_keys,
            message_bank_ids, message_counts, pocket_keys, first_tm, last_tm, first_hm, last_hm,
            first_berry, last_berry, first_mail, last_mail, hold_friendship_up, hold_money_up,
            hold_no_evolve, full_restore_id, griseous_orb_id, first_plate, last_plate, machine_moves,
-           ball_ids, johto_ball_ids, held_bindings, moods, form_change_keys, pocket_specs,
+           ball_ids, johto_ball_ids, held_bindings, moods, direct_use_repel_keys, direct_use_flutes,
+           direct_use_honey_keys, icon_representatives, form_change_keys, pocket_specs,
            data_members, hp_restore_all, hp_restore_half, hp_restore_quarter, pp_restore_all,
            bitfield_offset, prevent_toss_bit, selectable_bit, field_pocket_shift, field_pocket_mask,
            battle_pocket_shift, battle_pocket_mask, item_data_size, hold_effect_offset,
-           battle_use_func_offset, party_use_offset, party_param_offset, charmap_version, glyphs,
-           text_controls, provenance_repo, icon_graphics, catalog, provenance, index, icon_manifest,
-           icons, marker] = aggregate;
+           field_use_func_offset, battle_use_func_offset, party_use_offset, party_param_offset,
+           charmap_version, glyphs, text_controls, provenance_repo, icon_graphics, catalog,
+           provenance, index, icon_manifest, icons, marker] = aggregate;
     visit(item_data), visit(messages), visit(item_icons), visit(version_id);
     visit(language), visit(item_keys), visit(type_keys), visit(message_bank_ids);
     visit(message_counts), visit(pocket_keys), visit(first_tm), visit(last_tm);
@@ -1089,13 +1097,15 @@ void fields(auto& visit, Is<producer::ItemsOperation> auto& aggregate) {
     visit(first_mail), visit(last_mail), visit(hold_friendship_up), visit(hold_money_up);
     visit(hold_no_evolve), visit(full_restore_id), visit(griseous_orb_id), visit(first_plate);
     visit(last_plate), visit(machine_moves), visit(ball_ids), visit(johto_ball_ids);
-    visit(held_bindings), visit(moods), visit(form_change_keys), visit(pocket_specs);
+    visit(held_bindings), visit(moods), visit(direct_use_repel_keys), visit(direct_use_flutes);
+    visit(direct_use_honey_keys), visit(icon_representatives), visit(form_change_keys),
+        visit(pocket_specs);
     visit(data_members), visit(hp_restore_all), visit(hp_restore_half), visit(hp_restore_quarter);
     visit(pp_restore_all), visit(bitfield_offset), visit(prevent_toss_bit), visit(selectable_bit);
     visit(field_pocket_shift), visit(field_pocket_mask), visit(battle_pocket_shift),
         visit(battle_pocket_mask);
-    visit(item_data_size), visit(hold_effect_offset), visit(battle_use_func_offset),
-        visit(party_use_offset);
+    visit(item_data_size), visit(hold_effect_offset), visit(field_use_func_offset),
+        visit(battle_use_func_offset), visit(party_use_offset);
     visit(party_param_offset), visit(charmap_version), visit(glyphs), visit(text_controls);
     visit(provenance_repo), visit(icon_graphics), visit(catalog), visit(provenance);
     visit(index), visit(icon_manifest), visit(icons), visit(marker);

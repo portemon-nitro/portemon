@@ -592,10 +592,13 @@ Result<raster::Image> raster_layer_image(const RasterLayer& layer,
         if (!stamped)
             return Result<raster::Image>::failure(stamped.error());
     }
-    if (layer.flatten)
-        raster::flatten_interior(image, layer.flatten->inset_left, layer.flatten->inset_top,
-                                 layer.flatten->inset_right, layer.flatten->inset_bottom,
-                                 layer.flatten->sample_x, layer.flatten->sample_y);
+    if (layer.flatten) {
+        auto flattened = raster::flatten_interior(
+            image, layer.flatten->inset_left, layer.flatten->inset_top, layer.flatten->inset_right,
+            layer.flatten->inset_bottom, layer.flatten->sample_x, layer.flatten->sample_y);
+        if (!flattened)
+            return Result<raster::Image>::failure(flattened.error());
+    }
     return Result<raster::Image>::success(std::move(image));
 }
 } // namespace

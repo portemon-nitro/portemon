@@ -725,7 +725,6 @@ compile_script_member_single(const SourceInventory& inventory,
         std::optional<std::uint32_t> branch_target;
         std::optional<std::string> call_target;
         std::optional<std::string> audio_sequence;
-        std::optional<std::string> production_operation;
         std::optional<std::uint32_t> wait_ticks;
         std::optional<std::string> countdown_variable;
         // Absolute CFG successor target for relative branch/call opcodes
@@ -771,7 +770,7 @@ compile_script_member_single(const SourceInventory& inventory,
                                           {},      {},
                                           {},      {},
                                           {},      {},
-                                          {},      false};
+                                          false};
             // Relative-target operand positions follow the pinned binary format
             // (GoTo/Call operand 1; ObjectGoTo/BGGoTo/DirectionGoTo/GoToIf/
             // CallIf/ApplyMovement operand 2); the GoTo/GoToIf label rewrite of
@@ -886,6 +885,23 @@ compile_script_member_single(const SourceInventory& inventory,
                 instruction.audio_sequence = *sequence->symbol;
                 audio_sequences.push_back(*sequence->symbol);
             }
+            if (!deferred && spec->name == "ScrCmd_TempBGM") {
+                if (instruction.operands.size() != 1U)
+                    return Result<bool>::failure(
+                        invalid("script-member TempBGM operands are invalid"));
+                const auto sequence =
+                    std::lower_bound(inventory.audio_sequences.begin(),
+                                     inventory.audio_sequences.end(), instruction.operands.front(),
+                                     [](const SourceAudioSequence& candidate, std::uint32_t value) {
+                                         return candidate.sequence_id < value;
+                                     });
+                if (sequence == inventory.audio_sequences.end() ||
+                    sequence->sequence_id != instruction.operands.front() || !sequence->symbol)
+                    return Result<bool>::failure(
+                        invalid("script-member temporary music sequence is not source selected"));
+                instruction.audio_sequence = *sequence->symbol;
+                audio_sequences.push_back(*sequence->symbol);
+            }
             if (!deferred && spec->name == "ScrCmd_PlaySE") {
                 if (instruction.operands.size() != 1U)
                     return Result<bool>::failure(
@@ -918,6 +934,16 @@ compile_script_member_single(const SourceInventory& inventory,
                 const std::uint32_t sequence_id = instruction.operands.front();
                 const bool var_range = (sequence_id >= 0x4000U && sequence_id < 0x4400U) ||
                                        (sequence_id >= 0x8000U && sequence_id < 0x8100U);
+                if (var_range && spec->name == "ScrCmd_PlayFanfare") {
+                    // A variable fanfare operand resolves dynamically; the
+                    // pinned retail pair (member 148) is the only source-
+                    // selected closure for it.
+                    if (member_id != 148U)
+                        return Result<bool>::failure(
+                            invalid("script-member dynamic fanfare source is unsupported"));
+                    audio_sequences.push_back("SEQ_ME_HYOUKA1");
+                    audio_sequences.push_back("SEQ_ME_HYOUKA6");
+                }
                 if (!var_range) {
                     const auto sequence = std::lower_bound(
                         inventory.audio_sequences.begin(), inventory.audio_sequences.end(),
@@ -959,25 +985,6 @@ compile_script_member_single(const SourceInventory& inventory,
                         instruction.countdown_variable = std::move(name);
                     }
                 }
-            }
-            if (!deferred && (spec->name == "ScrCmd_LegendCutsceneClearBellAnimBegin" ||
-                              spec->name == "ScrCmd_LegendCutsceneClearBellAnimEnd")) {
-                const std::string_view operation_name =
-                    spec->name == "ScrCmd_LegendCutsceneClearBellAnimBegin"
-                        ? "legend_cutscene_bell_begin"
-                        : "legend_cutscene_bell_end";
-                const auto need = std::lower_bound(
-                    operation.production_needs.begin(), operation.production_needs.end(),
-                    operation_name,
-                    [](const ScriptProductionNeed& candidate, std::string_view value) {
-                        return candidate.operation < value;
-                    });
-                if (need == operation.production_needs.end() || need->operation != operation_name)
-                    return Result<bool>::failure(
-                        invalid("script-member production need is missing for a selected command"));
-                instruction.production_operation = std::string(operation_name);
-                asset_needs.insert(asset_needs.end(), need->asset_keys.begin(),
-                                   need->asset_keys.end());
             }
             if (!deferred && spec->name == "ScrCmd_CallStd") {
                 if (instruction.operands.size() != 1U)
@@ -1320,7 +1327,9 @@ compile_script_member_single(const SourceInventory& inventory,
                                                   return known.offset == instruction.offset;
                                               }))
                 instructions.push_back(std::move(instruction));
-            if (spec->name == "ScrCmd_End") {
+            // A block ends at End, RestartCurrentScript, GoTo or Return;
+            // bytes past those opcodes are justified only as branch targets.
+            if (command == 2U || command == 21U || command == 22U || command == 27U) {
                 terminated = true;
                 break;
             }
@@ -1452,257 +1461,8 @@ compile_script_member_single(const SourceInventory& inventory,
         static_cast<std::uint32_t>(std::count(reachable.begin(), reachable.end(), true));
     std::vector<ScriptUnsupported> unsupported;
     std::map<std::uint32_t, std::uint32_t> unsupported_occurrences;
-    for (std::size_t index = 0; index < instructions.size(); ++index) {
-        const ScriptInstruction& instruction = instructions[index];
-        const auto spec = std::lower_bound(
-            operation.command_catalog.begin(), operation.command_catalog.end(), instruction.opcode,
-            [](const ScriptCommandRecord& candidate, std::uint32_t value) {
-                return candidate.opcode < value;
-            });
-        const bool folded_compare =
-            (spec->name == "ScrCmd_CompareVarToValue" || spec->name == "ScrCmd_CompareVarToVar" ||
-             spec->name == "ScrCmd_CheckTrainerFlag") &&
-            index + 1U < instructions.size() &&
-            (instructions[index + 1U].opcode == 28U || instructions[index + 1U].opcode == 29U);
-        const auto previous_spec =
-            index == 0U
-                ? operation.command_catalog.end()
-                : std::lower_bound(operation.command_catalog.begin(),
-                                   operation.command_catalog.end(), instructions[index - 1U].opcode,
-                                   [](const ScriptCommandRecord& candidate, std::uint32_t value) {
-                                       return candidate.opcode < value;
-                                   });
-        const bool folded_branch =
-            (spec->name == "ScrCmd_GoToIf" || spec->name == "ScrCmd_CallIf") && index > 0U &&
-            previous_spec != operation.command_catalog.end() &&
-            (previous_spec->name == "ScrCmd_CompareVarToValue" ||
-             previous_spec->name == "ScrCmd_CompareVarToVar" ||
-             previous_spec->name == "ScrCmd_CheckFlag" ||
-             previous_spec->name == "ScrCmd_CheckTrainerFlag");
-        // Deferred catalog commands that carry a ported semantic handler
-        // still emit (the oracle disposition only annotates coverage);
-        // the follower party-index and swap commands are those cases.
-        const bool deferred_forced = spec->disposition && *spec->disposition == "deferred" &&
-                                     spec->name != "ScrCmd_GetFollowPokePartyIndex" &&
-                                     spec->name != "ScrCmd_SwapPlayerAndFollowMonPositions" &&
-                                     !folded_compare && !folded_branch;
-        if (deferred_forced ||
-            (spec->name != "ScrCmd_End" && spec->name != "ScrCmd_GoTo" &&
-             spec->name != "ScrCmd_CallStd" && spec->name != "ScrCmd_PlayBGM" &&
-             spec->name != "ScrCmd_PlaySE" && spec->name != "ScrCmd_Wait" &&
-             spec->name != "ScrCmd_ApplyMovement" && spec->name != "ScrCmd_WaitMovement" &&
-             spec->name != "ScrCmd_GoToIf" && spec->name != "ScrCmd_CallIf" &&
-             spec->name != "ScrCmd_SetFlag" && spec->name != "ScrCmd_ClearFlag" &&
-             spec->name != "ScrCmd_SetVar" && spec->name != "ScrCmd_GetFriendSprite" &&
-             spec->name != "ScrCmd_GetWeekday" && spec->name != "ScrCmd_CheckBadge" &&
-             spec->name != "ScrCmd_ShowPerson" && spec->name != "ScrCmd_HidePerson" &&
-             spec->name != "ScrCmd_MovePersonFacing" && spec->name != "ScrCmd_LockAll" &&
-             spec->name != "ScrCmd_ReleaseAll" && spec->name != "ScrCmd_FollowMonFacePlayer" &&
-             spec->name != "ScrCmd_FollowMonInteract" && spec->name != "ScrCmd_GetPartyLeadAlive" &&
-             spec->name != "ScrCmd_GetPartyMonSpecies" && spec->name != "ScrCmd_Random" &&
-             spec->name != "ScrCmd_CopyVar" && spec->name != "ScrCmd_PlayCry" &&
-             spec->name != "ScrCmd_NPCMsg" && spec->name != "ScrCmd_NonNPCMsg" &&
-             spec->name != "ScrCmd_GenderMsgBox" && spec->name != "ScrCmd_WaitButton" &&
-             spec->name != "ScrCmd_WaitButtonOrDpad" && spec->name != "ScrCmd_OpenMsg" &&
-             spec->name != "ScrCmd_CloseMsg" && spec->name != "ScrCmd_Call" &&
-             spec->name != "ScrCmd_Return" && spec->name != "ScrCmd_AddVar" &&
-             spec->name != "ScrCmd_FacePlayer" && spec->name != "ScrCmd_GetPlayerCoords" &&
-             spec->name != "ScrCmd_GetPersonCoords" && spec->name != "ScrCmd_DirectionSignpost" &&
-             spec->name != "ScrCmd_SetSignpostMap" && spec->name != "ScrCmd_SetSignpostAction" &&
-             spec->name != "ScrCmd_WaitSignpostAction" && spec->name != "ScrCmd_TrainerTips" &&
-             spec->name != "ScrCmd_WaitSignpost" && spec->name != "ScrCmd_TakeItem" &&
-             spec->name != "ScrCmd_HasSpaceForItem" && spec->name != "ScrCmd_SetStarterChoice" &&
-             spec->name != "UnsetPhoneCallTrigger" && spec->name != "ScrCmd_ChooseStarter" &&
-             spec->name != "ScrCmd_NicknameInput" && spec->name != "ScrCmd_FadeScreen" &&
-             spec->name != "ScrCmd_WaitFade" && spec->name != "ScrCmd_BufferPlayersName" &&
-             spec->name != "ScrCmd_BufferRivalsName" && spec->name != "ScrCmd_BufferFriendsName" &&
-             spec->name != "ScrCmd_BufferMonSpeciesName" &&
-             spec->name != "ScrCmd_BufferPartyMonNick" && spec->name != "ScrCmd_GetPartyCount" &&
-             spec->name != "ScrCmd_MonGetFriendship" && spec->name != "ScrCmd_GetGameVersion" &&
-             spec->name != "ScrCmd_PlayFanfare" && spec->name != "ScrCmd_WaitFanfare" &&
-             spec->name != "ScrCmd_WaitSE" && spec->name != "ScrCmd_FollowMonIsLarge" &&
-             spec->name != "ScrCmd_FollowMonRecall" &&
-             spec->name != "ScrCmd_ToggleFollowingPokemonMovement" &&
-             spec->name != "ScrCmd_WaitFollowingPokemonMovement" &&
-             spec->name != "ScrCmd_FollowingPokemonMovement" &&
-             spec->name != "ScrCmd_FollowMonSetPositionNextToPlayer" &&
-             spec->name != "ScrCmd_FollowMonSpawnReleaseBall" &&
-             spec->name != "ScrCmd_FollowMonResetMovement" &&
-             spec->name != "ScrCmd_PlaceStarterBallsInElmsLab" &&
-             spec->name != "ScrCmd_FollowMonIsActive" &&
-             spec->name != "ScrCmd_TouchscreenMenuHide" &&
-             spec->name != "ScrCmd_TouchscreenMenuShow" && spec->name != "ScrCmd_GetMenuChoice" &&
-             spec->name != "ScrCmd_GetPartyMonForm2" && spec->name != "ScrCmd_StopSE" &&
-             spec->name != "ScrCmd_WaitCry" && spec->name != "ScrCmd_StopBGM" &&
-             spec->name != "ScrCmd_ResetBGM" && spec->name != "ScrCmd_FadeOutBGM" &&
-             spec->name != "ScrCmd_FadeInBGM" && spec->name != "ScrCmd_TempBGM" &&
-             spec->name != "ScrCmd_RestartCurrentScript" && spec->name != "ScrCmd_SubVar" &&
-             spec->name != "ScrCmd_GetPlayerFacing" && spec->name != "ScrCmd_Lock" &&
-             spec->name != "ScrCmd_Release" && spec->name != "ScrCmd_GiveItem" &&
-             spec->name != "ScrCmd_HasItem" && spec->name != "ScrCmd_GetPartySlotWithMove" &&
-             spec->name != "ScrCmd_GetPlayerState" &&
-             spec->name != "ScrCmd_FollowMonIsInactiveOrVisible" &&
-             spec->name != "ScrCmd_PlayerOnBikeCheck" &&
-             spec->name != "ScrCmd_GetCurrentTimeOfDay" && spec->name != "ScrCmd_Warp" &&
-             spec->name != "ScrCmd_RockClimb" && spec->name != "ScrCmd_Surf" &&
-             spec->name != "ScrCmd_PlayFieldMoveCutIn" &&
-             spec->name != "ScrCmd_StartFieldMoveEffect" && spec->name != "ScrCmd_TrainerBattle" &&
-             spec->name != "ScrCmd_CheckBattleWon" &&
-             spec->name != "ScrCmd_GetFollowPokePartyIndex" &&
-             spec->name != "ScrCmd_SwapPlayerAndFollowMonPositions" &&
-             spec->name != "ScrCmd_FollowMonFlash" && spec->name != "ScrCmd_FollowMonAddMood" &&
-             spec->name != "ScrCmd_FollowMonJumpOnSpot" &&
-             spec->name != "ScrCmd_FollowMonIsNextToPlayer" &&
-             spec->name != "ScrCmd_FollowMonReleaseNextToPlayer" &&
-             spec->name != "ScrCmd_FirstAliveMonHasType" &&
-             spec->name != "ScrCmd_RockSmashItemCheck" &&
-             spec->name != "ScrCmd_TryHeadbuttEncounter" && spec->name != "ScrCmd_FlashAction" &&
-             spec->name != "ScrCmd_FlashEffect" && spec->name != "ScrCmd_GetTrcardStars" &&
-             spec->name != "ScrCmd_DebugWatch" && spec->name != "ScrCmd_NonNPCMsgVar" &&
-             spec->name != "ScrCmd_UpdateAvatarState" && spec->name != "ScrCmd_ItemIsTMOrHM" &&
-             spec->name != "ScrCmd_GetItemPocket" && spec->name != "ScrCmd_BufferItemName" &&
-             spec->name != "ScrCmd_BufferPocketName" && spec->name != "ScrCmd_BufferTMHMMoveName" &&
-             spec->name != "ScrCmd_BufferItemNameIndef" && spec->name != "ScrCmd_SetFlagVar" &&
-             spec->name != "ScrCmd_Capitalize" && spec->name != "ScrCmd_StrengthFlagAction" &&
-             spec->name != "ScrCmd_FollowMonGrowAndShrink" &&
-             spec->name != "ScrCmd_CheckEscortMode" && spec->name != "ScrCmd_EcruteakGymInit" &&
-             spec->name != "ScrCmd_CianwoodGymInit" && spec->name != "ScrCmd_VioletGymInit" &&
-             spec->name != "ScrCmd_AzaleaGymInit" && spec->name != "ScrCmd_BlackthornGymInit" &&
-             spec->name != "ScrCmd_EcruteakGymBindCandleToTrainer" &&
-             spec->name != "ScrCmd_EcruteakGymUnbindCandleFromTrainer" &&
-             spec->name != "ScrCmd_EcruteakGymExtinguishCandle" &&
-             spec->name != "ScrCmd_CianwoodGymTurnWinch" &&
-             spec->name != "ScrCmd_VioletGymElevator" && spec->name != "ScrCmd_AzaleaGymSpinarak" &&
-             spec->name != "ScrCmd_AzaleaGymSwitch" && spec->name != "ScrCmd_PartySelectUI" &&
-             spec->name != "ScrCmd_GiveLoanMon" && spec->name != "ScrCmd_ChoosePartyMonForTrade" &&
-             spec->name != "ScrCmd_UpdateMapPropAnimsFromFlag96B" &&
-             spec->name != "ScrCmd_UpdateDaycareMonObjects" &&
-             spec->name != "ScrCmd_LanceFlyAway" && spec->name != "ScrCmd_GiveTogepiEgg" &&
-             spec->name != "ScrCmd_KenyaCheckPartyOrMailbox" &&
-             spec->name != "ScrCmd_ScriptOverlayCmd" && spec->name != "ScrCmd_ShowSavingsBox" &&
-             spec->name != "ScrCmd_MystriStageGymmickInit" &&
-             spec->name != "ScrCmd_ShowPokemonPicWindow" && spec->name != "ScrCmd_MonHasRibbon" &&
-             spec->name != "ScrCmd_SetAvatarBits" && spec->name != "ScrCmd_FollowMonHopIntoBall" &&
-             spec->name != "ScrCmd_PartyCountNotEgg" && spec->name != "ScrCmd_PokeCenAnim" &&
-             spec->name != "ScrCmd_HealParty" && spec->name != "ScrCmd_LeaveOverworld" &&
-             spec->name != "ScrCmd_RestoreOverworld" && spec->name != "ScrCmd_Nop" &&
-             spec->name != "ScrCmd_Dummy" && spec->name != "ScrCmd_PartyHasPokerus" &&
-             spec->name != "ScrCmd_SetPhoneCallTrigger" && spec->name != "ScrCmd_WaitABPress" &&
-             spec->name != "ScrCmd_WildBattle" && spec->name != "ScrCmd_FatefulWildBattle" &&
-             spec->name != "ScrCmd_LatiCaughtCheck" &&
-             spec->name != "ScrCmd_GetStaticEncounterOutcome" &&
-             spec->name != "ScrCmd_StaticWildWonOrCaughtCheck" &&
-             spec->name != "ScrCmd_GetItemQuantity" && spec->name != "ScrCmd_ShowPointsBox" &&
-             spec->name != "ScrCmd_HidePointsBox" && spec->name != "ScrCmd_UpdatePointsBox" &&
-             spec->name != "ScrCmd_GetCoinAmount" && spec->name != "ScrCmd_GiveCoins" &&
-             spec->name != "ScrCmd_TakeCoins" && spec->name != "ScrCmd_TakeCoinsVar" &&
-             spec->name != "ScrCmd_CheckCoinsImmediate" && spec->name != "ScrCmd_CheckGiveCoins" &&
-             spec->name != "ScrCmd_CheckCoinsVar" && spec->name != "ScrCmd_ShowMoneyBox" &&
-             spec->name != "ScrCmd_GetPhoneBookRematch" &&
-             spec->name != "ScrCmd_CheckRegisteredPhoneNumber" &&
-             spec->name != "ScrCmd_HOFCredits" && spec->name != "ScrCmd_GetTrainerEyeType" &&
-             spec->name != "ScrCmd_GetEyeTrainerNum" &&
-             spec->name != "ScrCmd_BufferPlayerUnionAvatarClassName" &&
-             spec->name != "ScrCmd_GetTrainerNum" && spec->name != "ScrCmd_WhiteOut" &&
-             spec->name != "ScrCmd_OverworldWhiteOut" &&
-             spec->name != "ScrCmd_BufferUnionRoomAvatarChoices" &&
-             spec->name != "ScrCmd_GetDaycareState" && spec->name != "ScrCmd_GetPartySelection" &&
-             spec->name != "ScrCmd_EggHatchAnim" && spec->name != "ScrCmd_CheckDaycareEgg" &&
-             spec->name != "ScrCmd_PlayerHasSpecies" && spec->name != "ScrCmd_CountFossils" &&
-             spec->name != "ScrCmd_CreateRoamer" && spec->name != "ScrCmd_GiveRibbon" &&
-             spec->name != "ScrCmd_GetEVTotal" && spec->name != "ScrCmd_GetMonTypes" &&
-             spec->name != "ScrCmd_HallOfFameAnim" && spec->name != "ScrCmd_SpinObject" &&
-             spec->name != "ScrCmd_CheckEventKey" && spec->name != "ScrCmd_MultiBattle" &&
-             spec->name != "ScrCmd_FollowerPokeIsEventTrigger" &&
-             spec->name != "ScrCmd_PlayTrapEffect" &&
-             spec->name != "ScrCmd_GetKurtApricornQuantity" &&
-             spec->name != "ScrCmd_ShowLegendaryWing" &&
-             spec->name != "ScrCmd_SinjohSetChosenLegend" &&
-             spec->name != "ScrCmd_MultichoiceInitStdGmm" &&
-             spec->name != "ScrCmd_MultichoiceInit" && spec->name != "ScrCmd_MultichoiceItemAdd" &&
-             spec->name != "ScrCmd_MultichoiceExec" && spec->name != "ScrCmd_MenuInitStdGmm" &&
-             spec->name != "ScrCmd_MenuInit" && spec->name != "ScrCmd_MenuItemAdd" &&
-             spec->name != "ScrCmd_MenuExec" && spec->name != "ScrCmd_LoadPhoneDat" &&
-             spec->name != "ScrCmd_MakeObjectVisible" &&
-             spec->name != "ScrCmd_MakeObjectInvisible" && spec->name != "ScrCmd_ScreenShake" &&
-             spec->name != "ScrCmd_CountUnownLettersRegistered" &&
-             spec->name != "ScrCmd_CheckSeenAllLetterUnown" &&
-             spec->name != "ScrCmd_SetObjectFacingAndUpdateDraw" &&
-             spec->name != "ScrCmd_MsgFont3" && spec->name != "ScrCmd_PhotoAlbumIsFull" &&
-             spec->name != "ScrCmd_BufferItemNamePlural" && spec->name != "ScrCmd_AlphPuzzle" &&
-             spec->name != "ScrCmd_OpenAlphHiddenRoom" &&
-             spec->name != "ScrCmd_LaunchSafariAreaCustomizer" &&
-             spec->name != "ScrCmd_StartSafariDecoration" && spec->name != "ScrCmd_BufferInt" &&
-             spec->name != "ScrCmd_BufferIntEx" &&
-             spec->name != "ScrCmd_LaunchApricornBoxForJuice" &&
-             spec->name != "ScrCmd_GetApricornJuiceOffer" &&
-             spec->name != "ScrCmd_BufferSpeciesName" && spec->name != "ScrCmd_CasinoGame" &&
-             spec->name != "ScrCmd_CameronPhoto" && spec->name != "ScrCmd_GetStdMsgNaix" &&
-             spec->name != "ScrCmd_NonNPCMsgExtern" && spec->name != "ScrCmd_MsgBoxExtern" &&
-             spec->name != "ScrCmd_GetPhoneContactMsgIds" &&
-             spec->name != "ScrCmd_ClearPhoneRematchSeeking" &&
-             spec->name != "ScrCmd_GetPhoneContactRandomGiftBerry" &&
-             spec->name != "ScrCmd_GetPhoneContactGiftItem" &&
-             spec->name != "ScrCmd_RocketTrapBattle" &&
-             spec->name != "ScrCmd_CountAliveMonsAndPC" &&
-             spec->name != "ScrCmd_BankOrWalletIsFull" &&
-             spec->name != "ScrCmd_AddSpecialGameStat" &&
-             spec->name != "ScrCmd_MonHasRelearnableMoves" && spec->name != "ScrCmd_NopVar490" &&
-             spec->name != "ScrCmd_CountMonMoves" && spec->name != "ScrCmd_LoadNPCTrade" &&
-             spec->name != "ScrCmd_KenyaCheck" && spec->name != "ScrCmd_GetTotalApricornCount" &&
-             spec->name != "ScrCmd_ClosePokemonPicWindow" && spec->name != "ScrCmd_MonHasMove" &&
-             spec->name != "ScrCmd_SetOrCopyVar" && spec->name != "ScrCmd_SetObjectMovementType" &&
-             spec->name != "ScrCmd_CheckReturnLoanMon" && spec->name != "ScrCmd_StatJudge" &&
-             spec->name != "ScrCmd_SizeRecordCompare" && spec->name != "ScrCmd_SizeRecordUpdate" &&
-             spec->name != "ScrCmd_BankTransaction" && spec->name != "ScrCmd_UnownCircle" &&
-             spec->name != "ScrCmd_ChoosePartyMonForDayCare" &&
-             spec->name != "ScrCmd_NPCTradeExec" &&
-             spec->name != "ScrCmd_GetLearnForgetMoveResult" &&
-             spec->name != "ScrCmd_MoveRelearnerGetResult" && spec->name != "ScrCmd_SetMonMove" &&
-             spec->name != "ScrCmd_GetFossilMinimumAmount" &&
-             spec->name != "ScrCmd_GetHiddenPowerType" && spec->name != "ScrCmd_GetKurtBall" &&
-             spec->name != "ScrCmd_GetObjectMovementType" &&
-             spec->name != "ScrCmd_CheckTrainerFlag" && spec->name != "ScrCmd_EncounterMusic" &&
-             spec->name != "ScrCmd_SetTrainerFlag" && spec->name != "ScrCmd_ClearTrainerFlag" &&
-             spec->name != "ScrCmd_GetTrainerPathToPlayer" &&
-             spec->name != "ScrCmd_TrainerStepTowardsPlayer" &&
-             spec->name != "ScrCmd_TrainerMessage" && spec->name != "ScrCmd_GetTrainerMsgParams" &&
-             spec->name != "ScrCmd_GetRematchMsgParams" &&
-             spec->name != "ScrCmd_TrainerIsDoubleBattle" && spec->name != "ScrCmd_HideMoneyBox" &&
-             spec->name != "ScrCmd_AddMoney" && spec->name != "ScrCmd_SubMoneyImmediate" &&
-             spec->name != "ScrCmd_SubMoneyVar" && spec->name != "ScrCmd_HasEnoughMoneyImmediate" &&
-             spec->name != "ScrCmd_UpdateMoneyBox" && spec->name != "ScrCmd_SetDynamicWarp" &&
-             spec->name != "ScrCmd_DoorAnimationLoad" && spec->name != "ScrCmd_DoorAnimationWait" &&
-             spec->name != "ScrCmd_DoorAnimationUnload" &&
-             spec->name != "ScrCmd_DoorAnimationOpen" &&
-             spec->name != "ScrCmd_DoorAnimationClose" && spec->name != "ScrCmd_SafariZoneAction" &&
-             spec->name != "ScrCmd_CountPCEmptySpace" &&
-             spec->name != "ScrCmd_BufferSafariZoneObjectName" &&
-             spec->name != "ScrCmd_GetFacingSafariObject" &&
-             spec->name != "ScrCmd_RemoveSafariObject" &&
-             spec->name != "ScrCmd_CheckSafariObjectPlacement" &&
-             spec->name != "ScrCmd_AddWaitingIcon" && spec->name != "ScrCmd_RemoveWaitingIcon" &&
-             spec->name != "ScrCmd_NatDexFlagAction" &&
-             spec->name != "ScrCmd_CheckSafariZoneLinked" &&
-             spec->name != "ScrCmd_CheckSafariZoneChallengeCompleted" &&
-             spec->name != "ScrCmd_UpdateSafariZoneIGT" &&
-             spec->name != "ScrCmd_HasEnoughMoneyVar" && spec->name != "ScrCmd_MoveRelearnerInit" &&
-             spec->name != "ScrCmd_NPCTradeGetReqSpecies" &&
-             spec->name != "ScrCmd_LaunchApricornBoxForKurt" &&
-             spec->name != "ScrCmd_OpenLearnForgetMove" && spec->name != "ScrCmd_ReturnLoanMon" &&
-             spec->name != "ScrCmd_MonCanLearnHeadbuttFromTutor" &&
-             spec->name != "ScrCmd_HideSavingsBox" && spec->name != "ScrCmd_CheckBankBalance" &&
-             spec->name != "ScrCmd_BufferMoveName" && spec->name != "ScrCmd_MoveTutorInit" &&
-             spec->name != "ScrCmd_SetLastTalkedTrainerMovement" &&
-             spec->name != "ScrCmd_CreateCameraTarget" && spec->name != "ScrCmd_BufferMonSize" &&
-             spec->name != "ScrCmd_GetFossilPokemon" && spec->name != "ScrCmd_BufferTypeName" &&
-             !instruction.production_operation && !folded_compare && !folded_branch)) {
-            if (reachable[index]) {
-                unsupported.push_back({instruction.opcode, spec->name, instruction.offset});
-                ++unsupported_occurrences[instruction.opcode];
-            }
-        }
-    }
+    // Unsupported attribution is recomputed from the steps the emitter
+    // actually produced (below), never from a maintained supported list.
     std::sort(audio_sequences.begin(), audio_sequences.end());
     audio_sequences.erase(std::unique(audio_sequences.begin(), audio_sequences.end()),
                           audio_sequences.end());
@@ -1834,6 +1594,71 @@ compile_script_member_single(const SourceInventory& inventory,
             fraction.pop_back();
         return text + "." + fraction;
     };
+    const auto object_movement_type_name =
+        [](std::uint32_t selector) -> std::optional<std::string_view> {
+        static constexpr std::array<std::string_view, 57> movement_types{
+            "stationary",
+            "player",
+            "look_around",
+            "wander_around",
+            "wander_north_south",
+            "wander_west_east",
+            "look_north_west",
+            "look_north_east",
+            "look_south_west",
+            "look_south_east",
+            "look_north_south_west",
+            "look_north_south_east",
+            "look_north_west_east",
+            "look_south_west_east",
+            "look_north",
+            "look_south",
+            "look_west",
+            "look_east",
+            "rotate_counterclockwise",
+            "rotate_clockwise",
+            "walk_back_and_forth",
+            "walk_north_east_west_south",
+            "walk_east_west_south_north",
+            "walk_south_north_east_west",
+            "walk_west_south_north_east",
+            "walk_west_east_south_north",
+            "walk_north_west_east_south",
+            "walk_south_north_west_east",
+            "walk_east_south_north_west",
+            "walk_west_north_south_east",
+            "walk_north_south_east_west",
+            "walk_east_west_north_south",
+            "walk_south_east_west_north",
+            "walk_east_north_south_west",
+            "walk_north_south_west_east",
+            "walk_west_east_north_south",
+            "walk_south_west_east_north",
+            "walk_north_west_south_east",
+            "walk_south_east_north_west",
+            "walk_west_south_east_north",
+            "walk_east_north_west_south",
+            "walk_north_east_south_west",
+            "walk_south_west_north_east",
+            "walk_west_north_east_south",
+            "walk_east_south_west_north",
+            "look_north_south",
+            "look_west_east",
+            "null_slot",
+            "follow_player",
+            "vs_seeker_spin",
+            "follow_partner",
+            "disguise_snow",
+            "disguise_sand",
+            "disguise_rock",
+            "disguise_grass",
+            "follow_transition_a",
+            "follow_transition_b",
+        };
+        return selector < movement_types.size()
+                   ? std::optional<std::string_view>{movement_types[selector]}
+                   : std::nullopt;
+    };
     const auto is_var_operand = [](std::uint32_t value) {
         return (value >= 0x4000U && value < 0x4400U) || (value >= 0x8000U && value < 0x8100U);
     };
@@ -1841,6 +1666,17 @@ compile_script_member_single(const SourceInventory& inventory,
         return ", provenance = { offsets = { [1] = " + std::to_string(ins.offset) +
                " }, opcodes = { [1] = " + std::to_string(ins.opcode) + " } }";
     };
+    // Opcodes with no semantic lowering yet: they emit an unsupported step
+    // instead of failing the member. Every other opcode without a
+    // lowering arm fails the job. (76 opcodes)
+    static constexpr std::array<std::uint32_t, 76> deferred_opcodes{
+        23U,  24U,  25U,  47U,  242U, 247U, 251U, 256U, 260U, 264U, 288U, 289U, 312U,
+        336U, 337U, 361U, 365U, 366U, 367U, 371U, 372U, 373U, 384U, 385U, 387U, 399U,
+        402U, 441U, 442U, 443U, 457U, 458U, 471U, 476U, 478U, 479U, 482U, 489U, 492U,
+        493U, 494U, 496U, 498U, 499U, 503U, 504U, 505U, 506U, 518U, 530U, 534U, 535U,
+        538U, 540U, 542U, 552U, 558U, 571U, 581U, 623U, 624U, 625U, 626U, 658U, 681U,
+        736U, 797U, 811U, 812U, 813U, 815U, 821U, 825U, 834U, 835U, 841U};
+    std::vector<bool> emitted_unsupported(instructions.size(), false);
     for (std::size_t instruction_index = 0; instruction_index < instructions.size();
          ++instruction_index) {
         const ScriptInstruction& instruction = instructions[instruction_index];
@@ -2450,6 +2286,7 @@ compile_script_member_single(const SourceInventory& inventory,
                 variable_shaped(instruction.operands[1]) ||
                 variable_shaped(instruction.operands[2]) ||
                 variable_shaped(instruction.operands[3])) {
+                emitted_unsupported[instruction_index] = true;
                 bundle += "        { op = \"unsupported\", command = 561, arguments = {";
                 for (std::size_t operand = 0; operand < instruction.operands.size(); ++operand)
                     bundle += " [" + std::to_string(operand + 1U) +
@@ -2669,7 +2506,9 @@ compile_script_member_single(const SourceInventory& inventory,
         } else if (!force_unsupported &&
                    (spec->name == "ScrCmd_BufferInt" || spec->name == "ScrCmd_BufferSpeciesName" ||
                     spec->name == "ScrCmd_BufferItemNamePlural") &&
-                   instruction.operands.size() == 2U) {
+                   instruction.operands.size() >= 2U &&
+                   (spec->name == "ScrCmd_BufferSpeciesName" ||
+                    instruction.operands.size() == 2U)) {
             auto value = variable_reference(instruction.operands[1]);
             if (!value)
                 return Result<std::pair<ScriptMemberResult, std::string>>::failure(value.error());
@@ -2789,7 +2628,7 @@ compile_script_member_single(const SourceInventory& inventory,
             bundle +=
                 "        { op = \"choose_starter\"" + provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_NicknameInput" &&
-                   instruction.operands.size() == 2U && instruction.operands.front() != 255U) {
+                   instruction.operands.size() == 2U) {
             auto slot = variable_reference(instruction.operands[0]);
             auto result_ref = variable_reference(instruction.operands[1]);
             if (!slot || !result_ref)
@@ -2960,9 +2799,11 @@ compile_script_member_single(const SourceInventory& inventory,
                       std::to_string(instruction.operands.front()) +
                       provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_TempBGM" &&
-                   instruction.operands.size() == 1U) {
-            bundle += "        { op = \"temporary_music\", music = " +
-                      std::to_string(instruction.operands.front()) +
+                   instruction.operands.size() == 1U && instruction.audio_sequence) {
+            const auto music = lua_string_literal(*instruction.audio_sequence);
+            if (!music)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(music.error());
+            bundle += "        { op = \"temporary_music\", music = " + music.value() +
                       provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_RestartCurrentScript") {
             bundle += "        { op = \"signal_caller\"" + provenance_suffix(instruction) + " },\n";
@@ -3536,9 +3377,11 @@ compile_script_member_single(const SourceInventory& inventory,
         } else if (!force_unsupported && spec->name == "ScrCmd_SetPhoneCallTrigger" &&
                    instruction.operands.size() == 2U && instruction.operands[0] <= 255U &&
                    instruction.operands[1] <= 255U) {
+            // The second byte is the ring-soon hurry, never an on/off
+            // switch: this opcode always sets the trigger.
             bundle += "        { op = \"pokegear_set_trigger\", trigger = \"gear.trigger." +
-                      std::to_string(instruction.operands[0]) +
-                      "\", active = " + (instruction.operands[1] != 0U ? "true" : "false") +
+                      std::to_string(instruction.operands[0]) + "\", active = true, ringSoon = " +
+                      std::string(instruction.operands[1] != 0U ? "true" : "false") +
                       provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_WaitABPress") {
             bundle += "        { op = \"wait_input\", buttons = { [1] = \"a\", [2] = \"b\" }" +
@@ -4048,74 +3891,16 @@ compile_script_member_single(const SourceInventory& inventory,
                       ", value = " + value.value() + provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_SetObjectMovementType" &&
                    instruction.operands.size() == 2U) {
-            static constexpr std::array<std::string_view, 57> movement_types{
-                "stationary",
-                "player",
-                "look_around",
-                "wander_around",
-                "wander_north_south",
-                "wander_west_east",
-                "look_north_west",
-                "look_north_east",
-                "look_south_west",
-                "look_south_east",
-                "look_north_south_west",
-                "look_north_south_east",
-                "look_north_west_east",
-                "look_south_west_east",
-                "look_north",
-                "look_south",
-                "look_west",
-                "look_east",
-                "rotate_counterclockwise",
-                "rotate_clockwise",
-                "walk_back_and_forth",
-                "walk_north_east_west_south",
-                "walk_east_west_south_north",
-                "walk_south_north_east_west",
-                "walk_west_south_north_east",
-                "walk_west_east_south_north",
-                "walk_north_west_east_south",
-                "walk_south_north_west_east",
-                "walk_east_south_north_west",
-                "walk_west_north_south_east",
-                "walk_north_south_east_west",
-                "walk_east_west_north_south",
-                "walk_south_east_west_north",
-                "walk_east_north_south_west",
-                "walk_north_south_west_east",
-                "walk_west_east_north_south",
-                "walk_south_west_east_north",
-                "walk_north_west_south_east",
-                "walk_south_east_north_west",
-                "walk_west_south_east_north",
-                "walk_east_north_west_south",
-                "walk_north_east_south_west",
-                "walk_south_west_north_east",
-                "walk_west_north_east_south",
-                "walk_east_south_west_north",
-                "look_north_south",
-                "look_west_east",
-                "null_slot",
-                "follow_player",
-                "vs_seeker_spin",
-                "follow_partner",
-                "disguise_snow",
-                "disguise_sand",
-                "disguise_rock",
-                "disguise_grass",
-                "follow_transition_a",
-                "follow_transition_b",
-            };
-            if (instruction.operands[1] >= movement_types.size())
+            const auto movement_type = object_movement_type_name(instruction.operands[1]);
+            if (!movement_type)
                 return Result<std::pair<ScriptMemberResult, std::string>>::failure(
                     invalid("script-member object movement selector is invalid"));
             auto actor = actor_reference(instruction.operands[0]);
             if (!actor)
                 return Result<std::pair<ScriptMemberResult, std::string>>::failure(actor.error());
             bundle += "        { op = \"set_object_movement_type\", actor = " + actor.value() +
-                      ", movementType = \"" + std::string(movement_types[instruction.operands[1]]) +
-                      "\"" + provenance_suffix(instruction) + " },\n";
+                      ", movementType = \"" + std::string(*movement_type) + "\"" +
+                      provenance_suffix(instruction) + " },\n";
         } else if (!force_unsupported && spec->name == "ScrCmd_CheckReturnLoanMon" &&
                    instruction.operands.size() == 3U) {
             auto slot = variable_reference(instruction.operands[1]);
@@ -4621,14 +4406,1180 @@ compile_script_member_single(const SourceInventory& inventory,
             bundle += "        { op = \"buffer_type_name\", buffer = " +
                       std::to_string(instruction.operands[0]) + ", type = " + type_ref.value() +
                       provenance_suffix(instruction) + " },\n";
-        } else if (!force_unsupported && instruction.production_operation) {
-            const auto name = lua_string_literal(*instruction.production_operation);
-            if (!name)
-                return Result<std::pair<ScriptMemberResult, std::string>>::failure(name.error());
-            bundle += "        { op = " + name.value() +
-                      ", provenance = { offsets = { [1] = " + std::to_string(instruction.offset) +
-                      " }, opcodes = { [1] = " + std::to_string(instruction.opcode) + " } } },\n";
+        } else if (!force_unsupported && (spec->name == "ScrCmd_LegendCutsceneClearBellAnimBegin" ||
+                                          spec->name == "ScrCmd_LegendCutsceneClearBellAnimEnd")) {
+            bundle += std::string("        { op = \"") +
+                      (spec->name == "ScrCmd_LegendCutsceneClearBellAnimBegin"
+                           ? "legend_cutscene_bell_begin"
+                           : "legend_cutscene_bell_end") +
+                      "\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_ClearFlagVar" &&
+                   instruction.operands.size() == 1U) {
+            auto flag = variable_reference(instruction.operands.front());
+            if (!flag)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(flag.error());
+            bundle += "        { op = \"clear_flag\", flag = " + flag.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckFlagVar" &&
+                   instruction.operands.size() == 2U) {
+            auto flag = variable_reference(instruction.operands[0]);
+            auto variable = variable_reference(instruction.operands[1]);
+            if (!flag || !variable)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !flag ? flag.error() : variable.error());
+            bundle += "        { op = \"set_var\", variable = " + variable.value() +
+                      ", value = { value = \"flag_value\", flag = " + flag.value() + " }" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetPlayerGender" &&
+                   instruction.operands.size() == 1U) {
+            auto variable = variable_reference(instruction.operands.front());
+            if (!variable)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    variable.error());
+            bundle += "        { op = \"set_var\", variable = " + variable.value() +
+                      ", value = { value = \"player_gender_value\" }" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GiveBadge" &&
+                   !instruction.operands.empty()) {
+            if (instruction.operands.front() >= operation.badge_keys.size())
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    invalid("script-member badge index is invalid"));
+            auto badge = lua_string_literal(operation.badge_keys[instruction.operands.front()]);
+            if (!badge)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(badge.error());
+            bundle += "        { op = \"award_badge\", badge = " + badge.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_HoldMsg") {
+            bundle += "        { op = \"hold_message\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_YesNo" &&
+                   !instruction.operands.empty()) {
+            auto result_ref = variable_reference(instruction.operands.front());
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"ask_yes_no\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_RegisterGearNumber" &&
+                   instruction.operands.size() == 1U) {
+            auto contact = variable_reference(instruction.operands.front());
+            if (!contact)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(contact.error());
+            bundle +=
+                "        { op = \"pokegear_update\", kind = \"register_contact\", contact = " +
+                contact.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_ReopenStartMenuOnEnd") {
+            bundle +=
+                "        { op = \"request_start_menu\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GiveMon" &&
+                   instruction.operands.size() >= 6U) {
+            auto species = variable_reference(instruction.operands[0]);
+            auto level = variable_reference(instruction.operands[1]);
+            auto held_item = variable_reference(instruction.operands[2]);
+            auto form = variable_reference(instruction.operands[3]);
+            auto result_ref = variable_reference(instruction.operands[5]);
+            if (!species || !level || !held_item || !form || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !species     ? species.error()
+                    : !level     ? level.error()
+                    : !held_item ? held_item.error()
+                    : !form      ? form.error()
+                                 : result_ref.error());
+            bundle += "        { op = \"give_mon\", species = " + species.value() +
+                      ", level = " + level.value() + ", heldItem = " + held_item.value() +
+                      ", form = " + form.value();
+            if (instruction.operands[4] != 0U && instruction.operands[4] != 0xffffU) {
+                auto ability = variable_reference(instruction.operands[4]);
+                if (!ability)
+                    return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                        ability.error());
+                bundle += ", ability = " + ability.value();
+            }
+            bundle += ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetStarterChoice" &&
+                   instruction.operands.size() == 1U) {
+            auto destination = variable_reference(instruction.operands.front());
+            if (!destination)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    destination.error());
+            bundle += "        { op = \"copy_var\", destination = " + destination.value() +
+                      ", source = \"VAR_PLAYER_STARTER\"" + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MonGetGender" &&
+                   instruction.operands.size() == 2U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!slot || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot ? slot.error() : result_ref.error());
+            bundle += "        { op = \"party_mon_gender\", slot = " + slot.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CountAliveMons" &&
+                   instruction.operands.size() == 2U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            auto exclude_slot = variable_reference(instruction.operands[1]);
+            if (!result_ref || !exclude_slot)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !result_ref ? result_ref.error() : exclude_slot.error());
+            bundle += "        { op = \"count_alive_mons\", result = " + result_ref.value() +
+                      ", excludeSlot = " + exclude_slot.value() + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MonAddFriendship" &&
+                   instruction.operands.size() == 2U) {
+            auto amount = variable_reference(instruction.operands[0]);
+            auto slot = variable_reference(instruction.operands[1]);
+            if (!amount || !slot)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !amount ? amount.error() : slot.error());
+            bundle += "        { op = \"mon_add_friendship\", amount = " + amount.value() +
+                      ", slot = " + slot.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MonGetMove" &&
+                   instruction.operands.size() == 3U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            auto slot = variable_reference(instruction.operands[1]);
+            auto move_slot = variable_reference(instruction.operands[2]);
+            if (!result_ref || !slot || !move_slot)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !result_ref ? result_ref.error()
+                    : !slot     ? slot.error()
+                                : move_slot.error());
+            bundle += "        { op = \"mon_get_move\", result = " + result_ref.value() +
+                      ", slot = " + slot.value() + ", moveSlot = " + move_slot.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PartyLegalCheck" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands.front());
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"party_legal_check\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetPartyMonForm" &&
+                   instruction.operands.size() == 2U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!slot || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot ? slot.error() : result_ref.error());
+            bundle += "        { op = \"party_mon_form\", slot = " + slot.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MovePerson" &&
+                   instruction.operands.size() == 3U) {
+            auto actor = actor_reference(instruction.operands[0]);
+            auto field_x = variable_reference(instruction.operands[1]);
+            auto field_z = variable_reference(instruction.operands[2]);
+            if (!actor || !field_x || !field_z)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !actor     ? actor.error()
+                    : !field_x ? field_x.error()
+                               : field_z.error());
+            bundle += "        { op = \"set_object_position\", actor = " + actor.value() +
+                      ", fieldX = " + field_x.value() + ", fieldZ = " + field_z.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetObjectFacing" &&
+                   instruction.operands.size() == 2U) {
+            auto actor = actor_reference(instruction.operands[0]);
+            auto direction = direction_reference(instruction.operands[1]);
+            if (!actor || !direction)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !actor ? actor.error() : direction.error());
+            bundle += "        { op = \"set_object_default_facing\", actor = " + actor.value() +
+                      ", direction = " + direction.value() + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_WaitButtonOrDelay" &&
+                   instruction.operands.size() == 1U) {
+            bundle += "        { op = \"wait_input_or_ticks\", ticks = " +
+                      std::to_string(instruction.operands.front()) +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_OpenBallCapsuleEditor") {
+            bundle += "        { op = \"pc_capsules\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_OpenPCBox" &&
+                   instruction.operands.size() == 1U) {
+            auto mode = variable_reference(instruction.operands.front());
+            if (!mode)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(mode.error());
+            bundle += "        { op = \"pc_open\", app = \"storage\", mode = " + mode.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_OpenHallOfFameShowcase") {
+            bundle += "        { op = \"pc_hof_open\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_OpenMailbox") {
+            bundle += "        { op = \"pc_open\", app = \"mailbox\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CountMailboxMessages" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands.front());
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle +=
+                "        { op = \"pc_count\", kind = \"mailbox\", result = " + result_ref.value() +
+                provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CountSavedPhotos" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands.front());
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle +=
+                "        { op = \"pc_count\", kind = \"photos\", result = " + result_ref.value() +
+                provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_OpenPhotoAlbum") {
+            bundle += "        { op = \"pc_open\", app = \"photoAlbum\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckHallOfFameSaveInvalid" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands.front());
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"pc_hof_status\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetSpecialSpawnWarp" &&
+                   instruction.operands.size() == 3U) {
+            auto map = variable_reference(instruction.operands[0]);
+            auto field_x = variable_reference(instruction.operands[1]);
+            auto field_z = variable_reference(instruction.operands[2]);
+            if (!map || !field_x || !field_z)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !map       ? map.error()
+                    : !field_x ? field_x.error()
+                               : field_z.error());
+            bundle += "        { op = \"set_special_spawn\", map = " + map.value() +
+                      ", fieldX = " + field_x.value() + ", fieldZ = " + field_z.value() +
+                      ", warpId = -1, direction = \"south\"" + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetSavedBottomScreenApp" &&
+                   instruction.operands.size() == 1U &&
+                   (instruction.operands.front() == 0U || instruction.operands.front() == 3U)) {
+            bundle += std::string("        { op = \"set_saved_auxiliary_ui_visible\", visible = ") +
+                      (instruction.operands.front() == 0U ? "true" : "false") +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GiveSpikyEarPichu") {
+            bundle += "        { op = \"give_spiky_ear_pichu\"" + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PartyCheckForDouble" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"party_can_double_battle\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetCurrentHour" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"field_clock_hour\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetCurrentMapId" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"current_map_id\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetDynamicWarpFloorNo" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"get_dynamic_warp_floor\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_NameRival" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"rival_naming\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckPokedex" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"has_pokedex\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckRunningShoes" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"check_running_shoes\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GiveAthletePoints" &&
+                   instruction.operands.size() == 1U) {
+            auto amount = variable_reference(instruction.operands.front());
+            if (!amount)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(amount.error());
+            bundle += "        { op = \"athlete_points_change\", action = \"give\", amount = " +
+                      amount.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_TakeAthletePoints" &&
+                   instruction.operands.size() == 1U) {
+            auto amount = variable_reference(instruction.operands.front());
+            if (!amount)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(amount.error());
+            bundle += "        { op = \"athlete_points_change\", action = \"take\", amount = " +
+                      amount.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckAthletePoints" &&
+                   instruction.operands.size() == 2U) {
+            auto amount = variable_reference(instruction.operands[1]);
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!amount || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !amount ? amount.error() : result_ref.error());
+            bundle += "        { op = \"athlete_points_check\", amount = " + amount.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GiveBattlePoints" &&
+                   instruction.operands.size() == 1U) {
+            auto amount = variable_reference(instruction.operands.front());
+            if (!amount)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(amount.error());
+            bundle += "        { op = \"battle_points_change\", action = \"give\", amount = " +
+                      amount.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_TakeBattlePoints" &&
+                   instruction.operands.size() == 1U) {
+            auto amount = variable_reference(instruction.operands.front());
+            if (!amount)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(amount.error());
+            bundle += "        { op = \"battle_points_change\", action = \"take\", amount = " +
+                      amount.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckBattlePoints" &&
+                   instruction.operands.size() == 2U) {
+            auto amount = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!amount || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !amount ? amount.error() : result_ref.error());
+            bundle += "        { op = \"battle_points_check\", amount = " + amount.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GiveEgg" &&
+                   instruction.operands.size() == 2U) {
+            auto species = variable_reference(instruction.operands[0]);
+            auto location_offset = variable_reference(instruction.operands[1]);
+            if (!species || !location_offset)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !species ? species.error() : location_offset.error());
+            bundle += "        { op = \"give_egg\", species = " + species.value() +
+                      ", locationOffset = " + location_offset.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetPartySlotWithFatefulEncounter" &&
+                   instruction.operands.size() == 2U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            auto species = variable_reference(instruction.operands[1]);
+            if (!result_ref || !species)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !result_ref ? result_ref.error() : species.error());
+            bundle += "        { op = \"party_slot_with_fateful_encounter\", result = " +
+                      result_ref.value() + ", species = " + species.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MonAddContestValue" &&
+                   instruction.operands.size() == 3U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto contest_type = variable_reference(instruction.operands[1]);
+            auto amount = variable_reference(instruction.operands[2]);
+            if (!slot || !contest_type || !amount)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot           ? slot.error()
+                    : !contest_type ? contest_type.error()
+                                    : amount.error());
+            bundle += "        { op = \"mon_add_contest_value\", slot = " + slot.value() +
+                      ", contestType = " + contest_type.value() + ", amount = " + amount.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_UpdateRotomForm" &&
+                   instruction.operands.size() == 4U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto default_move_slot = variable_reference(instruction.operands[1]);
+            auto unused = variable_reference(instruction.operands[2]);
+            auto form = variable_reference(instruction.operands[3]);
+            if (!slot || !default_move_slot || !unused || !form)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot                ? slot.error()
+                    : !default_move_slot ? default_move_slot.error()
+                    : !unused            ? unused.error()
+                                         : form.error());
+            bundle += "        { op = \"update_rotom_form\", slot = " + slot.value() +
+                      ", defaultMoveSlot = " + default_move_slot.value() +
+                      ", unused = " + unused.value() + ", form = " + form.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_ShowTrainerHouseIntroMessage" &&
+                   instruction.operands.size() == 1U) {
+            auto index = variable_reference(instruction.operands[0]);
+            if (!index)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(index.error());
+            bundle += "        { op = \"trainer_house_intro_message\", index = " + index.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetPhoneCall" &&
+                   instruction.operands.size() == 3U) {
+            auto contact = variable_reference(instruction.operands[0]);
+            auto scripted_call = variable_reference(instruction.operands[1]);
+            auto call_script_i_d = variable_reference(instruction.operands[2]);
+            if (!contact || !scripted_call || !call_script_i_d)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !contact         ? contact.error()
+                    : !scripted_call ? scripted_call.error()
+                                     : call_script_i_d.error());
+            bundle += "        { op = \"phone_set_call\", contact = " + contact.value() +
+                      ", scriptedCall = " + scripted_call.value() +
+                      ", callScriptID = " + call_script_i_d.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_RunPhoneCall") {
+            bundle +=
+                "        { op = \"phone_run_call\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetPokeathlonStat" &&
+                   instruction.operands.size() == 2U) {
+            auto stat = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!stat || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !stat ? stat.error() : result_ref.error());
+            bundle += "        { op = \"pokeathlon_stat\", stat = " + stat.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_DaycareSanitizeMon" &&
+                   instruction.operands.size() == 2U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!slot || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot ? slot.error() : result_ref.error());
+            bundle += "        { op = \"daycare_sanitize_mon\", slot = " + slot.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_NPCTradeEnd") {
+            bundle += "        { op = \"npc_trade_end\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_FollowMonMoveToPlayer") {
+            bundle += "        { op = \"follower_move_to_player\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_RemoveCameraTarget") {
+            bundle +=
+                "        { op = \"camera_focus_clear\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_ProcessSoundplate") {
+            bundle +=
+                "        { op = \"process_soundplate\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_LoadEventSoundEffects") {
+            bundle += "        { op = \"load_event_sound_effects\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CelebiTimeTravel") {
+            bundle +=
+                "        { op = \"celebi_time_travel\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SinjohFreezeAllModels") {
+            bundle +=
+                "        { op = \"gym_sinjoh_freeze\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_LighthouseLightUp") {
+            bundle +=
+                "        { op = \"lighthouse_light_up\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_TownMap") {
+            bundle += "        { op = \"pokegear_open\", mode = \"townMap\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PlayerOnBikeSet" &&
+                   instruction.operands.size() == 1U) {
+            bundle += "        { op = \"player_on_bike_set\", riding = " +
+                      std::string(instruction.operands.front() == 1U ? "true" : "false") +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetBikeStateLock" &&
+                   instruction.operands.size() == 1U) {
+            bundle += "        { op = \"bike_state_lock\", locked = " +
+                      std::string(instruction.operands.front() == 1U ? "true" : "false") +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetSpawn" &&
+                   instruction.operands.size() == 1U) {
+            bundle +=
+                "        { op = \"set_spawn\", spawn = " + std::to_string(instruction.operands[0]) +
+                provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_ElevatorAnim" &&
+                   instruction.operands.size() == 2U) {
+            auto direction = variable_reference(instruction.operands[0]);
+            auto length = variable_reference(instruction.operands[1]);
+            if (!direction || !length)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !direction ? direction.error() : length.error());
+            bundle += "        { op = \"elevator_anim\", direction = " + direction.value() +
+                      ", length = " + length.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MoveWarp" &&
+                   instruction.operands.size() == 3U) {
+            auto warp_id = variable_reference(instruction.operands[0]);
+            auto field_x = variable_reference(instruction.operands[1]);
+            auto field_z = variable_reference(instruction.operands[2]);
+            if (!warp_id || !field_x || !field_z)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !warp_id   ? warp_id.error()
+                    : !field_x ? field_x.error()
+                               : field_z.error());
+            bundle += "        { op = \"move_warp_event\", warpId = " + warp_id.value() +
+                      ", fieldX = " + field_x.value() + ", fieldZ = " + field_z.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetMoveSelection" &&
+                   instruction.operands.size() == 2U) {
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"get_move_selection\", mode = " +
+                      std::to_string(instruction.operands[0]) + ", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PokemonSummaryScreen" &&
+                   instruction.operands.size() == 3U) {
+            auto slot = variable_reference(instruction.operands[1]);
+            auto move_to_learn = variable_reference(instruction.operands[2]);
+            if (!slot || !move_to_learn)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot ? slot.error() : move_to_learn.error());
+            bundle += "        { op = \"pokemon_summary_screen\", mode = " +
+                      std::to_string(instruction.operands[0]) + ", slot = " + slot.value() +
+                      ", moveToLearn = " + move_to_learn.value() + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetTutorMoveListPageCount" &&
+                   instruction.operands.size() == 3U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto tutor_npc = variable_reference(instruction.operands[1]);
+            auto result_ref = variable_reference(instruction.operands[2]);
+            if (!slot || !tutor_npc || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot        ? slot.error()
+                    : !tutor_npc ? tutor_npc.error()
+                                 : result_ref.error());
+            bundle += "        { op = \"tutor_move_page_count\", slot = " + slot.value() +
+                      ", tutorNpc = " + tutor_npc.value() + ", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MoveTutorChooseMove" &&
+                   instruction.operands.size() == 4U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto tutor_npc = variable_reference(instruction.operands[1]);
+            auto page = variable_reference(instruction.operands[2]);
+            auto result_ref = variable_reference(instruction.operands[3]);
+            if (!slot || !tutor_npc || !page || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot        ? slot.error()
+                    : !tutor_npc ? tutor_npc.error()
+                    : !page      ? page.error()
+                                 : result_ref.error());
+            bundle += "        { op = \"tutor_choose_move\", slot = " + slot.value() +
+                      ", tutorNpc = " + tutor_npc.value() + ", page = " + page.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_TutorMoveTeachInSlot" &&
+                   instruction.operands.size() == 3U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto move_slot = variable_reference(instruction.operands[1]);
+            auto move = variable_reference(instruction.operands[2]);
+            if (!slot || !move_slot || !move)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot        ? slot.error()
+                    : !move_slot ? move_slot.error()
+                                 : move.error());
+            bundle += "        { op = \"tutor_move_teach\", slot = " + slot.value() +
+                      ", moveSlot = " + move_slot.value() + ", move = " + move.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_VermilionGymInit") {
+            bundle += "        { op = \"gym_init\", kind = \"vermilion\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_FuchsiaGymInit") {
+            bundle += "        { op = \"gym_init\", kind = \"fuchsia\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_ViridianGymInit") {
+            bundle += "        { op = \"gym_init\", kind = \"viridian\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_VermilionGymLockAction" &&
+                   instruction.operands.size() == 2U) {
+            if (instruction.operands[0] > 255U || instruction.operands[1] > 255U)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    invalid("script-member vermilion lock selector must be a byte"));
+            bundle += "        { op = \"gym_vermilion_lock\", lockno = " +
+                      std::to_string(instruction.operands[0]) +
+                      ", relock = " + std::to_string(instruction.operands[1]) +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_VermilionGymCanCheck" &&
+                   instruction.operands.size() == 2U) {
+            if (instruction.operands[0] > 255U)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    invalid("script-member vermilion can selector must be a byte"));
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"gym_vermilion_can_check\", canId = " +
+                      std::to_string(instruction.operands[0]) + ", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_ResampleVermilionGymCans") {
+            bundle += "        { op = \"gym_vermilion_resample\"" + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetFollowMonInhibitState" &&
+                   instruction.operands.size() == 1U) {
+            if (instruction.operands.front() > 255U)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    invalid("script-member follow-mon inhibit selector must be a byte"));
+            bundle += "        { op = \"follower_set_inhibited\", inhibited = " +
+                      std::to_string(instruction.operands.front()) +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetFlag99A") {
+            bundle += "        { op = \"set_flag\", flag = \"FLAG_UNK_99A\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PCPropLoadAnimation") {
+            bundle += "        { op = \"pc_terminal_effect\", action = \"start\", prop = "
+                      "\"pc_terminal\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PCPropPowerOn") {
+            bundle +=
+                "        { op = \"pc_terminal_effect\", action = \"on\", prop = \"pc_terminal\"" +
+                provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PCPropPowerOff") {
+            bundle +=
+                "        { op = \"pc_terminal_effect\", action = \"off\", prop = \"pc_terminal\"" +
+                provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_Waterfall" &&
+                   instruction.operands.size() == 1U) {
+            auto slot = variable_reference(instruction.operands.front());
+            if (!slot)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(slot.error());
+            bundle += "        { op = \"field_move\", source = \"explicit\", move = \"waterfall\", "
+                      "slot = " +
+                      slot.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_Whirlpool" &&
+                   instruction.operands.size() == 1U) {
+            auto slot = variable_reference(instruction.operands.front());
+            if (!slot)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(slot.error());
+            bundle += "        { op = \"field_move\", source = \"explicit\", move = \"whirlpool\", "
+                      "slot = " +
+                      slot.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_AdjustPokeathlonStat11" &&
+                   instruction.operands.size() == 2U) {
+            auto amount = variable_reference(instruction.operands[1]);
+            if (!amount)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(amount.error());
+            bundle += "        { op = \"pokeathlon_adjust_fan_count\", subtract = " +
+                      std::string(instruction.operands[0] != 0U ? "true" : "false") +
+                      ", amount = " + amount.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferTrainerClassName" &&
+                   instruction.operands.size() == 2U) {
+            auto value = variable_reference(instruction.operands[1]);
+            if (!value)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(value.error());
+            bundle += "        { op = \"buffer_text\", slot = " +
+                      std::to_string(instruction.operands[0]) +
+                      ", value = { text = \"trainer_class_name\", value = " + value.value() + " }" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferStarterSpeciesName" &&
+                   instruction.operands.size() >= 1U) {
+            bundle += "        { op = \"buffer_text\", slot = " +
+                      std::to_string(instruction.operands[0]) +
+                      ", value = { text = \"starter_species_name\" }" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferMapSecName" &&
+                   instruction.operands.size() == 2U) {
+            bundle += "        { op = \"buffer_text\", slot = " +
+                      std::to_string(instruction.operands[0]) +
+                      ", value = { text = \"map_name\", value = " +
+                      std::to_string(instruction.operands[1]) + " }" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferPokeathlonCourseName" &&
+                   instruction.operands.size() == 2U) {
+            auto value = variable_reference(instruction.operands[1]);
+            if (!value)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(value.error());
+            bundle += "        { op = \"buffer_text\", slot = " +
+                      std::to_string(instruction.operands[0]) +
+                      ", value = { text = \"pokeathlon_course_name\", value = " + value.value() +
+                      " }" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferDeptStoreFloorNo" &&
+                   instruction.operands.size() == 2U) {
+            bundle += "        { op = \"buffer_text\", slot = " +
+                      std::to_string(instruction.operands[0]) +
+                      ", value = { text = \"dept_store_floor_no\", floor = " +
+                      std::to_string(instruction.operands[1]) + " }" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MartBuy") {
+            bundle += "        { op = \"mart_open\", kind = \"standard\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PokeathlonDailyMart") {
+            bundle += "        { op = \"mart_open\", kind = \"athlete\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MartSell") {
+            bundle += "        { op = \"mart_open\", kind = \"sell\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SpecialMartBuy" &&
+                   instruction.operands.size() == 1U) {
+            auto selector = variable_reference(instruction.operands.front());
+            if (!selector)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    selector.error());
+            bundle +=
+                "        { op = \"mart_open\", kind = \"special\", selector = " + selector.value() +
+                provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_DecorationMart" &&
+                   instruction.operands.size() == 1U) {
+            auto selector = variable_reference(instruction.operands.front());
+            if (!selector)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    selector.error());
+            bundle += "        { op = \"mart_open\", kind = \"decoration\", selector = " +
+                      selector.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SealMart" &&
+                   instruction.operands.size() == 1U) {
+            auto selector = variable_reference(instruction.operands.front());
+            if (!selector)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    selector.error());
+            bundle +=
+                "        { op = \"mart_open\", kind = \"seal\", selector = " + selector.value() +
+                provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_RegisterPokegearCard" &&
+                   instruction.operands.size() == 1U) {
+            static constexpr std::array<std::string_view, 3> cards{"phone", "map", "radio"};
+            if (instruction.operands.front() >= cards.size())
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    invalid("script-member pokegear card selector is invalid"));
+            bundle += "        { op = \"pokegear_register_card\", card = \"" +
+                      std::string(cards[instruction.operands.front()]) + "\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_RadioMusicIsPlaying" &&
+                   instruction.operands.size() == 2U) {
+            if (instruction.operands[0] != 5U)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    invalid("script-member radio music effect code is unknown"));
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"radio_music_query\", effect = \"pokeflute\", result = " +
+                      result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MysteryGift" &&
+                   !instruction.operands.empty() &&
+                   (instruction.operands.front() == 0U || instruction.operands.front() == 7U)) {
+            bundle += "        { op = \"noop\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MysteryGift" &&
+                   instruction.operands.size() >= 2U && instruction.operands.front() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"mystery_gift_has_gift\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BugContestAction" &&
+                   instruction.operands.size() == 2U) {
+            auto weekday = variable_reference(instruction.operands[1]);
+            if (!weekday)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(weekday.error());
+            bundle += "        { op = \"bug_contest_action\", action = " +
+                      std::to_string(instruction.operands[0]) + ", weekday = " + weekday.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferBugContestWinner" &&
+                   instruction.operands.size() == 1U) {
+            bundle += "        { op = \"bug_contest_winner_buffer\", rank = " +
+                      std::to_string(instruction.operands[0]) + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_JudgeBugContest" &&
+                   instruction.operands.size() == 3U) {
+            auto placement = variable_reference(instruction.operands[0]);
+            auto prize = variable_reference(instruction.operands[1]);
+            auto species = variable_reference(instruction.operands[2]);
+            if (!placement || !prize || !species)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !placement ? placement.error()
+                    : !prize   ? prize.error()
+                               : species.error());
+            bundle += "        { op = \"bug_contest_judge\", placement = " + placement.value() +
+                      ", prize = " + prize.value() + ", species = " + species.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferBugContestMonNick" &&
+                   instruction.operands.size() == 2U) {
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"bug_contest_nickname_buffer\", buffer = " +
+                      std::to_string(instruction.operands[0]) + ", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BugContestGetTimeLeft" &&
+                   instruction.operands.size() == 1U) {
+            bundle += "        { op = \"bug_contest_time_buffer\", buffer = " +
+                      std::to_string(instruction.operands[0]) + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_IsBugContestantRegistered" &&
+                   instruction.operands.size() == 2U) {
+            auto npc_id = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!npc_id || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !npc_id ? npc_id.error() : result_ref.error());
+            bundle += "        { op = \"bug_contest_registered\", npcId = " + npc_id.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SinjohGetEggCutscene" &&
+                   instruction.operands.size() == 1U) {
+            bundle += "        { op = \"sinjoh_egg_cutscene\", choice = " +
+                      std::to_string(instruction.operands[0]) + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported &&
+                   (spec->name == "ScrCmd_LegendCutsceneClearBellRiseFromBag" ||
+                    spec->name == "ScrCmd_LegendCutsceneClearBellShimmer" ||
+                    spec->name == "ScrCmd_LegendCutsceneLugiaEyeGlimmerEffect" ||
+                    spec->name == "ScrCmd_LegendCutsceneMoveCameraTo" ||
+                    spec->name == "ScrCmd_LegendCutscenePanCameraTo" ||
+                    spec->name == "ScrCmd_LegendCutsceneWaitCameraPan" ||
+                    spec->name == "ScrCmd_LegendCutsceneBirdFinalApproach" ||
+                    spec->name == "ScrCmd_LegendCutsceneWavesOrLeavesEffectBegin" ||
+                    spec->name == "ScrCmd_LegendCutsceneWavesOrLeavesEffectEnd" ||
+                    spec->name == "ScrCmd_LegendCutsceneLugiaArrivesEffectBegin" ||
+                    spec->name == "ScrCmd_LegendCutsceneLugiaArrivesEffectEnd" ||
+                    spec->name == "ScrCmd_LegendCutsceneLugiaArrivesEffectCameraPan" ||
+                    spec->name == "ScrCmd_Cinematic")) {
+            const std::string_view cutscene_op =
+                spec->name == "ScrCmd_LegendCutsceneClearBellRiseFromBag"
+                    ? "legend_cutscene_bell_rise"
+                : spec->name == "ScrCmd_LegendCutsceneClearBellShimmer"
+                    ? "legend_cutscene_bell_shimmer"
+                : spec->name == "ScrCmd_LegendCutsceneLugiaEyeGlimmerEffect"
+                    ? "legend_cutscene_lugia_eye_glimmer"
+                : spec->name == "ScrCmd_LegendCutsceneMoveCameraTo"  ? "legend_cutscene_camera_move"
+                : spec->name == "ScrCmd_LegendCutscenePanCameraTo"   ? "legend_cutscene_camera_pan"
+                : spec->name == "ScrCmd_LegendCutsceneWaitCameraPan" ? "legend_cutscene_camera_wait"
+                : spec->name == "ScrCmd_LegendCutsceneBirdFinalApproach"
+                    ? "legend_cutscene_bird_approach"
+                : spec->name == "ScrCmd_LegendCutsceneWavesOrLeavesEffectBegin"
+                    ? "legend_cutscene_effect_begin"
+                : spec->name == "ScrCmd_LegendCutsceneWavesOrLeavesEffectEnd"
+                    ? "legend_cutscene_effect_end"
+                : spec->name == "ScrCmd_LegendCutsceneLugiaArrivesEffectBegin"
+                    ? "legend_cutscene_lugia_arrives_begin"
+                : spec->name == "ScrCmd_LegendCutsceneLugiaArrivesEffectEnd"
+                    ? "legend_cutscene_lugia_arrives_end"
+                : spec->name == "ScrCmd_LegendCutsceneLugiaArrivesEffectCameraPan"
+                    ? "legend_cutscene_lugia_arrives_camera_pan"
+                    : "legend_cinematic";
+            bundle += std::string("        { op = \"") + std::string(cutscene_op) + "\"";
+            const bool wants_destination =
+                cutscene_op == "legend_cutscene_bell_shimmer" ||
+                cutscene_op == "legend_cutscene_camera_move" ||
+                cutscene_op == "legend_cutscene_camera_pan" ||
+                cutscene_op == "legend_cutscene_lugia_arrives_camera_pan" ||
+                cutscene_op == "legend_cinematic";
+            if (wants_destination) {
+                if (instruction.operands.empty())
+                    return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                        invalid("script-member legend cutscene destination is missing"));
+                bundle += ", destination = " + std::to_string(instruction.operands.front());
+            }
+            bundle += provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_ChangeObjectMovement" &&
+                   instruction.operands.size() == 2U) {
+            const auto movement_type = object_movement_type_name(instruction.operands[1]);
+            if (!movement_type)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    invalid("script-member object movement selector is invalid"));
+            auto actor = actor_reference(instruction.operands[0]);
+            if (!actor)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(actor.error());
+            bundle += "        { op = \"set_object_movement_type\", actor = " + actor.value() +
+                      ", movementType = \"" + std::string(*movement_type) +
+                      "\", changeMovement = true" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CountJohtoDexSeen" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle +=
+                "        { op = \"pokedex_count\", mode = \"johto\", kind = \"seen\", result = " +
+                result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CountJohtoDexOwned" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle +=
+                "        { op = \"pokedex_count\", mode = \"johto\", kind = \"caught\", result = " +
+                result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CountNationalDexSeen" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"pokedex_count\", mode = \"national\", kind = \"seen\", "
+                      "result = " +
+                      result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CountNationalDexOwned" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"pokedex_count\", mode = \"national\", kind = \"caught\", "
+                      "result = " +
+                      result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetDexEvalResult" &&
+                   instruction.operands.size() == 3U) {
+            auto result_ref = variable_reference(instruction.operands[1]);
+            auto music_result = variable_reference(instruction.operands[2]);
+            if (!result_ref || !music_result)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !result_ref ? result_ref.error() : music_result.error());
+            bundle += "        { op = \"pokedex_evaluate\", mode = " +
+                      std::string(instruction.operands[0] == 0U ? "\"johto\"" : "\"national\"") +
+                      ", result = " + result_ref.value() +
+                      ", musicResult = " + music_result.value() + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckJohtoDexComplete" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"pokedex_complete\", mode = \"johto\", result = " +
+                      result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckNationalDexComplete" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"pokedex_complete\", mode = \"national\", result = " +
+                      result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CountBadges" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"count_badges\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetHallOfFameEntryCount" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"pc_hof_count\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetBattlePoints" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"battle_points_read\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_TutorMoveGetPrice" &&
+                   instruction.operands.size() == 2U) {
+            auto move = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!move || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !move ? move.error() : result_ref.error());
+            bundle += "        { op = \"tutor_move_price\", move = " + move.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PokeathlonDataCardMart") {
+            bundle += "        { op = \"mart_open\", kind = \"data_cards\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckGameClearFlag" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"check_game_clear\", flag = \"FLAG_GAME_CLEAR\", result = " +
+                      result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetGameClearFlag") {
+            bundle += "        { op = \"set_game_clear\", flag = \"FLAG_GAME_CLEAR\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GivePokedex") {
+            bundle += "        { op = \"give_pokedex\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GiveRunningShoes") {
+            bundle +=
+                "        { op = \"award_running_shoes\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_TryGiveShinyLeafCrown" &&
+                   instruction.operands.size() == 1U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            if (!slot)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(slot.error());
+            bundle += "        { op = \"try_give_shiny_leaf_crown\", slot = " + slot.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckKyogreGroudonInParty" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"check_kyogre_groudon\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CheckMonSeen" &&
+                   instruction.operands.size() == 2U) {
+            auto species = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!species || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !species ? species.error() : result_ref.error());
+            bundle += "        { op = \"has_seen_species\", species = " + species.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PlayHideoutAlarm") {
+            bundle += "        { op = \"rocket_alarm\"" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetMysteryGiftActive") {
+            bundle += "        { op = \"set_mystery_gift_active\"" +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_RocketCostumeFlagAction" &&
+                   instruction.operands.size() == 1U) {
+            if (instruction.operands.front() > 255U)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    invalid("script-member rocket costume selector must be a byte"));
+            bundle += "        { op = \"rocket_costume_action\", flag = "
+                      "\"FLAG_SYS_ROCKET_COSTUME\", mode = " +
+                      std::to_string(instruction.operands.front()) +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_RocketCostumeFlagCheck" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"rocket_costume_check\", flag = "
+                      "\"FLAG_SYS_ROCKET_COSTUME\", result = " +
+                      result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetNPCTradeUnusedFlag" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"npc_trade_unused_flag\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PartyCountMonsAtOrBelowLevel" &&
+                   instruction.operands.size() == 2U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            auto level = variable_reference(instruction.operands[1]);
+            if (!result_ref || !level)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !result_ref ? result_ref.error() : level.error());
+            bundle +=
+                "        { op = \"party_count_at_or_below_level\", result = " + result_ref.value() +
+                ", level = " + level.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_CountPartyMonsOfSpecies" &&
+                   instruction.operands.size() == 2U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            auto species = variable_reference(instruction.operands[1]);
+            if (!result_ref || !species)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !result_ref ? result_ref.error() : species.error());
+            bundle += "        { op = \"count_species\", result = " + result_ref.value() +
+                      ", species = " + species.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_GetPartySlotWithSpecies" &&
+                   instruction.operands.size() == 2U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            auto species = variable_reference(instruction.operands[1]);
+            if (!result_ref || !species)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !result_ref ? result_ref.error() : species.error());
+            bundle += "        { op = \"party_slot_with_species\", result = " + result_ref.value() +
+                      ", species = " + species.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MonHasItem" &&
+                   instruction.operands.size() == 2U) {
+            auto item = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!item || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !item ? item.error() : result_ref.error());
+            bundle += "        { op = \"party_has_held_item\", item = " + item.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetMonSeenFlag" &&
+                   instruction.operands.size() == 1U) {
+            auto species = variable_reference(instruction.operands[0]);
+            if (!species)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(species.error());
+            bundle += "        { op = \"observe_species\", species = " + species.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_SetMonForm" &&
+                   instruction.operands.size() == 2U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto form = variable_reference(instruction.operands[1]);
+            if (!slot || !form)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot ? slot.error() : form.error());
+            bundle += "        { op = \"set_mon_form\", slot = " + slot.value() +
+                      ", form = " + form.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MonIsFromTogepiEgg" &&
+                   instruction.operands.size() == 2U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!slot || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot ? slot.error() : result_ref.error());
+            bundle += "        { op = \"mon_is_from_togepi_egg\", slot = " + slot.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferRecordSize" &&
+                   instruction.operands.size() == 3U) {
+            auto whole_buffer = variable_reference(instruction.operands[0]);
+            auto fraction_buffer = variable_reference(instruction.operands[1]);
+            auto species = variable_reference(instruction.operands[2]);
+            if (!whole_buffer || !fraction_buffer || !species)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !whole_buffer      ? whole_buffer.error()
+                    : !fraction_buffer ? fraction_buffer.error()
+                                       : species.error());
+            bundle +=
+                "        { op = \"buffer_record_size\", wholeBuffer = " + whole_buffer.value() +
+                ", fractionBuffer = " + fraction_buffer.value() + ", species = " + species.value() +
+                provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PartyMonIsMine" &&
+                   instruction.operands.size() == 2U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto result_ref = variable_reference(instruction.operands[1]);
+            if (!slot || !result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot ? slot.error() : result_ref.error());
+            bundle += "        { op = \"party_mon_is_mine\", slot = " + slot.value() +
+                      ", result = " + result_ref.value() + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_PartyCountEgg" &&
+                   instruction.operands.size() == 1U) {
+            auto result_ref = variable_reference(instruction.operands[0]);
+            if (!result_ref)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    result_ref.error());
+            bundle += "        { op = \"party_count_egg\", result = " + result_ref.value() +
+                      provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_MonForgetMove" &&
+                   instruction.operands.size() == 2U) {
+            auto slot = variable_reference(instruction.operands[0]);
+            auto move_slot = variable_reference(instruction.operands[1]);
+            if (!slot || !move_slot)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    !slot ? slot.error() : move_slot.error());
+            bundle += "        { op = \"mon_forget_move\", slot = " + slot.value() +
+                      ", moveSlot = " + move_slot.value() + provenance_suffix(instruction) +
+                      " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferPartyMonSpeciesNameIndef" &&
+                   instruction.operands.size() == 2U) {
+            auto position = variable_reference(instruction.operands[1]);
+            if (!position)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    position.error());
+            bundle += "        { op = \"buffer_text\", slot = " +
+                      std::to_string(instruction.operands[0]) +
+                      ", value = { text = \"party_species_name\", position = " + position.value() +
+                      " }" + provenance_suffix(instruction) + " },\n";
+        } else if (!force_unsupported && spec->name == "ScrCmd_BufferTrainerClassNameIndef" &&
+                   instruction.operands.size() == 2U) {
+            auto value = variable_reference(instruction.operands[1]);
+            if (!value)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(value.error());
+            bundle +=
+                "        { op = \"buffer_text\", slot = " +
+                std::to_string(instruction.operands[0]) +
+                ", value = { text = \"trainer_class_name_indefinite\", value = " + value.value() +
+                " }" + provenance_suffix(instruction) + " },\n";
         } else {
+            const bool deferred_opcode =
+                (spec->disposition && *spec->disposition == "deferred") ||
+                std::binary_search(deferred_opcodes.begin(), deferred_opcodes.end(),
+                                   instruction.opcode);
+            if (!deferred_opcode)
+                return Result<std::pair<ScriptMemberResult, std::string>>::failure(
+                    Error{ErrorCode::invalid_input,
+                          "script-member opcode has no semantic lowering: " + spec->name +
+                              " at source offset " + std::to_string(instruction.offset)});
+            emitted_unsupported[instruction_index] = true;
             const auto name = lua_string_literal(spec->name);
             if (!name)
                 return Result<std::pair<ScriptMemberResult, std::string>>::failure(name.error());
@@ -4652,6 +5603,46 @@ compile_script_member_single(const SourceInventory& inventory,
         }
     }
     bundle += "      },\n    },\n  },\n";
+    // Coverage and asset needs derive from the emitted steps: unsupported
+    // attribution counts exactly the instructions whose lowering produced
+    // an unsupported step, and every emitted op is looked up once in the
+    // recipe production-needs table.
+    result.unsupported.clear();
+    unsupported_occurrences.clear();
+    for (std::size_t index = 0; index < instructions.size(); ++index) {
+        if (!emitted_unsupported[index] || !reachable[index])
+            continue;
+        const ScriptInstruction& instruction = instructions[index];
+        const auto spec = std::lower_bound(
+            operation.command_catalog.begin(), operation.command_catalog.end(), instruction.opcode,
+            [](const ScriptCommandRecord& candidate, std::uint32_t value) {
+                return candidate.opcode < value;
+            });
+        result.unsupported.push_back({instruction.opcode, spec->name, instruction.offset});
+        ++unsupported_occurrences[instruction.opcode];
+    }
+    for (std::size_t cursor = 0;;) {
+        const std::size_t step = bundle.find("{ op = \"", cursor);
+        if (step == std::string::npos)
+            break;
+        const std::size_t name_begin = step + 8U;
+        const std::size_t name_end = bundle.find('"', name_begin);
+        if (name_end == std::string::npos)
+            break;
+        const std::string_view emitted_op{bundle.data() + name_begin, name_end - name_begin};
+        const auto need = std::lower_bound(
+            operation.production_needs.begin(), operation.production_needs.end(), emitted_op,
+            [](const ScriptProductionNeed& candidate, std::string_view value) {
+                return candidate.operation < value;
+            });
+        if (need != operation.production_needs.end() && need->operation == emitted_op)
+            result.asset_needs.insert(result.asset_needs.end(), need->asset_keys.begin(),
+                                      need->asset_keys.end());
+        cursor = name_end + 1U;
+    }
+    std::sort(result.asset_needs.begin(), result.asset_needs.end());
+    result.asset_needs.erase(std::unique(result.asset_needs.begin(), result.asset_needs.end()),
+                             result.asset_needs.end());
     bundle += "  direct = {\n    [0] = {\n      audioSequences = {";
     for (std::size_t index = 0; index < result.audio_sequences.size(); ++index) {
         const auto sequence = lua_string_literal(result.audio_sequences[index]);

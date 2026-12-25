@@ -41,6 +41,7 @@ struct BattleSceneRoles final {
     std::uint32_t lower_obj_palette = 0;
     std::uint32_t cursor_palette = 0;
     std::uint32_t hud_palette = 0;
+    std::uint32_t safari_hud_palette = 0;
     std::uint32_t backdrop_screen = 0;
     std::uint32_t terrain_cells0 = 0;
     std::uint32_t terrain_anim0 = 0;

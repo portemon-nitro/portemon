@@ -26,6 +26,9 @@ struct AnimationFrame final {
     double scale_x;
     double scale_y;
     double rotation;
+    // First UAAT user-attribute channel for the frame, 0 when the
+    // animation bank carries no UAAT extension.
+    std::uint32_t user_attr = 0;
 };
 
 struct AnimationSequence final {
@@ -188,7 +191,8 @@ render_screen(std::span<const std::byte> character, std::span<const std::byte> p
 [[nodiscard]] Result<storage::ImmutableBuffer>
 render_screen_indices(std::span<const std::byte> character, std::span<const std::byte> screen,
                       std::uint32_t entry_bytes,
-                      std::shared_ptr<storage::ByteAccounting> accounting);
+                      std::shared_ptr<storage::ByteAccounting> accounting,
+                      bool hardware_blocks = false);
 
 struct DecodedPalette final {
     std::uint32_t depth;
@@ -283,7 +287,8 @@ struct ScreenRegion final {
 [[nodiscard]] Result<storage::ImmutableBuffer>
 apply_screen_edits(std::span<const std::byte> screen, std::span<const ScreenEdit> edits,
                    std::optional<ScreenRegion> region,
-                   std::shared_ptr<storage::ByteAccounting> accounting);
+                   std::shared_ptr<storage::ByteAccounting> accounting,
+                   bool hardware_blocks = false);
 // One overlay screen blitted onto a composed entry plane at a tile
 // offset (clipped to the plane), in declaration order.
 struct ScreenBlit final {
@@ -296,10 +301,9 @@ struct ScreenBlit final {
 // the base screen blitted at (0,0) clipped, then each overlay blitted
 // clipped in order. Returns scratch screen bytes for render_screen /
 // apply_screen_edits (entries stay in linear order).
-[[nodiscard]] Result<storage::ImmutableBuffer>
-compose_screen_plane(std::optional<std::span<const std::byte>> base,
-                     std::span<const ScreenBlit> overlays, std::uint32_t width_tiles,
-                     std::uint32_t height_tiles,
-                     std::shared_ptr<storage::ByteAccounting> accounting);
+[[nodiscard]] Result<storage::ImmutableBuffer> compose_screen_plane(
+    std::optional<std::span<const std::byte>> base, std::span<const ScreenBlit> overlays,
+    std::uint32_t width_tiles, std::uint32_t height_tiles,
+    std::shared_ptr<storage::ByteAccounting> accounting, bool hardware_blocks = false);
 
 } // namespace portemon::runtime::producer::g2d

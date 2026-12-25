@@ -437,13 +437,22 @@ local function bagFamilies(version)
       },
     }, assetDir .. "/registration-slot-" .. slot .. ".g4im")
   end
-  -- Semantic text: bank 10 labels/templates, lowered in the builder.
-  local messageIds, seenIds = {}, {}
+  -- Semantic text: bank 10 labels/templates plus the bank-40
+  -- Escape Rope refusal, lowered in the builder. Message ids are
+  -- collected per bank so every selector reads its own bank.
+  local messageIdsByBank, seenIds = {}, {}
   local function collectIds(selectors)
     for _, selector in pairs(selectors) do
-      if not seenIds[selector.index] then
-        seenIds[selector.index] = true
-        messageIds[#messageIds + 1] = selector.index
+      local bank = assert(selector.bank, "bag message selector names its bank")
+      local ids = messageIdsByBank[bank]
+      if ids == nil then
+        ids = {}
+        messageIdsByBank[bank] = ids
+      end
+      local key = bank .. ":" .. selector.index
+      if not seenIds[key] then
+        seenIds[key] = true
+        ids[#ids + 1] = selector.index
       end
     end
   end
@@ -451,13 +460,32 @@ local function bagFamilies(version)
   collectIds(BagSources.messages.saleLabels)
   collectIds(BagSources.messages.templates)
   collectIds(BagSources.moveSummary.messages)
-  table.sort(messageIds)
   add({
     name = "bag.messages",
     operation = "hgss.message_entries",
     sources = { archive = bagMember(messages.path, 10) },
     parameters = {
-      messageIds = messageIds,
+      messageIds = (function()
+        local ids = messageIdsByBank[10] or {}
+        table.sort(ids)
+        return ids
+      end)(),
+      charmapVersion = FieldMessages.charmapVersion,
+      charmap = martMessageCharmap(),
+    },
+    outputs = {},
+    size = "normal",
+  })
+  add({
+    name = "bag.messages-40",
+    operation = "hgss.message_entries",
+    sources = { archive = bagMember(messages.path, 40) },
+    parameters = {
+      messageIds = (function()
+        local ids = messageIdsByBank[40] or {}
+        table.sort(ids)
+        return ids
+      end)(),
       charmapVersion = FieldMessages.charmapVersion,
       charmap = martMessageCharmap(),
     },
@@ -537,6 +565,9 @@ local BAG_QUANTITY_SUBSTITUTION = FieldMessageText.STRVAR_1 + 52
 local BAG_QUANTITY_SUBSTITUTION_ALIAS = FieldMessageText.STRVAR_1 + 51
 local BAG_SALE_TOTAL_SUBSTITUTION = FieldMessageText.STRVAR_1 + 55
 local BAG_MOVE_SUBSTITUTION = FieldMessageText.STRVAR_1 + 6
+-- The bank-40 cave-rule refusal addresses the buffered player name
+-- through STRVAR_1 field 3.
+local BAG_PLAYER_SUBSTITUTION = FieldMessageText.STRVAR_1 + 3
 
 local function buildBagFinalize(results, romSha1)
   local Hashing = require("romdump.src.build.Hashing")
@@ -624,13 +655,18 @@ local function buildBagFinalize(results, romSha1)
   local cursorSequence =
     assert(sequencesById[BagSources.moveCursor.original.animation], "bag metadata lacks the cursor sequence")
   assert(#cursorSequence.frames >= 1, "bag cursor carries no frames")
-  -- Semantic text lowering over the bank-10 word stream.
-  local entriesById = {}
+  -- Semantic text lowering over the per-bank word streams.
+  local entriesByBankId = {}
   for _, entry in ipairs(resultOf("bag.messages").entries) do
-    entriesById[entry.id] = entry
+    entriesByBankId["10:" .. entry.id] = entry
+  end
+  for _, entry in ipairs(resultOf("bag.messages-40").entries) do
+    entriesByBankId["40:" .. entry.id] = entry
   end
   local function tokensFor(selector, what)
-    local entry = assert(entriesById[selector.index], "bag message entry is absent: " .. what)
+    local bank = assert(selector.bank, "bag message selector names its bank: " .. what)
+    local entry =
+      assert(entriesByBankId[bank .. ":" .. selector.index], "bag message entry is absent: " .. what)
     return martTokenize(entry.tokens)
   end
   local function lowerLabel(selector, what)
@@ -683,6 +719,9 @@ local function buildBagFinalize(results, romSha1)
       elseif token.kind == "substitution" and token.control == BAG_SALE_TOTAL_SUBSTITUTION then
         flush()
         segments[#segments + 1] = { kind = "total" }
+      elseif token.kind == "substitution" and token.control == BAG_PLAYER_SUBSTITUTION then
+        flush()
+        segments[#segments + 1] = { kind = "player" }
       else
         error("bag template carries an unsupported token: " .. what)
       end

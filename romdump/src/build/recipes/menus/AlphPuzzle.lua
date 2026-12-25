@@ -65,7 +65,15 @@ local function alphPuzzleFamilies(version)
           cells = member(members.tileCells),
           animation = member(members.tileAnim),
         },
-        parameters = { sequenceId = sequenceId, mapping = 0, emptyCell = "transparent_pixel" },
+        parameters = {
+          sequenceId = sequenceId,
+          mapping = 0,
+          emptyCell = "transparent_pixel",
+          maskSlotWindow = {
+            offset = AlphPuzzleSources.clearPulse.offset,
+            count = AlphPuzzleSources.clearPulse.count,
+          },
+        },
         outputs = {
           frames = {
             kind = "id",

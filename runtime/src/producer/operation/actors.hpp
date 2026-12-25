@@ -239,6 +239,7 @@ struct FieldActorFollowerFact final {
     std::uint32_t sprite_id = 0;
     std::string kind;
     bool all_directions_idle_walk = false;
+    bool all_directions_shiny_idle = false;
     std::uint32_t distinct_idle_walk_frames = 0;
     friend bool operator==(const FieldActorFollowerFact&, const FieldActorFollowerFact&) = default;
 };

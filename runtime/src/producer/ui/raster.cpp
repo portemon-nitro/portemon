@@ -33,25 +33,24 @@ void blend_over(std::vector<std::uint8_t>& buffer, std::size_t offset, std::uint
         buffer[offset + 3U] = 255U;
         return;
     }
-    const double destination_a = static_cast<double>(buffer[offset + 3U]);
-    const double output_a =
-        static_cast<double>(source_a) +
-        std::floor(destination_a * (255.0 - static_cast<double>(source_a)) / 255.0 + 0.5);
-    if (output_a == 0.0)
+    // Exact integer form of the shared rounding stages: every
+    // division is a rational floor(x + 1/2) computed without floats.
+    const std::uint64_t destination_a = buffer[offset + 3U];
+    const std::uint64_t inverse_a = 255U - source_a;
+    const std::uint64_t output_a = source_a + (2U * destination_a * inverse_a + 255U) / 510U;
+    if (output_a == 0U)
         return;
-    const double inverse = (255.0 - static_cast<double>(source_a)) / 255.0;
-    buffer[offset] = static_cast<std::uint8_t>(std::floor(
-        (static_cast<double>(source_r) * source_a + buffer[offset] * destination_a * inverse) /
-            output_a +
-        0.5));
-    buffer[offset + 1U] = static_cast<std::uint8_t>(std::floor(
-        (static_cast<double>(source_g) * source_a + buffer[offset + 1U] * destination_a * inverse) /
-            output_a +
-        0.5));
-    buffer[offset + 2U] = static_cast<std::uint8_t>(std::floor(
-        (static_cast<double>(source_b) * source_a + buffer[offset + 2U] * destination_a * inverse) /
-            output_a +
-        0.5));
+    const auto blend_channel = [source_a, inverse_a, destination_a,
+                                output_a](std::uint8_t source, std::uint8_t destination) {
+        const std::uint64_t numerator =
+            static_cast<std::uint64_t>(source) * source_a * 255U +
+            static_cast<std::uint64_t>(destination) * destination_a * inverse_a;
+        const std::uint64_t denominator = 255U * output_a;
+        return static_cast<std::uint8_t>((2U * numerator + denominator) / (2U * denominator));
+    };
+    buffer[offset] = blend_channel(source_r, buffer[offset]);
+    buffer[offset + 1U] = blend_channel(source_g, buffer[offset + 1U]);
+    buffer[offset + 2U] = blend_channel(source_b, buffer[offset + 2U]);
     buffer[offset + 3U] = static_cast<std::uint8_t>(output_a);
 }
 
@@ -395,16 +394,23 @@ void key_out(Image& image, const Color& color) {
     }
 }
 
-void flatten_interior(Image& image, std::uint32_t inset_left, std::uint32_t inset_top,
-                      std::uint32_t inset_right, std::uint32_t inset_bottom, std::uint32_t sample_x,
-                      std::int32_t sample_y) {
-    if (!valid_image(image) || inset_left + inset_right >= image.width ||
-        inset_top + inset_bottom >= image.height || sample_x >= image.width)
-        return;
+Result<std::monostate> flatten_interior(Image& image, std::uint32_t inset_left,
+                                        std::uint32_t inset_top, std::uint32_t inset_right,
+                                        std::uint32_t inset_bottom, std::uint32_t sample_x,
+                                        std::int32_t sample_y) {
+    const auto failure = []() {
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::invalid_input, "raster flatten arguments are invalid"});
+    };
+    if (!valid_image(image) ||
+        static_cast<std::uint64_t>(inset_left) + inset_right >= image.width ||
+        static_cast<std::uint64_t>(inset_top) + inset_bottom >= image.height ||
+        sample_x >= image.width)
+        return failure();
     const std::uint32_t sample_row =
         sample_y < 0 ? image.height / 2U : static_cast<std::uint32_t>(sample_y);
     if (sample_row >= image.height)
-        return;
+        return failure();
     const std::size_t sample = (static_cast<std::size_t>(sample_row) * image.width + sample_x) * 4U;
     const std::uint8_t r = image.pixels[sample];
     const std::uint8_t g = image.pixels[sample + 1U];
@@ -418,6 +424,7 @@ void flatten_interior(Image& image, std::uint32_t inset_left, std::uint32_t inse
             image.pixels[at + 3U] = 255U;
         }
     }
+    return Result<std::monostate>::success();
 }
 
 namespace {

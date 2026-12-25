@@ -2838,9 +2838,9 @@ void script_member_variant_movement_and_reachability_tests() {
           producer::ScriptCommandVariant{
               {1, 1}, std::nullopt, std::nullopt, 5U, std::nullopt, {}, false}},
          std::nullopt,
-         std::nullopt,
-         std::nullopt,
-         std::nullopt},
+         std::string("deferred"),
+         std::string("test_deferred_reason"),
+         std::string("test deferred note")},
         {582U,
          "ScrCmd_SetSpecialSpawnWarp",
          {2, 2, 2},
@@ -2881,12 +2881,13 @@ void script_member_variant_movement_and_reachability_tests() {
     PORTEMON_CHECK(result != nullptr);
     if (result == nullptr)
         return;
-    // 10 walked instructions; the GoTo-skipped deferred copy is unreachable.
-    PORTEMON_CHECK(result->instruction_count == 10U);
+    // 9 walked instructions; decoding stops at the GoTo, so the deferred
+    // copy past it is never walked.
+    PORTEMON_CHECK(result->instruction_count == 9U);
     PORTEMON_CHECK(result->reachable_instruction_count == 9U);
     // Variant opcodes have no native handler (unsupported nodes), plus the
-    // reachable deferred copy and 582; the dead deferred copy is excluded.
-    PORTEMON_CHECK(result->unsupported.size() == 5U);
+    // reachable deferred copy; 582 lowers to set_special_spawn.
+    PORTEMON_CHECK(result->unsupported.size() == 4U);
     PORTEMON_CHECK(std::count_if(result->unsupported.begin(), result->unsupported.end(),
                                  [](const producer::ScriptUnsupported& entry) {
                                      return entry.opcode == 4U;
@@ -2902,10 +2903,10 @@ void script_member_variant_movement_and_reachability_tests() {
     };
     PORTEMON_CHECK(coverage_of(400U) && coverage_of(400U)->occurrences == 3U &&
                    coverage_of(400U)->unsupported_occurrences == 3U);
-    PORTEMON_CHECK(coverage_of(4U) && coverage_of(4U)->occurrences == 2U &&
+    PORTEMON_CHECK(coverage_of(4U) && coverage_of(4U)->occurrences == 1U &&
                    coverage_of(4U)->unsupported_occurrences == 1U);
     PORTEMON_CHECK(coverage_of(582U) && coverage_of(582U)->occurrences == 1U &&
-                   coverage_of(582U)->unsupported_occurrences == 1U);
+                   coverage_of(582U)->unsupported_occurrences == 0U);
 
     auto materialized = artifact.value().outputs.front().blob.materialize();
     PORTEMON_CHECK(materialized);
@@ -2918,7 +2919,6 @@ void script_member_variant_movement_and_reachability_tests() {
     };
     PORTEMON_CHECK(contains("reason = \"test_deferred_reason\""));
     PORTEMON_CHECK(contains("arguments = { [1] = 65, [2] = 16963,"));
-    PORTEMON_CHECK(contains("arguments = { [1] = 1, [2] = 2, [3] = 3,"));
     PORTEMON_CHECK(contains("arguments = { [1] = 2, [2] = 4660,"));
     PORTEMON_CHECK(contains("arguments = { [1] = 7, [2] = 9, [3] = 8,"));
     PORTEMON_CHECK(
@@ -2930,6 +2930,7 @@ void script_member_variant_movement_and_reachability_tests() {
     PORTEMON_CHECK(contains(
         "{ action = \"unsupported\", code = 84, count = 1, originalName = \"WalkFastestNorth\" }"));
     PORTEMON_CHECK(contains("{ op = \"wait_movement\""));
+    PORTEMON_CHECK(contains("{ op = \"set_special_spawn\", map = 1, fieldX = 2, fieldZ = 3"));
     PORTEMON_CHECK(contains("reachableInstructions = 9"));
     std::size_t trajectory_count = 0;
     for (std::size_t at = bundle.find("trajectory_segment"); at != std::string::npos;
@@ -7509,10 +7510,21 @@ void pokedex_data_operation_tests() {
     operation.area_fallback_y = 0;
     operation.area_fallback_width = 256;
     operation.area_fallback_height = 192;
-    for (std::uint32_t id = 0; id < 70U; ++id)
-        operation.area_outdoor.push_back({id, 100U + id, 0, 0, 0});
-    for (std::uint32_t id = 0; id < 26U; ++id)
-        operation.area_dungeon.push_back({1, 200U + id, id % 7U, 1, 2});
+    for (std::uint32_t id = 0; id < 68U; ++id)
+        operation.area_outdoor.push_back(
+            {id, 100U + id, 0, 0, 0, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+    for (std::uint32_t id = 0; id < 25U; ++id)
+        operation.area_dungeon.push_back(
+            {1, 200U + id, id % 7U, 1, 2, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+    operation.evaluation = literal_table({
+        {producer::LiteralKey{std::string("johto")}, literal_table({})},
+        {producer::LiteralKey{std::string("national")}, literal_table({})},
+    });
+    operation.shape_option_order = {"quadruped", "bipedal without tail"};
+    for (std::uint32_t id = 1; id <= 25U; ++id)
+        operation.area_order.push_back("dex-dungeon-" + std::to_string(id));
+    for (std::uint32_t id = 1; id <= 68U; ++id)
+        operation.area_order.push_back("dex-outdoor-" + std::to_string(id));
     operation.text_bindings = literal_table({
         {producer::LiteralKey{std::string("ui")},
          literal_table({
@@ -8041,11 +8053,11 @@ void battle_scene_effect_decode_and_selector_tests() {
             arr(std::move(backgrounds)), num(6), arr(times_values()), arr(std::move(terrains)),
             record({std::string("lowerPalette"), std::string("lowerObjPalette"),
                     std::string("cursorPalette"), std::string("hudPalette"),
-                    std::string("backdropScreen"), std::string("terrainCells0"),
-                    std::string("terrainAnim0"), std::string("terrainCells1"),
-                    std::string("terrainAnim1")},
-                   num(246), num(72), num(80), num(71), num(2), num(128), num(129), num(131),
-                   num(132)),
+                    std::string("safariHudPalette"), std::string("backdropScreen"),
+                    std::string("terrainCells0"), std::string("terrainAnim0"),
+                    std::string("terrainCells1"), std::string("terrainAnim1")},
+                   num(246), num(72), num(80), num(71), num(81), num(2), num(128), num(129),
+                   num(131), num(132)),
             num(32), num(0), num(16), num(48), arr(std::move(encounter)), arr(start_ticks()));
     };
     auto scene_decoded = producer::decode_operation("hgss.battle_scene", scene_sources(),

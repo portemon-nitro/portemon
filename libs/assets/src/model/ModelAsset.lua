@@ -526,8 +526,8 @@ local function checkTrsComponents(compiled, clip, desc)
       invalid(where .. " pivotData entry " .. i .. " must be a 5-cell array", desc.key)
     end
     for k = 1, 5 do
-      if type(entry[k]) ~= "number" then
-        invalid(where .. " pivotData entry " .. i .. " cell " .. k .. " must be a number", desc.key)
+      if type(entry[k]) ~= "number" or entry[k] % 1 ~= 0 or entry[k] < -32768 or entry[k] > 32767 then
+        invalid(where .. " pivotData entry " .. i .. " cell " .. k .. " must be an int16", desc.key)
       end
     end
   end

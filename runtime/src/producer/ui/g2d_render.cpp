@@ -39,6 +39,18 @@ struct Block final {
     std::size_t size;
 };
 
+// File position of the entry at (row, column) in a two-byte-entry
+// screen. A blocked 512-wide screen stores consecutive 32x32-tile
+// blocks; every other shape is row-major.
+[[nodiscard]] std::size_t screen_entry_index(std::size_t row, std::size_t column, std::size_t width,
+                                             std::size_t height, bool hardware_blocks) {
+    const std::size_t columns = width / 8U;
+    if (hardware_blocks && width == 512U && height % 256U == 0U)
+        return ((row / 32U) * 2U + (column >= 32U ? 1U : 0U)) * 1024U + (row % 32U) * 32U +
+               (column % 32U);
+    return row * columns + column;
+}
+
 Result<std::map<std::string, Block>> g2d_blocks(std::span<const std::byte> bytes,
                                                 std::string_view expected_magic) {
     // Retail background CHAR envelopes declare exactly sixteen bytes past
@@ -382,14 +394,10 @@ render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::b
     // 32x32-tile screen blocks, the order the hardware reads VRAM in;
     // decoded entries are row-major over the whole screen. Other
     // widths (and the one-byte affine form) are already row-major.
-    const bool blocked =
-        hardware_blocks && entry_bytes == 2U && width == 512U && height % 256U == 0U;
+    const bool blocked = hardware_blocks && entry_bytes == 2U;
     for (std::size_t row = 0; row < rows; ++row) {
         for (std::size_t column = 0; column < columns; ++column) {
-            std::size_t entry_index = row * columns + column;
-            if (blocked)
-                entry_index = ((row / 32U) * 2U + (column >= 32U ? 1U : 0U)) * 1024U +
-                              (row % 32U) * 32U + (column % 32U);
+            const std::size_t entry_index = screen_entry_index(row, column, width, height, blocked);
             const std::uint16_t entry =
                 entry_bytes == 1U
                     ? static_cast<std::uint16_t>(std::to_integer<unsigned>(sb[12 + entry_index]))
@@ -680,6 +688,54 @@ Result<std::vector<AnimationSequence>> decode_animation_bank(std::span<const std
             return Result<std::vector<AnimationSequence>>::failure(
                 invalid("G2D looping animation cannot advance"));
         sequences.push_back(std::move(sequence));
+    }
+    // UAAT user animation attributes: an optional extension past the
+    // ABNK header's extended-data pointer (header word at +20), holding
+    // one attribute bank per sequence. The first attribute channel of
+    // each frame is the native ManagedSprite user attribute.
+    const std::size_t extension_offset = u32(payload, 20U);
+    if (extension_offset != 0U) {
+        const auto uaat_failure = []() {
+            return Result<std::vector<AnimationSequence>>::failure(
+                invalid("G2D UAAT user animation attributes are invalid"));
+        };
+        if (extension_offset > payload.size() || payload.size() - extension_offset < 8U)
+            return uaat_failure();
+        const auto extension = payload.subspan(extension_offset);
+        if (u32(extension, 0) == 0x55414154U) {
+            const std::size_t extension_size = u32(extension, 4U);
+            if (extension_size < 16U || extension_size > extension.size())
+                return uaat_failure();
+            const auto bank = extension.subspan(8U, extension_size - 8U);
+            const std::size_t sequence_count = u16(bank, 0);
+            const std::size_t attribute_count = u16(bank, 2U);
+            const std::size_t sequence_offset = u32(bank, 4U);
+            if (sequence_count > sequences.size() || attribute_count == 0U ||
+                sequence_offset > bank.size() ||
+                sequence_count > (bank.size() - sequence_offset) / 12U)
+                return uaat_failure();
+            for (std::size_t index = 0; index < sequence_count; ++index) {
+                const std::size_t entry = sequence_offset + index * 12U;
+                const std::size_t uaat_frame_count = u16(bank, entry);
+                const std::size_t values_offset = u32(bank, entry + 4U);
+                const std::size_t frame_attributes_offset = u32(bank, entry + 8U);
+                if (uaat_frame_count != 0U && uaat_frame_count != sequences[index].frames.size())
+                    return uaat_failure();
+                if (values_offset > bank.size() ||
+                    attribute_count > (bank.size() - values_offset) / 4U ||
+                    frame_attributes_offset > bank.size() ||
+                    uaat_frame_count > (bank.size() - frame_attributes_offset) / 4U)
+                    return uaat_failure();
+                for (std::size_t frame_index = 0; frame_index < uaat_frame_count; ++frame_index) {
+                    const std::size_t value_offset =
+                        u32(bank, frame_attributes_offset + frame_index * 4U);
+                    if (value_offset > bank.size() ||
+                        attribute_count > (bank.size() - value_offset) / 4U)
+                        return uaat_failure();
+                    sequences[index].frames[frame_index].user_attr = u32(bank, value_offset);
+                }
+            }
+        }
     }
     return Result<std::vector<AnimationSequence>>::success(std::move(sequences));
 }
@@ -1414,7 +1470,7 @@ Result<ScreenGeometry> screen_geometry(std::span<const std::byte> screen,
 Result<storage::ImmutableBuffer>
 render_screen_indices(std::span<const std::byte> character, std::span<const std::byte> screen,
                       std::uint32_t entry_bytes,
-                      std::shared_ptr<storage::ByteAccounting> accounting) {
+                      std::shared_ptr<storage::ByteAccounting> accounting, bool hardware_blocks) {
     if (entry_bytes != 1U && entry_bytes != 2U)
         return Result<storage::ImmutableBuffer>::failure(
             invalid("G2D screen entry width is invalid"));
@@ -1443,10 +1499,12 @@ render_screen_indices(std::span<const std::byte> character, std::span<const std:
     std::vector<std::byte> indices(width * height, std::byte{0});
     for (std::size_t row = 0; row < rows; ++row) {
         for (std::size_t column = 0; column < columns; ++column) {
-            const std::uint16_t entry = entry_bytes == 1U
-                                            ? static_cast<std::uint16_t>(std::to_integer<unsigned>(
-                                                  sb[12 + (row * columns + column)]))
-                                            : u16(sb, 12 + (row * columns + column) * 2);
+            const std::size_t entry_index =
+                screen_entry_index(row, column, width, height, hardware_blocks);
+            const std::uint16_t entry =
+                entry_bytes == 1U
+                    ? static_cast<std::uint16_t>(std::to_integer<unsigned>(sb[12 + entry_index]))
+                    : u16(sb, 12 + entry_index * 2);
             const std::size_t tile = entry_bytes == 1U ? entry : entry & 1023U;
             const bool flip_h = entry_bytes == 2U && (entry & 1024U) != 0;
             const bool flip_v = entry_bytes == 2U && (entry & 2048U) != 0;
@@ -1596,7 +1654,7 @@ render_tile_arrangement(std::span<const std::byte> tiles, std::uint32_t depth,
 Result<storage::ImmutableBuffer>
 apply_screen_edits(std::span<const std::byte> screen_bytes, std::span<const ScreenEdit> edits,
                    std::optional<ScreenRegion> region,
-                   std::shared_ptr<storage::ByteAccounting> accounting) {
+                   std::shared_ptr<storage::ByteAccounting> accounting, bool hardware_blocks) {
     auto screen_blocks = g2d_blocks(screen_bytes, "NSCR");
     if (!screen_blocks)
         return Result<storage::ImmutableBuffer>::failure(screen_blocks.error());
@@ -1616,10 +1674,14 @@ apply_screen_edits(std::span<const std::byte> screen_bytes, std::span<const Scre
         screen_size > sb.size() - 12U || width > 4096U || height > 4096U)
         return Result<storage::ImmutableBuffer>::failure(
             invalid("G2D screen dimensions or entries are invalid"));
+    // Edit indices address the row-major entry list, so hardware
+    // blocks are unswizzled on the way in; the output stays linear.
     std::vector<std::uint16_t> entries;
     entries.reserve(columns * rows);
-    for (std::size_t index = 0; index < columns * rows; ++index)
-        entries.push_back(u16(sb, 12U + index * 2U));
+    for (std::size_t row = 0; row < rows; ++row)
+        for (std::size_t column = 0; column < columns; ++column)
+            entries.push_back(u16(
+                sb, 12U + screen_entry_index(row, column, width, height, hardware_blocks) * 2U));
     for (const ScreenEdit& edit : edits) {
         if (edit.index >= entries.size() || (edit.tile && *edit.tile > 1023U) ||
             (edit.palette && *edit.palette > 15U) ||
@@ -1689,15 +1751,15 @@ Result<storage::ImmutableBuffer>
 compose_screen_plane(std::optional<std::span<const std::byte>> base,
                      std::span<const ScreenBlit> overlays, std::uint32_t width_tiles,
                      std::uint32_t height_tiles,
-                     std::shared_ptr<storage::ByteAccounting> accounting) {
+                     std::shared_ptr<storage::ByteAccounting> accounting, bool hardware_blocks) {
     if (width_tiles == 0U || height_tiles == 0U || width_tiles > 512U || height_tiles > 512U ||
         static_cast<std::uint64_t>(width_tiles) * height_tiles > 262144ULL)
         return Result<storage::ImmutableBuffer>::failure(
             invalid("G2D composed plane dimensions are invalid"));
     std::vector<std::uint16_t> entries(static_cast<std::size_t>(width_tiles) * height_tiles, 0U);
-    const auto blit = [&entries, width_tiles,
-                       height_tiles](std::span<const std::byte> screen, std::uint32_t offset_x,
-                                     std::uint32_t offset_y) -> Result<std::monostate> {
+    const auto blit = [&entries, width_tiles, height_tiles,
+                       hardware_blocks](std::span<const std::byte> screen, std::uint32_t offset_x,
+                                        std::uint32_t offset_y) -> Result<std::monostate> {
         auto screen_blocks = g2d_blocks(screen, "NSCR");
         if (!screen_blocks)
             return Result<std::monostate>::failure(screen_blocks.error());
@@ -1725,8 +1787,8 @@ compose_screen_plane(std::optional<std::span<const std::byte>> base,
                 const std::size_t dest_x = static_cast<std::size_t>(offset_x) + column;
                 if (dest_x >= width_tiles)
                     continue;
-                entries[dest_y * width_tiles + dest_x] =
-                    u16(sb, 12U + (row * columns + column) * 2U);
+                entries[dest_y * width_tiles + dest_x] = u16(
+                    sb, 12U + screen_entry_index(row, column, width, height, hardware_blocks) * 2U);
             }
         }
         return Result<std::monostate>::success();

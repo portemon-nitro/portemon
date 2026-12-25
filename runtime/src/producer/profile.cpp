@@ -151,6 +151,29 @@ bool valid_native_definitions(const LiteralValue::Table& definitions) {
 
 } // namespace
 
+LiteralValue native_definition_values() {
+    std::vector<std::pair<std::string, LiteralValue::Table>> grouped;
+    for (const NativeDefinitionField& field : k_native_definition_fields) {
+        auto found = std::find_if(grouped.begin(), grouped.end(), [&field](const auto& entry) {
+            return entry.first == field.domain;
+        });
+        if (found == grouped.end()) {
+            grouped.emplace_back(field.domain, LiteralValue::Table{});
+            found = grouped.end() - 1;
+        }
+        found->second.entries.push_back(LiteralEntry{LiteralKey{std::string(field.field)},
+                                                     LiteralValue{std::string(field.value)}});
+    }
+    auto domains = std::make_shared<LiteralValue::Table>();
+    for (auto& [domain, fields] : grouped) {
+        domains->entries.push_back(
+            LiteralEntry{LiteralKey{domain},
+                         LiteralValue{LiteralValue::TableOwner(
+                             std::make_shared<const LiteralValue::Table>(std::move(fields)))}});
+    }
+    return LiteralValue{LiteralValue::TableOwner(std::move(domains))};
+}
+
 void hash_literal(codec::Sha256& context, const LiteralValue& literal) {
     context.update_u64(static_cast<std::uint64_t>(literal.value.index()));
     std::visit(

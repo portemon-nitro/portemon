@@ -1419,12 +1419,16 @@ struct CompileInputs final {
 };
 
 Result<VisualOut> compile_sprite(const FieldActorVisualsOperation& operation,
-                                 const CompileInputs& inputs, std::uint32_t sprite_id, bool large) {
+                                 const CompileInputs& inputs, std::uint32_t sprite_id, bool large,
+                                 bool alternate_standing = false) {
     const auto record_found = inputs.graphics.by_sprite_id.find(sprite_id);
     if (record_found == inputs.graphics.by_sprite_id.end())
         return Result<VisualOut>::failure(
             invalid("field-actor sprite is absent from the graphics table"));
     const GraphicsRecord& record = inputs.graphics.records[record_found->second];
+    if (record.visual_descriptor == operation.static_descriptor && alternate_standing)
+        return Result<VisualOut>::failure(invalid(
+            "field-actor alternate standing sequence is unsupported for static-model sprites"));
     if (record.visual_descriptor == operation.static_descriptor) {
         if (!inputs.graphics.static_models)
             return Result<VisualOut>::failure(
@@ -1501,6 +1505,9 @@ Result<VisualOut> compile_sprite(const FieldActorVisualsOperation& operation,
         all_static = all_static && !batch.billboard;
     }
     if (all_static) {
+        if (alternate_standing)
+            return Result<VisualOut>::failure(invalid(
+                "field-actor alternate standing sequence is unsupported for static-model sprites"));
         return compile_static_from_batches(compiled.value(), pack.value(), operation);
     }
     if (!all_billboard)
@@ -1514,6 +1521,42 @@ Result<VisualOut> compile_sprite(const FieldActorVisualsOperation& operation,
                                     static_cast<std::uint32_t>(pack.value().palettes.size()));
     if (!frame_set)
         return Result<VisualOut>::failure(frame_set.error());
+    // Alternate standing sequence (follower sprites): the alt timeline
+    // member (key 22) is the normal timeline with palette slot 1, and
+    // each facing's standing frame is its first range frame there.
+    // Append unseen texture/palette pairs so normal indices stay put.
+    std::vector<std::uint32_t> alternate_frame_by_direction;
+    if (alternate_standing) {
+        const auto alternate_member = inputs.graphics.timeline_members_by_key.find(22U);
+        if (alternate_member == inputs.graphics.timeline_members_by_key.end())
+            return Result<VisualOut>::failure(invalid(
+                "field-actor alternate standing sequence is absent from the timeline table"));
+        if (alternate_member->second >= inputs.models.size())
+            return Result<VisualOut>::failure(
+                invalid("field-actor alternate standing sequence member is absent"));
+        auto alternate_timeline = decode_timeline(inputs.models[alternate_member->second]);
+        if (!alternate_timeline)
+            return Result<VisualOut>::failure(alternate_timeline.error());
+        for (std::size_t index = 0; index < operation.direction_order.size(); ++index) {
+            const RangeRecord& range = index < ranges.size() ? ranges[index] : ranges.front();
+            const std::uint32_t texture_slot =
+                timeline_at(alternate_timeline.value(), range.start_frame).first;
+            constexpr std::uint32_t palette_slot = 1;
+            std::uint32_t frame_index = 0;
+            for (std::size_t frame = 0; frame < frame_set.value().frames.size(); ++frame) {
+                if (frame_set.value().frames[frame].texture_slot == texture_slot &&
+                    frame_set.value().frames[frame].palette_slot == palette_slot) {
+                    frame_index = static_cast<std::uint32_t>(frame + 1U);
+                    break;
+                }
+            }
+            if (frame_index == 0) {
+                frame_set.value().frames.push_back(FrameSlot{texture_slot, palette_slot});
+                frame_index = static_cast<std::uint32_t>(frame_set.value().frames.size());
+            }
+            alternate_frame_by_direction.push_back(frame_index);
+        }
+    }
     auto atlas = decode_atlas(pack.value(), frame_set.value().frames);
     if (!atlas)
         return Result<VisualOut>::failure(atlas.error());
@@ -1534,6 +1577,15 @@ Result<VisualOut> compile_sprite(const FieldActorVisualsOperation& operation,
     visual.atlas = atlas.value();
     visual.frames = frame_set.value().frames;
     visual.directions = std::move(poses.value().first);
+    if (alternate_standing) {
+        for (std::size_t index = 0; index < visual.directions.size(); ++index) {
+            Pose shiny;
+            shiny.frames = {PoseSegment{alternate_frame_by_direction[index], 1U, 0.0}};
+            shiny.loop = true;
+            shiny.duration_ticks = 1;
+            visual.directions[index].second.shiny_idle = std::move(shiny);
+        }
+    }
     visual.idle = std::move(poses.value().second);
     visual.gestures = std::move(gestures).value();
     visual.polygon = decode_polygon(compiled.value().batches.front().polygon_attr_raw);
@@ -1733,6 +1785,8 @@ LiteralValue visual_literal(const FieldActorVisualsOperation& operation, const V
         };
         if (pose_set.run)
             set_fields.emplace_back("run", pose_literal(*pose_set.run));
+        if (pose_set.shiny_idle)
+            set_fields.emplace_back("shiny_idle", pose_literal(*pose_set.shiny_idle));
         direction_fields.emplace_back(direction, literal_record(std::move(set_fields)));
     }
     std::vector<std::pair<std::string, LiteralValue>> idle_fields{
@@ -2516,7 +2570,8 @@ Result<PreparedArtifact> execute_field_actor_visuals(const FieldActorVisualsOper
             return Result<PreparedArtifact>::failure(param.error());
         const std::uint32_t sprite_id = operation.follower_sprite_base + param_index;
         const std::uint32_t visual_id = operation.follower_visual_base + param_index;
-        auto visual = actors::compile_sprite(operation, inputs, sprite_id, param.value().large);
+        auto visual =
+            actors::compile_sprite(operation, inputs, sprite_id, param.value().large, true);
         if (!visual)
             return Result<PreparedArtifact>::failure(visual.error());
         VisualOut compiled = std::move(visual).value();
@@ -2532,6 +2587,7 @@ Result<PreparedArtifact> execute_field_actor_visuals(const FieldActorVisualsOper
         fact.kind = compiled.is_static ? "staticModel" : "atlas";
         std::set<std::uint32_t> distinct_frames;
         bool all_directions = true;
+        bool all_directions_shiny_idle = true;
         for (const std::string& direction : operation.direction_order) {
             const auto found =
                 std::find_if(compiled.directions.begin(), compiled.directions.end(),
@@ -2540,12 +2596,15 @@ Result<PreparedArtifact> execute_field_actor_visuals(const FieldActorVisualsOper
                 all_directions = false;
                 continue;
             }
+            if (!found->second.shiny_idle)
+                all_directions_shiny_idle = false;
             for (const actors::PoseSegment& segment : found->second.idle.frames)
                 distinct_frames.insert(segment.frame_index);
             for (const actors::PoseSegment& segment : found->second.walk.frames)
                 distinct_frames.insert(segment.frame_index);
         }
         fact.all_directions_idle_walk = all_directions;
+        fact.all_directions_shiny_idle = all_directions && all_directions_shiny_idle;
         fact.distinct_idle_walk_frames = static_cast<std::uint32_t>(distinct_frames.size());
         result.follower_facts.push_back(std::move(fact));
         result.follower_visual_ids.push_back(visual_id);

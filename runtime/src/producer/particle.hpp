@@ -1,5 +1,5 @@
 // Normalized SPL particle compiler for producer operations.
-// Mirrors romdump/src/digest/particle/SplEmitterCompiler.lua: one SPL
+// One SPL
 // member becomes per-emitter emission records plus staged texture art.
 // Texture pixels decode through the shared Nitro GX texel owner; any
 // emitter feature outside the observed set fails with emitter context
@@ -30,21 +30,20 @@ struct CompiledParticles final {
 // texture art. `texture_path` names the output path of a staged texture
 // image by texture id; `emitter_count` is the required retail emitter
 // count. The returned literal values carry the exact generated-record
-// shape the Lua oracle stages.
+// shape the staged compiler produces.
 [[nodiscard]] Result<CompiledParticles>
 compile(std::span<const std::byte> member, std::uint32_t emitter_count,
         const std::function<std::string(std::uint32_t)>& texture_path);
 
-// Staged-shape variant: texture records carry the predecessor
-// SplEmitterCompiler staged fields (format + texel/palette source hash)
-// beside the staged image, matching the hatch presentation oracle.
+// Staged-shape variant: texture records carry format and the
+// texel/palette source hash beside the staged image.
 [[nodiscard]] Result<CompiledParticles>
 compile_staged(std::span<const std::byte> member, std::uint32_t emitter_count,
                const std::function<std::string(std::uint32_t)>& texture_path);
 
 // Embedded-pixel variant backing transition resource payloads: texture
 // records carry format, source hash, and raw RGBA pixels instead of staged
-// image paths, matching SplEmitterCompiler embedPixels mode. No emitter
+// image paths, with pixels embedded in the texture record. No emitter
 // count is required.
 [[nodiscard]] Result<CompiledParticles> compile_embedded(std::span<const std::byte> member);
 

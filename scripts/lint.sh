@@ -75,6 +75,7 @@ scripts/lib/check-invariants.sh || failures=1
 # The staged index is what a commit records: a worktree repair without
 # re-staging must still fail here so lint and the hook agree.
 scripts/lib/check-invariants.sh --cached || failures=1
+python3 scripts/check_contract_versions.py || failures=1
 
 # Native formatting is conditional on a cheap Git path classification:
 # with no relevant native change, no native tool is invoked at all.

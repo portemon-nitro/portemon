@@ -757,6 +757,7 @@ void extended_result_snapshot_tests() {
         auto cut = identity_cut();
         for (const std::string& file : files)
             cut.entries.push_back(storage::StoreEntry{file, stored("bytes")});
+        const producer::OperationResult expected = result;
         cut.facts.push_back(storage::ArtifactFact{job, {}, files, std::move(result)});
         const auto identity = cut.identity;
         auto archive = archive_from(cut);
@@ -769,8 +770,16 @@ void extended_result_snapshot_tests() {
         PORTEMON_CHECK(manifest.rfind("PCIX", 0) == 0);
         auto hydrated = storage::hydrate_candidate(std::move(archive), identity);
         PORTEMON_CHECK(hydrated);
-        if (hydrated)
-            PORTEMON_CHECK(hydrated.value().store.lookup(job) != nullptr);
+        if (hydrated) {
+            const auto* fact = hydrated.value().store.lookup(job);
+            PORTEMON_CHECK(fact != nullptr);
+            if (fact != nullptr) {
+                auto restored = fact->result();
+                PORTEMON_CHECK(restored);
+                if (restored)
+                    PORTEMON_CHECK(*restored.value() == expected);
+            }
+        }
         std::string corrupt = manifest;
         const std::size_t offset = corrupt.find("extended-version");
         PORTEMON_CHECK(offset != std::string::npos);

@@ -11,6 +11,7 @@
 
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,6 +29,28 @@ struct BuildingArchives final {
     std::string exterior_models;
     std::string exterior_anim_list;
     std::string build_anim;
+    // Explicit-archive mode (no map context): the model and anim-list
+    // archives are named directly instead of chosen by area type, and
+    // textures come from the model's embedded pack unless an explicit
+    // texture-pack archive member is supplied.
+    std::optional<std::string> explicit_model;
+    std::optional<std::string> explicit_anim_list;
+    std::optional<std::string> explicit_texture_pack;
+    std::optional<std::uint32_t> explicit_texture_pack_member_id;
+    bool preview_static_policy = false;
+};
+
+// Recipe-declared rebinding of one build model's animation records onto
+// another's descriptor (the Cianwood water/winch records): copy the
+// source member's clips onto the target with prefixed ids, or rename
+// the target's first clip. Scoped to the interior archive when set.
+struct BuildingExtraClipBinding final {
+    std::uint32_t target_member_id = 0;
+    std::uint32_t source_member_id = 0;
+    std::string id_prefix;
+    bool per_record_index = false;
+    bool first_clip_only = false;
+    bool interior_only = false;
 };
 
 struct BuildingMapContext final {
@@ -76,6 +99,7 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
                        const std::optional<std::string>& descriptor_key, bool require_loaded,
                        std::string_view geometry_directory, std::string_view geometry_suffix,
                        std::string_view texture_directory, std::string_view texture_suffix,
-                       const std::shared_ptr<storage::ByteAccounting>& accounting);
+                       const std::shared_ptr<storage::ByteAccounting>& accounting,
+                       std::span<const BuildingExtraClipBinding> extra_bindings = {});
 
 } // namespace portemon::runtime::producer::model

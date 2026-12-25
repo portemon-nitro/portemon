@@ -1,5 +1,5 @@
 // Reachability analysis and semantic lowering for NNS SSEQ command streams,
-// following the Lua Sseq/SequenceReachability/SequenceLowering owners: only
+// only
 // reachable commands decode, branch targets resolve to instruction indices,
 // the FE track mask allocates open-track destinations, and unreachable bytes
 // never fail the build.
@@ -339,6 +339,9 @@ Result<Analysis> analyze(std::span<const std::byte> bytes) {
                                 std::to_string(state.track_slot) + "|" + stack_key(state.stack);
         if (!seen_states.insert(key).second)
             continue;
+        if (seen_states.size() > bytes.size() * 32U + 4096U ||
+            queue.size() > bytes.size() * 64U + 8192U)
+            return invalid_value<Analysis>("SSEQ analysis state count exceeds its bound");
         {
             auto& stacks = track_stacks[state.track_slot];
             const std::string frame_key = stack_key(state.stack);
@@ -618,8 +621,6 @@ Result<SseqProgram> lower_sseq(std::span<const std::byte> bytes) {
     for (const std::size_t offset : emitted) {
         const Command& command = analysis.commands.at(offset);
         const std::uint32_t opcode = command.opcode;
-        if (opcode == 0xD6U)
-            continue;
         SseqInstruction instruction;
         instruction.conditional = command.conditional;
         std::string op;

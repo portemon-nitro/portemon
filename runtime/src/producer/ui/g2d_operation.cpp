@@ -13,7 +13,7 @@
 namespace portemon::runtime::producer::operation_detail {
 
 // Content-keyed binding confinement: literal suffix, probe path valid.
-bool valid_sha1_file_output(const Sha1FileOutput& output) noexcept {
+bool valid_sha1_file_output(const Sha1FileOutput& output) {
     if (output.suffix.empty() || output.suffix.front() != '.' || output.suffix.size() > 16U ||
         output.suffix.find("..") != std::string::npos)
         return false;
@@ -30,7 +30,7 @@ bool valid_sha1_file_output(const Sha1FileOutput& output) noexcept {
 
 // Pixel-content-keyed binding confinement: literal suffix, safe stem
 // component, probe path valid.
-bool valid_pixels_file_output(const PixelsFileOutput& output) noexcept {
+bool valid_pixels_file_output(const PixelsFileOutput& output) {
     if (output.stem.empty() || output.stem.size() > 128U ||
         output.stem.find("..") != std::string::npos)
         return false;
@@ -56,7 +56,7 @@ bool valid_pixels_file_output(const PixelsFileOutput& output) noexcept {
                                      output.suffix);
 }
 
-bool valid_pixels_file_path(std::string_view path, const PixelsFileOutput& output) noexcept {
+bool valid_pixels_file_path(std::string_view path, const PixelsFileOutput& output) {
     const std::string prefix = output.directory + output.stem + "-";
     if (!path.starts_with(prefix) || !path.ends_with(output.suffix) ||
         path.size() != prefix.size() + 12U + output.suffix.size())
@@ -511,16 +511,16 @@ Result<Operation> decode_g2d_screen(const InputValue& sources, const InputValue&
     if (entry_bytes == 1U && (!edits.empty() || region.has_value()))
         return Result<Operation>::failure(
             invalid("G2D affine screen entries cannot carry edits or a region"));
-    bool hardware_blocks = false;
+    // Hardware screen blocks are the default layout: a 512-pixel-wide
+    // two-byte-entry screen stores entries as consecutive 32x32-tile
+    // blocks. `layout = "linear"` is the opt-out for screens retail
+    // reads row-major instead of uploading as a VRAM hardware image.
+    bool hardware_blocks = true;
     if (const InputValue* layout_value = field(parameter_table, "layout")) {
         if (!layout_value->is_string() || (layout_value->as_string() != "linear" &&
                                            layout_value->as_string() != "hardware-blocks"))
             return Result<Operation>::failure(invalid("G2D screen layout is invalid"));
-        hardware_blocks = layout_value->as_string() == "hardware-blocks";
-        if (hardware_blocks &&
-            (entry_bytes != 2U || !edits.empty() || region.has_value() || indices_output))
-            return Result<Operation>::failure(
-                invalid("G2D hardware-block screen cannot carry edits, a region or indices"));
+        hardware_blocks = layout_value->as_string() != "linear";
     }
     std::optional<G2dScreenCompose> compose;
     if (const InputValue* compose_value = field(parameter_table, "compose")) {
@@ -552,9 +552,9 @@ Result<Operation> decode_g2d_screen(const InputValue& sources, const InputValue&
             overlay.screen_path = std::move(overlay_source.value().rom_source);
             parsed.overlays.push_back(std::move(overlay));
         }
-        if (hardware_blocks || entry_bytes != 2U)
+        if (entry_bytes != 2U)
             return Result<Operation>::failure(
-                invalid("G2D screen compose cannot carry hardware-blocks or affine entries"));
+                invalid("G2D screen compose cannot carry affine entries"));
         compose = std::move(parsed);
     }
     if (const InputValue* region_value = field(parameter_table, "region")) {
@@ -579,15 +579,15 @@ Result<Operation> decode_g2d_screen(const InputValue& sources, const InputValue&
         (!mask_entry || !mask_output || frames_mode || compose || gradient_reduce || sha1_output ||
          pixels_output || indices_output || source_index_palette_base))
         return Result<Operation>::failure(invalid("G2D screen mask inputs are invalid"));
-    if (frames_mode && (indices_output || compose || !edits.empty() || region || hardware_blocks ||
-                        entry_bytes != 2U || field(outputs.as_table(), "indices") != nullptr ||
-                        source_index_output || mask_output))
+    if (frames_mode &&
+        (indices_output || compose || !edits.empty() || region || entry_bytes != 2U ||
+         field(outputs.as_table(), "indices") != nullptr || source_index_output || mask_output))
         return Result<Operation>::failure(invalid("G2D screen frames inputs are invalid"));
     if (gradient_reduce && (sha1_output || pixels_output || indices_output))
         return Result<Operation>::failure(invalid("G2D screen gradient inputs are invalid"));
     if (!renders.empty() &&
-        (compose || gradient_reduce || alpha_crop_union || hardware_blocks || entry_bytes != 2U ||
-         !edits.empty() || region || palette_dim || force_palette_zero || !palette_copies.empty() ||
+        (compose || gradient_reduce || alpha_crop_union || entry_bytes != 2U || !edits.empty() ||
+         region || palette_dim || force_palette_zero || !palette_copies.empty() ||
          !palette_loads.empty() || source_index_palette_base || mask_entry || indices_output ||
          mask_output || sha1_output || pixels_output || palette_bank || project_pixels_sha1))
         return Result<Operation>::failure(invalid("G2D screen renders inputs are invalid"));
@@ -1132,7 +1132,7 @@ Result<Operation> decode_g2d_animation(const InputValue& sources, const InputVal
                          {"sequenceId", "frameIds", "paletteOverride", "mapping", "emptyCell",
                           "paletteDim", "allSequences", "defaultPaletteOverride",
                           "sequencePalettes", "sourceIndex", "pixelsSha1", "maskEntry",
-                          "unionCanvas", "pixels"},
+                          "maskSlotWindow", "unionCanvas", "pixels"},
                          {}))
         return Result<Operation>::failure(
             invalid("G2D animation inputs or parameters are invalid"));
@@ -1307,6 +1307,18 @@ Result<Operation> decode_g2d_animation(const InputValue& sources, const InputVal
                 return Result<Operation>::failure(invalid("G2D animation mask entry is invalid"));
             operation.mask_entry = parsed;
         }
+        if (const InputValue* window = field(parameter_table, "maskSlotWindow")) {
+            std::uint32_t offset = 0;
+            std::uint32_t count = 0;
+            if (!exact_fields(*window, {"offset", "count"}) ||
+                !input_u32(field(window->as_table(), "offset"), offset) ||
+                !input_u32(field(window->as_table(), "count"), count) || count == 0U ||
+                offset > 0xffffU || count > 0x10000U - offset)
+                return Result<Operation>::failure(
+                    invalid("G2D animation mask slot window is invalid"));
+            operation.mask_slot_offset = offset;
+            operation.mask_slot_count = count;
+        }
         if ((operation.atlas_output.has_value() && frames_binding != nullptr) ||
             (!operation.atlas_output.has_value() && frames_binding == nullptr) ||
             (operation.mask_atlas_output.has_value() != operation.mask_entry.has_value()))
@@ -1332,6 +1344,8 @@ Result<Operation> decode_g2d_animation(const InputValue& sources, const InputVal
                             operation.mask_atlas_output || operation.sha1_frames_output ||
                             operation.pixels_frames_output || frames_stem || !file.empty()))
         return Result<Operation>::failure(invalid("G2D animation mask frames inputs are invalid"));
+    if (has_mask_frames != (operation.mask_slot_count != 0U))
+        return Result<Operation>::failure(invalid("G2D animation mask slot window is required"));
     if (has_mask_frames)
         operation.mask_frames_output = mask_frames_output;
     {
@@ -2447,6 +2461,8 @@ validate_g2d_animation_result_paths(const OperationResult& result,
     if (animation_result->frames.empty() || animation_result->frames.size() > 4096U)
         return Result<std::monostate>::failure(invalid("G2D animation output paths are invalid"));
     std::set<std::string> required;
+    std::set<std::string> frame_paths;
+    bool any_mask_path = false;
     for (const G2dAnimationFrameResult& frame : animation_result->frames) {
         // Atlas form: every frame names the one atlas output, so
         // frame paths dedupe here; the operation-level validation
@@ -2463,6 +2479,14 @@ validate_g2d_animation_result_paths(const OperationResult& result,
             return Result<std::monostate>::failure(
                 invalid("G2D animation output paths are invalid"));
         required.insert(frame.path);
+        frame_paths.insert(frame.path);
+        if (!frame.mask_path.empty()) {
+            any_mask_path = true;
+            if (!valid_generated_file_path(frame.mask_path) ||
+                !required.insert(frame.mask_path).second)
+                return Result<std::monostate>::failure(
+                    invalid("G2D animation output paths are invalid"));
+        }
         for (const G2dAnimationSourceIndexResult& variant : frame.source_indices) {
             if (!valid_generated_file_path(variant.path) || !required.insert(variant.path).second)
                 return Result<std::monostate>::failure(
@@ -2471,12 +2495,15 @@ validate_g2d_animation_result_paths(const OperationResult& result,
     }
     const std::set<std::string> actual(output_paths.begin(), output_paths.end());
     // Atlas form (one shared frame path, with the mask atlas as the one
-    // additional permitted output) applies at any frame count.
-    const bool atlas_form = required.size() == 1U;
-    if (atlas_form ? !((actual.size() == 1U && actual == required) ||
-                       (actual.size() == 2U && std::includes(actual.begin(), actual.end(),
-                                                             required.begin(), required.end())))
-                   : !(output_paths.size() == required.size() && actual == required))
+    // additional permitted output) applies at any frame count. Named
+    // mask paths are part of the required set, so the unnamed-extra
+    // allowance never applies to masked results.
+    const bool atlas_form = frame_paths.size() == 1U && !any_mask_path;
+    if (atlas_form
+            ? !((actual.size() == required.size() && actual == required) ||
+                (actual.size() == required.size() + 1U &&
+                 std::includes(actual.begin(), actual.end(), required.begin(), required.end())))
+            : !(output_paths.size() == required.size() && actual == required))
         return Result<std::monostate>::failure(invalid("G2D animation output paths are invalid"));
     return Result<std::monostate>::success();
 }
@@ -3459,6 +3486,7 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
                                                      origin_y,
                                                      frame.duration,
                                                      empty_cell};
+                frame_result.user_attr = frame.user_attr;
                 bool publish_frame = true;
                 if (animation_operation.frames_stem) {
                     const std::string content_key =
@@ -3642,6 +3670,7 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
                                                  rendered_frame.origin_y,
                                                  frame.duration,
                                                  false};
+            frame_result.user_attr = frame.user_attr;
             if (animation_operation.project_pixels_sha1)
                 frame_result.pixels_sha1 = codec::sha1_hex(
                     std::as_bytes(std::span<const std::uint8_t>(dimensions.value().pixels)));
@@ -3683,6 +3712,31 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
         remap.entries = identity_entries;
         identity_remap = remap;
     }
+    // Slot-window mask remap: palette slots inside the declared
+    // window render opaque white, every other slot fully transparent,
+    // so the mask render's alpha channel is exactly the window test on
+    // the absolute palette slot (duplicate colors in other slots
+    // never leak through).
+    std::optional<g2d::PaletteRemap> mask_window_remap;
+    if (animation_operation.mask_slot_count != 0U) {
+        auto decoded_palette = g2d::decode_palette_colors(palette.value()->bytes());
+        if (!decoded_palette)
+            return Result<PreparedArtifact>::failure(decoded_palette.error());
+        std::vector<g2d::PaletteEntryOverride> entries;
+        entries.reserve(decoded_palette.value().colors.size());
+        for (std::size_t entry = 0; entry < decoded_palette.value().colors.size(); ++entry) {
+            const bool inside =
+                entry >= animation_operation.mask_slot_offset &&
+                entry - animation_operation.mask_slot_offset < animation_operation.mask_slot_count;
+            entries.push_back(
+                g2d::PaletteEntryOverride{static_cast<std::uint32_t>(entry),
+                                          inside ? g2d::PaletteColor{255U, 255U, 255U, 255U}
+                                                 : g2d::PaletteColor{0U, 0U, 0U, 0U}});
+        }
+        g2d::PaletteRemap remap{};
+        remap.entries = std::move(entries);
+        mask_window_remap = std::move(remap);
+    }
     std::vector<g2d::PaletteEntryOverride> marker_entries;
     if (animation_operation.mask_entry) {
         auto decoded_palette = g2d::decode_palette_colors(palette.value()->bytes());
@@ -3723,8 +3777,10 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
             if (animation_operation.empty_cell == G2dEmptyCellPolicy::blank) {
                 // Blank policy: the frame publishes nothing and the result
                 // carries only its mark and duration (the chart contract).
-                animation_result.frames.push_back(
-                    G2dAnimationFrameResult{"", frame_id, 0U, 0U, 0, 0, frame.duration, true});
+                auto blank_frame =
+                    G2dAnimationFrameResult{"", frame_id, 0U, 0U, 0, 0, frame.duration, true};
+                blank_frame.user_attr = frame.user_attr;
+                animation_result.frames.push_back(std::move(blank_frame));
                 continue;
             }
             if (animation_operation.empty_cell != G2dEmptyCellPolicy::transparent_pixel)
@@ -3838,6 +3894,7 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
         G2dAnimationFrameResult frame_result{
             frame_path, frame_id, dimensions.value().width, dimensions.value().height,
             origin_x,   origin_y, frame.duration,           empty_cell};
+        frame_result.user_attr = frame.user_attr;
         frame_result.bytes_sha1 = frame_sha1;
         if (animation_operation.mask_frames_output) {
             const auto& mask_binding = *animation_operation.mask_frames_output;
@@ -3849,13 +3906,30 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
                 return Result<PreparedArtifact>::failure(
                     invalid("G2D animation mask path is invalid"));
             raster::Image mask_image{dimensions.value().width, dimensions.value().height, {}};
-            mask_image.pixels.reserve(dimensions.value().pixels.size());
-            for (std::size_t pixel = 0; pixel + 3U < dimensions.value().pixels.size();
-                 pixel += 4U) {
-                if (dimensions.value().pixels[pixel + 3U] != 0U)
-                    mask_image.pixels.insert(mask_image.pixels.end(), {255U, 255U, 255U, 255U});
-                else
-                    mask_image.pixels.insert(mask_image.pixels.end(), {0U, 0U, 0U, 0U});
+            if (empty_cell) {
+                mask_image.pixels.assign(
+                    static_cast<std::size_t>(mask_image.width) * mask_image.height * 4U, 0U);
+            } else {
+                auto mask_rendered = g2d::render_animation_frame(
+                    character.value()->bytes(), palette.value()->bytes(), bank.value(), sequence,
+                    frame_id, context.accounting, animation_operation.palette_override,
+                    animation_operation.mapping, *mask_window_remap);
+                if (!mask_rendered)
+                    return Result<PreparedArtifact>::failure(mask_rendered.error());
+                auto mask_decoded =
+                    raster::decode_g4im(mask_rendered.value().sprite.image->bytes());
+                if (!mask_decoded || mask_decoded.value().width != mask_image.width ||
+                    mask_decoded.value().height != mask_image.height)
+                    return Result<PreparedArtifact>::failure(
+                        invalid("G2D animation mask raster disagrees"));
+                mask_image.pixels.reserve(mask_decoded.value().pixels.size());
+                for (std::size_t pixel = 0; pixel + 3U < mask_decoded.value().pixels.size();
+                     pixel += 4U) {
+                    if (mask_decoded.value().pixels[pixel + 3U] != 0U)
+                        mask_image.pixels.insert(mask_image.pixels.end(), {255U, 255U, 255U, 255U});
+                    else
+                        mask_image.pixels.insert(mask_image.pixels.end(), {0U, 0U, 0U, 0U});
+                }
             }
             auto mask_encoded = raster::encode_g4im(mask_image);
             if (!mask_encoded)
@@ -4912,8 +4986,8 @@ Result<PreparedArtifact> execute_g2d_screen_frames(OperationExecutionContext con
     std::vector<g2d::PaletteLoad> load_storage;
     load_storage.reserve(resolved.palette_loads.size());
     for (const G2dPaletteLoad& load : resolved.palette_loads)
-        load_storage.push_back(
-            g2d::PaletteLoad{load.source_color, load.color_count, load.dest_color});
+        load_storage.push_back(g2d::PaletteLoad{load.source_color, load.color_count,
+                                                load.dest_color, load.from_alternate});
     std::optional<g2d::PaletteRemap> remap;
     if (!copy_storage.empty() || !load_storage.empty() || resolved.palette_dim) {
         remap = g2d::PaletteRemap{
@@ -4932,10 +5006,11 @@ Result<PreparedArtifact> execute_g2d_screen_frames(OperationExecutionContext con
     std::vector<storage::ImmutableBuffer> logicals;
     std::vector<raster::Image> images;
     for (const storage::ImmutableBuffer& character : characters) {
-        auto generated = g2d::render_screen(
-            character->bytes(), resolved.palette->bytes(), resolved.screen->bytes(),
-            resolved.transparent_zero, resolved.backdrop, context.accounting,
-            resolved.force_palette_zero, resolved.palette_bank, remap);
+        auto generated = g2d::render_screen(character->bytes(), resolved.palette->bytes(),
+                                            resolved.screen->bytes(), resolved.transparent_zero,
+                                            resolved.backdrop, context.accounting,
+                                            resolved.force_palette_zero, resolved.palette_bank,
+                                            remap, resolved.entry_bytes, resolved.hardware_blocks);
         if (!generated)
             return Result<PreparedArtifact>::failure(generated.error());
         auto image = raster::decode_g4im(generated.value()->bytes());
@@ -5120,6 +5195,7 @@ Result<PreparedArtifact> execute_g2d_tile_grid_screen(OperationExecutionContext 
             (!resolved.screen && !(resolved.compose && resolved.compose->blank)))
             return Result<PreparedArtifact>::failure(invalid("G2D source owner is unavailable"));
         auto screen_bytes = resolved.screen;
+        bool screen_blocked = resolved.hardware_blocks;
         if (resolved.compose) {
             std::vector<g2d::ScreenBlit> blits;
             blits.reserve(resolved.compose->overlays.size());
@@ -5128,12 +5204,13 @@ Result<PreparedArtifact> execute_g2d_tile_grid_screen(OperationExecutionContext 
             std::optional<std::span<const std::byte>> base_bytes;
             if (!resolved.compose->blank)
                 base_bytes = resolved.screen->bytes();
-            auto composed =
-                g2d::compose_screen_plane(base_bytes, blits, resolved.compose->width_tiles,
-                                          resolved.compose->height_tiles, context.accounting);
+            auto composed = g2d::compose_screen_plane(
+                base_bytes, blits, resolved.compose->width_tiles, resolved.compose->height_tiles,
+                context.accounting, resolved.hardware_blocks);
             if (!composed)
                 return Result<PreparedArtifact>::failure(composed.error());
             screen_bytes = std::move(composed).value();
+            screen_blocked = false;
         }
         if (!resolved.edits.empty() || resolved.region) {
             std::vector<g2d::ScreenEdit> edits;
@@ -5146,11 +5223,12 @@ Result<PreparedArtifact> execute_g2d_tile_grid_screen(OperationExecutionContext 
                 region =
                     g2d::ScreenRegion{resolved.region->x, resolved.region->y,
                                       resolved.region->width_tiles, resolved.region->height_tiles};
-            auto applied =
-                g2d::apply_screen_edits(screen_bytes->bytes(), edits, region, context.accounting);
+            auto applied = g2d::apply_screen_edits(screen_bytes->bytes(), edits, region,
+                                                   context.accounting, screen_blocked);
             if (!applied)
                 return Result<PreparedArtifact>::failure(applied.error());
             screen_bytes = std::move(applied).value();
+            screen_blocked = false;
         }
         std::vector<g2d::PaletteBankCopy> copy_storage;
         copy_storage.reserve(resolved.palette_copies.size());
@@ -5177,11 +5255,11 @@ Result<PreparedArtifact> execute_g2d_tile_grid_screen(OperationExecutionContext 
                 resolved.palette_dim ? resolved.palette_dim->divisor : 0U,
                 load_storage};
         }
-        auto generated = g2d::render_screen(resolved.character->bytes(), resolved.palette->bytes(),
-                                            screen_bytes->bytes(), resolved.transparent_zero,
-                                            resolved.backdrop, context.accounting,
-                                            resolved.force_palette_zero, resolved.palette_bank,
-                                            remap, resolved.entry_bytes, resolved.hardware_blocks);
+        auto generated =
+            g2d::render_screen(resolved.character->bytes(), resolved.palette->bytes(),
+                               screen_bytes->bytes(), resolved.transparent_zero, resolved.backdrop,
+                               context.accounting, resolved.force_palette_zero,
+                               resolved.palette_bank, remap, resolved.entry_bytes, screen_blocked);
         if (!generated)
             return Result<PreparedArtifact>::failure(generated.error());
         logical = std::move(generated).value();
@@ -5272,9 +5350,9 @@ Result<PreparedArtifact> execute_g2d_tile_grid_screen(OperationExecutionContext 
             }
         }
         if (resolved.indices_output) {
-            auto indices =
-                g2d::render_screen_indices(resolved.character->bytes(), screen_bytes->bytes(),
-                                           resolved.entry_bytes, context.accounting);
+            auto indices = g2d::render_screen_indices(resolved.character->bytes(),
+                                                      screen_bytes->bytes(), resolved.entry_bytes,
+                                                      context.accounting, screen_blocked);
             if (!indices)
                 return Result<PreparedArtifact>::failure(indices.error());
             extra_logical = std::move(indices).value();
@@ -5311,7 +5389,7 @@ Result<PreparedArtifact> execute_g2d_tile_grid_screen(OperationExecutionContext 
                 resolved.character->bytes(), resolved.palette->bytes(), screen_bytes->bytes(),
                 resolved.transparent_zero, resolved.backdrop, context.accounting,
                 resolved.force_palette_zero, resolved.palette_bank, sidecar_remap,
-                resolved.entry_bytes, resolved.hardware_blocks);
+                resolved.entry_bytes, screen_blocked);
             if (!sidecar_render)
                 return Result<PreparedArtifact>::failure(sidecar_render.error());
             auto sidecar_image = raster::decode_g4im(sidecar_render.value()->bytes());
@@ -5467,7 +5545,8 @@ Result<PreparedArtifact> execute_g2d_screen_renders(OperationExecutionContext co
                 bool inside = true;
                 for (std::uint32_t index = 0; index < scan.count; ++index) {
                     const std::uint32_t pointer = word_at(offset + index * 4U);
-                    if (pointer < base || pointer + 32U > base + bytes.size()) {
+                    if (pointer < base || bytes.size() < 32U ||
+                        pointer - base > bytes.size() - 32U) {
                         inside = false;
                         break;
                     }
@@ -5524,6 +5603,7 @@ Result<PreparedArtifact> execute_g2d_screen_renders(OperationExecutionContext co
                 return Result<PreparedArtifact>::failure(overridden.error());
             render_overlay = std::move(overridden).value();
         }
+        bool render_screen_blocked = resolved.hardware_blocks;
         if (!render.edits.empty() || render.region) {
             std::vector<g2d::ScreenEdit> edits;
             edits.reserve(render.edits.size());
@@ -5534,11 +5614,12 @@ Result<PreparedArtifact> execute_g2d_screen_renders(OperationExecutionContext co
             if (render.region)
                 region = g2d::ScreenRegion{render.region->x, render.region->y,
                                            render.region->width_tiles, render.region->height_tiles};
-            auto applied =
-                g2d::apply_screen_edits(screen_bytes->bytes(), edits, region, context.accounting);
+            auto applied = g2d::apply_screen_edits(screen_bytes->bytes(), edits, region,
+                                                   context.accounting, resolved.hardware_blocks);
             if (!applied)
                 return Result<PreparedArtifact>::failure(applied.error());
             screen_bytes = std::move(applied).value();
+            render_screen_blocked = false;
         }
         std::vector<g2d::PaletteBankCopy> copy_storage;
         copy_storage.reserve(render.palette_copies.size());
@@ -5575,10 +5656,10 @@ Result<PreparedArtifact> execute_g2d_screen_renders(OperationExecutionContext co
                                       0U,
                                       load_storage};
         }
-        auto generated =
-            g2d::render_screen(character.value()->bytes(), palette.value()->bytes(),
-                               screen_bytes->bytes(), resolved.transparent_zero, resolved.backdrop,
-                               context.accounting, false, std::nullopt, remap, 2U, false);
+        auto generated = g2d::render_screen(character.value()->bytes(), palette.value()->bytes(),
+                                            screen_bytes->bytes(), resolved.transparent_zero,
+                                            resolved.backdrop, context.accounting, false,
+                                            std::nullopt, remap, 2U, render_screen_blocked);
         if (!generated)
             return Result<PreparedArtifact>::failure(generated.error());
         auto decoded_image = raster::decode_g4im(generated.value()->bytes());
@@ -5621,7 +5702,7 @@ Result<PreparedArtifact> execute_g2d_screen_renders(OperationExecutionContext co
             auto sidecar_render = g2d::render_screen(
                 character.value()->bytes(), palette.value()->bytes(), screen_bytes->bytes(),
                 resolved.transparent_zero, resolved.backdrop, context.accounting, false,
-                std::nullopt, sidecar_remap, 2U, false);
+                std::nullopt, sidecar_remap, 2U, render_screen_blocked);
             if (!sidecar_render)
                 return Result<PreparedArtifact>::failure(sidecar_render.error());
             auto sidecar_image = raster::decode_g4im(sidecar_render.value()->bytes());

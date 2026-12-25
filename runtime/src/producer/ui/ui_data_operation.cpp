@@ -487,7 +487,7 @@ Result<Operation> decode_easy_chat_data(const InputValue& sources, const InputVa
 }
 Result<Operation> decode_pokedex_data(const InputValue& sources, const InputValue& parameters,
                                       const InputValue& outputs) {
-    constexpr std::array<std::string_view, 33> parameter_names{"versionId",
+    constexpr std::array<std::string_view, 36> parameter_names{"versionId",
                                                                "language",
                                                                "cacheFormat",
                                                                "catalogSchema",
@@ -516,6 +516,9 @@ Result<Operation> decode_pokedex_data(const InputValue& sources, const InputValu
                                                                "areaOutdoor",
                                                                "areaDungeon",
                                                                "areaFallback",
+                                                               "evaluation",
+                                                               "shapeOptionOrder",
+                                                               "areaOrder",
                                                                "textBindings",
                                                                "searchText",
                                                                "entryText",
@@ -582,6 +585,7 @@ Result<Operation> decode_pokedex_data(const InputValue& sources, const InputValu
         return true;
     };
     if (!read_literal_table("provenanceSource", operation.provenance_source) ||
+        !read_literal_table("evaluation", operation.evaluation) ||
         !read_literal_table("textBindings", operation.text_bindings) ||
         !read_literal_table("searchText", operation.search_text) ||
         !read_literal_table("entryText", operation.entry_text) ||
@@ -594,6 +598,11 @@ Result<Operation> decode_pokedex_data(const InputValue& sources, const InputValu
         operation.type_order.empty() || operation.type_order.size() > 256U ||
         !input_string_array(field(parameter_table, "shapeOrder"), operation.shape_order) ||
         operation.shape_order.empty() || operation.shape_order.size() > 256U ||
+        !input_string_array(field(parameter_table, "shapeOptionOrder"),
+                            operation.shape_option_order) ||
+        operation.shape_option_order.empty() || operation.shape_option_order.size() > 256U ||
+        !input_string_array(field(parameter_table, "areaOrder"), operation.area_order) ||
+        operation.area_order.size() != 93U ||
         !input_u32_array(field(parameter_table, "habitatBases"), operation.habitat_bases) ||
         operation.habitat_bases.size() != 8U ||
         !input_string_array(field(parameter_table, "personalityFamilies"),
@@ -703,19 +712,38 @@ Result<Operation> decode_pokedex_data(const InputValue& sources, const InputValu
                               input_u32(field(value->as_table(), "shape"), record.shape) &&
                               input_u32(field(value->as_table(), "offsetX"), record.offset_x) &&
                               input_u32(field(value->as_table(), "offsetY"), record.offset_y)
-                        : exact_fields(*value, {"bankId", "messageId"});
+                        : optional_fields(
+                              *value,
+                              {"bankId", "messageId", "rectX", "rectY", "rectWidth", "rectHeight"},
+                              {"bankId", "messageId"});
             if (value == nullptr || !fields_valid ||
                 !input_u32(field(value->as_table(), "bankId"), record.bank_id) ||
                 !input_u32(field(value->as_table(), "messageId"), record.message_id))
                 return false;
+            if (!dungeon) {
+                std::uint32_t rect_value = 0;
+                const auto read_rect = [&](std::string_view name,
+                                           std::optional<std::uint32_t>& target) {
+                    if (field(value->as_table(), name) == nullptr)
+                        return true;
+                    if (!input_u32(field(value->as_table(), name), rect_value))
+                        return false;
+                    target = rect_value;
+                    return true;
+                };
+                if (!read_rect("rectX", record.rect_x) || !read_rect("rectY", record.rect_y) ||
+                    !read_rect("rectWidth", record.rect_width) ||
+                    !read_rect("rectHeight", record.rect_height))
+                    return false;
+            }
             output.push_back(record);
         }
         return true;
     };
     if (!read_area_records("areaOutdoor", false, operation.area_outdoor) ||
-        operation.area_outdoor.size() != 70U ||
+        operation.area_outdoor.size() != 68U ||
         !read_area_records("areaDungeon", true, operation.area_dungeon) ||
-        operation.area_dungeon.size() != 26U)
+        operation.area_dungeon.size() != 25U)
         return Result<Operation>::failure(invalid("pokedex area records are invalid"));
     auto catalog_output = decode_named_file_output(outputs, "catalog");
     auto provenance_output = decode_named_file_output(outputs, "provenance");
@@ -1321,7 +1349,10 @@ Result<PreparedArtifact> execute_source_facts(const SourceFactsOperation& facts_
         auto bytes =
             resolve_raster_source(selection.source, context.source_owner, context.accounting);
         if (!bytes) {
-            if (!selection.optional_values)
+            // Only an absent member counts as optional; every other
+            // failure (corrupt stream, unavailable source, allocation)
+            // propagates instead of being recorded as a ROM fact.
+            if (!selection.optional_values || bytes.error().code != ErrorCode::out_of_range)
                 return Result<PreparedArtifact>::failure(bytes.error());
             facts_result.facts.push_back(SourceFactResult{
                 selection.role, codec::sha1_hex(std::span<const std::byte>{}), 0U, std::nullopt});

@@ -19,21 +19,21 @@ Result<std::vector<std::byte>> decode_lz10(std::span<const std::byte> input) {
         std::to_integer<std::uint8_t>(input[1]) |
         (static_cast<std::size_t>(std::to_integer<std::uint8_t>(input[2])) << 8U) |
         (static_cast<std::size_t>(std::to_integer<std::uint8_t>(input[3])) << 16U);
-    std::vector<std::byte> output;
-    output.reserve(output_size);
+    std::vector<std::byte> output(output_size);
+    std::size_t written = 0;
     std::size_t source = 4U;
-    while (output.size() < output_size) {
+    while (written < output_size) {
         if (source >= input.size())
             return Result<std::vector<std::byte>>::failure(
                 lz_error("LZ10 stream ends in the middle of a token"));
         const std::uint8_t flags = std::to_integer<std::uint8_t>(input[source++]);
-        for (unsigned bit = 0; bit < 8U && output.size() < output_size; ++bit) {
+        for (unsigned bit = 0; bit < 8U && written < output_size; ++bit) {
             const bool compressed = (flags & (0x80U >> bit)) != 0U;
             if (!compressed) {
                 if (source >= input.size())
                     return Result<std::vector<std::byte>>::failure(
                         lz_error("LZ10 stream ends in the middle of a token"));
-                output.push_back(input[source++]);
+                output[written++] = input[source++];
                 continue;
             }
             if (input.size() - source < 2U)
@@ -44,16 +44,16 @@ Result<std::vector<std::byte>> decode_lz10(std::span<const std::byte> input) {
             const std::size_t length = static_cast<std::size_t>(first >> 4U) + 3U;
             const std::size_t displacement =
                 ((static_cast<std::size_t>(first & 0x0fU) << 8U) | second) + 1U;
-            if (displacement > output.size())
+            if (displacement > written)
                 return Result<std::vector<std::byte>>::failure(
-                    lz_error("LZ10 match at output byte " + std::to_string(output.size()) +
+                    lz_error("LZ10 match at output byte " + std::to_string(written) +
                              " reaches before the decoded start"));
-            if (length > output_size - output.size())
+            if (length > output_size - written)
                 return Result<std::vector<std::byte>>::failure(
-                    lz_error("LZ10 match at output byte " + std::to_string(output.size()) +
+                    lz_error("LZ10 match at output byte " + std::to_string(written) +
                              " extends past the declared output size"));
             for (std::size_t count = 0; count < length; ++count)
-                output.push_back(output[output.size() - displacement]);
+                output[written] = output[written - displacement], ++written;
         }
     }
     return Result<std::vector<std::byte>>::success(std::move(output));
@@ -85,19 +85,23 @@ Result<std::vector<std::byte>> decode_lz11(std::span<const std::byte> input) {
                 lz_error("LZ11 extended size is invalid"));
         source += 4U;
     }
-    std::vector<std::byte> output;
-    output.reserve(output_size);
-    while (output.size() < output_size) {
+    const std::size_t remaining = input.size() - source;
+    if (output_size > remaining * 256U + 16U)
+        return Result<std::vector<std::byte>>::failure(
+            lz_error("LZ11 declared output size exceeds the encodable bound"));
+    std::vector<std::byte> output(output_size);
+    std::size_t written = 0;
+    while (written < output_size) {
         if (!source_has(source, 1U))
             return Result<std::vector<std::byte>>::failure(
                 lz_error("LZ11 stream ends in the middle of a token"));
         const std::uint8_t flags = std::to_integer<std::uint8_t>(input[source++]);
-        for (unsigned bit = 0; bit < 8U && output.size() < output_size; ++bit) {
+        for (unsigned bit = 0; bit < 8U && written < output_size; ++bit) {
             if ((flags & (0x80U >> bit)) == 0U) {
                 if (!source_has(source, 1U))
                     return Result<std::vector<std::byte>>::failure(
                         lz_error("LZ11 literal is truncated"));
-                output.push_back(input[source++]);
+                output[written++] = input[source++];
                 continue;
             }
             if (!source_has(source, 2U))
@@ -132,11 +136,11 @@ Result<std::vector<std::byte>> decode_lz11(std::span<const std::byte> input) {
                     ((first & 15U) << 8U) + std::to_integer<std::uint8_t>(input[source + 1U]) + 1U;
                 source += 2U;
             }
-            if (displacement > output.size() || length > output_size - output.size())
+            if (displacement > written || length > output_size - written)
                 return Result<std::vector<std::byte>>::failure(
                     lz_error("LZ11 match is out of bounds"));
             for (std::size_t count = 0; count < length; ++count)
-                output.push_back(output[output.size() - displacement]);
+                output[written] = output[written - displacement], ++written;
         }
     }
     return Result<std::vector<std::byte>>::success(std::move(output));

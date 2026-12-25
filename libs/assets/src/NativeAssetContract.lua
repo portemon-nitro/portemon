@@ -6,7 +6,9 @@ local NativeAssetContract = {}
 
 NativeAssetContract.map = {
   cacheFormat = "map-cache-v8",
-  sceneSchema = "g4-map-scene-v14",
+  -- v15 carries the optional second-dungeon lighting records on
+  -- dungeon areas (raw light type 2).
+  sceneSchema = "g4-map-scene-v15",
   terrainSchema = "g4-terrain-surfaces-v1",
 }
 
@@ -43,7 +45,9 @@ NativeAssetContract.fieldCamera = {
 
 NativeAssetContract.fieldMapData = {
   cacheFormat = "g4-field-map-cache-v2",
-  fieldSchema = "g4-field-map-v19",
+  -- v20 carries the optional second-dungeon lighting records on
+  -- dungeon areas (raw light type 2).
+  fieldSchema = "g4-field-map-v20",
 }
 
 -- v9 splits the immediate facing refresh (344, MovePersonFacing) from the
@@ -95,8 +99,8 @@ NativeAssetContract.fieldEmotes = {
 }
 
 NativeAssetContract.mons = {
-  cacheFormat = "mon-cache-v5",
-  catalogSchema = "g4-mon-catalog-v7",
+  cacheFormat = "mon-cache-v6",
+  catalogSchema = "g4-mon-catalog-v8",
   iconManifestSchema = "g4-mon-icon-manifest-v2",
   portraitManifestSchema = "g4-mon-portrait-manifest-v3",
 }
@@ -117,7 +121,7 @@ NativeAssetContract.encounterCatalog = {
 }
 
 NativeAssetContract.items = {
-  catalogSchema = "g4-item-catalog-v6",
+  catalogSchema = "g4-item-catalog-v7",
 }
 
 NativeAssetContract.pokemonCare = {

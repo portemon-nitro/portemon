@@ -1,8 +1,8 @@
-// Strict byte decoder for the retail SPL particle resource file.
-// Mirrors libs/nds/src/nitro/spl/SplResource.lua (SplFileHeader, SPLResBase
-// and its optional scale/color/alpha/texture/child and field blocks, then
-// the texture blocks): only structural decoding happens here; emitter
-// assignment and the runtime vocabulary stay with the particle compiler.
+// Strict byte decoder for the retail SPL particle resource file
+// (SplFileHeader, SPLResBase and its optional
+// scale/color/alpha/texture/child and field blocks, then the texture
+// blocks): only structural decoding happens here; emitter assignment
+// and the runtime vocabulary stay with the particle compiler.
 #include "runtime/src/nitro/spl.hpp"
 
 #include "runtime/src/codec/reader.hpp"
@@ -83,7 +83,7 @@ Result<ChildRecord> decode_child(const codec::Reader& reader, std::size_t offset
 }
 
 struct FieldWalk final {
-    std::string kind;
+    std::string_view kind;
     std::size_t size;
     unsigned bit;
 };

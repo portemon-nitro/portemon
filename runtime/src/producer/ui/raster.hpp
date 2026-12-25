@@ -75,9 +75,12 @@ void key_out(Image& image, const Color& color);
 // Interior flattening: fills the rectangle inset by the given margins
 // with the color sampled at (sample_x, sample_y) (sample_y -1 reads the
 // middle row), opaque. Margins are left/top/right/bottom insets.
-void flatten_interior(Image& image, std::uint32_t inset_left, std::uint32_t inset_top,
-                      std::uint32_t inset_right, std::uint32_t inset_bottom, std::uint32_t sample_x,
-                      std::int32_t sample_y);
+// Invalid arguments fail instead of silently publishing the
+// un-flattened image.
+[[nodiscard]] Result<std::monostate>
+flatten_interior(Image& image, std::uint32_t inset_left, std::uint32_t inset_top,
+                 std::uint32_t inset_right, std::uint32_t inset_bottom, std::uint32_t sample_x,
+                 std::int32_t sample_y);
 
 // Stamps a one-bit ink mark (rows of '#' ink) into a cleared interior
 // rectangle: the interior takes the fill color, then the mark's tight

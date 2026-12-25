@@ -289,13 +289,15 @@ Result<Operation> decode_battle_scene(const InputValue& sources, const InputValu
     const InputValue* roles = field(params, "roles");
     if (roles == nullptr || !roles->is_table() ||
         !exact_fields(*roles, {"lowerPalette", "lowerObjPalette", "cursorPalette", "hudPalette",
-                               "backdropScreen", "terrainCells0", "terrainAnim0", "terrainCells1",
-                               "terrainAnim1"}) ||
+                               "safariHudPalette", "backdropScreen", "terrainCells0",
+                               "terrainAnim0", "terrainCells1", "terrainAnim1"}) ||
         !input_u32(field(roles->as_table(), "lowerPalette"), operation.roles.lower_palette) ||
         !input_u32(field(roles->as_table(), "lowerObjPalette"),
                    operation.roles.lower_obj_palette) ||
         !input_u32(field(roles->as_table(), "cursorPalette"), operation.roles.cursor_palette) ||
         !input_u32(field(roles->as_table(), "hudPalette"), operation.roles.hud_palette) ||
+        !input_u32(field(roles->as_table(), "safariHudPalette"),
+                   operation.roles.safari_hud_palette) ||
         !input_u32(field(roles->as_table(), "backdropScreen"), operation.roles.backdrop_screen) ||
         !input_u32(field(roles->as_table(), "terrainCells0"), operation.roles.terrain_cells0) ||
         !input_u32(field(roles->as_table(), "terrainAnim0"), operation.roles.terrain_anim0) ||
@@ -475,14 +477,36 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
                                 "battle scene cursor palette is missing");
     auto hud_member = member(scene_members.value(), operation.roles.hud_palette,
                              "battle scene HUD palette is missing");
+    auto safari_hud_member = member(scene_members.value(), operation.roles.safari_hud_palette,
+                                    "battle scene safari HUD palette is missing");
     auto type0_member =
         member(scene_members.value(), terrain->type0, "battle scene type-0 cells are missing");
     auto type1_member =
         member(scene_members.value(), terrain->type1, "battle scene type-1 cells are missing");
-    if (!base_characters_member || !base_palette_member || !sub_bg_member || !sub_bg_base_member ||
-        !screen_member || !terrain_palette_member || !lower_obj_member || !cursor_member ||
-        !hud_member || !type0_member || !type1_member)
-        return Result<PreparedArtifact>::failure(invalid("battle scene source member is missing"));
+    if (!base_characters_member)
+        return Result<PreparedArtifact>::failure(base_characters_member.error());
+    if (!base_palette_member)
+        return Result<PreparedArtifact>::failure(base_palette_member.error());
+    if (!sub_bg_member)
+        return Result<PreparedArtifact>::failure(sub_bg_member.error());
+    if (!sub_bg_base_member)
+        return Result<PreparedArtifact>::failure(sub_bg_base_member.error());
+    if (!screen_member)
+        return Result<PreparedArtifact>::failure(screen_member.error());
+    if (!terrain_palette_member)
+        return Result<PreparedArtifact>::failure(terrain_palette_member.error());
+    if (!lower_obj_member)
+        return Result<PreparedArtifact>::failure(lower_obj_member.error());
+    if (!cursor_member)
+        return Result<PreparedArtifact>::failure(cursor_member.error());
+    if (!hud_member)
+        return Result<PreparedArtifact>::failure(hud_member.error());
+    if (!safari_hud_member)
+        return Result<PreparedArtifact>::failure(safari_hud_member.error());
+    if (!type0_member)
+        return Result<PreparedArtifact>::failure(type0_member.error());
+    if (!type1_member)
+        return Result<PreparedArtifact>::failure(type1_member.error());
 
     auto base_characters = nitro::g2d::decode_ncgr(base_characters_member.value().plain);
     auto base_palette = nitro::g2d::decode_nclr(base_palette_member.value().plain);
@@ -492,24 +516,78 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
     auto lower_obj_palette = nitro::g2d::decode_nclr(lower_obj_member.value().plain);
     auto cursor_palette = nitro::g2d::decode_nclr(cursor_member.value().plain);
     auto hud_palette = nitro::g2d::decode_nclr(hud_member.value().plain);
+    auto safari_hud_palette = nitro::g2d::decode_nclr(safari_hud_member.value().plain);
     auto type0 = nitro::g2d::decode_ncgr(type0_member.value().plain);
     auto type1 = nitro::g2d::decode_ncgr(type1_member.value().plain);
     auto screen = nitro::g2d::decode_nscr(screen_member.value().plain);
-    if (!base_characters || !base_palette || !sub_bg_palette || !sub_bg_base || !terrain_palette ||
-        !lower_obj_palette || !cursor_palette || !hud_palette || !type0 || !type1 || !screen)
-        return Result<PreparedArtifact>::failure(
-            invalid("battle scene source member is malformed"));
-    if (base_characters.value().depth != 4U || base_characters.value().tiles.size() != 65536U ||
-        type0.value().depth != 3U || type0.value().tiles.size() != 4096U ||
-        type1.value().depth != 3U || type1.value().tiles.size() != 4096U ||
-        base_palette.value().colors.size() != 256U ||
-        sub_bg_palette.value().colors.size() != 256U || sub_bg_base.value().colors.size() != 16U ||
-        terrain_palette.value().colors.size() != 16U ||
-        lower_obj_palette.value().colors.size() != 112U ||
-        cursor_palette.value().colors.size() != 16U || hud_palette.value().colors.size() != 16U ||
-        screen.value().width != 512U || screen.value().height != 256U)
-        return Result<PreparedArtifact>::failure(
-            invalid("battle scene source shape is unexpected"));
+    if (!base_characters)
+        return Result<PreparedArtifact>::failure(base_characters.error());
+    if (!base_palette)
+        return Result<PreparedArtifact>::failure(base_palette.error());
+    if (!sub_bg_palette)
+        return Result<PreparedArtifact>::failure(sub_bg_palette.error());
+    if (!sub_bg_base)
+        return Result<PreparedArtifact>::failure(sub_bg_base.error());
+    if (!terrain_palette)
+        return Result<PreparedArtifact>::failure(terrain_palette.error());
+    if (!lower_obj_palette)
+        return Result<PreparedArtifact>::failure(lower_obj_palette.error());
+    if (!cursor_palette)
+        return Result<PreparedArtifact>::failure(cursor_palette.error());
+    if (!hud_palette)
+        return Result<PreparedArtifact>::failure(hud_palette.error());
+    if (!safari_hud_palette)
+        return Result<PreparedArtifact>::failure(safari_hud_palette.error());
+    if (!type0)
+        return Result<PreparedArtifact>::failure(type0.error());
+    if (!type1)
+        return Result<PreparedArtifact>::failure(type1.error());
+    if (!screen)
+        return Result<PreparedArtifact>::failure(screen.error());
+    const auto shape_fail = [](const char* label, std::uint32_t member_id, std::size_t actual,
+                               std::size_t expected, const char* unit) {
+        return Result<PreparedArtifact>::failure(Error{
+            ErrorCode::invalid_input, std::string(label) + " (member " + std::to_string(member_id) +
+                                          ") carries " + std::to_string(actual) + " " + unit +
+                                          ", expected " + std::to_string(expected)});
+    };
+    if (base_characters.value().depth != 4U || base_characters.value().tiles.size() != 65536U)
+        return shape_fail("battle scene base characters", background->base_char_member,
+                          base_characters.value().tiles.size(), 65536U, "tile bytes");
+    if (type0.value().depth != 3U || type0.value().tiles.size() != 4096U)
+        return shape_fail("battle scene type-0 cells", terrain->type0, type0.value().tiles.size(),
+                          4096U, "tile bytes");
+    if (type1.value().depth != 3U || type1.value().tiles.size() != 4096U)
+        return shape_fail("battle scene type-1 cells", terrain->type1, type1.value().tiles.size(),
+                          4096U, "tile bytes");
+    if (base_palette.value().colors.size() != 256U)
+        return shape_fail("battle scene base palette", background->base_palette_members[variant],
+                          base_palette.value().colors.size(), 256U, "colors");
+    if (sub_bg_palette.value().colors.size() != 256U)
+        return shape_fail("battle scene lower palette", operation.roles.lower_palette,
+                          sub_bg_palette.value().colors.size(), 256U, "colors");
+    // A lower base bank carries 16 or 32 colours; only the first 16 load.
+    if (sub_bg_base.value().colors.size() < 16U)
+        return shape_fail("battle scene lower base bank", background->lower_base_palette_member,
+                          sub_bg_base.value().colors.size(), 16U, "colors");
+    if (terrain_palette.value().colors.size() != 16U)
+        return shape_fail("battle scene terrain palette", terrain_member,
+                          terrain_palette.value().colors.size(), 16U, "colors");
+    if (lower_obj_palette.value().colors.size() != 112U)
+        return shape_fail("battle scene lower OBJ palette", operation.roles.lower_obj_palette,
+                          lower_obj_palette.value().colors.size(), 112U, "colors");
+    if (cursor_palette.value().colors.size() != 16U)
+        return shape_fail("battle scene cursor palette", operation.roles.cursor_palette,
+                          cursor_palette.value().colors.size(), 16U, "colors");
+    if (hud_palette.value().colors.size() != 16U)
+        return shape_fail("battle scene HUD palette", operation.roles.hud_palette,
+                          hud_palette.value().colors.size(), 16U, "colors");
+    if (safari_hud_palette.value().colors.size() != 16U)
+        return shape_fail("battle scene safari HUD palette", operation.roles.safari_hud_palette,
+                          safari_hud_palette.value().colors.size(), 16U, "colors");
+    if (screen.value().width != 512U || screen.value().height != 256U)
+        return shape_fail("battle scene backdrop screen", operation.roles.backdrop_screen,
+                          screen.value().width * screen.value().height, 512U * 256U, "pixels");
 
     std::vector<std::uint8_t> dest(base_characters.value().tiles.size());
     for (std::size_t index = 0; index < dest.size(); ++index)
@@ -783,6 +861,12 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
              {"hudAuxiliary",
               literal_record({{"firstSlot", literal_number(operation.hud_auxiliary_palette_base)},
                               {"words", words_literal(hud_palette.value().color_words)}})},
+             {"safariHud",
+              literal_record(
+                  {{"firstSlot", literal_number(operation.safari_hud_palette_base)},
+                   {"words", words_literal(std::vector<std::uint16_t>(
+                                 safari_hud_palette.value().color_words.begin(),
+                                 safari_hud_palette.value().color_words.begin() + 16U))}})},
              {"terrain",
               literal_record({{"firstSlot", literal_number(operation.terrain_palette_base)},
                               {"words", words_literal(terrain_palette.value().color_words)}})},

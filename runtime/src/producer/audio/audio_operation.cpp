@@ -472,7 +472,10 @@ Result<PreparedArtifact> execute_audio_summary(const AudioSummaryOperation&,
         return Result<PreparedArtifact>::failure(
             invalid("audio-summary bank coverage is incomplete"));
     const auto validate_output = [](const DependencyOutput& output) {
-        return static_cast<bool>(output.blob.materialize());
+        const auto& blob = output.blob;
+        return blob.buffer != nullptr && blob.logical_size > 0 &&
+               (blob.method == 0 || blob.method == 8) &&
+               (blob.method != 0 || blob.buffer->size() == blob.logical_size);
     };
     std::vector<JobRef> expected_dependencies{{"source-plan", ""}, {"audio-catalog", ""}};
     std::vector<std::string> output_paths;
@@ -612,6 +615,7 @@ Result<PreparedArtifact> execute_audio_bank(const AudioBankOperation& audio_oper
         std::string metadata;
     };
     std::map<std::string, SampleOutput> sample_outputs;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::string> sample_keys;
     const auto compile_voice = [&](const audio::SbnkParameters& parameters,
                                    std::uint8_t instrument_type) -> Result<LiteralValue> {
         const auto voice = [&](LiteralValue generator) {
@@ -647,6 +651,11 @@ Result<PreparedArtifact> execute_audio_bank(const AudioBankOperation& audio_oper
             u16(bank_resource.value().record, 4U + parameters.swar_slot * 2U);
         if (wave_id == 0xffffU)
             return Result<LiteralValue>::failure(invalid("SBNK wave slot is unassigned"));
+        const auto memo_key = std::pair{wave_id, parameters.swav_id};
+        if (const auto memoized = sample_keys.find(memo_key); memoized != sample_keys.end())
+            return Result<LiteralValue>::success(
+                voice(literal_record({{"kind", literal_string("sample")},
+                                      {"sample", literal_string(memoized->second)}})));
         auto wave_archive = sdat_resource(sdat, 3U, wave_id);
         if (!wave_archive)
             return Result<LiteralValue>::failure(wave_archive.error());
@@ -682,10 +691,14 @@ Result<PreparedArtifact> execute_audio_bank(const AudioBankOperation& audio_oper
         auto metadata_bytes = codec::encode_lua_data(metadata);
         if (!metadata_bytes)
             return Result<LiteralValue>::failure(metadata_bytes.error());
-        const auto [sample_entry, inserted] = sample_outputs.emplace(
-            key, SampleOutput{sample.value().pcm16le, std::move(metadata_bytes).value()});
-        if (!inserted && sample_entry->second.pcm != sample.value().pcm16le)
-            return Result<LiteralValue>::failure(invalid("audio sample key collision"));
+        if (const auto existing = sample_outputs.find(key); existing != sample_outputs.end()) {
+            if (existing->second.pcm != sample.value().pcm16le)
+                return Result<LiteralValue>::failure(invalid("audio sample key collision"));
+        } else {
+            sample_outputs.emplace(key, SampleOutput{std::move(sample.value().pcm16le),
+                                                     std::move(metadata_bytes).value()});
+        }
+        sample_keys.emplace(memo_key, key);
         return Result<LiteralValue>::success(voice(
             literal_record({{"kind", literal_string("sample")}, {"sample", literal_string(key)}})));
     };

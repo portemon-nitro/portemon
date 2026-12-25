@@ -294,7 +294,11 @@ bool valid_pokedex_data_configuration(const PokedexDataOperation& configuration)
            std::all_of(
                configuration.alt_height_families.begin(), configuration.alt_height_families.end(),
                [](const PokedexAltHeightFamilySelection& family) { return !family.key.empty(); }) &&
-           configuration.area_outdoor.size() == 70U && configuration.area_dungeon.size() == 26U &&
+           configuration.area_outdoor.size() == 68U && configuration.area_dungeon.size() == 25U &&
+           !configuration.shape_option_order.empty() &&
+           configuration.shape_option_order.size() <= 256U &&
+           configuration.area_order.size() ==
+               configuration.area_outdoor.size() + configuration.area_dungeon.size() &&
            valid_output_path(configuration.catalog_output.path) &&
            valid_output_path(configuration.provenance_output.path) &&
            valid_output_path(configuration.marker_output.path) && paths_distinct;

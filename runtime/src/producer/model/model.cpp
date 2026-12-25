@@ -365,9 +365,10 @@ compile_dynamic_draw_batches(std::span<const std::byte> model_bytes) {
             auto& segment = segments.value()[segment_index];
             batches.push_back(DynamicDrawBatch{
                 static_cast<std::uint32_t>(draw_index), static_cast<std::uint32_t>(segment_index),
-                draw.shape_index, draw.node_index, draw.material_index, draw.material_reapplied,
-                draw.billboard, draw.billboard ? std::optional{draw.matrix} : std::nullopt,
-                draw.base_transform, segment.restore_slot, std::move(segment.straddle_sources),
+                static_cast<std::uint8_t>(draw.shape_index), draw.node_index, draw.material_index,
+                draw.material_reapplied, draw.billboard,
+                draw.billboard ? std::optional{draw.matrix} : std::nullopt, draw.base_transform,
+                segment.restore_slot, std::move(segment.straddle_sources),
                 std::move(segment.geometry)});
         }
     }
@@ -438,7 +439,9 @@ compile_dynamic_materials(std::span<const std::byte> model_bytes) {
             {255U, 255U, 255U, 255U},
             alpha < 31U ? "blend" : "opaque",
             polygon_mode == 0U ? "modulation" : "decal",
-            ((polygon >> 6U) & 1U) == 0U || ((polygon >> 7U) & 1U) != 0U,
+            // doubleSided is cullMode ~= "back": only front-cull-only
+            // materials discard the back face.
+            ((polygon >> 7U) & 1U) == 0U || ((polygon >> 6U) & 1U) != 0U,
             alpha,
             header.value().info.texture_matrix_mode,
             source.original_width,
@@ -570,7 +573,7 @@ compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
         const auto& matrix = batch.billboard_matrix.value_or(identity_matrix);
         bank_draws.push_back(EvaluatedDraw{batch.node_index,
                                            batch.material_index,
-                                           static_cast<std::uint8_t>(bank_shape_index),
+                                           bank_shape_index,
                                            batch.material_reapplied,
                                            matrix,
                                            {},
@@ -1210,6 +1213,70 @@ Result<StaticModelProjection> compile_static_model_projection(
         material.tex_width = source_material.original_width;
         material.tex_height = source_material.original_height;
         material.tex_mtx_mode = header.value().info.texture_matrix_mode;
+        // Static material SRT: the same authored texture-matrix inputs the
+        // dynamic material decoder reads (scale/rotation/translation
+        // presence flags over the material extra block). The explicit
+        // matrix form has no static srt record and stays absent.
+        if ((source_material.flags & 0x2000U) == 0U) {
+            const bool scale_absent = (source_material.flags & 0x002U) != 0U;
+            const bool rotation_absent = (source_material.flags & 0x004U) != 0U;
+            const bool translation_absent = (source_material.flags & 0x008U) != 0U;
+            if (!source_material.extra.empty() &&
+                (!scale_absent || !rotation_absent || !translation_absent)) {
+                const auto read_u16 = [](std::span<const std::byte> source, std::size_t offset) {
+                    return static_cast<std::uint16_t>(
+                               std::to_integer<std::uint8_t>(source[offset])) |
+                           static_cast<std::uint16_t>(
+                               std::to_integer<std::uint8_t>(source[offset + 1U]) << 8U);
+                };
+                const auto read_u32 = [](std::span<const std::byte> source, std::size_t offset) {
+                    std::uint32_t value = 0;
+                    for (std::size_t i = 0; i < 4; ++i)
+                        value |= static_cast<std::uint32_t>(
+                                     std::to_integer<std::uint8_t>(source[offset + i]))
+                                 << (i * 8U);
+                    return value;
+                };
+                FieldCellSrt srt{0,
+                                 0,
+                                 4096,
+                                 4096,
+                                 std::nullopt,
+                                 scale_absent,
+                                 translation_absent,
+                                 rotation_absent};
+                std::size_t offset = 0;
+                if (!scale_absent) {
+                    if (source_material.extra.size() - offset < 8U)
+                        return Result<StaticModelProjection>::failure(
+                            invalid("static material texture scale is truncated"));
+                    srt.scale_s =
+                        static_cast<std::int32_t>(read_u32(source_material.extra, offset));
+                    srt.scale_t =
+                        static_cast<std::int32_t>(read_u32(source_material.extra, offset + 4U));
+                    offset += 8U;
+                }
+                if (!rotation_absent) {
+                    if (source_material.extra.size() - offset < 4U)
+                        return Result<StaticModelProjection>::failure(
+                            invalid("static material texture rotation is truncated"));
+                    srt.rot = FieldCellSrtRotation{
+                        static_cast<std::int32_t>(read_u16(source_material.extra, offset)),
+                        static_cast<std::int32_t>(read_u16(source_material.extra, offset + 2U))};
+                    offset += 4U;
+                }
+                if (!translation_absent) {
+                    if (source_material.extra.size() - offset < 8U)
+                        return Result<StaticModelProjection>::failure(
+                            invalid("static material texture translation is truncated"));
+                    srt.trans_s =
+                        static_cast<std::int32_t>(read_u32(source_material.extra, offset));
+                    srt.trans_t =
+                        static_cast<std::int32_t>(read_u32(source_material.extra, offset + 4U));
+                }
+                material.srt = srt;
+            }
+        }
         if (source_material.texture_name && decoded_textures.value()[index]) {
             const DecodedTexture& texture = *decoded_textures.value()[index];
             const auto record =
@@ -1269,10 +1336,15 @@ Result<StaticModelProjection> compile_static_model_projection(
             else if (usage.has_zero)
                 alpha_class = "cutout";
         }
+        std::optional<std::vector<double>> base_transform;
+        if (draw.base_transform) {
+            base_transform.emplace(draw.base_transform->begin(), draw.base_transform->end());
+        }
         projection.batches.push_back(FieldCellBatch{
             FieldCellGeometryReference{bank_path, static_cast<std::uint32_t>(draw_index)},
-            draw.material_index, draw.node_index, std::nullopt, std::nullopt,
-            std::move(alpha_class), cull_mode(attr), polygon_mode(attr),
+            draw.material_index, draw.node_index,
+            draw.billboard ? std::optional<std::string>{"billboard"} : std::nullopt,
+            std::move(base_transform), std::move(alpha_class), cull_mode(attr), polygon_mode(attr),
             static_cast<std::uint8_t>(field(attr, 24, 6)), bit(attr, 11), bit(attr, 14),
             static_cast<std::uint8_t>(alpha), static_cast<std::uint8_t>(field(attr, 0, 4)),
             bit(attr, 15), bit(attr, 12), bit(attr, 13)});
@@ -1359,6 +1431,46 @@ LiteralValue static_model_material(const FieldCellMaterial& material, bool terra
             "alphaUsage", record({{"hasZero", boolean_value(material.alpha_usage->has_zero)},
                                   {"hasPartial", boolean_value(material.alpha_usage->has_partial)},
                                   {"hasOpaque", boolean_value(material.alpha_usage->has_opaque)}}));
+    }
+    if (material.srt) {
+        const FieldCellSrt& srt = *material.srt;
+        std::vector<std::pair<std::string, LiteralValue>> srt_fields{
+            {"transS", number_value(static_cast<std::uint32_t>(srt.trans_s))},
+            {"transT", number_value(static_cast<std::uint32_t>(srt.trans_t))},
+            {"scaleS", number_value(static_cast<std::uint32_t>(srt.scale_s))},
+            {"scaleT", number_value(static_cast<std::uint32_t>(srt.scale_t))},
+            {"transOne", boolean_value(srt.trans_one)},
+            {"rotOne", boolean_value(srt.rot_one)},
+            {"scaleOne", boolean_value(srt.scale_one)}};
+        if (srt.rot)
+            srt_fields.emplace_back(
+                "rot", record({{"sin", number_value(static_cast<std::uint32_t>(srt.rot->sin))},
+                               {"cos", number_value(static_cast<std::uint32_t>(srt.rot->cos))}}));
+        fields.emplace_back("srt", record(std::move(srt_fields)));
+    }
+    if (material.texture_swap) {
+        std::vector<LiteralValue> steps;
+        steps.reserve(material.texture_swap->steps.size());
+        for (const FieldCellTextureSwapStep& step : material.texture_swap->steps) {
+            LiteralValue texture;
+            if (const auto* path = std::get_if<std::string>(&step.texture)) {
+                texture = string_value(*path);
+            } else {
+                const auto& reference = std::get<FieldCellTextureReference>(step.texture);
+                std::vector<std::pair<std::string, LiteralValue>> texture_fields{
+                    {"file", string_value(reference.file)},
+                    {"textureName", string_value(reference.texture_name)}};
+                if (reference.palette_name)
+                    texture_fields.emplace_back("paletteName",
+                                                string_value(*reference.palette_name));
+                texture = record(std::move(texture_fields));
+            }
+            steps.push_back(record({{"texture", std::move(texture)},
+                                    {"durationTicks", number_value(step.duration_ticks)}}));
+        }
+        fields.emplace_back("textureSwap",
+                            record({{"name", string_value(material.texture_swap->name)},
+                                    {"steps", array(std::move(steps))}}));
     }
     return record(std::move(fields));
 }
@@ -1611,8 +1723,8 @@ Result<LiteralValue> compile_joint_clip(const nitro::g3d::JointAnimation& animat
     for (const auto& row : animation.pivot_data) {
         std::vector<LiteralValue> values;
         values.reserve(row.size());
-        for (std::uint16_t value : row)
-            values.push_back(number_value(value));
+        for (const std::int16_t value : row)
+            values.push_back(signed_number_value(value));
         pivot_data.push_back(array(std::move(values)));
     }
     return Result<LiteralValue>::success(

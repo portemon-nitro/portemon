@@ -566,12 +566,21 @@ local function pokedexAreaRecords(versionId)
     return { bankId = landmarkBanks.bankId, messageId = sectionId }
   end
   local outdoor = {}
-  for id = 1, 70 do
+  for id = 1, 68 do
     local name = resolveName("outdoor", id)
-    outdoor[#outdoor + 1] = { bankId = name.bankId, messageId = name.messageId }
+    local record = { bankId = name.bankId, messageId = name.messageId }
+    local symbol = symbols.outdoor[id]
+    if symbol == "MAP_ROUTE_2" or symbol == "MAP_ROUTE_2_EAST" then
+      record.rectX, record.rectY, record.rectWidth, record.rectHeight = 32, 4, 1, 3
+    elseif symbol == "MAP_ROUTE_10" then
+      record.rectWidth, record.rectHeight = 1, 2
+    elseif symbol == "MAP_ROUTE_16" or symbol == "MAP_ROUTE_16_EAST" then
+      record.rectX, record.rectY, record.rectWidth, record.rectHeight = 35, 8, 2, 1
+    end
+    outdoor[#outdoor + 1] = record
   end
   local dungeon = {}
-  for id = 1, 26 do
+  for id = 1, 25 do
     local name = resolveName("dungeon", id)
     local symbol = symbols.dungeon[id]
     local nativeMapId = nil
@@ -600,6 +609,32 @@ local function pokedexAreaRecords(versionId)
     }
   end
   return outdoor, dungeon
+end
+
+-- The area list sorts by the retail alphabetical map order, mixing
+-- overworld and dungeon rows instead of grouping by namespace.
+local function pokedexAreaOrder()
+  local symbols = PokedexSources.areaMapSymbols()
+  local keyBySymbol = {}
+  for id, symbol in pairs(symbols.outdoor) do
+    keyBySymbol[symbol] = "dex-outdoor-" .. id
+  end
+  for id, symbol in pairs(symbols.dungeon) do
+    keyBySymbol[symbol] = "dex-dungeon-" .. id
+  end
+  local order = {}
+  local seen = {}
+  for _, symbol in ipairs(PokedexSources.areaAlphabeticalSymbols) do
+    local key = keyBySymbol[symbol]
+    assert(key ~= nil, "pokedex area order names no habitat geometry: " .. symbol)
+    assert(seen[key] == nil, "pokedex area order repeats " .. key)
+    seen[key] = true
+    order[#order + 1] = key
+  end
+  for key in pairs(keyBySymbol) do
+    assert(seen[key] == true, "pokedex area order leaves out " .. key)
+  end
+  return order
 end
 
 local function pokedexPaletteGroups()
@@ -779,6 +814,9 @@ local function pokedexFamilies(version)
         areaOutdoor = areaOutdoor,
         areaDungeon = areaDungeon,
         areaFallback = PokedexSources.areaMapFallback,
+        evaluation = PokedexSources.evaluation,
+        shapeOptionOrder = PokedexSources.shapeOptionOrder,
+        areaOrder = pokedexAreaOrder(),
         textBindings = PokedexSources.textBindings(version.id),
         searchText = PokedexSources.searchText(),
         entryText = PokedexSources.entryText(),
@@ -1773,16 +1811,21 @@ local function buildPokedexFinalize(results, romSha1, versionId)
     synthesizedRoles["entry.size"].trainer[gender] = standingRole
   end
 
-  -- Semantic subject bindings.
-  for pageRole, subjects in pairs(PokedexSources.nativeSpriteSubjects) do
+  -- Semantic subject bindings. Iteration is sorted throughout:
+  -- on-demand sprite naming counts creations, so pairs order would
+  -- renumber sprite roles between processes.
+  for _, pageRole in ipairs(pokedexSortedKeys(PokedexSources.nativeSpriteSubjects)) do
+    local subjects = PokedexSources.nativeSpriteSubjects[pageRole]
     local page = pages[pageRole]
     assert(page ~= nil, "pokedex subject map names an unknown page: " .. tostring(pageRole))
     local triples = roleByTriple[pageRole]
     assert(triples ~= nil, "pokedex subject map names a page without sprite roles: " .. tostring(pageRole))
     local bound = {}
-    for subject, choices in pairs(subjects) do
+    for _, subject in ipairs(pokedexSortedKeys(subjects)) do
+      local choices = subjects[subject]
       local boundChoices = {}
-      for choice, entry in pairs(choices) do
+      for _, choice in ipairs(pokedexSortedKeys(choices)) do
+        local entry = choices[choice]
         local role, pane
         if entry.typeIcon ~= nil then
           local pageSynthesized = synthesizedRoles[pageRole] or {}

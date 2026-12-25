@@ -260,8 +260,7 @@ Result<NscrScreen> decode_nscr(std::span<const std::byte> bytes) {
         return malformed_screen("NSCR entry data size is invalid");
 
     NscrScreen screen{width.value(), height.value(), {}};
-    // The header color mode describes the palette arrangement, mirroring
-    // the Lua screen decode.
+    // The header color mode describes the palette arrangement.
     screen.color_mode = color_mode ? color_mode.value() % 16U : 0U;
     screen.entries.resize(entry_count);
     const bool blocked = width.value() == 512U && height.value() % 256U == 0U;
@@ -519,8 +518,10 @@ Result<NanrBank> decode_nanr(std::span<const std::byte> bytes) {
                 frame.translate_y = translate_y.value() >= 0x8000U
                                         ? static_cast<std::int32_t>(translate_y.value()) - 0x10000
                                         : translate_y.value();
-                frame.scale_x = static_cast<double>(scale_x.value()) / 4096.0;
-                frame.scale_y = static_cast<double>(scale_y.value()) / 4096.0;
+                frame.scale_x =
+                    static_cast<double>(static_cast<std::int32_t>(scale_x.value())) / 4096.0;
+                frame.scale_y =
+                    static_cast<double>(static_cast<std::int32_t>(scale_y.value())) / 4096.0;
                 frame.rotation = static_cast<double>(rotation.value()) * 360.0 / 65536.0;
             }
             animation.total_duration += duration.value();

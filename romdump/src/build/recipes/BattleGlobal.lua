@@ -1687,7 +1687,8 @@ end
 
 local function transitionRouteConsumesNameMessage(sourceRoute)
   local task = sourceRoute.task
-  return type(task) == "table" and (task.kind == "overlay115-gym-rival-intro" or task.kind == "overlay115-elite-intro")
+  return (type(task) == "table" and (task.kind == "overlay115-gym-rival-intro" or task.kind == "overlay115-elite-intro"))
+    or (task == nil and sourceRoute.role == "trainer-transition" and sourceRoute.messageRoute ~= nil)
 end
 
 local function collectStrings(value, set)

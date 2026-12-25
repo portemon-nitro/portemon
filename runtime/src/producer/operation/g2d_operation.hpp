@@ -478,6 +478,12 @@ struct G2dAnimationOperation final {
     std::optional<FileOutput> atlas_output;
     std::optional<FileOutput> mask_atlas_output;
     std::optional<std::uint32_t> mask_entry;
+    // Absolute palette-slot window for frameMasks: mask pixels render
+    // white only where the drawn pixel's absolute palette slot lies in
+    // [mask_slot_offset, mask_slot_offset + mask_slot_count). A count
+    // of zero means no window is declared.
+    std::uint32_t mask_slot_offset = 0;
+    std::uint32_t mask_slot_count = 0;
     // Content-keyed per-frame form: frames_output stays empty and each
     // frame publishes at directory + sha1(encoded bytes) + suffix.
     std::optional<Sha1FileOutput> sha1_frames_output;
@@ -710,6 +716,9 @@ struct G2dAnimationFrameResult final {
     // Alpha-mask sidecar path when the operation declared frame masks.
     std::string mask_path{};
     std::vector<G2dAnimationSourceIndexResult> source_indices{};
+    // First UAAT user-attribute channel from the source animation
+    // bank, 0 when the bank carries no UAAT extension.
+    std::uint32_t user_attr = 0;
     friend bool operator==(const G2dAnimationFrameResult&,
                            const G2dAnimationFrameResult&) = default;
 };

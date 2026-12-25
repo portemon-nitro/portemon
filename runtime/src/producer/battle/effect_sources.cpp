@@ -615,19 +615,20 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
                        {"startCoefficientA",
                         literal_number(static_cast<std::int64_t>(signed16_of(op(4))))},
                        {"targetCoefficientA",
-                        literal_number(static_cast<std::int64_t>(signed32_of(op(5))))},
+                        literal_number(static_cast<std::int64_t>(signed16_of(op(5))))},
                        {"startCoefficientB",
                         literal_number(static_cast<std::int64_t>(signed16_of(op(6))))},
                        {"targetCoefficientB",
-                        literal_number(static_cast<std::int64_t>(signed32_of(op(8))))},
-                       {"durationTicks",
-                        literal_number(static_cast<std::int64_t>(signed16_of(op(7))))}}));
+                        literal_number(static_cast<std::int64_t>(signed16_of(op(7))))},
+                       {"durationTicks", literal_number(op(8) % 0x10000U)}}));
     }
     if (selector == 71U)
         return callback_plan("pokemon-picture-selected-pair-transition",
                              "pokemon-picture-selected-pair-transition", "pokemon-picture",
                              record_of({{"pictureSets", picture_sets_from_mask(op(3))}}));
     if (selector == 74U) {
+        if (count != 1U)
+            return unresolved("background palette grayscale callback requires one source operand");
         if (op(3) == 0U)
             return resolved(
                 record_of({{"op", literal_string("restore-main-background-from-grayscale")}}));
@@ -718,6 +719,8 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
         const std::int32_t step = signed8_of(op(5));
         const std::uint32_t start = op(6) % 0x100U;
         const std::uint32_t finish = op(7) % 0x100U;
+        // StartPaletteBlend negates the step unless the blend rises.
+        const std::int32_t signed_step = start < finish ? step : -step;
         std::uint32_t blends = 0;
         std::int64_t current = start;
         while (true) {
@@ -727,13 +730,13 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
             if (blends > 512U)
                 return unresolved(
                     "sprite palette blend callback never reaches its end coefficient");
-            const std::int64_t next = current + step;
+            const std::int64_t next = current + signed_step;
             std::int64_t next_s8 = next % 0x100;
             if (next_s8 < 0)
                 next_s8 += 0x100;
             if (next_s8 >= 0x80)
                 next_s8 -= 0x100;
-            if (step > 0)
+            if (signed_step > 0)
                 current = next_s8 > static_cast<std::int64_t>(finish) ? finish : next;
             else
                 current = next_s8 < static_cast<std::int64_t>(finish) ? finish : next;
@@ -763,8 +766,7 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
             "pokemon-picture-selected-position-transition",
             "pokemon-picture-selected-position-transition", "pokemon-picture",
             record_of({{"pictureTarget", literal_string(*target)},
-                       {"positionBasis", literal_string(op(3) == 0U ? "battle-position-anchors"
-                                                                    : "selected-picture-origin")},
+                       {"direction", literal_string(op(3) == 0U ? "offscreen" : "home")},
                        {"durationTicks", literal_number(op(5) % 0x10000U)}}));
     }
     if (selector == 68U) {
@@ -844,19 +846,18 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
             }
         }
         return callback_plan(
-            "battle-sprite-priority-appearance-transition",
-            "battle-sprite-priority-appearance-transition", "battle-display",
-            record_of({{"spriteContextSlot", literal_number(op(3))},
-                       {"durationTicks", literal_number(op(4))},
-                       {"spritePriority", literal_string(*priority)},
-                       {"baseDrawPriorityEnabled", literal_boolean(op(6) != 0xFFU)},
-                       {"baseDrawPriority", literal_number(op(6) == 0xFFU ? 0U : op(6))},
-                       {"drawPriorityBattler", literal_string(battler)},
-                       {"drawPriorityPattern", literal_string(pattern)},
-                       {"hideWhenNotDoubleBattle", literal_boolean(op(7) == 2U || op(7) == 3U)},
-                       {"appearanceMotionEnabled", literal_boolean(op(8) != 0U)},
-                       {"appearanceBlendProfile",
-                        literal_string(op(9) == 0U ? "primary" : "alternate")}}));
+            "battle-sprite-stepwise-drop", "battle-sprite-stepwise-drop", "battle-display",
+            record_of(
+                {{"spriteContextSlot", literal_number(op(3))},
+                 {"durationTicks", literal_number(op(4))},
+                 {"spritePriority", literal_string(*priority)},
+                 {"baseDrawPriorityEnabled", literal_boolean(op(6) != 0xFFU)},
+                 {"baseDrawPriority", literal_number(op(6) == 0xFFU ? 0U : op(6))},
+                 {"drawPriorityBattler", literal_string(battler)},
+                 {"drawPriorityPattern", literal_string(pattern)},
+                 {"hideWhenNotDoubleBattle", literal_boolean(op(7) == 2U || op(7) == 3U)},
+                 {"stepwiseDrop", literal_boolean(op(8) != 0U)},
+                 {"dropWindow", literal_string(op(9) == 0U ? "player-side" : "enemy-side")}}));
     }
     if (selector == 42U) {
         std::optional<std::string> target;
@@ -869,10 +870,10 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
         case 0x110U:
             target = "target";
             break;
-        case 0x800U:
+        case 0x802U:
             target = "first-battler-state-zero-or-two";
             break;
-        case 0x802U:
+        case 0x804U:
             target = "first-battler-state-four";
             break;
         case 0x808U:
@@ -888,24 +889,23 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
             return resolved(record_of({{"op", literal_string("noop")}}));
         const std::int32_t divisor = signed16_of(op(8));
         if (divisor == 0)
-            return unresolved("cyclic picture position callback interpolation divisor is zero");
+            return unresolved("stretch battler callback scale divisor is zero");
         const std::uint32_t packed_cycles = op(9);
         const std::uint32_t packed_durations = op(10);
         return callback_plan(
-            "pokemon-picture-cyclic-two-phase-position-transition",
-            "pokemon-picture-cyclic-two-phase-position-transition", "pokemon-picture",
-            record_of({{"pictureTarget", literal_string(*target)},
-                       {"startX", literal_number(static_cast<std::int64_t>(signed32_of(op(4))))},
-                       {"endX", literal_number(static_cast<std::int64_t>(signed32_of(op(5))))},
-                       {"startY", literal_number(static_cast<std::int64_t>(signed32_of(op(6))))},
-                       {"endY", literal_number(static_cast<std::int64_t>(signed32_of(op(7))))},
-                       {"interpolationDivisor", literal_number(static_cast<std::int64_t>(divisor))},
-                       {"additionalCycles", literal_number(packed_cycles % 0x10000U)},
-                       {"repeatDelayTicks", literal_number(static_cast<std::int64_t>(
-                                                signed16_of(packed_cycles / 0x10000U)))},
-                       {"firstDurationTicks", literal_number(static_cast<std::int64_t>(
-                                                  signed16_of(packed_durations / 0x10000U)))},
-                       {"returnDurationTicks", literal_number(packed_durations % 0x10000U)}}));
+            "pokemon-picture-stretch-battler-transition",
+            "pokemon-picture-stretch-battler-transition", "pokemon-picture",
+            record_of(
+                {{"pictureTarget", literal_string(*target)},
+                 {"startScaleX", literal_number(static_cast<std::int64_t>(signed16_of(op(4))))},
+                 {"endScaleX", literal_number(static_cast<std::int64_t>(signed16_of(op(5))))},
+                 {"startScaleY", literal_number(static_cast<std::int64_t>(signed16_of(op(6))))},
+                 {"endScaleY", literal_number(static_cast<std::int64_t>(signed16_of(op(7))))},
+                 {"scaleDivisor", literal_number(static_cast<std::int64_t>(divisor))},
+                 {"cycleCount", literal_number(packed_cycles % 0x10000U)},
+                 {"holdTicks", literal_number((packed_cycles / 0x10000U) % 0x10000U)},
+                 {"stretchTicks", literal_number((packed_durations / 0x10000U) % 0x10000U)},
+                 {"restoreTicks", literal_number(packed_durations % 0x10000U)}}));
     }
     if (selector == 44U || selector == 45U) {
         if (count < 7U)
@@ -939,8 +939,8 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
                  {"verticalStep", literal_number(static_cast<std::int64_t>(signed16_of(op(7))))},
                  {"pairedPositionTransformEnabled", literal_boolean(op(8) != 0U)},
                  {"paletteTarget", literal_string("battle-animation-palette-target")},
-                 {"durationTicks",
-                  literal_number(static_cast<std::int64_t>(signed16_of(op(10))))}}));
+                 {"blendCoefficient", literal_number(op(9) % 65536U)},
+                 {"slowdownInterval", literal_number(op(10) % 65536U)}}));
         plan.value = lit_set(plan.value, "runtimeSelection",
                              literal_string("battle-background-three-way-screen-selection"));
         plan.value =
@@ -1155,8 +1155,8 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
         const std::string battler_target = (mode == 0U || mode == 2U) ? "target" : "attacker";
         const std::string pivot_mode = mode == 1U ? "explicit-pivot" : "derived-pivot";
         std::vector<std::pair<std::string, Literal>> parameters{
-            {"startAngle", literal_number(op(3) % 0x10000U)},
-            {"targetAngle", literal_number(op(4) % 0x10000U)},
+            {"startAngle", literal_number(static_cast<std::int64_t>(signed32_of(op(3))))},
+            {"targetAngle", literal_number(static_cast<std::int64_t>(signed32_of(op(4))))},
             {"durationTicks", literal_number(op(5))},
             {"reverseDirection", literal_boolean(mode == 2U)}};
         if (mode == 1U) {
@@ -1177,11 +1177,13 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
             "pokemon-picture-palette-fade-position-transition",
             "pokemon-picture-palette-fade-position-transition", "pokemon-picture",
             record_of(
-                {{"approachOffset", literal_number(static_cast<std::int64_t>(signed16_of(op(3))))},
-                 {"settleOffset", literal_number(static_cast<std::int64_t>(signed16_of(op(4))))},
+                {{"growEndScale", literal_number(static_cast<std::int64_t>(signed16_of(op(3))))},
+                 {"settleEndScale", literal_number(static_cast<std::int64_t>(signed16_of(op(4))))},
                  {"approachTicks", literal_number(op(5))},
                  {"settleTicks", literal_number(op(6))}}));
     if (selector == 10U) {
+        if (count < 3U)
+            return unresolved("picture circle callback requires three source operands");
         std::optional<std::pair<std::string, std::string>> mode_def;
         switch (op(5)) {
         case 2U:
@@ -1203,8 +1205,8 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
             return unresolved("picture sinusoidal callback follows its source assertion path");
         Resolution plan = callback_plan(
             mode_def->first, "pokemon-picture-sinusoidal-position-motion", "pokemon-picture",
-            record_of({{"oscillationCycles", literal_number(op(3))},
-                       {"durationTicks", literal_number(op(4))}}));
+            record_of(
+                {{"orbitCount", literal_number(op(3))}, {"orbitTicks", literal_number(op(4))}}));
         plan.value = lit_set(plan.value, "battlerTarget", literal_string(mode_def->second));
         return plan;
     }
@@ -1286,22 +1288,27 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
                              "pokemon-picture-managed-sprite-affine-pair-transition",
                              "pokemon-picture", empty_params());
     if (selector == 73U) {
-        if (op(3) > 9U)
+        const std::uint32_t emitter_slot = op(3);
+        if (emitter_slot > 15U)
             return unresolved(
-                "paired picture interpolation sprite context slot is outside the source table");
-        const std::string battler_target = op(4) == 0U ? "attacker" : "target";
-        const std::uint32_t packed_timing = op(8);
-        Resolution plan = callback_plan(
-            "pokemon-picture-paired-position-interpolation-" + battler_target,
-            "pokemon-picture-paired-position-interpolation", "pokemon-picture",
-            record_of({{"spriteContextSlot", literal_number(op(3))},
-                       {"reverseEndpoints", literal_boolean(op(5) != 0U)},
-                       {"endpointX", literal_number(static_cast<std::int64_t>(signed16_of(op(6))))},
-                       {"endpointY", literal_number(static_cast<std::int64_t>(signed16_of(op(7))))},
-                       {"initialSteps", literal_number(packed_timing / 0x10000U)},
-                       {"stepIntervalTicks", literal_number(packed_timing % 0x10000U)}}));
-        plan.value = lit_set(plan.value, "battlerTarget", literal_string(battler_target));
-        return plan;
+                "particle emitter vertical path slot is outside the source emitter table");
+        const std::uint32_t duration_ticks = op(6) % 0x10000U;
+        if (duration_ticks == 0U)
+            return unresolved(
+                "particle emitter vertical path divides its endpoints by a positive duration");
+        const std::uint32_t packed_frames = op(8);
+        const std::uint32_t end_frame = packed_frames % 0x10000U;
+        return callback_plan(
+            "battle-particle-emitter-battler-vertical-path",
+            "battle-particle-emitter-battler-vertical-path", "battle-particle-emitter",
+            record_of(
+                {{"emitterSlot", literal_number(emitter_slot)},
+                 {"battler", literal_string(op(4) == 0U ? "attacker" : "target")},
+                 {"highPosition", literal_string(op(5) == 0U ? "start" : "end")},
+                 {"durationTicks", literal_number(duration_ticks)},
+                 {"delayTicks", literal_number(static_cast<std::int64_t>(signed16_of(op(7))))},
+                 {"startFrame", literal_number(packed_frames / 0x10000U)},
+                 {"endFrame", literal_number(end_frame == 0U ? 0xFFU : end_frame)}}));
     }
     if (selector == 26U) {
         const std::string battler_target = op(3) == 0U ? "target" : "attacker";
@@ -1370,12 +1377,11 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
             "pokemon-picture-two-phase-scale-transition",
             "pokemon-picture-two-phase-scale-transition", "pokemon-picture",
             record_of(
-                {{"firstEndpoint", literal_number(static_cast<std::int64_t>(signed16_of(op(3))))},
+                {{"firstScale", literal_number(static_cast<std::int64_t>(signed16_of(op(3))))},
+                 {"secondScale", literal_number(static_cast<std::int64_t>(signed16_of(op(4))))},
                  {"firstDurationTicks", literal_number(op(5))},
-                 {"phaseDelayTicks", literal_number(op(7) % 0x100U)},
-                 {"secondEndpointX", literal_number(static_cast<std::int64_t>(signed16_of(op(3))))},
-                 {"secondEndpointY", literal_number(static_cast<std::int64_t>(signed16_of(op(4))))},
-                 {"secondDurationTicks", literal_number(op(6))}}));
+                 {"secondDurationTicks", literal_number(op(6))},
+                 {"phaseDelayTicks", literal_number(op(7) % 0x100U)}}));
     }
     if (selector == 47U)
         return callback_plan("pokemon-picture-height-position-transition",
@@ -1486,32 +1492,38 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
                                         {"durationTicks", literal_number(duration)}}));
     }
     if (selector == 72U) {
-        if (op(3) > 70U)
+        const std::uint32_t emitter_slot = op(3);
+        if (emitter_slot > 15U)
             return unresolved(
-                "sinusoidal sprite motion slot is outside the source sprite context table");
-        if (op(12) > 70U)
+                "particle emitter sine motion slot is outside the source emitter table");
+        const std::uint32_t particle_system_slot = op(12);
+        if (particle_system_slot > 15U)
+            return unresolved("particle emitter sine motion system slot is outside the source "
+                              "particle system table");
+        const std::int32_t duration_ticks = signed32_of(op(10));
+        if (duration_ticks < 1)
             return unresolved(
-                "sinusoidal sprite callback slot is outside the source callback context table");
+                "particle emitter sine motion divides its angles by a positive duration");
         return callback_plan(
-            "battle-sprite-sinusoidal-position-animation",
-            "battle-sprite-sinusoidal-position-animation", "battle-sprite",
-            record_of({{"spriteContextSlot", literal_number(op(3))},
-                       {"callbackContextSlot", literal_number(op(12))},
-                       {"positionSource", literal_string(op(11) == 0U ? "first-active-position"
-                                                                      : "second-active-position")},
-                       {"horizontalStartAngleDegrees",
-                        literal_number(static_cast<std::int64_t>(signed32_of(op(4))))},
-                       {"horizontalEndAngleDegrees",
-                        literal_number(static_cast<std::int64_t>(signed32_of(op(5))))},
-                       {"verticalStartAngleDegrees",
-                        literal_number(static_cast<std::int64_t>(signed32_of(op(6))))},
-                       {"verticalEndAngleDegrees",
-                        literal_number(static_cast<std::int64_t>(signed32_of(op(7))))},
-                       {"horizontalAmplitude",
-                        literal_number(static_cast<std::int64_t>(signed32_of(op(8))))},
-                       {"verticalAmplitude",
-                        literal_number(static_cast<std::int64_t>(signed32_of(op(9))))},
-                       {"durationTicks", literal_number(op(10))}}));
+            "battle-particle-emitter-battler-sine-motion",
+            "battle-particle-emitter-battler-sine-motion", "battle-particle-emitter",
+            record_of(
+                {{"emitterSlot", literal_number(emitter_slot)},
+                 {"particleSystemSlot", literal_number(particle_system_slot)},
+                 {"battler", literal_string(op(11) == 0U ? "attacker" : "target")},
+                 {"horizontalStartAngleDegrees",
+                  literal_number(static_cast<std::int64_t>(signed32_of(op(4))))},
+                 {"horizontalEndAngleDegrees",
+                  literal_number(static_cast<std::int64_t>(signed32_of(op(5))))},
+                 {"verticalStartAngleDegrees",
+                  literal_number(static_cast<std::int64_t>(signed32_of(op(6))))},
+                 {"verticalEndAngleDegrees",
+                  literal_number(static_cast<std::int64_t>(signed32_of(op(7))))},
+                 {"horizontalAmplitude",
+                  literal_number(static_cast<std::int64_t>(signed32_of(op(8))))},
+                 {"verticalAmplitude",
+                  literal_number(static_cast<std::int64_t>(signed32_of(op(9))))},
+                 {"durationTicks", literal_number(static_cast<std::int64_t>(duration_ticks))}}));
     }
     if (selector >= 80U && selector <= 83U) {
         if (count != 2U)

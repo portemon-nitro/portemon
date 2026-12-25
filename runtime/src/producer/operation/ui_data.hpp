@@ -176,6 +176,13 @@ struct PokedexAreaRecordSelection final {
     std::uint32_t shape = 0;
     std::uint32_t offset_x = 0;
     std::uint32_t offset_y = 0;
+    // Fixed marker-rect overrides for outdoor records whose retail
+    // rect is corrected by symbol; unset fields keep the geometry
+    // record's own value.
+    std::optional<std::uint32_t> rect_x;
+    std::optional<std::uint32_t> rect_y;
+    std::optional<std::uint32_t> rect_width;
+    std::optional<std::uint32_t> rect_height;
     friend bool operator==(const PokedexAreaRecordSelection&,
                            const PokedexAreaRecordSelection&) = default;
 };
@@ -227,6 +234,9 @@ struct PokedexDataOperation final {
     LiteralValue search_text;
     LiteralValue entry_text;
     LiteralValue form_names;
+    LiteralValue evaluation;
+    std::vector<std::string> shape_option_order;
+    std::vector<std::string> area_order;
     FileOutput catalog_output;
     FileOutput provenance_output;
     FileOutput marker_output;

@@ -1,4 +1,5 @@
 // Script member/summary and source-plan operation profile validation.
+#include "runtime/src/producer/operation/schema_ids.hpp"
 #include "runtime/src/producer/script/script_operation.hpp"
 
 #include <algorithm>
@@ -27,9 +28,9 @@ bool valid_source_plan_configuration(const SourcePlan& configuration) {
     if (!canonical_ids(configuration.message_bank_ids) ||
         !canonical_ids(configuration.map_data_ids))
         return false;
-    if (configuration.script_config.cache_format != "script-cache-v8" ||
-        configuration.script_config.index_schema != "g4-script-index-v6" ||
-        configuration.script_config.member_schema != "g4-script-member-v1" ||
+    if (configuration.script_config.cache_format != schema_ids::script_cache_format ||
+        configuration.script_config.index_schema != schema_ids::script_index_schema ||
+        configuration.script_config.member_schema != schema_ids::script_member_schema ||
         configuration.script_config.command_catalog.empty() ||
         configuration.script_config.std_catalog.empty() ||
         configuration.script_config.member_banks.empty() ||

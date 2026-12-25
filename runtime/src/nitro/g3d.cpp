@@ -509,13 +509,13 @@ Result<std::vector<JointAnimation>> decode_nsbca(std::span<const std::byte> sour
         if (highest_compressed) {
             animation.pivot_data.reserve(static_cast<std::size_t>(*highest_compressed) + 1U);
             for (std::size_t index = 0; index <= *highest_compressed; ++index) {
-                std::array<std::uint16_t, 5> values{};
+                std::array<std::int16_t, 5> values{};
                 for (std::size_t value_index = 0; value_index < values.size(); ++value_index) {
                     const auto value = reader.u16le(record + compressed_rotation_offset.value() +
                                                     index * 10U + value_index * 2U);
                     if (!value)
                         return malformed_jnt("NSBCA_PIVOT_TABLE_OUT_OF_BOUNDS");
-                    values[value_index] = value.value();
+                    values[value_index] = static_cast<std::int16_t>(value.value());
                 }
                 animation.pivot_data.push_back(values);
             }
@@ -601,6 +601,10 @@ Result<std::vector<PatternAnimation>> decode_nsbtp(std::span<const std::byte> so
                                  std::move(name),
                                  static_cast<std::int16_t>(rate_word.value()),
                                  {}};
+            const std::size_t keys_base = record + keys_offset.value();
+            if (keys_base > section->bytes.size() ||
+                key_count.value() > (section->bytes.size() - keys_base) / 4U)
+                return malformed_pattern("NSBTP_KEY_COUNT_OUT_OF_BOUNDS");
             target.keys.reserve(key_count.value());
             for (std::size_t key_index = 0; key_index < key_count.value(); ++key_index) {
                 const std::size_t key = record + keys_offset.value() + key_index * 4U;
@@ -1459,7 +1463,7 @@ evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Nod
             break;
         case 0x03: { // MTX
             const std::uint8_t slot = arg(0);
-            if (!matrix_slots[slot])
+            if (slot >= 32U || !matrix_slots[slot])
                 return Result<std::vector<EvaluatedDraw>>::failure(
                     Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_NOT_FOUND"});
             current = *matrix_slots[slot];
@@ -1492,6 +1496,9 @@ evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Nod
             const bool has_restore = (command.option & 2U) != 0;
             const std::uint8_t store_slot = arg(3);
             const std::uint8_t restore_slot = arg(has_store ? 4U : 3U);
+            if ((has_store && store_slot >= 32U) || (has_restore && restore_slot >= 32U))
+                return Result<std::vector<EvaluatedDraw>>::failure(
+                    Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_OUT_OF_BOUNDS"});
             Matrix base = identity();
             if (has_restore) {
                 if (!matrix_slots[restore_slot])
@@ -1574,6 +1581,9 @@ evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Nod
                              1};
                 local = multiply(local, scale);
             }
+            if (node->matrix_stack_index >= 32U)
+                return Result<std::vector<EvaluatedDraw>>::failure(
+                    Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_OUT_OF_BOUNDS"});
             current = multiply(base, local);
             node_matrices[node_index] = current;
             matrix_slots[node->matrix_stack_index] = current;
@@ -1589,14 +1599,18 @@ evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Nod
             const bool has_restore = (command.option & 2U) != 0U;
             if (has_restore) {
                 const std::uint8_t restore_slot = arg(has_store ? 2U : 1U);
-                if (!matrix_slots[restore_slot])
+                if (restore_slot >= 32U || !matrix_slots[restore_slot])
                     return Result<std::vector<EvaluatedDraw>>::failure(
                         Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_NOT_FOUND"});
                 current = *matrix_slots[restore_slot];
             }
             billboard_base = current;
-            if (has_store)
+            if (has_store) {
+                if (arg(1) >= 32U)
+                    return Result<std::vector<EvaluatedDraw>>::failure(
+                        Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_OUT_OF_BOUNDS"});
                 matrix_slots[arg(1)] = current;
+            }
             billboard = true;
             current = identity();
             current_node = arg(0);
@@ -1619,18 +1633,28 @@ evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Nod
                 const std::uint8_t slot = command.arguments[arg_offset];
                 const std::uint8_t joint = command.arguments[arg_offset + 1U];
                 const std::uint8_t ratio = command.arguments[arg_offset + 2U];
-                if (!matrix_slots[slot])
+                if (slot >= 32U || !matrix_slots[slot])
                     return Result<std::vector<EvaluatedDraw>>::failure(
                         Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_NOT_FOUND"});
                 if (joint >= inverse_bind_matrices.size())
                     return Result<std::vector<EvaluatedDraw>>::failure(
                         Error{ErrorCode::invalid_input, "NSBMD_SBC_NODEMIX_JOINT_NOT_FOUND"});
+                for (const std::size_t cell : affine_cells) {
+                    const float drift = inverse_bind_matrices[joint].inverse_normal[cell] -
+                                        inverse_bind_matrices[joint].inverse_position[cell];
+                    if (drift > 1.0F / 4096.0F || drift < -1.0F / 4096.0F)
+                        return Result<std::vector<EvaluatedDraw>>::failure(Error{
+                            ErrorCode::invalid_input, "NSBMD_SBC_NODEMIX_NONRIGID_BIND_POSE"});
+                }
                 const Matrix term =
                     multiply(*matrix_slots[slot], inverse_bind_matrices[joint].inverse_position);
                 const float weight = static_cast<float>(ratio) / 256.0F;
                 for (const std::size_t cell : affine_cells)
                     blended[cell] += weight * term[cell];
             }
+            if (command.arguments[0] >= 32U)
+                return Result<std::vector<EvaluatedDraw>>::failure(
+                    Error{ErrorCode::invalid_input, "NSBMD_SBC_SLOT_OUT_OF_BOUNDS"});
             current = blended;
             matrix_slots[command.arguments[0]] = blended;
             billboard = false;
@@ -1848,9 +1872,10 @@ decode_material_textures(std::span<const MaterialRecord> materials, const Textur
                                           [&](const TextureRecord& candidate) {
                                               return candidate.name == *material.texture_name;
                                           });
-        if (texture == pack.textures.end())
-            return Result<std::vector<std::optional<DecodedTexture>>>::failure(
-                Error{ErrorCode::invalid_input, "NSBTX_MATERIAL_TEXTURE_NAME_NOT_FOUND"});
+        if (texture == pack.textures.end()) {
+            decoded.emplace_back(std::nullopt);
+            continue;
+        }
         std::optional<std::string_view> palette_name;
         if (texture->format != 7 && material.palette_name)
             palette_name = *material.palette_name;
@@ -2227,9 +2252,40 @@ Result<Sbc> decode_sbc(std::span<const std::byte> source) {
         }
         sbc.commands.push_back(std::move(decoded_command));
 
+        const auto slot_invalid = [&]() {
+            return Result<Sbc>::failure(
+                Error{ErrorCode::invalid_input, "SBC_MATRIX_SLOT_OUT_OF_BOUNDS"});
+        };
+        const auto argument_at = [&](std::size_t index) {
+            return reader.u8(position + 1U + index).value();
+        };
+        if (opcode == 0x03 && args[0] >= 32U)
+            return slot_invalid();
+        if (opcode == 0x06) {
+            if ((option & 1U) != 0 && argument_at(3U) >= 32U)
+                return slot_invalid();
+            if ((option & 2U) != 0 && argument_at((option & 1U) != 0 ? 4U : 3U) >= 32U)
+                return slot_invalid();
+        }
+        if (opcode == 0x07 || opcode == 0x08) {
+            if ((option & 1U) != 0 && args[1] >= 32U)
+                return slot_invalid();
+            if ((option & 2U) != 0 && args[(option & 1U) != 0 ? 2U : 1U] >= 32U)
+                return slot_invalid();
+        }
+        if (opcode == 0x09) {
+            if (args[0] >= 32U)
+                return slot_invalid();
+            for (std::size_t term_index = 0; 2U + term_index * 3U < argument_count; ++term_index)
+                if (reader.u8(position + 1U + 2U + term_index * 3U).value() >= 32U)
+                    return slot_invalid();
+        }
+
         switch (opcode) {
         case 0x02:
         case 0x06:
+        case 0x07:
+        case 0x08:
             current_node = args[0];
             break;
         case 0x04:

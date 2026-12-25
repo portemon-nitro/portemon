@@ -110,17 +110,28 @@ Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::
     if (palette.value().colors.size() < 16U)
         return Result<FontProjection>::failure(
             invalid("field-font palette has fewer than 16 colors"));
+    // Every variant/slot pair the rasterizer indexes must exist in the
+    // decoded palette, checked before any allocation sized by the
+    // variant count. This also bounds color_variant_count itself.
+    if ((static_cast<std::uint64_t>(parameters.color_variant_count) - 1U) * 2U +
+            std::max(parameters.foreground_palette_index, parameters.shadow_palette_index) >=
+        palette.value().colors.size())
+        return Result<FontProjection>::failure(
+            invalid("field-font palette variant slot is out of range"));
     auto focus = nitro::g2d::decode_ncgr(focus_member);
     if (!focus)
         return Result<FontProjection>::failure(focus.error());
     const std::uint32_t focus_count = parameters.focus_frame_count;
     const std::uint32_t focus_frame_width = parameters.focus_frame_width;
     const std::uint32_t focus_frame_height = parameters.focus_frame_height;
-    const std::uint32_t tiles_per_frame = (focus_frame_width / 8U) * (focus_frame_height / 8U);
+    const std::uint64_t tiles_per_frame =
+        static_cast<std::uint64_t>(focus_frame_width / 8U) * (focus_frame_height / 8U);
     const std::uint32_t color_variant_count = parameters.color_variant_count;
     const std::vector<std::uint32_t>& focus_palette_slots = parameters.focus_palette_slots;
     if (focus.value().depth != 3U ||
-        focus.value().tiles.size() != static_cast<std::size_t>(focus_count * tiles_per_frame * 32U))
+        focus.value().tiles.size() !=
+            static_cast<std::size_t>(static_cast<std::uint64_t>(focus_count) * tiles_per_frame *
+                                     32U))
         return Result<FontProjection>::failure(
             invalid("field-font focus member has an unsupported tile layout"));
     const std::uint32_t glyph_width = static_cast<std::uint32_t>(font.value().tile_columns) * 8U;
@@ -131,8 +142,10 @@ Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::
     const std::uint32_t rows = (font.value().glyph_count + glyphs_per_row - 1U) / glyphs_per_row;
     const std::uint32_t atlas_width = glyphs_per_row * 16U;
     const std::uint32_t base_height = rows * 16U;
-    const std::uint32_t atlas_height = base_height * color_variant_count;
-    const std::uint64_t atlas_bytes = static_cast<std::uint64_t>(atlas_width) * atlas_height * 4U;
+    const std::uint64_t atlas_height_wide =
+        static_cast<std::uint64_t>(base_height) * color_variant_count;
+    const std::uint64_t atlas_bytes =
+        static_cast<std::uint64_t>(atlas_width) * atlas_height_wide * 4U;
     const std::uint64_t mask_bytes = static_cast<std::uint64_t>(atlas_width) * base_height * 4U;
     const std::uint64_t focus_width =
         focus_frame_width * static_cast<std::uint32_t>(focus_palette_slots.size());
@@ -143,6 +156,7 @@ Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::
         focus_bytes > maximum_image_bytes)
         return Result<FontProjection>::failure(
             invalid("field-font raster exceeds the image limit"));
+    const std::uint32_t atlas_height = static_cast<std::uint32_t>(atlas_height_wide);
 
     FontProjection result{};
     result.font_id = font_id;
@@ -237,7 +251,8 @@ Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::
         for (std::uint32_t y = 0; y < focus_frame_height; ++y) {
             for (std::uint32_t x = 0; x < focus_frame_width; ++x) {
                 const std::uint32_t tile =
-                    frame * tiles_per_frame + (y / 8U) * (focus_frame_width / 8U) + x / 8U;
+                    static_cast<std::uint32_t>(static_cast<std::uint64_t>(frame) * tiles_per_frame +
+                                               (y / 8U) * (focus_frame_width / 8U) + x / 8U);
                 const std::size_t offset =
                     static_cast<std::size_t>(tile) * 32U + (y % 8U) * 4U + (x % 8U) / 2U;
                 const std::uint8_t packed =

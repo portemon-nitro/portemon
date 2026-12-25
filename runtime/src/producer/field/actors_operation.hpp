@@ -113,6 +113,9 @@ struct PoseSet final {
     Pose idle;
     Pose walk;
     std::optional<Pose> run = std::nullopt;
+    // Alternate standing pose (timeline key 22, palette slot 1): only
+    // follower visuals carry it; a shiny follower subject stands in it.
+    std::optional<Pose> shiny_idle = std::nullopt;
     friend bool operator==(const PoseSet&, const PoseSet&) = default;
 };
 

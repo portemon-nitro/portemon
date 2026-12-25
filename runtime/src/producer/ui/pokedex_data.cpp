@@ -455,6 +455,15 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
             return Result<Artifacts>::failure(keys.error());
         shape_lists[operation.shape_order[index]] = std::move(keys).value();
     }
+    std::map<std::string, std::vector<std::string>> origin_shape_lists;
+    for (std::size_t index = 0; index < operation.shape_order.size(); ++index) {
+        auto keys = assembler.read_key_list(archives.measures_origin,
+                                            static_cast<std::uint32_t>(78U + index + 1U),
+                                            "origin shape list");
+        if (!keys)
+            return Result<Artifacts>::failure(keys.error());
+        origin_shape_lists[operation.shape_order[index]] = std::move(keys).value();
+    }
 
     auto slider_member = assembler.member(archives.slider, 0, "slider rows");
     if (!slider_member)
@@ -510,7 +519,9 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
             invalid("pokedex habitat geometry members are unavailable"));
     if (dungeon_geometry.value().size() != 26U * 4U || outdoor_geometry.value().size() != 70U * 36U)
         return Result<Artifacts>::failure(invalid("pokedex habitat geometry has wrong size"));
-    if (operation.area_outdoor.size() != 70U || operation.area_dungeon.size() != 26U)
+    if (operation.area_outdoor.empty() || operation.area_dungeon.empty() ||
+        operation.area_order.size() !=
+            operation.area_outdoor.size() + operation.area_dungeon.size())
         return Result<Artifacts>::failure(invalid("pokedex area records are incomplete"));
 
     struct OutdoorRect {
@@ -528,19 +539,27 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
             {"messageId", literal_number(record.message_id)},
         });
     };
-    for (std::uint32_t id = 1; id <= 70U; ++id) {
-        const std::size_t base = static_cast<std::size_t>(id - 1U) * 36U;
-        const std::uint8_t x = read_byte(outdoor_geometry.value(), base);
-        const std::uint8_t y = read_byte(outdoor_geometry.value(), base + 1U);
-        const std::uint8_t width = read_byte(outdoor_geometry.value(), base + 2U);
-        const std::uint8_t height = read_byte(outdoor_geometry.value(), base + 3U);
+    // Geometry records are entry-indexed: record 0 is the source
+    // sentinel and valid area id v reads record v.
+    for (std::uint32_t id = 1; id <= operation.area_outdoor.size(); ++id) {
+        const std::size_t base = static_cast<std::size_t>(id) * 36U;
+        const std::uint8_t raw_x = read_byte(outdoor_geometry.value(), base);
+        const PokedexAreaRecordSelection& outdoor_record = operation.area_outdoor[id - 1U];
+        const std::uint32_t x =
+            outdoor_record.rect_x.value_or(read_byte(outdoor_geometry.value(), base));
+        const std::uint32_t y =
+            outdoor_record.rect_y.value_or(read_byte(outdoor_geometry.value(), base + 1U));
+        const std::uint32_t width =
+            outdoor_record.rect_width.value_or(read_byte(outdoor_geometry.value(), base + 2U));
+        const std::uint32_t height =
+            outdoor_record.rect_height.value_or(read_byte(outdoor_geometry.value(), base + 3U));
         std::vector<LiteralValue> marker_mask;
         marker_mask.reserve(32U);
         for (std::uint32_t index = 0; index < 32U; ++index)
             marker_mask.push_back(
                 literal_number(read_byte(outdoor_geometry.value(), base + 4U + index)));
         const std::string key = "dex-outdoor-" + std::to_string(id);
-        const std::string region = x < 22U ? "johto" : "kanto";
+        const std::string region = raw_x < 22U ? "johto" : "kanto";
         outdoor_rects.push_back({region, x, y, width, height});
         area_geometry.push_back({key, literal_record({
                                           {"kind", literal_string("outdoor")},
@@ -556,8 +575,8 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
                                           {"markerMask", literal_array(std::move(marker_mask))},
                                       })});
     }
-    for (std::uint32_t id = 1; id <= 26U; ++id) {
-        const std::size_t base = static_cast<std::size_t>(id - 1U) * 4U;
+    for (std::uint32_t id = 1; id <= operation.area_dungeon.size(); ++id) {
+        const std::size_t base = static_cast<std::size_t>(id) * 4U;
         const std::uint8_t x = read_byte(dungeon_geometry.value(), base);
         const std::uint8_t y = read_byte(dungeon_geometry.value(), base + 1U);
         const std::string key = "dex-dungeon-" + std::to_string(id);
@@ -600,12 +619,15 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
         values.pop_back();
         return Result<std::vector<std::uint32_t>>::success(std::move(values));
     };
-    const auto area_keys_for = [&read_area_list](std::uint32_t group, std::uint32_t slot,
-                                                 bool outdoor) -> Result<std::vector<std::string>> {
+    const auto area_keys_for = [&read_area_list,
+                                &operation](std::uint32_t group, std::uint32_t slot,
+                                            bool outdoor) -> Result<std::vector<std::string>> {
         auto values = read_area_list(group, slot);
         if (!values)
             return Result<std::vector<std::string>>::failure(values.error());
-        const std::uint32_t limit = outdoor ? 70U : 26U;
+        const std::uint32_t limit = outdoor
+                                        ? static_cast<std::uint32_t>(operation.area_outdoor.size())
+                                        : static_cast<std::uint32_t>(operation.area_dungeon.size());
         std::vector<std::string> keys;
         for (const std::uint32_t area_id : values.value()) {
             if (area_id < 1U || area_id > limit)
@@ -825,22 +847,7 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
     };
     auto completion_johto = completion_list(johto.value(), exclusion_johto);
     auto completion_national = completion_list(national.value(), exclusion_national);
-    const std::size_t completion_johto_size = completion_johto.size();
-    const std::size_t completion_national_size = completion_national.size();
-    const auto rating_for = [](std::size_t required) {
-        return literal_record({
-            {"bands", literal_array({literal_record({
-                          {"max", literal_number(static_cast<std::int64_t>(required) - 1)},
-                          {"messageId", literal_number(0)},
-                      })})},
-            {"complete", literal_record({
-                             {"maleMessageId", literal_number(0)},
-                             {"femaleMessageId", literal_number(0)},
-                         })},
-            {"incompleteMusicId", literal_number(0)},
-            {"completeMusicId", literal_number(0)},
-        });
-    };
+
     const auto key_array = [](const std::vector<std::string>& keys) {
         std::vector<LiteralValue> items;
         items.reserve(keys.size());
@@ -879,10 +886,19 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
         habitats_table->entries.push_back({LiteralKey{key}, std::move(value)});
 
     std::vector<LiteralValue> area_order;
-    for (std::uint32_t id = 1; id <= 26U; ++id)
-        area_order.push_back(literal_string("dex-dungeon-" + std::to_string(id)));
-    for (std::uint32_t id = 1; id <= 70U; ++id)
-        area_order.push_back(literal_string("dex-outdoor-" + std::to_string(id)));
+    {
+        std::set<std::string> geometry_keys;
+        for (const auto& [key, value] : area_geometry)
+            geometry_keys.insert(key);
+        std::set<std::string> ordered_keys;
+        for (const std::string& key : operation.area_order) {
+            if (geometry_keys.contains(key) == false || !ordered_keys.insert(key).second)
+                return Result<Artifacts>::failure(invalid("pokedex area order is invalid"));
+            area_order.push_back(literal_string(key));
+        }
+        if (ordered_keys.size() != geometry_keys.size())
+            return Result<Artifacts>::failure(invalid("pokedex area order is incomplete"));
+    }
 
     std::vector<LiteralValue> type_option_order;
     type_option_order.reserve(operation.type_order.size());
@@ -890,8 +906,8 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
         type_option_order.push_back(literal_string(name));
     type_option_order.push_back(literal_string("unrestricted"));
     std::vector<LiteralValue> shape_option_order;
-    shape_option_order.reserve(operation.shape_order.size());
-    for (const std::string& name : operation.shape_order)
+    shape_option_order.reserve(operation.shape_option_order.size());
+    for (const std::string& name : operation.shape_option_order)
         shape_option_order.push_back(literal_string(name));
     shape_option_order.push_back(literal_string("unrestricted"));
 
@@ -931,18 +947,19 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
          literal_record({
              {"base", literal_record({
                           {"measurements", assembler.profile_measurements(base_measures.value())},
+                          {"shapes", key_map(shape_lists)},
                           {"sorts", sorts_record(base_sorts.value())},
                       })},
              {"giratina_origin",
               literal_record({
                   {"measurements", assembler.profile_measurements(origin_measures.value())},
+                  {"shapes", key_map(origin_shape_lists)},
                   {"sorts", sorts_record(origin_sorts.value())},
               })},
          })},
         {"criteria", literal_record({
                          {"letters", key_map(letters)},
                          {"types", key_map(type_lists)},
-                         {"shapes", key_map(shape_lists)},
                          {"areas", literal_record({
                                        {"johto", key_array(area_johto)},
                                        {"kanto", key_array(area_kanto)},
@@ -956,10 +973,7 @@ Result<Artifacts> assemble_catalog(const PokedexDataOperation& operation, const 
         {"areaOrder", literal_array(std::move(area_order))},
         {"habitats", LiteralValue{LiteralValue::TableOwner(std::move(habitats_table))}},
         {"allAreaSets", sets_record(all_area_sets.value())},
-        {"evaluation", literal_record({
-                           {"johto", rating_for(completion_johto_size)},
-                           {"national", rating_for(completion_national_size)},
-                       })},
+        {"evaluation", operation.evaluation},
         {"pictures",
          literal_record({
              {"backYOffset", LiteralValue{LiteralValue::TableOwner(std::move(back_table))}},

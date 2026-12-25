@@ -1,4 +1,4 @@
-// ZIP32 record primitives following libs/codec/src/Zip32.lua framing.
+// ZIP32 record primitives (local, central, and end records).
 #include "runtime/src/codec/zip.hpp"
 
 #include <cassert>

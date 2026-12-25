@@ -17,6 +17,10 @@ namespace portemon::runtime::producer {
 
 void hash_literal(codec::Sha256& context, const LiteralValue& literal);
 
+// The production native-definition table, grouped by domain in table order.
+// Tests build profiles from this value instead of restating the constants.
+[[nodiscard]] LiteralValue native_definition_values();
+
 struct AssetContract final {
     std::uint64_t revision = 0;
     std::uint64_t script_api = 0;

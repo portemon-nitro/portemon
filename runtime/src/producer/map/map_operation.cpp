@@ -794,10 +794,9 @@ Result<Operation> decode_field_cell(const InputValue& sources, const InputValue&
                                 source_names[4], source_names[5], source_names[6], source_names[7],
                                 source_names[8], source_names[9], source_names[10],
                                 source_names[11], source_names[12]}) ||
-        !(exact_fields(parameters, {"mapCatalog"}) ||
-          exact_fields(parameters, {"mapCatalog", "starterLab"}) ||
-          exact_fields(parameters, {"mapCatalog", "terminalModels"}) ||
-          exact_fields(parameters, {"mapCatalog", "starterLab", "terminalModels"})) ||
+        !optional_fields(parameters,
+                         {"mapCatalog", "starterLab", "terminalModels", "extraClipBindings"},
+                         {"mapCatalog"}) ||
         !exact_fields(outputs, {"cell", "collision", "terrain", "dependencies", "marker",
                                 "modelBank", "textureBank", "model"}))
         return Result<Operation>::failure(invalid("field-cell profile bindings are invalid"));
@@ -897,6 +896,48 @@ Result<Operation> decode_field_cell(const InputValue& sources, const InputValue&
         }
         if (operation.terminal_model_members.empty())
             return Result<Operation>::failure(invalid("field-cell terminal models are invalid"));
+    }
+    if (const InputValue* bindings_value = field(parameters.as_table(), "extraClipBindings")) {
+        std::vector<const InputValue*> binding_values;
+        if (!input_array(bindings_value, binding_values) || binding_values.empty() ||
+            binding_values.size() > 64U)
+            return Result<Operation>::failure(
+                invalid("field-cell extra clip bindings are invalid"));
+        for (const InputValue* row : binding_values) {
+            if (row == nullptr ||
+                !optional_fields(*row,
+                                 {"targetMemberId", "sourceMemberId", "idPrefix", "perRecordIndex",
+                                  "firstClipOnly", "interiorOnly"},
+                                 {"targetMemberId", "idPrefix"}))
+                return Result<Operation>::failure(
+                    invalid("field-cell extra clip bindings are invalid"));
+            FieldCellExtraClipBinding binding{};
+            const auto read_bool = [&row](std::string_view name, bool& output) {
+                const InputValue* value = field(row->as_table(), name);
+                if (value == nullptr)
+                    return true;
+                if (!value->is_boolean())
+                    return false;
+                output = value->as_boolean();
+                return true;
+            };
+            if (!input_u32(field(row->as_table(), "targetMemberId"), binding.target_member_id) ||
+                !input_string(field(row->as_table(), "idPrefix"), binding.id_prefix) ||
+                binding.id_prefix.empty() ||
+                !read_bool("perRecordIndex", binding.per_record_index) ||
+                !read_bool("firstClipOnly", binding.first_clip_only) ||
+                !read_bool("interiorOnly", binding.interior_only))
+                return Result<Operation>::failure(
+                    invalid("field-cell extra clip bindings are invalid"));
+            if (const InputValue* source_value = field(row->as_table(), "sourceMemberId")) {
+                if (!input_u32(source_value, binding.source_member_id))
+                    return Result<Operation>::failure(
+                        invalid("field-cell extra clip bindings are invalid"));
+            } else {
+                binding.source_member_id = binding.target_member_id;
+            }
+            operation.extra_clip_bindings.push_back(std::move(binding));
+        }
     }
     std::string cell_output_directory;
     const auto read_cell_output = [&](std::string_view role, std::string_view suffix,
@@ -1421,7 +1462,12 @@ Result<BuiltBuildingModel> compile_static_building_model(
                                            operation.source_paths[7],
                                            operation.source_paths[8],
                                            operation.source_paths[9],
-                                           operation.source_paths[10]};
+                                           operation.source_paths[10],
+                                           {},
+                                           {},
+                                           {},
+                                           {},
+                                           false};
     // HGSS instantiates only the props the area's build config lists;
     // a placement of any other model draws model 0, the dummy box,
     // bound to its own embedded TEX0 (dummy substitution, never an
@@ -1444,10 +1490,17 @@ Result<BuiltBuildingModel> compile_static_building_model(
         loaded |= configured.value() == member_id;
     }
     const std::uint32_t effective_member_id = loaded ? member_id : 0U;
+    std::vector<model::BuildingExtraClipBinding> extra_bindings;
+    extra_bindings.reserve(operation.extra_clip_bindings.size());
+    for (const FieldCellExtraClipBinding& binding : operation.extra_clip_bindings) {
+        extra_bindings.push_back(model::BuildingExtraClipBinding{
+            binding.target_member_id, binding.source_member_id, binding.id_prefix,
+            binding.per_record_index, binding.first_clip_only, binding.interior_only});
+    }
     auto compiled = model::compile_building_model(
         source, archives, source_cell.area, &source_cell.land, effective_member_id, std::nullopt,
         false, operation.model_directory, operation.model_suffix, operation.texture_bank_directory,
-        operation.texture_bank_suffix, accounting);
+        operation.texture_bank_suffix, accounting, extra_bindings);
     if (!compiled)
         return Result<BuiltBuildingModel>::failure(compiled.error());
     if (!compiled.value().static_projection) {
@@ -1943,6 +1996,168 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
         field_cell_operation.texture_bank_directory, field_cell_operation.texture_bank_suffix);
     if (!central_model)
         return Result<PreparedArtifact>::failure(central_model.error());
+    // Terrain texture animation: decode the fldtanime schedule table
+    // (member 0 of the field-texture-animations archive) and annotate
+    // every central-terrain material whose texture name matches a
+    // record with its replacement-texture swap steps. Replacement
+    // frames decode their texels from the record's archive member
+    // (record index + 1) under the base material's palette.
+    {
+        auto table_member = rom::read_narc_member(
+            context.source_owner, field_cell_operation.source_paths[11], 0, context.accounting);
+        if (!table_member)
+            return Result<PreparedArtifact>::failure(table_member.error());
+        const auto table_bytes = table_member.value()->bytes();
+        const auto byte_at = [&table_bytes](std::size_t offset) {
+            return std::to_integer<unsigned int>(table_bytes[offset]);
+        };
+        const auto u32_at = [&byte_at](std::size_t offset) {
+            return byte_at(offset) | (byte_at(offset + 1U) << 8U) | (byte_at(offset + 2U) << 16U) |
+                   (byte_at(offset + 3U) << 24U);
+        };
+        if (table_bytes.size() < 4U)
+            return Result<PreparedArtifact>::failure(
+                invalid("field texture-animation table is truncated"));
+        const std::uint32_t record_count = u32_at(0);
+        if (record_count > (table_bytes.size() - 4U) / 52U)
+            return Result<PreparedArtifact>::failure(
+                invalid("field texture-animation table is truncated"));
+        struct TextureSwapRecord final {
+            std::uint32_t index = 0;
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> steps;
+        };
+        std::map<std::string, TextureSwapRecord> records_by_name;
+        for (std::uint32_t record_index = 0; record_index < record_count; ++record_index) {
+            const std::size_t offset = 4U + record_index * 52U;
+            std::string name;
+            for (std::size_t at = 0; at < 16U; ++at) {
+                const char character = static_cast<char>(byte_at(offset + at));
+                if (character == '\0')
+                    break;
+                name.push_back(character);
+            }
+            if (name.empty() || records_by_name.contains(name))
+                return Result<PreparedArtifact>::failure(
+                    invalid("field texture-animation record name is empty or duplicated"));
+            TextureSwapRecord record{record_index, {}};
+            bool terminated = false;
+            for (std::size_t pair = 0; pair < 18U; ++pair) {
+                const std::uint32_t texture_index = byte_at(offset + 16U + pair * 2U);
+                const std::uint32_t duration = byte_at(offset + 16U + pair * 2U + 1U);
+                if (texture_index == 0xffU) {
+                    terminated = true;
+                    break;
+                }
+                record.steps.emplace_back(texture_index, duration);
+            }
+            if (!terminated || record.steps.empty())
+                return Result<PreparedArtifact>::failure(
+                    invalid("field texture-animation record schedule is malformed"));
+            records_by_name.emplace(std::move(name), std::move(record));
+        }
+        std::map<std::uint32_t, storage::ImmutableBuffer> replacement_buffers;
+        std::map<std::uint32_t, nitro::g3d::TexturePack> replacement_packs;
+        for (FieldCellMaterial& material : central_model.value().materials) {
+            if (!material.texture)
+                continue;
+            const auto* reference = std::get_if<FieldCellTextureReference>(&*material.texture);
+            if (reference == nullptr)
+                continue;
+            const auto record_found = records_by_name.find(reference->texture_name);
+            if (record_found == records_by_name.end())
+                continue;
+            const TextureSwapRecord& record = record_found->second;
+            const std::uint32_t replacement_member_id = record.index + 1U;
+            if (!replacement_packs.contains(replacement_member_id)) {
+                auto member = rom::read_narc_member(context.source_owner,
+                                                    field_cell_operation.source_paths[11],
+                                                    replacement_member_id, context.accounting);
+                if (!member)
+                    return Result<PreparedArtifact>::failure(member.error());
+                auto pack = nitro::g3d::decode_btx0(member.value()->bytes());
+                if (!pack)
+                    return Result<PreparedArtifact>::failure(pack.error());
+                replacement_buffers.emplace(replacement_member_id, member.value());
+                replacement_packs.emplace(replacement_member_id, std::move(pack).value());
+            }
+            const nitro::g3d::TexturePack& replacement_pack =
+                replacement_packs.at(replacement_member_id);
+            const nitro::g3d::TexturePack& base_pack = source_cell.value().map_textures;
+            const auto base_texture =
+                std::find_if(base_pack.textures.begin(), base_pack.textures.end(),
+                             [&reference](const nitro::g3d::TextureRecord& candidate) {
+                                 return candidate.name == reference->texture_name;
+                             });
+            if (base_texture == base_pack.textures.end())
+                return Result<PreparedArtifact>::failure(
+                    invalid("field texture-animation base texture is absent"));
+            FieldCellTextureSwap swap{reference->texture_name, {}};
+            for (const auto& [texture_index, duration] : record.steps) {
+                const auto replacement_texture =
+                    std::find_if(replacement_pack.textures.begin(), replacement_pack.textures.end(),
+                                 [texture_index](const nitro::g3d::TextureRecord& candidate) {
+                                     return candidate.index == texture_index;
+                                 });
+                if (replacement_texture == replacement_pack.textures.end() ||
+                    replacement_texture->format != base_texture->format ||
+                    replacement_texture->width != base_texture->width ||
+                    replacement_texture->height != base_texture->height ||
+                    replacement_texture->data_size != base_texture->data_size)
+                    return Result<PreparedArtifact>::failure(
+                        invalid("field texture-animation replacement texture is incompatible"));
+                // Replacement texels decode under the base palette: lay
+                // the replacement bytes ahead of the base pack bytes in
+                // one synthetic pack source so both offset spaces hold.
+                std::vector<std::byte> combined;
+                std::optional<std::string_view> palette_name;
+                nitro::g3d::TexturePack synthetic = replacement_pack;
+                if (base_texture->format != 7) {
+                    if (!reference->palette_name)
+                        return Result<PreparedArtifact>::failure(
+                            invalid("field texture-animation base palette is absent"));
+                    const auto base_palette =
+                        std::find_if(base_pack.palettes.begin(), base_pack.palettes.end(),
+                                     [&reference](const nitro::g3d::PaletteRecord& candidate) {
+                                         return candidate.name == *reference->palette_name;
+                                     });
+                    if (base_palette == base_pack.palettes.end())
+                        return Result<PreparedArtifact>::failure(
+                            invalid("field texture-animation base palette is absent"));
+                    const auto replacement_source = replacement_pack.source;
+                    const auto base_source = base_pack.source;
+                    combined.reserve(replacement_source.size() + base_source.size());
+                    combined.insert(combined.end(), replacement_source.begin(),
+                                    replacement_source.end());
+                    combined.insert(combined.end(), base_source.begin(), base_source.end());
+                    synthetic.source = combined;
+                    synthetic.palette_data_offset += replacement_source.size();
+                    synthetic.palette_data_end += replacement_source.size();
+                    nitro::g3d::PaletteRecord shifted = *base_palette;
+                    shifted.data_absolute += replacement_source.size();
+                    synthetic.palettes = {shifted};
+                    palette_name = *reference->palette_name;
+                }
+                auto decoded =
+                    nitro::g3d::decode_texture(synthetic, replacement_texture->name, palette_name);
+                if (!decoded)
+                    return Result<PreparedArtifact>::failure(decoded.error());
+                auto encoded = nitro::g3d::encode_texture_bank(reference->texture_name,
+                                                               palette_name, decoded.value());
+                if (!encoded)
+                    return Result<PreparedArtifact>::failure(encoded.error());
+                const std::string texture_path = field_cell_operation.texture_bank_directory +
+                                                 encoded.value().key +
+                                                 field_cell_operation.texture_bank_suffix;
+                central_model.value().texture_banks.try_emplace(texture_path,
+                                                                std::move(encoded.value().bytes));
+                swap.steps.push_back(FieldCellTextureSwapStep{
+                    FieldCellTextureReference{texture_path, reference->texture_name,
+                                              reference->palette_name},
+                    duration});
+            }
+            material.texture_swap = std::move(swap);
+        }
+    }
     const bool is_variant = source_cell.value().descriptor.area_type.has_value();
     std::map<std::uint32_t, BuiltBuildingModel> building_models;
     for (const map::BuildingPlacement& placement :
@@ -2274,6 +2489,21 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
 
     if (!light_records)
         return Result<PreparedArtifact>::failure(light_records.error());
+    // Dungeon areas (raw light type 2) also carry the second dungeon
+    // profile records for the lighthouse light switch.
+    std::optional<LiteralValue> second_dungeon_records;
+    std::string second_light_sha1;
+    if (area.value().light_type_raw == 2) {
+        auto second_bytes =
+            rom::read_file(context.source_owner, std::string(light_paths[4]), context.accounting);
+        if (!second_bytes)
+            return Result<PreparedArtifact>::failure(second_bytes.error());
+        second_light_sha1 = codec::sha1_hex(second_bytes.value()->bytes());
+        auto second_records = map::parse_light_profile_text(second_bytes.value()->bytes());
+        if (!second_records)
+            return Result<PreparedArtifact>::failure(second_records.error());
+        second_dungeon_records = std::move(second_records).value();
+    }
 
     const auto record_value = [](const MapCatalogRecord& record) {
         return literal_record(
@@ -2538,7 +2768,7 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     }
     std::vector<std::pair<std::string, LiteralValue>> dependency_fields{
         {"cacheFormat", literal_string("map-cache-v8")},
-        {"sceneSchemaVersion", literal_string("g4-map-scene-v14")},
+        {"sceneSchemaVersion", literal_string("g4-map-scene-v15")},
         {"coordinateConventionVersion", literal_string("nsbmd-sbc-matrix-16-tile-v3")},
         {"vertexFormatVersion", literal_number(std::uint32_t{2})},
         {"versionRomSha1", literal_string(context.source_owner->sha1())},
@@ -2549,6 +2779,12 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
         {"cells", cell_dependency_value},
         {"areaDataMemberId", literal_number(profile_map->area_data_member_id)},
         {"areaDataMemberSha1", literal_string(codec::sha1_hex(area_member.value()->bytes()))}};
+    if (area.value().light_type_raw == 2) {
+        dependency_fields.emplace_back("secondDungeonFieldLightSourcePath",
+                                       literal_string(std::string(light_paths[4])));
+        dependency_fields.emplace_back("secondDungeonFieldLightSourceSha1",
+                                       literal_string(second_light_sha1));
+    }
     if (starter_dependency)
         dependency_fields.emplace_back("runtimeProps", std::move(*starter_dependency));
     LiteralValue dependencies = literal_record(std::move(dependency_fields));
@@ -2572,7 +2808,7 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     const std::string marker = "map-cache-v8:" + context.source_owner->sha1() + ":" +
                                std::to_string(selected->map_id) + ":" + dependency_hash;
     std::vector<std::pair<std::string, LiteralValue>> scene_fields{
-        {"schema", literal_string("g4-map-scene-v14")},
+        {"schema", literal_string("g4-map-scene-v15")},
         {"versionId", literal_string(std::string(context.version_id))},
         {"mapId", literal_number(selected->map_id)},
         {"mapSymbol", literal_string(profile_map->symbol)},
@@ -2599,7 +2835,15 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
              {{"modelExtentTilesX", literal_number(central->calibration.model_extent_tiles_x)},
               {"modelExtentTilesZ", literal_number(central->calibration.model_extent_tiles_z)},
               {"posScale", literal_number(central->calibration.pos_scale)}})},
-        {"lighting", literal_record({{"records", std::move(light_records).value()}})},
+        {"lighting",
+         [&]() {
+             std::vector<std::pair<std::string, LiteralValue>> lighting_fields{
+                 {"records", std::move(light_records).value()}};
+             if (second_dungeon_records)
+                 lighting_fields.emplace_back("secondDungeonRecords",
+                                              std::move(*second_dungeon_records));
+             return literal_record(std::move(lighting_fields));
+         }()},
         {"edgeColors", literal_array(std::move(edge_colors))},
         {"weatherId", literal_number(profile_map->weather)},
         {"fog", fog}};

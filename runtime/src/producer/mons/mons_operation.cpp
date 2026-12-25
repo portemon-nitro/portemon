@@ -5,6 +5,7 @@
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/nitro/g2d.hpp"
 #include "runtime/src/producer/model/catalog.hpp"
+#include "runtime/src/producer/operation/schema_ids.hpp"
 #include "runtime/src/producer/ui/messages.hpp"
 #include "runtime/src/producer/ui/mon_indexed_portrait.hpp"
 #include "runtime/src/producer/ui/raster.hpp"
@@ -374,6 +375,15 @@ Result<Operation> decode_mon_layout(const InputValue& sources, const InputValue&
                    operation.config.spinda_second_frame_x_offset))
         return Result<Operation>::failure(
             invalid("mon-layout geometry or Spinda policy is invalid"));
+    const auto geometry_fits = [&](const MonLayoutGeometry& geometry) {
+        return geometry.width % geometry.cell == 0U && geometry.height % geometry.cell == 0U &&
+               static_cast<std::uint64_t>(geometry.width / geometry.cell) *
+                       (geometry.height / geometry.cell) >=
+                   2ULL * operation.config.visuals_per_page;
+    };
+    if (!geometry_fits(operation.config.icon_page) ||
+        !geometry_fits(operation.config.portrait_page))
+        return Result<Operation>::failure(invalid("mon-layout page geometry does not fit"));
     for (const InputValue* group_value : spot_rows) {
         std::vector<const InputValue*> rows;
         if (!input_array(group_value, rows))
@@ -638,7 +648,7 @@ Result<std::monostate> validate_mon_catalog_result(const MonCatalogOperation&,
 Result<std::monostate> validate_mon_layout_result(const MonLayoutOperation&,
                                                   const OperationResult& result) {
     const auto* layout_result = std::get_if<MonLayoutResult>(&result);
-    const bool valid =
+    bool valid =
         layout_result != nullptr && !layout_result->version_id.empty() &&
         !layout_result->marker.empty() && !layout_result->icon_manifest_digest.empty() &&
         !layout_result->portrait_manifest_digest.empty() &&
@@ -646,6 +656,15 @@ Result<std::monostate> validate_mon_layout_result(const MonLayoutOperation&,
             layout_result->icon_page_ids.size() + layout_result->portrait_page_ids.size() &&
         layout_result->icon_page_markers.size() == layout_result->icon_page_ids.size() &&
         layout_result->portrait_page_markers.size() == layout_result->portrait_page_ids.size();
+    if (valid) {
+        for (const auto& plan : layout_result->page_plans) {
+            if (plan.cell == 0U || plan.width % plan.cell != 0U || plan.height % plan.cell != 0U ||
+                plan.combos.empty() || plan.combos.size() > 16U ||
+                static_cast<std::uint64_t>(plan.width / plan.cell) * (plan.height / plan.cell) <
+                    2ULL * plan.combos.size())
+                valid = false;
+        }
+    }
     if (!valid)
         return Result<std::monostate>::failure(invalid("mon-layout result is invalid"));
     return Result<std::monostate>::success();
@@ -915,9 +934,9 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
         if (bytes.size() != 4U)
             return Result<LiteralValue>::failure(
                 invalid("mon follower parameter member is malformed"));
-        const std::uint8_t size = std::to_integer<std::uint8_t>(bytes[2U]);
+        const std::uint8_t size = std::to_integer<std::uint8_t>(bytes[1U]);
         const std::uint16_t object_param = static_cast<std::uint16_t>(
-            (static_cast<std::uint16_t>(size) << 8U) | std::to_integer<std::uint8_t>(bytes[3U]));
+            (static_cast<std::uint16_t>(size) << 8U) | std::to_integer<std::uint8_t>(bytes[2U]));
         return Result<LiteralValue>::success(literal_record(
             {{"visualId", literal_number(visual_id)},
              {"size", literal_number(static_cast<std::uint32_t>(size))},
@@ -984,6 +1003,7 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
                 {"eggCycles", literal_number(personal.egg_cycles)},
                 {"eggGroups", literal_array(std::move(egg_groups))},
                 {"catchRate", literal_number(personal.catch_rate)},
+                {"marshRate", literal_number(personal.marsh_rate)},
                 {"baseExpYield", literal_number(personal.base_experience)},
                 {"evYield", stats_value(personal.ev_yield)},
                 {"heldItems", literal_record({{"common", std::move(held_items[0])},
@@ -1283,7 +1303,7 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
     auto abilities_table = std::make_shared<LiteralValue::Table>();
     abilities_table->entries = std::move(ability_entries);
     LiteralValue catalog = literal_record(
-        {{"schema", literal_string("g4-mon-catalog-v7")},
+        {{"schema", literal_string(std::string(schema_ids::mon_catalog_schema))},
          {"version", literal_record({{"id", literal_string(mon_operation.version_id)},
                                      {"language", literal_string(config.language)}})},
          {"species", LiteralValue{LiteralValue::TableOwner(std::move(species_table))}},
@@ -1310,8 +1330,8 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
     if (!valid_result)
         return Result<PreparedArtifact>::failure(valid_result.error());
 
-    const std::string marker =
-        "mon-cache-v5:" + context.source_owner->sha1() + ":" + catalog_digest;
+    const std::string marker = std::string(schema_ids::mon_cache_format) + ":" +
+                               context.source_owner->sha1() + ":" + catalog_digest;
     auto catalog_buffer = make_buffer(encoded_catalog.value(), context.accounting);
     if (!catalog_buffer)
         return Result<PreparedArtifact>::failure(catalog_buffer.error());
@@ -1451,10 +1471,11 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
                     std::vector<LiteralValue> frames;
                     std::uint32_t first_x = 0U;
                     std::uint32_t first_y = 0U;
+                    const std::uint32_t columns = geometry.width / geometry.cell;
                     for (std::uint32_t frame = 0; frame < 2U; ++frame) {
                         const std::uint32_t cell_number = slot * 2U + frame;
-                        const std::uint32_t x = (cell_number % 8U) * geometry.cell;
-                        const std::uint32_t y = (cell_number / 8U) * geometry.cell;
+                        const std::uint32_t x = (cell_number % columns) * geometry.cell;
+                        const std::uint32_t y = (cell_number / columns) * geometry.cell;
                         if (frame == 0U) {
                             first_x = x;
                             first_y = y;
@@ -1638,14 +1659,14 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
     layout_result.version_id = layout_operation.version_id;
     auto icon_plan =
         add_page_sets(false, icon_combos, layout_operation.config.icon_representatives,
-                      layout_operation.config.icon_page, "g4-mon-icon-manifest-v2",
+                      layout_operation.config.icon_page, schema_ids::mon_icon_manifest_schema,
                       "assets/generated/mon/icons/", layout_operation.icon_pages.directory,
                       layout_result.page_plans, layout_result.icon_page_ids, icons_manifest);
     if (!icon_plan)
         return Result<PreparedArtifact>::failure(icon_plan.error());
     auto portrait_plan = add_page_sets(
         true, portrait_combos, layout_operation.config.portrait_representatives,
-        layout_operation.config.portrait_page, "g4-mon-portrait-manifest-v3",
+        layout_operation.config.portrait_page, schema_ids::mon_portrait_manifest_schema,
         "assets/generated/mon/portraits/", layout_operation.portrait_pages.directory,
         layout_result.page_plans, layout_result.portrait_page_ids, portraits_manifest);
     if (!portrait_plan)
@@ -1658,25 +1679,29 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
         return Result<PreparedArtifact>::failure(invalid("mon layout manifest encoding failed"));
     layout_result.icon_manifest_digest = icon_digest.value();
     layout_result.portrait_manifest_digest = portrait_digest.value();
-    layout_result.marker =
-        "mon-cache-v5:" + context.source_owner->sha1() + ":" + combined_digest.value();
+    layout_result.marker = std::string(schema_ids::mon_cache_format) + ":" +
+                           context.source_owner->sha1() + ":" + combined_digest.value();
     for (std::uint32_t page_id : layout_result.icon_page_ids) {
-        auto page_digest = digest(literal_record({{"kind", literal_string("icons")},
-                                                  {"pageId", literal_number(page_id)},
-                                                  {"manifest", icons_manifest}}));
+        auto page_digest = digest(literal_record(
+            {{"kind", literal_string("icons")},
+             {"pageId", literal_number(page_id)},
+             {"manifestDigest", literal_string(layout_result.icon_manifest_digest)}}));
         if (!page_digest)
             return Result<PreparedArtifact>::failure(page_digest.error());
-        layout_result.icon_page_markers.push_back("mon-cache-v5:" + context.source_owner->sha1() +
-                                                  ":" + page_digest.value());
+        layout_result.icon_page_markers.push_back(std::string(schema_ids::mon_cache_format) + ":" +
+                                                  context.source_owner->sha1() + ":" +
+                                                  page_digest.value());
     }
     for (std::uint32_t page_id : layout_result.portrait_page_ids) {
-        auto page_digest = digest(literal_record({{"kind", literal_string("portraits")},
-                                                  {"pageId", literal_number(page_id)},
-                                                  {"manifest", portraits_manifest}}));
+        auto page_digest = digest(literal_record(
+            {{"kind", literal_string("portraits")},
+             {"pageId", literal_number(page_id)},
+             {"manifestDigest", literal_string(layout_result.portrait_manifest_digest)}}));
         if (!page_digest)
             return Result<PreparedArtifact>::failure(page_digest.error());
-        layout_result.portrait_page_markers.push_back(
-            "mon-cache-v5:" + context.source_owner->sha1() + ":" + page_digest.value());
+        layout_result.portrait_page_markers.push_back(std::string(schema_ids::mon_cache_format) +
+                                                      ":" + context.source_owner->sha1() + ":" +
+                                                      page_digest.value());
     }
     auto valid_result =
         validate_operation_result(context.operation, OperationResult{layout_result});
@@ -2072,7 +2097,9 @@ Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_
     if (plan == layout->page_plans.end() ||
         std::find(page_ids.begin(), page_ids.end(), selected->page_id) == page_ids.end() ||
         plan->combos.empty() || plan->combos.size() > 16U || plan->cell == 0U ||
-        plan->width % plan->cell != 0U || plan->height % plan->cell != 0U)
+        plan->width % plan->cell != 0U || plan->height % plan->cell != 0U ||
+        static_cast<std::uint64_t>(plan->width / plan->cell) * (plan->height / plan->cell) <
+            2ULL * plan->combos.size())
         return Result<PreparedArtifact>::failure(
             invalid("mon page-pack selector is absent from the typed layout"));
     const std::uint32_t columns = plan->width / plan->cell;
@@ -2159,6 +2186,28 @@ Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_
             palettes.append(static_cast<const char*>(static_cast<const void*>(bytes.data())),
                             bytes.size());
         }
+    }
+    for (const auto& representative : plan->representatives) {
+        bool visible = false;
+        if (representative.x <= plan->width &&
+            representative.width <= plan->width - representative.x &&
+            representative.y <= plan->height &&
+            representative.height <= plan->height - representative.y) {
+            for (std::uint32_t row = 0; row < representative.height && !visible; ++row)
+                for (std::uint32_t col = 0; col < representative.width; ++col) {
+                    const std::size_t pixel =
+                        (static_cast<std::size_t>(representative.y + row) * plan->width +
+                         representative.x + col) *
+                        4U;
+                    if (canvas.pixels[pixel + 3U] != 0U) {
+                        visible = true;
+                        break;
+                    }
+                }
+        }
+        if (!visible)
+            return Result<PreparedArtifact>::failure(
+                invalid("mon page-pack representative addresses no visible pixels"));
     }
     // Pages keep the straight-RGBA representation the previous page
     // assembler emitted; the Lua reader exposes indexed payloads as

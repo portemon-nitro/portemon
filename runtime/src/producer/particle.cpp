@@ -1,5 +1,4 @@
-// Normalized SPL particle compiler for producer operations.
-// Mirrors romdump/src/digest/particle/SplEmitterCompiler.lua: one SPL
+// Normalized SPL particle compiler for producer operations: one SPL
 // member becomes per-emitter emission records plus staged texture art.
 // Texture pixels decode through the shared Nitro GX texel owner; any
 // emitter feature outside the observed set fails with emitter context
@@ -44,9 +43,9 @@ LiteralValue array(std::vector<LiteralValue> values) {
     return LiteralValue{LiteralValue::TableOwner(std::move(table))};
 }
 
-// Canonical G4IM encoder for raw RGBA pixels. Mirrors
-// RasterImageFormat.encode: first-seen palette order, indexed branch while
-// at most 256 distinct colors, raw RGBA branch beyond that.
+// Canonical G4IM encoder for raw RGBA pixels: first-seen palette
+// order, indexed branch while at most 256 distinct colors, raw RGBA
+// branch beyond that.
 [[nodiscard]] Result<std::string> encode_g4im(std::uint32_t width, std::uint32_t height,
                                               std::span<const std::uint8_t> pixels) {
     if (width == 0U || height == 0U || width > 4096U || height > 4096U ||
@@ -133,12 +132,13 @@ struct StagedTexture final {
     std::string image;
 };
 
-} // namespace
+enum class CompileMode : std::uint8_t { files, staged, embedded };
 
 Result<CompiledParticles>
 compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
-             const std::function<std::string(std::uint32_t)>& texture_path, bool embed_pixels,
-             bool oracle_staged_shape = false) {
+             const std::function<std::string(std::uint32_t)>& texture_path, CompileMode mode) {
+    const bool embed_pixels = mode == CompileMode::embedded;
+    const bool oracle_staged_shape = mode == CompileMode::staged;
     if (!embed_pixels && !texture_path)
         return failure("particle compilation names its texture paths");
     auto decoded = nitro::spl::decode(member);
@@ -162,28 +162,33 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             texture.color0_transparent);
         if (!pixels)
             return Result<CompiledParticles>::failure(pixels.error());
-        if (embed_pixels) {
-            std::string texel_bytes(
+        const LiteralValue sampler_value = record({{"minFilter", text(texture.sampler.min_filter)},
+                                                   {"magFilter", text(texture.sampler.mag_filter)},
+                                                   {"wrapX", text(texture.sampler.wrap_x)},
+                                                   {"wrapY", text(texture.sampler.wrap_y)}});
+        const LiteralValue alpha_value =
+            record({{"hasZero", boolean(pixels.value().has_zero_alpha)},
+                    {"hasPartial", boolean(pixels.value().has_partial_alpha)},
+                    {"hasOpaque", boolean(pixels.value().has_opaque_alpha)}});
+        const auto source_hash = [&]() {
+            std::string combined;
+            combined.append(
                 static_cast<const char*>(static_cast<const void*>(texel_span.value().data())),
                 texel_span.value().size());
-            std::string palette_bytes(
+            combined.append(
                 static_cast<const char*>(static_cast<const void*>(palette_span.value().data())),
                 palette_span.value().size());
-            const std::string combined = texel_bytes + palette_bytes;
-            const std::string source_hash = codec::sha1_hex(std::as_bytes(std::span(combined)));
+            return codec::sha1_hex(std::as_bytes(std::span(combined)));
+        };
+        if (embed_pixels) {
             texture_values.push_back(record({
                 {"id", number(texture.id)},
                 {"format", number(texture.format)},
                 {"width", number(texture.width)},
                 {"height", number(texture.height)},
-                {"sampler", record({{"minFilter", text(texture.sampler.min_filter)},
-                                    {"magFilter", text(texture.sampler.mag_filter)},
-                                    {"wrapX", text(texture.sampler.wrap_x)},
-                                    {"wrapY", text(texture.sampler.wrap_y)}})},
-                {"alphaUsage", record({{"hasZero", boolean(pixels.value().has_zero_alpha)},
-                                       {"hasPartial", boolean(pixels.value().has_partial_alpha)},
-                                       {"hasOpaque", boolean(pixels.value().has_opaque_alpha)}})},
-                {"sourceHash", text(source_hash)},
+                {"sampler", sampler_value},
+                {"alphaUsage", alpha_value},
+                {"sourceHash", text(source_hash())},
                 {"pixels", text(std::string(static_cast<const char*>(static_cast<const void*>(
                                                 pixels.value().rgba.data())),
                                             pixels.value().rgba.size()))},
@@ -200,31 +205,17 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             return Result<CompiledParticles>::failure(raster.error());
         compiled.files.emplace_back(image, raster.value());
         if (oracle_staged_shape) {
-            // The predecessor staged-record shape (SplEmitterCompiler with
-            // texturePath): format and the texel+palette source hash ride
+            // Staged shape: format and the texel+palette source hash ride
             // beside the sampler/alpha facts.
-            std::string texel_bytes(
-                static_cast<const char*>(static_cast<const void*>(texel_span.value().data())),
-                texel_span.value().size());
-            std::string palette_bytes(
-                static_cast<const char*>(static_cast<const void*>(palette_span.value().data())),
-                palette_span.value().size());
-            const std::string combined = texel_bytes + palette_bytes;
-            const std::string source_hash = codec::sha1_hex(std::as_bytes(std::span(combined)));
             texture_values.push_back(record({
                 {"id", number(texture.id)},
                 {"format", number(texture.format)},
                 {"width", number(texture.width)},
                 {"height", number(texture.height)},
                 {"image", text(image)},
-                {"sampler", record({{"minFilter", text(texture.sampler.min_filter)},
-                                    {"magFilter", text(texture.sampler.mag_filter)},
-                                    {"wrapX", text(texture.sampler.wrap_x)},
-                                    {"wrapY", text(texture.sampler.wrap_y)}})},
-                {"alphaUsage", record({{"hasZero", boolean(pixels.value().has_zero_alpha)},
-                                       {"hasPartial", boolean(pixels.value().has_partial_alpha)},
-                                       {"hasOpaque", boolean(pixels.value().has_opaque_alpha)}})},
-                {"sourceHash", text(source_hash)},
+                {"sampler", sampler_value},
+                {"alphaUsage", alpha_value},
+                {"sourceHash", text(source_hash())},
             }));
             by_texture.emplace(texture.id, staged.size());
             staged.push_back(StagedTexture{image});
@@ -235,33 +226,33 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             {"width", number(texture.width)},
             {"height", number(texture.height)},
             {"image", text(image)},
-            {"sampler", record({{"minFilter", text(texture.sampler.min_filter)},
-                                {"magFilter", text(texture.sampler.mag_filter)},
-                                {"wrapX", text(texture.sampler.wrap_x)},
-                                {"wrapY", text(texture.sampler.wrap_y)}})},
-            {"alphaUsage", record({{"hasZero", boolean(pixels.value().has_zero_alpha)},
-                                   {"hasPartial", boolean(pixels.value().has_partial_alpha)},
-                                   {"hasOpaque", boolean(pixels.value().has_opaque_alpha)}})},
+            {"sampler", sampler_value},
+            {"alphaUsage", alpha_value},
         }));
         by_texture.emplace(texture.id, staged.size());
         staged.push_back(StagedTexture{image});
     }
     std::vector<LiteralValue> emitter_values;
     for (const nitro::spl::EmitterRecord& emitter : file.emitters) {
+        const auto emitter_failure = [&emitter](std::string_view message) {
+            return failure("particle emitter " + std::to_string(emitter.id) + ": " +
+                           std::string(message));
+        };
         const std::uint32_t circle_axis = (emitter.flag / 64U) % 4U;
         if (circle_axis == 3U && emitter.axis[0] == 0 && emitter.axis[1] == 0 &&
             emitter.axis[2] == 0)
-            return failure("particle emitter circle axis names a zero emitter axis");
+            return emitter_failure("particle emitter circle axis names a zero emitter axis");
         const std::uint32_t draw_type = (emitter.flag / 16U) % 4U;
         const std::uint32_t rotation_axis = (emitter.flag / 131072U) % 4U;
         if ((draw_type == 2U || draw_type == 3U) && rotation_axis > 1U)
-            return failure("particle emitter indexes an out-of-range polygon rotation function");
+            return emitter_failure(
+                "particle emitter indexes an out-of-range polygon rotation function");
         if (emitter.generation_interval == 0U)
-            return failure("particle emitter carries no generation interval");
+            return emitter_failure("particle emitter carries no generation interval");
         if (emitter.loop_frame == 0U)
-            return failure("particle emitter carries no animation loop frame");
+            return emitter_failure("particle emitter carries no animation loop frame");
         if (emitter.base_alpha > 31U)
-            return failure("particle emitter carries no 5-bit base alpha");
+            return emitter_failure("particle emitter carries no 5-bit base alpha");
         // Block reads below stay inside the optional SPL blocks the
         // structural parse already proved against the member bounds.
         std::vector<std::pair<std::string, LiteralValue>> animation_fields;
@@ -322,12 +313,13 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             const std::size_t at = emitter.texture_anim_offset.value();
             const std::uint8_t use_num = reader.u8(at + 8U).value();
             if (use_num < 1U || use_num > 8U)
-                return failure("particle emitter carries an invalid texture animation count");
+                return emitter_failure(
+                    "particle emitter carries an invalid texture animation count");
             std::vector<LiteralValue> animated;
             for (std::uint8_t index = 0; index < use_num; ++index) {
                 const std::uint8_t texture_ref = reader.u8(at + index).value();
                 if (by_texture.find(texture_ref) == by_texture.end())
-                    return failure(
+                    return emitter_failure(
                         "particle emitter texture animation references a missing texture");
                 animated.push_back(number(texture_ref));
             }
@@ -340,7 +332,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
         }
         const auto staged_texture = by_texture.find(texture_id);
         if (!has_texture_anim && staged_texture == by_texture.end())
-            return failure("particle emitter references a missing texture");
+            return emitter_failure("particle emitter references a missing texture");
         if (has_texture_anim) {
             // The texture animation must start on the emitter texture.
             const std::uint8_t first_ref = reader.u8(emitter.texture_anim_offset.value()).value();
@@ -354,14 +346,15 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             const std::uint32_t child_rotation = (child.flag / 8U) % 4U;
             const std::uint32_t child_draw = (child.flag / 128U) % 4U;
             if (child_draw >= 2U && child.polygon_rotation_axis > 1U)
-                return failure("particle child indexes an out-of-range polygon rotation function");
+                return emitter_failure(
+                    "particle child indexes an out-of-range polygon rotation function");
             if (child.life == 0U)
-                return failure("particle child carries no lifespan");
+                return emitter_failure("particle child carries no lifespan");
             if (child.gen_num > 0U && child.gen_interval == 0U)
-                return failure("particle child carries no generation interval");
+                return emitter_failure("particle child carries no generation interval");
             const auto child_texture = by_texture.find(child.tex_no);
             if (child_texture == by_texture.end())
-                return failure("particle child references a missing texture");
+                return emitter_failure("particle child references a missing texture");
             std::vector<std::pair<std::string, LiteralValue>> normalized{
                 {"useScaleAnm", boolean(((child.flag / 2U) % 2U) == 1U)},
                 {"useAlphaAnm", boolean(((child.flag / 4U) % 2U) == 1U)},
@@ -393,6 +386,8 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                 normalized.emplace_back("textureImage", text(staged[child_texture->second].image));
             if (child_rotation != 0U)
                 normalized.emplace_back("rotationType", number(child_rotation));
+            if (emitter.child_fixed_polygon_id)
+                normalized.emplace_back("fixedPolygonId", boolean(true));
             if (child.dpol_center)
                 normalized.emplace_back("directionFromCenter", boolean(true));
             child_value = record(std::move(normalized));
@@ -411,7 +406,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                 }));
             } else if (field.kind == "random") {
                 if (reader.u16le(at + 6U).value() == 0U)
-                    return failure("particle random field carries no generation interval");
+                    return emitter_failure("particle random field carries no generation interval");
                 field_values.push_back(record({
                     {"kind", text("random")},
                     {"magnitude",
@@ -436,7 +431,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             } else if (field.kind == "spin") {
                 const std::uint16_t axis = reader.u16le(at + 2U).value();
                 if (axis > 2U)
-                    return failure("particle spin field uses an unrepresented axis");
+                    return emitter_failure("particle spin field uses an unrepresented axis");
                 field_values.push_back(record({
                     {"kind", text("spin")},
                     {"rotation", number(reader.u16le(at).value())},
@@ -448,7 +443,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                 field_values.push_back(record({
                     {"kind", text("collision")},
                     {"height", number(static_cast<double>(height) / 4096.0)},
-                    {"bounceFx", number(u16_number(reader.u16le(at + 4U).value()) / 4096.0)},
+                    {"bounceFx", number(u16_number(reader.u16le(at + 4U).value()))},
                     {"response",
                      text(response == 0U ? "kill" : (response == 1U ? "bounce" : "none"))},
                 }));
@@ -466,7 +461,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                     {"ratio", number(u16_number(reader.u16le(at + 12U).value()))},
                 }));
             } else {
-                return failure("particle field is outside the observed set");
+                return emitter_failure("particle field is outside the observed set");
             }
         }
         std::vector<std::pair<std::string, LiteralValue>> normalized{
@@ -552,19 +547,22 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
     return Result<CompiledParticles>::success(std::move(compiled));
 }
 
+} // namespace
+
 Result<CompiledParticles> compile(std::span<const std::byte> member, std::uint32_t emitter_count,
                                   const std::function<std::string(std::uint32_t)>& texture_path) {
-    return compile_impl(member, emitter_count, texture_path, false);
+    return compile_impl(member, emitter_count, texture_path, CompileMode::files);
 }
 
 Result<CompiledParticles>
 compile_staged(std::span<const std::byte> member, std::uint32_t emitter_count,
                const std::function<std::string(std::uint32_t)>& texture_path) {
-    return compile_impl(member, emitter_count, texture_path, false, true);
+    return compile_impl(member, emitter_count, texture_path, CompileMode::staged);
 }
 
 Result<CompiledParticles> compile_embedded(std::span<const std::byte> member) {
-    return compile_impl(member, 0U, std::function<std::string(std::uint32_t)>(), true);
+    return compile_impl(member, 0U, std::function<std::string(std::uint32_t)>(),
+                        CompileMode::embedded);
 }
 
 } // namespace portemon::runtime::producer::particle

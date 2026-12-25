@@ -245,7 +245,7 @@ struct JointAnimation final {
     std::uint32_t animation_flags;
     std::vector<JointTarget> targets;
     std::vector<JointRotationPivot> rot_data;
-    std::vector<std::array<std::uint16_t, 5>> pivot_data;
+    std::vector<std::array<std::int16_t, 5>> pivot_data;
 };
 
 struct PatternKey final {
@@ -330,7 +330,7 @@ struct Sbc final {
 struct EvaluatedDraw final {
     std::uint8_t node_index;
     std::uint8_t material_index;
-    std::uint8_t shape_index;
+    std::uint32_t shape_index;
     bool material_reapplied;
     std::array<float, 16> matrix;
     std::array<std::optional<std::array<float, 16>>, 32> restore_stack;

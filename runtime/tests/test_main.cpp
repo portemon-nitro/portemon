@@ -2,6 +2,7 @@
 #include "runtime/tests/test_support.hpp"
 
 #include <array>
+#include <exception>
 #include <string_view>
 #include <utility>
 
@@ -46,6 +47,10 @@ int main(int argc, char** argv) {
         std::pair<std::string_view, void (*)()>{"storage_snapshot", storage_snapshot_tests},
         std::pair<std::string_view, void (*)()>{"storage_blob", storage_blob_tests},
     };
+    if (argc > 2) {
+        std::cerr << "usage: portemon_runtime_tests [suite-substring]\n";
+        return EXIT_FAILURE;
+    }
     const std::string_view filter = argc == 2 ? argv[1] : "";
     std::size_t selected = 0;
     for (const auto& [name, run] : suites) {
@@ -53,7 +58,17 @@ int main(int argc, char** argv) {
             continue;
         }
         ++selected;
-        run();
+        try {
+            run();
+        } catch (const RequireFailure&) {
+            std::cerr << name << ": stopped at failed require\n";
+        } catch (const std::exception& error) {
+            ++failures;
+            std::cerr << name << ": exception: " << error.what() << '\n';
+        } catch (...) {
+            ++failures;
+            std::cerr << name << ": unknown exception\n";
+        }
     }
     if (selected == 0) {
         std::cerr << "no native test suite matches filter\n";

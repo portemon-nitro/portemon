@@ -6,25 +6,17 @@
 local SafariDecorationSources = require("romdump.src.config.SafariDecorationSources")
 local Hashing = require("romdump.src.build.Hashing")
 local HgssArchives = require("romdump.src.config.HgssArchives")
-local Field = require("romdump.src.build.recipes.Field")
-local FieldEffects = require("romdump.src.config.FieldEffects")
-local MapCatalog = require("romdump.src.config.MapSources").catalog
 local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 
 local SafariObjectModels = {}
 
+-- Explicit archives: the retail preview reads its models from the
+-- exterior build-model archive (a/0/4/0) and their animation records
+-- from the model-info archive (a/1/0/7), with textures bound from the
+-- model member's embedded pack. No map context is borrowed.
 local SOURCE_ALIASES = {
-  mapMatrices = "map_matrices",
-  areaData = "area_data",
-  areaBuildConfig = "area_build_config",
-  landData = "land_data",
-  buildingTextures = "building_textures",
-  interiorBuildModels = "interior_build_models",
-  interiorBuildAnimList = "interior_build_anim_list",
-  exteriorBuildModels = "exterior_build_models",
-  exteriorBuildAnimList = "exterior_build_anim_list",
   buildAnim = "build_anim",
 }
 
@@ -42,7 +34,14 @@ function SafariObjectModels.families(version)
   for role, alias in pairs(SOURCE_ALIASES) do
     sources[role] = { kind = "rom_file", path = HgssArchives.resolve(alias, version.id).path }
   end
-  local mapRecord = Field.mapRecord(MapCatalog.require(FieldEffects.mechanismPropModels[1].mapSymbol))
+  sources.explicitModel = {
+    kind = "rom_file",
+    path = HgssArchives.resolve(SafariDecorationSources.modelArchive.alias, version.id).path,
+  }
+  sources.explicitAnimList = {
+    kind = "rom_file",
+    path = HgssArchives.resolve(SafariDecorationSources.modelInfoArchive.alias, version.id).path,
+  }
   local geometryBank = {
     kind = "key",
     directory = SafariObjectModelCache.assetDir() .. "/geometry",
@@ -60,7 +59,6 @@ function SafariObjectModels.families(version)
       operation = "hgss.building_model",
       sources = sources,
       parameters = {
-        mapRecord = mapRecord,
         selections = {
           {
             modelMemberId = SafariDecorationSources.buildModels[key],

@@ -303,6 +303,10 @@ local function buildActorsFinalize(results, romSha1, versionId)
     )
     assert(fact.allDirectionsIdleWalk, "follower visual " .. fact.visualId .. " cannot face and walk")
     assert(
+      fact.allDirectionsShinyIdle,
+      "follower visual " .. fact.visualId .. " is missing a shiny_idle pose"
+    )
+    assert(
       fact.distinctIdleWalkFrames > 1,
       "follower visual " .. fact.visualId .. " aliases every idle and walk pose to one frame"
     )

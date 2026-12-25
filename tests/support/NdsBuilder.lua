@@ -156,6 +156,8 @@ function NdsBuilder.build(spec)
   put(0x50, u32(ov9Off) .. u32(#ov9Bytes))
   put(0x58, u32(ov7Off) .. u32(#ov7Bytes))
   put(0x68, u32(spec.bannerOffset ~= nil and spec.bannerOffset or bannerOffset or 0))
+  -- Header offset 0x80 is the used cartridge size, which excludes any
+  -- trailing padding beyond the last used byte (as on real cartridges).
   put(0x80, u32(romSize))
   put(0x84, u32(0x4000))
 
@@ -182,8 +184,11 @@ function NdsBuilder.build(spec)
   if spec.banner ~= nil then
     data = data .. spec.banner
   end
+  romSize = #data
+  put(0x80, u32(romSize))
+  data = table.concat(h) .. data:sub(HEADER_SIZE + 1) .. string.rep("\0", 0x100)
 
-  return data, { fileCount = total, gameCode = spec.gameCode or "IPKE", romSize = romSize }
+  return data, { fileCount = total, gameCode = spec.gameCode or "IPKE", romSize = #data }
 end
 
 return NdsBuilder

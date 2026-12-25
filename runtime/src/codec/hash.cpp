@@ -62,28 +62,17 @@ void Sha256::update_u64(std::uint64_t value) {
 
 void Sha256::update_string(std::string_view value) {
     update_u64(static_cast<std::uint64_t>(value.size()));
-    std::size_t offset = 0;
-    while (offset < value.size()) {
-        const std::size_t length =
-            std::min(value.size() - offset,
-                     static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()));
-        require_hash_success(
-            mbedtls_sha256_update(&context_, byte_data(value.data() + offset), length));
-        offset += length;
-    }
+    update_span(std::as_bytes(std::span(value)),
+                [this](const unsigned char* data, std::size_t size) {
+                    return mbedtls_sha256_update(&context_, data, size);
+                });
 }
 
 void Sha256::update_bytes(std::span<const std::byte> value) {
     update_u64(static_cast<std::uint64_t>(value.size()));
-    std::size_t offset = 0;
-    while (offset < value.size()) {
-        const std::size_t length =
-            std::min(value.size() - offset,
-                     static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()));
-        require_hash_success(
-            mbedtls_sha256_update(&context_, byte_data(value.data() + offset), length));
-        offset += length;
-    }
+    update_span(value, [this](const unsigned char* data, std::size_t size) {
+        return mbedtls_sha256_update(&context_, data, size);
+    });
 }
 
 std::string Sha256::finish_hex() {
@@ -92,14 +81,7 @@ std::string Sha256::finish_hex() {
     std::array<unsigned char, 32> digest{};
     require_hash_success(mbedtls_sha256_finish(&context_, digest.data()));
     finished_ = true;
-    constexpr char digits[] = "0123456789abcdef";
-    std::string result;
-    result.reserve(64);
-    for (const unsigned char byte : digest) {
-        result.push_back(digits[byte >> 4U]);
-        result.push_back(digits[byte & 0x0fU]);
-    }
-    return result;
+    return hex(digest);
 }
 
 std::uint32_t crc32(std::span<const std::byte> bytes) noexcept {

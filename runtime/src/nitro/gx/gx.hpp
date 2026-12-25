@@ -44,8 +44,7 @@ struct DecodedTexturePixels final {
 };
 
 // Row-major straight-alpha RGBA8 decode of one Nitro texture image in
-// the shared texel/palette layout. Mirrors
-// libs/nds/src/gx/TextureDecoder.lua for the indexed and direct-color
+// the shared texel/palette layout for the indexed and direct-color
 // formats the particle compiler stages; the compressed format needs
 // index data the SPL texture blocks do not carry and fails here.
 [[nodiscard]] Result<DecodedTexturePixels>

@@ -229,6 +229,9 @@ local function pokegearFamilies(version)
     local selection = spec.selection
     assert(selection.char ~= nil and selection.chars == nil, "pokegear screen selections name one character member")
     local parameters = { transparentZero = true, backdrop = false }
+    if selection.layout ~= nil then
+      parameters.layout = selection.layout
+    end
     if spec.dimBanks ~= nil then
       parameters.paletteDim = pokegearDimParameter(spec.dimBanks)
     end

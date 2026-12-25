@@ -103,6 +103,8 @@ void push_g2d_animation_metadata(lua_State* state, const producer::G2dAnimationR
         lua_setfield(state, -2, "duration");
         lua_pushboolean(state, frame.empty_cell ? 1 : 0);
         lua_setfield(state, -2, "emptyCell");
+        lua_pushinteger(state, static_cast<lua_Integer>(frame.user_attr));
+        lua_setfield(state, -2, "userAttr");
         if (!frame.bytes_sha1.empty())
             push_string_field(state, -1, "bytesSha1", frame.bytes_sha1);
         if (!frame.mask_path.empty())
@@ -159,6 +161,8 @@ void push_g2d_animation_bank_metadata(lua_State* state,
             lua_setfield(state, -2, "duration");
             lua_pushboolean(state, frame.empty_cell ? 1 : 0);
             lua_setfield(state, -2, "emptyCell");
+            lua_pushinteger(state, static_cast<lua_Integer>(frame.user_attr));
+            lua_setfield(state, -2, "userAttr");
             if (!frame.pixels_sha1.empty()) {
                 push_string_field(state, -1, "pixelsSha1", frame.pixels_sha1);
                 lua_createtable(state, lua_array_length(frame.source_indices.size()), 0);

@@ -106,6 +106,8 @@ bool valid_g2d_animation_configuration(const G2dAnimationOperation& configuratio
              !configuration.sha1_frames_output && !configuration.pixels_frames_output &&
              !configuration.frames_stem &&
              configuration.empty_cell == G2dEmptyCellPolicy::error)) &&
+           (configuration.mask_frames_output.has_value() ==
+            (configuration.mask_slot_count != 0U)) &&
            (!configuration.mask_frames_output ||
             (!configuration.all_sequences && !configuration.atlas_output &&
              !configuration.mask_atlas_output && !configuration.source_index &&
@@ -235,8 +237,7 @@ bool valid_g2d_screen_configuration(const G2dScreen& configuration) {
          static_cast<std::uint64_t>(configuration.compose->width_tiles) *
                  configuration.compose->height_tiles <=
              262144U &&
-         configuration.compose->overlays.size() <= 64U && !configuration.hardware_blocks &&
-         configuration.entry_bytes == 2U &&
+         configuration.compose->overlays.size() <= 64U && configuration.entry_bytes == 2U &&
          std::all_of(configuration.compose->overlays.begin(), configuration.compose->overlays.end(),
                      [](const G2dScreenOverlay& entry) {
                          return entry.screen != nullptr
@@ -252,15 +253,15 @@ bool valid_g2d_screen_configuration(const G2dScreen& configuration) {
             : (configuration.renders_output && configuration.renders.size() <= 1024U &&
                !configuration.frames_output && !configuration.compose &&
                configuration.edits.empty() && !configuration.region &&
-               configuration.entry_bytes == 2U && !configuration.hardware_blocks &&
-               !configuration.gradient_reduce && !configuration.alpha_crop_union &&
-               !configuration.palette_dim && !configuration.force_palette_zero &&
-               configuration.palette_copies.empty() && configuration.palette_loads.empty() &&
-               !configuration.source_index_palette_base && !configuration.source_index_output &&
-               !configuration.mask_entry && !configuration.mask_output &&
-               !configuration.indices_output && !configuration.sha1_output &&
-               !configuration.pixels_output && configuration.output.path.empty() &&
-               !configuration.palette_bank && !configuration.project_pixels_sha1 &&
+               configuration.entry_bytes == 2U && !configuration.gradient_reduce &&
+               !configuration.alpha_crop_union && !configuration.palette_dim &&
+               !configuration.force_palette_zero && configuration.palette_copies.empty() &&
+               configuration.palette_loads.empty() && !configuration.source_index_palette_base &&
+               !configuration.source_index_output && !configuration.mask_entry &&
+               !configuration.mask_output && !configuration.indices_output &&
+               !configuration.sha1_output && !configuration.pixels_output &&
+               configuration.output.path.empty() && !configuration.palette_bank &&
+               !configuration.project_pixels_sha1 &&
                (!configuration.overlay_palette_scan ||
                 (((configuration.overlay_palette_scan->cpu == "arm9" ||
                    configuration.overlay_palette_scan->cpu == "arm7")) &&
@@ -332,9 +333,7 @@ bool valid_g2d_screen_configuration(const G2dScreen& configuration) {
            (!configuration.pixels_output ||
             (configuration.output.path.empty() &&
              valid_pixels_file_output(*configuration.pixels_output))) &&
-           (!configuration.hardware_blocks ||
-            (configuration.entry_bytes == 2U && configuration.edits.empty() &&
-             !configuration.region && !configuration.indices_output)) &&
+           (!configuration.hardware_blocks || configuration.entry_bytes == 2U) &&
            (!configuration.frames_output ||
             (!configuration.frame_characters.empty() &&
              configuration.frame_characters.size() <= 64U &&
@@ -345,8 +344,7 @@ bool valid_g2d_screen_configuration(const G2dScreen& configuration) {
              configuration.output.path.empty() && !configuration.sha1_output &&
              !configuration.pixels_output && !configuration.indices_output &&
              !configuration.compose && configuration.edits.empty() && !configuration.region &&
-             configuration.entry_bytes == 2U && !configuration.hardware_blocks &&
-             configuration.frames_output->min_digits <= 10U &&
+             configuration.entry_bytes == 2U && configuration.frames_output->min_digits <= 10U &&
              configuration.frames_output->id_base <= 4096U &&
              valid_output_path(configuration.frames_output->directory +
                                std::to_string(configuration.frames_output->id_base) +

@@ -4,6 +4,7 @@
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/producer/items/catalog.hpp"
 #include "runtime/src/producer/mons/care.hpp"
+#include "runtime/src/producer/operation/schema_ids.hpp"
 #include "runtime/src/rom/source.hpp"
 
 #include <algorithm>
@@ -14,13 +15,15 @@ namespace portemon::runtime::producer::operation_detail {
 
 Result<Operation> decode_items(const InputValue& sources, const InputValue& parameters,
                                const InputValue& outputs) {
-    constexpr std::array<std::string_view, 27> parameter_names{
-        "versionId",     "language",      "itemKeys",         "typeKeys",   "messageBanks",
-        "messageCounts", "pocketKeys",    "machineRange",     "berryRange", "mailRange",
-        "holdEffects",   "fullRestoreId", "griseousOrbId",    "plateRange", "machineMoves",
-        "ballIds",       "johtoBallIds",  "heldBindings",     "moodByKey",  "formChangeKeys",
-        "pocketSpecs",   "dataMembers",   "restoreSentinels", "bitfield",   "layout",
-        "charmap",       "provenanceRepo"};
+    constexpr std::array<std::string_view, 29> parameter_names{
+        "versionId",           "language",       "itemKeys",     "typeKeys",
+        "messageBanks",        "messageCounts",  "pocketKeys",   "machineRange",
+        "berryRange",          "mailRange",      "holdEffects",  "fullRestoreId",
+        "griseousOrbId",       "plateRange",     "machineMoves", "ballIds",
+        "johtoBallIds",        "heldBindings",   "moodByKey",    "directUse",
+        "iconRepresentatives", "formChangeKeys", "pocketSpecs",  "dataMembers",
+        "restoreSentinels",    "bitfield",       "layout",       "charmap",
+        "provenanceRepo"};
     const bool has_icons = field(sources.as_table(), "itemIcons") != nullptr;
     std::vector<std::string_view> expected_parameters(parameter_names.begin(),
                                                       parameter_names.end());
@@ -213,6 +216,41 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
             return Result<Operation>::failure(invalid("items moods are invalid"));
         operation.moods.push_back(std::move(mood));
     }
+    const InputValue* direct_use = field(parameter_table, "directUse");
+    if (direct_use == nullptr ||
+        !exact_fields(*direct_use, {"repelKeys", "fluteKeys", "honeyKeys"}) ||
+        !input_string_array(field(direct_use->as_table(), "repelKeys"),
+                            operation.direct_use_repel_keys) ||
+        !input_string_array(field(direct_use->as_table(), "honeyKeys"),
+                            operation.direct_use_honey_keys) ||
+        !std::is_sorted(operation.direct_use_repel_keys.begin(),
+                        operation.direct_use_repel_keys.end()) ||
+        !std::is_sorted(operation.direct_use_honey_keys.begin(),
+                        operation.direct_use_honey_keys.end()))
+        return Result<Operation>::failure(invalid("items direct-use config is invalid"));
+    {
+        std::vector<const InputValue*> flute_rows;
+        if (!input_array(field(direct_use->as_table(), "fluteKeys"), flute_rows))
+            return Result<Operation>::failure(invalid("items direct-use config is invalid"));
+        for (const InputValue* row : flute_rows) {
+            ItemsDirectFlute flute{};
+            if (row == nullptr || !exact_fields(*row, {"key", "flute"}) ||
+                !input_string(field(row->as_table(), "key"), flute.key) || flute.key.empty() ||
+                !input_string(field(row->as_table(), "flute"), flute.flute) ||
+                (flute.flute != "black" && flute.flute != "white") ||
+                (!operation.direct_use_flutes.empty() &&
+                 operation.direct_use_flutes.back().key >= flute.key))
+                return Result<Operation>::failure(invalid("items direct-use config is invalid"));
+            operation.direct_use_flutes.push_back(std::move(flute));
+        }
+    }
+    if (!input_string_array(field(parameter_table, "iconRepresentatives"),
+                            operation.icon_representatives) ||
+        operation.icon_representatives.empty() ||
+        std::adjacent_find(operation.icon_representatives.begin(),
+                           operation.icon_representatives.end()) !=
+            operation.icon_representatives.end())
+        return Result<Operation>::failure(invalid("items icon representatives are invalid"));
     if (!input_string_array(field(parameter_table, "formChangeKeys"), operation.form_change_keys))
         return Result<Operation>::failure(invalid("items form-change keys are invalid"));
     std::vector<const InputValue*> pocket_spec_rows;
@@ -263,6 +301,7 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
         !read_u32_field("layout", "size", operation.item_data_size) ||
         operation.item_data_size == 0U || operation.item_data_size > 1024U ||
         !read_u32_field("layout", "holdEffectOffset", operation.hold_effect_offset) ||
+        !read_u32_field("layout", "fieldUseFuncOffset", operation.field_use_func_offset) ||
         !read_u32_field("layout", "battleUseFuncOffset", operation.battle_use_func_offset) ||
         !read_u32_field("layout", "partyUseOffset", operation.party_use_offset) ||
         !read_u32_field("layout", "partyParamOffset", operation.party_param_offset))
@@ -593,8 +632,9 @@ Result<PreparedArtifact> execute_items(const ItemsOperation& items_operation,
             return Result<PreparedArtifact>::failure(dependency_bytes.error());
         const std::string dependency_hash =
             codec::sha1_hex(std::as_bytes(std::span(dependency_bytes.value())));
-        const std::string marker =
-            "item-cache-v6:" + std::string(context.source_owner->sha1()) + ":" + dependency_hash;
+        const std::string marker = std::string(schema_ids::item_cache_format) + ":" +
+                                   std::string(context.source_owner->sha1()) + ":" +
+                                   dependency_hash;
         auto index_bytes = codec::encode_lua_data(literal_record(
             {{"schema", literal_string("g4-item-index-v1")},
              {"version", literal_record({{"id", literal_string(items_operation.version_id)},

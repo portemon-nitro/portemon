@@ -260,13 +260,18 @@ Result<Operation> decode_pattern_model(const InputValue& sources, const InputVal
 
 Result<Operation> decode_building_model(const InputValue& sources, const InputValue& parameters,
                                         const InputValue& outputs) {
-    if (!exact_fields(sources, {"mapMatrices", "areaData", "landData", "areaBuildConfig",
-                                "buildingTextures", "interiorBuildModels", "interiorBuildAnimList",
-                                "exteriorBuildModels", "exteriorBuildAnimList", "buildAnim"}) ||
-        !exact_fields(parameters, {"mapRecord", "selections"}) ||
+    if (!optional_fields(sources,
+                         {"mapMatrices", "areaData", "landData", "areaBuildConfig",
+                          "buildingTextures", "interiorBuildModels", "interiorBuildAnimList",
+                          "exteriorBuildModels", "exteriorBuildAnimList", "buildAnim",
+                          "explicitModel", "explicitAnimList", "explicitTexturePack"},
+                         {"buildAnim"}) ||
+        !optional_fields(parameters, {"mapRecord", "selections", "texturePackMemberId"},
+                         {"selections"}) ||
         !exact_fields(outputs, {"geometryBanks", "textureBanks"}))
         return Result<Operation>::failure(invalid("building model inputs are invalid"));
     BuildingModelOperation operation;
+    const bool explicit_mode = field(sources.as_table(), "explicitModel") != nullptr;
     {
         const auto& source_table = sources.as_table();
         const std::array<std::string_view, 10> roles{"mapMatrices",
@@ -279,17 +284,43 @@ Result<Operation> decode_building_model(const InputValue& sources, const InputVa
                                                      "exteriorBuildModels",
                                                      "exteriorBuildAnimList",
                                                      "buildAnim"};
-        for (std::size_t index = 0; index < roles.size(); ++index) {
-            if (!input_source_path(field(source_table, roles[index]),
-                                   operation.source_paths[index]))
+        if (!explicit_mode) {
+            for (std::size_t index = 0; index < roles.size(); ++index) {
+                if (!input_source_path(field(source_table, roles[index]),
+                                       operation.source_paths[index]))
+                    return Result<Operation>::failure(invalid("building model source is invalid"));
+            }
+        } else {
+            std::string anim_path;
+            if (!input_source_path(field(source_table, "explicitModel"),
+                                   operation.explicit_model.emplace()) ||
+                !input_source_path(field(source_table, "explicitAnimList"),
+                                   operation.explicit_anim_list.emplace()) ||
+                !input_source_path(field(source_table, "buildAnim"), operation.source_paths[9]))
                 return Result<Operation>::failure(invalid("building model source is invalid"));
+            if (const InputValue* pack = field(source_table, "explicitTexturePack")) {
+                if (!input_source_path(pack, operation.explicit_texture_pack.emplace()))
+                    return Result<Operation>::failure(invalid("building model source is invalid"));
+            }
+            if (field(parameters.as_table(), "mapRecord") != nullptr)
+                return Result<Operation>::failure(invalid("building model inputs are invalid"));
+            if (operation.explicit_texture_pack) {
+                std::uint32_t member_id = 0;
+                if (!input_u32(field(parameters.as_table(), "texturePackMemberId"), member_id))
+                    return Result<Operation>::failure(invalid("building model inputs are invalid"));
+                operation.explicit_texture_pack_member_id = member_id;
+            } else if (field(parameters.as_table(), "texturePackMemberId") != nullptr) {
+                return Result<Operation>::failure(invalid("building model inputs are invalid"));
+            }
         }
     }
     const auto& parameter_table = parameters.as_table();
-    {
+    if (!explicit_mode) {
+        operation.has_map_record = true;
         const InputValue* record = field(parameter_table, "mapRecord");
         std::uint32_t section_id = 0;
-        if (!optional_fields(*record,
+        if (record == nullptr ||
+            !optional_fields(*record,
                              {"id", "symbol", "mapCode", "matrixMemberId", "areaDataMemberId",
                               "mapSection", "mapSectionNativeId", "followMode", "momCallIntroParam",
                               "outgoingCalls", "incomingCalls"},
@@ -1044,18 +1075,43 @@ Result<PreparedArtifact> execute_building_model(const BuildingModelOperation& bu
                                                 OperationExecutionContext context) {
     if (context.source_owner == nullptr)
         return Result<PreparedArtifact>::failure(invalid("building model requires a verified ROM"));
-    const model::BuildingArchives archives{
-        building_operation.source_paths[0], building_operation.source_paths[1],
-        building_operation.source_paths[2], building_operation.source_paths[3],
-        building_operation.source_paths[4], building_operation.source_paths[5],
-        building_operation.source_paths[6], building_operation.source_paths[7],
-        building_operation.source_paths[8], building_operation.source_paths[9]};
-    auto building_context = model::resolve_building_map(
-        context.source_owner, archives, building_operation.map_record, context.accounting);
+    model::BuildingArchives archives{building_operation.source_paths[0],
+                                     building_operation.source_paths[1],
+                                     building_operation.source_paths[2],
+                                     building_operation.source_paths[3],
+                                     building_operation.source_paths[4],
+                                     building_operation.source_paths[5],
+                                     building_operation.source_paths[6],
+                                     building_operation.source_paths[7],
+                                     building_operation.source_paths[8],
+                                     building_operation.source_paths[9],
+                                     {},
+                                     {},
+                                     {},
+                                     {},
+                                     false};
+    archives.explicit_model = building_operation.explicit_model;
+    archives.explicit_anim_list = building_operation.explicit_anim_list;
+    archives.explicit_texture_pack = building_operation.explicit_texture_pack;
+    archives.explicit_texture_pack_member_id = building_operation.explicit_texture_pack_member_id;
+    archives.preview_static_policy = building_operation.explicit_model.has_value();
+    // Explicit-archive mode borrows no map: a synthesized exterior area
+    // selects the explicit archives and the embedded texture pack.
+    map::AreaData explicit_area{};
+    explicit_area.area_type_raw = 1;
+    explicit_area.building_texture_pack_id = 0;
+    auto building_context =
+        !building_operation.explicit_model.has_value()
+            ? model::resolve_building_map(context.source_owner, archives,
+                                          building_operation.map_record, context.accounting)
+            : Result<model::BuildingMapContext>::success(
+                  model::BuildingMapContext{explicit_area, {}, "outdoor"});
     if (!building_context)
         return Result<PreparedArtifact>::failure(building_context.error());
     BuildingModelResult building_result;
-    building_result.texture_pack_member_id = building_context.value().area.building_texture_pack_id;
+    building_result.texture_pack_member_id =
+        building_operation.explicit_texture_pack_member_id.value_or(
+            building_context.value().area.building_texture_pack_id);
     std::map<std::string, std::vector<std::byte>> geometry_banks;
     std::map<std::string, std::string> texture_banks;
     for (const BuildingModelSelection& selection : building_operation.selections) {
