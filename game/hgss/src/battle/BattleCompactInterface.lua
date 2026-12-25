@@ -1598,9 +1598,6 @@ local function drawCommandDock(resources, view, content)
   local frame = resources.frameKey
   fillBox(resources.graphics, background, content.prompt.outer)
   fillBox(resources.graphics, background, content.commands.outer)
-  -- Multi-actor turns name the acting battler first so staged choices
-  -- are never mistaken for the previous entry's selection.
-  local acting = BattleViewRoster.actingName(view)
   -- The contest command surface reserves the prompt box's second line
   -- for its held facts and ball counter, the compact adaptation of the
   -- detail overlay's source strip; the prompt itself keeps the first
@@ -1612,13 +1609,8 @@ local function drawCommandDock(resources, view, content)
       or type(view.contestLevelText) == "string"
       or type(view.contestRemainingText) == "string"
     )
-  local promptLines =
-    wrapPrompt(text, view.message or "", PROMPT_MAX_WIDTH, acting ~= nil and 1 or (contestRow and 1 or 2))
+  local promptLines = wrapPrompt(text, view.message or "", PROMPT_MAX_WIDTH, contestRow and 1 or 2)
   local promptY = PROMPT_ORIGIN.y
-  if acting ~= nil then
-    drawLabel(text, fitText(text, acting, PROMPT_MAX_WIDTH), PROMPT_ORIGIN.x, promptY)
-    promptY = promptY + 16
-  end
   for index, line in ipairs(promptLines) do
     drawLabel(text, line, PROMPT_ORIGIN.x, promptY + (index - 1) * 16)
   end
@@ -1795,10 +1787,6 @@ local function drawMoveDock(resources, view, content)
     end
   end
   drawLabel(text, "BACK", MOVE_BACK_LABEL.x, MOVE_BACK_LABEL.y)
-  local acting = BattleViewRoster.actingName(view)
-  if acting ~= nil then
-    drawLabel(text, fitText(text, acting, MOVE_LABEL_WIDTH), MOVE_GRID_X + 8, MOVE_GRID_TOP - 16)
-  end
   windows.drawApplicationFrame(content.movePanels.left, frame)
   windows.drawApplicationFrame(content.movePanels.right, frame)
 end
@@ -1817,10 +1805,6 @@ local function drawTargetDock(resources, view, content)
   local dockBox = assert(content.dock, "the compact target plan carries its dock")
   local rows = assert(content.targetRows, "the compact target plan carries its rows")
   fillBox(resources.graphics, background, dockBox)
-  local acting = BattleViewRoster.actingName(view)
-  if acting ~= nil and #rows > 0 then
-    drawLabel(text, fitText(text, acting, TARGET_ROW_WIDTH), TARGET_ROW_X + 8, rows[1].y - 18)
-  end
   for _, row in ipairs(rows) do
     local label = "BACK"
     local labelX = row.x + 8

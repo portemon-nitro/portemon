@@ -46,6 +46,15 @@ local function battlerType(context, combatant, kind, detail)
         candidates[#candidates + 1] = target
       end
     end
+    -- Partner and across battlers the role sets address are not
+    -- occurrence attacker/targets; the ordered source battlers
+    -- present every live slot's native type.
+    local sources = type(context.sourceBattlers) == "table" and context.sourceBattlers or topology.sourceBattlers
+    if type(sources) == "table" then
+      for _, candidate in ipairs(sources) do
+        candidates[#candidates + 1] = candidate
+      end
+    end
   end
   for _, candidate in ipairs(candidates) do
     if type(candidate) == "table" and candidate.combatant == combatant then

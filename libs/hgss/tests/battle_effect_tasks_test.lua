@@ -735,6 +735,55 @@ function T.overlapping_native_tasks_restore_only_owned_activation_state()
   Assert.equal(#secondJournal.released, #secondJournal.acquired, "the surviving run releases exactly its own leases")
 end
 
+-- A picture task naming the defender-pair target owns the defender's
+-- partner picture in doubles (native ROLE_DEFENDER_PARTNER through
+-- GetPartnerBattler), never the diagonal defender itself.
+function T.horizontal_offset_partner_target_patches_the_defender_partner()
+  local scene = BattleScene.new()
+  scene:observe({
+    { combatant = 1, activation = 1, visible = true },
+    { combatant = 2, activation = 2, visible = true },
+    { combatant = 3, activation = 3, visible = true },
+    { combatant = 4, activation = 4, visible = true },
+  })
+  local services = journalServices(scene)
+  local context = occurrenceContext()
+  context.topology = {
+    attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 },
+    defender = { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 },
+    targets = { { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 } },
+  }
+  context.sourceBattlers = {
+    { combatant = 1, activation = 1, sideType = 2 },
+    { combatant = 2, activation = 2, sideType = 4 },
+    { combatant = 3, activation = 3, sideType = 3 },
+    { combatant = 4, activation = 4, sideType = 5 },
+  }
+  local task = assert(BattleEffectTasks.create(
+    "pokemon-picture-selected-horizontal-offset-transition",
+    {
+      callback = "pokemon-picture-selected-horizontal-offset-transition",
+      taskContext = "pokemon-picture",
+      parameters = {
+        pictureTarget = "opposing-battler-pair-when-enabled",
+        durationTicks = 30,
+        signedOffset = -24,
+      },
+    },
+    context,
+    services
+  ))
+  for _ = 1, 15 do
+    task:stepSourceTick({ tick = 1 })
+  end
+  local partner = scene:pictureState({ combatant = 3, activation = 3 })
+  Assert.notNil(partner, "the defender-partner picture carries the offset")
+  Assert.isTrue((partner.pictureXOffset2 or 0) ~= 0, "the defender-partner offset is live")
+  Assert.isNil(scene:pictureState({ combatant = 4, activation = 4 }), "the diagonal defender stays undisplaced")
+  Assert.isNil(scene:pictureState({ combatant = 1, activation = 1 }), "the attacker stays undisplaced")
+  task:dispose()
+end
+
 function T.voice_failure_during_sound_task_fails_loud_without_leaking()
   local scene = sceneWithPair()
   local services, journal = journalServices(scene)
@@ -825,6 +874,51 @@ function T.battle_animation_position_path_runs_source_sine_and_restores_picture_
   Assert.isNil(scene:pictureState(target), "completion restores the target's picture")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "the source picture task stages no resources")
+end
+
+-- MoveBattlerSin role paths in doubles: the all path moves every
+-- live battler (partners and the across foe included, not only
+-- attacker plus event targets), and the active-and-related-pair
+-- path moves everyone but the attacker.
+function T.position_path_motions_move_all_live_battlers_in_doubles()
+  local function doublesRig(path)
+    local scene = BattleScene.new()
+    scene:observe({
+      { combatant = 1, activation = 1, visible = true },
+      { combatant = 2, activation = 2, visible = true },
+      { combatant = 3, activation = 3, visible = true },
+      { combatant = 4, activation = 4, visible = true },
+    })
+    local services = journalServices(scene)
+    local context = occurrenceContext()
+    context.topology = {
+      attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 },
+      defender = { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 },
+      targets = { { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 } },
+    }
+    context.sourceBattlers = {
+      { combatant = 1, activation = 1, sideType = 2 },
+      { combatant = 2, activation = 2, sideType = 4 },
+      { combatant = 3, activation = 3, sideType = 3 },
+      { combatant = 4, activation = 4, sideType = 5 },
+    }
+    local task = assert(BattleEffectTasks.create("pokemon-picture-position-path-transition", {
+      parameters = { positionPath = path, stepMultiplier = 1, durationTicks = 3 },
+    }, context, services))
+    task:stepSourceTick({ tick = 2 })
+    local moved = {}
+    for combatant = 1, 4 do
+      local state = scene:pictureState({ combatant = combatant, activation = combatant })
+      moved[combatant] = state ~= nil and (state.pictureXOffset or 0) ~= 0
+    end
+    task:dispose()
+    return moved
+  end
+  local all = doublesRig("all-battler-positions")
+  Assert.isTrue(all[1] and all[2] and all[3] and all[4], "the all path moves every live battler")
+  local other = doublesRig("active-and-related-pair")
+  Assert.isFalse(other[1], "the related-pair path spares the attacker")
+  Assert.isTrue(other[2] and other[3] and other[4], "the related-pair path moves partner, across, and defender")
 end
 
 function T.pic_orbit_circles_the_attacker_once_and_mirrors_enemy_side()
@@ -2694,11 +2788,13 @@ local function shakeTargetsArgs()
   }
 end
 
-function T.shake_targets_shakes_the_opposing_battler_not_the_diagonal_target()
+function T.shake_targets_shakes_the_defender_not_the_diagonal_across_foe()
   -- Doubles diagonal: the attacker in player slot 1 (type 2) hits the
-  -- diagonal foe in enemy slot 2 (type 5), but the native opposing
-  -- slot is enemy slot 1 (type 3) directly across. The shake must own
-  -- the opposing picture, leaving the diagonal target undisplaced.
+  -- diagonal foe in enemy slot 2 (type 5). The compiled opposing-battler
+  -- set is the native ROLE_DEFENDER bit (BattleAnimUtil_CollectPicsByFlags
+  -- resolves it to the actual defender, never the directly-across slot),
+  -- so the shake must own the diagonal defender's picture, leaving the
+  -- directly-across foe undisplaced.
   local scene = BattleScene.new()
   scene:observe({
     { combatant = 1, activation = 1, visible = true },
@@ -2722,8 +2818,8 @@ function T.shake_targets_shakes_the_opposing_battler_not_the_diagonal_target()
   task:stepSourceTick({ tick = 1 })
   local opposing = { combatant = 3, activation = 3 }
   local diagonal = { combatant = 4, activation = 4 }
-  Assert.notNil(scene:pictureState(opposing), "the shake owns the directly-across picture")
-  Assert.isNil(scene:pictureState(diagonal), "the diagonal target stays undisplaced")
+  Assert.notNil(scene:pictureState(diagonal), "the shake owns the defender picture")
+  Assert.isNil(scene:pictureState(opposing), "the directly-across foe stays undisplaced")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "the opposing shake stages no leases")
 end

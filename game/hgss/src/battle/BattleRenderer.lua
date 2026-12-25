@@ -1316,26 +1316,26 @@ local function collectPictureSubmissions(assets, view, players, enemies, singles
       local sourceActivation = picture.battlerActivation
       if type(sourceActivation) == "table" then
         local source = battlerPictures[activationKey(sourceActivation)]
-        if source == nil then
-          error(
-            "battler sprite copy names battler "
-              .. activationKey(sourceActivation)
-              .. " whose picture the scene does not present",
-            0
-          )
+        -- A copy outlives its source's live visibility by design, and
+        -- a source that has since left the presented set altogether
+        -- (fainted and replaced while its occurrence still settles)
+        -- submits no copy, exactly like a draw-flag-cleared slot:
+        -- the slot stays alive for its owner to release, but there
+        -- is no presented picture left to copy from.
+        if source ~= nil then
+          local copy = battlerCopyPicture(assets, picture, source, scratch)
+          if type(effect.priority) == "number" then
+            copy.priority = effect.priority
+          end
+          copy.drawPriority = numberOr(effect.drawPriority, Compose.COPY_DRAW_PRIORITY)
+          copy.creationOrder = #copies + 1
+          -- A slot palette blend rewrites the copy's own OBJ palette.
+          if type(effect.paletteFade) == "table" then
+            copy.paletteFade = effect.paletteFade
+          end
+          copy.mosaic = effect.mosaic == true
+          copies[#copies + 1] = copy
         end
-        local copy = battlerCopyPicture(assets, picture, source, scratch)
-        if type(effect.priority) == "number" then
-          copy.priority = effect.priority
-        end
-        copy.drawPriority = numberOr(effect.drawPriority, Compose.COPY_DRAW_PRIORITY)
-        copy.creationOrder = #copies + 1
-        -- A slot palette blend rewrites the copy's own OBJ palette.
-        if type(effect.paletteFade) == "table" then
-          copy.paletteFade = effect.paletteFade
-        end
-        copy.mosaic = effect.mosaic == true
-        copies[#copies + 1] = copy
       else
         pictures[#pictures + 1] = effectPicture(assets, picture, scratch)
       end
@@ -6001,10 +6001,6 @@ local function drawInteraction(resources, view, content, placement)
   local objects = {}
   if inputMode then
     local function drawOverlay()
-      local acting = BattleViewRoster.actingName(view)
-      if acting ~= nil then
-        drawRoleText(text, "menu", fitLabel(text, acting, 44, "menu"), 128, 8)
-      end
       drawControls(resources, menuView, layout, regions)
       -- The contest command surface carries its frozen held facts at
       -- the source anchors (BattleInput_CreateMainMenuObject for the

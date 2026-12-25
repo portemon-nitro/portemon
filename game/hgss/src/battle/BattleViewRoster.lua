@@ -1,9 +1,9 @@
 -- Read-only projections over a battle snapshot's displayed battler
 -- records, shared by the paired renderer and the compact interface: the
 -- live battlers per side in slot order, every side's claimed native
--- positions, the legacy first-record-per-side singles projection, and the
--- acting battler's name during multi-actor decisions. Positions stay
--- opaque: only their relative order matters, never a hardcoded slot.
+-- positions, and the legacy first-record-per-side singles projection.
+-- Positions stay opaque: only their relative order matters, never a
+-- hardcoded slot.
 
 ---@class BattleViewRoster
 local BattleViewRoster = {}
@@ -121,28 +121,6 @@ function BattleViewRoster.firstPerSide(view)
     end
   end
   return player, enemy
-end
-
----@param view table<string, unknown> internal semantic snapshot
----@return string? acting battler display name, nil outside multi-actor decisions
-function BattleViewRoster.actingName(view)
-  local actor = view.actor --[[@as table<string, unknown>?]]
-  if type(actor) ~= "table" or type(actor.total) ~= "number" or actor.total <= 1 then
-    return nil
-  end
-  if type(view.battlers) == "table" then
-    for _, battler in ipairs(view.battlers) do
-      if
-        type(battler) == "table"
-        and battler.combatant == actor.combatant
-        and type(battler.name) == "string"
-        and battler.name ~= ""
-      then
-        return battler.name --[[@as string]]
-      end
-    end
-  end
-  return nil
 end
 
 return BattleViewRoster

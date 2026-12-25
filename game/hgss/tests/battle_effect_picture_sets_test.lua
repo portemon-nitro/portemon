@@ -126,4 +126,99 @@ function T.background_flag_restores_the_viewport_sweep()
   Assert.equal(scroll.y, 0, "the retired flagged shake restores the saved viewport vertically")
 end
 
+-- Doubles diagonal layout behind the set-resolution cases: the
+-- attacker leads from player slot 1 and strikes the diagonal foe in
+-- enemy slot 2, so attacker partner (player slot 2), across foe
+-- (enemy slot 1), and defender partner coincide with nobody's
+-- target-list shortcut.
+local DIAGONAL = {
+  attacker = { combatant = 1, activation = 1 },
+  attackerPartner = { combatant = 2, activation = 2 },
+  across = { combatant = 3, activation = 3 },
+  defender = { combatant = 4, activation = 4 },
+}
+
+local function doublesScene()
+  local scene = BattleScene.new()
+  scene:observe({
+    { combatant = 1, activation = 1, visible = true },
+    { combatant = 2, activation = 2, visible = true },
+    { combatant = 3, activation = 3, visible = true },
+    { combatant = 4, activation = 4, visible = true },
+  })
+  return scene
+end
+
+local function doublesContext()
+  return {
+    launchId = "picture-sets-probe",
+    packetId = 1,
+    programKey = "picture-sets-probe",
+    seed = 4242,
+    topology = {
+      attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 },
+      defender = { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 },
+      targets = { { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 } },
+    },
+    sourceBattlers = {
+      { combatant = 1, activation = 1, sideType = 2 },
+      { combatant = 2, activation = 2, sideType = 4 },
+      { combatant = 3, activation = 3, sideType = 3 },
+      { combatant = 4, activation = 4, sideType = 5 },
+    },
+    random = function(bound)
+      assert(type(bound) == "number" and bound >= 1, "visual draws name a positive bound")
+      return 0
+    end,
+  }
+end
+
+local function shaken(scene, activation)
+  local state = scene:pictureState(activation)
+  return state ~= nil and ((state.pictureXOffset or 0) ~= 0 or (state.pictureYOffset or 0) ~= 0)
+end
+
+local function shakeSets(pictureSets)
+  local scene = doublesScene()
+  local task = assert(BattleEffectTasks.create(KIND, shakeArgs(pictureSets, false), doublesContext(), servicesFor(scene)))
+  task:stepSourceTick({ tick = 1 })
+  local moved = {}
+  for name, activation in pairs(DIAGONAL) do
+    moved[name] = shaken(scene, activation)
+  end
+  task:dispose()
+  return moved
+end
+
+-- The paired sets name the partner on the same side, never the base
+-- battler: native ROLE_ATTACKER_PARTNER / ROLE_DEFENDER_PARTNER
+-- (gated to doubles) collect through GetPartnerBattler.
+function T.paired_sets_shake_the_partner_not_the_base_battler()
+  local attackerPair = shakeSets({ "active-battler-pair-when-enabled" })
+  Assert.isTrue(attackerPair.attackerPartner, "the attacker-pair set shakes the attacker's partner")
+  Assert.isFalse(attackerPair.attacker, "the attacker-pair set never shakes the attacker")
+  Assert.isFalse(attackerPair.defender, "the attacker-pair set never shakes the defender")
+  local defenderPair = shakeSets({ "opposing-battler-pair-when-enabled" })
+  Assert.isTrue(defenderPair.across, "the defender-pair set shakes the defender's partner")
+  Assert.isFalse(defenderPair.defender, "the defender-pair set never shakes the defender")
+  Assert.isFalse(defenderPair.attacker, "the defender-pair set never shakes the attacker")
+end
+
+-- The all set collects attacker, its partner, the across foe, and
+-- the across partner; the other set collects the same three without
+-- the attacker (BattleAnimUtil_CollectPicsByFlags ROLE_ALL /
+-- ROLE_ALL_BUT_ATTACKER).
+function T.all_and_other_sets_collect_the_native_four()
+  local all = shakeSets({ "all-battler-positions" })
+  Assert.isTrue(all.attacker, "the all set shakes the attacker")
+  Assert.isTrue(all.attackerPartner, "the all set shakes the attacker's partner")
+  Assert.isTrue(all.across, "the all set shakes the across foe")
+  Assert.isTrue(all.defender, "the all set shakes the across partner (the defender)")
+  local other = shakeSets({ "other-battler-positions" })
+  Assert.isFalse(other.attacker, "the other set spares the attacker")
+  Assert.isTrue(other.attackerPartner, "the other set shakes the attacker's partner")
+  Assert.isTrue(other.across, "the other set shakes the across foe")
+  Assert.isTrue(other.defender, "the other set shakes the across partner (the defender)")
+end
+
 return { tests = T }

@@ -95,7 +95,7 @@ local function programOf(instructions)
   return { entry = "main", instructions = instructions, subprograms = {}, taskKinds = {} }
 end
 
-local function runToCompletion(instructions, scene)
+local function runToCompletion(instructions, scene, packetOverride)
   local helpers = collaborators(scene or recordingScene())
   local actualScene = helpers.scene
   local player = assert(BattleAnimationPlayer.new({
@@ -105,7 +105,7 @@ local function runToCompletion(instructions, scene)
     tasks = helpers.tasks,
     services = { onNativeFrame = function() end },
   }))
-  local handle = assert(player:start(packet(), programOf(instructions)))
+  local handle = assert(player:start(packetOverride or packet(), programOf(instructions)))
   for _ = 1, 20 do
     player:stepSourceTick({ tick = 1 })
     if player:status(handle) == "complete" then
@@ -383,6 +383,64 @@ function T.vanished_pictures_resolve_their_named_sets()
   Assert.isTrue(
     writes[3].patch.vanished == false and writes[4].patch.vanished == false,
     "the all-positions wave restores"
+  )
+end
+
+-- Doubles vanish writes collect the native role sets: the defender-
+-- pair set vanishes the defender's partner (never the diagonal
+-- defender), and the all set vanishes attacker, partner, across,
+-- and across partner in native order.
+function T.doubles_vanished_pictures_resolve_partner_and_all_sets()
+  local doublesPacket = {
+    launchId = "scene-effect-probe",
+    packetId = 1,
+    topology = {
+      attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 },
+      defender = { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 },
+      targets = { { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 } },
+      sourceBattlers = {
+        { combatant = 1, activation = 1, sideType = 2 },
+        { combatant = 2, activation = 2, sideType = 4 },
+        { combatant = 3, activation = 3, sideType = 3 },
+        { combatant = 4, activation = 4, sideType = 5 },
+      },
+    },
+  }
+  local function vanishedCombatants(instructions)
+    local scene, calls = recordingScene()
+    local player, handle = runToCompletion(instructions, scene, doublesPacket)
+    Assert.equal(player:status(handle), "complete", "the doubles vanish program completes")
+    local found = {}
+    for _, call in ipairs(calls) do
+      if call.method == "writeBattlerAnimation" and call.patch.vanished == true then
+        found[#found + 1] = call.activation.combatant
+      end
+    end
+    return found
+  end
+  Assert.deepEqual(
+    vanishedCombatants({
+      { op = "set-pokemon-picture-vanished", vanished = true, pictureSets = { "opposing-battler-pair-when-enabled" } },
+      { op = "reset-blend-alpha" },
+    }),
+    { 3 },
+    "the defender-pair set vanishes the defender's partner only"
+  )
+  Assert.deepEqual(
+    vanishedCombatants({
+      { op = "set-pokemon-picture-vanished", vanished = true, pictureSets = { "all-battler-positions" } },
+      { op = "reset-blend-alpha" },
+    }),
+    { 1, 2, 3, 4 },
+    "the all set vanishes attacker, partner, across, and across partner"
+  )
+  Assert.deepEqual(
+    vanishedCombatants({
+      { op = "set-pokemon-picture-vanished", vanished = true, pictureSets = { "other-battler-positions" } },
+      { op = "reset-blend-alpha" },
+    }),
+    { 2, 3, 4 },
+    "the other set vanishes everyone but the attacker"
   )
 end
 

@@ -600,6 +600,42 @@ function T.picture_selected_pair_transition_mirrors_the_enemy_attacker()
   Assert.equal(pose.pictureYOffset, 64, "and onto the player row below")
 end
 
+-- The defender-pair set slides the defender's partner picture in
+-- doubles (native ROLE_DEFENDER_PARTNER), never the diagonal
+-- defender the occurrence targets.
+function T.picture_selected_pair_transition_slides_the_defender_partner_in_doubles()
+  local scene = BattleScene.new()
+  scene:observe({
+    { combatant = 1, activation = 1, visible = true },
+    { combatant = 2, activation = 2, visible = true },
+    { combatant = 3, activation = 3, visible = true },
+    { combatant = 4, activation = 4, visible = true },
+  })
+  local context = occurrenceContext()
+  context.topology = {
+    attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 },
+    defender = { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 },
+    targets = { { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 } },
+  }
+  context.sourceBattlers = {
+    { combatant = 1, activation = 1, sideType = 2 },
+    { combatant = 2, activation = 2, sideType = 4 },
+    { combatant = 3, activation = 3, sideType = 3 },
+    { combatant = 4, activation = 4, sideType = 5 },
+  }
+  local task = spawn(
+    scene,
+    "pokemon-picture-selected-pair-transition",
+    { pictureSets = { "opposing-battler-pair-when-enabled" } },
+    context
+  )
+  step(task, 17)
+  Assert.notNil(scene:pictureState({ combatant = 3, activation = 3 }), "the defender's partner picture slides")
+  Assert.isNil(scene:pictureState({ combatant = 4, activation = 4 }), "the diagonal defender stays parked")
+  Assert.isNil(scene:pictureState({ combatant = 1, activation = 1 }), "the attacker stays parked")
+  task:dispose()
+end
+
 function T.picture_selected_pair_transition_clears_its_shadow_adjust_before_retiring()
   local scene = sceneWithPair()
   local task = spawn(scene, "pokemon-picture-selected-pair-transition", { pictureSets = { "active-battler" } })

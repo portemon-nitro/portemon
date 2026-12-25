@@ -1626,36 +1626,15 @@ local function attackerActivation(exec)
   return identity
 end
 
--- Native opposing battler type (BattleAnimUtil_GetOpposingBattlerType):
--- the battler directly across from the attacker, not the first event
--- target. In doubles a diagonal target differs from this slot.
----@param sideType integer attacker battler type 0..5
----@return integer opposing battler type 0..5
-local function opposingBattlerType(sideType)
-  if sideType == 0 then
-    return 1
-  end
-  if sideType == 1 then
-    return 0
-  end
-  if sideType == 2 then
-    return 3
-  end
-  if sideType == 3 then
-    return 2
-  end
-  if sideType == 4 then
-    return 5
-  end
-  return 4
-end
-
--- Resolves the opposing battler activation behind one occurrence: the
--- sourceBattlers entry (or topology target) carrying the opposing type.
--- Falls back to the first event target only when no typed battler is
--- addressable, so singles without sourceBattlers keep working.
+-- Resolves the defender activation behind the compiled opposing-battler
+-- set: the native ROLE_DEFENDER bit collects through
+-- BattleAnimUtil_CollectPicsByFlags to the actual defender, never to
+-- the slot directly across from the attacker, so a diagonal doubles
+-- target vanishes itself. The frozen topology names the defender
+-- outright; unaddressed topologies fall back to the first event
+-- target, which every admission leads with its defender.
 ---@param exec BattleAnimationExec player capability facade behind one occurrence
----@return table<string, unknown>? opposing activation, nil when unaddressed
+---@return table<string, unknown>? defender activation, nil when unaddressed
 local function opposingActivationFor(exec)
   local topology = nil
   if type(exec.topology) == "function" then
@@ -1664,83 +1643,141 @@ local function opposingActivationFor(exec)
       topology = resolved
     end
   end
-  if type(topology) ~= "table" then
-    return nil
-  end
-  local attacker = topology.attacker
-  local sideType = type(attacker) == "table" and attacker.sideType or nil
-  if type(sideType) ~= "number" or sideType % 1 ~= 0 or sideType < 0 or sideType > 5 then
-    return nil
-  end
-  local wanted = opposingBattlerType(sideType --[[@as integer]])
-  local source = topology.sourceBattlers
-  if type(source) == "table" then
-    for _, candidate in ipairs(source) do
-      if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
-        return { combatant = candidate.combatant, activation = candidate.activation }
-      end
-    end
-  end
-  local targets = topology.targets
-  if type(targets) == "table" then
-    for _, target in ipairs(targets) do
-      if type(target) == "table" and target.sideType == wanted and type(target.combatant) == "number" then
-        return { combatant = target.combatant, activation = target.activation }
-      end
+  if type(topology) == "table" then
+    local defender = topology.defender
+    if type(defender) == "table" and type(defender.combatant) == "number" then
+      return { combatant = defender.combatant, activation = defender.activation }
     end
   end
   return exec.activationFor(1)
 end
 
--- Collects the activations behind one vanished picture write: active
--- sets name the attacker, opposing/other sets name the event targets,
--- and the all-positions set names every battler. An unresolvable named
--- set fails closed instead of vanishing the wrong picture.
+-- Partner/across derivation behind the vanish role sets, mirroring
+-- BattleAnimUtil_GetPartnerBattler / GetOpposingBattlerType over the
+-- ordered source battlers (derivation first, the frozen partner
+-- binding as fallback). Solo bases have no partner.
+local VanishRoles = {}
+VanishRoles.partnerSideType = { [2] = 4, [4] = 2, [3] = 5, [5] = 3 }
+VanishRoles.opposingSideType = { [0] = 1, [1] = 0, [2] = 3, [3] = 2, [4] = 5, [5] = 4 }
+
+---@param topology table<string, unknown>? occurrence topology
+---@param base table<string, unknown>? base battler record
+---@param partnerField string topology partner binding name
+---@return table<string, unknown>? partner battler record
+function VanishRoles.partner(topology, base, partnerField)
+  if type(topology) ~= "table" then
+    return nil
+  end
+  if type(base) == "table" and type(base.sideType) == "number" then
+    local wanted = VanishRoles.partnerSideType[
+      base.sideType --[[@as integer]]
+    ]
+    local sources = topology.sourceBattlers
+    if wanted ~= nil and type(sources) == "table" then
+      for _, candidate in ipairs(sources) do
+        if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
+          return candidate --[[@as table<string, unknown>]]
+        end
+      end
+    end
+  end
+  local partner = topology[partnerField]
+  if type(partner) == "table" and type(partner.combatant) == "number" then
+    return partner --[[@as table<string, unknown>]]
+  end
+  return nil
+end
+
+---@param topology table<string, unknown>? occurrence topology
+---@param attacker table<string, unknown>? attacker battler record
+---@return table<string, unknown>? across battler record
+function VanishRoles.opposing(topology, attacker)
+  if type(topology) ~= "table" or type(attacker) ~= "table" or type(attacker.sideType) ~= "number" then
+    return nil
+  end
+  local wanted = VanishRoles.opposingSideType[
+    attacker.sideType --[[@as integer]]
+  ]
+  local sources = topology.sourceBattlers
+  if wanted == nil or type(sources) ~= "table" then
+    return nil
+  end
+  for _, candidate in ipairs(sources) do
+    if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
+      return candidate --[[@as table<string, unknown>]]
+    end
+  end
+  return nil
+end
+
+-- Collects the activations behind one vanished picture write by the
+-- native role bits: active names the attacker, the paired sets name
+-- that side's partner, opposing names the actual defender, and the
+-- all/other sets collect attacker (all only), its partner, the
+-- across foe, and that foe's partner. An unresolvable named set
+-- fails closed instead of vanishing the wrong picture.
 ---@param exec BattleAnimationExec player capability facade behind one occurrence
 ---@param pictureSets table<integer, string> producer picture sets behind the write
 ---@return table<integer, table<string, unknown>>? activations behind the write, nil after failing
 local function vanishActivations(exec, pictureSets)
   local topology = exec.topology()
-  local targets = type(topology) == "table" and topology.targets or nil
-  local targetCount = type(targets) == "table" and #targets or 0
   local identities = {}
+  local seen = {}
   local function add(identity)
-    if identity == nil then
+    if type(identity) ~= "table" or type(identity.combatant) ~= "number" then
       return false
     end
-    identities[#identities + 1] = identity
+    local key = tostring(identity.combatant) .. ":" .. tostring(identity.activation)
+    if seen[key] == true then
+      return true
+    end
+    seen[key] = true
+    identities[#identities + 1] = { combatant = identity.combatant, activation = identity.activation }
     return true
   end
+  local function addRecord(record)
+    if type(record) ~= "table" then
+      return false
+    end
+    return add({ combatant = record.combatant, activation = record.activation })
+  end
+  local attacker = type(topology) == "table" and topology.attacker or nil
+  local defenderRecord = type(topology) == "table" and topology.defender or nil
+  if type(defenderRecord) ~= "table" then
+    local targets = type(topology) == "table" and topology.targets or nil
+    defenderRecord = type(targets) == "table" and targets[1] or nil
+  end
+  local attackerPartner = VanishRoles.partner(topology, attacker, "attackerPartner")
+  local across = VanishRoles.opposing(topology, attacker) or defenderRecord
+  local acrossPartner = VanishRoles.partner(topology, across, "defenderPartner")
   for _, set in ipairs(pictureSets) do
     if set == "all-battler-positions" then
       if not add(exec.activationFor(0)) then
         exec.fail("vanished pictures need an attacker the packet does not carry")
         return nil
       end
-      for ordinal = 1, targetCount do
-        if not add(exec.activationFor(ordinal)) then
-          exec.fail("vanished pictures need an event target the packet does not carry")
-          return nil
-        end
-      end
-    elseif set == "other-battler-positions" or set == "opposing-battler-pair-when-enabled" then
-      for ordinal = 1, targetCount do
-        if not add(exec.activationFor(ordinal)) then
-          exec.fail("vanished pictures need an event target the packet does not carry")
-          return nil
-        end
-      end
-    elseif set == "active-battler" or set == "active-battler-pair-when-enabled" then
+      addRecord(attackerPartner)
+      addRecord(across)
+      addRecord(acrossPartner)
+    elseif set == "other-battler-positions" then
+      addRecord(attackerPartner)
+      addRecord(across)
+      addRecord(acrossPartner)
+    elseif set == "active-battler" then
       if not add(exec.activationFor(0)) then
         exec.fail("vanished pictures need an attacker the packet does not carry")
         return nil
       end
+    elseif set == "active-battler-pair-when-enabled" then
+      addRecord(attackerPartner)
     elseif set == "opposing-battler" then
       local opposing = opposingActivationFor(exec)
       if opposing == nil or not add(opposing) then
         exec.fail("vanished pictures need an event target the packet does not carry")
         return nil
       end
+    elseif set == "opposing-battler-pair-when-enabled" then
+      addRecord(VanishRoles.partner(topology, defenderRecord, "defenderPartner"))
     else
       exec.fail("vanished pictures name an unknown picture set " .. tostring(set))
       return nil

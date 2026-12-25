@@ -630,4 +630,50 @@ function T.sprite_copies_order_by_native_draw_priority_on_their_oam_layer()
   Assert.isTrue(playerOrder < foeOrder, "the front role draws ahead of the behind role")
 end
 
+-- A managed sprite copy whose source battler left the presented set
+-- (fainted and replaced while its occurrence still settles) submits
+-- no copy instead of faulting the battle: the slot stays alive for
+-- its owner to release, and every live picture still draws.
+function T.sprite_copy_of_a_retired_source_submits_nothing()
+  local lead = battler({ combatant = 1, activation = 1, position = 0, hudVisible = false })
+  local ally = battler({ combatant = 4, activation = 2, position = 1, name = "ALLY", hudVisible = false })
+  local foe = battler({
+    combatant = 2,
+    activation = 2,
+    side = 2,
+    name = "FOE",
+    portraitSelector = "FOE/0/male/plain/front",
+    position = 2,
+    hudVisible = false,
+  })
+  -- The replacement occupies the retired foe's slot; the retired
+  -- activation (combatant 8, entry 5) is no longer presented.
+  local replacement = battler({
+    combatant = 9,
+    activation = 6,
+    side = 2,
+    name = "REPLACEMENT",
+    portraitSelector = "FOE/0/male/plain/front",
+    position = 3,
+    hudVisible = false,
+  })
+  local retired = copyInstance({ combatant = 8, activation = 5 }, false)
+  local graphics = drawnDetail(snapshot({ lead, ally, foe, replacement }, { retired }), {})
+  Assert.equal(
+    #copyDrawsOf(graphics, "mon:" .. FROZEN_SELECTOR),
+    0,
+    "the retired source copy submits nothing"
+  )
+  Assert.equal(
+    #picturesOf(graphics.pictureItems, "mon:" .. FROZEN_SELECTOR),
+    2,
+    "both live player pictures still draw"
+  )
+  Assert.equal(
+    #picturesOf(graphics.pictureItems, "mon:FOE/0/male/plain/front"),
+    2,
+    "both live foe pictures still draw"
+  )
+end
+
 return { tests = T }

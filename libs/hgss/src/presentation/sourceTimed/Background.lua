@@ -528,8 +528,7 @@ local SHAKE_FLASH_BLACK = { r = 0, g = 0, b = 0 }
 local SHAKE_FLASH_WHITE = { r = 31, g = 31, b = 31 }
 
 ---@class SourceTimedBattlefieldFlashShake
----@field _attacker table<string, unknown> attacker picture the shake owns
----@field _defender table<string, unknown> defender picture the shake owns
+---@field _pictures table<integer, table<string, unknown>> collected pictures the shake owns
 ---@field _taskState string current native task state
 ---@field _shake SourceTimedShake? the amplitude round under advancement
 ---@field _shakeCount integer amplitudes already spent
@@ -546,9 +545,8 @@ local SHAKE_FLASH_WHITE = { r = 31, g = 31, b = 31 }
 -- the task destroys itself one frame after the last round reports exhausted.
 -- BattleAnimUtil_CollectPicsByFlags selects the attacker and defender pictures
 -- in a single battle (BATTLE_ANIM_ROLE_ATTACKER | BATTLE_ANIM_ROLE_DEFENDER)
--- and all four battler pictures in a double battle (BATTLE_ANIM_ROLE_ALL); the
--- occurrence presents one picture per side, so the partner slots the double
--- battle flag set also shakes stay unreproduced. The battle BG palette mask
+-- and all four battler pictures in a double battle (BATTLE_ANIM_ROLE_ALL).
+-- The battle BG palette mask
 -- and the palette fade buffers have no scene expression beyond the compositor
 -- fade, and the BG3 Y register and its immediate commit stay unreproduced.
 ---@param kind string task kind under construction
@@ -560,6 +558,41 @@ local function newBattlefieldFlashShake(kind, args, context, services)
   Support.parameters(args, kind)
   local attacker = ownedActivation(args, context, kind, "attacker")
   local defender = ownedActivation(args, context, kind, "target")
+  local pictures = { attacker, defender }
+  local topology = type(context) == "table" and context.topology or nil
+  local sources = type(context) == "table" and context.sourceBattlers or nil
+  if type(sources) ~= "table" and type(topology) == "table" then
+    sources = topology.sourceBattlers
+  end
+  if type(sources) == "table" then
+    local doubles = false
+    for _, candidate in ipairs(sources) do
+      if type(candidate) == "table" and type(candidate.sideType) == "number" and candidate.sideType >= 2 then
+        doubles = true
+        break
+      end
+    end
+    if doubles then
+      pictures = {}
+      local seen = {}
+      for _, candidate in ipairs(sources) do
+        if type(candidate) == "table" and type(candidate.combatant) == "number" then
+          local key = tostring(candidate.combatant) .. ":" .. tostring(candidate.activation)
+          if seen[key] ~= true then
+            seen[key] = true
+            pictures[#pictures + 1] = {
+              combatant = candidate.combatant,
+              activation = candidate.activation,
+              pictureHeight = candidate.pictureHeight,
+            }
+          end
+        end
+      end
+      if #pictures < 1 then
+        pictures = { attacker, defender }
+      end
+    end
+  end
   ---@param self SourceTimedBody body under advancement
   ---@param own SourceTimedBattlefieldFlashShake body under its own fields
   ---@param offset integer horizontal shake offset in pixels
@@ -570,8 +603,9 @@ local function newBattlefieldFlashShake(kind, args, context, services)
     -- background layer's own horizontal register, which the scene expresses as
     -- the battlefield viewport.
     local pictureXOffset = Support.clampOffset(offset)
-    self:publishPicture(own._attacker, { pictureXOffset = pictureXOffset })
-    self:publishPicture(own._defender, { pictureXOffset = pictureXOffset })
+    for _, picture in ipairs(own._pictures) do
+      self:publishPicture(picture, { pictureXOffset = pictureXOffset })
+    end
     if own._scrollY == nil then
       own._scrollY = self:scene():scroll().y
     end
@@ -641,8 +675,7 @@ local function newBattlefieldFlashShake(kind, args, context, services)
     return true
   end
   return Support.newBody(kind, services, {
-    _attacker = attacker,
-    _defender = defender,
+    _pictures = pictures,
     _taskState = "darken",
     _shake = nil,
     _shakeCount = 0,
