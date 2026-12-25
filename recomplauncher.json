@@ -35,14 +35,16 @@
       "name": "Pokémon HeartGold",
       "console": "ds",
       "args": ["--play=heartgold"],
-      "inputs": ["heartgold"]
+      "inputs": ["heartgold"],
+      "opens": "game"
     },
     {
       "id": "soulsilver",
       "name": "Pokémon SoulSilver",
       "console": "ds",
       "args": ["--play=soulsilver"],
-      "inputs": ["soulsilver"]
+      "inputs": ["soulsilver"],
+      "opens": "game"
     }
   ],
   "saves": ["{data}/portemon/saves"],
