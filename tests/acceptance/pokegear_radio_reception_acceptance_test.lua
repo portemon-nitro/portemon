@@ -119,6 +119,9 @@ function T.tests.story_flags_apply_only_when_the_card_reopens()
     Fixture.openGearThroughMenu(game)
     confirm(game)
     Assert.isTrue(application(game).entered, "entering the card runs its one input edge")
+  for _ = 1, 8 do
+    game:step()
+  end
     confirm(game)
     local initial = assert(application(game).child, "the radio card publishes its tuner status")
     Assert.equal(initial.station, 0, "the regular Johto table tunes station zero at the first preset")
@@ -149,7 +152,9 @@ function T.tests.story_flags_apply_only_when_the_card_reopens()
     if not application(game).entered then
       confirm(game)
     end
-    game:step()
+    for _ = 1, 8 do
+      game:step()
+    end
     local takeover = assert(application(game).child, "the reopened radio card publishes its tuner status")
     Assert.equal(takeover.station, 6, "reopening admits the takeover station table")
     Assert.equal(takeover.signal, 2, "the takeover table reads clear reception at the saved cursor")
@@ -166,7 +171,9 @@ function T.tests.story_flags_apply_only_when_the_card_reopens()
     if not application(game).entered then
       confirm(game)
     end
-    game:step()
+    for _ = 1, 8 do
+      game:step()
+    end
     local regular = assert(application(game).child, "the reopened radio card publishes its tuner status")
     Assert.equal(regular.station, 0, "reopening after clearing restores the regular Johto table")
     Assert.equal(regular.signal, 2, "the restored table reads clear reception")

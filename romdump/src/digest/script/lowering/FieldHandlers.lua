@@ -1589,6 +1589,12 @@ function GearLowering.registerPokegearCard(ins)
   return { op = "pokegear_register_card", card = GearLowering.gearCard(ins) }
 end
 
+-- ScrCmd_SetPokegearMapUnlockLevel reads one immediate byte; values at
+-- or above three are ignored by the source setter.
+function GearLowering.setPokegearMapUnlockLevel(ins)
+  return { op = "pokegear_set_map_unlock_level", level = Operands.operandValue(ins.operands[1]) }
+end
+
 function GearLowering.registerGearNumber(ins)
   return {
     op = "pokegear_update",
@@ -2182,6 +2188,7 @@ local FieldHandlers = {
   [436] = FieldServiceHandlers.overworldLeave,
   [142] = GearLowering.getPhoneBookRematch,
   [145] = GearLowering.registerPokegearCard,
+  [804] = GearLowering.setPokegearMapUnlockLevel,
   [146] = GearLowering.registerGearNumber,
   [147] = GearLowering.checkRegisteredPhoneNumber,
   [148] = GearLowering.setPhoneTrigger,

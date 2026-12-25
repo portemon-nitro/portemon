@@ -219,6 +219,10 @@ local function openController(seed, map, flags)
     map = map,
     flags = flags,
   })
+  -- Entry runs the six-tick fade before Radio_Start opens the station.
+  for _ = 1, 6 do
+    controller:updateFixed({})
+  end
   return { controller = controller, program = program, audio = audio, state = state }
 end
 

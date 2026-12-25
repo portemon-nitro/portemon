@@ -58,7 +58,7 @@ end
 ---@param red number
 ---@param green number
 ---@param blue number
----@param punchTransparent boolean? clear the top-left 64x64 window
+---@param punchTransparent boolean? clear the globe window (dial area)
 ---@return love.Image
 local function solidImage(scope, width, height, red, green, blue, punchTransparent)
   local canvas = scope:own(love.graphics.newCanvas(width, height))
@@ -68,8 +68,11 @@ local function solidImage(scope, width, height, red, green, blue, punchTranspare
   love.graphics.setCanvas()
   local data = scope:own(canvas:newImageData())
   if punchTransparent then
-    for y = 0, 63 do
-      for x = 0, 63 do
+    -- The retail main plane is transparent across the globe interior,
+    -- which is where the tuner cursor (behind the main plane) and the
+    -- blank second plane show through; mirror that window here.
+    for y = 32, 159 do
+      for x = 64, 191 do
         data:setPixel(x, y, 0, 0, 0, 0)
       end
     end
@@ -506,6 +509,9 @@ function T.production_radio_surface_renders_live_status_on_every_layout(scope)
       shell:updateFixed({})
     end
     Assert.isTrue(shell:status().entered, layout.kind .. " confirm enters the radio card")
+    for _ = 1, 8 do
+      shell:updateFixed({})
+    end
     shell:updateFixed({ { type = "confirm" } })
     local tuned = shell:status()
     local tunedChild, tunedProgram = checkDisplayedBroadcast(tuned, layout.kind)

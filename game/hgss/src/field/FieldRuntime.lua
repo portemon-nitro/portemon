@@ -3840,6 +3840,13 @@ function FieldRuntime:_pumpIncomingClock()
   if session.applicationHost:isActive() then
     return
   end
+  -- A session-owned scripted call (or map/fly open) suspends the field
+  -- clock the same way the browse gear does: the source runs its ring
+  -- and time tasks only outside the pokegear overlay.
+  local pokegearApplications = self.pokegearApplications
+  if pokegearApplications ~= nil and pokegearApplications:isActive() then
+    return
+  end
   local scripts = self.scripts
   local scheduler = scripts ~= nil and scripts.scheduler or nil
   if scheduler ~= nil then

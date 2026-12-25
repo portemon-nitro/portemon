@@ -589,6 +589,14 @@ local function shellContent(assets, skin, view)
         end
       end
     end
+  elseif view.previousTab == "radio" then
+    -- Switching away from the radio slides its retained information
+    -- plane out under the new card; lease that one plane so the
+    -- departing layer stays drawable for the transition.
+    local radio = assets.radio
+    assert(type(radio) == "table", "the companion render needs its radio visuals")
+    local upperVisual = activeVisual(radio.upper, skin, "radio upper")
+    appendImagePath(paths, seen, upperVisual.image)
   end
 
   if (tab == "map" or tab == "phone") and type(child) == "table" then

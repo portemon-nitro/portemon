@@ -140,6 +140,11 @@ function Music.newShow(showKey, services)
   assert(type(tuneDay) == "number" and tuneDay % 1 == 0, "the tune-in sample carries its day-of-month")
   ---@type integer?
   local afterIntroDay = nil
+  -- Frames left in the source WAIT_OUT state after a day mismatch:
+  -- RadioShow_DelayAndScrollLine calls until it returns true (the
+  -- 45-frame delay, its first scroll-phase call, and eight 2px scroll
+  -- calls), counted from the exit delay's counter reset.
+  local waitOutFrames = nil
   local show = {
     key = Music.SHOW_KEY,
     title = titleLine.text,
@@ -153,14 +158,20 @@ function Music.newShow(showKey, services)
     if self.segmentDone then
       return
     end
+    if waitOutFrames ~= nil then
+      waitOutFrames = waitOutFrames - 1
+      if waitOutFrames <= 0 then
+        self.segmentDone = true
+      end
+      return
+    end
     local state = printer.state
     assert(type(state) == "function", "the line printer reports its progress")
     local progress = state(printer)
     -- The source captures afterIntroDate as the day line starts printing
-    -- (PKMUSSTATE_PRINT_DAY), after the intro printer finished. In this
-    -- queued model the intro is the first queued line, so its having
-    -- printed (emitted >= 1) is that same capture point.
-    if afterIntroDay == nil and progress.emitted >= 1 then
+    -- (PKMUSSTATE_PRINT_DAY), after the intro printer finished; the
+    -- intro message completing is that same capture point.
+    if afterIntroDay == nil and progress.messagesCompleted >= 1 then
       local introSample = clock.nowLocal(clock)
       assert(type(introSample.day) == "number", "civil samples carry their day-of-month")
       afterIntroDay = introSample.day
@@ -172,17 +183,21 @@ function Music.newShow(showKey, services)
     -- Day-of-month only, against both captures: a month rollover onto
     -- the same numbered day loops, any other numbered day ends.
     if now.day == afterIntroDay and now.day == tuneDay then
+      -- PKMUSSTATE_PRINT_DAY recaptures the after-intro date at the
+      -- start of every looped day line, not only the first.
+      afterIntroDay = now.day
       local restart = printer.restart
       assert(type(restart) == "function", "the line printer restarts its held line")
       restart(printer, dayLine.text)
     else
       -- The source hard-stops the radio player when the day rolls over,
       -- so the old track never sounds through the scroll-off or past
-      -- an exit inside that window.
+      -- an exit inside that window; the segment itself ends only
+      -- after the WAIT_OUT delay-and-scroll completes.
       local stopRadio = audio.stopRadio
       assert(type(stopRadio) == "function", "the audio facade stops radio sequences")
       stopRadio(audio)
-      self.segmentDone = true
+      waitOutFrames = 54
     end
   end
 

@@ -178,10 +178,10 @@ end
 -- from the runtime provider; ordinary catalog sequences never bind it, so
 -- timeline key 9 below is exclusively the radio stop tail.
 local RADIO_PLAYER_ID = 9
+-- SndRadio_StartSeq passes 65 as the player priority operand of
+-- NNS_SndArcPlayerStartSeqEx; the sequence keeps its own SDAT initial
+-- volume, exactly like StartSeqEx's param handling in the source.
 local RADIO_PLAYER_PRIORITY = 65
--- The source radio player starts every sequence at player volume 65
--- (SndRadio_StartSeq's NNS_SndArcPlayerStartSeqEx volume operand).
-local RADIO_PLAYER_VOLUME = 65
 
 ---@param opts { provider: AudioAssetProvider, player: SequencePlayer, completionAvailable: boolean?, cry: table<string, unknown>?, mapMusic: fun(): integer|string|nil? }
 ---@return GameSound
@@ -920,10 +920,11 @@ end
 -- radio priority, retaining the original bank identity, initial volume,
 -- channel priority, and immutable program), so the cached sequence keeps
 -- its ordinary player binding and is never mutated. Like the source
--- SndRadio_StartSeq, the previous radio latch stops before the new
--- sequence resolves, so a failed start leaves silence rather than the
--- previous station. The audible BGM stops first while its
--- reference is retained for later policy comparisons; every explicit
+-- SndRadio_StartSeq, the previous radio latch and the audible BGM
+-- stop before the new sequence resolves (its StopMusic precedes
+-- StartSeqEx), so a failed start leaves silence rather than the
+-- previous station or the old BGM, while the BGM reference is
+-- retained for later policy comparisons; every explicit
 -- start restarts the sequence (the source SndRadio_StartSeq shape),
 -- including a same-sequence retune. The radio handle is created once
 -- per audio-runtime lifetime and reused across retunes; only an
@@ -932,6 +933,7 @@ end
 ---@return boolean
 function GameSound:playRadio(sequenceKey)
   stopRadioNow(self)
+  self:_stopBgmPlayer()
   local sequence = self._provider:sequence(sequenceKey)
   local bank = self._provider:bank(sequence.bankId)
   if self._radioHandle == nil then
@@ -946,12 +948,11 @@ function GameSound:playRadio(sequenceKey)
     player = {
       id = RADIO_PLAYER_ID,
       playerPriority = RADIO_PLAYER_PRIORITY,
-      initialVolume = RADIO_PLAYER_VOLUME,
+      initialVolume = sequence.player.initialVolume,
       channelPriority = sequence.player.channelPriority,
     },
     program = sequence.program,
   }
-  self:_stopBgmPlayer()
   local accepted = self._player:play(self._radioHandle, detached, bank)
   if accepted then
     self._radioSequenceId = sequence.id

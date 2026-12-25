@@ -85,6 +85,10 @@ local GLYPH_ADVANCES = {
   [";"] = 5,
   [":"] = 5,
   ["ï"] = 4,
+  -- Dot glyph advances match the generated field font (codes 431/491/492).
+  ["…"] = 6,
+  ["‥"] = 4,
+  ["․"] = 2,
 }
 
 ---@param char string

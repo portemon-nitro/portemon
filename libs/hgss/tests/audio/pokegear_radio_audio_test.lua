@@ -128,7 +128,11 @@ function T.radio_routes_through_dedicated_player_without_mutating_cached_assets(
   Assert.equal(routed.player.id, RADIO_PLAYER_ID, "radio starts on the dedicated radio player")
   Assert.equal(routed.player.playerPriority, RADIO_PRIORITY, "radio starts at radio priority")
   Assert.equal(routed.bankId, cachedBankId, "radio keeps the original sequence bank identity")
-  Assert.equal(routed.player.initialVolume, 65, "radio starts at the source radio player volume")
+  Assert.equal(
+    routed.player.initialVolume,
+    cachedVolume,
+    "radio keeps the sequence's own initial volume; 65 is only the player priority"
+  )
   Assert.deepEqual(routed.program, cached.program, "radio keeps the immutable program")
 
   local fresh = provider:sequence(RADIO_SEQUENCE_SYMBOL)
@@ -192,7 +196,7 @@ local function brokenBundle()
   return bundle
 end
 
-function T.radio_start_with_a_missing_bank_fails_without_changing_playback()
+function T.radio_start_with_a_missing_bank_stops_music_before_resolving()
   local broken = AudioFixture.residentCache(brokenBundle())
   local provider = AudioAssetProvider.new(broken, { acquireSource = AudioFixture.acquireSource() })
   local mixer = VoiceMixer.new({ sampleRate = SAMPLE_RATE })
@@ -212,8 +216,11 @@ function T.radio_start_with_a_missing_bank_fails_without_changing_playback()
   Assert.isNil(sound:currentRadioSequence(), "a failed radio start latches nothing")
   Assert.isFalse(sound:radioIsPlaying(), "a failed radio start plays nothing")
   Assert.isFalse(player:isPlayerPlaying(RADIO_PLAYER_ID), "a failed radio start attaches no radio instance")
-  Assert.equal(sound:currentMusic(), RADIO_SEQUENCE_ID, "a failed radio start keeps the committed music")
-  Assert.isTrue(player:isPlayerPlaying(1), "a failed radio start keeps the committed music playing")
+  Assert.equal(sound:currentMusic(), RADIO_SEQUENCE_ID, "a failed radio start retains the committed music reference")
+  Assert.isFalse(
+    player:isPlayerPlaying(1),
+    "a failed radio start stops the audible BGM first, like SndRadio_StartSeq's StopMusic"
+  )
 
   sound:playRadio(RADIO_SEQUENCE_SYMBOL)
   player:render(250)

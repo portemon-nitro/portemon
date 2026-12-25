@@ -213,6 +213,9 @@ function T.tests.actual_child_advances_formatted_broadcast_and_commits_heard_onc
     Assert.equal(application(game).tab, "radio", "the remembered radio tab opens through the normal shell")
     confirm(game)
     Assert.isTrue(application(game).entered, "entering the card runs its one input edge")
+    for _ = 1, 8 do
+      game:step()
+    end
     confirm(game)
     local tuned = application(game).child
     Assert.equal(tuned.station, 0, "the preset tunes the music station")

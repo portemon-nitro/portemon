@@ -6298,6 +6298,8 @@ return {
       },
     },
     [804] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_SetPokegearMapUnlockLevel",
       widths = {
         [1] = 1,

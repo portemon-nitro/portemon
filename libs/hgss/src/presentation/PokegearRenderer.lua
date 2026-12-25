@@ -318,6 +318,14 @@ local function drawChild(graphics, images, text, nameText, content, view)
   end
   if tab == "radio" then
     local surface = assert(content.menuSurface, "the radio render needs its admitted menu surface")
+    -- The radio planes are transparent across the globe interior and
+    -- margins; retail shows the MAIN backdrop there, whose entry 0 is
+    -- the radio palette's black first color (Radio_LoadPalettes loads
+    -- it at MAIN_BG entry 0). Painting it explicitly keeps the globe
+    -- interior black instead of the host window clear color.
+    graphics.setColor(0, 0, 0, 1)
+    graphics.rectangle("fill", 0, 0, 256, 192)
+    graphics.setColor(1, 1, 1, 1)
     drawRadioLayer(
       graphics,
       images,
@@ -342,6 +350,34 @@ local function drawChild(graphics, images, text, nameText, content, view)
     )
     return
   end
+end
+
+-- The radio app-switch slide (Radio_BeginScriptWindowSlide): during
+-- a card switch to or from the radio, the sub-screen layers travel
+-- 80px inside the y112..192 window band over the switch fade, the
+-- arriving card rising from below and the departing radio sinking
+-- away. The shell switch fade runs six ticks, so the slide follows
+-- its update count. Returns the signed band offset and whether the
+-- departing radio layer is the one sliding.
+---@param view table<string, unknown>
+---@return integer? dy, boolean depart
+local function radioSlide(view)
+  local transition = view.transition
+  if type(transition) ~= "table" or transition.kind ~= "switch" then
+    return nil, false
+  end
+  local updates = transition.updates
+  if type(updates) ~= "number" then
+    return nil, false
+  end
+  local steps = math.min(updates, 6)
+  if transition.toTab == "radio" then
+    return -80 + math.floor(80 * steps / 6), false
+  end
+  if transition.fromTab == "radio" then
+    return math.floor(80 * steps / 6), true
+  end
+  return nil, false
 end
 
 -- Draws the published plan with borrowed collaborators: information carries
@@ -374,7 +410,44 @@ function PokegearRenderer.draw(resources, view, plan)
     LogicalSurface.draw(graphics, placement --[[@as LayoutGeometry.Placement]], function()
       drawPrepared(graphics, images --[[@as table<string, unknown>]], content.shellInformation, "shell information")
       local child = view.child
-      if view.tab == "radio" then
+      local slideDy, slideDepart = radioSlide(view)
+      if slideDy ~= nil then
+        -- Inside the slide window band the sub layers (shell
+        -- information, radio upper, host/script windows) travel by
+        -- the slide offset; above the band the shell information
+        -- stays put, and the clock sprites never slide.
+        LogicalSurface.pushClip(graphics, 0, 112, 256, 80)
+        graphics.translate(0, slideDy)
+        drawPrepared(graphics, images --[[@as table<string, unknown>]], content.shellInformation, "shell information")
+        if slideDepart then
+          local previousPlan = view.previousPlan
+          if type(previousPlan) == "table" and type(previousPlan.content) == "table" then
+            local previousContent = previousPlan.content --[[@as table<string, unknown>]]
+            local surface = previousContent.menuSurface
+            if type(surface) == "table" then
+              drawRadioLayer(
+                graphics,
+                images --[[@as table<string, unknown>]],
+                text,
+                previousContent.radioTextPalettes --[[@as table<string, table<integer, table<string, number>>>?]],
+                surface --[[@as MenuSurface.Plan]],
+                "radioInformation"
+              )
+            end
+          end
+        elseif view.tab == "radio" then
+          local surface = assert(content.menuSurface, "the radio render needs its admitted menu surface")
+          drawRadioLayer(
+            graphics,
+            images --[[@as table<string, unknown>]],
+            text,
+            content.radioTextPalettes --[[@as table<string, table<integer, table<string, number>>>?]],
+            surface --[[@as MenuSurface.Plan]],
+            "radioInformation"
+          )
+        end
+        graphics.pop()
+      elseif view.tab == "radio" then
         local surface = assert(content.menuSurface, "the radio render needs its admitted menu surface")
         drawRadioLayer(
           graphics,

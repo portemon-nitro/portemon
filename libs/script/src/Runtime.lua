@@ -3346,12 +3346,17 @@ do
       for _, name in ipairs({ "isScriptedCall", "scriptedCall", "callScriptID", "scriptId" }) do
         if node[name] ~= nil then
           local value = semanticsFor(run).evaluateValue(node[name], run)
-          if type(value) == "number" and value % 1 == 0 then
-            if name == "isScriptedCall" or name == "scriptedCall" then
-              request.isScriptedCall = value
-            else
-              request.callScriptID = value
-            end
+          if type(value) ~= "number" or value % 1 ~= 0 then
+            Errors.raise(
+              ScriptErrors.SCRIPT_INVALID_REFERENCE,
+              "scripted call fields carry integer values when present",
+              { scriptId = scriptId, op = "pokegear_open", field = name, value = value }
+            )
+          end
+          if name == "isScriptedCall" or name == "scriptedCall" then
+            request.isScriptedCall = value
+          else
+            request.callScriptID = value
           end
         end
       end
@@ -3360,6 +3365,13 @@ do
         request = request,
         parentOwner = "script:" .. tostring(scriptId),
       })
+    end
+    if node.mode ~= "townMap" and node.mode ~= "fly" then
+      Errors.raise(
+        ScriptErrors.SCRIPT_INVALID_REFERENCE,
+        "pokegear_open names a known companion mode",
+        { scriptId = scriptId, op = "pokegear_open", mode = node.mode }
+      )
     end
     return blockOnTask(run, "pokegear_application", {
       kind = node.mode,
@@ -3561,6 +3573,26 @@ do
     return Runtime.OUTCOME_CONTINUE
   end
   HANDLERS.pokegear_register_card = GearEval.handlePokegearRegisterCard
+  -- The source setter reads one byte and ignores levels at or above
+  -- three; valid tiers commit through the durable companion state.
+  function GearEval.handlePokegearSetMapUnlockLevel(node, run)
+    requireForeground(run, "pokegear_set_map_unlock_level")
+    local level = semanticsFor(run).evaluateValue(node.level, run)
+    if type(level) ~= "number" or level % 1 ~= 0 or level < 0 or level > 255 then
+      Errors.raise(
+        ScriptErrors.SCRIPT_INVALID_REFERENCE,
+        "map unlock levels carry a source byte",
+        { scriptId = run.instance.scriptId, op = "pokegear_set_map_unlock_level", level = level }
+      )
+    end
+    if level < 3 then
+      local state = GearEval.gearState(run)
+      assert(type(state.setPreference) == "function", "map unlock tiers commit through the companion state")
+      state:setPreference("mapUnlockLevel", level)
+    end
+    return Runtime.OUTCOME_CONTINUE
+  end
+  HANDLERS.pokegear_set_map_unlock_level = GearEval.handlePokegearSetMapUnlockLevel
   HANDLERS.pokegear_set_trigger = GearEval.handlePokegearSetTrigger
   HANDLERS.phone_resolve_contact = GearEval.handlePhoneResolveContact
   HANDLERS.phone_contact_message = GearEval.handlePhoneContactMessage

@@ -164,9 +164,11 @@ local function openController(seed, map, flags, effect)
     flags = flags,
     effect = effect,
   })
-  -- A committed card receives its first fixed tick at entry: that tick
-  -- runs Radio_Start against the remembered cursor.
-  controller:updateFixed({})
+  -- A committed card receives its first fixed ticks at entry: the
+  -- entry fade runs six ticks before Radio_Start opens the station.
+  for _ = 1, 6 do
+    controller:updateFixed({})
+  end
   return { controller = controller, program = program, audio = audio, state = state }
 end
 
@@ -581,12 +583,16 @@ end
 local function enterRadio(shell, label)
   for _ = 1, 30 do
     if shell:status().entered then
-      return
+      break
     end
     shell:updateFixed({ { type = "confirm" } })
     shell:updateFixed({})
   end
   Assert.isTrue(shell:status().entered, label .. " confirm enters the focused card")
+  -- The station opens only after the six-tick entry fade.
+  for _ = 1, 6 do
+    shell:updateFixed({})
+  end
 end
 
 ---@param status table
@@ -642,6 +648,22 @@ local function assertLegalCursor(cursor)
   Assert.isTrue(cursor.x % 1 == 0 and cursor.y % 1 == 0, "the tuner cursor stays integral")
   local dx, dy = cursor.x - 128, cursor.y - 92
   Assert.isTrue(dx * dx + dy * dy <= 52 * 52, "the tuner cursor stays inside the dial rim")
+end
+
+function T.tests.radio_card_publishes_the_held_key_tuner_profile_only_while_entered()
+  local _, _, shell = openRadioShell(RadioShellFixture.displayFacts(400, 150))
+  Assert.isNil(shell.uiInput, "the strip keeps the default input cadence")
+  enterRadio(shell, "profile host")
+  local profile = assert(shell.uiInput, "the entered radio card publishes its tuner profile")
+  Assert.equal(profile.repeatDelay, 1, "held directions repeat from the next tick")
+  Assert.equal(profile.repeatInterval, 1, "held directions repeat every tick like heldKeys")
+  Assert.isTrue(profile.allDirections == true, "diagonal held directions arrive together")
+  shell:updateFixed({ { type = "cancel" } })
+  for _ = 1, 10 do
+    shell:updateFixed({})
+  end
+  Assert.isFalse(shell:status().entered, "cancel returns focus to the strip")
+  Assert.isNil(shell.uiInput, "leaving the card restores the default cadence")
 end
 
 function T.tests.fractional_host_drag_keeps_integral_cursor_and_crossing_strip_never_selects_tab()
@@ -759,6 +781,11 @@ function T.tests.keyboard_preset_back_and_saved_cursor_round_trip()
 
   tapSource(shell, 32, 176, "strip:matched")
   Assert.equal(shell:status().tab, "configure", "a matched strip tap switches to setup")
+  local depart = shell:status()
+  Assert.equal(depart.transition.toTab, "configure", "the switch transition names its destination")
+  Assert.equal(depart.transition.fromTab, "radio", "the switch transition names the departing radio card")
+  Assert.equal(depart.previousTab, "radio", "the departing radio generation stays retained for the slide")
+  Assert.notNil(depart.previousPlan, "the departing radio plan stays drawable during the slide")
   tapSource(shell, 80, 176, "strip:matched")
   Assert.equal(shell:status().tab, "radio", "a matched strip tap returns to radio")
   local finalCursor = assert(shell:status().child.cursor, "returning to radio restores the saved cursor")
@@ -790,6 +817,12 @@ function T.tests.keyboard_preset_back_and_saved_cursor_round_trip()
     reopened:updateFixed({})
   end
   reopened:updateFixed({})
+  for _ = 1, 20 do
+    if reopened:status().child.station == 1 then
+      break
+    end
+    reopened:updateFixed({})
+  end
   local reopenedCursor = assert(reopened:status().child.cursor, "reopening restores the tuner cursor")
   Assert.deepEqual(reopenedCursor, persisted, "reopening restores the saved integral cursor")
   Assert.equal(reopened:status().child.station, 1, "reopening restores the saved station")
@@ -854,10 +887,10 @@ function T.tests.radio_planes_composite_second_behind_main_without_a_clip()
       upper = visual("assets/generated/pokegear/radio-upper-skin-0.g4im", 256, 192),
       sprites = {
         radio = {
-          [5] = {
+          [1] = {
             frames = {
               {
-                image = "assets/generated/pokegear/radio-sprite-radio-5-1.g4im",
+                image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im",
                 width = 16,
                 height = 16,
                 anchorX = -8,
@@ -897,17 +930,83 @@ function T.tests.radio_planes_composite_second_behind_main_without_a_clip()
       images[#images + 1] = op
     end
   end
-  Assert.isTrue(#images >= 2, "the radio controls plan carries both background planes")
+  Assert.isTrue(#images >= 3, "the radio controls plan carries both background planes and the cursor")
   Assert.equal(images[1].visual.image, "assets/generated/pokegear/radio-second-skin-0.g4im", "the second plane draws first")
   Assert.isNil(images[1].clip, "the second plane carries no clip")
-  Assert.equal(images[2].visual.image, "assets/generated/pokegear/radio-main-skin-0.g4im", "the main plane draws over the second")
-  local cursorDrawn = false
-  for _, op in ipairs(images) do
-    if op.visual.image == "assets/generated/pokegear/radio-sprite-radio-5-1.g4im" then
-      cursorDrawn = true
-    end
+  Assert.equal(
+    images[2].visual.image,
+    "assets/generated/pokegear/radio-sprite-radio-1-1.g4im",
+    "the cursor OBJ composites between the second and main planes"
+  )
+  Assert.equal(images[3].visual.image, "assets/generated/pokegear/radio-main-skin-0.g4im", "the main plane draws over the cursor")
+end
+
+function T.tests.radio_preset_faces_sample_the_fixed_strip_columns()
+  local function visual(image, width, height)
+    return { image = image, width = width, height = height }
   end
-  Assert.isTrue(cursorDrawn, "the resolved cursor sprite frame draws at the tuner cursor")
+  local plan = RadioMenuSurface.build({
+    tab = "radio",
+    busy = true,
+    locked = false,
+    cards = { radio = true },
+    child = {
+      cursor = { x = 128, y = 92 },
+      station = 0,
+      signal = 0,
+      busy = true,
+      locked = false,
+      presetSelected = 1,
+    },
+  }, {
+    visuals = {
+      main = visual("assets/generated/pokegear/radio-main-skin-0.g4im", 256, 304),
+      second = visual("assets/generated/pokegear/radio-second-skin-0.g4im", 256, 192),
+      upper = visual("assets/generated/pokegear/radio-upper-skin-0.g4im", 256, 192),
+      sprites = {
+        radio = {
+          [1] = {
+            frames = {
+              {
+                image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im",
+                width = 16,
+                height = 16,
+                anchorX = -8,
+                anchorY = -8,
+                duration = 1,
+              },
+            },
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+          },
+        },
+      },
+    },
+  })
+  local faces = {}
+  local sink = {
+    clip = function(_, draw)
+      draw()
+    end,
+    fill = function() end,
+    image = function(op)
+      if op.clip ~= nil and op.visual.image == "assets/generated/pokegear/radio-main-skin-0.g4im" then
+        faces[#faces + 1] = op
+      end
+    end,
+    text = function() end,
+    custom = function() end,
+  }
+  MenuSurface.emitTrusted(plan, "radioControls", sink)
+  Assert.equal(#faces, 4, "every preset button paints its clipped face")
+  Assert.equal(faces[1].visual.offsetX, 0, "the top-left off face samples the strip origin")
+  Assert.equal(faces[2].visual.offsetX, -32, "the selected top-right face samples the on column")
+  Assert.equal(faces[3].visual.offsetX, 0, "the bottom-left off face samples the strip origin")
+  Assert.equal(faces[4].visual.offsetX, 0, "the bottom-right off face samples the strip origin")
+  for _, face in ipairs(faces) do
+    Assert.equal(face.clip.height, 32, "faces clip to the full copied 4x4 tiles, not the 28px hitbox")
+    Assert.equal(face.visual.offsetY, -192, "faces sample the button strip row")
+  end
 end
 
 function T.tests.radio_cursor_requires_a_resolved_sprite_frame()

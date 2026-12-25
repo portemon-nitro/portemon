@@ -30,30 +30,29 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 local RadioProgram = {}
 RadioProgram.__index = RadioProgram
 
--- Native print progression (radio_show.c): the first line prints at
--- setup, the second line waits out the 45-frame first-line delay,
--- later lines wait out that delay plus the 8-frame scroll, and the
--- printer completes after a 45-frame exit delay past the last line.
--- The 2px-per-frame window scroll itself has no display state here;
--- only its duration survives. A completed segment then settles
--- through the dispatcher's scroll-off and delay into the next segment.
-local FIRST_LINE_DELAY_FRAMES = 45
-local SCROLL_FRAMES = 8
-local LINE_DELAY_FRAMES = 45
-local EXIT_DELAY_FRAMES = 45
+-- Native print progression (radio_show.c): each queued message prints
+-- graphic line by graphic line. The first line prints at message
+-- init; a multi-line first message waits out a plain 45-frame delay
+-- before its second line, later lines wait out that delay plus an
+-- 8-step 2px window scroll, and a message settles through the exit
+-- delay (single-line) or delay-plus-scroll (multi-line) before the
+-- next message initializes. Counter shapes mirror RadioShow_Delay
+-- and RadioShow_DelayAndScrollLine call for call, so every wait takes
+-- the source tick count. A completed segment then settles through
+-- the dispatcher's scroll-off and delay into the next segment.
+local DELAY_FRAMES = 45
+local SCROLL_STEPS = 8
 local POST_EPISODE_DELAY_FRAMES = 15
 local SCROLL_OFF_FRAMES = 16
 -- Weak reception corrupts the display copy of each printed line under this
 -- parameter while the original stays immutable (String_RadioAddStatic,
 -- pm_string.c): every glyph but a space draws once from the MT stream, and
 -- a draw under the parameter replaces the glyph with the widest dot glyph
--- its source width allows -- ellipsis at 6px or wider, two dots at 4px,
--- one dot at 2px; narrower glyphs keep their shape.
+-- its source width allows, with the tiers derived from the dot glyphs'
+-- own font advances exactly as the source derives them; narrower
+-- glyphs keep their shape.
 local STATIC_PARAMETER = 70
 local STATIC_DRAW_LABEL = "radio_static"
-local ELLIPSIS_MIN_WIDTH = 6
-local TWO_DOTS_MIN_WIDTH = 4
-local ONE_DOT_MIN_WIDTH = 2
 local ELLIPSIS_GLYPH = "…"
 local TWO_DOTS_GLYPH = "‥"
 local ONE_DOT_GLYPH = "․"
@@ -93,11 +92,27 @@ local DISPATCH_KEYS = {
   Special.COMMERCIAL_KEY,
 }
 
+---@param glyphAdvance fun(char: string): integer
+---@return { ellipsis: integer, twoDots: integer, oneDot: integer }
+local function staticTiers(glyphAdvance)
+  local function widthOf(glyph)
+    local width = glyphAdvance(glyph)
+    assert(type(width) == "number" and width % 1 == 0 and width >= 0, "dot glyph advances are non-negative integers")
+    return width
+  end
+  return {
+    ellipsis = widthOf(ELLIPSIS_GLYPH),
+    twoDots = widthOf(TWO_DOTS_GLYPH),
+    oneDot = widthOf(ONE_DOT_GLYPH),
+  }
+end
+
 ---@param text string
 ---@param random table<string, unknown>
 ---@param glyphAdvance fun(char: string): integer
+---@param tiers { ellipsis: integer, twoDots: integer, oneDot: integer }
 ---@return string
-local function applyStatic(text, random, glyphAdvance)
+local function applyStatic(text, random, glyphAdvance, tiers)
   local parts = {}
   for glyph in Utf8Glyphs.iter(text) do
     local replacement = glyph
@@ -109,11 +124,11 @@ local function applyStatic(text, random, glyphAdvance)
       if math.floor(draw / 256) % 101 < STATIC_PARAMETER then
         local width = glyphAdvance(glyph)
         assert(type(width) == "number" and width % 1 == 0 and width >= 0, "glyph advances are non-negative integers")
-        if width >= ELLIPSIS_MIN_WIDTH then
+        if width >= tiers.ellipsis then
           replacement = ELLIPSIS_GLYPH
-        elseif width >= TWO_DOTS_MIN_WIDTH then
+        elseif width >= tiers.twoDots then
           replacement = TWO_DOTS_GLYPH
-        elseif width >= ONE_DOT_MIN_WIDTH then
+        elseif width >= tiers.oneDot then
           replacement = ONE_DOT_GLYPH
         end
       end
@@ -127,21 +142,56 @@ end
 ---@param signal string
 ---@param random table<string, unknown>
 ---@param glyphAdvance fun(char: string): integer
+---@param tiers { ellipsis: integer, twoDots: integer, oneDot: integer }
 ---@return string
-local function renderLine(text, signal, random, glyphAdvance)
+local function renderLine(text, signal, random, glyphAdvance, tiers)
   if signal == SIGNAL_WEAK then
-    return applyStatic(text, random, glyphAdvance)
+    return applyStatic(text, random, glyphAdvance, tiers)
   end
   return text
 end
 
--- Shared line printer: queues original lines at setup, emits one display
--- line per print event at the native cadence, and retains every display
--- line for later reads. Static corruption applies destructively at
--- emission time only; already-emitted lines never change when the
--- signal level moves.
+-- Splits one message into graphic lines at its line breaks, mirroring
+-- String_GetLineN: a trailing break does not add a phantom line.
+---@param text string
+---@return string[]
+local function splitLines(text)
+  local lines = {}
+  local start = 1
+  local index = 1
+  while index <= #text do
+    local byte = text:byte(index)
+    if byte == 10 or byte == 13 or byte == 12 then
+      lines[#lines + 1] = text:sub(start, index - 1)
+      if byte == 13 and text:byte(index + 1) == 10 then
+        index = index + 1
+      end
+      start = index + 1
+    end
+    index = index + 1
+  end
+  lines[#lines + 1] = text:sub(start)
+  if #lines > 1 and lines[#lines] == "" then
+    lines[#lines] = nil
+  end
+  return lines
+end
+
+-- Shared line printer: queues whole messages at setup and prints
+-- them graphic line by graphic line through the radio_show.c state
+-- machine (init, first-line/scroll waits, next-line advances, exit),
+-- retaining every printed display line for later reads. Static
+-- corruption applies per graphic line at its own print moment;
+-- already-printed lines never change when the signal level moves.
+-- The current scroll pixel offset rides state() so the surface can
+-- shift its rows through the 2px-per-tick window scrolls.
 local Printer = {}
 Printer.__index = Printer
+
+---@class RadioPrinterMessage
+---@field lines string[] original graphic lines
+---@field noScroll boolean last-line advance exits without the scroll-exit wait
+---@field preScroll boolean a delay-and-scroll runs before this message initializes
 
 ---@param signal string
 ---@param random table<string, unknown>
@@ -149,94 +199,223 @@ Printer.__index = Printer
 ---@return table<string, unknown>
 local function newPrinter(signal, random, glyphAdvance)
   return setmetatable({
-    _originals = {},
+    _messages = {},
+    _totalLines = 0,
     _display = {},
     _emitted = 0,
-    _wait = 0,
-    _tail = 0,
+    _messageIndex = 1,
+    _lineIndex = 0,
+    _messagesCompleted = 0,
+    _state = "init",
+    _delayCounter = 0,
+    _scrollCounter = 0,
+    _scrollPx = 0,
+    _isSecondLine = false,
     _complete = false,
     _signal = signal,
     _random = random,
     _glyphAdvance = glyphAdvance,
-    onEmit = nil,
+    _tiers = staticTiers(glyphAdvance),
+    onMessageInit = nil,
   }, Printer)
 end
 
 ---@param text string
-function Printer:push(text)
+---@param opts { noScroll: boolean?, preScroll: boolean? }?
+function Printer:push(text, opts)
   assert(type(text) == "string", "printed lines carry their original text")
-  local originals = self._originals
-  assert(type(originals) == "table", "the line printer queues originals")
-  originals[#originals + 1] = text
+  local messages = assert(self._messages, "the line printer queues messages")
+  local lines = splitLines(text)
+  messages[#messages + 1] = {
+    lines = lines,
+    noScroll = opts ~= nil and opts.noScroll == true,
+    preScroll = opts ~= nil and opts.preScroll == true,
+  }
+  self._totalLines = assert(self._totalLines, "the line printer counts its lines") + #lines
   if self._complete == true then
     self._complete = false
-    self._tail = 0
-    self._wait = 0
+    self._messageIndex = #messages
+    self._state = "init"
   end
 end
 
--- Changes the static level for future emissions only. Lines already on
--- the window keep the garble (or clarity) they printed with.
+-- Changes the static level for future print moments only. Lines already
+-- on the window keep the garble (or clarity) they printed with.
 ---@param signal string
 function Printer:setSignal(signal)
   assert(signal == SIGNAL_CLEAR or signal == SIGNAL_WEAK, "reception names a native signal")
   self._signal = signal
 end
 
--- Clears the window and queues one held line for immediate reprint: the
--- looping day and rocket lines reprint in place without growing the
--- retained display copy.
+-- Clears the window and queues one held message for immediate reprint:
+-- the looping day and rocket lines reprint in place without growing
+-- the retained display copy.
 ---@param text string
 function Printer:restart(text)
   assert(type(text) == "string", "restarted lines carry their original text")
-  self._originals = {}
+  self._messages = {}
+  self._totalLines = 0
   self._display = {}
   self._emitted = 0
-  self._wait = 0
-  self._tail = 0
+  self._messageIndex = 1
+  self._lineIndex = 0
+  self._messagesCompleted = 0
+  self._state = "init"
+  self._delayCounter = 0
+  self._scrollCounter = 0
+  self._scrollPx = 0
+  self._isSecondLine = false
   self._complete = false
   self:push(text)
+end
+
+---@return RadioPrinterMessage
+function Printer:_currentMessage()
+  local messages = assert(self._messages, "the line printer queues messages")
+  return assert(messages[self._messageIndex], "the line printer stays inside its queue")
+end
+
+-- Prints one graphic line with the signal level in force at this
+-- moment (PrintRadioLine) and retains its display copy.
+---@param text string
+function Printer:_printLine(text)
+  self._emitted = assert(self._emitted, "the line printer counts its emissions") + 1
+  local display = assert(self._display, "the line printer retains its display lines")
+  display[self._emitted] = renderLine(
+    text,
+    assert(self._signal, "reception stays named"),
+    assert(self._random, "the line printer draws static corruption"),
+    assert(self._glyphAdvance, "the line printer tiers static corruption by glyph width"),
+    assert(self._tiers, "the line printer derives its static tiers")
+  )
+  self._scrollPx = 0
+end
+
+-- One RadioShow_Delay step: true on the call after the counter reaches
+-- the delay, exactly like the source counter shape.
+---@return boolean
+function Printer:_stepDelay()
+  local counter = assert(self._delayCounter, "the line printer paces its delays")
+  if counter < DELAY_FRAMES then
+    self._delayCounter = counter + 1
+  else
+    self._delayCounter = 0
+    return true
+  end
+  return false
+end
+
+-- One RadioShow_DelayAndScrollLine step: the plain delay first, then
+-- one 2px window scroll per call until the scroll steps elapse.
+---@return boolean
+function Printer:_stepDelayAndScroll()
+  local delayCounter = assert(self._delayCounter, "the line printer paces its delays")
+  if delayCounter < DELAY_FRAMES then
+    self._delayCounter = delayCounter + 1
+    return false
+  end
+  local scrollCounter = assert(self._scrollCounter, "the line printer paces its scrolls")
+  if scrollCounter > 0 then
+    self._scrollPx = assert(self._scrollPx, "the line printer tracks its scroll") + 2
+  end
+  if scrollCounter < SCROLL_STEPS then
+    self._scrollCounter = scrollCounter + 1
+    return false
+  end
+  self._scrollCounter = 0
+  self._delayCounter = 0
+  return true
+end
+
+-- Message init (RadioPrintInit): the first graphic line prints now.
+function Printer:_initMessage()
+  local message = self:_currentMessage()
+  self:_printLine(message.lines[1])
+  self._lineIndex = 1
+  if self.onMessageInit ~= nil then
+    self.onMessageInit(self._messageIndex)
+  end
+  if #message.lines <= 1 then
+    self._state = "waitExit"
+  elseif self._isSecondLine ~= true then
+    self._state = "waitFirst"
+  else
+    self._state = "waitScroll"
+  end
+end
+
+-- Message exit (EXIT): advance to the next queued message's init on
+-- the next tick, or complete the printer when the queue drains.
+function Printer:_completeMessage()
+  self._messagesCompleted = assert(self._messagesCompleted, "the line printer counts its messages") + 1
+  self._messageIndex = assert(self._messageIndex, "the line printer tracks its message") + 1
+  local messages = assert(self._messages, "the line printer queues messages")
+  if self._messageIndex > #messages then
+    self._state = "done"
+    self._complete = true
+  elseif messages[self._messageIndex].preScroll == true then
+    self._state = "waitPreScroll"
+  else
+    self._state = "init"
+  end
 end
 
 function Printer:tick()
   if self._complete == true then
     return
   end
-  local originals = assert(self._originals, "the line printer queues originals")
-  if assert(self._emitted, "the line printer counts its emissions") < #originals then
-    self._wait = assert(self._wait, "the line printer paces its emissions") - 1
-    if self._wait <= 0 then
-      self._emitted = self._emitted + 1
-      local display = assert(self._display, "the line printer retains its display lines")
-      display[self._emitted] = renderLine(
-        originals[self._emitted],
-        assert(self._signal, "reception stays named"),
-        assert(self._random, "the line printer draws static corruption"),
-        assert(self._glyphAdvance, "the line printer tiers static corruption by glyph width")
-      )
-      if self.onEmit ~= nil then
-        self.onEmit(self._emitted)
-      end
-      if self._emitted == 1 then
-        self._wait = FIRST_LINE_DELAY_FRAMES
-      else
-        self._wait = LINE_DELAY_FRAMES + SCROLL_FRAMES
-      end
-    end
+  local messages = assert(self._messages, "the line printer queues messages")
+  if #messages == 0 then
+    self._state = "done"
+    self._complete = true
     return
   end
-  self._tail = assert(self._tail, "the line printer settles its episode") + 1
-  if self._tail >= EXIT_DELAY_FRAMES then
-    self._complete = true
+  local state = assert(self._state, "the line printer tracks its state")
+  if state == "init" then
+    self:_initMessage()
+  elseif state == "waitFirst" then
+    if self:_stepDelay() then
+      self._state = "printNext"
+    end
+  elseif state == "waitScroll" then
+    if self:_stepDelayAndScroll() then
+      self._state = "printNext"
+    end
+  elseif state == "waitScrollExit" then
+    if self:_stepDelayAndScroll() then
+      self._state = "exit"
+    end
+  elseif state == "waitPreScroll" then
+    if self:_stepDelayAndScroll() then
+      self:_initMessage()
+    end
+  elseif state == "waitExit" then
+    if self:_stepDelay() then
+      self:_completeMessage()
+    end
+  elseif state == "printNext" then
+    local message = self:_currentMessage()
+    self._isSecondLine = true
+    self._lineIndex = assert(self._lineIndex, "the line printer tracks its line") + 1
+    self:_printLine(message.lines[self._lineIndex])
+    if self._lineIndex >= #message.lines then
+      self._state = message.noScroll == true and "exit" or "waitScrollExit"
+    else
+      self._state = "waitScroll"
+    end
+  elseif state == "exit" then
+    self:_completeMessage()
   end
 end
 
----@return { emitted: integer, total: integer, complete: boolean }
+---@return { emitted: integer, total: integer, complete: boolean, offset: integer, messagesCompleted: integer }
 function Printer:state()
   return {
     emitted = assert(self._emitted, "the line printer counts its emissions"),
-    total = #(assert(self._originals, "the line printer queues originals")),
+    total = assert(self._totalLines, "the line printer counts its lines"),
     complete = self._complete == true,
+    offset = assert(self._scrollPx, "the line printer tracks its scroll"),
+    messagesCompleted = assert(self._messagesCompleted, "the line printer counts its messages"),
   }
 end
 
@@ -439,7 +618,7 @@ function RadioProgram:_segmentFinished(show)
   if show.loopsForever == true then
     return false
   end
-  if EPISODE_KEYS[show.key] == true or show.key == Music.SHOW_KEY then
+  if EPISODE_KEYS[show.key] == true or show.key == Music.SHOW_KEY or show.key == Special.COMMERCIAL_KEY then
     return show.segmentDone == true
   end
   local printer = show.printer
@@ -506,7 +685,10 @@ function RadioProgram:updateFixed()
     -- tuned station as a fresh segment.
     self._nextSegment = "station"
   end
-  self._transition = SCROLL_OFF_FRAMES + POST_EPISODE_DELAY_FRAMES
+  -- The dispatcher settle (RadioShow_Main runState 2-3): the scroll-off
+  -- takes one unscrolled first call plus one 2px scroll per/scroll-frame,
+  -- then the plain delay; both shapes count their finishing call.
+  self._transition = (SCROLL_OFF_FRAMES + 1) + (POST_EPISODE_DELAY_FRAMES + 1)
 end
 
 -- Changes reception on the same tuned station without restarting the show
@@ -533,7 +715,7 @@ end
 -- Pure snapshot of the running program: show identity, title, host,
 -- retained display lines, scroll progress, and the audio latch. No
 -- mutation, no parsing, no randomness.
----@return { show: string?, title: string?, host: string?, body: table<integer, string>, scroll: { emitted: integer, total: integer, complete: boolean }, sequence: integer|string? }
+---@return { show: string?, title: string?, host: string?, body: table<integer, string>, scroll: { emitted: integer, total: integer, complete: boolean, offset: integer, messagesCompleted: integer }, sequence: integer|string? }
 function RadioProgram:status()
   local latch = self._audio:currentRadioSequence()
   local show = self._active
@@ -543,7 +725,7 @@ function RadioProgram:status()
       title = nil,
       host = nil,
       body = {},
-      scroll = { emitted = 0, total = 0, complete = true },
+      scroll = { emitted = 0, total = 0, complete = true, offset = 0, messagesCompleted = 0 },
       sequence = latch,
     }
   end
@@ -553,12 +735,22 @@ function RadioProgram:status()
   assert(type(lines) == "function", "the line printer retains its display lines")
   local progress = printer.state
   assert(type(progress) == "function", "the line printer reports its progress")
+  local scroll = progress(printer)
+  if self._transition ~= nil then
+    -- The dispatcher scroll-off replaces the printer offset while the
+    -- finished segment settles: one unscrolled first call, then 2px
+    -- per scroll frame until both window rows leave the box.
+    local total = (SCROLL_OFF_FRAMES + 1) + (POST_EPISODE_DELAY_FRAMES + 1)
+    local elapsed = total - assert(self._transition, "transitions count down")
+    local scrollTicks = math.max(0, math.min(elapsed - 1, SCROLL_OFF_FRAMES))
+    scroll.offset = scrollTicks * 2
+  end
   return {
     show = show.key,
     title = show.title,
     host = show.host,
     body = lines(printer),
-    scroll = progress(printer),
+    scroll = scroll,
     sequence = latch,
   }
 end

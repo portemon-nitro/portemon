@@ -281,12 +281,14 @@ PokegearSources.configureSprites = {
 
 -- The radio OBJ set (resdat descriptors 36-39 over the radio archive):
 -- CHAR/CELL/ANIM are radio archive members 1/2/3 with palette member 0.
--- The four speaker templates name hardware palette slot 5 and the
--- cursor template slot 4; the radio palette uploads at slot 4 (0x40),
--- so local banks are 1 for sequences 1-4 and 0 for the cursor.
+-- Compiled sequences are one-based NANR index+1: the cursor template
+-- names animation 0 (compiled sequence 1) at hardware palette slot 4,
+-- and the four speaker templates name animations 1-4 (compiled
+-- sequences 2-5) at slot 5; the radio palette uploads at slot 4
+-- (0x40), so local banks are 0 for the cursor and 1 for the speakers.
 PokegearSources.radioSpritePalette = 0
 PokegearSources.radioSprites = {
-  radio = { char = 1, cell = 2, anim = 3, banks = { [1] = 1, [2] = 1, [3] = 1, [4] = 1 } },
+  radio = { char = 1, cell = 2, anim = 3, banks = { [2] = 1, [3] = 1, [4] = 1, [5] = 1 } },
 }
 
 PokegearSources.phoneSprites = {

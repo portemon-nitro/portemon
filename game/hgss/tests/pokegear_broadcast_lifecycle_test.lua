@@ -656,12 +656,37 @@ function T.tests.buena_heard_flag_commits_only_with_the_blue_card()
   Assert.isFalse(requested({ requests = withoutRefs }, 411, 4), "the card reply stays silent without the card")
 end
 
+function T.tests.buena_heard_flag_commits_at_reply_init_not_before()
+  local function flagAfterTicks(ticks)
+    local program, _, _, events, _, _, _, _ = freshProgram(5151, {
+      blueCard = true,
+      passwordVar = 47,
+      moment = { year = 2024, month = 1, day = 8, hour = 2, minute = 0, second = 0 },
+    })
+    program:begin(3, "clear")
+    for _ = 1, ticks do
+      program:updateFixed()
+    end
+    local heard = events:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_DAILY_HEARD_BUENAS_PASSWORD)
+    program:endProgram()
+    program:dispose()
+    return heard
+  end
+  -- The single-line intro prints on tick 1 and exits on tick 47; the
+  -- reply initializes (and commits) on tick 48, so a retune inside the
+  -- intro exit window never earns the heard flag.
+  Assert.isFalse(flagAfterTicks(47), "leaving before the reply initializes commits nothing")
+  Assert.isTrue(flagAfterTicks(48), "the reply initialization commits the heard flag")
+end
+
 function T.tests.episode_lines_print_at_the_native_pacing_and_the_jingle_waits_for_the_outro()
-  -- Serial drama prints three queued lines (intro, episode, outro): the
-  -- first line lands on the first tick, the second waits out the long
-  -- first-line delay, the third waits out delay plus scroll, and the
-  -- outro line starts the shared jingle. The segment cannot move on
-  -- until the printer settles and the jingle finishes playing.
+  -- Serial drama prints three queued single-line messages (intro,
+  -- episode, outro) through the native printer: each message's line
+  -- lands at its init, single-line messages settle through the plain
+  -- 46-call exit delay, and the outro initializes only after the
+  -- pre-jingle delay-and-scroll (55 calls), which starts the shared
+  -- jingle. The segment cannot move on until the printer settles and
+  -- the jingle finishes playing.
   local program, _, _, _, audio, _, _, _ = freshProgram(3141, {
     moment = { year = 2024, month = 1, day = 8, hour = 1, minute = 0, second = 0 },
   })
@@ -675,18 +700,24 @@ function T.tests.episode_lines_print_at_the_native_pacing_and_the_jingle_waits_f
   end
   tick(1)
   Assert.equal(program:status().scroll.emitted, 1, "the first line prints on the first tick")
-  tick(44)
-  Assert.equal(program:status().scroll.emitted, 1, "the second line waits out the first-line delay")
+  tick(46)
+  Assert.equal(program:status().scroll.emitted, 1, "the second line waits out the first message exit delay")
   tick(1)
-  Assert.equal(program:status().scroll.emitted, 2, "the second line prints after the first-line delay")
-  tick(52)
-  Assert.equal(program:status().scroll.emitted, 2, "the outro line waits out delay plus scroll")
+  Assert.equal(program:status().scroll.emitted, 2, "the second line initializes when the first message exits")
+  tick(46)
+  Assert.equal(program:status().scroll.emitted, 2, "the outro waits out the episode exit delay")
   Assert.isTrue(audio.latch ~= "radio.talk.jingle", "no jingle sounds before the outro line")
+  tick(48)
+  Assert.equal(program:status().scroll.emitted, 2, "the pre-jingle window still holds the episode line")
+  Assert.equal(program:status().scroll.offset, 4, "the pre-jingle window scrolls two pixels per tick")
+  tick(5)
+  Assert.equal(program:status().scroll.emitted, 2, "the outro waits out the pre-jingle delay and scroll")
+  Assert.isTrue(audio.latch ~= "radio.talk.jingle", "the jingle has not started during the pre-jingle scroll")
   tick(1)
-  Assert.equal(program:status().scroll.emitted, 3, "the outro line prints after delay plus scroll")
-  Assert.equal(audio.latch, "radio.talk.jingle", "the outro line starts the shared jingle")
+  Assert.equal(program:status().scroll.emitted, 3, "the outro line initializes when the pre-jingle scroll lands")
+  Assert.equal(audio.latch, "radio.talk.jingle", "the outro initialization starts the shared jingle")
   Assert.isFalse(program:status().scroll.complete, "the printer settles after the outro before completing")
-  tick(44)
+  tick(45)
   Assert.isFalse(program:status().scroll.complete, "the exit delay has not elapsed yet")
   tick(1)
   Assert.isTrue(program:status().scroll.complete, "the printer completes when the exit delay elapses")

@@ -117,6 +117,12 @@ function T.tests.card_registration_names_its_closed_card()
   Assert.notNil(tostring(err):find("145", 1, true), "the failure names its opcode")
 end
 
+function T.tests.map_unlock_level_reads_its_immediate_byte()
+  local node = lowerSingle(804, { 2 })
+  Assert.equal(node.op, "pokegear_set_map_unlock_level")
+  Assert.equal(node.level, 2)
+end
+
 function T.tests.trigger_switches_fold_slots_to_durable_keys()
   -- ScrCmd_SetPhoneCallTrigger always sets: its second source byte is the
   -- ring-manager ringSoon hurry, never an on/off switch (scr_seq_0003 sets

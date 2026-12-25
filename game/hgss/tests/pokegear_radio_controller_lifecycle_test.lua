@@ -173,13 +173,28 @@ function T.tests.construction_defers_radio_start_to_the_first_tick()
 
   local started = harness({ x = 112, y = 76 })
   started.controller:updateFixed({})
+  Assert.equal(started.controller:status().station, 255, "the entry fade defers the station open")
+  Assert.equal(started.program.begins, 0, "no station opens during the entry fade")
+  Assert.equal(#started.fieldAudio.fades, 1, "a tuned entry fades the field music first")
+  Assert.equal(started.fieldAudio.fades[1].durationTicks, 6, "the tuned entry fade runs six source frames")
+  started.controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(started.program.begins, 0, "input waits out the entry fade like the source input loop")
+  for _ = 1, 4 do
+    started.controller:updateFixed({})
+  end
   local status = started.controller:status()
-  Assert.equal(status.station, 0, "the saved cursor opens its station at Radio_Start")
+  Assert.equal(status.station, 0, "the saved cursor opens its station when the fade completes")
   Assert.equal(status.signal, 2, "the saved cursor reads its clear reception")
   Assert.deepEqual(status.cursor, { x = 112, y = 76 }, "the saved position stays the cursor")
-  Assert.equal(started.program.begins, 1, "the first tick tunes the remembered station once")
-  Assert.equal(#started.fieldAudio.fades, 0, "a tuned entry never fades the field music")
+  Assert.equal(started.program.begins, 1, "the fade tunes the remembered station exactly once")
   Assert.equal(started.fieldAudio.finishes[1], nil, "starting never settles audio")
+
+  local fading = harness({ x = 112, y = 76 })
+  fading.controller:updateFixed({})
+  fading.controller:dispose()
+  Assert.equal(fading.program.begins, 0, "disposing during the entry fade begins nothing")
+  Assert.equal(#fading.fieldAudio.finishes, 1, "disposing during the entry fade restores the field music once")
+  Assert.isTrue(fading.fieldAudio.finishes[1].restore == true, "the fade-interrupted exit uses the restore path")
 
   local silent = harness({ x = 128, y = 92 })
   Assert.equal(silent.program.begins, 0, "construction before start begins nothing")
@@ -239,23 +254,28 @@ function T.tests.one_fixed_tick_advances_program_once_and_status_is_detached()
   local h = harness({ x = 112, y = 76 }, 4)
   Assert.equal(h.program.begins, 0, "construction alone tunes nothing")
   h.controller:updateFixed({})
-  Assert.equal(h.program.begins, 1, "the first tick tunes the saved station exactly once")
+  Assert.equal(h.program.begins, 0, "the entry fade defers the tuning past the first tick")
   Assert.equal(h.program.ticks, 1, "an idle child tick still advances the broadcast once")
-  Assert.equal(h.program.begins, 1, "an idle tick never retunes the opened station")
+  for _ = 1, 5 do
+    h.controller:updateFixed({})
+  end
+  Assert.equal(h.program.begins, 1, "the sixth tick tunes the saved station exactly once")
+  Assert.equal(h.program.ticks, 6, "every fade tick advanced the program once")
   h.controller:updateFixed({})
-  Assert.equal(h.program.ticks, 2, "each fixed tick advances once")
+  Assert.equal(h.program.begins, 1, "an idle tick never retunes the opened station")
+  Assert.equal(h.program.ticks, 7, "each fixed tick advances once")
   local first = h.controller:status()
   local second = h.controller:status()
   Assert.isTrue(first ~= second, "status returns a fresh detached snapshot")
   Assert.isTrue(first.program ~= second.program, "program status is freshly detached")
   Assert.isTrue(first.program.body ~= second.program.body, "program body is freshly detached")
-  Assert.equal(h.program.ticks, 2, "status reads never advance the program")
+  Assert.equal(h.program.ticks, 7, "status reads never advance the program")
   h.controller:setCursor(112.4, 75.6)
   Assert.equal(h.program.begins, 1, "the same station retunes nothing")
   h.controller:setCursor(152, 76)
   Assert.equal(h.program.begins, 2, "a new station tunes the program once")
   h.controller:updateFixed({})
-  Assert.equal(h.program.ticks, 3, "the tuning tick advances the program exactly once")
+  Assert.equal(h.program.ticks, 8, "the tuning tick advances the program exactly once")
 end
 
 function T.tests.stable_and_paused_continuing_audio_survives_disposal()
@@ -376,6 +396,18 @@ function T.tests.key_walk_tests_the_full_endpoint_per_axis()
   Assert.deepEqual(h.controller:status().cursor, { x = 178, y = 92 }, "an endpoint outside the rim blocks the whole axis step")
   h.controller:nudge("down")
   Assert.deepEqual(h.controller:status().cursor, { x = 178, y = 94 }, "an inside endpoint moves the full two pixels")
+end
+
+function T.tests.held_direction_sets_walk_both_axes_at_once()
+  local h = harness({ x = 128, y = 92 }, 42)
+  h.controller:updateFixed({ { type = "navigate", directions = { right = true, down = true } } })
+  Assert.deepEqual(h.controller:status().cursor, { x = 130, y = 94 }, "a diagonal held set steps both axes like heldKeys")
+  h.controller:updateFixed({ { type = "navigate", directions = { left = true, right = true, up = true } } })
+  Assert.deepEqual(
+    h.controller:status().cursor,
+    { x = 132, y = 92 },
+    "right overwrites left and up steps alone, matching the source assignments"
+  )
 end
 
 function T.tests.direct_preset_selection_snaps_and_tones()

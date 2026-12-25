@@ -103,6 +103,9 @@ end
 local function tuneFirstPreset(game)
   confirm(game)
   Assert.isTrue(application(game).entered, "entering the card runs its one input edge")
+  for _ = 1, 8 do
+    game:step()
+  end
   confirm(game)
   local child = assert(application(game).child, "the radio card publishes its tuner status")
   Assert.equal(child.station, 0, "the first preset tunes the music station")
@@ -127,6 +130,9 @@ end
 local function tuneTalk(game)
   confirm(game)
   Assert.isTrue(application(game).entered, "entering the card runs its one input edge")
+  for _ = 1, 8 do
+    game:step()
+  end
   confirm(game)
   confirm(game)
   local child = assert(application(game).child, "the radio card publishes its tuner status")

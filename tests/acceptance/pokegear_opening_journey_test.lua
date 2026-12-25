@@ -487,6 +487,9 @@ function T.tests.normal_field_radio_ui_journey_persists_through_siblings_save_an
     Assert.notNil(findDragTarget(ready), "the opened radio surface admits its draggable tuner")
     confirm(game)
     Assert.isTrue(application(game).entered, "confirm enters the radio card")
+    for _ = 1, 8 do
+      game:step()
+    end
     Assert.equal(application(game).child.station, 3, "entering the card opens the saved station without a preset action")
     confirm(game)
     local music = radioChild(application(game), "tuned radio")

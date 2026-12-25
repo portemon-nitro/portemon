@@ -152,15 +152,16 @@ local function draw(services, label)
 end
 
 -- Opens one episodic program: title and host read entry 0 and 1 of the
--- show bank, the setup sequence starts, body lines queue in order, and
--- emitting the outro message's first line starts the shared outro
--- jingle. The segment ends once the printer completes and the jingle
+-- show bank, the setup sequence starts, body messages queue in order,
+-- and initializing the outro message (after its pre-jingle delay and
+-- scroll, RadioPrintAndPlayJingle) starts the shared outro jingle.
+-- The segment ends once the printer completes and the jingle
 -- finishes playing.
 ---@param showKey string
 ---@param services table<string, unknown>
 ---@param bank integer
 ---@param lineSpecs table<integer, { bank: integer, entry: integer, params: table<string, unknown>? }>|fun(): table<integer, { bank: integer, entry: integer, params: table<string, unknown>? }>
----@param hooks { onEmit: fun(index: integer)?, episodeId: integer?, programSequence: string }
+---@param hooks { onMessageInit: fun(index: integer)?, episodeId: integer?, programSequence: string }
 ---@return RadioEpisodeShow
 local function openProgram(showKey, services, bank, lineSpecs, hooks)
   local messages, printer = lineServices(services)
@@ -175,8 +176,13 @@ local function openProgram(showKey, services, bank, lineSpecs, hooks)
   else
     specs = lineSpecs
   end
-  for _, spec in ipairs(specs) do
-    printer:push(originalText(messages:line(spec.bank, spec.entry, spec.params)))
+  assert(#specs > 0, "episodic broadcasts end on their outro message")
+  for index, spec in ipairs(specs) do
+    -- Every episodic show delays and scrolls once more after the last
+    -- body message before the jingle outro initializes without the
+    -- scroll-exit wait (shows/*_Print case before RadioPrintAndPlayJingle).
+    local opts = index == #specs and { noScroll = true, preScroll = true } or nil
+    printer:push(originalText(messages:line(spec.bank, spec.entry, spec.params)), opts)
   end
   startSequence(audio, showKey, hooks.programSequence)
 
@@ -190,13 +196,12 @@ local function openProgram(showKey, services, bank, lineSpecs, hooks)
     jingleStarted = false,
   }
   -- The outro message queues last in every episodic program, so its
-  -- first line is the final queued line and the jingle starts when
-  -- that line prints.
+  -- initialization is the jingle start, exactly like
+  -- RadioPrintAndPlayJingle.
   local outroIndex = #specs
-  assert(outroIndex > 0, "episodic broadcasts end on their outro message")
-  local function onEmit(index)
-    if hooks.onEmit ~= nil then
-      hooks.onEmit(index)
+  local function onMessageInit(index)
+    if hooks.onMessageInit ~= nil then
+      hooks.onMessageInit(index)
     end
     if index == outroIndex and show.jingleStarted ~= true then
       show.jingleStarted = true
@@ -205,7 +210,7 @@ local function openProgram(showKey, services, bank, lineSpecs, hooks)
       playRadio(audio, Episodes.JINGLE_SEQUENCE)
     end
   end
-  printer.onEmit = onEmit
+  printer.onMessageInit = onMessageInit
   function show.update(self)
     if self.segmentDone then
       return
@@ -442,8 +447,9 @@ local function newBuena(showKey, services)
   local withCard = world:hasItem(BUENA_CARD_ITEM, 1) == true
   local replyEntry = withCard and BUENA_REPLY_WITH_CARD or BUENA_REPLY_WITHOUT_CARD
   local function commitHeardOnReply(index)
-    -- The heard flag commits when the reply message starts printing and
-    -- only while the Blue Card is held (buenas_password.c Print case 1).
+    -- The heard flag commits when the reply message initializes, after
+    -- the intro printer fully exits, and only while the Blue Card is
+    -- held (buenas_password.c Print case 1).
     if index == 2 and withCard then
       world:markBuenaHeard()
     end
@@ -454,7 +460,7 @@ local function newBuena(showKey, services)
     spec(BUENA_BANK, 3),
   }, {
     episodeId = password,
-    onEmit = commitHeardOnReply,
+    onMessageInit = commitHeardOnReply,
     programSequence = Episodes.BUENA_PROGRAM_SEQUENCE,
   })
 end

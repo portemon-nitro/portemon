@@ -21,6 +21,7 @@ local RadioAudioBindings = require("game.hgss.src.pokegear.RadioAudioBindings")
 ---@field _selectedButton integer the remembered preset button, 0..3
 ---@field _presetShown boolean whether the selected preset button marker is lit
 ---@field _started boolean whether the source Radio_Start resolution has run
+---@field _pendingStart integer? entry-fade ticks left before the deferred station open
 ---@field _dragging boolean whether an accepted cursor grab owns the pad
 ---@field _station integer the tuned station, 0..7, or 255 for none
 ---@field _signal integer the tuned signal: 2 clear, 1 weak, 0 none
@@ -262,6 +263,7 @@ function RadioController.new(opts)
     _selectedButton = 3,
     _presetShown = false,
     _started = false,
+    _pendingStart = nil,
     _dragging = false,
     _station = NO_STATION,
     _signal = 0,
@@ -280,29 +282,57 @@ function RadioController.new(opts)
 end
 
 -- The source Radio_Start resolution, deferred to the first fixed tick of
--- a committed card: a cursor inside a station opens that station at
--- once (its setup stops the field BGM). A stationless cursor stops any
--- surviving radio latch and fades the field BGM out over six frames like
--- the source FadeIn; the exit settlement restores it unless a station
--- takes over.
+-- a committed card. Entry mirrors FadeIn/FadeInApp: the field BGM fades
+-- out over six frames first, and only then does Radio_Start open the
+-- tuned station, so a tuned entry defers its station open by the fade
+-- while input waits (the source input loop starts after the fade). A
+-- stationless cursor stops any surviving radio latch at once and fades
+-- the field BGM out over six frames like the source FadeIn; the exit
+-- settlement restores it unless a station takes over.
 function RadioController:_start()
   if self._started then
     return
   end
   self._started = true
-  self._moved = true
-  self:_refreshReception()
-  if self._station == NO_STATION then
-    local audio = self._audio
-    if audio ~= nil and type(audio.stopRadio) == "function" then
-      audio.stopRadio(audio)
-    end
-    local fieldAudio = self._fieldAudio
+  local cursor = self._cursor
+  assert(type(cursor) == "table", "the tuner keeps its cursor")
+  local station = resolveTuning(self._receptionKey, cursor.x, cursor.y)
+  local fieldAudio = self._fieldAudio
+  if station ~= NO_STATION then
     if fieldAudio ~= nil then
       fieldAudio:fadeMusicOut({ target = 0, durationTicks = 6 })
       self._fadedFieldMusic = true
     end
+    self._pendingStart = 6
+    return
   end
+  self._moved = true
+  self:_refreshReception()
+  local audio = self._audio
+  if audio ~= nil and type(audio.stopRadio) == "function" then
+    audio.stopRadio(audio)
+  end
+  if fieldAudio ~= nil then
+    fieldAudio:fadeMusicOut({ target = 0, durationTicks = 6 })
+    self._fadedFieldMusic = true
+  end
+end
+
+-- Counts down the entry fade before the deferred station open; while
+-- the fade runs, input events wait exactly like the source input loop
+-- that starts only after FadeIn completes.
+function RadioController:_stepPendingStart()
+  local pending = self._pendingStart
+  if pending == nil then
+    return false
+  end
+  pending = pending - 1
+  self._pendingStart = pending > 0 and pending or nil
+  if pending <= 0 then
+    self._moved = true
+    self:_refreshReception()
+  end
+  return true
 end
 
 -- Settles the field audio policy on actual child exit. Continuing stable
@@ -396,7 +426,11 @@ function RadioController:_recompute(key)
     return
   end
   if self._station ~= NO_STATION then
-    program:endProgram()
+    -- Close the old station (which also stops its radio latch) before
+    -- opening the new one: every source show setup silences the
+    -- current audio first, so a failed open below can never leave the
+    -- previous station playing untuned.
+    program:closeStation()
   end
   local began, beginErr = pcall(program.begin, program, station, signalName)
   if not began then
@@ -563,6 +597,17 @@ function RadioController:nudge(direction)
   assert(not self._disposed, "a disposed radio card tunes nothing")
   assert(type(direction) == "string", "radio fine steps name their direction")
   local dx, dy = keySpeed(direction)
+  self:_nudgeAxes(dx, dy)
+end
+
+-- One held-key step on both axes at once, matching the source
+-- Radio_HandleKeyInput heldKeys read: each axis steps independently,
+-- so diagonals move both. Opposite held directions resolve like the
+-- source assignments: right overwrites left, down overwrites up.
+---@param dx integer
+---@param dy integer
+function RadioController:_nudgeAxes(dx, dy)
+  assert(not self._disposed, "a disposed radio card tunes nothing")
   if dx == 0 and dy == 0 then
     return
   end
@@ -577,6 +622,25 @@ function RadioController:nudge(direction)
   self:_refreshReception()
 end
 
+---@param directions table<string, unknown> held-direction set from the input profile
+---@return integer dx, integer dy
+local function axesFromDirections(directions)
+  local dx, dy = 0, 0
+  if directions.left == true then
+    dx = -2
+  end
+  if directions.right == true then
+    dx = 2
+  end
+  if directions.up == true then
+    dy = -2
+  end
+  if directions.down == true then
+    dy = 2
+  end
+  return dx, dy
+end
+
 -- Sequential semantic inputs: keyboard speech events dispatch through the
 -- same domain commands, while legacy pointer event names are ignored here
 -- because the admitted menu interaction owns pointer capture.
@@ -588,7 +652,10 @@ function RadioController:_handle(event)
   if self._dragging and eventType ~= "radio_tune_move" and eventType ~= "radio_tune_end" then
     return
   end
-  if eventType == "navigate" and type(event.direction) == "string" then
+  if eventType == "navigate" and type(event.directions) == "table" then
+    local dx, dy = axesFromDirections(event.directions --[[@as table<string, unknown>]])
+    self:_nudgeAxes(dx, dy)
+  elseif eventType == "navigate" and type(event.direction) == "string" then
     self:nudge(event.direction)
   elseif eventType == "confirm" then
     self:stepPreset()
@@ -640,6 +707,14 @@ function RadioController:updateFixed(uiInput)
   assert(not self._disposed, "a disposed radio card steps nothing")
   assert(type(uiInput) == "table", "the radio card input must be an event list")
   self:_start()
+  if self:_stepPendingStart() then
+    local program = self._program
+    assert(type(program) == "table", "the tuner keeps its program")
+    local advance = program.updateFixed
+    assert(type(advance) == "function", "the broadcast program advances one fixed tick")
+    advance(program)
+    return
+  end
   for _, event in ipairs(uiInput) do
     if type(event) == "table" and type(event.type) == "string" then
       self:_handle(event)

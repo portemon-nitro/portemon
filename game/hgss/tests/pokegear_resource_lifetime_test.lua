@@ -604,6 +604,9 @@ function T.tests.radio_shell_prepares_only_its_active_closure_and_commits_after_
     shell:updateFixed({})
   end
   Assert.isTrue(shell:status().entered, "a committed generation accepts semantic input")
+  for _ = 1, 8 do
+    shell:updateFixed({})
+  end
   shell:updateFixed({ { type = "confirm" } })
   Assert.equal(shell:status().child.station, 0, "the entered radio card tunes from input")
   shell:dispose()

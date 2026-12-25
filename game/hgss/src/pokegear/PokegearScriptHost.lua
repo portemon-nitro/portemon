@@ -527,6 +527,19 @@ function PokegearScriptHost:close(handle)
   if handle ~= record.handle then
     Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "companion application handle is stale or foreign", {})
   end
+  -- A scripted call launches the full pokegear overlay in the source,
+  -- whose exit unconditionally remembers the phone card as last used;
+  -- the bare script host mirrors that memory here.
+  if
+    (record --[[@as table<string, unknown>]]).mode == "call"
+  then
+    local state = self._state
+    assert(
+      type(state.setPreference) == "function",
+      "scripted calls remember the phone card through the companion state"
+    )
+    state:setPreference("lastApp", "phone")
+  end
   local controller = record.controller --[[@as table<string, unknown>]]
   local dispose = controller.dispose --[[@as fun(self: table<string, unknown>)]]
   dispose(controller)

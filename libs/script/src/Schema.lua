@@ -546,6 +546,14 @@ Schema.OPERATIONS = {
       card = { type = "enum:pokegear_card", required = true },
     },
   },
+  -- Companion map unlock tier: commits the saved mapUnlockLevel in the
+  -- same tick. Source tiers are 0..2; levels at or above three are
+  -- ignored like the source setter.
+  pokegear_set_map_unlock_level = {
+    fields = {
+      level = { type = "integer", required = true },
+    },
+  },
   -- Companion trigger switch: sets or clears one durable phone trigger
   -- in the same tick. The trigger names a source trigger slot; active
   -- commits the pending call, inactive clears it. A set may hurry the
@@ -3277,6 +3285,11 @@ Schema.CONSTRUCTORS = {
         signature = "S.pokegearRegisterCard(spec)",
         canonical = "op=pokegear_register_card",
         notes = "spec={card}; card is phone, map, or radio. Phone clears the optional bits; map and radio set theirs.",
+      },
+      {
+        signature = "S.pokegearSetMapUnlockLevel(spec)",
+        canonical = "op=pokegear_set_map_unlock_level",
+        notes = "spec={level}; level is the source map unlock tier 0..2. Levels at or above three are ignored like the source setter.",
       },
       {
         signature = "S.pokegearSetTrigger(spec)",

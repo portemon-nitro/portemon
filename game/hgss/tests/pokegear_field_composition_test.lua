@@ -517,6 +517,25 @@ function T.tests.card_registration_follows_source_bit_semantics()
   Assert.deepEqual(friends.state:capture().registeredCards, { phone = true }, "the base card clears both optional bits")
 end
 
+function T.tests.map_unlock_level_commits_and_ignores_source_invalid_tiers()
+  local friends = companion()
+  local bundle = composeGear(friends)
+  local run = handlerRun(scriptServices(bundle, friends))
+  Assert.equal(friends.state:readPreferences().mapUnlockLevel, 0, "the unlock tier starts at the source default")
+  Assert.equal(
+    Runtime.executeNode({ op = "pokegear_set_map_unlock_level", level = 2 }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "a valid tier commits same-tick"
+  )
+  Assert.equal(friends.state:readPreferences().mapUnlockLevel, 2, "the Kanto tier persists")
+  Assert.equal(
+    Runtime.executeNode({ op = "pokegear_set_map_unlock_level", level = 5 }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "the source setter ignores tiers at or above three"
+  )
+  Assert.equal(friends.state:readPreferences().mapUnlockLevel, 2, "an ignored tier never reaches the saved state")
+end
+
 function T.tests.repeated_registration_never_duplicates_or_resorts()
   local friends = companion()
   local bundle = composeGear(friends)

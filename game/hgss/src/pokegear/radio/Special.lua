@@ -118,8 +118,9 @@ end
 ---@param lineEntry integer?
 ---@param sequence string?
 ---@param loopsForever boolean
+---@param opts { noScroll: boolean?, exitDelayTicks: integer? }?
 ---@return RadioSpecialShow
-local function openSpecial(showKey, messages, printer, audio, bank, hostEntry, lineEntry, sequence, loopsForever)
+local function openSpecial(showKey, messages, printer, audio, bank, hostEntry, lineEntry, sequence, loopsForever, opts)
   local title = originalText(messages:line(bank, 0))
   local host = nil
   if hostEntry ~= nil then
@@ -128,11 +129,12 @@ local function openSpecial(showKey, messages, printer, audio, bank, hostEntry, l
   local firstLineText = nil
   if lineEntry ~= nil then
     firstLineText = originalText(messages:line(bank, lineEntry))
-    printer:push(firstLineText)
+    printer:push(firstLineText, opts ~= nil and opts.noScroll == true and { noScroll = true } or nil)
   end
   if sequence ~= nil then
     startSequence(audio, showKey, sequence)
   end
+  local exitDelayTicks = opts ~= nil and opts.exitDelayTicks or nil
   local show = {
     key = showKey,
     title = title,
@@ -140,14 +142,28 @@ local function openSpecial(showKey, messages, printer, audio, bank, hostEntry, l
     printer = printer,
     episodeId = 0,
     loopsForever = loopsForever,
+    segmentDone = false,
   }
+  local exitDelaySeen = 0
   function show.update(self)
-    if self.loopsForever ~= true or firstLineText == nil then
+    if self.segmentDone == true then
       return
     end
     local state = printer.state
     assert(type(state) == "function", "the line printer reports its progress")
     if state(printer).complete ~= true then
+      return
+    end
+    if exitDelayTicks ~= nil then
+      -- Commercials_Print waits one plain delay after its printer
+      -- completes before the segment ends.
+      exitDelaySeen = exitDelaySeen + 1
+      if exitDelaySeen >= exitDelayTicks then
+        self.segmentDone = true
+      end
+      return
+    end
+    if self.loopsForever ~= true or firstLineText == nil then
       return
     end
     local restart = printer.restart
@@ -275,7 +291,12 @@ local function newCommercial(showKey, services)
   end
   assert(#unlocked > 0, "the always-unlocked commercials cover every reception")
   local pick = unlocked[(random:lc("commercial-pick") % #unlocked) + 1]
-  return openSpecial(showKey, messages, printer, audio, COMMERCIAL_BANK, nil, 2 + pick, nil, false)
+  -- RadioPrintInit(msg, 1) prints without the scroll-exit wait, then
+  -- Commercials_Print waits the segment delay (46 calls at 45 frames).
+  return openSpecial(showKey, messages, printer, audio, COMMERCIAL_BANK, nil, 2 + pick, nil, false, {
+    noScroll = true,
+    exitDelayTicks = 46,
+  })
 end
 
 -- Opens one of the five special broadcasts by its semantic show key. The
