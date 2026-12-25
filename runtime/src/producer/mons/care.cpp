@@ -98,25 +98,17 @@ std::uint32_t learnset_row(std::uint32_t member, const PokemonCareOperation& ope
 
 Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
                                       const CareMemberLists& members) {
+    // The decoder owns key uniqueness; assembly builds the lookup tables.
     std::map<std::uint32_t, std::string> species_by_id;
-    std::set<std::string> species_set;
     for (const MonCatalogKey& row : operation.species_keys) {
-        if (row.key.empty() || !species_set.insert(row.key).second)
-            return Result<LiteralValue>::failure(invalid("care species keys are invalid"));
         species_by_id[row.native_id] = row.key;
     }
     std::map<std::uint32_t, std::string> moves_by_id;
-    std::set<std::string> moves_set;
     for (const MonCatalogKey& row : operation.move_keys) {
-        if (row.key.empty() || !moves_set.insert(row.key).second)
-            return Result<LiteralValue>::failure(invalid("care move keys are invalid"));
         moves_by_id[row.native_id] = row.key;
     }
     std::map<std::uint32_t, std::string> items_by_id;
-    std::set<std::string> items_set;
     for (const MonCatalogKey& row : operation.item_keys) {
-        if (row.key.empty() || !items_set.insert(row.key).second)
-            return Result<LiteralValue>::failure(invalid("care item keys are invalid"));
         items_by_id[row.native_id] = row.key;
     }
     const auto species_key = [&](std::uint32_t id) -> Result<std::string> {
@@ -155,11 +147,10 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
     // Egg-move list: headers above headerBase open each species block.
     if (operation.egg_moves_member >= members.egg_moves.size())
         return Result<LiteralValue>::failure(invalid("the egg-move archive has no list member"));
-    const std::vector<std::byte>& egg_move_bytes = members.egg_moves[operation.egg_moves_member];
+    const std::span<const std::byte> egg_move_bytes = members.egg_moves[operation.egg_moves_member];
     if (egg_move_bytes.size() % 2U != 0U)
         return Result<LiteralValue>::failure(invalid("the egg-move list has a halfword remainder"));
-    const codec::Reader egg_move_reader(
-        std::span<const std::byte>(egg_move_bytes.data(), egg_move_bytes.size()));
+    const codec::Reader egg_move_reader(egg_move_bytes);
     const std::size_t move_count = egg_move_bytes.size() / 2U;
     const std::size_t scan_limit = std::min<std::size_t>(move_count, operation.egg_scan_limit);
     FieldList egg_move_entries;
@@ -211,11 +202,6 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
     // Source incense pairs.
     std::vector<LiteralValue> incense;
     for (const CareIncenseRow& row : operation.incense_rows) {
-        if (!species_set.contains(row.baby) || !species_set.contains(row.parent) ||
-            !items_set.contains(row.item) || row.baby.empty() || row.parent.empty() ||
-            row.item.empty())
-            return Result<LiteralValue>::failure(
-                invalid("the incense table names an unknown identity"));
         incense.push_back(literal_record({{"baby", literal_string(row.baby)},
                                           {"item", literal_string(row.item)},
                                           {"parent", literal_string(row.parent)}}));
@@ -234,32 +220,27 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
         controls.push_back(messages::TextControl{control.code, control.name});
     if (operation.trade_messages_member >= members.messages.size())
         return Result<LiteralValue>::failure(invalid("the trade message bank is missing"));
-    const std::vector<std::byte>& trade_bank_bytes =
-        members.messages[operation.trade_messages_member];
     auto trade_bank = messages::decode_labeled_bank(
-        std::span<const std::byte>(trade_bank_bytes.data(), trade_bank_bytes.size()), glyphs,
-        controls);
+        members.messages[operation.trade_messages_member], glyphs, controls);
     if (!trade_bank)
         return Result<LiteralValue>::failure(trade_bank.error());
     std::map<std::uint16_t, std::string> glyph_map;
     for (const ItemsGlyph& glyph : operation.glyphs)
         glyph_map[glyph.code] = glyph.text;
     std::map<std::uint32_t, std::string> languages;
-    for (const CareTradeLanguage& row : operation.trade_languages) {
-        if (row.name.empty() || !languages.emplace(row.id, row.name).second)
-            return Result<LiteralValue>::failure(invalid("the trade languages are invalid"));
-    }
+    for (const CareTradeLanguage& row : operation.trade_languages)
+        languages.emplace(row.id, row.name);
 
     // NPC trade table.
     if (members.trades.size() < operation.trade_count)
         return Result<LiteralValue>::failure(invalid("the trade archive is short its records"));
     std::vector<LiteralValue> trades;
     for (std::uint32_t trade_id = 0; trade_id < operation.trade_count; ++trade_id) {
-        const std::vector<std::byte>& bytes = members.trades[trade_id];
+        const std::span<const std::byte> bytes = members.trades[trade_id];
         if (bytes.size() < operation.trade_entry_size)
             return Result<LiteralValue>::failure(
                 invalid("the trade record is shorter than its source layout"));
-        const codec::Reader reader(std::span<const std::byte>(bytes.data(), bytes.size()));
+        const codec::Reader reader(bytes);
         std::array<std::uint32_t, 21> columns{};
         for (std::uint32_t col = 0; col < columns.size(); ++col) {
             const auto value = reader.u32le(static_cast<std::size_t>(col) * 4U);
@@ -317,15 +298,8 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
                             {"unusedFlag", literal_number(columns[20])}}));
     }
     // Move-tutor inventory.
-    std::set<std::string> npc_set(operation.tutor_npc_names.begin(),
-                                  operation.tutor_npc_names.end());
-    if (npc_set.size() != operation.tutor_npc_names.size() || npc_set.empty())
-        return Result<LiteralValue>::failure(invalid("the tutor names are invalid"));
     std::vector<LiteralValue> tutor_moves;
     for (const CareTutorMove& row : operation.tutor_moves) {
-        if (!moves_set.contains(row.move) || row.npc.empty() || !npc_set.contains(row.npc))
-            return Result<LiteralValue>::failure(
-                invalid("the move tutor inventory names an unknown move or tutor"));
         tutor_moves.push_back(literal_record({{"move", literal_string(row.move)},
                                               {"cost", literal_number(row.cost)},
                                               {"npc", literal_string(row.npc)}}));

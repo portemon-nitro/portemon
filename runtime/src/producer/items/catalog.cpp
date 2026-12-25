@@ -451,32 +451,15 @@ Result<PartyUse> normalize_party_use(const std::string& key, const std::string& 
 
 Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
                                       const ItemMemberLists& members) {
+    // The decoder owns config shape and coverage; assembly keeps only the
+    // checks that depend on the ROM member lists themselves.
     std::map<std::uint32_t, std::string> pocket_by_id;
-    std::set<std::string> pocket_key_set;
-    for (const ItemsPocketKey& row : operation.pocket_keys) {
-        if (row.key.empty() || !pocket_key_set.insert(row.key).second ||
-            !pocket_by_id.emplace(row.id, row.key).second)
-            return Result<LiteralValue>::failure(invalid("item pocket keys are invalid"));
-    }
-    if (pocket_by_id.size() != 8U)
-        return Result<LiteralValue>::failure(invalid("item pocket keys must cover pockets 0..7"));
+    for (const ItemsPocketKey& row : operation.pocket_keys)
+        pocket_by_id[row.id] = row.key;
 
     std::map<std::uint32_t, std::string> item_key_by_id;
-    std::set<std::string> item_key_set;
-    std::uint32_t previous_item = 0;
-    bool first_item = true;
-    for (const MonCatalogKey& row : operation.item_keys) {
-        if (row.key.empty() || !item_key_set.insert(row.key).second ||
-            (!first_item && previous_item >= row.native_id))
-            return Result<LiteralValue>::failure(invalid("item keys are invalid"));
-        first_item = false;
-        previous_item = row.native_id;
+    for (const MonCatalogKey& row : operation.item_keys)
         item_key_by_id[row.native_id] = row.key;
-    }
-    for (std::uint32_t native_id = 0; native_id <= 536U; ++native_id)
-        if (!item_key_by_id.contains(native_id))
-            return Result<LiteralValue>::failure(
-                invalid("source item identity has no semantic key"));
 
     std::map<std::uint32_t, std::string> type_by_id;
     for (const MonCatalogKey& row : operation.type_keys)
@@ -484,33 +467,21 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
 
     std::map<std::uint32_t, std::uint32_t> member_by_identity;
     for (const ItemsDataMember& row : operation.data_members) {
-        if (row.native_id > 536U || row.member >= members.item_data.size() ||
-            !member_by_identity.emplace(row.native_id, row.member).second)
-            return Result<LiteralValue>::failure(invalid("item data members are invalid"));
+        if (row.member >= members.item_data.size())
+            return Result<LiteralValue>::failure(invalid("item data member is absent"));
+        member_by_identity[row.native_id] = row.member;
     }
-    if (member_by_identity.size() != 537U)
-        return Result<LiteralValue>::failure(invalid("item data members must cover 0..536"));
 
     std::map<std::uint32_t, std::uint32_t> machine_by_index;
-    for (const ItemsMachineMove& row : operation.machine_moves) {
-        if (row.index > 99U || row.move.empty() ||
-            !machine_by_index.emplace(row.index, row.native_id).second)
-            return Result<LiteralValue>::failure(invalid("item machine moves are invalid"));
-    }
-    if (machine_by_index.size() != 100U)
-        return Result<LiteralValue>::failure(invalid("item machine moves must cover 0..99"));
+    for (const ItemsMachineMove& row : operation.machine_moves)
+        machine_by_index[row.index] = row.native_id;
 
     std::map<std::string, ItemsHeldBinding> bindings;
-    for (const ItemsHeldBinding& row : operation.held_bindings) {
-        if (row.item_key.empty() || row.behavior.empty() ||
-            !bindings.emplace(row.item_key, row).second)
-            return Result<LiteralValue>::failure(invalid("item held bindings are invalid"));
-    }
+    for (const ItemsHeldBinding& row : operation.held_bindings)
+        bindings.emplace(row.item_key, row);
     std::map<std::string, std::int32_t> moods;
-    for (const ItemsMood& row : operation.moods) {
-        if (row.key.empty() || !moods.emplace(row.key, row.mood).second)
-            return Result<LiteralValue>::failure(invalid("item moods are invalid"));
-    }
+    for (const ItemsMood& row : operation.moods)
+        moods.emplace(row.key, row.mood);
     const std::set<std::string> direct_use_repel_keys(operation.direct_use_repel_keys.begin(),
                                                       operation.direct_use_repel_keys.end());
     const std::set<std::string> direct_use_honey_keys(operation.direct_use_honey_keys.begin(),
@@ -518,19 +489,11 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
     std::map<std::string, std::string> direct_use_flutes;
     for (const ItemsDirectFlute& row : operation.direct_use_flutes)
         direct_use_flutes.emplace(row.key, row.flute);
-    std::set<std::string> form_change_keys(operation.form_change_keys.begin(),
-                                           operation.form_change_keys.end());
-    if (form_change_keys.size() != operation.form_change_keys.size())
-        return Result<LiteralValue>::failure(invalid("item form-change keys are invalid"));
-    std::set<std::uint32_t> ball_ids(operation.ball_ids.begin(), operation.ball_ids.end());
-    std::set<std::uint32_t> johto_ball_ids(operation.johto_ball_ids.begin(),
-                                           operation.johto_ball_ids.end());
-    if (ball_ids.size() != operation.ball_ids.size() ||
-        !std::is_sorted(operation.ball_ids.begin(), operation.ball_ids.end()))
-        return Result<LiteralValue>::failure(invalid("item ball identities are invalid"));
-
-    if (operation.pocket_specs.size() != 8U)
-        return Result<LiteralValue>::failure(invalid("item pocket specs must cover 8 pockets"));
+    const std::set<std::string> form_change_keys(operation.form_change_keys.begin(),
+                                                 operation.form_change_keys.end());
+    const std::set<std::uint32_t> ball_ids(operation.ball_ids.begin(), operation.ball_ids.end());
+    const std::set<std::uint32_t> johto_ball_ids(operation.johto_ball_ids.begin(),
+                                                 operation.johto_ball_ids.end());
 
     std::vector<messages::Glyph> glyphs;
     glyphs.reserve(operation.glyphs.size());
@@ -546,9 +509,7 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
         const std::uint32_t member_id = operation.message_bank_ids[role];
         if (member_id >= members.messages.size())
             return Result<LiteralValue>::failure(invalid("item message bank is missing"));
-        const std::vector<std::byte>& bytes = members.messages[member_id];
-        auto decoded = messages::decode_text_bank(
-            std::span<const std::byte>(bytes.data(), bytes.size()), glyphs, controls);
+        auto decoded = messages::decode_text_bank(members.messages[member_id], glyphs, controls);
         if (!decoded)
             return Result<LiteralValue>::failure(decoded.error());
         if (decoded.value().size() != operation.message_counts[role])
@@ -569,8 +530,6 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
     item_entries.reserve(537U);
     FieldList pocket_entries;
     for (const ItemsPocketSpec& spec : operation.pocket_specs) {
-        if (spec.key.empty() || (spec.ordering != "manual" && spec.ordering != "native_id"))
-            return Result<LiteralValue>::failure(invalid("item pocket spec is invalid"));
         pocket_entries.emplace_back(
             spec.key, literal_record({{"nativeId", literal_number(spec.native_id)},
                                       {"capacity", literal_number(spec.capacity)},
@@ -589,9 +548,7 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
     for (std::uint32_t native_id = 0; native_id <= 536U; ++native_id) {
         const std::string& key = item_key_by_id[native_id];
         const std::uint32_t member_id = member_by_identity[native_id];
-        const std::vector<std::byte>& bytes = members.item_data[member_id];
-        auto decoded_row =
-            decode_row(std::span<const std::byte>(bytes.data(), bytes.size()), operation);
+        auto decoded_row = decode_row(members.item_data[member_id], operation);
         if (!decoded_row)
             return Result<LiteralValue>::failure(decoded_row.error());
         const DecodedRow& decoded = decoded_row.value();
@@ -769,17 +726,18 @@ namespace {
 
 // Member unwrap mirrors the oracle loader envelope rule: an 0x10/0x11 lead
 // with a nonzero declared length selects LZ10/LZ11 decoding.
-Result<std::vector<std::byte>> unwrap_icon_member(const std::vector<std::byte>& stored) {
+Result<std::vector<std::byte>> unwrap_icon_member(std::span<const std::byte> stored) {
     const bool plausible =
         stored.size() >= 5U &&
         (stored.front() == std::byte{0x10} || stored.front() == std::byte{0x11}) &&
         (std::to_integer<unsigned>(stored[1]) | (std::to_integer<unsigned>(stored[2]) << 8U) |
          (std::to_integer<unsigned>(stored[3]) << 16U)) != 0U;
     if (!plausible)
-        return Result<std::vector<std::byte>>::success(stored);
+        return Result<std::vector<std::byte>>::success(
+            std::vector<std::byte>(stored.begin(), stored.end()));
     if (stored.front() == std::byte{0x11})
-        return codec::decode_lz11(std::span<const std::byte>(stored));
-    return codec::decode_lz10(std::span<const std::byte>(stored));
+        return codec::decode_lz11(stored);
+    return codec::decode_lz10(stored);
 }
 
 std::size_t opaque_count(const std::vector<std::uint8_t>& pixels) {
@@ -793,7 +751,7 @@ std::size_t opaque_count(const std::vector<std::uint8_t>& pixels) {
 } // namespace
 
 Result<ItemIconsResult> assemble_icons(const ItemsOperation& operation,
-                                       std::span<const std::vector<std::byte>> icon_members) {
+                                       std::span<const std::span<const std::byte>> icon_members) {
     constexpr std::uint32_t cell_size = 32U;
     if (icon_members.size() <= 1U || operation.icon_graphics.size() != 537U)
         return Result<ItemIconsResult>::failure(invalid("item icon inputs are invalid"));

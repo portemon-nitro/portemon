@@ -186,7 +186,11 @@ struct LoweringState final {
     if (definition == nullptr)
         return Result<Literal>::failure(
             decode_error(start, "particle handler frame is source-declared"));
-    const std::int64_t operand_count = lit_int(lit_get(*definition, "operandCount")).value_or(0);
+    const auto operand_count_field = lit_int(lit_get(*definition, "operandCount"));
+    if (!operand_count_field || *operand_count_field < 0)
+        return Result<Literal>::failure(
+            decode_error(start, "particle handler definition has no operand count"));
+    const std::int64_t operand_count = *operand_count_field;
     std::vector<std::uint32_t> operands;
     for (std::int64_t index = 0; index < operand_count; ++index) {
         auto word = state.word(offset + index * 4);
@@ -433,6 +437,11 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
         return Result<LoweredProgram>::failure(
             decode_error(0, "command stream must contain complete 32-bit words"));
     LoweringState state{key, stream, resolver, {}, {}, {}, {}, {}};
+    // Branch targets are indexed by owning instruction as they are
+    // recorded, so the per-instruction checks below never rescan the
+    // whole target list.
+    std::map<std::size_t, std::vector<BranchRef>> targets_by_instruction;
+    std::size_t targets_indexed = 0;
     const std::int64_t stream_size = static_cast<std::int64_t>(stream.size());
     std::optional<std::int64_t> offset = 0;
     while (true) {
@@ -1387,14 +1396,24 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
                     return Result<LoweredProgram>::failure(value.error());
                 values.push_back(value.value());
             }
-            (void)resolver("managed-sprite-manager-capacities", values);
+            const Resolution capacities = resolver("managed-sprite-manager-capacities", values);
+            if (!capacities.resolved)
+                return Result<LoweredProgram>::failure(
+                    decode_error(start, capacities.reason.empty()
+                                            ? "managed sprite manager capacities are unresolved"
+                                            : capacities.reason));
             fields = {{"op", str("create-sprite-manager")}, {"values", words_array(values)}};
             offset = *offset + 32;
         } else if (opcode == 80U) {
             auto manager_index = word_at(*offset);
             if (!manager_index)
                 return Result<LoweredProgram>::failure(manager_index.error());
-            (void)resolver("managed-sprite-manager-disposal", {manager_index.value()});
+            const Resolution disposal =
+                resolver("managed-sprite-manager-disposal", {manager_index.value()});
+            if (!disposal.resolved)
+                return Result<LoweredProgram>::failure(decode_error(
+                    start, disposal.reason.empty() ? "managed sprite manager disposal is unresolved"
+                                                   : disposal.reason));
             fields = {{"op", str("dispose-sprite-manager")},
                       {"values", words_array({manager_index.value()})}};
             offset = *offset + 4;
@@ -1444,17 +1463,24 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
                 decode_error(start, "handler " + *label + " requires unresolved " + found->second,
                              next_offset.value()));
         }
+        while (targets_indexed < state.targets.size()) {
+            const BranchRef& branch = state.targets[targets_indexed++];
+            targets_by_instruction[branch.instruction].push_back(branch);
+        }
+        const auto owned_targets = targets_by_instruction.find(instruction_index);
         if (opcode == 13U || opcode == 64U || opcode == 66U || opcode == 71U || opcode == 72U ||
             opcode == 87U) {
-            for (const BranchRef& branch : state.targets)
-                if (branch.instruction == instruction_index && branch.offset > stream_size)
-                    return Result<LoweredProgram>::failure(decode_error(
-                        start, "count-derived branch target leaves the program", branch.offset));
+            if (owned_targets != targets_by_instruction.end())
+                for (const BranchRef& branch : owned_targets->second)
+                    if (branch.offset > stream_size)
+                        return Result<LoweredProgram>::failure(
+                            decode_error(start, "count-derived branch target leaves the program",
+                                         branch.offset));
         }
         {
             std::vector<std::int64_t> branch_targets;
-            for (const BranchRef& branch : state.targets)
-                if (branch.instruction == instruction_index)
+            if (owned_targets != targets_by_instruction.end())
+                for (const BranchRef& branch : owned_targets->second)
                     branch_targets.push_back(branch.offset);
             if (!branch_targets.empty()) {
                 const std::int64_t current_offset = *offset;

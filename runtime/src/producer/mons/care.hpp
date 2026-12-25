@@ -19,9 +19,9 @@ namespace portemon::runtime::producer::care {
 
 struct CareMemberLists final {
     std::span<const std::byte> egg_species;
-    std::span<const std::vector<std::byte>> egg_moves;
-    std::span<const std::vector<std::byte>> trades;
-    std::span<const std::vector<std::byte>> messages;
+    std::span<const std::span<const std::byte>> egg_moves;
+    std::span<const std::span<const std::byte>> trades;
+    std::span<const std::span<const std::byte>> messages;
     std::span<const std::byte> tutor_learnsets;
 };
 

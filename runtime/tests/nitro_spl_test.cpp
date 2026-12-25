@@ -105,20 +105,30 @@ void spl_decode_rejects_trailing_bytes() {
 }
 
 void gx_texture_decode_format4_matches_expected_rgba() {
-    auto member = spl_member(1U);
-    const std::size_t texture_offset = 32U + 96U;
-    const auto texels = std::span<const std::byte>(member.data() + texture_offset + 32U, 64U);
-    const auto palette =
-        std::span<const std::byte>(member.data() + texture_offset + 32U + 64U, 32U);
+    // Distinct palette entries with a non-black expected color: pixel 0
+    // references entry 0 (black), every other pixel entry 1, whose
+    // BGR555 word carries red 31, green 10, blue 5.
+    std::vector<std::byte> texels(64U, std::byte{1});
+    texels.front() = std::byte{0};
+    std::vector<std::byte> palette(32U, std::byte{0});
+    palette[2] = std::byte{0x5f};
+    palette[3] = std::byte{0x15};
     const auto decoded = nitro::gx::decode_texture_pixels(4U, 8U, 8U, texels, palette, false);
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
     PORTEMON_CHECK(decoded.value().rgba.size() == 8U * 8U * 4U);
-    for (std::size_t index = 0; index < decoded.value().rgba.size(); index += 4U) {
-        PORTEMON_CHECK(decoded.value().rgba[index] == 0U);
-        PORTEMON_CHECK(decoded.value().rgba[index + 1U] == 0U);
-        PORTEMON_CHECK(decoded.value().rgba[index + 2U] == 0U);
+    for (std::size_t pixel = 0; pixel < 64U; ++pixel) {
+        const std::size_t index = pixel * 4U;
+        if (pixel == 0U) {
+            PORTEMON_CHECK(decoded.value().rgba[index] == 0U);
+            PORTEMON_CHECK(decoded.value().rgba[index + 1U] == 0U);
+            PORTEMON_CHECK(decoded.value().rgba[index + 2U] == 0U);
+        } else {
+            PORTEMON_CHECK(decoded.value().rgba[index] == 255U);
+            PORTEMON_CHECK(decoded.value().rgba[index + 1U] == 82U);
+            PORTEMON_CHECK(decoded.value().rgba[index + 2U] == 41U);
+        }
         PORTEMON_CHECK(decoded.value().rgba[index + 3U] == 255U);
     }
     PORTEMON_CHECK(!decoded.value().has_zero_alpha);

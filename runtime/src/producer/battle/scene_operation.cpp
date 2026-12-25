@@ -39,14 +39,47 @@ struct SceneMember final {
     std::vector<std::byte> plain;
 };
 
+// One scene archive: a whole-file ROM source is read through member
+// views over the verified cartridge bytes; a literal byte source (or
+// any other source kind) keeps the resolved-buffer parse.
+struct SceneArchive final {
+    std::optional<std::string> rom_path;
+    std::vector<std::vector<std::byte>> literal_members;
+};
+
+[[nodiscard]] Result<SceneArchive>
+open_scene_archive(const RasterSourceInput& input, const rom::SourceOwner& source_owner,
+                   const std::shared_ptr<storage::ByteAccounting>& accounting) {
+    if (input.rom_source && !input.rom_source->member_id &&
+        input.rom_source->lz10_mode == Lz10Mode::none)
+        return Result<SceneArchive>::success(SceneArchive{input.rom_source->path, {}});
+    auto bytes = resolve_raster_source(input, source_owner, accounting);
+    if (!bytes)
+        return Result<SceneArchive>::failure(invalid("battle scene archive source is unavailable"));
+    auto members = parse_narc_members(bytes.value()->bytes());
+    if (!members)
+        return Result<SceneArchive>::failure(invalid("battle scene archive is malformed"));
+    return Result<SceneArchive>::success(SceneArchive{std::nullopt, std::move(members).value()});
+}
+
 // One archive member, LZ10-unwrapped exactly like the oracle member read
 // (a 0x10 lead byte selects decompression).
 [[nodiscard]] Result<SceneMember>
-scene_member(const std::vector<std::vector<std::byte>>& members, std::uint32_t member_id,
-             const std::shared_ptr<storage::ByteAccounting>& accounting, const char* label) {
-    if (member_id >= members.size() || members[member_id].empty())
-        return Result<SceneMember>::failure(invalid(label));
-    const std::vector<std::byte>& stored = members[member_id];
+scene_member(const SceneArchive& archive, const rom::SourceOwner& source_owner,
+             std::uint32_t member_id, const std::shared_ptr<storage::ByteAccounting>& accounting,
+             const char* label) {
+    std::span<const std::byte> stored;
+    if (archive.rom_path) {
+        auto view = narc_member_view(source_owner, *archive.rom_path, member_id);
+        if (!view || view.value().empty())
+            return Result<SceneMember>::failure(invalid(label));
+        stored = view.value();
+    } else {
+        if (member_id >= archive.literal_members.size() ||
+            archive.literal_members[member_id].empty())
+            return Result<SceneMember>::failure(invalid(label));
+        stored = archive.literal_members[member_id];
+    }
     const std::string_view stored_text(
         static_cast<const char*>(static_cast<const void*>(stored.data())), stored.size());
     auto buffered = make_buffer(stored_text, accounting);
@@ -439,50 +472,45 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
     const std::string palette_selection = outdoor ? time_key : "fixed-day";
     const std::string stem = scene_stem(selected->scene_key);
 
-    auto lower_bytes =
-        resolve_raster_source(operation.lower, context.source_owner, context.accounting);
-    auto scene_bytes =
-        resolve_raster_source(operation.scene, context.source_owner, context.accounting);
-    auto particle_bytes =
-        resolve_raster_source(operation.particles, context.source_owner, context.accounting);
-    if (!lower_bytes || !scene_bytes || !particle_bytes)
-        return Result<PreparedArtifact>::failure(
-            invalid("battle scene archive source is unavailable"));
-    auto lower_members = parse_narc_members(lower_bytes.value()->bytes());
-    auto scene_members = parse_narc_members(scene_bytes.value()->bytes());
-    auto particle_members = parse_narc_members(particle_bytes.value()->bytes());
-    if (!lower_members || !scene_members || !particle_members)
-        return Result<PreparedArtifact>::failure(invalid("battle scene archive is malformed"));
-    const auto member = [&context](const std::vector<std::vector<std::byte>>& members,
-                                   std::uint32_t member_id,
+    auto lower_archive =
+        open_scene_archive(operation.lower, context.source_owner, context.accounting);
+    auto scene_archive =
+        open_scene_archive(operation.scene, context.source_owner, context.accounting);
+    auto particle_archive =
+        open_scene_archive(operation.particles, context.source_owner, context.accounting);
+    if (!lower_archive || !scene_archive || !particle_archive)
+        return Result<PreparedArtifact>::failure(!lower_archive   ? lower_archive.error()
+                                                 : !scene_archive ? scene_archive.error()
+                                                                  : particle_archive.error());
+    const auto member = [&context](const SceneArchive& archive, std::uint32_t member_id,
                                    const char* label) -> Result<SceneMember> {
-        return scene_member(members, member_id, context.accounting, label);
+        return scene_member(archive, context.source_owner, member_id, context.accounting, label);
     };
-    auto base_characters_member = member(lower_members.value(), background->base_char_member,
+    auto base_characters_member = member(lower_archive.value(), background->base_char_member,
                                          "battle scene base characters are missing");
     auto base_palette_member =
-        member(lower_members.value(), background->base_palette_members[variant],
+        member(lower_archive.value(), background->base_palette_members[variant],
                "battle scene base palette is missing");
-    auto sub_bg_member = member(lower_members.value(), operation.roles.lower_palette,
+    auto sub_bg_member = member(lower_archive.value(), operation.roles.lower_palette,
                                 "battle scene lower palette is missing");
-    auto sub_bg_base_member = member(lower_members.value(), background->lower_base_palette_member,
+    auto sub_bg_base_member = member(lower_archive.value(), background->lower_base_palette_member,
                                      "battle scene lower base bank is missing");
-    auto screen_member = member(lower_members.value(), operation.roles.backdrop_screen,
+    auto screen_member = member(lower_archive.value(), operation.roles.backdrop_screen,
                                 "battle scene backdrop screen is missing");
     auto terrain_palette_member =
-        member(scene_members.value(), terrain_member, "battle scene terrain palette is missing");
-    auto lower_obj_member = member(scene_members.value(), operation.roles.lower_obj_palette,
+        member(scene_archive.value(), terrain_member, "battle scene terrain palette is missing");
+    auto lower_obj_member = member(scene_archive.value(), operation.roles.lower_obj_palette,
                                    "battle scene lower OBJ palette is missing");
-    auto cursor_member = member(scene_members.value(), operation.roles.cursor_palette,
+    auto cursor_member = member(scene_archive.value(), operation.roles.cursor_palette,
                                 "battle scene cursor palette is missing");
-    auto hud_member = member(scene_members.value(), operation.roles.hud_palette,
+    auto hud_member = member(scene_archive.value(), operation.roles.hud_palette,
                              "battle scene HUD palette is missing");
-    auto safari_hud_member = member(scene_members.value(), operation.roles.safari_hud_palette,
+    auto safari_hud_member = member(scene_archive.value(), operation.roles.safari_hud_palette,
                                     "battle scene safari HUD palette is missing");
     auto type0_member =
-        member(scene_members.value(), terrain->type0, "battle scene type-0 cells are missing");
+        member(scene_archive.value(), terrain->type0, "battle scene type-0 cells are missing");
     auto type1_member =
-        member(scene_members.value(), terrain->type1, "battle scene type-1 cells are missing");
+        member(scene_archive.value(), terrain->type1, "battle scene type-1 cells are missing");
     if (!base_characters_member)
         return Result<PreparedArtifact>::failure(base_characters_member.error());
     if (!base_palette_member)
@@ -642,14 +670,14 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
     std::vector<TerrainSprite> sprites;
     for (const bool player_side : {true, false}) {
         auto char_member =
-            member(scene_members.value(), player_side ? terrain->player_char : terrain->foe_char,
+            member(scene_archive.value(), player_side ? terrain->player_char : terrain->foe_char,
                    "battle scene terrain sprite characters are missing");
         auto cell_member =
-            member(scene_members.value(),
+            member(scene_archive.value(),
                    player_side ? operation.roles.terrain_cells0 : operation.roles.terrain_cells1,
                    "battle scene terrain cells are missing");
         auto anim_member =
-            member(scene_members.value(),
+            member(scene_archive.value(),
                    player_side ? operation.roles.terrain_anim0 : operation.roles.terrain_anim1,
                    "battle scene terrain animation is missing");
         if (!char_member || !cell_member || !anim_member)
@@ -778,12 +806,10 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
     std::vector<std::pair<std::string, std::string>> particle_hash_rows;
     for (std::size_t set_index = 0; set_index < encounter->sets.size(); ++set_index) {
         const BattleSceneEncounterSet& set = encounter->sets[set_index];
-        auto particle_member = member(particle_members.value(), set.member,
+        auto particle_member = member(particle_archive.value(), set.member,
                                       "battle scene encounter particle member is missing");
         if (!particle_member)
             return Result<PreparedArtifact>::failure(particle_member.error());
-        const std::string label = "set" + std::to_string(set_index + 1U);
-        (void)label;
         auto compiled =
             particle::compile(particle_member.value().plain, set.emitter_count,
                               [&operation, &stem, set_index](std::uint32_t texture_id) {

@@ -541,17 +541,21 @@ resolve_battler_particle_resource(EffectState& state, const std::vector<std::uin
     const Literal* definition = source_input(51);
     if (definition == nullptr)
         return Result<Lit>::failure(invalid("battle effect particle definition is missing"));
-    const std::int64_t operand_count = lit_int(lit_get(*definition, "operandCount")).value_or(0);
-    if (static_cast<std::int64_t>(operands.size()) != operand_count)
+    const auto operand_count = lit_int(lit_get(*definition, "operandCount"));
+    const auto member_operand_field = lit_int(lit_get(*definition, "memberOperand"));
+    const auto archive_field = lit_string(lit_get(*definition, "archiveSymbol"));
+    const auto decoder_field = lit_string(lit_get(*definition, "decoder"));
+    if (!operand_count || !member_operand_field || !archive_field || !decoder_field)
+        return Result<Lit>::failure(invalid("battle effect particle definition is incomplete"));
+    if (static_cast<std::int64_t>(operands.size()) != *operand_count)
         return Result<Lit>::failure(invalid("battle effect particle resource shape is invalid"));
-    const std::int64_t member_operand = lit_int(lit_get(*definition, "memberOperand")).value_or(0);
+    const std::int64_t member_operand = *member_operand_field;
     const std::uint32_t member_id =
         member_operand >= 1 && static_cast<std::size_t>(member_operand) <= operands.size()
             ? operands[static_cast<std::size_t>(member_operand) - 1]
             : 0U;
-    std::string archive = lit_string(lit_get(*definition, "archiveSymbol")).value_or("");
-    std::string decoder = lit_string(lit_get(*definition, "decoder")).value_or("");
-    std::string kind = lit_string(lit_get(*definition, "kind")).value_or("");
+    std::string archive = *archive_field;
+    std::string decoder = *decoder_field;
     std::optional<std::string> particle_key;
     if (selection.resolved) {
         const Literal* selections_table = lit_get(selection.value, "sourceSelections");
@@ -563,7 +567,6 @@ resolve_battler_particle_resource(EffectState& state, const std::vector<std::uin
         const Lit& resource_keys = *lit_get(selection.value, "resourceKeys");
         particle_key = lit_string(lit_get(resource_keys, "particle"));
     }
-    (void)kind;
     if (decoder != "spl")
         return Result<Lit>::failure(invalid("battle effect particle source has no SPL decoder"));
     if (!particle_key) {
@@ -585,7 +588,6 @@ resolve_battler_particle_resource(EffectState& state, const std::vector<std::uin
         auto loaded = load_particle(state, archive, member_id, *particle_key);
         if (!loaded)
             return Result<Lit>::failure(loaded.error());
-        (void)loaded.value();
     }
     state.particle_by_battler[static_cast<std::int64_t>(operands[0])] = *particle_key;
     return Result<Lit>::success(rec({{"resourceKeys", rec({{"particle", str(*particle_key)}})}}));
@@ -786,9 +788,7 @@ decode_animation_source(EffectState& state, const std::string& archive_symbol,
 }
 
 [[nodiscard]] Result<StagedSources>
-stage_selected_sources(EffectState& state, const std::string& role,
-                       const std::vector<std::uint32_t>& operands, const Lit& source_selections) {
-    (void)operands;
+stage_selected_sources(EffectState& state, const std::string& role, const Lit& source_selections) {
     std::vector<std::pair<std::string, Lit>> resource_keys;
     std::vector<std::pair<std::string, Lit>> selections;
     for (const std::string& slot : sorted_keys(source_selections)) {
@@ -921,7 +921,7 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
     if (lit_entry_count(source_selections) == 0 && !has_target && !callback_plan)
         return Result<Lit>::failure(
             invalid("battle effect source plan carries no semantic output"));
-    auto staged = stage_selected_sources(state, role, operands, source_selections);
+    auto staged = stage_selected_sources(state, role, source_selections);
     if (!staged)
         return Result<Lit>::failure(staged.error());
     auto registered =
@@ -1206,7 +1206,9 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
 
 [[nodiscard]] Result<Lit> stage_closure_particle(EffectState& state,
                                                  const std::string& resource_key,
-                                                 const DecodedParticle& particle) {
+                                                 const DecodedParticle& particle,
+                                                 const Lit& axis_tables, const Lit& emitter_tables,
+                                                 const Lit& placements) {
     const std::string digest = codec::sha1_hex(std::span<const std::byte>(particle.bytes));
     std::vector<Lit> textures;
     const Lit& texture_records = particle.compiled.textures;
@@ -1241,19 +1243,12 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
                                     {"alphaUsage", *lit_get(*texture, "alphaUsage")}}));
         }
     }
-    auto tables = read_configured_emitter_tables(state);
-    if (!tables)
-        return Result<Lit>::failure(tables.error());
-    auto placements = read_emitter_placements(state);
-    if (!placements)
-        return Result<Lit>::failure(placements.error());
     Lit payload = rec({{"emitters", particle.compiled.emitters},
                        {"textures", literal_array(std::move(textures))},
-                       {"placements", placements.value()},
-                       {"axisTables", tables.value().first},
-                       {"emitterTables", tables.value().second}});
-    const std::string particle_identity =
-        codec::sha1_hex(std::span<const std::byte>(particle.bytes));
+                       {"placements", placements},
+                       {"axisTables", axis_tables},
+                       {"emitterTables", emitter_tables}});
+    const std::string& particle_identity = digest;
     auto added = state.add_resource(resource_key, "particle", particle_identity, payload,
                                     state.operation.resources.directory + "effect/content/" +
                                         particle_identity + state.operation.resources.suffix);
@@ -1271,6 +1266,8 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
         if (const auto resource = lit_string(lit_get(instruction, "resource")))
             resource_keys.insert(*resource);
     }
+    std::optional<std::pair<Lit, Lit>> emitter_tables;
+    std::optional<Lit> emitter_placements;
     for (const std::string& resource_key : resource_keys) {
         const auto found = state.decoded_particles.find(resource_key);
         const DecodedParticle* particle =
@@ -1292,7 +1289,18 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
                 return Result<std::monostate>::failure(loaded.error());
             particle = loaded.value();
         }
-        auto staged = stage_closure_particle(state, resource_key, *particle);
+        if (!emitter_tables) {
+            auto tables = read_configured_emitter_tables(state);
+            if (!tables)
+                return Result<std::monostate>::failure(tables.error());
+            auto placements = read_emitter_placements(state);
+            if (!placements)
+                return Result<std::monostate>::failure(placements.error());
+            emitter_placements = placements.value();
+            emitter_tables = tables.value();
+        }
+        auto staged = stage_closure_particle(state, resource_key, *particle, emitter_tables->first,
+                                             emitter_tables->second, *emitter_placements);
         if (!staged)
             return Result<std::monostate>::failure(staged.error());
     }

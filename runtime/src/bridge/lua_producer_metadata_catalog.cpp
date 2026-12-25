@@ -18,14 +18,10 @@ void push_g2d_catalog_resources_metadata(lua_State* state,
         const producer::G2dCatalogResourceEntryResult& entry = result.resources[index];
         lua_createtable(state, 0, 6);
         const int entry_table = lua_gettop(state);
-        lua_pushlstring(state, entry.key.data(), entry.key.size());
-        lua_setfield(state, entry_table, "key");
-        lua_pushlstring(state, entry.kind.data(), entry.kind.size());
-        lua_setfield(state, entry_table, "kind");
-        lua_pushlstring(state, entry.content_identity.data(), entry.content_identity.size());
-        lua_setfield(state, entry_table, "contentIdentity");
-        lua_pushlstring(state, entry.format.data(), entry.format.size());
-        lua_setfield(state, entry_table, "format");
+        set_field(state, entry_table, "key", entry.key);
+        set_field(state, entry_table, "kind", entry.kind);
+        set_field(state, entry_table, "contentIdentity", entry.content_identity);
+        set_field(state, entry_table, "format", entry.format);
         push_literal_value(state, entry.geometry);
         lua_setfield(state, entry_table, "geometry");
         push_literal_value(state, entry.payload);

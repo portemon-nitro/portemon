@@ -11,34 +11,26 @@ namespace portemon::runtime::bridge::lua_producer_detail {
 void push_raster_compose_metadata(lua_State* state, const producer::RasterComposeResult& compose) {
     lua_createtable(state, 0, 3);
     const int result = lua_gettop(state);
-    push_string_field(state, result, "path", compose.path);
-    lua_pushinteger(state, static_cast<lua_Integer>(compose.width));
-    lua_setfield(state, result, "width");
-    lua_pushinteger(state, static_cast<lua_Integer>(compose.height));
-    lua_setfield(state, result, "height");
+    set_field(state, result, "path", compose.path);
+    set_field(state, result, "width", static_cast<std::int64_t>(compose.width));
+    set_field(state, result, "height", static_cast<std::int64_t>(compose.height));
     return;
 }
 
 void push_raster_pack_metadata(lua_State* state, const producer::RasterPackResult& pack) {
     lua_createtable(state, 0, 4);
     const int result = lua_gettop(state);
-    push_string_field(state, result, "path", pack.path);
-    lua_pushinteger(state, static_cast<lua_Integer>(pack.width));
-    lua_setfield(state, result, "width");
-    lua_pushinteger(state, static_cast<lua_Integer>(pack.height));
-    lua_setfield(state, result, "height");
+    set_field(state, result, "path", pack.path);
+    set_field(state, result, "width", static_cast<std::int64_t>(pack.width));
+    set_field(state, result, "height", static_cast<std::int64_t>(pack.height));
     lua_createtable(state, lua_array_length(pack.frames.size()), 0);
     for (std::size_t index = 0; index < pack.frames.size(); ++index) {
         const auto& frame = pack.frames[index];
         lua_createtable(state, 0, 4);
-        lua_pushinteger(state, static_cast<lua_Integer>(frame.x));
-        lua_setfield(state, -2, "x");
-        lua_pushinteger(state, static_cast<lua_Integer>(frame.y));
-        lua_setfield(state, -2, "y");
-        lua_pushinteger(state, static_cast<lua_Integer>(frame.width));
-        lua_setfield(state, -2, "width");
-        lua_pushinteger(state, static_cast<lua_Integer>(frame.height));
-        lua_setfield(state, -2, "height");
+        set_field(state, -1, "x", static_cast<std::int64_t>(frame.x));
+        set_field(state, -1, "y", static_cast<std::int64_t>(frame.y));
+        set_field(state, -1, "width", static_cast<std::int64_t>(frame.width));
+        set_field(state, -1, "height", static_cast<std::int64_t>(frame.height));
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "frames");
@@ -51,34 +43,26 @@ void push_raster_metrics_metadata(lua_State* state, const producer::RasterMetric
     lua_createtable(state, lua_array_length(metrics.image_sizes.size()), 0);
     for (std::size_t index = 0; index < metrics.image_sizes.size(); ++index) {
         lua_createtable(state, 0, 2);
-        lua_pushinteger(state, static_cast<lua_Integer>(metrics.image_sizes[index].width));
-        lua_setfield(state, -2, "width");
-        lua_pushinteger(state, static_cast<lua_Integer>(metrics.image_sizes[index].height));
-        lua_setfield(state, -2, "height");
+        set_field(state, -1, "width", static_cast<std::int64_t>(metrics.image_sizes[index].width));
+        set_field(state, -1, "height",
+                  static_cast<std::int64_t>(metrics.image_sizes[index].height));
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "imageSizes");
     if (metrics.opaque_bounds) {
         lua_createtable(state, 0, 4);
-        lua_pushinteger(state, static_cast<lua_Integer>(metrics.opaque_bounds->x));
-        lua_setfield(state, -2, "x");
-        lua_pushinteger(state, static_cast<lua_Integer>(metrics.opaque_bounds->y));
-        lua_setfield(state, -2, "y");
-        lua_pushinteger(state, static_cast<lua_Integer>(metrics.opaque_bounds->width));
-        lua_setfield(state, -2, "width");
-        lua_pushinteger(state, static_cast<lua_Integer>(metrics.opaque_bounds->height));
-        lua_setfield(state, -2, "height");
+        set_field(state, -1, "x", static_cast<std::int64_t>(metrics.opaque_bounds->x));
+        set_field(state, -1, "y", static_cast<std::int64_t>(metrics.opaque_bounds->y));
+        set_field(state, -1, "width", static_cast<std::int64_t>(metrics.opaque_bounds->width));
+        set_field(state, -1, "height", static_cast<std::int64_t>(metrics.opaque_bounds->height));
         lua_setfield(state, result, "opaqueBounds");
     }
     lua_createtable(state, lua_array_length(metrics.bottom_edge_colors.size()), 0);
     for (std::size_t index = 0; index < metrics.bottom_edge_colors.size(); ++index) {
         lua_createtable(state, 0, 3);
-        lua_pushinteger(state, static_cast<lua_Integer>(metrics.bottom_edge_colors[index].r));
-        lua_setfield(state, -2, "r");
-        lua_pushinteger(state, static_cast<lua_Integer>(metrics.bottom_edge_colors[index].g));
-        lua_setfield(state, -2, "g");
-        lua_pushinteger(state, static_cast<lua_Integer>(metrics.bottom_edge_colors[index].b));
-        lua_setfield(state, -2, "b");
+        set_field(state, -1, "r", static_cast<std::int64_t>(metrics.bottom_edge_colors[index].r));
+        set_field(state, -1, "g", static_cast<std::int64_t>(metrics.bottom_edge_colors[index].g));
+        set_field(state, -1, "b", static_cast<std::int64_t>(metrics.bottom_edge_colors[index].b));
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "bottomEdgeColors");
@@ -93,23 +77,17 @@ void push_raster_indexed_highlights_metadata(
     for (std::size_t index = 0; index < highlights.highlights.size(); ++index) {
         const auto& highlight = highlights.highlights[index];
         lua_createtable(state, 0, 5);
-        lua_pushinteger(state, static_cast<lua_Integer>(highlight.x));
-        lua_setfield(state, -2, "x");
-        lua_pushinteger(state, static_cast<lua_Integer>(highlight.y));
-        lua_setfield(state, -2, "y");
-        lua_pushinteger(state, static_cast<lua_Integer>(highlight.width));
-        lua_setfield(state, -2, "width");
-        lua_pushinteger(state, static_cast<lua_Integer>(highlight.height));
-        lua_setfield(state, -2, "height");
+        set_field(state, -1, "x", static_cast<std::int64_t>(highlight.x));
+        set_field(state, -1, "y", static_cast<std::int64_t>(highlight.y));
+        set_field(state, -1, "width", static_cast<std::int64_t>(highlight.width));
+        set_field(state, -1, "height", static_cast<std::int64_t>(highlight.height));
         lua_createtable(state, lua_array_length(highlight.frames.size()), 0);
         for (std::size_t frame_index = 0; frame_index < highlight.frames.size(); ++frame_index) {
             const auto& frame = highlight.frames[frame_index];
             lua_createtable(state, 0, 3);
-            push_string_field(state, -1, "path", frame.path);
-            lua_pushinteger(state, static_cast<lua_Integer>(frame.width));
-            lua_setfield(state, -2, "width");
-            lua_pushinteger(state, static_cast<lua_Integer>(frame.height));
-            lua_setfield(state, -2, "height");
+            set_field(state, -1, "path", frame.path);
+            set_field(state, -1, "width", static_cast<std::int64_t>(frame.width));
+            set_field(state, -1, "height", static_cast<std::int64_t>(frame.height));
             lua_rawseti(state, -2, lua_array_index(frame_index));
         }
         lua_setfield(state, -2, "frames");
@@ -120,14 +98,10 @@ void push_raster_indexed_highlights_metadata(
     for (std::size_t index = 0; index < highlights.hit_masks.size(); ++index) {
         const auto& mask = highlights.hit_masks[index];
         lua_createtable(state, 0, 5);
-        lua_pushinteger(state, static_cast<lua_Integer>(mask.x));
-        lua_setfield(state, -2, "x");
-        lua_pushinteger(state, static_cast<lua_Integer>(mask.y));
-        lua_setfield(state, -2, "y");
-        lua_pushinteger(state, static_cast<lua_Integer>(mask.width));
-        lua_setfield(state, -2, "width");
-        lua_pushinteger(state, static_cast<lua_Integer>(mask.height));
-        lua_setfield(state, -2, "height");
+        set_field(state, -1, "x", static_cast<std::int64_t>(mask.x));
+        set_field(state, -1, "y", static_cast<std::int64_t>(mask.y));
+        set_field(state, -1, "width", static_cast<std::int64_t>(mask.width));
+        set_field(state, -1, "height", static_cast<std::int64_t>(mask.height));
         lua_createtable(state, lua_array_length(mask.rows.size()), 0);
         for (std::size_t row_index = 0; row_index < mask.rows.size(); ++row_index) {
             lua_pushlstring(state, mask.rows[row_index].data(), mask.rows[row_index].size());

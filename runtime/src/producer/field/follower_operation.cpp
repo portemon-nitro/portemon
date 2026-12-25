@@ -283,7 +283,7 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
             queue.push_back(interaction_id);
     };
     for (std::uint32_t section_id = 0U; section_id < operation.map_section_count; ++section_id) {
-        const std::vector<std::byte>& member = members.rules[section_id + 1U];
+        const std::span<const std::byte> member = members.rules[section_id + 1U];
         if (member.size() !=
             static_cast<std::size_t>(operation.section_rule_count) * operation.rule_size)
             return fail("section follower-interaction rules have an unexpected size");
@@ -384,7 +384,7 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
         if (bank_id >= members.messages.size())
             return Result<const std::vector<std::string>*>::failure(
                 invalid("follower-interaction name bank is missing"));
-        const std::vector<std::byte>& member = members.messages[bank_id];
+        const std::span<const std::byte> member = members.messages[bank_id];
         std::vector<messages::Glyph> glyphs;
         glyphs.reserve(operation.glyphs.size());
         for (const FieldMessageGlyph& glyph : operation.glyphs)
@@ -466,43 +466,40 @@ assemble_from_context(const FollowerInteractionsOperation& operation,
     if (context.source_owner == nullptr)
         return Result<FollowerInteractionsCatalogResult>::failure(
             invalid("follower-interactions catalog requires a verified ROM"));
-    const auto resolve_archive =
-        [&context](const ItemsArchiveSource& source) -> Result<storage::ImmutableBuffer> {
-        if (source.literal)
-            return Result<storage::ImmutableBuffer>::success(source.bytes);
-        auto buffer = rom::read_file(context.source_owner, source.path, context.accounting);
-        if (!buffer)
-            return Result<storage::ImmutableBuffer>::failure(buffer.error());
-        return buffer;
-    };
-    auto rules_buffer = resolve_archive(operation.rules);
-    auto programs_buffer = resolve_archive(operation.programs);
-    auto motions_buffer = resolve_archive(operation.motions);
-    auto species_buffer = resolve_archive(operation.species_classes);
-    auto messages_buffer = resolve_archive(operation.messages);
-    if (!rules_buffer || !programs_buffer || !motions_buffer || !species_buffer || !messages_buffer)
-        return Result<FollowerInteractionsCatalogResult>::failure(
-            invalid("follower-interactions source is missing"));
-    auto rules_members = parse_narc_members(rules_buffer.value()->bytes());
-    auto program_members = parse_narc_members(programs_buffer.value()->bytes());
-    auto motion_members = parse_narc_members(motions_buffer.value()->bytes());
-    auto species_members = parse_narc_members(species_buffer.value()->bytes());
-    auto message_members = parse_narc_members(messages_buffer.value()->bytes());
-    if (!rules_members || !program_members || !motion_members || !species_members ||
-        !message_members)
-        return Result<FollowerInteractionsCatalogResult>::failure(
-            invalid("follower-interactions archive is malformed"));
-    follower::MemberLists members{
-        std::span<const std::vector<std::byte>>(rules_members.value().data(),
-                                                rules_members.value().size()),
-        std::span<const std::vector<std::byte>>(program_members.value().data(),
-                                                program_members.value().size()),
-        std::span<const std::vector<std::byte>>(motion_members.value().data(),
-                                                motion_members.value().size()),
-        std::span<const std::vector<std::byte>>(species_members.value().data(),
-                                                species_members.value().size()),
-        std::span<const std::vector<std::byte>>(message_members.value().data(),
-                                                message_members.value().size())};
+    // ROM archives are read as zero-copy member views over the pinned
+    // cartridge; literal archives (tests) keep their parsed copies alive
+    // in `owned` for the duration of the assembly.
+    std::array<std::vector<std::vector<std::byte>>, 5> owned;
+    std::array<std::vector<std::span<const std::byte>>, 5> views;
+    const std::array<const ItemsArchiveSource*, 5> sources{
+        &operation.rules, &operation.programs, &operation.motions, &operation.species_classes,
+        &operation.messages};
+    for (std::size_t index = 0; index < sources.size(); ++index) {
+        const ItemsArchiveSource& source = *sources[index];
+        if (source.literal) {
+            auto parsed = parse_narc_members(source.bytes->bytes());
+            if (!parsed)
+                return Result<FollowerInteractionsCatalogResult>::failure(
+                    invalid("follower-interactions archive is malformed"));
+            owned[index] = std::move(parsed).value();
+            views[index].reserve(owned[index].size());
+            for (const std::vector<std::byte>& member : owned[index])
+                views[index].push_back(std::span<const std::byte>(member));
+            continue;
+        }
+        auto directory = rom::inspect_narc(context.source_owner, source.path);
+        if (!directory)
+            return Result<FollowerInteractionsCatalogResult>::failure(directory.error());
+        views[index].reserve(directory.value()->members.size());
+        for (std::uint32_t member_id = 0; member_id < directory.value()->members.size();
+             ++member_id) {
+            auto view = narc_member_view(context.source_owner, source.path, member_id);
+            if (!view)
+                return Result<FollowerInteractionsCatalogResult>::failure(view.error());
+            views[index].push_back(view.value());
+        }
+    }
+    follower::MemberLists members{views[0], views[1], views[2], views[3], views[4]};
     return follower::assemble_catalog(operation, members);
 }
 

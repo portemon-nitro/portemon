@@ -80,11 +80,11 @@ struct MotionRecord final {
                                                               std::uint32_t expected_size);
 
 struct MemberLists final {
-    std::span<const std::vector<std::byte>> rules;
-    std::span<const std::vector<std::byte>> programs;
-    std::span<const std::vector<std::byte>> motions;
-    std::span<const std::vector<std::byte>> species_classes;
-    std::span<const std::vector<std::byte>> messages;
+    std::span<const std::span<const std::byte>> rules;
+    std::span<const std::span<const std::byte>> programs;
+    std::span<const std::span<const std::byte>> motions;
+    std::span<const std::span<const std::byte>> species_classes;
+    std::span<const std::span<const std::byte>> messages;
 };
 
 [[nodiscard]] Result<FollowerInteractionsCatalogResult>

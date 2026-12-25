@@ -12,25 +12,24 @@ bool valid_items_configuration(const ItemsOperation& configuration) {
     const bool icons_valid =
         configuration.item_icons.has_value() == !configuration.icon_graphics.empty() &&
         (!configuration.item_icons ||
-         (archive_valid(*configuration.item_icons) && configuration.icon_graphics.size() == 537U &&
-          configuration.index.path == "data/generated/item/index.lua" &&
-          configuration.icon_manifest.path == "data/generated/item/icons.lua" &&
-          configuration.icons.path == "assets/generated/item/icons.g4im" &&
-          configuration.marker.path == "data/generated/item/complete")) &&
+         (archive_valid(*configuration.item_icons) &&
+          valid_generated_file_path(configuration.index.path) &&
+          valid_generated_file_path(configuration.icon_manifest.path) &&
+          valid_generated_file_path(configuration.icons.path) &&
+          valid_generated_file_path(configuration.marker.path))) &&
         (configuration.item_icons.has_value() ||
          (configuration.index.path.empty() && configuration.icon_manifest.path.empty() &&
           configuration.icons.path.empty() && configuration.marker.path.empty()));
     return archive_valid(configuration.item_data) && archive_valid(configuration.messages) &&
-           icons_valid &&
-           (configuration.version_id == "heartgold" || configuration.version_id == "soulsilver") &&
-           !configuration.language.empty() && !configuration.item_keys.empty() &&
-           !configuration.type_keys.empty() && configuration.pocket_keys.size() == 8U &&
-           configuration.machine_moves.size() == 100U && !configuration.held_bindings.empty() &&
-           configuration.pocket_specs.size() == 8U && configuration.data_members.size() == 537U &&
-           configuration.item_data_size > 0U && !configuration.glyphs.empty() &&
-           !configuration.text_controls.empty() && !configuration.provenance_repo.empty() &&
-           configuration.catalog.path == "data/generated/item/catalog.lua" &&
-           configuration.provenance.path == "data/generated/item/provenance.lua";
+           icons_valid && !configuration.version_id.empty() && !configuration.language.empty() &&
+           !configuration.item_keys.empty() && !configuration.type_keys.empty() &&
+           !configuration.pocket_keys.empty() && !configuration.machine_moves.empty() &&
+           !configuration.held_bindings.empty() && !configuration.pocket_specs.empty() &&
+           !configuration.data_members.empty() && configuration.item_data_size > 0U &&
+           !configuration.glyphs.empty() && !configuration.text_controls.empty() &&
+           !configuration.provenance_repo.empty() &&
+           valid_generated_file_path(configuration.catalog.path) &&
+           valid_generated_file_path(configuration.provenance.path);
 }
 
 bool valid_pokemon_care_configuration(const PokemonCareOperation& configuration) {
@@ -51,7 +50,7 @@ bool valid_pokemon_care_configuration(const PokemonCareOperation& configuration)
            !configuration.species_keys.empty() && !configuration.move_keys.empty() &&
            !configuration.item_keys.empty() && !configuration.form_members.empty() &&
            !configuration.glyphs.empty() && !configuration.text_controls.empty() &&
-           configuration.catalog.path == "data/generated/pokemon-care/catalog.lua";
+           valid_generated_file_path(configuration.catalog.path);
 }
 
 } // namespace portemon::runtime::producer::operation_detail

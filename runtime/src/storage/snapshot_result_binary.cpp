@@ -1383,26 +1383,19 @@ void fields(auto& visit, Is<producer::MonLayoutIconSelection> auto& aggregate) {
     visit(selector), visit(naix), visit(palette);
 }
 void fields(auto& visit, Is<producer::MonLayoutOperation> auto& aggregate) {
-    auto& [source_paths, version_id, config, icons, portraits, marker, source_index, icon_pages,
-           portrait_pages] = aggregate;
+    auto& [source_paths, version_id, config, icons, portraits, marker] = aggregate;
     visit(source_paths), visit(version_id), visit(config), visit(icons);
-    visit(portraits), visit(marker), visit(source_index), visit(icon_pages);
-    visit(portrait_pages);
+    visit(portraits), visit(marker);
 }
 void fields(auto& visit, Is<producer::MonLayoutPagePlan> auto& aggregate) {
-    auto& [page_id, width, height, cell, portraits, combos, representatives] = aggregate;
+    auto& [page_id, width, height, cell, portraits, combos] = aggregate;
     visit(page_id), visit(width), visit(height), visit(cell);
-    visit(portraits), visit(combos), visit(representatives);
+    visit(portraits), visit(combos);
 }
 void fields(auto& visit, Is<producer::MonLayoutPagePlan::Combo> auto& aggregate) {
     auto& [naix, palette, other, character_member_id, palette_member_id, selectors] = aggregate;
     visit(naix), visit(palette), visit(other), visit(character_member_id);
     visit(palette_member_id), visit(selectors);
-}
-void fields(auto& visit, Is<producer::MonLayoutPagePlan::Representative> auto& aggregate) {
-    auto& [selector, x, y, width, height] = aggregate;
-    visit(selector), visit(x), visit(y), visit(width);
-    visit(height);
 }
 void fields(auto& visit, Is<producer::MonLayoutPortraitSelection> auto& aggregate) {
     auto& [selector, species_id, form, facing, gender, shiny, probe_other, probe_member_id, other,
@@ -1419,8 +1412,8 @@ void fields(auto& visit, Is<producer::MonLayoutResult> auto& aggregate) {
     visit(portrait_page_markers);
 }
 void fields(auto& visit, Is<producer::MonPagePackOperation> auto& aggregate) {
-    auto& [portraits, images, indices, palettes] = aggregate;
-    visit(portraits), visit(images), visit(indices), visit(palettes);
+    auto& [portraits, archive_paths, images, indices, palettes] = aggregate;
+    visit(portraits), visit(archive_paths), visit(images), visit(indices), visit(palettes);
 }
 void fields(auto& visit, Is<producer::MonPagePackResult> auto& aggregate) {
     auto& [page_id, width, height, portraits, palette_count] = aggregate;

@@ -37,12 +37,11 @@ LiteralValue literal_record(FieldList fields) {
     return LiteralValue{LiteralValue::TableOwner(std::move(table))};
 }
 
-Result<std::string> resolve_species(std::uint32_t member_id, std::uint32_t species_id,
+Result<std::string> resolve_species(std::uint32_t /*member_id*/, std::uint32_t species_id,
                                     const std::map<std::uint32_t, std::string>& species) {
     const auto found = species.find(species_id);
     if (found == species.end() || species_id == 0U)
         return Result<std::string>::failure(invalid("encounter member carries an unknown species"));
-    (void)member_id;
     return Result<std::string>::success(found->second);
 }
 

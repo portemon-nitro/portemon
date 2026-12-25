@@ -21,12 +21,13 @@ local function requireSources()
 end
 
 -- Production of the summary family lives in the native producer; the
--- surviving Lua staging owner is the recipes-support MonCacheWriter,
--- whose marker-last stageSummary step is the entrypoint this suite names.
+-- surviving Lua owner is the recipes-support MonCacheWriter index and
+-- marker builder the summary finalize consumes.
 local function requireStagingOwner()
   local ok, writer = pcall(require, "romdump.src.build.recipes.support.MonCacheWriter")
   Assert.isTrue(ok, "the summary staging owner is missing: the family has no marker-last staging step")
-  Assert.equal(type(writer.stageSummary), "function", "the summary staging owner exposes its stageSummary entrypoint")
+  Assert.equal(type(writer.buildIndex), "function", "the summary index owner exposes buildIndex")
+  Assert.equal(type(writer.summaryMarker), "function", "the summary index owner exposes summaryMarker")
   return writer
 end
 

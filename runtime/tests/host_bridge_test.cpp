@@ -45,6 +45,21 @@ using producer::IoCompletion;
 using producer::IoToken;
 using storage::ImmutableBuffer;
 
+// Fails the check when the completion is absent or has the wrong
+// alternative, returning the typed completion for guarded use (null
+// when the check failed, so callers keep their existing guard shape).
+template <typename T> const T* require_completion(const std::optional<IoCompletion>& completion) {
+    const T* typed = completion ? std::get_if<T>(&*completion) : nullptr;
+    PORTEMON_CHECK(typed != nullptr);
+    return typed;
+}
+
+template <typename T> T* require_completion(std::optional<IoCompletion>& completion) {
+    T* typed = completion ? std::get_if<T>(&*completion) : nullptr;
+    PORTEMON_CHECK(typed != nullptr);
+    return typed;
+}
+
 bool load_result(lua_State* state, const char* source) {
     return luaL_loadstring(state, source) == 0 && lua_pcall(state, 0, 1, 0) == 0;
 }
@@ -407,8 +422,8 @@ void host_bridge_tests() {
     PORTEMON_CHECK(icon_token_submitted);
     auto icon = icon_token_submitted ? completions.wait(*host, icon_token) : std::nullopt;
     PORTEMON_CHECK(icon.has_value());
-    if (icon && std::holds_alternative<producer::EncodeIconPngCompletion>(*icon)) {
-        const auto& encoded = std::get<producer::EncodeIconPngCompletion>(*icon).result;
+    if (const auto* typed = require_completion<producer::EncodeIconPngCompletion>(icon)) {
+        const auto& encoded = typed->result;
         PORTEMON_CHECK(encoded);
         if (encoded) {
             constexpr std::array<std::byte, 8> png_signature{
@@ -429,8 +444,8 @@ void host_bridge_tests() {
     PORTEMON_CHECK(open_token_submitted);
     auto opened = open_token_submitted ? completions.wait(*host, open_token) : std::nullopt;
     PORTEMON_CHECK(opened.has_value());
-    if (opened && std::holds_alternative<producer::OpenReadCompletion>(*opened)) {
-        const auto& result = std::get<producer::OpenReadCompletion>(*opened).result;
+    if (const auto* typed = require_completion<producer::OpenReadCompletion>(opened)) {
+        const auto& result = typed->result;
         PORTEMON_CHECK(result);
         if (result) {
             const auto lease = result.value();
@@ -442,8 +457,9 @@ void host_bridge_tests() {
             auto range =
                 range_token_submitted ? completions.wait(*host, range_token) : std::nullopt;
             PORTEMON_CHECK(range.has_value());
-            if (range && std::holds_alternative<producer::ReadRangeCompletion>(*range)) {
-                const auto& bytes = std::get<producer::ReadRangeCompletion>(*range).result;
+            if (const auto* typed_range =
+                    require_completion<producer::ReadRangeCompletion>(range)) {
+                const auto& bytes = typed_range->result;
                 PORTEMON_CHECK(bytes);
                 if (bytes) {
                     const std::string_view wanted("bcd");
@@ -466,10 +482,9 @@ void host_bridge_tests() {
                 auto filled =
                     fill_token_submitted ? completions.wait(*host, fill_token) : std::nullopt;
                 PORTEMON_CHECK(filled.has_value());
-                if (filled &&
-                    std::holds_alternative<producer::ReadIntoBuilderCompletion>(*filled)) {
-                    auto& result_builder =
-                        std::get<producer::ReadIntoBuilderCompletion>(*filled).result;
+                if (auto* typed_filled =
+                        require_completion<producer::ReadIntoBuilderCompletion>(filled)) {
+                    auto& result_builder = typed_filled->result;
                     PORTEMON_CHECK(result_builder);
                     if (result_builder) {
                         auto view = result_builder.value().writable_range(1, 3);
@@ -498,8 +513,8 @@ void host_bridge_tests() {
     auto traversal =
         traversal_token_submitted ? completions.wait(*host, traversal_token) : std::nullopt;
     PORTEMON_CHECK(traversal.has_value());
-    if (traversal && std::holds_alternative<producer::ReadOwnedCompletion>(*traversal)) {
-        PORTEMON_CHECK(!std::get<producer::ReadOwnedCompletion>(*traversal).result);
+    if (const auto* typed = require_completion<producer::ReadOwnedCompletion>(traversal)) {
+        PORTEMON_CHECK(!typed->result);
     }
 
 #if !defined(_WIN32)
@@ -517,8 +532,8 @@ void host_bridge_tests() {
         auto symlink =
             symlink_token_submitted ? completions.wait(*host, symlink_token) : std::nullopt;
         PORTEMON_CHECK(symlink.has_value());
-        if (symlink && std::holds_alternative<producer::ReadOwnedCompletion>(*symlink)) {
-            PORTEMON_CHECK(!std::get<producer::ReadOwnedCompletion>(*symlink).result);
+        if (const auto* typed = require_completion<producer::ReadOwnedCompletion>(symlink)) {
+            PORTEMON_CHECK(!typed->result);
         }
     }
 #endif
@@ -548,8 +563,8 @@ void host_bridge_tests() {
     PORTEMON_CHECK(signal->wait_for_chunk(2));
     auto write_result = write_token_submitted ? completions.wait(*host, write_token) : std::nullopt;
     PORTEMON_CHECK(write_result.has_value());
-    if (write_result && std::holds_alternative<producer::WriteOwnedCompletion>(*write_result)) {
-        PORTEMON_CHECK(std::get<producer::WriteOwnedCompletion>(*write_result).result);
+    if (const auto* typed = require_completion<producer::WriteOwnedCompletion>(write_result)) {
+        PORTEMON_CHECK(typed->result);
     }
 
     auto cancel_signal = std::make_shared<StreamSignal>();
@@ -566,8 +581,8 @@ void host_bridge_tests() {
     }
     auto cancelled = cancel_token_submitted ? completions.wait(*host, cancel_token) : std::nullopt;
     PORTEMON_CHECK(cancelled.has_value());
-    if (cancelled && std::holds_alternative<producer::WriteOwnedCompletion>(*cancelled)) {
-        PORTEMON_CHECK(!std::get<producer::WriteOwnedCompletion>(*cancelled).result);
+    if (const auto* typed = require_completion<producer::WriteOwnedCompletion>(cancelled)) {
+        PORTEMON_CHECK(!typed->result);
     }
     PORTEMON_CHECK(!std::filesystem::exists(root / "cancel.stage"));
 
@@ -583,8 +598,8 @@ void host_bridge_tests() {
     PORTEMON_CHECK(orphan_token_submitted);
     auto orphan = orphan_token_submitted ? completions.wait(*host, orphan_token) : std::nullopt;
     PORTEMON_CHECK(orphan.has_value());
-    if (orphan && std::holds_alternative<producer::WriteOwnedCompletion>(*orphan)) {
-        PORTEMON_CHECK(std::get<producer::WriteOwnedCompletion>(*orphan).result);
+    if (const auto* typed = require_completion<producer::WriteOwnedCompletion>(orphan)) {
+        PORTEMON_CHECK(typed->result);
     }
     {
         std::ifstream fresh(root / "orphan.stage", std::ios::binary);
@@ -619,9 +634,8 @@ void host_bridge_tests() {
     auto snapshot_rotated =
         snapshot_rotate ? completions.wait(*host, snapshot_rotate_token) : std::nullopt;
     PORTEMON_CHECK(snapshot_rotated.has_value());
-    if (snapshot_rotated &&
-        std::holds_alternative<producer::RotateOwnedCompletion>(*snapshot_rotated)) {
-        PORTEMON_CHECK(std::get<producer::RotateOwnedCompletion>(*snapshot_rotated).result);
+    if (const auto* typed = require_completion<producer::RotateOwnedCompletion>(snapshot_rotated)) {
+        PORTEMON_CHECK(typed->result);
     }
     {
         std::ifstream canonical(root / "cache.zip", std::ios::binary);
@@ -650,8 +664,8 @@ void host_bridge_tests() {
     PORTEMON_CHECK(rotate_token_submitted);
     auto rotated = rotate_token_submitted ? completions.wait(*host, rotate_token) : std::nullopt;
     PORTEMON_CHECK(rotated.has_value());
-    if (rotated && std::holds_alternative<producer::RotateOwnedCompletion>(*rotated)) {
-        PORTEMON_CHECK(std::get<producer::RotateOwnedCompletion>(*rotated).result);
+    if (const auto* typed = require_completion<producer::RotateOwnedCompletion>(rotated)) {
+        PORTEMON_CHECK(typed->result);
     }
     permit.revoke();
     const auto rejected_token = host->next_token();
@@ -664,8 +678,8 @@ void host_bridge_tests() {
     auto rejected =
         rejected_token_submitted ? completions.wait(*host, rejected_token) : std::nullopt;
     PORTEMON_CHECK(rejected.has_value());
-    if (rejected && std::holds_alternative<producer::RotateOwnedCompletion>(*rejected)) {
-        PORTEMON_CHECK(!std::get<producer::RotateOwnedCompletion>(*rejected).result);
+    if (const auto* typed = require_completion<producer::RotateOwnedCompletion>(rejected)) {
+        PORTEMON_CHECK(!typed->result);
     }
 
     auto close_signal = std::make_shared<StreamSignal>();
@@ -686,8 +700,8 @@ void host_bridge_tests() {
     }
     auto drained = close_write ? completions.wait(*host, close_write_token) : std::nullopt;
     PORTEMON_CHECK(drained.has_value());
-    if (drained && std::holds_alternative<producer::WriteOwnedCompletion>(*drained)) {
-        PORTEMON_CHECK(std::get<producer::WriteOwnedCompletion>(*drained).result);
+    if (const auto* typed = require_completion<producer::WriteOwnedCompletion>(drained)) {
+        PORTEMON_CHECK(typed->result);
     }
     std::filesystem::remove_all(root, file_error);
 }
@@ -699,8 +713,13 @@ extern "C" LOVE_EXPORT int portemon_runtime_host_tests() {
     failures = 0;
     try {
         host_bridge_tests();
+    } catch (const std::exception& error) {
+        ++failures;
+        std::cerr << "host tests: exception: " << error.what() << '\n';
     } catch (...) {
         ++failures;
+        std::cerr << "host tests: unknown exception\n";
     }
+    std::cerr << "host tests: " << failures << " failed check(s)\n";
     return failures == 0 ? 0 : 1;
 }

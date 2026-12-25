@@ -1254,10 +1254,63 @@ Result<std::monostate> validate_field_cell_result(const FieldCellResult& cell) {
     return Result<std::monostate>::success();
 }
 
-Result<std::monostate>
-validate_operation_result_paths(const OperationResult& result,
-                                const std::vector<std::string>& output_paths) {
-    if (std::holds_alternative<BundleDefinitionResult>(result)) {
+template <typename T> inline constexpr bool always_false_v = false;
+
+// Overload-set dispatch over the closed result variant: a result
+// alternative without an overload below is a compile error, not a
+// silent fallthrough. Alternatives with no path contract succeed,
+// matching the previous field-cell fallthrough for non-cell results.
+struct ResultPathValidator final {
+    const OperationResult& result;
+    const std::vector<std::string>& output_paths;
+
+    template <typename T> Result<std::monostate> operator()(const T&) const {
+        static_assert(always_false_v<T>, "result alternative needs a path validator");
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const std::monostate&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const SourceInventory&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const FieldCellResult&) const {
+        return validate_field_cell_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const AudioCatalogResult&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const MonCatalogResult&) const {
+        return validate_mon_catalog_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const MonLayoutResult&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const MonIconVisualResult&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const MonPortraitVisualResult&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const MonIndexedPortraitResult&) const {
+        return validate_mon_indexed_portrait_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const MonFootprintAtlasResult&) const {
+        return validate_mon_footprint_atlas_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const MonPagePackResult&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const AudioSummaryResult&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const ScriptMemberResult&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const ScriptSummaryResult&) const {
+        return validate_script_summary_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const BundleDefinitionResult&) const {
         if (output_paths.empty())
             return Result<std::monostate>::failure(
                 invalid("bundle definition output paths are invalid"));
@@ -1269,129 +1322,166 @@ validate_operation_result_paths(const OperationResult& result,
         }
         return Result<std::monostate>::success();
     }
-    if (std::holds_alternative<MonCatalogResult>(result)) {
-        return validate_mon_catalog_result_paths(result, output_paths);
+    Result<std::monostate> operator()(const RasterComposeResult&) const {
+        return validate_raster_compose_result_paths(result, output_paths);
     }
-    if (std::holds_alternative<ScriptSummaryResult>(result)) {
-        return validate_script_summary_result_paths(result, output_paths);
+    Result<std::monostate> operator()(const RasterMetricsResult&) const {
+        return validate_raster_metrics_result_paths(result, output_paths);
     }
-    if (std::holds_alternative<G2dArchiveScanResult>(result)) {
-        return validate_g2d_archive_scan_result_paths(result, output_paths);
-    }
-    if (std::get_if<G2dCellBankResult>(&result) != nullptr) {
-        return validate_g2d_cell_bank_result_paths(result, output_paths);
-    }
-    if (std::get_if<G2dCellResult>(&result) != nullptr) {
+    Result<std::monostate> operator()(const G2dCellResult&) const {
         return validate_g2d_cell_result_paths(result, output_paths);
     }
-    if (std::get_if<G2dTilesResult>(&result) != nullptr) {
+    Result<std::monostate> operator()(const G2dCellBankResult&) const {
+        return validate_g2d_cell_bank_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const G2dArchiveScanResult&) const {
+        return validate_g2d_archive_scan_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const G2dTilesResult&) const {
         return validate_g2d_tiles_result_paths(result, output_paths);
     }
-    if (std::get_if<G2dAnimationResult>(&result) != nullptr) {
+    Result<std::monostate> operator()(const G2dAnimationResult&) const {
         return validate_g2d_animation_result_paths(result, output_paths);
     }
-    if (std::holds_alternative<PokedexResult>(result)) {
-        return validate_pokedex_data_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<MonFootprintAtlasResult>(result)) {
-        return validate_mon_footprint_atlas_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<MonIndexedPortraitResult>(result)) {
-        return validate_mon_indexed_portrait_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<G2dPaletteResult>(result)) {
+    Result<std::monostate> operator()(const G2dPaletteResult&) const {
         return validate_g2d_palette_result_paths(result, output_paths);
     }
-    if (std::holds_alternative<MessageEntriesResult>(result)) {
+    Result<std::monostate> operator()(const MessageEntriesResult&) const {
         return validate_message_entries_result_paths(result, output_paths);
     }
-    if (std::holds_alternative<FieldFontResult>(result)) {
-        return validate_field_font_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<FieldActorVisualsResult>(result)) {
-        return validate_field_actor_visuals_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<FieldActorLoaderVisualsResult>(result)) {
-        return validate_field_actor_loader_visuals_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<G2dAnimationMetadataResult>(result)) {
-        return validate_g2d_animation_metadata_result_paths(result, output_paths);
-    }
-    if (std::get_if<ResdatFramesResult>(&result) != nullptr) {
-        return validate_g2d_resdat_frames_result_paths(result, output_paths);
-    }
-    if (std::get_if<G3dModelResult>(&result) != nullptr) {
-        return validate_g3d_model_result_paths(result, output_paths);
-    }
-    if (std::get_if<PatternModelResult>(&result) != nullptr) {
-        return validate_pattern_model_result_paths(result, output_paths);
-    }
-    if (std::get_if<BuildingModelResult>(&result) != nullptr) {
-        return validate_building_model_result_paths(result, output_paths);
-    }
-    if (std::get_if<RasterIndexedHighlightsResult>(&result) != nullptr) {
-        return validate_raster_indexed_highlights_result_paths(result, output_paths);
-    }
-    if (std::get_if<G2dAnimationBankResult>(&result) != nullptr) {
-        return validate_g2d_animation_bank_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<PhonebookResult>(result)) {
-        return validate_phonebook_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<OverlayWordsResult>(result)) {
-        return validate_overlay_words_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<ResdatValidateResult>(result)) {
-        return validate_g2d_resdat_validate_result_paths(result, output_paths);
-    }
-    if (std::holds_alternative<SourceFactsResult>(result)) {
+    Result<std::monostate> operator()(const SourceFactsResult&) const {
         return validate_source_facts_result_paths(result, output_paths);
     }
-    if (std::holds_alternative<FollowerModelTexturesResult>(result)) {
-        return validate_follower_model_textures_result_paths(result, output_paths);
+    Result<std::monostate> operator()(const G2dAnimationMetadataResult&) const {
+        return validate_g2d_animation_metadata_result_paths(result, output_paths);
     }
-    if (const auto* spl_result = std::get_if<SplParticlesResult>(&result)) {
-        const std::set<std::string> expected(spl_result->texture_paths.begin(),
-                                             spl_result->texture_paths.end());
+    Result<std::monostate> operator()(const G2dAnimationBankResult&) const {
+        return validate_g2d_animation_bank_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const PhonebookResult&) const {
+        return validate_phonebook_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const ResdatValidateResult&) const {
+        return validate_g2d_resdat_validate_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const RasterPackResult&) const {
+        return validate_raster_pack_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const ResdatFramesResult&) const {
+        return validate_g2d_resdat_frames_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const G3dModelResult&) const {
+        return validate_g3d_model_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const PatternModelResult&) const {
+        return validate_pattern_model_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const BuildingModelResult&) const {
+        return validate_building_model_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const RasterIndexedHighlightsResult&) const {
+        return validate_raster_indexed_highlights_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const SplParticlesResult& spl_result) const {
+        const std::set<std::string> expected(spl_result.texture_paths.begin(),
+                                             spl_result.texture_paths.end());
         const std::set<std::string> actual(output_paths.begin(), output_paths.end());
         return output_paths.size() == expected.size() && actual == expected
                    ? Result<std::monostate>::success()
                    : Result<std::monostate>::failure(
                          invalid("SPL particle output paths are invalid"));
     }
-    if (const auto* battle_effect_result = std::get_if<BattleEffectResult>(&result)) {
-        return validate_battle_effect_result_paths(*battle_effect_result, output_paths);
+    Result<std::monostate> operator()(const PokemonCareCatalogResult&) const {
+        return Result<std::monostate>::success();
     }
-    if (const auto* battle_scene_result = std::get_if<BattleSceneResult>(&result)) {
-        return validate_battle_scene_result_paths(*battle_scene_result, output_paths);
+    Result<std::monostate> operator()(const FollowerInteractionsCatalogResult&) const {
+        return Result<std::monostate>::success();
     }
-    if (std::get_if<G2dScreenResult>(&result) != nullptr) {
+    Result<std::monostate> operator()(const FieldActorVisualsResult&) const {
+        return validate_field_actor_visuals_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const FieldActorLoaderVisualsResult&) const {
+        return validate_field_actor_loader_visuals_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const G2dScreenResult&) const {
         return validate_g2d_screen_result_paths(result, output_paths);
     }
-    if (std::get_if<RasterComposeResult>(&result) != nullptr) {
-        return validate_raster_compose_result_paths(result, output_paths);
+    Result<std::monostate> operator()(const G2dScreenRendersResult&) const {
+        return Result<std::monostate>::success();
     }
-    if (std::get_if<RasterPackResult>(&result) != nullptr) {
-        return validate_raster_pack_result_paths(result, output_paths);
+    Result<std::monostate> operator()(const OverlayWordsResult&) const {
+        return validate_overlay_words_result_paths(result, output_paths);
     }
-    if (std::holds_alternative<RasterMetricsResult>(result)) {
-        return validate_raster_metrics_result_paths(result, output_paths);
+    Result<std::monostate> operator()(const FieldFontResult&) const {
+        return validate_field_font_result_paths(result, output_paths);
     }
-    return validate_field_cell_result_paths(result, output_paths);
+    Result<std::monostate> operator()(const PictureTracksResult&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const PokedexResult&) const {
+        return validate_pokedex_data_result_paths(result, output_paths);
+    }
+    Result<std::monostate> operator()(const G2dCatalogResourcesResult&) const {
+        return Result<std::monostate>::success();
+    }
+    Result<std::monostate> operator()(const BattleSceneResult& typed) const {
+        return validate_battle_scene_result_paths(typed, output_paths);
+    }
+    Result<std::monostate> operator()(const BattleEffectResult& typed) const {
+        return validate_battle_effect_result_paths(typed, output_paths);
+    }
+    Result<std::monostate> operator()(const FollowerModelTexturesResult&) const {
+        return validate_follower_model_textures_result_paths(result, output_paths);
+    }
+};
+
+Result<std::monostate>
+validate_operation_result_paths(const OperationResult& result,
+                                const std::vector<std::string>& output_paths) {
+    return std::visit(ResultPathValidator{result, output_paths}, result);
 }
 
-Result<PreparedArtifact>
-execute_operation(const Operation& operation, const JobRef& job, std::vector<JobRef> depends,
-                  const rom::SourceOwner& source_owner,
-                  std::vector<DependencyArtifact> dependency_artifacts,
-                  const std::shared_ptr<storage::ByteAccounting>& accounting,
-                  const OperationSelector& selector, std::string_view producer_fingerprint,
-                  std::string_view version_id, const BundleFinalize* finalize) {
-    auto dependencies_valid = validate_dependency_artifacts(depends, dependency_artifacts);
-    if (!dependencies_valid)
-        return Result<PreparedArtifact>::failure(dependencies_valid.error());
-    if (const auto* bundle = std::get_if<EmitBundle>(&operation)) {
-        if (finalize == nullptr)
+// Overload-set dispatch over the closed operation variant: an
+// alternative without an arm below is a compile error, not a silent
+// fallthrough to the emit.bytes tail.
+struct OperationExecutor final {
+    const Operation& operation_;
+    const JobRef& job_;
+    std::vector<JobRef>& depends_;
+    const rom::SourceOwner& source_owner_;
+    std::vector<DependencyArtifact>& dependency_artifacts_;
+    const std::shared_ptr<storage::ByteAccounting>& accounting_;
+    const OperationSelector& selector_;
+    std::string_view producer_fingerprint_;
+    std::string_view version_id_;
+    const BundleFinalize* finalize_;
+
+    [[nodiscard]] OperationExecutionContext context() {
+        return OperationExecutionContext{operation_,
+                                         job_,
+                                         std::move(depends_),
+                                         source_owner_,
+                                         std::move(dependency_artifacts_),
+                                         accounting_,
+                                         selector_,
+                                         producer_fingerprint_,
+                                         version_id_,
+                                         finalize_};
+    }
+
+    [[nodiscard]] Result<PreparedArtifact> pack_single(storage::ImmutableBuffer logical,
+                                                       std::string path) {
+        auto packed = storage::StoredBlob::pack(std::move(logical), accounting_);
+        if (!packed)
+            return Result<PreparedArtifact>::failure(packed.error());
+        std::vector<PreparedOutput> outputs;
+        outputs.push_back(PreparedOutput{std::move(path), std::move(packed).value()});
+        return Result<PreparedArtifact>::success(
+            PreparedArtifact{job_, std::move(depends_), std::move(outputs), OperationResult{}});
+    }
+
+    [[nodiscard]] Result<PreparedArtifact> operator()(const EmitBundle& bundle_config) {
+        if (finalize_ == nullptr)
             return Result<PreparedArtifact>::failure(
                 invalid("emit.bundle requires a finalized job definition"));
         const auto valid_bytes_record = [](const BundleRecord& record) {
@@ -1404,9 +1494,9 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
                                });
         };
         std::map<std::string, std::string> path_by_role;
-        for (const BundleOutput& output : bundle->outputs) {
+        for (const BundleOutput& output : bundle_config.outputs) {
             if (output.id_binding) {
-                auto stem = bundle_id_stem(selector);
+                auto stem = bundle_id_stem(selector_);
                 if (!stem)
                     return Result<PreparedArtifact>::failure(stem.error());
                 path_by_role.emplace(output.role, output.id_binding->directory +
@@ -1417,7 +1507,7 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
             }
         }
         std::set<std::string> seen_roles;
-        for (const BundleRecord& record : finalize->records) {
+        for (const BundleRecord& record : finalize_->records) {
             if (!path_by_role.contains(record.role) || !seen_roles.insert(record.role).second ||
                 (record.bytes_kind && !valid_bytes_record(record)))
                 return Result<PreparedArtifact>::failure(
@@ -1427,8 +1517,8 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
             return Result<PreparedArtifact>::failure(
                 invalid("emit.bundle records do not match the frozen output roles"));
         std::vector<PreparedOutput> outputs;
-        outputs.reserve(finalize->records.size());
-        for (const BundleRecord& record : finalize->records) {
+        outputs.reserve(finalize_->records.size());
+        for (const BundleRecord& record : finalize_->records) {
             storage::ImmutableBuffer logical;
             if (record.bytes_kind) {
                 logical = record.bytes;
@@ -1436,91 +1526,43 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
                 auto encoded = codec::encode_lua_data(record.literal);
                 if (!encoded)
                     return Result<PreparedArtifact>::failure(encoded.error());
-                auto generated = make_buffer(encoded.value(), accounting);
+                auto generated = make_buffer(encoded.value(), accounting_);
                 if (!generated)
                     return Result<PreparedArtifact>::failure(generated.error());
                 logical = std::move(generated).value();
             }
-            auto blob = storage::StoredBlob::pack(std::move(logical), accounting);
+            auto blob = storage::StoredBlob::pack(std::move(logical), accounting_);
             if (!blob)
                 return Result<PreparedArtifact>::failure(blob.error());
             outputs.push_back({path_by_role.at(record.role), std::move(blob).value()});
         }
         OperationResult bundle_result{
-            BundleDefinitionResult{bundle_definition_digest(depends, *finalize)}};
-        auto valid_result = validate_operation_result(operation, bundle_result);
+            BundleDefinitionResult{bundle_definition_digest(depends_, *finalize_)}};
+        auto valid_result = validate_operation_result(operation_, bundle_result);
         if (!valid_result)
             return Result<PreparedArtifact>::failure(valid_result.error());
         return Result<PreparedArtifact>::success(PreparedArtifact{
-            job, std::move(depends), std::move(outputs), std::move(bundle_result)});
+            job_, std::move(depends_), std::move(outputs), std::move(bundle_result)});
     }
-    if (const auto* raster_compose = std::get_if<RasterComposeOperation>(&operation)) {
-        return execute_raster_compose(
-            *raster_compose,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* raster_metrics = std::get_if<RasterMetricsOperation>(&operation)) {
-        return execute_raster_metrics(
-            *raster_metrics,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* highlights_op = std::get_if<RasterIndexedHighlightsOperation>(&operation)) {
-        return execute_raster_indexed_highlights(
-            *highlights_op,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* raster_pack = std::get_if<RasterPackOperation>(&operation)) {
-        return execute_raster_pack(
-            *raster_pack,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* model_operation = std::get_if<G3dModelOperation>(&operation)) {
-        return execute_g3d_model(
-            *model_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* pattern_operation = std::get_if<PatternModelOperation>(&operation)) {
-        return execute_pattern_model(
-            *pattern_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* building_operation = std::get_if<BuildingModelOperation>(&operation)) {
-        return execute_building_model(
-            *building_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* spl_operation = std::get_if<SplParticlesOperation>(&operation)) {
-        auto member = resolve_raster_source(spl_operation->source, source_owner, accounting);
+
+    [[nodiscard]] Result<PreparedArtifact> operator()(const SplParticlesOperation& spl_operation) {
+        auto member = resolve_raster_source(spl_operation.source, source_owner_, accounting_);
         if (!member)
             return Result<PreparedArtifact>::failure(member.error());
         auto decoded_spl = nitro::spl::decode(member.value()->bytes());
         if (!decoded_spl)
             return Result<PreparedArtifact>::failure(decoded_spl.error());
-        const std::uint32_t emitter_count = spl_operation->emitter_count.value_or(
+        const std::uint32_t emitter_count = spl_operation.emitter_count.value_or(
             static_cast<std::uint32_t>(decoded_spl.value().emitters.size()));
-        const auto texture_path = [textures = &spl_operation->textures](std::uint32_t texture_id) {
+        const auto texture_path = [textures = &spl_operation.textures](std::uint32_t texture_id) {
             return textures->directory +
                    zero_padded(texture_id + textures->id_base, textures->min_digits) +
                    textures->suffix;
         };
         auto compiled =
-            spl_operation->embed_pixels
+            spl_operation.embed_pixels
                 ? particle::compile_embedded(member.value()->bytes())
-                : (spl_operation->staged_shape
+                : (spl_operation.staged_shape
                        ? particle::compile_staged(member.value()->bytes(), emitter_count,
                                                   texture_path)
                        : particle::compile(member.value()->bytes(), emitter_count, texture_path));
@@ -1531,10 +1573,10 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
         spl_result.textures = std::move(compiled.value().textures);
         std::vector<PreparedOutput> outputs;
         for (auto& [path, bytes] : compiled.value().files) {
-            auto buffer = make_buffer(bytes, accounting);
+            auto buffer = make_buffer(bytes, accounting_);
             if (!buffer)
                 return Result<PreparedArtifact>::failure(buffer.error());
-            auto blob = storage::StoredBlob::pack(std::move(buffer).value(), accounting);
+            auto blob = storage::StoredBlob::pack(std::move(buffer).value(), accounting_);
             if (!blob)
                 return Result<PreparedArtifact>::failure(blob.error());
             spl_result.texture_sha1s.push_back(
@@ -1543,7 +1585,7 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
             outputs.push_back(PreparedOutput{path, std::move(blob).value()});
         }
         OperationResult result{std::move(spl_result)};
-        auto valid_result = validate_operation_result(operation, result);
+        auto valid_result = validate_operation_result(operation_, result);
         if (!valid_result)
             return Result<PreparedArtifact>::failure(valid_result.error());
         std::vector<std::string> paths;
@@ -1554,403 +1596,169 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
         if (!valid_paths)
             return Result<PreparedArtifact>::failure(valid_paths.error());
         return Result<PreparedArtifact>::success(
-            PreparedArtifact{job, std::move(depends), std::move(outputs), std::move(result)});
+            PreparedArtifact{job_, std::move(depends_), std::move(outputs), std::move(result)});
     }
-    if (const auto* cell_operation = std::get_if<G2dCellOperation>(&operation)) {
-        return execute_g2d_cell(
-            *cell_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* bank_operation = std::get_if<G2dCellBankOperation>(&operation)) {
-        return execute_g2d_cell_bank(
-            *bank_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* scan_operation = std::get_if<G2dArchiveScanOperation>(&operation)) {
-        return execute_g2d_archive_scan(
-            *scan_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* tiles_operation = std::get_if<G2dTilesOperation>(&operation)) {
-        return execute_g2d_tiles(
-            *tiles_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* column_operation = std::get_if<G2dColumnFramesOperation>(&operation)) {
-        return execute_g2d_column_frames(
-            *column_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* animation_operation = std::get_if<G2dAnimationOperation>(&operation)) {
-        return execute_g2d_animation(
-            *animation_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* metadata_operation = std::get_if<G2dAnimationMetadataOperation>(&operation)) {
-        return execute_g2d_animation_metadata(
-            *metadata_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* resdat_operation = std::get_if<G2dResdatFramesOperation>(&operation)) {
-        return execute_g2d_resdat_frames(
-            *resdat_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* palette_operation = std::get_if<G2dPaletteOperation>(&operation)) {
-        return execute_g2d_palette(
-            *palette_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* entries_operation = std::get_if<MessageEntriesOperation>(&operation)) {
-        return execute_message_entries(
-            *entries_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* facts_operation = std::get_if<SourceFactsOperation>(&operation)) {
-        return execute_source_facts(
-            *facts_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* overlay_operation = std::get_if<OverlayWordsOperation>(&operation)) {
-        return execute_overlay_words(
-            *overlay_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* follower_operation = std::get_if<FollowerModelTexturesOperation>(&operation)) {
-        return execute_follower_model_textures(
-            *follower_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* picture_operation = std::get_if<PictureTracksOperation>(&operation)) {
-        return execute_g2d_picture_tracks(
-            *picture_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* phonebook_operation = std::get_if<PhonebookOperation>(&operation)) {
-        return execute_phonebook(
-            *phonebook_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* resdat_operation = std::get_if<ResdatValidateOperation>(&operation)) {
-        return execute_g2d_resdat_validate(
-            *resdat_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* mon_operation = std::get_if<MonCatalogOperation>(&operation)) {
-        return execute_mon_catalog(
-            *mon_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* layout_operation = std::get_if<MonLayoutOperation>(&operation)) {
-        return execute_mon_layout(
-            *layout_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* visual_operation = std::get_if<MonIconVisualOperation>(&operation)) {
-        return execute_mon_icon_visual(
-            *visual_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* visual_operation = std::get_if<MonPortraitVisualOperation>(&operation)) {
-        return execute_mon_portrait_visual(
-            *visual_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* indexed_operation = std::get_if<MonIndexedPortraitOperation>(&operation)) {
-        return execute_mon_indexed_portrait(
-            *indexed_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* atlas_operation = std::get_if<MonFootprintAtlasOperation>(&operation)) {
-        return execute_mon_footprint_atlas(
-            *atlas_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* pack_operation = std::get_if<MonPagePackOperation>(&operation)) {
-        return execute_mon_page_pack(
-            *pack_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* index_operation = std::get_if<FieldCellIndexOperation>(&operation)) {
-        return execute_field_cell_index(
-            *index_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* world_operation = std::get_if<WorldCatalogOperation>(&operation)) {
-        return execute_world_catalog(
-            *world_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* font_operation = std::get_if<FieldFontOperation>(&operation)) {
-        return execute_field_font(
-            *font_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* message_operation = std::get_if<FieldMessageBankOperation>(&operation)) {
-        return execute_message_bank(
-            *message_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* catalog_operation = std::get_if<AudioCatalogOperation>(&operation)) {
-        return execute_audio_catalog(
-            *catalog_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* easy_operation = std::get_if<EasyChatDataOperation>(&operation)) {
-        return execute_easy_chat_data(
-            *easy_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* pokedex_operation = std::get_if<PokedexDataOperation>(&operation)) {
-        return execute_pokedex_data(
-            *pokedex_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* items_operation = std::get_if<ItemsOperation>(&operation)) {
-        return execute_items(
-            *items_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* care_operation = std::get_if<PokemonCareOperation>(&operation)) {
-        return execute_pokemon_care(
-            *care_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* follower_operation = std::get_if<FollowerInteractionsOperation>(&operation)) {
-        return execute_follower_interactions(
-            *follower_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* effect_operation = std::get_if<BattleEffectOperation>(&operation)) {
-        return execute_battle_effect(
-            *effect_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* scene_operation = std::get_if<BattleSceneOperation>(&operation)) {
-        return execute_battle_scene(
-            *scene_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* catalog_operation = std::get_if<G2dCatalogResourceOperation>(&operation)) {
-        return execute_g2d_catalog_resource(
-            *catalog_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* actors_operation = std::get_if<FieldActorVisualsOperation>(&operation)) {
-        return execute_field_actor_visuals(
-            *actors_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* loader_operation = std::get_if<FieldActorLoaderVisualsOperation>(&operation)) {
-        return execute_field_actor_loader_visuals(
-            *loader_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* encounters_operation = std::get_if<EncountersOperation>(&operation)) {
-        return execute_encounters(
-            *encounters_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* battle_operation = std::get_if<BattleDataOperation>(&operation)) {
-        return execute_battle_data(
-            *battle_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* trainers_operation = std::get_if<TrainersOperation>(&operation)) {
-        return execute_trainers(
-            *trainers_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (std::holds_alternative<AudioSummaryOperation>(operation)) {
-        return execute_audio_summary(
-            std::get<AudioSummaryOperation>(operation),
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* script_operation = std::get_if<ScriptMemberOperation>(&operation)) {
-        return execute_script_member(
-            *script_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* script_summary = std::get_if<ScriptSummaryOperation>(&operation)) {
-        return execute_script_summary(
-            *script_summary,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* audio_operation = std::get_if<AudioBankOperation>(&operation)) {
-        return execute_audio_bank(
-            *audio_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* camera_operation = std::get_if<FieldCameraOperation>(&operation)) {
-        return execute_field_camera(
-            *camera_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* emotes_operation = std::get_if<FieldEmotesOperation>(&operation)) {
-        return execute_field_emotes(
-            *emotes_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* map_data_operation = std::get_if<MapDataOperation>(&operation)) {
-        return execute_map_data(
-            *map_data_operation,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (std::holds_alternative<FieldCellOperation>(operation)) {
-        return execute_field_cell(
-            std::get<FieldCellOperation>(operation),
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    if (const auto* map_operation = std::get_if<MapOperation>(&operation)) {
-        return execute_map(*map_operation,
-                           OperationExecutionContext{operation, job, std::move(depends),
-                                                     source_owner, std::move(dependency_artifacts),
-                                                     accounting, selector, producer_fingerprint,
-                                                     version_id, finalize});
-    }
-    if (const auto* source_plan = std::get_if<SourcePlan>(&operation)) {
-        return execute_source_plan(
-            *source_plan,
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    }
-    storage::ImmutableBuffer logical;
-    std::string path;
-    if (const auto* emit = std::get_if<EmitBytes>(&operation)) {
-        if (!emit->bytes)
+
+    [[nodiscard]] Result<PreparedArtifact> operator()(const EmitBytes& emit) {
+        if (!emit.bytes)
             return Result<PreparedArtifact>::failure(invalid("emit.bytes owner is empty"));
-        logical = emit->bytes;
-        path = emit->output.path;
-    } else if (const auto* lua_data = std::get_if<EmitLuaData>(&operation)) {
-        auto source = codec::encode_lua_data(lua_data->value);
+        return pack_single(emit.bytes, emit.output.path);
+    }
+
+    [[nodiscard]] Result<PreparedArtifact> operator()(const EmitLuaData& lua_data) {
+        auto source = codec::encode_lua_data(lua_data.value);
         if (!source)
             return Result<PreparedArtifact>::failure(source.error());
-        auto generated = make_buffer(source.value(), accounting);
+        auto generated = make_buffer(source.value(), accounting_);
         if (!generated)
             return Result<PreparedArtifact>::failure(generated.error());
-        logical = std::move(generated).value();
-        path = lua_data->output.path;
-    } else if (std::holds_alternative<G2dTileGrid>(operation)) {
-        return execute_g2d_tile_grid(
-            std::get<G2dTileGrid>(operation),
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    } else if (std::holds_alternative<G2dScreen>(operation)) {
-        return execute_g2d_screen(
-            std::get<G2dScreen>(operation),
-            OperationExecutionContext{operation, job, std::move(depends), source_owner,
-                                      std::move(dependency_artifacts), accounting, selector,
-                                      producer_fingerprint, version_id, finalize});
-    } else {
-        return Result<PreparedArtifact>::failure(invalid("operation has no execution arm"));
+        return pack_single(std::move(generated).value(), lua_data.output.path);
     }
-    auto packed = storage::StoredBlob::pack(std::move(logical), accounting);
-    if (!packed)
-        return Result<PreparedArtifact>::failure(packed.error());
-    std::vector<PreparedOutput> outputs;
-    outputs.push_back(PreparedOutput{std::move(path), std::move(packed).value()});
-    return Result<PreparedArtifact>::success(
-        PreparedArtifact{job, std::move(depends), std::move(outputs), OperationResult{}});
+
+    template <typename T>
+    [[nodiscard]] Result<PreparedArtifact> operator()(const T& configuration) {
+        using U = std::decay_t<T>;
+        if constexpr (std::is_same_v<U, RasterComposeOperation>) {
+            return execute_raster_compose(configuration, context());
+        } else if constexpr (std::is_same_v<U, RasterMetricsOperation>) {
+            return execute_raster_metrics(configuration, context());
+        } else if constexpr (std::is_same_v<U, RasterIndexedHighlightsOperation>) {
+            return execute_raster_indexed_highlights(configuration, context());
+        } else if constexpr (std::is_same_v<U, RasterPackOperation>) {
+            return execute_raster_pack(configuration, context());
+        } else if constexpr (std::is_same_v<U, G3dModelOperation>) {
+            return execute_g3d_model(configuration, context());
+        } else if constexpr (std::is_same_v<U, PatternModelOperation>) {
+            return execute_pattern_model(configuration, context());
+        } else if constexpr (std::is_same_v<U, BuildingModelOperation>) {
+            return execute_building_model(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dCellOperation>) {
+            return execute_g2d_cell(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dCellBankOperation>) {
+            return execute_g2d_cell_bank(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dArchiveScanOperation>) {
+            return execute_g2d_archive_scan(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dTilesOperation>) {
+            return execute_g2d_tiles(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dColumnFramesOperation>) {
+            return execute_g2d_column_frames(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dAnimationOperation>) {
+            return execute_g2d_animation(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dAnimationMetadataOperation>) {
+            return execute_g2d_animation_metadata(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dResdatFramesOperation>) {
+            return execute_g2d_resdat_frames(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dPaletteOperation>) {
+            return execute_g2d_palette(configuration, context());
+        } else if constexpr (std::is_same_v<U, MessageEntriesOperation>) {
+            return execute_message_entries(configuration, context());
+        } else if constexpr (std::is_same_v<U, SourceFactsOperation>) {
+            return execute_source_facts(configuration, context());
+        } else if constexpr (std::is_same_v<U, OverlayWordsOperation>) {
+            return execute_overlay_words(configuration, context());
+        } else if constexpr (std::is_same_v<U, FollowerModelTexturesOperation>) {
+            return execute_follower_model_textures(configuration, context());
+        } else if constexpr (std::is_same_v<U, PictureTracksOperation>) {
+            return execute_g2d_picture_tracks(configuration, context());
+        } else if constexpr (std::is_same_v<U, PhonebookOperation>) {
+            return execute_phonebook(configuration, context());
+        } else if constexpr (std::is_same_v<U, ResdatValidateOperation>) {
+            return execute_g2d_resdat_validate(configuration, context());
+        } else if constexpr (std::is_same_v<U, MonCatalogOperation>) {
+            return execute_mon_catalog(configuration, context());
+        } else if constexpr (std::is_same_v<U, MonLayoutOperation>) {
+            return execute_mon_layout(configuration, context());
+        } else if constexpr (std::is_same_v<U, MonIconVisualOperation>) {
+            return execute_mon_icon_visual(configuration, context());
+        } else if constexpr (std::is_same_v<U, MonPortraitVisualOperation>) {
+            return execute_mon_portrait_visual(configuration, context());
+        } else if constexpr (std::is_same_v<U, MonIndexedPortraitOperation>) {
+            return execute_mon_indexed_portrait(configuration, context());
+        } else if constexpr (std::is_same_v<U, MonFootprintAtlasOperation>) {
+            return execute_mon_footprint_atlas(configuration, context());
+        } else if constexpr (std::is_same_v<U, MonPagePackOperation>) {
+            return execute_mon_page_pack(configuration, context());
+        } else if constexpr (std::is_same_v<U, FieldCellIndexOperation>) {
+            return execute_field_cell_index(configuration, context());
+        } else if constexpr (std::is_same_v<U, WorldCatalogOperation>) {
+            return execute_world_catalog(configuration, context());
+        } else if constexpr (std::is_same_v<U, FieldFontOperation>) {
+            return execute_field_font(configuration, context());
+        } else if constexpr (std::is_same_v<U, FieldMessageBankOperation>) {
+            return execute_message_bank(configuration, context());
+        } else if constexpr (std::is_same_v<U, AudioCatalogOperation>) {
+            return execute_audio_catalog(configuration, context());
+        } else if constexpr (std::is_same_v<U, EasyChatDataOperation>) {
+            return execute_easy_chat_data(configuration, context());
+        } else if constexpr (std::is_same_v<U, PokedexDataOperation>) {
+            return execute_pokedex_data(configuration, context());
+        } else if constexpr (std::is_same_v<U, ItemsOperation>) {
+            return execute_items(configuration, context());
+        } else if constexpr (std::is_same_v<U, PokemonCareOperation>) {
+            return execute_pokemon_care(configuration, context());
+        } else if constexpr (std::is_same_v<U, FollowerInteractionsOperation>) {
+            return execute_follower_interactions(configuration, context());
+        } else if constexpr (std::is_same_v<U, BattleEffectOperation>) {
+            return execute_battle_effect(configuration, context());
+        } else if constexpr (std::is_same_v<U, BattleSceneOperation>) {
+            return execute_battle_scene(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dCatalogResourceOperation>) {
+            return execute_g2d_catalog_resource(configuration, context());
+        } else if constexpr (std::is_same_v<U, FieldActorVisualsOperation>) {
+            return execute_field_actor_visuals(configuration, context());
+        } else if constexpr (std::is_same_v<U, FieldActorLoaderVisualsOperation>) {
+            return execute_field_actor_loader_visuals(configuration, context());
+        } else if constexpr (std::is_same_v<U, EncountersOperation>) {
+            return execute_encounters(configuration, context());
+        } else if constexpr (std::is_same_v<U, BattleDataOperation>) {
+            return execute_battle_data(configuration, context());
+        } else if constexpr (std::is_same_v<U, TrainersOperation>) {
+            return execute_trainers(configuration, context());
+        } else if constexpr (std::is_same_v<U, AudioSummaryOperation>) {
+            return execute_audio_summary(configuration, context());
+        } else if constexpr (std::is_same_v<U, ScriptMemberOperation>) {
+            return execute_script_member(configuration, context());
+        } else if constexpr (std::is_same_v<U, ScriptSummaryOperation>) {
+            return execute_script_summary(configuration, context());
+        } else if constexpr (std::is_same_v<U, AudioBankOperation>) {
+            return execute_audio_bank(configuration, context());
+        } else if constexpr (std::is_same_v<U, FieldCameraOperation>) {
+            return execute_field_camera(configuration, context());
+        } else if constexpr (std::is_same_v<U, FieldEmotesOperation>) {
+            return execute_field_emotes(configuration, context());
+        } else if constexpr (std::is_same_v<U, MapDataOperation>) {
+            return execute_map_data(configuration, context());
+        } else if constexpr (std::is_same_v<U, FieldCellOperation>) {
+            return execute_field_cell(configuration, context());
+        } else if constexpr (std::is_same_v<U, MapOperation>) {
+            return execute_map(configuration, context());
+        } else if constexpr (std::is_same_v<U, SourcePlan>) {
+            return execute_source_plan(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dTileGrid>) {
+            return execute_g2d_tile_grid(configuration, context());
+        } else if constexpr (std::is_same_v<U, G2dScreen>) {
+            return execute_g2d_screen(configuration, context());
+        } else {
+            static_assert(always_false_v<U>, "operation alternative needs an execution arm");
+            return Result<PreparedArtifact>::failure(invalid("operation has no execution arm"));
+        }
+    }
+};
+
+Result<PreparedArtifact>
+execute_operation(const Operation& operation, const JobRef& job, std::vector<JobRef> depends,
+                  const rom::SourceOwner& source_owner,
+                  std::vector<DependencyArtifact> dependency_artifacts,
+                  const std::shared_ptr<storage::ByteAccounting>& accounting,
+                  const OperationSelector& selector, std::string_view producer_fingerprint,
+                  std::string_view version_id, const BundleFinalize* finalize) {
+    auto dependencies_valid = validate_dependency_artifacts(depends, dependency_artifacts);
+    if (!dependencies_valid)
+        return Result<PreparedArtifact>::failure(dependencies_valid.error());
+    return std::visit(OperationExecutor{operation, job, depends, source_owner, dependency_artifacts,
+                                        accounting, selector, producer_fingerprint, version_id,
+                                        finalize},
+                      operation);
 }
 
 } // namespace portemon::runtime::producer

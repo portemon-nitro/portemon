@@ -924,6 +924,8 @@ Result<Operation> decode_g2d_tiles(const InputValue& sources, const InputValue& 
                 return Result<Operation>::failure(invalid("G2D tiles palette bank is invalid"));
         }
     }
+    if (!operation.all_tiles && field(parameter_table, "paletteBank") != nullptr)
+        return Result<Operation>::failure(invalid("G2D tiles palette bank requires allTiles"));
     if (const InputValue* shadow_value = field(parameter_table, "shadowUnscan")) {
         if (operation.all_tiles || field(parameter_table, "paletteBank") != nullptr ||
             !exact_fields(*shadow_value,
@@ -1049,6 +1051,9 @@ Result<Operation> decode_g2d_tiles(const InputValue& sources, const InputValue& 
             if (!per_tile_value->is_boolean())
                 return Result<Operation>::failure(invalid("G2D tiles source index is invalid"));
             operation.source_index_per_tile = per_tile_value->as_boolean();
+            if (operation.source_index_per_tile && !operation.entries.empty())
+                return Result<Operation>::failure(
+                    invalid("G2D tiles source index inputs are invalid"));
         }
     }
     if (operation.source_index_palette_base.has_value() != source_index_output.has_value())
@@ -1495,7 +1500,7 @@ Result<Operation> decode_g2d_animation(const InputValue& sources, const InputVal
         if (!input_boolean(union_value, operation.union_canvas) ||
             (operation.union_canvas &&
              (operation.all_sequences || operation.atlas_output || operation.mask_atlas_output ||
-              operation.source_index || operation.sha1_frames_output ||
+              has_mask_frames || operation.source_index || operation.sha1_frames_output ||
               operation.pixels_frames_output || operation.frames_stem ||
               operation.empty_cell != G2dEmptyCellPolicy::error)))
             return Result<Operation>::failure(
@@ -2881,31 +2886,31 @@ Result<PreparedArtifact> execute_g2d_archive_scan(const G2dArchiveScanOperation&
     if (context.source_owner == nullptr)
         return Result<PreparedArtifact>::failure(
             invalid("G2D archive scan requires a verified ROM"));
-    auto archive_bytes =
-        rom::read_file(context.source_owner, scan_operation.archive_path, context.accounting);
-    if (!archive_bytes)
-        return Result<PreparedArtifact>::failure(archive_bytes.error());
-    auto members = parse_narc_members(archive_bytes.value()->bytes());
-    if (!members)
-        return Result<PreparedArtifact>::failure(members.error());
-    if (members.value().size() != scan_operation.member_count)
+    auto directory = rom::inspect_narc(context.source_owner, scan_operation.archive_path);
+    if (!directory)
+        return Result<PreparedArtifact>::failure(directory.error());
+    if (directory.value()->members.size() != scan_operation.member_count)
         return Result<PreparedArtifact>::failure(invalid("G2D archive scan member count mismatch"));
     G2dArchiveScanResult scan_result;
-    for (std::size_t index = 0; index < members.value().size(); ++index) {
-        const std::vector<std::byte>& stored = members.value()[index];
+    for (std::size_t index = 0; index < scan_operation.member_count; ++index) {
+        auto stored_view = narc_member_view(context.source_owner, scan_operation.archive_path,
+                                            static_cast<std::uint32_t>(index));
+        if (!stored_view)
+            return Result<PreparedArtifact>::failure(stored_view.error());
+        const std::span<const std::byte> stored = stored_view.value();
         const bool compressed = !stored.empty() && stored.front() == std::byte{0x10};
         std::vector<std::byte> plain;
-        const std::vector<std::byte>* effective = &stored;
+        std::span<const std::byte> effective = stored;
         if (compressed) {
-            auto decoded = codec::decode_lz10(std::span<const std::byte>(stored));
+            auto decoded = codec::decode_lz10(stored);
             if (!decoded)
                 return Result<PreparedArtifact>::failure(decoded.error());
             plain = std::move(decoded).value();
-            effective = &plain;
+            effective = plain;
         }
         const std::string magic =
-            effective->size() >= 4U
-                ? std::string(static_cast<const char*>(static_cast<const void*>(effective->data())),
+            effective.size() >= 4U
+                ? std::string(static_cast<const char*>(static_cast<const void*>(effective.data())),
                               4U)
                 : std::string{};
         std::string kind;

@@ -1939,26 +1939,7 @@ function Plan:request(kind, selector)
         end
       end
       assert(position ~= nil, "unknown mon page selector")
-      local field = portraits and "portraitPageCombos" or "iconPageCombos"
-      local combos = assert(layout[field], "mon page combos are absent from the adopted layout")
-      local pageCombos = combos[position]
-      assert(pageCombos ~= nil, "unknown mon page selector")
-      children = { self:reference("mon-layout") }
-      for _, combo in ipairs(pageCombos) do
-        if portraits then
-          children[#children + 1] = self:reference("mon-portrait-visual", {
-            archiveId = combo.archiveId,
-            characterMemberId = combo.characterMemberId,
-            paletteMemberId = combo.paletteMemberId,
-          })
-        else
-          children[#children + 1] = self:reference("mon-icon-visual", {
-            naix = combo.naix,
-            palette = combo.palette,
-          })
-        end
-      end
-      return children
+      return { self:reference("mon-layout") }
     end
     if refKind == "summary" then
       children[1] = self:reference("mon-catalog")

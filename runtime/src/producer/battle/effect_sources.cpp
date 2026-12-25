@@ -363,7 +363,6 @@ Resolution resolve_configured_sprite(std::int64_t selector,
         parameters_table != nullptr ? lit_idx(*parameters_table, selector) : nullptr;
     std::vector<std::pair<std::string, Literal>> parameters;
     if (fields != nullptr && lit_is_table(*fields)) {
-        const auto* owner = std::get_if<Literal::TableOwner>(&fields->value);
         // Lua ipairs over the field list: walk integer keys in order.
         for (std::int64_t position = 1;; ++position) {
             const Literal* field = lit_idx(*fields, position);
@@ -388,7 +387,6 @@ Resolution resolve_configured_sprite(std::int64_t selector,
             }
             parameters.emplace_back(name, literal_number(signed_value));
         }
-        (void)owner;
     }
     return resolved(record_of(
         {{"taskKind", literal_string(lit_string(lit_get(*task, "taskKind")).value_or(""))},

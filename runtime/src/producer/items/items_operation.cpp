@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <set>
+#include <utility>
 
 namespace portemon::runtime::producer::operation_detail {
 
@@ -106,7 +108,8 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
         return true;
     };
     if (!read_keys("itemKeys", operation.item_keys, true) ||
-        !read_keys("typeKeys", operation.type_keys, true))
+        !read_keys("typeKeys", operation.type_keys, true) || operation.item_keys.size() != 537U ||
+        operation.item_keys.front().native_id != 0U || operation.item_keys.back().native_id != 536U)
         return Result<Operation>::failure(invalid("items key config is invalid"));
     constexpr std::array<std::string_view, 6> bank_roles{"description", "name",   "nameIndefinite",
                                                          "namePlural",  "pocket", "berry"};
@@ -124,39 +127,58 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
             return Result<Operation>::failure(invalid("items message config is invalid"));
     }
     std::vector<const InputValue*> pocket_rows;
+    std::set<std::string> pocket_key_names;
     if (!input_array(field(parameter_table, "pocketKeys"), pocket_rows) || pocket_rows.size() != 8U)
         return Result<Operation>::failure(invalid("items pocket keys are invalid"));
     for (std::size_t index = 0; index < pocket_rows.size(); ++index) {
         ItemsPocketKey row{};
         if (pocket_rows[index] == nullptr || !exact_fields(*pocket_rows[index], {"id", "key"}) ||
             !input_u32(field(pocket_rows[index]->as_table(), "id"), row.id) || row.id != index ||
-            !input_string(field(pocket_rows[index]->as_table(), "key"), row.key) || row.key.empty())
+            !input_string(field(pocket_rows[index]->as_table(), "key"), row.key) ||
+            row.key.empty() || !pocket_key_names.insert(row.key).second)
             return Result<Operation>::failure(invalid("items pocket keys are invalid"));
         operation.pocket_keys.push_back(std::move(row));
     }
-    const auto read_u32_field = [&parameter_table](std::string_view record,
-                                                   std::string_view field_name,
-                                                   std::uint32_t& output) {
-        const InputValue* table = field(parameter_table, record);
-        return table != nullptr && input_u32(field(table->as_table(), field_name), output);
-    };
-    if (!read_u32_field("machineRange", "firstTm", operation.first_tm) ||
-        !read_u32_field("machineRange", "lastTm", operation.last_tm) ||
-        !read_u32_field("machineRange", "firstHm", operation.first_hm) ||
-        !read_u32_field("machineRange", "lastHm", operation.last_hm) ||
+    const auto read_u32_record =
+        [&parameter_table](
+            std::string_view record,
+            std::initializer_list<std::pair<std::string_view, std::uint32_t*>> fields) {
+            const InputValue* table = field(parameter_table, record);
+            if (table == nullptr || !table->is_table() ||
+                table->as_table().keys.size() != fields.size())
+                return false;
+            for (const auto& key_value : table->as_table().keys) {
+                const auto* key = std::get_if<std::string>(&key_value);
+                bool known = false;
+                if (key != nullptr)
+                    for (const auto& [name, output] : fields) {
+                        (void)output;
+                        known = known || *key == name;
+                    }
+                if (!known)
+                    return false;
+            }
+            for (const auto& [name, output] : fields)
+                if (!input_u32(field(table->as_table(), name), *output))
+                    return false;
+            return true;
+        };
+    if (!read_u32_record("machineRange", {{"firstTm", &operation.first_tm},
+                                          {"lastTm", &operation.last_tm},
+                                          {"firstHm", &operation.first_hm},
+                                          {"lastHm", &operation.last_hm}}) ||
+        !read_u32_record("berryRange",
+                         {{"first", &operation.first_berry}, {"last", &operation.last_berry}}) ||
+        !read_u32_record("mailRange",
+                         {{"first", &operation.first_mail}, {"last", &operation.last_mail}}) ||
+        !read_u32_record("holdEffects", {{"friendshipUp", &operation.hold_friendship_up},
+                                         {"moneyUp", &operation.hold_money_up},
+                                         {"noEvolve", &operation.hold_no_evolve}}) ||
+        !read_u32_record("plateRange",
+                         {{"first", &operation.first_plate}, {"last", &operation.last_plate}}) ||
         operation.first_tm > operation.last_tm || operation.first_hm > operation.last_hm ||
-        !read_u32_field("berryRange", "first", operation.first_berry) ||
-        !read_u32_field("berryRange", "last", operation.last_berry) ||
         operation.first_berry > operation.last_berry ||
-        !read_u32_field("mailRange", "first", operation.first_mail) ||
-        !read_u32_field("mailRange", "last", operation.last_mail) ||
-        operation.first_mail > operation.last_mail ||
-        !read_u32_field("holdEffects", "friendshipUp", operation.hold_friendship_up) ||
-        !read_u32_field("holdEffects", "moneyUp", operation.hold_money_up) ||
-        !read_u32_field("holdEffects", "noEvolve", operation.hold_no_evolve) ||
-        !read_u32_field("plateRange", "first", operation.first_plate) ||
-        !read_u32_field("plateRange", "last", operation.last_plate) ||
-        operation.first_plate > operation.last_plate)
+        operation.first_mail > operation.last_mail || operation.first_plate > operation.last_plate)
         return Result<Operation>::failure(invalid("items range config is invalid"));
     if (!input_u32(field(parameter_table, "fullRestoreId"), operation.full_restore_id) ||
         !input_u32(field(parameter_table, "griseousOrbId"), operation.griseous_orb_id))
@@ -255,7 +277,7 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
         return Result<Operation>::failure(invalid("items form-change keys are invalid"));
     std::vector<const InputValue*> pocket_spec_rows;
     if (!input_array(field(parameter_table, "pocketSpecs"), pocket_spec_rows) ||
-        pocket_spec_rows.empty())
+        pocket_spec_rows.size() != 8U)
         return Result<Operation>::failure(invalid("items pocket specs are invalid"));
     for (const InputValue* row : pocket_spec_rows) {
         ItemsPocketSpec spec{};
@@ -265,7 +287,8 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
             !input_u32(field(row->as_table(), "nativeId"), spec.native_id) ||
             !input_u32(field(row->as_table(), "capacity"), spec.capacity) ||
             !input_u32(field(row->as_table(), "maxQuantity"), spec.max_quantity) ||
-            !input_string(field(row->as_table(), "ordering"), spec.ordering))
+            !input_string(field(row->as_table(), "ordering"), spec.ordering) ||
+            (spec.ordering != "manual" && spec.ordering != "native_id"))
             return Result<Operation>::failure(invalid("items pocket specs are invalid"));
         operation.pocket_specs.push_back(std::move(spec));
     }
@@ -283,30 +306,27 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
             return Result<Operation>::failure(invalid("items data members are invalid"));
         operation.data_members.push_back(row);
     }
-    if (!read_u32_field("restoreSentinels", "hpAll", operation.hp_restore_all) ||
-        !read_u32_field("restoreSentinels", "hpHalf", operation.hp_restore_half) ||
-        !read_u32_field("restoreSentinels", "hpQuarter", operation.hp_restore_quarter) ||
-        !read_u32_field("restoreSentinels", "ppAll", operation.pp_restore_all) ||
-        !read_u32_field("bitfield", "offset", operation.bitfield_offset) ||
-        !read_u32_field("bitfield", "preventTossBit", operation.prevent_toss_bit) ||
-        operation.prevent_toss_bit > 15U ||
-        !read_u32_field("bitfield", "selectableBit", operation.selectable_bit) ||
-        operation.selectable_bit > 15U ||
-        !read_u32_field("bitfield", "fieldPocketShift", operation.field_pocket_shift) ||
-        operation.field_pocket_shift > 15U ||
-        !read_u32_field("bitfield", "fieldPocketMask", operation.field_pocket_mask) ||
-        operation.field_pocket_mask == 0xffffffffU ||
-        !read_u32_field("bitfield", "battlePocketShift", operation.battle_pocket_shift) ||
-        operation.battle_pocket_shift > 15U ||
-        !read_u32_field("bitfield", "battlePocketMask", operation.battle_pocket_mask) ||
-        operation.battle_pocket_mask == 0xffffffffU ||
-        !read_u32_field("layout", "size", operation.item_data_size) ||
-        operation.item_data_size == 0U || operation.item_data_size > 1024U ||
-        !read_u32_field("layout", "holdEffectOffset", operation.hold_effect_offset) ||
-        !read_u32_field("layout", "fieldUseFuncOffset", operation.field_use_func_offset) ||
-        !read_u32_field("layout", "battleUseFuncOffset", operation.battle_use_func_offset) ||
-        !read_u32_field("layout", "partyUseOffset", operation.party_use_offset) ||
-        !read_u32_field("layout", "partyParamOffset", operation.party_param_offset))
+    if (!read_u32_record("restoreSentinels", {{"hpAll", &operation.hp_restore_all},
+                                              {"hpHalf", &operation.hp_restore_half},
+                                              {"hpQuarter", &operation.hp_restore_quarter},
+                                              {"ppAll", &operation.pp_restore_all}}) ||
+        !read_u32_record("bitfield", {{"offset", &operation.bitfield_offset},
+                                      {"preventTossBit", &operation.prevent_toss_bit},
+                                      {"selectableBit", &operation.selectable_bit},
+                                      {"fieldPocketShift", &operation.field_pocket_shift},
+                                      {"fieldPocketMask", &operation.field_pocket_mask},
+                                      {"battlePocketShift", &operation.battle_pocket_shift},
+                                      {"battlePocketMask", &operation.battle_pocket_mask}}) ||
+        !read_u32_record("layout", {{"size", &operation.item_data_size},
+                                    {"holdEffectOffset", &operation.hold_effect_offset},
+                                    {"fieldUseFuncOffset", &operation.field_use_func_offset},
+                                    {"battleUseFuncOffset", &operation.battle_use_func_offset},
+                                    {"partyUseOffset", &operation.party_use_offset},
+                                    {"partyParamOffset", &operation.party_param_offset}}) ||
+        operation.prevent_toss_bit > 15U || operation.selectable_bit > 15U ||
+        operation.field_pocket_shift > 15U || operation.field_pocket_mask == 0xffffffffU ||
+        operation.battle_pocket_shift > 15U || operation.battle_pocket_mask == 0xffffffffU ||
+        operation.item_data_size == 0U || operation.item_data_size > 1024U)
         return Result<Operation>::failure(invalid("items layout config is invalid"));
     const InputValue* charmap = field(parameter_table, "charmap");
     if (charmap == nullptr || !exact_fields(*charmap, {"version", "glyphs", "controlNames"}) ||
@@ -384,42 +404,59 @@ Result<Operation> decode_pokemon_care(const InputValue& sources, const InputValu
                               operation.tutor_learnsets))
         return Result<Operation>::failure(invalid("pokemon-care sources are invalid"));
     const auto& parameter_table = parameters.as_table();
-    const auto read_u32_field = [&parameter_table](std::string_view record,
-                                                   std::string_view field_name,
-                                                   std::uint32_t& output) {
-        const InputValue* table = field(parameter_table, record);
-        return table != nullptr && input_u32(field(table->as_table(), field_name), output);
-    };
-    if (!read_u32_field("eggSpecies", "entrySize", operation.egg_entry_size) ||
+    const auto read_u32_record =
+        [&parameter_table](
+            std::string_view record,
+            std::initializer_list<std::pair<std::string_view, std::uint32_t*>> fields) {
+            const InputValue* table = field(parameter_table, record);
+            if (table == nullptr || !table->is_table() ||
+                table->as_table().keys.size() != fields.size())
+                return false;
+            for (const auto& key_value : table->as_table().keys) {
+                const auto* key = std::get_if<std::string>(&key_value);
+                bool known = false;
+                if (key != nullptr)
+                    for (const auto& [name, output] : fields) {
+                        (void)output;
+                        known = known || *key == name;
+                    }
+                if (!known)
+                    return false;
+            }
+            for (const auto& [name, output] : fields)
+                if (!input_u32(field(table->as_table(), name), *output))
+                    return false;
+            return true;
+        };
+    if (!read_u32_record("eggSpecies", {{"entrySize", &operation.egg_entry_size},
+                                        {"firstSpecies", &operation.egg_first_species},
+                                        {"lastSpecies", &operation.egg_last_species}}) ||
+        !read_u32_record("eggMoves", {{"memberId", &operation.egg_moves_member},
+                                      {"headerBase", &operation.egg_header_base},
+                                      {"scanLimit", &operation.egg_scan_limit},
+                                      {"maxMoves", &operation.egg_max_moves}}) ||
+        !read_u32_record("tradeTable", {{"count", &operation.trade_count},
+                                        {"entrySize", &operation.trade_entry_size}}) ||
+        !read_u32_record("tradeMessages", {{"memberId", &operation.trade_messages_member},
+                                           {"otNameOffset", &operation.trade_ot_name_offset}}) ||
+        !read_u32_record("tutorLearnsets",
+                         {{"entrySize", &operation.tutor_entry_size},
+                          {"speciesCount", &operation.tutor_species_count},
+                          {"firstSpecies", &operation.tutor_first_species},
+                          {"lastSpecies", &operation.tutor_last_species},
+                          {"eggSpecies", &operation.tutor_egg_species},
+                          {"badEggSpecies", &operation.tutor_bad_egg_species},
+                          {"lastFormSpecies", &operation.tutor_last_form_species}}) ||
         operation.egg_entry_size == 0U || operation.egg_entry_size > 16U ||
-        !read_u32_field("eggSpecies", "firstSpecies", operation.egg_first_species) ||
-        !read_u32_field("eggSpecies", "lastSpecies", operation.egg_last_species) ||
         operation.egg_first_species == 0U ||
         operation.egg_first_species > operation.egg_last_species ||
-        !read_u32_field("eggMoves", "memberId", operation.egg_moves_member) ||
-        !read_u32_field("eggMoves", "headerBase", operation.egg_header_base) ||
-        !read_u32_field("eggMoves", "scanLimit", operation.egg_scan_limit) ||
-        operation.egg_scan_limit == 0U ||
-        !read_u32_field("eggMoves", "maxMoves", operation.egg_max_moves) ||
-        operation.egg_max_moves == 0U || operation.egg_max_moves > 64U ||
-        !read_u32_field("tradeTable", "count", operation.trade_count) ||
-        operation.trade_count == 0U || operation.trade_count > 64U ||
-        !read_u32_field("tradeTable", "entrySize", operation.trade_entry_size) ||
-        operation.trade_entry_size < 84U ||
-        !read_u32_field("tradeMessages", "memberId", operation.trade_messages_member) ||
-        !read_u32_field("tradeMessages", "otNameOffset", operation.trade_ot_name_offset) ||
-        !read_u32_field("tutorLearnsets", "entrySize", operation.tutor_entry_size) ||
-        operation.tutor_entry_size == 0U ||
-        !read_u32_field("tutorLearnsets", "speciesCount", operation.tutor_species_count) ||
-        operation.tutor_species_count < 3U ||
-        !read_u32_field("tutorLearnsets", "firstSpecies", operation.tutor_first_species) ||
-        !read_u32_field("tutorLearnsets", "lastSpecies", operation.tutor_last_species) ||
+        operation.egg_scan_limit == 0U || operation.egg_max_moves == 0U ||
+        operation.egg_max_moves > 64U || operation.trade_count == 0U ||
+        operation.trade_count > 64U || operation.trade_entry_size < 84U ||
+        operation.tutor_entry_size == 0U || operation.tutor_species_count < 3U ||
         operation.tutor_first_species == 0U ||
         operation.tutor_first_species > operation.tutor_last_species ||
-        !read_u32_field("tutorLearnsets", "eggSpecies", operation.tutor_egg_species) ||
-        !read_u32_field("tutorLearnsets", "badEggSpecies", operation.tutor_bad_egg_species) ||
         operation.tutor_bad_egg_species <= operation.tutor_egg_species ||
-        !read_u32_field("tutorLearnsets", "lastFormSpecies", operation.tutor_last_form_species) ||
         operation.tutor_last_form_species < operation.tutor_last_species)
         return Result<Operation>::failure(invalid("pokemon-care source layout is invalid"));
     const InputValue* tutor_moves = field(parameter_table, "tutorMoves");
@@ -436,7 +473,9 @@ Result<Operation> decode_pokemon_care(const InputValue& sources, const InputValu
         operation.tutor_moves.push_back(std::move(move));
     }
     if (!input_string_array(field(parameter_table, "tutorNpcNames"), operation.tutor_npc_names) ||
-        operation.tutor_npc_names.empty())
+        operation.tutor_npc_names.empty() ||
+        std::set<std::string>(operation.tutor_npc_names.begin(), operation.tutor_npc_names.end())
+                .size() != operation.tutor_npc_names.size())
         return Result<Operation>::failure(invalid("pokemon-care tutor names are invalid"));
     const InputValue* languages = field(parameter_table, "tradeLanguages");
     std::vector<const InputValue*> language_rows;
@@ -474,11 +513,13 @@ Result<Operation> decode_pokemon_care(const InputValue& sources, const InputValu
         std::vector<const InputValue*> rows;
         if (table == nullptr || !input_array(table, rows) || rows.empty())
             return false;
+        std::set<std::string> seen_keys;
         for (const InputValue* row : rows) {
             MonCatalogKey key{};
             if (row == nullptr || !exact_fields(*row, {"nativeId", "key"}) ||
                 !input_u32(field(row->as_table(), "nativeId"), key.native_id) ||
-                !input_string(field(row->as_table(), "key"), key.key) || key.key.empty())
+                !input_string(field(row->as_table(), "key"), key.key) || key.key.empty() ||
+                !seen_keys.insert(key.key).second)
                 return false;
             result.push_back(std::move(key));
         }
@@ -538,6 +579,28 @@ Result<Operation> decode_pokemon_care(const InputValue& sources, const InputValu
         control.code = static_cast<std::uint16_t>(code);
         operation.text_controls.push_back(std::move(control));
     }
+    {
+        const auto key_set = [](const std::vector<MonCatalogKey>& keys) {
+            std::set<std::string> names;
+            for (const MonCatalogKey& key : keys)
+                names.insert(key.key);
+            return names;
+        };
+        const std::set<std::string> species_names = key_set(operation.species_keys);
+        const std::set<std::string> move_names = key_set(operation.move_keys);
+        const std::set<std::string> item_names = key_set(operation.item_keys);
+        const std::set<std::string> npc_names(operation.tutor_npc_names.begin(),
+                                              operation.tutor_npc_names.end());
+        for (const CareIncenseRow& row : operation.incense_rows)
+            if (!species_names.contains(row.baby) || !species_names.contains(row.parent) ||
+                !item_names.contains(row.item))
+                return Result<Operation>::failure(
+                    invalid("pokemon-care incense row names an unknown identity"));
+        for (const CareTutorMove& row : operation.tutor_moves)
+            if (!move_names.contains(row.move) || !npc_names.contains(row.npc))
+                return Result<Operation>::failure(
+                    invalid("pokemon-care tutor move names an unknown move or tutor"));
+    }
     const InputValue* catalog_binding = field(outputs.as_table(), "catalog");
     std::string kind;
     if (catalog_binding == nullptr || !exact_fields(*catalog_binding, {"kind", "path"}) ||
@@ -561,36 +624,58 @@ Result<std::monostate> validate_pokemon_care_result(const PokemonCareOperation&,
     return Result<std::monostate>::success();
 }
 
+namespace {
+
+// ROM archive sources resolve member-by-member as views into the verified
+// cartridge bytes; literal byte sources (not present in the verified
+// source) keep their parsed copies as the owning storage.
+struct ArchiveMemberViews final {
+    std::vector<std::vector<std::byte>> owned;
+    std::vector<std::span<const std::byte>> views;
+};
+
+Result<ArchiveMemberViews> archive_member_views(OperationExecutionContext& context,
+                                                const ItemsArchiveSource& source) {
+    ArchiveMemberViews out;
+    if (source.literal) {
+        auto parsed = parse_narc_members(source.bytes->bytes());
+        if (!parsed)
+            return Result<ArchiveMemberViews>::failure(parsed.error());
+        out.owned = std::move(parsed).value();
+        out.views.reserve(out.owned.size());
+        for (const std::vector<std::byte>& member : out.owned)
+            out.views.push_back(std::span<const std::byte>(member.data(), member.size()));
+        return Result<ArchiveMemberViews>::success(std::move(out));
+    }
+    auto directory = rom::inspect_narc(context.source_owner, source.path);
+    if (!directory)
+        return Result<ArchiveMemberViews>::failure(directory.error());
+    out.views.reserve(directory.value()->members.size());
+    for (std::uint32_t member_id = 0; member_id < directory.value()->members.size(); ++member_id) {
+        auto view = narc_member_view(context.source_owner, source.path, member_id);
+        if (!view)
+            return Result<ArchiveMemberViews>::failure(view.error());
+        out.views.push_back(view.value());
+    }
+    return Result<ArchiveMemberViews>::success(std::move(out));
+}
+
+} // namespace
+
 Result<PreparedArtifact> execute_items(const ItemsOperation& items_operation,
                                        OperationExecutionContext context) {
     if (context.source_owner == nullptr)
         return Result<PreparedArtifact>::failure(invalid("items catalog requires a verified ROM"));
-    const auto resolve_archive =
-        [&context](const ItemsArchiveSource& source) -> Result<storage::ImmutableBuffer> {
-        if (source.literal)
-            return Result<storage::ImmutableBuffer>::success(source.bytes);
-        auto buffer = rom::read_file(context.source_owner, source.path, context.accounting);
-        if (!buffer)
-            return Result<storage::ImmutableBuffer>::failure(buffer.error());
-        return buffer;
-    };
-    auto item_data_buffer = resolve_archive(items_operation.item_data);
-    auto messages_buffer = resolve_archive(items_operation.messages);
-    if (!item_data_buffer || !messages_buffer)
-        return Result<PreparedArtifact>::failure(!item_data_buffer ? item_data_buffer.error()
-                                                                   : messages_buffer.error());
-    const std::span<const std::byte> item_data_bytes = item_data_buffer.value()->bytes();
-    const std::span<const std::byte> messages_bytes = messages_buffer.value()->bytes();
-    auto item_data_members = parse_narc_members(item_data_bytes);
-    auto message_members = parse_narc_members(messages_bytes);
+    auto item_data_members = archive_member_views(context, items_operation.item_data);
+    auto message_members = archive_member_views(context, items_operation.messages);
     if (!item_data_members || !message_members)
         return Result<PreparedArtifact>::failure(!item_data_members ? item_data_members.error()
                                                                     : message_members.error());
     items::ItemMemberLists members{
-        std::span<const std::vector<std::byte>>(item_data_members.value().data(),
-                                                item_data_members.value().size()),
-        std::span<const std::vector<std::byte>>(message_members.value().data(),
-                                                message_members.value().size())};
+        std::span<const std::span<const std::byte>>(item_data_members.value().views.data(),
+                                                    item_data_members.value().views.size()),
+        std::span<const std::span<const std::byte>>(message_members.value().views.data(),
+                                                    message_members.value().views.size())};
     auto catalog = items::assemble_catalog(items_operation, members);
     if (!catalog)
         return Result<PreparedArtifact>::failure(catalog.error());
@@ -606,13 +691,13 @@ Result<PreparedArtifact> execute_items(const ItemsOperation& items_operation,
     named_outputs.emplace_back(items_operation.catalog.path, catalog_bytes.value());
     named_outputs.emplace_back(items_operation.provenance.path, provenance_bytes.value());
     if (items_operation.item_icons) {
-        auto icons_buffer = resolve_archive(*items_operation.item_icons);
-        if (!icons_buffer)
-            return Result<PreparedArtifact>::failure(icons_buffer.error());
-        auto icon_members = parse_narc_members(icons_buffer.value()->bytes());
+        auto icon_members = archive_member_views(context, *items_operation.item_icons);
         if (!icon_members)
             return Result<PreparedArtifact>::failure(icon_members.error());
-        auto icons = items::assemble_icons(items_operation, icon_members.value());
+        auto icons = items::assemble_icons(
+            items_operation,
+            std::span<const std::span<const std::byte>>(icon_members.value().views.data(),
+                                                        icon_members.value().views.size()));
         if (!icons)
             return Result<PreparedArtifact>::failure(icons.error());
         auto manifest_bytes = codec::encode_lua_data(icons.value().manifest);
@@ -691,23 +776,14 @@ Result<PreparedArtifact> execute_pokemon_care(const PokemonCareOperation& care_o
         return buffer;
     };
     auto egg_species_buffer = resolve_archive(care_operation.egg_species);
-    auto egg_moves_buffer = resolve_archive(care_operation.egg_moves);
-    auto trades_buffer = resolve_archive(care_operation.trades);
-    auto messages_buffer = resolve_archive(care_operation.messages);
     auto tutor_buffer = resolve_archive(care_operation.tutor_learnsets);
     if (!egg_species_buffer)
         return Result<PreparedArtifact>::failure(egg_species_buffer.error());
-    if (!egg_moves_buffer)
-        return Result<PreparedArtifact>::failure(egg_moves_buffer.error());
-    if (!trades_buffer)
-        return Result<PreparedArtifact>::failure(trades_buffer.error());
-    if (!messages_buffer)
-        return Result<PreparedArtifact>::failure(messages_buffer.error());
     if (!tutor_buffer)
         return Result<PreparedArtifact>::failure(tutor_buffer.error());
-    auto egg_moves_members = parse_narc_members(egg_moves_buffer.value()->bytes());
-    auto trade_members = parse_narc_members(trades_buffer.value()->bytes());
-    auto message_members = parse_narc_members(messages_buffer.value()->bytes());
+    auto egg_moves_members = archive_member_views(context, care_operation.egg_moves);
+    auto trade_members = archive_member_views(context, care_operation.trades);
+    auto message_members = archive_member_views(context, care_operation.messages);
     if (!egg_moves_members)
         return Result<PreparedArtifact>::failure(egg_moves_members.error());
     if (!trade_members)
@@ -716,12 +792,12 @@ Result<PreparedArtifact> execute_pokemon_care(const PokemonCareOperation& care_o
         return Result<PreparedArtifact>::failure(message_members.error());
     care::CareMemberLists members{
         egg_species_buffer.value()->bytes(),
-        std::span<const std::vector<std::byte>>(egg_moves_members.value().data(),
-                                                egg_moves_members.value().size()),
-        std::span<const std::vector<std::byte>>(trade_members.value().data(),
-                                                trade_members.value().size()),
-        std::span<const std::vector<std::byte>>(message_members.value().data(),
-                                                message_members.value().size()),
+        std::span<const std::span<const std::byte>>(egg_moves_members.value().views.data(),
+                                                    egg_moves_members.value().views.size()),
+        std::span<const std::span<const std::byte>>(trade_members.value().views.data(),
+                                                    trade_members.value().views.size()),
+        std::span<const std::span<const std::byte>>(message_members.value().views.data(),
+                                                    message_members.value().views.size()),
         tutor_buffer.value()->bytes()};
     auto catalog = care::assemble_catalog(care_operation, members);
     if (!catalog)

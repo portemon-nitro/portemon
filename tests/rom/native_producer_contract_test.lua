@@ -1069,15 +1069,10 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
     { plan:reference("mon-catalog") },
     "page zero layout depends on the catalog"
   )
-  Assert.deepEqual(
-    iconJobs["mon-icon-visual"].selector,
-    { naix = 3, palette = 2 },
-    "page zero packs its adopted layout combo as a visual leaf"
-  )
+  Assert.isNil(iconJobs["mon-icon-visual"], "page zero pack renders its combos directly, with no visual leaf")
   Assert.deepEqual(iconJobs["mon-icon-page.pack"].depends, {
     plan:reference("mon-layout"),
-    plan:reference("mon-icon-visual", { naix = 3, palette = 2 }),
-  }, "page pack depends on the layout and its visual leaves")
+  }, "page pack depends only on the layout")
   Assert.deepEqual(iconJobs["mon-icon-page"].depends, {
     plan:reference("mon-layout"),
     plan:reference("mon-icon-page.pack", { pageId = 0 }),

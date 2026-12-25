@@ -2443,26 +2443,13 @@ void mon_layout_operation_uses_closed_source_and_output_bindings() {
     auto parameters = record({std::string("versionId"), std::string("sourceConfig")},
                              InputValue::string("heartgold"), std::move(config));
     auto outputs =
-        record({std::string("icons"), std::string("portraits"), std::string("marker"),
-                std::string("sourceIndex"), std::string("iconPages"), std::string("portraitPages")},
+        record({std::string("icons"), std::string("portraits"), std::string("marker")},
                record({std::string("kind"), std::string("path")}, InputValue::string("file"),
                       InputValue::string("data/generated/mon/icons.lua")),
                record({std::string("kind"), std::string("path")}, InputValue::string("file"),
                       InputValue::string("data/generated/mon/portraits.lua")),
                record({std::string("kind"), std::string("path")}, InputValue::string("file"),
-                      InputValue::string("data/generated/mon/layout.complete")),
-               record({std::string("kind"), std::string("path")}, InputValue::string("file"),
-                      InputValue::string("data/generated/producer/mon-layout/index.lua")),
-               record({std::string("kind"), std::string("directory"), std::string("suffix"),
-                       std::string("minDigits")},
-                      InputValue::string("id"),
-                      InputValue::string("data/generated/producer/mon-layout/icons/"),
-                      InputValue::string(".lua"), std::move(InputValue::number(0)).value()),
-               record({std::string("kind"), std::string("directory"), std::string("suffix"),
-                       std::string("minDigits")},
-                      InputValue::string("id"),
-                      InputValue::string("data/generated/producer/mon-layout/portraits/"),
-                      InputValue::string(".lua"), std::move(InputValue::number(0)).value()));
+                      InputValue::string("data/generated/mon/layout.complete")));
     const auto operation =
         producer::decode_operation("hgss.mon_layout", sources, parameters, outputs);
     if (!operation)
@@ -2484,8 +2471,8 @@ void mon_layout_operation_uses_closed_source_and_output_bindings() {
     layout_result.icon_page_ids = {0U};
     layout_result.portrait_page_ids = {0U};
     layout_result.page_plans = {
-        {0U, 256U, 128U, 32U, false, {{0U, 0U, false, 0U, 0U, {"icon:NONE:0"}}}, {}},
-        {0U, 640U, 320U, 80U, true, {{0U, 0U, false, 0U, 0U, {"portrait:NONE:0:male"}}}, {}}};
+        {0U, 256U, 128U, 32U, false, {{0U, 0U, false, 0U, 0U, {"icon:NONE:0"}}}},
+        {0U, 640U, 320U, 80U, true, {{0U, 0U, false, 0U, 0U, {"portrait:NONE:0:male"}}}}};
     layout_result.icon_page_markers = {"mon-cache-v5:" + std::string(40, 'a') + ":" +
                                        std::string(40, 'b')};
     layout_result.portrait_page_markers = layout_result.icon_page_markers;
@@ -7865,7 +7852,15 @@ void footprint_atlas_operation_tests() {
     members[0] = to_bytes(container("NCLR", "PLTT", palette_payload));
     members[4] = char_member(solid_tiles({1, 3, 0, 0, 1, 2, 0, 0}));
     members[5] = char_member(solid_tiles({1, 1, 1, 1, 1, 1, 1, 1}));
-    const auto image = producer::footprint_atlas::render_atlas(members, {1U, 2U}, 2, 3);
+    const producer::footprint_atlas::MemberView member_at =
+        [&members](std::uint32_t member_id) -> Result<std::span<const std::byte>> {
+        return member_id < members.size()
+                   ? Result<std::span<const std::byte>>::success(members[member_id])
+                   : Result<std::span<const std::byte>>::failure(
+                         Error{ErrorCode::out_of_range, "test member out of range"});
+    };
+    const auto image = producer::footprint_atlas::render_atlas(
+        member_at, static_cast<std::uint32_t>(members.size()), {1U, 2U}, 2, 3);
     PORTEMON_CHECK(image);
     if (image) {
         PORTEMON_CHECK(image.value().width == 32U && image.value().height == 16U);
@@ -7883,9 +7878,11 @@ void footprint_atlas_operation_tests() {
         PORTEMON_CHECK(pixel(8, 8) == (std::array<std::uint8_t, 4>{0, 0, 255, 255}));
         PORTEMON_CHECK(pixel(16, 0) == (std::array<std::uint8_t, 4>{255, 0, 0, 255}));
     }
-    PORTEMON_CHECK(!producer::footprint_atlas::render_atlas(members, {99U}, 2, 3));
+    PORTEMON_CHECK(!producer::footprint_atlas::render_atlas(
+        member_at, static_cast<std::uint32_t>(members.size()), {99U}, 2, 3));
     members[4] = char_member(solid_tiles({1, 1, 0, 0, 0, 0, 0, 0}).substr(0, 64));
-    PORTEMON_CHECK(!producer::footprint_atlas::render_atlas(members, {1U}, 2, 3));
+    PORTEMON_CHECK(!producer::footprint_atlas::render_atlas(
+        member_at, static_cast<std::uint32_t>(members.size()), {1U}, 2, 3));
 }
 
 void battle_scene_effect_decode_and_selector_tests() {

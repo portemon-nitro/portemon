@@ -11,11 +11,11 @@ bool valid_battle_scene_configuration(const BattleSceneOperation& configuration)
         !valid_source(configuration.particles) || configuration.lower_archive.empty() ||
         configuration.scene_archive.empty() || configuration.particle_archive.empty() ||
         configuration.scene_schema.empty() || configuration.backgrounds.empty() ||
-        configuration.terrains.empty() || configuration.times.size() != 3U ||
+        configuration.terrains.empty() || configuration.times.empty() ||
         configuration.encounter_particles.empty() || configuration.encounter_start_ticks.empty())
         return false;
     for (const BattleSceneBackground& background : configuration.backgrounds) {
-        if (background.key.empty() || background.base_palette_members.size() != 3U)
+        if (background.key.empty() || background.base_palette_members.empty())
             return false;
     }
     for (const BattleSceneEncounter& encounter : configuration.encounter_particles) {

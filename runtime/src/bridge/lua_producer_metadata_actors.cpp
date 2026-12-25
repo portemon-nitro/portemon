@@ -12,18 +12,12 @@ namespace {
 void push_archive_fact(lua_State* state, const producer::FieldActorArchiveFact& fact) {
     lua_createtable(state, 0, 6);
     const int table = lua_gettop(state);
-    lua_pushlstring(state, fact.symbol.data(), fact.symbol.size());
-    lua_setfield(state, table, "symbol");
-    lua_pushlstring(state, fact.alias.data(), fact.alias.size());
-    lua_setfield(state, table, "alias");
-    lua_pushinteger(state, static_cast<lua_Integer>(fact.narc_id));
-    lua_setfield(state, table, "narcId");
-    lua_pushinteger(state, static_cast<lua_Integer>(fact.file_id));
-    lua_setfield(state, table, "fileId");
-    lua_pushlstring(state, fact.path.data(), fact.path.size());
-    lua_setfield(state, table, "path");
-    lua_pushlstring(state, fact.sha1.data(), fact.sha1.size());
-    lua_setfield(state, table, "sha1");
+    set_field(state, table, "symbol", fact.symbol);
+    set_field(state, table, "alias", fact.alias);
+    set_field(state, table, "narcId", static_cast<std::int64_t>(fact.narc_id));
+    set_field(state, table, "fileId", static_cast<std::int64_t>(fact.file_id));
+    set_field(state, table, "path", fact.path);
+    set_field(state, table, "sha1", fact.sha1);
 }
 
 void push_u32_array(lua_State* state, const std::vector<std::uint32_t>& values) {
@@ -54,20 +48,13 @@ void push_field_actor_visuals_metadata(lua_State* state,
     lua_setfield(state, table, "index");
     push_literal_value(state, result.provenance);
     lua_setfield(state, table, "provenance");
-    lua_pushlstring(state, result.overlay_cpu.data(), result.overlay_cpu.size());
-    lua_setfield(state, table, "overlayCpu");
-    lua_pushinteger(state, static_cast<lua_Integer>(result.overlay_id));
-    lua_setfield(state, table, "overlayId");
-    lua_pushinteger(state, static_cast<lua_Integer>(result.ram_address));
-    lua_setfield(state, table, "ramAddress");
-    lua_pushinteger(state, static_cast<lua_Integer>(result.table_offset));
-    lua_setfield(state, table, "tableOffset");
-    lua_pushinteger(state, static_cast<lua_Integer>(result.span_bytes));
-    lua_setfield(state, table, "spanBytes");
-    lua_pushlstring(state, result.overlay_span_sha1.data(), result.overlay_span_sha1.size());
-    lua_setfield(state, table, "overlaySpanSha1");
-    lua_pushlstring(state, result.effect_flags_sha1.data(), result.effect_flags_sha1.size());
-    lua_setfield(state, table, "effectFlagsSha1");
+    set_field(state, table, "overlayCpu", result.overlay_cpu);
+    set_field(state, table, "overlayId", static_cast<std::int64_t>(result.overlay_id));
+    set_field(state, table, "ramAddress", static_cast<std::int64_t>(result.ram_address));
+    set_field(state, table, "tableOffset", static_cast<std::int64_t>(result.table_offset));
+    set_field(state, table, "spanBytes", static_cast<std::int64_t>(result.span_bytes));
+    set_field(state, table, "overlaySpanSha1", result.overlay_span_sha1);
+    set_field(state, table, "effectFlagsSha1", result.effect_flags_sha1);
     push_archive_fact(state, result.archive);
     lua_setfield(state, table, "archive");
     push_archive_fact(state, result.static_archive);
@@ -86,18 +73,15 @@ void push_field_actor_visuals_metadata(lua_State* state,
         const producer::FieldActorFollowerFact& fact = result.follower_facts[index];
         lua_createtable(state, 0, 5);
         const int entry = lua_gettop(state);
-        lua_pushinteger(state, static_cast<lua_Integer>(fact.visual_id));
-        lua_setfield(state, entry, "visualId");
-        lua_pushinteger(state, static_cast<lua_Integer>(fact.sprite_id));
-        lua_setfield(state, entry, "spriteId");
-        lua_pushlstring(state, fact.kind.data(), fact.kind.size());
-        lua_setfield(state, entry, "kind");
-        lua_pushboolean(state, fact.all_directions_idle_walk ? 1 : 0);
-        lua_setfield(state, entry, "allDirectionsIdleWalk");
-        lua_pushboolean(state, fact.all_directions_shiny_idle ? 1 : 0);
-        lua_setfield(state, entry, "allDirectionsShinyIdle");
-        lua_pushinteger(state, static_cast<lua_Integer>(fact.distinct_idle_walk_frames));
-        lua_setfield(state, entry, "distinctIdleWalkFrames");
+        set_field(state, entry, "visualId", static_cast<std::int64_t>(fact.visual_id));
+        set_field(state, entry, "spriteId", static_cast<std::int64_t>(fact.sprite_id));
+        set_field(state, entry, "kind", fact.kind);
+        set_field(state, entry, "allDirectionsIdleWalk",
+                  static_cast<bool>(fact.all_directions_idle_walk ? 1 : 0));
+        set_field(state, entry, "allDirectionsShinyIdle",
+                  static_cast<bool>(fact.all_directions_shiny_idle ? 1 : 0));
+        set_field(state, entry, "distinctIdleWalkFrames",
+                  static_cast<std::int64_t>(fact.distinct_idle_walk_frames));
         lua_rawseti(state, facts, static_cast<int>(index + 1U));
     }
     lua_setfield(state, table, "followerFacts");
@@ -117,35 +101,25 @@ void push_field_actor_loader_visuals_metadata(
         const producer::FieldActorLoaderSubjectFact& fact = result.subjects[index];
         lua_createtable(state, 0, 9);
         const int entry = lua_gettop(state);
-        lua_pushlstring(state, fact.key.data(), fact.key.size());
-        lua_setfield(state, entry, "key");
-        lua_pushlstring(state, fact.path.data(), fact.path.size());
-        lua_setfield(state, entry, "atlasPath");
-        lua_pushinteger(state, static_cast<lua_Integer>(fact.sprite_id));
-        lua_setfield(state, entry, "spriteId");
-        lua_pushlstring(state, fact.kind.data(), fact.kind.size());
-        lua_setfield(state, entry, "kind");
-        lua_pushinteger(state, static_cast<lua_Integer>(fact.frame_width));
-        lua_setfield(state, entry, "frameWidth");
-        lua_pushinteger(state, static_cast<lua_Integer>(fact.frame_height));
-        lua_setfield(state, entry, "frameHeight");
-        lua_pushinteger(state, static_cast<lua_Integer>(fact.frame_count));
-        lua_setfield(state, entry, "frameCount");
+        set_field(state, entry, "key", fact.key);
+        set_field(state, entry, "atlasPath", fact.path);
+        set_field(state, entry, "spriteId", static_cast<std::int64_t>(fact.sprite_id));
+        set_field(state, entry, "kind", fact.kind);
+        set_field(state, entry, "frameWidth", static_cast<std::int64_t>(fact.frame_width));
+        set_field(state, entry, "frameHeight", static_cast<std::int64_t>(fact.frame_height));
+        set_field(state, entry, "frameCount", static_cast<std::int64_t>(fact.frame_count));
         if (fact.east_walk) {
             push_literal_value(state, *fact.east_walk);
             lua_setfield(state, entry, "eastWalk");
         }
-        lua_pushlstring(state, fact.atlas_sha1.data(), fact.atlas_sha1.size());
-        lua_setfield(state, entry, "atlasSha1");
+        set_field(state, entry, "atlasSha1", fact.atlas_sha1);
         lua_rawseti(state, subjects, static_cast<int>(index + 1U));
     }
     lua_setfield(state, table, "subjects");
     push_string_array(state, result.atlas_paths);
     lua_setfield(state, table, "atlasPaths");
-    lua_pushlstring(state, result.overlay_span_sha1.data(), result.overlay_span_sha1.size());
-    lua_setfield(state, table, "overlaySpanSha1");
-    lua_pushlstring(state, result.effect_flags_sha1.data(), result.effect_flags_sha1.size());
-    lua_setfield(state, table, "effectFlagsSha1");
+    set_field(state, table, "overlaySpanSha1", result.overlay_span_sha1);
+    set_field(state, table, "effectFlagsSha1", result.effect_flags_sha1);
     push_archive_fact(state, result.archive);
     lua_setfield(state, table, "archive");
     push_archive_fact(state, result.static_archive);

@@ -14,10 +14,9 @@ void push_cell_sequence(lua_State* state, const std::vector<producer::SourceCell
     lua_createtable(state, lua_array_length(cells.size()), 0);
     for (std::size_t index = 0; index < cells.size(); ++index) {
         lua_createtable(state, 0, 2);
-        lua_pushinteger(state, static_cast<lua_Integer>(cells[index].matrix_member_id));
-        lua_setfield(state, -2, "matrixMemberId");
-        lua_pushinteger(state, static_cast<lua_Integer>(cells[index].index));
-        lua_setfield(state, -2, "index");
+        set_field(state, -1, "matrixMemberId",
+                  static_cast<std::int64_t>(cells[index].matrix_member_id));
+        set_field(state, -1, "index", static_cast<std::int64_t>(cells[index].index));
         lua_rawseti(state, -2, lua_array_index(index));
     }
 }
@@ -27,17 +26,15 @@ void push_cell_sequence(lua_State* state, const std::vector<producer::SourceCell
 void push_script_member_metadata(lua_State* state, const producer::ScriptMemberResult& member) {
     lua_createtable(state, 0, 9);
     const int result = lua_gettop(state);
-    lua_pushinteger(state, static_cast<lua_Integer>(member.member_id));
-    lua_setfield(state, result, "memberId");
-    push_string_field(state, result, "generationKey", member.generation_key);
-    push_string_field(state, result, "marker", member.marker);
+    set_field(state, result, "memberId", static_cast<std::int64_t>(member.member_id));
+    set_field(state, result, "generationKey", member.generation_key);
+    set_field(state, result, "marker", member.marker);
     lua_createtable(state, lua_array_length(member.resources.size()), 0);
     for (std::size_t index = 0; index < member.resources.size(); ++index) {
         const auto& resource = member.resources[index];
         lua_createtable(state, 0, 2);
-        lua_pushinteger(state, static_cast<lua_Integer>(resource.script_index));
-        lua_setfield(state, -2, "scriptIndex");
-        push_string_field(state, -1, "resourceId", resource.resource_id);
+        set_field(state, -1, "scriptIndex", static_cast<std::int64_t>(resource.script_index));
+        set_field(state, -1, "resourceId", resource.resource_id);
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "resources");
@@ -45,15 +42,13 @@ void push_script_member_metadata(lua_State* state, const producer::ScriptMemberR
     for (std::size_t index = 0; index < member.resource_facts.size(); ++index) {
         const auto& facts = member.resource_facts[index];
         lua_createtable(state, 0, 10);
-        lua_pushinteger(state, static_cast<lua_Integer>(facts.script_index));
-        lua_setfield(state, -2, "scriptIndex");
-        push_string_field(state, -1, "resourceId", facts.resource_id);
-        lua_pushinteger(state, static_cast<lua_Integer>(facts.source_offset));
-        lua_setfield(state, -2, "sourceOffset");
-        lua_pushinteger(state, static_cast<lua_Integer>(facts.instruction_count));
-        lua_setfield(state, -2, "instructionCount");
-        lua_pushinteger(state, static_cast<lua_Integer>(facts.reachable_instruction_count));
-        lua_setfield(state, -2, "reachableInstructionCount");
+        set_field(state, -1, "scriptIndex", static_cast<std::int64_t>(facts.script_index));
+        set_field(state, -1, "resourceId", facts.resource_id);
+        set_field(state, -1, "sourceOffset", static_cast<std::int64_t>(facts.source_offset));
+        set_field(state, -1, "instructionCount",
+                  static_cast<std::int64_t>(facts.instruction_count));
+        set_field(state, -1, "reachableInstructionCount",
+                  static_cast<std::int64_t>(facts.reachable_instruction_count));
         for (const auto& [name, values] :
              std::array<std::pair<const char*, const std::vector<std::string>*>, 3>{
                  std::pair{"audioSequences", &facts.audio_sequences},
@@ -72,11 +67,10 @@ void push_script_member_metadata(lua_State* state, const producer::ScriptMemberR
              ++unsupported_index) {
             const auto& unsupported = facts.unsupported[unsupported_index];
             lua_createtable(state, 0, 3);
-            lua_pushinteger(state, static_cast<lua_Integer>(unsupported.opcode));
-            lua_setfield(state, -2, "opcode");
-            push_string_field(state, -1, "originalName", unsupported.original_name);
-            lua_pushinteger(state, static_cast<lua_Integer>(unsupported.source_offset));
-            lua_setfield(state, -2, "sourceOffset");
+            set_field(state, -1, "opcode", static_cast<std::int64_t>(unsupported.opcode));
+            set_field(state, -1, "originalName", unsupported.original_name);
+            set_field(state, -1, "sourceOffset",
+                      static_cast<std::int64_t>(unsupported.source_offset));
             lua_rawseti(state, -2, lua_array_index(unsupported_index));
         }
         lua_setfield(state, -2, "unsupported");
@@ -84,13 +78,11 @@ void push_script_member_metadata(lua_State* state, const producer::ScriptMemberR
         for (std::size_t opcode_index = 0; opcode_index < facts.opcodes.size(); ++opcode_index) {
             const auto& opcode = facts.opcodes[opcode_index];
             lua_createtable(state, 0, 4);
-            lua_pushinteger(state, static_cast<lua_Integer>(opcode.opcode));
-            lua_setfield(state, -2, "opcode");
-            push_string_field(state, -1, "name", opcode.name);
-            lua_pushinteger(state, static_cast<lua_Integer>(opcode.occurrences));
-            lua_setfield(state, -2, "occurrences");
-            lua_pushinteger(state, static_cast<lua_Integer>(opcode.unsupported_occurrences));
-            lua_setfield(state, -2, "unsupportedOccurrences");
+            set_field(state, -1, "opcode", static_cast<std::int64_t>(opcode.opcode));
+            set_field(state, -1, "name", opcode.name);
+            set_field(state, -1, "occurrences", static_cast<std::int64_t>(opcode.occurrences));
+            set_field(state, -1, "unsupportedOccurrences",
+                      static_cast<std::int64_t>(opcode.unsupported_occurrences));
             lua_rawseti(state, -2, lua_array_index(opcode_index));
         }
         lua_setfield(state, -2, "opcodes");
@@ -99,19 +91,17 @@ void push_script_member_metadata(lua_State* state, const producer::ScriptMemberR
     lua_setfield(state, result, "resourceFacts");
     push_id_sequence(state, member.source_offsets);
     lua_setfield(state, result, "sourceOffsets");
-    lua_pushinteger(state, static_cast<lua_Integer>(member.instruction_count));
-    lua_setfield(state, result, "instructionCount");
-    lua_pushinteger(state, static_cast<lua_Integer>(member.reachable_instruction_count));
-    lua_setfield(state, result, "reachableInstructionCount");
+    set_field(state, result, "instructionCount",
+              static_cast<std::int64_t>(member.instruction_count));
+    set_field(state, result, "reachableInstructionCount",
+              static_cast<std::int64_t>(member.reachable_instruction_count));
     lua_createtable(state, lua_array_length(member.unsupported.size()), 0);
     for (std::size_t index = 0; index < member.unsupported.size(); ++index) {
         const auto& unsupported = member.unsupported[index];
         lua_createtable(state, 0, 3);
-        lua_pushinteger(state, static_cast<lua_Integer>(unsupported.opcode));
-        lua_setfield(state, -2, "opcode");
-        push_string_field(state, -1, "originalName", unsupported.original_name);
-        lua_pushinteger(state, static_cast<lua_Integer>(unsupported.source_offset));
-        lua_setfield(state, -2, "sourceOffset");
+        set_field(state, -1, "opcode", static_cast<std::int64_t>(unsupported.opcode));
+        set_field(state, -1, "originalName", unsupported.original_name);
+        set_field(state, -1, "sourceOffset", static_cast<std::int64_t>(unsupported.source_offset));
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "unsupported");
@@ -133,8 +123,8 @@ void push_script_member_metadata(lua_State* state, const producer::ScriptMemberR
 void push_script_summary_metadata(lua_State* state, const producer::ScriptSummaryResult& summary) {
     lua_createtable(state, 0, 3);
     const int result = lua_gettop(state);
-    push_string_field(state, result, "generationKey", summary.generation_key);
-    push_string_field(state, result, "marker", summary.marker);
+    set_field(state, result, "generationKey", summary.generation_key);
+    set_field(state, result, "marker", summary.marker);
     push_id_sequence(state, summary.member_ids);
     lua_setfield(state, result, "memberIds");
     return;
@@ -150,8 +140,7 @@ void push_source_inventory_metadata(lua_State* state, const producer::SourceInve
     for (std::size_t index = 0; index < inventory.map_cells.size(); ++index) {
         const auto& map = inventory.map_cells[index];
         lua_createtable(state, 0, 2);
-        lua_pushinteger(state, static_cast<lua_Integer>(map.map_id));
-        lua_setfield(state, -2, "mapId");
+        set_field(state, -1, "mapId", static_cast<std::int64_t>(map.map_id));
         push_cell_sequence(state, map.cells);
         lua_setfield(state, -2, "cells");
         lua_rawseti(state, -2, lua_array_index(index));
@@ -161,18 +150,16 @@ void push_source_inventory_metadata(lua_State* state, const producer::SourceInve
     lua_setfield(state, result, "messageBankIds");
     push_id_sequence(state, inventory.script_member_ids);
     lua_setfield(state, result, "scriptMemberIds");
-    push_string_field(state, result, "scriptGenerationKey", inventory.script_generation_key);
-    push_string_field(state, result, "scriptMarker", inventory.script_marker);
+    set_field(state, result, "scriptGenerationKey", inventory.script_generation_key);
+    set_field(state, result, "scriptMarker", inventory.script_marker);
     push_id_sequence(state, inventory.audio_bank_ids);
     lua_setfield(state, result, "audioBankIds");
     lua_createtable(state, lua_array_length(inventory.audio_sequences.size()), 0);
     for (std::size_t index = 0; index < inventory.audio_sequences.size(); ++index) {
         const auto& sequence = inventory.audio_sequences[index];
         lua_createtable(state, 0, sequence.symbol ? 3 : 2);
-        lua_pushinteger(state, static_cast<lua_Integer>(sequence.sequence_id));
-        lua_setfield(state, -2, "sequenceId");
-        lua_pushinteger(state, static_cast<lua_Integer>(sequence.bank_id));
-        lua_setfield(state, -2, "bankId");
+        set_field(state, -1, "sequenceId", static_cast<std::int64_t>(sequence.sequence_id));
+        set_field(state, -1, "bankId", static_cast<std::int64_t>(sequence.bank_id));
         if (sequence.symbol) {
             lua_pushlstring(state, sequence.symbol->data(), sequence.symbol->size());
             lua_setfield(state, -2, "symbol");
@@ -184,10 +171,8 @@ void push_source_inventory_metadata(lua_State* state, const producer::SourceInve
     for (std::size_t index = 0; index < inventory.excluded_maps.size(); ++index) {
         const auto& excluded = inventory.excluded_maps[index];
         lua_createtable(state, 0, 2);
-        lua_pushinteger(state, static_cast<lua_Integer>(excluded.map_id));
-        lua_setfield(state, -2, "mapId");
-        lua_pushlstring(state, excluded.reason.data(), excluded.reason.size());
-        lua_setfield(state, -2, "reason");
+        set_field(state, -1, "mapId", static_cast<std::int64_t>(excluded.map_id));
+        set_field(state, -1, "reason", excluded.reason);
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "excludedMaps");
@@ -195,35 +180,25 @@ void push_source_inventory_metadata(lua_State* state, const producer::SourceInve
     for (std::size_t index = 0; index < inventory.cell_index.size(); ++index) {
         const auto& matrix = inventory.cell_index[index];
         lua_createtable(state, 0, 4);
-        lua_pushinteger(state, static_cast<lua_Integer>(matrix.matrix_member_id));
-        lua_setfield(state, -2, "matrixMemberId");
-        lua_pushinteger(state, static_cast<lua_Integer>(matrix.width));
-        lua_setfield(state, -2, "width");
-        lua_pushinteger(state, static_cast<lua_Integer>(matrix.height));
-        lua_setfield(state, -2, "height");
+        set_field(state, -1, "matrixMemberId", static_cast<std::int64_t>(matrix.matrix_member_id));
+        set_field(state, -1, "width", static_cast<std::int64_t>(matrix.width));
+        set_field(state, -1, "height", static_cast<std::int64_t>(matrix.height));
         const auto push_descriptor = [&state](const producer::SourceCellDescriptor& cell) {
             lua_createtable(state, 0, 9);
-            lua_pushinteger(state, static_cast<lua_Integer>(cell.selector.index));
-            lua_setfield(state, -2, "index");
-            lua_pushinteger(state, static_cast<lua_Integer>(cell.x));
-            lua_setfield(state, -2, "x");
-            lua_pushinteger(state, static_cast<lua_Integer>(cell.z));
-            lua_setfield(state, -2, "z");
-            lua_pushinteger(state, static_cast<lua_Integer>(cell.map_header_id));
-            lua_setfield(state, -2, "mapHeaderId");
-            lua_pushinteger(state, static_cast<lua_Integer>(cell.altitude));
-            lua_setfield(state, -2, "altitude");
-            lua_pushinteger(state, static_cast<lua_Integer>(cell.land_data_member_id));
-            lua_setfield(state, -2, "landDataMemberId");
-            lua_pushinteger(state, static_cast<lua_Integer>(cell.area_data_member_id));
-            lua_setfield(state, -2, "areaDataMemberId");
+            set_field(state, -1, "index", static_cast<std::int64_t>(cell.selector.index));
+            set_field(state, -1, "x", static_cast<std::int64_t>(cell.x));
+            set_field(state, -1, "z", static_cast<std::int64_t>(cell.z));
+            set_field(state, -1, "mapHeaderId", static_cast<std::int64_t>(cell.map_header_id));
+            set_field(state, -1, "altitude", static_cast<std::int64_t>(cell.altitude));
+            set_field(state, -1, "landDataMemberId",
+                      static_cast<std::int64_t>(cell.land_data_member_id));
+            set_field(state, -1, "areaDataMemberId",
+                      static_cast<std::int64_t>(cell.area_data_member_id));
             if (cell.headerless) {
-                lua_pushboolean(state, 1);
-                lua_setfield(state, -2, "headerless");
+                set_field(state, -1, "headerless", static_cast<bool>(1));
             }
             if (cell.area_type) {
-                lua_pushinteger(state, static_cast<lua_Integer>(*cell.area_type));
-                lua_setfield(state, -2, "areaType");
+                set_field(state, -1, "areaType", static_cast<std::int64_t>(*cell.area_type));
             }
         };
         lua_createtable(state, lua_array_length(matrix.cells.size()), 0);

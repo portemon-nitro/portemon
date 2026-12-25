@@ -21,8 +21,8 @@
 namespace portemon::runtime::producer::items {
 
 struct ItemMemberLists final {
-    std::span<const std::vector<std::byte>> item_data;
-    std::span<const std::vector<std::byte>> messages;
+    std::span<const std::span<const std::byte>> item_data;
+    std::span<const std::span<const std::byte>> messages;
 };
 
 [[nodiscard]] Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
@@ -40,6 +40,6 @@ struct ItemIconsResult final {
 // shared graphics deduplicated by pixel blob, one deterministic grid atlas.
 [[nodiscard]] Result<ItemIconsResult>
 assemble_icons(const ItemsOperation& operation,
-               std::span<const std::vector<std::byte>> icon_members);
+               std::span<const std::span<const std::byte>> icon_members);
 
 } // namespace portemon::runtime::producer::items

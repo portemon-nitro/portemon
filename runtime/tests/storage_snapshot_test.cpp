@@ -1528,17 +1528,14 @@ void storage_snapshot_tests() {
             std::string(40, 'd'),
             {0U},
             {0U},
-            {{0U, 256U, 128U, 32U, false, {{0U, 0U, false, 0U, 0U, {"icon:NONE:0"}}}, {}},
-             {0U, 640U, 320U, 80U, true, {{0U, 0U, false, 0U, 0U, {"portrait:NONE:0:male"}}}, {}}},
+            {{0U, 256U, 128U, 32U, false, {{0U, 0U, false, 0U, 0U, {"icon:NONE:0"}}}},
+             {0U, 640U, 320U, 80U, true, {{0U, 0U, false, 0U, 0U, {"portrait:NONE:0:male"}}}}},
             {"mon-cache-v5:" + std::string(40, 'a') + ":" + std::string(40, 'b')},
             {"mon-cache-v5:" + std::string(40, 'a') + ":" + std::string(40, 'b')}};
         const producer::JobRef job{"mon-layout", ""};
         const std::vector<std::string> paths{"data/generated/mon/icons.lua",
                                              "data/generated/mon/portraits.lua",
-                                             "data/generated/mon/layout.complete",
-                                             "data/generated/producer/mon-layout/index.lua",
-                                             "data/generated/producer/mon-layout/icons/0.lua",
-                                             "data/generated/producer/mon-layout/portraits/0.lua"};
+                                             "data/generated/mon/layout.complete"};
         for (const std::string& path : paths)
             layout_cut.entries.push_back(storage::StoreEntry{path, stored(path)});
         layout_cut.facts.push_back(

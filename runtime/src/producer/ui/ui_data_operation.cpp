@@ -60,13 +60,11 @@ Result<Operation> decode_message_entries(const InputValue& sources, const InputV
     const auto& parameter_table = parameters.as_table();
     const InputValue* asset_value = field(parameter_table, "assetRef");
     if (const InputValue* bank_mode_value = field(parameter_table, "bankMode")) {
-        bool bank_mode = false;
         if (!bank_mode_value->is_boolean() || !bank_mode_value->as_boolean() ||
             asset_value != nullptr || field(parameter_table, "messageIds") != nullptr ||
             !archive_form)
             return Result<Operation>::failure(
                 invalid("message-entries bank mode requires the archive form without messageIds"));
-        (void)bank_mode;
     }
     if (archive_form == (asset_value != nullptr))
         return Result<Operation>::failure(
@@ -1253,6 +1251,19 @@ Result<PreparedArtifact> execute_message_entries(const MessageEntriesOperation& 
             bank_member = std::vector<std::byte>(member_bytes.begin(), member_bytes.end());
             labeled =
                 messages::decode_labeled_bank(archive_bytes.value()->bytes(), glyphs, controls);
+        } else if (context.source_owner != nullptr && entries_operation.archive->rom_source &&
+                   entries_operation.archive->rom_source->lz10_mode == Lz10Mode::none) {
+            if (!entries_operation.bank_id)
+                return Result<PreparedArtifact>::failure(
+                    invalid("message-entries bank id is out of range"));
+            auto member =
+                narc_member_view(context.source_owner, entries_operation.archive->rom_source->path,
+                                 *entries_operation.bank_id);
+            if (!member)
+                return Result<PreparedArtifact>::failure(member.error());
+            if (entries_operation.bank_mode)
+                bank_member = std::vector<std::byte>(member.value().begin(), member.value().end());
+            labeled = messages::decode_labeled_bank(member.value(), glyphs, controls);
         } else {
             auto members = parse_narc_members(archive_bytes.value()->bytes());
             if (!members)
@@ -1575,16 +1586,16 @@ execute_mon_footprint_atlas(const MonFootprintAtlasOperation& atlas_operation,
                 invalid("mon footprint-atlas dex order names an unknown species"));
         ordered.push_back(found->second);
     }
-    auto archive_bytes =
-        rom::read_file(context.source_owner, atlas_operation.footprints_path, context.accounting);
-    if (!archive_bytes)
-        return Result<PreparedArtifact>::failure(archive_bytes.error());
-    auto members = parse_narc_members(archive_bytes.value()->bytes());
-    if (!members)
-        return Result<PreparedArtifact>::failure(members.error());
+    auto directory = rom::inspect_narc(context.source_owner, atlas_operation.footprints_path);
+    if (!directory)
+        return Result<PreparedArtifact>::failure(directory.error());
+    const footprint_atlas::MemberView member_at = [&context,
+                                                   &atlas_operation](std::uint32_t member_id) {
+        return narc_member_view(context.source_owner, atlas_operation.footprints_path, member_id);
+    };
     auto image = footprint_atlas::render_atlas(
-        std::span<const std::vector<std::byte>>(members.value().data(), members.value().size()),
-        ordered, atlas_operation.cols, atlas_operation.member_base);
+        member_at, static_cast<std::uint32_t>(directory.value()->members.size()), ordered,
+        atlas_operation.cols, atlas_operation.member_base);
     if (!image)
         return Result<PreparedArtifact>::failure(image.error());
     auto encoded = raster::encode_g4im(image.value());

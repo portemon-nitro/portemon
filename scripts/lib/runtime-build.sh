@@ -1297,7 +1297,7 @@ runtime_build() {
         android-*) _build_android "$target" "$profile" "$key" "$asset" || status=$? ;;
       esac
       ;;
-    host-tests-debug|host-tests-release|host-tests-sanitized)
+    host-tests-debug|host-tests-release|host-tests-sanitized|host-tests-tsan)
       if [ "$target" != "linux-x86_64" ]; then
         printf 'native host tests are available only for linux-x86_64\n' >&2
         return 1

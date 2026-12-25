@@ -16,12 +16,15 @@ Error invalid(std::string message) { return Error{ErrorCode::invalid_input, std:
 
 } // namespace
 
-Result<raster::Image> render_atlas(std::span<const std::vector<std::byte>> members,
+Result<raster::Image> render_atlas(const MemberView& member_at, std::uint32_t member_count,
                                    const std::vector<std::uint32_t>& ordered_native_ids,
                                    std::uint32_t cols, std::uint32_t member_base) {
-    if (cols == 0U || cols > 4096U || members.empty())
+    if (cols == 0U || cols > 4096U || member_count == 0U)
         return Result<raster::Image>::failure(invalid("footprint atlas inputs are invalid"));
-    auto palette = nitro::g2d::decode_nclr(members[0]);
+    auto palette_bytes = member_at(0U);
+    if (!palette_bytes)
+        return Result<raster::Image>::failure(palette_bytes.error());
+    auto palette = nitro::g2d::decode_nclr(palette_bytes.value());
     if (!palette || palette.value().colors.size() < 16U)
         return Result<raster::Image>::failure(invalid("footprint palette carries no bank 0"));
     const std::uint32_t rows =
@@ -36,20 +39,24 @@ Result<raster::Image> render_atlas(std::span<const std::vector<std::byte>> membe
     for (std::size_t index = 0; index < ordered_native_ids.size(); ++index) {
         const std::uint64_t member_id =
             static_cast<std::uint64_t>(ordered_native_ids[index]) + member_base;
-        if (member_id >= members.size())
+        if (member_id >= member_count)
             return Result<raster::Image>::failure(
                 invalid("footprint member is unavailable for a species in dex order"));
-        const std::vector<std::byte>& stored = members[static_cast<std::size_t>(member_id)];
+        auto stored_view = member_at(static_cast<std::uint32_t>(member_id));
+        if (!stored_view)
+            return Result<raster::Image>::failure(
+                invalid("footprint member is unavailable for a species in dex order"));
+        const std::span<const std::byte> stored = stored_view.value();
         std::vector<std::byte> plain;
-        const std::vector<std::byte>* effective = &stored;
+        std::span<const std::byte> effective = stored;
         if (!stored.empty() && stored.front() == std::byte{0x10}) {
-            auto decoded = codec::decode_lz10(std::span<const std::byte>(stored));
+            auto decoded = codec::decode_lz10(stored);
             if (!decoded)
                 return Result<raster::Image>::failure(decoded.error());
             plain = std::move(decoded).value();
-            effective = &plain;
+            effective = plain;
         }
-        auto graphic = nitro::g2d::decode_ncgr(*effective);
+        auto graphic = nitro::g2d::decode_ncgr(effective);
         if (!graphic || graphic.value().depth != 3U || graphic.value().tiles.size() < 0xC0U)
             return Result<raster::Image>::failure(
                 invalid("footprint graphic is not a complete 4bpp 16x16 tile pair"));

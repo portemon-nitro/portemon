@@ -940,19 +940,6 @@ function Mons.families(version)
         icons = { kind = "file", path = MonCache.iconManifestPath() },
         portraits = { kind = "file", path = MonCache.portraitManifestPath() },
         marker = { kind = "file", path = MonCache.layoutMarkerPath() },
-        sourceIndex = { kind = "file", path = "data/generated/producer/mon-layout/index.lua" },
-        iconPages = {
-          kind = "id",
-          directory = "data/generated/producer/mon-layout/icons/",
-          suffix = ".lua",
-          minDigits = 0,
-        },
-        portraitPages = {
-          kind = "id",
-          directory = "data/generated/producer/mon-layout/portraits/",
-          suffix = ".lua",
-          minDigits = 0,
-        },
       },
       size = "jumbo",
     },
@@ -981,7 +968,7 @@ function Mons.families(version)
     {
       name = "mon-icon-page.pack",
       operation = "hgss.mon_page_pack",
-      sources = {},
+      sources = iconPageSources,
       parameters = { portraits = false },
       outputs = {
         image = { kind = "id", directory = "assets/generated/mon/icons/", suffix = ".g4im" },
@@ -991,7 +978,7 @@ function Mons.families(version)
     {
       name = "mon-portrait-page.pack",
       operation = "hgss.mon_page_pack",
-      sources = {},
+      sources = portraitPageSources,
       parameters = { portraits = true },
       outputs = {
         image = { kind = "id", directory = "assets/generated/mon/portraits/", suffix = ".g4im" },

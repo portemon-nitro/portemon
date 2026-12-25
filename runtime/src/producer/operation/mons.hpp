@@ -131,9 +131,6 @@ struct MonLayoutOperation final {
     FileOutput icons;
     FileOutput portraits;
     FileOutput marker;
-    FileOutput source_index;
-    SelectorIdOutput icon_pages;
-    SelectorIdOutput portrait_pages;
 };
 
 // One icon visual decoded from the shared icon archive: the character
@@ -187,6 +184,7 @@ struct MonIndexedPortraitResult final {
 // the visual dependencies declared by the recipe; it emits files only.
 struct MonPagePackOperation final {
     bool portraits = false;
+    std::array<std::string, 2> archive_paths;
     SelectorIdOutput images;
     SelectorIdOutput indices;
     SelectorIdOutput palettes;
@@ -222,16 +220,7 @@ struct MonLayoutPagePlan final {
         std::vector<std::string> selectors;
         friend bool operator==(const Combo&, const Combo&) = default;
     };
-    struct Representative final {
-        std::string selector;
-        std::uint32_t x;
-        std::uint32_t y;
-        std::uint32_t width;
-        std::uint32_t height;
-        friend bool operator==(const Representative&, const Representative&) = default;
-    };
     std::vector<Combo> combos;
-    std::vector<Representative> representatives;
     friend bool operator==(const MonLayoutPagePlan&, const MonLayoutPagePlan&) = default;
 };
 

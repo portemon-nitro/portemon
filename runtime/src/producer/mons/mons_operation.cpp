@@ -258,8 +258,7 @@ Result<Operation> decode_mon_layout(const InputValue& sources, const InputValue&
                                     const InputValue& outputs) {
     if (!exact_fields(sources, {"pokemonIcons", "pokemonGraphics", "pokemonGraphicsOther"}) ||
         !exact_fields(parameters, {"versionId", "sourceConfig"}) ||
-        !exact_fields(
-            outputs, {"icons", "portraits", "marker", "sourceIndex", "iconPages", "portraitPages"}))
+        !exact_fields(outputs, {"icons", "portraits", "marker"}))
         return Result<Operation>::failure(invalid("mon-layout profile is invalid"));
     MonLayoutOperation operation{};
     if (!input_string(field(parameters.as_table(), "versionId"), operation.version_id) ||
@@ -420,29 +419,8 @@ Result<Operation> decode_mon_layout(const InputValue& sources, const InputValue&
     };
     if (!read_file("icons", "data/generated/mon/icons.lua", operation.icons) ||
         !read_file("portraits", "data/generated/mon/portraits.lua", operation.portraits) ||
-        !read_file("marker", "data/generated/mon/layout.complete", operation.marker) ||
-        !read_file("sourceIndex", "data/generated/producer/mon-layout/index.lua",
-                   operation.source_index))
+        !read_file("marker", "data/generated/mon/layout.complete", operation.marker))
         return Result<Operation>::failure(invalid("mon-layout outputs are invalid"));
-    const auto read_id_output = [&outputs](std::string_view role, std::string_view directory,
-                                           SelectorIdOutput& destination) {
-        const InputValue* binding = field(outputs.as_table(), role);
-        std::string kind;
-        std::uint32_t min_digits = 0;
-        return binding != nullptr &&
-               exact_fields(*binding, {"kind", "directory", "suffix", "minDigits"}) &&
-               input_string(field(binding->as_table(), "kind"), kind) && kind == "id" &&
-               input_string(field(binding->as_table(), "directory"), destination.directory) &&
-               destination.directory == directory &&
-               input_string(field(binding->as_table(), "suffix"), destination.suffix) &&
-               destination.suffix == ".lua" &&
-               input_u32(field(binding->as_table(), "minDigits"), min_digits) && min_digits == 0U;
-    };
-    if (!read_id_output("iconPages", "data/generated/producer/mon-layout/icons/",
-                        operation.icon_pages) ||
-        !read_id_output("portraitPages", "data/generated/producer/mon-layout/portraits/",
-                        operation.portrait_pages))
-        return Result<Operation>::failure(invalid("mon-layout page-plan outputs are invalid"));
     return Result<Operation>::success(Operation{std::move(operation)});
 }
 
@@ -522,11 +500,22 @@ Result<Operation> decode_mon_indexed_portrait(const InputValue& sources,
 Result<Operation> decode_mon_page_pack(const InputValue& sources, const InputValue& parameters,
                                        const InputValue& outputs) {
     bool portraits = false;
-    if (!empty_record(sources) || !exact_fields(parameters, {"portraits"}) ||
-        !input_boolean(field(parameters.as_table(), "portraits"), portraits))
+    if (!exact_fields(parameters, {"portraits"}) ||
+        !input_boolean(field(parameters.as_table(), "portraits"), portraits) ||
+        (portraits ? !exact_fields(sources, {"pokemonGraphics", "pokemonGraphicsOther"})
+                   : !exact_fields(sources, {"pokemonIcons"})))
         return Result<Operation>::failure(invalid("mon page-pack profile is invalid"));
     MonPagePackOperation operation{};
     operation.portraits = portraits;
+    if (portraits) {
+        if (!input_source_path(field(sources.as_table(), "pokemonGraphics"),
+                               operation.archive_paths[0]) ||
+            !input_source_path(field(sources.as_table(), "pokemonGraphicsOther"),
+                               operation.archive_paths[1]))
+            return Result<Operation>::failure(invalid("mon page-pack sources are invalid"));
+    } else if (!input_source_path(field(sources.as_table(), "pokemonIcons"),
+                                  operation.archive_paths[0]))
+        return Result<Operation>::failure(invalid("mon page-pack sources are invalid"));
     const auto read_id_output = [&outputs](std::string_view role, std::string_view directory,
                                            std::string_view suffix, SelectorIdOutput& destination) {
         const InputValue* binding = field(outputs.as_table(), role);
@@ -1434,8 +1423,7 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
         [&](bool portraits, const std::vector<MonLayoutPagePlan::Combo>& combos,
             const std::vector<std::string>& representatives, const MonLayoutGeometry& geometry,
             std::string_view manifest_schema, std::string_view image_directory,
-            std::string_view index_directory, std::vector<MonLayoutPagePlan>& typed_plans,
-            std::vector<std::uint32_t>& page_ids,
+            std::vector<MonLayoutPagePlan>& typed_plans, std::vector<std::uint32_t>& page_ids,
             LiteralValue& manifest) -> Result<std::monostate> {
         if (combos.empty())
             return Result<std::monostate>::failure(invalid("mon layout selected no visuals"));
@@ -1450,12 +1438,11 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
         for (std::size_t page_index = 0; page_index < page_count; ++page_index) {
             const auto page_id = static_cast<std::uint32_t>(page_index);
             page_ids.push_back(page_id);
-            MonLayoutPagePlan plan{
-                page_id, geometry.width, geometry.height, geometry.cell, portraits, {}, {}};
+            MonLayoutPagePlan plan{page_id,       geometry.width, geometry.height,
+                                   geometry.cell, portraits,      {}};
             const std::size_t start = page_index * layout_operation.config.visuals_per_page;
             const std::size_t end =
                 std::min(combos.size(), start + layout_operation.config.visuals_per_page);
-            std::vector<LiteralValue> page_combos;
             for (std::size_t combo_index = start; combo_index < end; ++combo_index) {
                 const auto& combo = combos[combo_index];
                 plan.combos.push_back(combo);
@@ -1464,28 +1451,6 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
                 selectors.reserve(combo.selectors.size());
                 for (const std::string& selector : combo.selectors)
                     selectors.push_back(literal_string(selector));
-                std::vector<std::pair<std::string, LiteralValue>> combo_fields{
-                    {"key",
-                     literal_string(portraits ? std::string(combo.other ? "pokemon_graphics_other:"
-                                                                        : "pokemon_graphics:") +
-                                                    std::to_string(combo.character_member_id) +
-                                                    ":" + std::to_string(combo.palette_member_id)
-                                              : std::to_string(combo.naix) + ":" +
-                                                    std::to_string(combo.palette))},
-                    {"selectors", literal_array(std::move(selectors))}};
-                if (portraits) {
-                    combo_fields.emplace_back("narc",
-                                              literal_string(combo.other ? "pokemon_graphics_other"
-                                                                         : "pokemon_graphics"));
-                    combo_fields.emplace_back("charMemberId",
-                                              literal_number(combo.character_member_id));
-                    combo_fields.emplace_back("palMemberId",
-                                              literal_number(combo.palette_member_id));
-                } else {
-                    combo_fields.emplace_back("naix", literal_number(combo.naix));
-                    combo_fields.emplace_back("palette", literal_number(combo.palette));
-                }
-                page_combos.push_back(literal_record(std::move(combo_fields)));
                 for (const std::string& selector : combo.selectors) {
                     std::vector<LiteralValue> frames;
                     std::uint32_t first_x = 0U;
@@ -1522,10 +1487,6 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
                             entry_fields.emplace_back("personalization", literal_string("spinda"));
                     }
                     entry_map.emplace_back(selector, literal_record(std::move(entry_fields)));
-                    if (std::find(representatives.begin(), representatives.end(), selector) !=
-                        representatives.end())
-                        plan.representatives.push_back(
-                            {selector, first_x, first_y, geometry.cell, geometry.cell});
                 }
             }
             std::vector<std::pair<std::string, LiteralValue>> page_fields{
@@ -1547,23 +1508,6 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
             LiteralValue page_value = literal_record(std::move(page_fields));
             page_map.emplace_back(page_id, page_value);
             page_values.push_back(std::move(page_value));
-            std::vector<LiteralValue> rep_values;
-            rep_values.reserve(plan.representatives.size());
-            for (const auto& representative : plan.representatives)
-                rep_values.push_back(
-                    literal_record({{"selector", literal_string(representative.selector)},
-                                    {"x", literal_number(representative.x)},
-                                    {"y", literal_number(representative.y)},
-                                    {"width", literal_number(representative.width)},
-                                    {"height", literal_number(representative.height)}}));
-            LiteralValue private_plan =
-                literal_record({{"pageId", literal_number(page_id)},
-                                {"width", literal_number(geometry.width)},
-                                {"height", literal_number(geometry.height)},
-                                {"cell", literal_number(geometry.cell)},
-                                {"combos", literal_array(std::move(page_combos))},
-                                {"representative", literal_array(std::move(rep_values))}});
-            (void)private_plan;
             typed_plans.push_back(std::move(plan));
         }
         for (const std::string& selector : representatives)
@@ -1609,7 +1553,6 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
                                 layout_operation.config.spinda_second_frame_x_offset))}})}}));
         }
         manifest = literal_record(std::move(manifest_fields));
-        (void)index_directory;
         return Result<std::monostate>::success();
     };
 
@@ -1682,15 +1625,15 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
     auto icon_plan =
         add_page_sets(false, icon_combos, layout_operation.config.icon_representatives,
                       layout_operation.config.icon_page, schema_ids::mon_icon_manifest_schema,
-                      "assets/generated/mon/icons/", layout_operation.icon_pages.directory,
-                      layout_result.page_plans, layout_result.icon_page_ids, icons_manifest);
+                      "assets/generated/mon/icons/", layout_result.page_plans,
+                      layout_result.icon_page_ids, icons_manifest);
     if (!icon_plan)
         return Result<PreparedArtifact>::failure(icon_plan.error());
     auto portrait_plan = add_page_sets(
         true, portrait_combos, layout_operation.config.portrait_representatives,
         layout_operation.config.portrait_page, schema_ids::mon_portrait_manifest_schema,
-        "assets/generated/mon/portraits/", layout_operation.portrait_pages.directory,
-        layout_result.page_plans, layout_result.portrait_page_ids, portraits_manifest);
+        "assets/generated/mon/portraits/", layout_result.page_plans,
+        layout_result.portrait_page_ids, portraits_manifest);
     if (!portrait_plan)
         return Result<PreparedArtifact>::failure(portrait_plan.error());
     auto icon_digest = digest(icons_manifest);
@@ -1733,7 +1676,6 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
         validate_operation_result(context.operation, OperationResult{layout_result});
     if (!valid_result)
         return Result<PreparedArtifact>::failure(valid_result.error());
-    const std::string generation_id = context.source_owner->sha1();
     const auto serialize = [](const LiteralValue& value) -> Result<std::string> {
         return codec::encode_lua_data(value);
     };
@@ -1749,83 +1691,6 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
         return Result<PreparedArtifact>::failure(invalid("mon layout manifest staging failed"));
     if (!insert_literal(layout_operation.portraits.path, portraits_manifest))
         return Result<PreparedArtifact>::failure(invalid("mon layout manifest staging failed"));
-    if (!insert_literal(layout_operation.source_index.path,
-                        literal_record({{"schema", literal_string("g4-mon-source-layout-v1")},
-                                        {"generationId", literal_string(generation_id)},
-                                        {"layoutMarker", literal_string(layout_result.marker)},
-                                        {"iconPageIds", literal_array([&] {
-                                             std::vector<LiteralValue> values;
-                                             values.reserve(layout_result.icon_page_ids.size());
-                                             for (const auto id : layout_result.icon_page_ids)
-                                                 values.push_back(literal_number(id));
-                                             return values;
-                                         }())},
-                                        {"portraitPageIds", literal_array([&] {
-                                             std::vector<LiteralValue> values;
-                                             values.reserve(layout_result.portrait_page_ids.size());
-                                             for (const auto id : layout_result.portrait_page_ids)
-                                                 values.push_back(literal_number(id));
-                                             return values;
-                                         }())}})))
-        return Result<PreparedArtifact>::failure(invalid("mon layout manifest staging failed"));
-    for (std::size_t index = 0; index < layout_result.page_plans.size(); ++index) {
-        const auto& plan = layout_result.page_plans[index];
-        std::vector<LiteralValue> combos;
-        for (const auto& combo : plan.combos) {
-            std::vector<LiteralValue> selectors;
-            selectors.reserve(combo.selectors.size());
-            for (const std::string& selector_name : combo.selectors)
-                selectors.push_back(literal_string(selector_name));
-            std::vector<std::pair<std::string, LiteralValue>> fields{
-                {"key",
-                 literal_string(plan.portraits ? std::string(combo.other ? "pokemon_graphics_other:"
-                                                                         : "pokemon_graphics:") +
-                                                     std::to_string(combo.character_member_id) +
-                                                     ":" + std::to_string(combo.palette_member_id)
-                                               : std::to_string(combo.naix) + ":" +
-                                                     std::to_string(combo.palette))},
-                {"selectors", literal_array(std::move(selectors))}};
-            if (plan.portraits) {
-                fields.emplace_back("narc", literal_string(combo.other ? "pokemon_graphics_other"
-                                                                       : "pokemon_graphics"));
-                fields.emplace_back("charMemberId", literal_number(combo.character_member_id));
-                fields.emplace_back("palMemberId", literal_number(combo.palette_member_id));
-            } else {
-                fields.emplace_back("naix", literal_number(combo.naix));
-                fields.emplace_back("palette", literal_number(combo.palette));
-            }
-            combos.push_back(literal_record(std::move(fields)));
-        }
-        std::vector<LiteralValue> representatives;
-        representatives.reserve(plan.representatives.size());
-        for (const auto& representative : plan.representatives)
-            representatives.push_back(
-                literal_record({{"selector", literal_string(representative.selector)},
-                                {"x", literal_number(representative.x)},
-                                {"y", literal_number(representative.y)},
-                                {"width", literal_number(representative.width)},
-                                {"height", literal_number(representative.height)}}));
-        LiteralValue private_plan =
-            literal_record({{"pageId", literal_number(plan.page_id)},
-                            {"width", literal_number(plan.width)},
-                            {"height", literal_number(plan.height)},
-                            {"cell", literal_number(plan.cell)},
-                            {"combos", literal_array(std::move(combos))},
-                            {"representative", literal_array(std::move(representatives))}});
-        LiteralValue page_record =
-            literal_record({{"schema", literal_string("g4-mon-source-page-v1")},
-                            {"generationId", literal_string(generation_id)},
-                            {"layoutMarker", literal_string(layout_result.marker)},
-                            {"kind", literal_string(plan.portraits ? "portraits" : "icons")},
-                            {"pageId", literal_number(plan.page_id)},
-                            {"plan", std::move(private_plan)}});
-        const std::string path = (plan.portraits ? layout_operation.portrait_pages.directory
-                                                 : layout_operation.icon_pages.directory) +
-                                 std::to_string(plan.page_id) + ".lua";
-        if (!insert_literal(path, page_record))
-            return Result<PreparedArtifact>::failure(
-                invalid("mon private page plan staging failed"));
-    }
     if (!generated.emplace(layout_operation.marker.path, layout_result.marker).second)
         return Result<PreparedArtifact>::failure(invalid("mon layout marker path collides"));
     std::vector<std::string> output_paths;
@@ -1850,6 +1715,110 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
                          OperationResult{std::move(layout_result)}});
 }
 
+namespace {
+
+struct MonPortraitComboPixels final {
+    std::array<raster::Image, 2> frames;
+    std::array<std::string, 2> indices;
+    std::string palettes;
+};
+
+Result<std::array<raster::Image, 2>>
+decode_mon_icon_frames(const rom::SourceOwner& source_owner, const std::string& archive_path,
+                       std::uint32_t naix, std::uint32_t palette,
+                       std::shared_ptr<storage::ByteAccounting> accounting) {
+    auto palette_member = rom::read_narc_member(source_owner, archive_path, 0U, accounting);
+    auto character_member = rom::read_narc_member(source_owner, archive_path, naix, accounting);
+    if (!palette_member)
+        return Result<std::array<raster::Image, 2>>::failure(palette_member.error());
+    if (!character_member)
+        return Result<std::array<raster::Image, 2>>::failure(character_member.error());
+    auto decoded_palette = nitro::g2d::decode_nclr(palette_member.value()->bytes());
+    auto character = nitro::g2d::decode_ncgr(character_member.value()->bytes());
+    if (!decoded_palette)
+        return Result<std::array<raster::Image, 2>>::failure(decoded_palette.error());
+    if (decoded_palette.value().depth != 3U || decoded_palette.value().colors.size() != 256U)
+        return Result<std::array<raster::Image, 2>>::failure(
+            invalid("mon icon palette is not one 256-color bank"));
+    if (!character)
+        return Result<std::array<raster::Image, 2>>::failure(character.error());
+    if (character.value().depth != 3U || character.value().tiles.size() != 32U * 32U)
+        return Result<std::array<raster::Image, 2>>::failure(
+            invalid("mon icon character is not an exact two-frame 4bpp image"));
+    std::array<raster::Image, 2> frames{
+        raster::Image{32U, 32U, std::vector<std::uint8_t>(32U * 32U * 4U, 0U)},
+        raster::Image{32U, 32U, std::vector<std::uint8_t>(32U * 32U * 4U, 0U)}};
+    for (std::size_t frame = 0; frame < 2U; ++frame) {
+        raster::Image& image = frames[frame];
+        for (std::size_t y = 0; y < 32U; ++y) {
+            const std::size_t tile_row = y / 8U;
+            const std::size_t row_in_tile = y % 8U;
+            for (std::size_t x = 0; x < 32U; ++x) {
+                const std::size_t tile = frame * 16U + tile_row * 4U + x / 8U;
+                const std::size_t byte_offset = tile * 32U + row_in_tile * 4U + (x % 8U) / 2U;
+                const std::uint8_t packed =
+                    std::to_integer<std::uint8_t>(character.value().tiles[byte_offset]);
+                const std::uint32_t color_index = (x % 2U) == 0U ? packed & 0x0fU : packed >> 4U;
+                if (color_index == 0U)
+                    continue;
+                const auto& color = decoded_palette.value().colors[palette * 16U + color_index];
+                const std::size_t dest = (y * 32U + x) * 4U;
+                image.pixels[dest] = static_cast<std::uint8_t>(color.r);
+                image.pixels[dest + 1U] = static_cast<std::uint8_t>(color.g);
+                image.pixels[dest + 2U] = static_cast<std::uint8_t>(color.b);
+                image.pixels[dest + 3U] = 255U;
+            }
+        }
+    }
+    return Result<std::array<raster::Image, 2>>::success(std::move(frames));
+}
+
+Result<MonPortraitComboPixels>
+decode_mon_portrait_combo(const rom::SourceOwner& source_owner, const std::string& archive_path,
+                          std::uint32_t character_member_id, std::uint32_t palette_member_id,
+                          std::shared_ptr<storage::ByteAccounting> accounting) {
+    auto character_member =
+        rom::read_narc_member(source_owner, archive_path, character_member_id, accounting);
+    auto palette_member =
+        rom::read_narc_member(source_owner, archive_path, palette_member_id, accounting);
+    if (!character_member)
+        return Result<MonPortraitComboPixels>::failure(character_member.error());
+    if (!palette_member)
+        return Result<MonPortraitComboPixels>::failure(palette_member.error());
+    auto decoded = mon_indexed_portrait::decode_indexed_portrait(character_member.value()->bytes(),
+                                                                 palette_member.value()->bytes());
+    if (!decoded)
+        return Result<MonPortraitComboPixels>::failure(decoded.error());
+    auto palette = nitro::g2d::decode_nclr(palette_member.value()->bytes());
+    if (!palette)
+        return Result<MonPortraitComboPixels>::failure(palette.error());
+    MonPortraitComboPixels combo;
+    combo.palettes.reserve(32U);
+    for (const std::uint16_t word : palette.value().color_words) {
+        const std::uint16_t masked = static_cast<std::uint16_t>(word & 0x7fffU);
+        combo.palettes.push_back(static_cast<char>(masked & 0xffU));
+        combo.palettes.push_back(static_cast<char>(masked >> 8U));
+    }
+    for (std::size_t frame = 0; frame < 2U; ++frame) {
+        combo.indices[frame] = decoded.value().frames[frame];
+        raster::Image image{80U, 80U, std::vector<std::uint8_t>(80U * 80U * 4U, 0U)};
+        for (std::size_t pixel = 0; pixel < 80U * 80U; ++pixel) {
+            const auto color_index = static_cast<std::uint8_t>(combo.indices[frame][pixel]);
+            if (color_index == 0U)
+                continue;
+            const auto& color = decoded.value().palette[color_index];
+            image.pixels[pixel * 4U] = color.r;
+            image.pixels[pixel * 4U + 1U] = color.g;
+            image.pixels[pixel * 4U + 2U] = color.b;
+            image.pixels[pixel * 4U + 3U] = 255U;
+        }
+        combo.frames[frame] = std::move(image);
+    }
+    return Result<MonPortraitComboPixels>::success(std::move(combo));
+}
+
+} // namespace
+
 Result<PreparedArtifact> execute_mon_icon_visual(const MonIconVisualOperation& visual_operation,
                                                  OperationExecutionContext context) {
     if (context.source_owner == nullptr)
@@ -1866,57 +1835,20 @@ Result<PreparedArtifact> execute_mon_icon_visual(const MonIconVisualOperation& v
     if (selected->naix >= archive.value()->members.size())
         return Result<PreparedArtifact>::failure(
             invalid("mon icon-visual references a missing character member"));
-    auto palette_member = rom::read_narc_member(
-        context.source_owner, visual_operation.icon_archive_path, 0U, context.accounting);
-    auto character_member =
-        rom::read_narc_member(context.source_owner, visual_operation.icon_archive_path,
-                              selected->naix, context.accounting);
-    if (!palette_member)
-        return Result<PreparedArtifact>::failure(palette_member.error());
-    if (!character_member)
-        return Result<PreparedArtifact>::failure(character_member.error());
-    auto palette = nitro::g2d::decode_nclr(palette_member.value()->bytes());
-    auto character = nitro::g2d::decode_ncgr(character_member.value()->bytes());
-    if (!palette)
-        return Result<PreparedArtifact>::failure(palette.error());
-    if (palette.value().depth != 3U || palette.value().colors.size() != 256U)
-        return Result<PreparedArtifact>::failure(
-            invalid("mon icon palette is not one 256-color bank"));
-    if (!character)
-        return Result<PreparedArtifact>::failure(character.error());
-    if (character.value().depth != 3U || character.value().tiles.size() != 32U * 32U)
-        return Result<PreparedArtifact>::failure(
-            invalid("mon icon character is not an exact two-frame 4bpp image"));
+    auto frames = decode_mon_icon_frames(context.source_owner, visual_operation.icon_archive_path,
+                                         selected->naix, selected->palette, context.accounting);
+    if (!frames)
+        return Result<PreparedArtifact>::failure(frames.error());
     std::vector<std::pair<std::string, std::string>> generated;
     std::vector<std::string> frame_pixels;
     for (std::size_t frame = 0; frame < 2U; ++frame) {
-        raster::Image image{32U, 32U, std::vector<std::uint8_t>(32U * 32U * 4U, 0U)};
-        for (std::size_t y = 0; y < 32U; ++y) {
-            const std::size_t tile_row = y / 8U;
-            const std::size_t row_in_tile = y % 8U;
-            for (std::size_t x = 0; x < 32U; ++x) {
-                const std::size_t tile = frame * 16U + tile_row * 4U + x / 8U;
-                const std::size_t byte_offset = tile * 32U + row_in_tile * 4U + (x % 8U) / 2U;
-                const std::uint8_t packed =
-                    std::to_integer<std::uint8_t>(character.value().tiles[byte_offset]);
-                const std::uint32_t color_index = (x % 2U) == 0U ? packed & 0x0fU : packed >> 4U;
-                if (color_index == 0U)
-                    continue;
-                const auto& color = palette.value().colors[selected->palette * 16U + color_index];
-                const std::size_t dest = (y * 32U + x) * 4U;
-                image.pixels[dest] = static_cast<std::uint8_t>(color.r);
-                image.pixels[dest + 1U] = static_cast<std::uint8_t>(color.g);
-                image.pixels[dest + 2U] = static_cast<std::uint8_t>(color.b);
-                image.pixels[dest + 3U] = 255U;
-            }
-        }
-        auto encoded = raster::encode_g4im(image);
+        auto encoded = raster::encode_g4im(frames.value()[frame]);
         if (!encoded)
             return Result<PreparedArtifact>::failure(encoded.error());
         if (visual_operation.pixels)
-            frame_pixels.push_back(
-                std::string(static_cast<const char*>(static_cast<const void*>(image.pixels.data())),
-                            image.pixels.size()));
+            frame_pixels.push_back(std::string(static_cast<const char*>(static_cast<const void*>(
+                                                   frames.value()[frame].pixels.data())),
+                                               frames.value()[frame].pixels.size()));
         generated.emplace_back(visual_operation.frames.directory + std::to_string(selected->naix) +
                                    "-" + std::to_string(selected->palette) + "-" +
                                    std::to_string(frame) + visual_operation.frames.suffix,
@@ -1964,77 +1896,17 @@ execute_mon_portrait_visual(const MonPortraitVisualOperation& visual_operation,
         selected->palette_member_id >= archive.value()->members.size())
         return Result<PreparedArtifact>::failure(
             invalid("mon portrait-visual references a missing NARC member"));
-    auto character_member = rom::read_narc_member(
-        context.source_owner, archive_path, selected->character_member_id, context.accounting);
-    auto palette_member = rom::read_narc_member(context.source_owner, archive_path,
-                                                selected->palette_member_id, context.accounting);
-    if (!character_member)
-        return Result<PreparedArtifact>::failure(character_member.error());
-    if (!palette_member)
-        return Result<PreparedArtifact>::failure(palette_member.error());
-    auto character = nitro::g2d::decode_ncgr(character_member.value()->bytes());
-    auto palette = nitro::g2d::decode_nclr(palette_member.value()->bytes());
-    if (!character)
-        return Result<PreparedArtifact>::failure(character.error());
-    if (character.value().depth != 3U || character.value().tiles.size() != 6400U)
-        return Result<PreparedArtifact>::failure(
-            invalid("mon portrait character must contain 160x80 indexed pixels"));
-    if (!palette)
-        return Result<PreparedArtifact>::failure(palette.error());
-    if (palette.value().colors.size() != 16U || palette.value().color_words.size() != 16U)
-        return Result<PreparedArtifact>::failure(
-            invalid("mon portrait palette must contain sixteen colors"));
-    std::string palettes;
-    for (const std::uint16_t word : palette.value().color_words) {
-        // Retail palette words may carry the unused top bit; the
-        // emitted RGB555 stream stores the masked 15-bit color.
-        const std::uint16_t masked = static_cast<std::uint16_t>(word & 0x7fffU);
-        palettes.push_back(static_cast<char>(masked & 0xffU));
-        palettes.push_back(static_cast<char>(masked >> 8U));
-    }
-    std::string unscanned(6400U, '\0');
-    const auto* source = character.value().tiles.data();
-    std::uint32_t seed =
-        static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(source[0])) |
-        (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(source[1])) << 8U);
-    for (std::size_t word_index = 0; word_index < 3200U; ++word_index) {
-        const std::uint32_t word =
-            static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(source[word_index * 2U])) |
-            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(source[word_index * 2U + 1U]))
-             << 8U);
-        const std::uint32_t plain = word ^ seed;
-        unscanned[word_index * 2U] = static_cast<char>(plain & 0xffU);
-        unscanned[word_index * 2U + 1U] = static_cast<char>(plain >> 8U);
-        seed = seed * 1103515245U + 24691U;
-    }
+    auto combo =
+        decode_mon_portrait_combo(context.source_owner, archive_path, selected->character_member_id,
+                                  selected->palette_member_id, context.accounting);
+    if (!combo)
+        return Result<PreparedArtifact>::failure(combo.error());
     const std::string stem = std::to_string(selected->archive_id) + "-" +
                              std::to_string(selected->character_member_id) + "-" +
                              std::to_string(selected->palette_member_id);
     std::vector<std::pair<std::string, std::string>> generated;
     for (std::size_t frame = 0; frame < 2U; ++frame) {
-        raster::Image image{80U, 80U, std::vector<std::uint8_t>(80U * 80U * 4U, 0U)};
-        std::string indices(80U * 80U, '\0');
-        for (std::size_t y = 0; y < 80U; ++y) {
-            for (std::size_t byte_x = 0; byte_x < 40U; ++byte_x) {
-                const std::uint8_t packed =
-                    static_cast<std::uint8_t>(unscanned[y * 80U + frame * 40U + byte_x]);
-                for (std::size_t half = 0; half < 2U; ++half) {
-                    const std::uint32_t color_index = half == 0U ? packed & 0x0fU : packed >> 4U;
-                    const std::size_t x = byte_x * 2U + half;
-                    const std::size_t pixel = y * 80U + x;
-                    indices[pixel] = static_cast<char>(color_index);
-                    if (color_index == 0U)
-                        continue;
-                    const auto& color = palette.value().colors[color_index];
-                    const std::size_t offset = pixel * 4U;
-                    image.pixels[offset] = static_cast<std::uint8_t>(color.r);
-                    image.pixels[offset + 1U] = static_cast<std::uint8_t>(color.g);
-                    image.pixels[offset + 2U] = static_cast<std::uint8_t>(color.b);
-                    image.pixels[offset + 3U] = 255U;
-                }
-            }
-        }
-        auto encoded = raster::encode_g4im(image);
+        auto encoded = raster::encode_g4im(combo.value().frames[frame]);
         if (!encoded)
             return Result<PreparedArtifact>::failure(encoded.error());
         generated.emplace_back(visual_operation.frames.directory + stem + "-" +
@@ -2042,11 +1914,11 @@ execute_mon_portrait_visual(const MonPortraitVisualOperation& visual_operation,
                                std::move(encoded).value());
         generated.emplace_back(visual_operation.indices.directory + stem + "-" +
                                    std::to_string(frame) + visual_operation.indices.suffix,
-                               std::move(indices));
+                               combo.value().indices[frame]);
     }
     generated.emplace_back(visual_operation.palettes.directory + stem +
                                visual_operation.palettes.suffix,
-                           std::move(palettes));
+                           combo.value().palettes);
     MonPortraitVisualResult result{selected->archive_id, selected->character_member_id,
                                    selected->palette_member_id};
     auto valid_result =
@@ -2122,6 +1994,8 @@ execute_mon_indexed_portrait(const MonIndexedPortraitOperation& indexed_operatio
 
 Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_operation,
                                                OperationExecutionContext context) {
+    if (context.source_owner == nullptr)
+        return Result<PreparedArtifact>::failure(invalid("mon page-pack requires a verified ROM"));
     const auto layout_dependency =
         find_dependency_artifact(context.dependency_artifacts, JobRef{"mon-layout", ""});
     if (!layout_dependency)
@@ -2171,94 +2045,54 @@ Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_
     };
     for (std::size_t slot = 0; slot < plan->combos.size(); ++slot) {
         const auto& combo = plan->combos[slot];
-        JobRef visual_ref;
-        std::string stem;
         if (pack_operation.portraits) {
-            const std::uint32_t archive_id = combo.other ? 1U : 0U;
-            visual_ref =
-                JobRef{"mon-portrait-visual", "mon-portrait-visual:" + std::to_string(archive_id) +
-                                                  ":" + std::to_string(combo.character_member_id) +
-                                                  ":" + std::to_string(combo.palette_member_id)};
-            stem = std::to_string(archive_id) + "-" + std::to_string(combo.character_member_id) +
-                   "-" + std::to_string(combo.palette_member_id);
-        } else {
-            visual_ref = JobRef{"mon-icon-visual", "mon-icon-visual:" + std::to_string(combo.naix) +
-                                                       ":" + std::to_string(combo.palette)};
-            stem = std::to_string(combo.naix) + "-" + std::to_string(combo.palette);
-        }
-        for (std::size_t frame = 0; frame < 2U; ++frame) {
-            const std::string frame_path =
-                std::string(pack_operation.portraits ? "assets/generated/mon/portrait-visuals/"
-                                                     : "assets/generated/mon/icon-visuals/") +
-                stem + "-" + std::to_string(frame) + ".g4im";
-            auto body =
-                resolve_asset_ref(context.dependency_artifacts, AssetRef{visual_ref, frame_path});
-            if (!body)
-                return Result<PreparedArtifact>::failure(body.error());
-            auto image = raster::decode_g4im(body.value()->bytes());
-            if (!image)
-                return Result<PreparedArtifact>::failure(image.error());
-            if (!place_frame(image.value(), slot * 2U + frame))
-                return Result<PreparedArtifact>::failure(
-                    invalid("mon page-pack visual frame is malformed"));
-            if (pack_operation.portraits) {
-                const std::string index_path = "assets/generated/mon/portrait-visuals/" + stem +
-                                               "-" + std::to_string(frame) + ".r8";
-                auto index_body = resolve_asset_ref(context.dependency_artifacts,
-                                                    AssetRef{visual_ref, index_path});
-                if (!index_body)
-                    return Result<PreparedArtifact>::failure(index_body.error());
-                if (index_body.value()->bytes().size() !=
-                    static_cast<std::size_t>(plan->cell) * plan->cell)
+            auto decoded = decode_mon_portrait_combo(
+                context.source_owner, pack_operation.archive_paths[combo.other ? 1U : 0U],
+                combo.character_member_id, combo.palette_member_id, context.accounting);
+            if (!decoded)
+                return Result<PreparedArtifact>::failure(decoded.error());
+            for (std::size_t frame = 0; frame < 2U; ++frame) {
+                if (!place_frame(decoded.value().frames[frame], slot * 2U + frame))
+                    return Result<PreparedArtifact>::failure(
+                        invalid("mon page-pack visual frame is malformed"));
+                const std::string& plane = decoded.value().indices[frame];
+                if (plane.size() != static_cast<std::size_t>(plan->cell) * plan->cell)
                     return Result<PreparedArtifact>::failure(
                         invalid("mon page-pack index frame is malformed"));
                 const std::size_t cell_number = slot * 2U + frame;
                 const std::size_t origin_x = (cell_number % columns) * plan->cell;
                 const std::size_t origin_y = (cell_number / columns) * plan->cell;
-                const auto& plane = index_body.value()->bytes();
                 for (std::uint32_t row = 0; row < plan->cell; ++row)
                     for (std::uint32_t col = 0; col < plan->cell; ++col)
                         indices[(origin_y + row) * plan->width + origin_x + col] =
-                            static_cast<char>(plane[row * plan->cell + col]);
+                            plane[row * plan->cell + col];
             }
-        }
-        if (pack_operation.portraits) {
-            const std::string palette_path =
-                "assets/generated/mon/portrait-visuals/" + stem + ".rgb555";
-            auto palette_body =
-                resolve_asset_ref(context.dependency_artifacts, AssetRef{visual_ref, palette_path});
-            if (!palette_body)
-                return Result<PreparedArtifact>::failure(palette_body.error());
-            if (palette_body.value()->bytes().size() != 32U)
+            if (decoded.value().palettes.size() != 32U)
                 return Result<PreparedArtifact>::failure(
                     invalid("mon page-pack palette is malformed"));
-            const auto& bytes = palette_body.value()->bytes();
-            palettes.append(static_cast<const char*>(static_cast<const void*>(bytes.data())),
-                            bytes.size());
+            palettes.append(decoded.value().palettes);
+        } else {
+            auto frames =
+                decode_mon_icon_frames(context.source_owner, pack_operation.archive_paths[0],
+                                       combo.naix, combo.palette, context.accounting);
+            if (!frames)
+                return Result<PreparedArtifact>::failure(frames.error());
+            for (std::size_t frame = 0; frame < 2U; ++frame)
+                if (!place_frame(frames.value()[frame], slot * 2U + frame))
+                    return Result<PreparedArtifact>::failure(
+                        invalid("mon page-pack visual frame is malformed"));
         }
     }
-    for (const auto& representative : plan->representatives) {
-        bool visible = false;
-        if (representative.x <= plan->width &&
-            representative.width <= plan->width - representative.x &&
-            representative.y <= plan->height &&
-            representative.height <= plan->height - representative.y) {
-            for (std::uint32_t row = 0; row < representative.height && !visible; ++row)
-                for (std::uint32_t col = 0; col < representative.width; ++col) {
-                    const std::size_t pixel =
-                        (static_cast<std::size_t>(representative.y + row) * plan->width +
-                         representative.x + col) *
-                        4U;
-                    if (canvas.pixels[pixel + 3U] != 0U) {
-                        visible = true;
-                        break;
-                    }
-                }
+    bool visible = false;
+    for (std::size_t pixel = 3U; pixel < canvas.pixels.size(); pixel += 4U) {
+        if (canvas.pixels[pixel] != 0U) {
+            visible = true;
+            break;
         }
-        if (!visible)
-            return Result<PreparedArtifact>::failure(
-                invalid("mon page-pack representative addresses no visible pixels"));
     }
+    if (!visible)
+        return Result<PreparedArtifact>::failure(
+            invalid("mon page-pack addresses no visible pixels"));
     // Pages keep the straight-RGBA representation the previous page
     // assembler emitted; the Lua reader exposes indexed payloads as
     // indices, so canonical indexed encoding would change readings.

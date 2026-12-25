@@ -100,8 +100,7 @@ Result<Operation> decode_raster_indexed_highlights(const InputValue& sources,
         return Result<Operation>::failure(
             invalid("indexed highlights inputs or parameters are invalid"));
     const InputValue* frames_binding = field(outputs.as_table(), "frames");
-    if (frames_binding != nullptr &&
-        !optional_fields(*frames_binding,
+    if (!optional_fields(*frames_binding,
                          {"kind", "directory", "separator", "suffix", "minDigits", "idBase"},
                          {"kind", "directory", "separator", "suffix", "minDigits"}))
         return Result<Operation>::failure(invalid("indexed highlights frames binding is invalid"));
@@ -114,8 +113,7 @@ Result<Operation> decode_raster_indexed_highlights(const InputValue& sources,
         !input_string(field(binding_table, "suffix"), operation.frames_suffix))
         return Result<Operation>::failure(invalid("indexed highlights frames binding is invalid"));
     std::uint32_t min_digits = 0;
-    if (!input_u32(field(binding_table, "minDigits"), min_digits) || min_digits > 10U ||
-        operation.frames_min_digits > 10U)
+    if (!input_u32(field(binding_table, "minDigits"), min_digits) || min_digits > 10U)
         return Result<Operation>::failure(invalid("indexed highlights frames binding is invalid"));
     operation.frames_min_digits = static_cast<std::uint8_t>(min_digits);
     if (const InputValue* base_value = field(binding_table, "idBase")) {

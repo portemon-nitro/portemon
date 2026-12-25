@@ -1487,35 +1487,8 @@ storage::SnapshotCut restore_cut(const producer::GenerationIdentity& identity) {
 }
 
 void await_hydrated(producer::Session& session) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (session.status().state == "selecting" && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    eventually([&] { return !(session.status().state == "selecting"); });
     PORTEMON_CHECK(session.status().state == "active");
-}
-
-template <typename Lookup> bool lookup_is_not_ready(const Lookup& lookup) {
-    if constexpr (requires {
-                      lookup.has_value();
-                      lookup.error();
-                  }) {
-        return !lookup && lookup.error().context == "SESSION_NOT_READY";
-    } else {
-        static_cast<void>(lookup);
-        return false;
-    }
-}
-
-template <typename Lookup> void check_lookup_absent(const Lookup& lookup) {
-    if constexpr (requires {
-                      lookup.has_value();
-                      lookup.value();
-                  }) {
-        PORTEMON_CHECK(lookup);
-        if (lookup)
-            PORTEMON_CHECK(lookup.value().state == "absent");
-    } else {
-        PORTEMON_CHECK(lookup.state == "absent");
-    }
 }
 
 void lookup_during_hydration_returns_not_ready() {
@@ -1548,12 +1521,16 @@ void lookup_during_hydration_returns_not_ready() {
         return;
     }
 
-    PORTEMON_CHECK(lookup_is_not_ready(session->lookup(producer::JobRef{"fixture.bytes", ""})));
+    const auto not_ready = session->lookup(producer::JobRef{"fixture.bytes", ""});
+    PORTEMON_CHECK(!not_ready && not_ready.error().context == "SESSION_NOT_READY");
     host->complete_read_owned(read->first, read->second.owner,
                               Result<storage::ImmutableBuffer>::failure(
                                   Error{ErrorCode::io, "synthetic snapshot is missing"}));
     await_hydrated(*session);
-    check_lookup_absent(session->lookup(producer::JobRef{"fixture.bytes", ""}));
+    const auto absent = session->lookup(producer::JobRef{"fixture.bytes", ""});
+    PORTEMON_CHECK(absent);
+    if (absent)
+        PORTEMON_CHECK(absent.value().state == "absent");
     PORTEMON_CHECK(session->retire());
     PORTEMON_CHECK(owner.shutdown());
 }
@@ -1584,10 +1561,7 @@ void source_cancellation_keeps_admission_until_the_read_lease_closes() {
     PORTEMON_CHECK(busy.error().code == ErrorCode::source_busy);
 
     host->complete_open(open->first, open->second);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-    while (ticket.value().status().state != "cancelled" &&
-           std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    eventually([&] { return !(ticket.value().status().state != "cancelled"); });
     PORTEMON_CHECK(ticket.value().status().state == "cancelled");
     PORTEMON_CHECK(host->close_count() == 1);
     auto admitted = owner.begin_source(producer::ExternalPath{"second.nds"}, {}, std::nullopt,
@@ -1633,9 +1607,7 @@ void managed_stage_cancellation_waits_for_ordered_physical_cleanup() {
             PORTEMON_CHECK(busy_before_remove.error().code == ErrorCode::source_busy);
 
         host->complete_remove();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (ticket.status().state != "cancelled" && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::yield();
+        eventually([&] { return !(ticket.status().state != "cancelled"); });
         PORTEMON_CHECK(ticket.status().state == "cancelled");
         PORTEMON_CHECK(!owner.source_permit(ticket, nullptr));
         auto admitted = owner.begin_source(producer::ExternalPath{"after.nds"}, {}, std::nullopt,
@@ -1664,9 +1636,7 @@ void managed_stage_cancellation_waits_for_ordered_physical_cleanup() {
         if (!busy)
             PORTEMON_CHECK(busy.error().code == ErrorCode::source_busy);
         host->complete_remove();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (ticket.status().state != "cancelled" && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::yield();
+        eventually([&] { return !(ticket.status().state != "cancelled"); });
         PORTEMON_CHECK(ticket.status().state == "cancelled");
         static_cast<void>(owner.shutdown());
     }
@@ -1677,9 +1647,7 @@ void managed_stage_cancellation_waits_for_ordered_physical_cleanup() {
         auto ticket = producer::ProducerTestAccess::verified_source_ticket(owner, source, 94);
         auto staged = ticket.stage_managed(paths);
         PORTEMON_CHECK(staged);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (ticket.status().state != "staged" && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::yield();
+        eventually([&] { return !(ticket.status().state != "staged"); });
         PORTEMON_CHECK(ticket.status().state == "staged");
         auto permit = owner.source_permit(ticket, nullptr);
         PORTEMON_CHECK(permit);
@@ -1704,10 +1672,7 @@ void managed_stage_cancellation_waits_for_ordered_physical_cleanup() {
             PORTEMON_CHECK(busy_before_remove.error().code == ErrorCode::source_busy);
 
         host->complete_remove();
-        const auto cleanup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (ticket.status().state != "cancelled" &&
-               std::chrono::steady_clock::now() < cleanup_deadline)
-            std::this_thread::yield();
+        eventually([&] { return !(ticket.status().state != "cancelled"); });
         PORTEMON_CHECK(ticket.status().state == "cancelled");
         PORTEMON_CHECK(host->requests() == (std::vector<std::string>{
                                                "write:managed/rom.stage", "open:managed/rom.stage",
@@ -1836,9 +1801,7 @@ void retired_settlement_outlives_public_handles_tests() {
             host->complete_open(open->first, open->second);
         else
             host->complete_range();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (host->close_count() != 1 && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] { return !(host->close_count() != 1); });
         PORTEMON_CHECK(host->close_count() == 1);
         {
             auto settled = weak_a.lock();
@@ -1892,10 +1855,7 @@ void early_open_completion_retirement_tests() {
         // Caller-allocated tokens are installed before submit, so
         // the early completion is processed during the blocked
         // submit; wait until the source check leaves "checking".
-        const auto early_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (session->status().source.state == "checking" &&
-               std::chrono::steady_clock::now() < early_deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] { return !(session->status().source.state == "checking"); });
         auto barrier = session->retire();
         PORTEMON_CHECK(barrier);
         host->release_submit();
@@ -1904,10 +1864,7 @@ void early_open_completion_retirement_tests() {
             static_cast<void>(owner.shutdown());
             continue;
         }
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (session->barrier_status(barrier.value()).state != "ready" &&
-               std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] { return !(session->barrier_status(barrier.value()).state != "ready"); });
         PORTEMON_CHECK(session->barrier_status(barrier.value()).state == "ready");
         PORTEMON_CHECK(host->close_count() == (open_succeeds ? 1U : 0U));
         static_cast<void>(owner.shutdown());
@@ -2171,11 +2128,10 @@ void dependency_job_handoff_tests() {
     PORTEMON_CHECK(parent_ticket);
     if (parent_ticket) {
         auto observation = session->observe(parent_ticket.value());
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] {
             observation = session->observe(parent_ticket.value());
-        }
+            return !(observation.state == "pending");
+        });
         PORTEMON_CHECK(observation.state == "ready");
         auto child_ticket = session->request(
             producer::RequestPlan{{child}, {producer::JobDefinition{child, {parent}}}},
@@ -2183,10 +2139,10 @@ void dependency_job_handoff_tests() {
         PORTEMON_CHECK(child_ticket);
         if (child_ticket) {
             observation = session->observe(child_ticket.value());
-            while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            eventually([&] {
                 observation = session->observe(child_ticket.value());
-            }
+                return !(observation.state == "pending");
+            });
             PORTEMON_CHECK(observation.state == "ready");
             const auto lookup = session->lookup(child);
             PORTEMON_CHECK(lookup);
@@ -2233,11 +2189,10 @@ void dependency_order_snapshot_restore_tests() {
     };
     const auto await_ready = [](producer::Session& session, const producer::Ticket& ticket) {
         auto observation = session.observe(ticket);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] {
             observation = session.observe(ticket);
-        }
+            return !(observation.state == "pending");
+        });
         PORTEMON_CHECK(observation.state == "ready");
     };
     const producer::JobRef dep_a{"dep.a", ""};
@@ -2298,11 +2253,10 @@ void dependency_order_snapshot_restore_tests() {
         }
         host->complete_rotate(rotation->first, rotation->second, true);
         auto status = session->snapshot_status();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (status.durable_revision != revision && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] {
             status = session->snapshot_status();
-        }
+            return !(status.durable_revision != revision);
+        });
         PORTEMON_CHECK(status.durable_revision == revision);
         PORTEMON_CHECK(producer.shutdown());
     }
@@ -2480,6 +2434,7 @@ void mon_page_pack_restore_tests() {
         producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
     producer::MonPagePackOperation icon_operation;
     icon_operation.portraits = false;
+    icon_operation.archive_paths = {"a/0/0/1", {}};
     icon_operation.images = {"assets/generated/mon/icons/", ".g4im"};
     matching.families.push_back(
         producer::Family{"icon-page-zero", std::move(icon_operation), producer::JobSize::normal});
@@ -2584,6 +2539,7 @@ void mon_portrait_pack_restore_tests() {
         producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
     producer::MonPagePackOperation portrait_operation;
     portrait_operation.portraits = true;
+    portrait_operation.archive_paths = {"a/0/0/9", "a/0/0/10"};
     portrait_operation.images = {"assets/generated/mon/portraits/", ".g4im"};
     portrait_operation.indices = {"assets/generated/mon/portraits/", ".indices.r8"};
     portrait_operation.palettes = {"assets/generated/mon/portraits/", ".palettes.rgb555"};
@@ -2659,11 +2615,10 @@ void bundle_finalizer_session_tests() {
         await_hydrated(*session);
         const auto await_ready = [&session](const producer::Ticket& ticket) {
             auto observation = session->observe(ticket);
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            eventually([&] {
                 observation = session->observe(ticket);
-            }
+                return !(observation.state == "pending");
+            });
             return observation;
         };
         const auto request_root = [&session, &root](std::optional<producer::BundleFinalize> fin) {
@@ -2857,11 +2812,10 @@ void held_ticket_lifetime_tests() {
         return;
     }
     auto observation = session->observe(held.value());
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    eventually([&] {
         observation = session->observe(held.value());
-    }
+        return !(observation.state == "pending");
+    });
     PORTEMON_CHECK(observation.state == "ready");
     // Far beyond the old 16384-entry history cap: every ticket here
     // is dropped immediately, only `held` stays alive.
@@ -3059,9 +3013,7 @@ void producer_session_tests() {
             "managed/game.zip", "managed/game.stage", "managed/game.backup", "game.nds",
             "managed/icon.png", "managed/icon.stage", "managed/icon.backup"});
         PORTEMON_CHECK(stage);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (ticket.status().state != "staged" && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] { return !(ticket.status().state != "staged"); });
         PORTEMON_CHECK(ticket.status().state == "staged");
         auto permit = owner.source_permit(ticket, nullptr);
         PORTEMON_CHECK(permit);
@@ -3069,8 +3021,7 @@ void producer_session_tests() {
             auto committed = ticket.commit(std::move(permit.value()));
             PORTEMON_CHECK(committed);
         }
-        while (ticket.status().state != "complete" && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] { return !(ticket.status().state != "complete"); });
         const auto status = ticket.status();
         PORTEMON_CHECK(status.state == "complete");
         PORTEMON_CHECK(status.diagnostic.has_value());
@@ -3466,10 +3417,7 @@ void producer_session_tests() {
                     source_host->complete_close_read(close->first, close->second.owner);
             }
         }
-        const auto source_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (source_session->status().source.state == "checking" &&
-               std::chrono::steady_clock::now() < source_deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] { return !(source_session->status().source.state == "checking"); });
         PORTEMON_CHECK(source_session->status().source.state == "ready");
         auto source_flush = source_session->flush();
         PORTEMON_CHECK(source_flush);
@@ -3550,12 +3498,10 @@ void producer_session_tests() {
             }
             if (retry) {
                 auto durable = controlled_session->snapshot_status();
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                while (durable.durable_revision != retry.value() &&
-                       std::chrono::steady_clock::now() < deadline) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                eventually([&] {
                     durable = controlled_session->snapshot_status();
-                }
+                    return !(durable.durable_revision != retry.value());
+                });
                 PORTEMON_CHECK(durable.durable_revision == retry.value());
                 PORTEMON_CHECK(controlled_host->file(std::string(backup)) == previous_archive);
                 const auto canonical_before_stale = controlled_host->file(std::string(canonical));

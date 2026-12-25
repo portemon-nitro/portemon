@@ -12,11 +12,9 @@ void push_mon_footprint_atlas_metadata(lua_State* state,
                                        const producer::MonFootprintAtlasResult& atlas) {
     lua_createtable(state, 0, 3);
     const int result = lua_gettop(state);
-    push_string_field(state, result, "path", atlas.path);
-    lua_pushinteger(state, static_cast<lua_Integer>(atlas.width));
-    lua_setfield(state, result, "width");
-    lua_pushinteger(state, static_cast<lua_Integer>(atlas.height));
-    lua_setfield(state, result, "height");
+    set_field(state, result, "path", atlas.path);
+    set_field(state, result, "width", static_cast<std::int64_t>(atlas.width));
+    set_field(state, result, "height", static_cast<std::int64_t>(atlas.height));
     return;
 }
 void push_phonebook_metadata(lua_State* state, const producer::PhonebookResult& phonebook) {
@@ -27,8 +25,7 @@ void push_phonebook_metadata(lua_State* state, const producer::PhonebookResult& 
         const auto& record = phonebook.records[index];
         lua_createtable(state, 0, 12);
         const auto push_field = [&state](const char* name, std::uint32_t value) {
-            lua_pushinteger(state, static_cast<lua_Integer>(value));
-            lua_setfield(state, -2, name);
+            set_field(state, -1, name, static_cast<std::int64_t>(value));
         };
         push_field("id", record.id);
         push_field("entryType", record.entry_type);
@@ -60,9 +57,8 @@ void push_message_entries_metadata(lua_State* state,
     for (std::size_t index = 0; index < messages.entries.size(); ++index) {
         const auto& entry = messages.entries[index];
         lua_createtable(state, 0, 3);
-        lua_pushinteger(state, static_cast<lua_Integer>(entry.id));
-        lua_setfield(state, -2, "id");
-        push_string_field(state, -1, "text", entry.text);
+        set_field(state, -1, "id", static_cast<std::int64_t>(entry.id));
+        set_field(state, -1, "text", entry.text);
         lua_createtable(state, lua_array_length(entry.tokens.size()), 0);
         for (std::size_t token_index = 0; token_index < entry.tokens.size(); ++token_index) {
             lua_pushinteger(state, static_cast<lua_Integer>(entry.tokens[token_index]));
@@ -77,11 +73,10 @@ void push_message_entries_metadata(lua_State* state,
     }
     lua_setfield(state, result, "entries");
     if (!messages.bank_sha1.empty()) {
-        push_string_field(state, result, "bankSha1", messages.bank_sha1);
-        lua_pushinteger(state, static_cast<lua_Integer>(messages.bank_size));
-        lua_setfield(state, result, "bankSize");
-        lua_pushinteger(state, static_cast<lua_Integer>(messages.bank_entry_count));
-        lua_setfield(state, result, "bankEntryCount");
+        set_field(state, result, "bankSha1", messages.bank_sha1);
+        set_field(state, result, "bankSize", static_cast<std::int64_t>(messages.bank_size));
+        set_field(state, result, "bankEntryCount",
+                  static_cast<std::int64_t>(messages.bank_entry_count));
     }
     return;
 }
@@ -100,20 +95,19 @@ void push_field_font_metadata(lua_State* state, const producer::FieldFontResult&
     lua_createtable(state, 0, 24);
     const int result = lua_gettop(state);
     const auto push_u32 = [state, result](const char* name, std::uint32_t value) {
-        lua_pushinteger(state, static_cast<lua_Integer>(value));
-        lua_setfield(state, result, name);
+        set_field(state, result, name, static_cast<std::int64_t>(value));
     };
     push_u32("fontId", font.font_id);
     push_u32("memberId", font.member_id);
-    push_string_field(state, result, "sha1", font.sha1);
-    push_string_field(state, result, "focusIndicatorMemberSha1", font.focus_indicator_member_sha1);
-    push_string_field(state, result, "paletteMemberSha1", font.palette_member_sha1);
-    push_string_field(state, result, "archiveSha1", font.archive_sha1);
+    set_field(state, result, "sha1", font.sha1);
+    set_field(state, result, "focusIndicatorMemberSha1", font.focus_indicator_member_sha1);
+    set_field(state, result, "paletteMemberSha1", font.palette_member_sha1);
+    set_field(state, result, "archiveSha1", font.archive_sha1);
     push_u32("archiveFileId", font.archive_file_id);
-    push_string_field(state, result, "archiveSymbol", font.archive_symbol);
-    push_string_field(state, result, "archiveAlias", font.archive_alias);
+    set_field(state, result, "archiveSymbol", font.archive_symbol);
+    set_field(state, result, "archiveAlias", font.archive_alias);
     push_u32("archiveNarcId", font.archive_narc_id);
-    push_string_field(state, result, "archivePath", font.archive_path);
+    set_field(state, result, "archivePath", font.archive_path);
     push_u32("lineHeight", font.line_height);
     push_u32("glyphCount", font.glyph_count);
     push_u32("fallbackCode", font.fallback_code);
@@ -123,26 +117,20 @@ void push_field_font_metadata(lua_State* state, const producer::FieldFontResult&
     push_u32("atlasHeight", font.atlas_height);
     push_u32("atlasBaseHeight", font.atlas_base_height);
     push_u32("glyphsPerRow", font.glyphs_per_row);
-    push_string_field(state, result, "atlasPath", font.atlas_path);
-    push_string_field(state, result, "maskAtlasPath", font.mask_atlas_path);
-    push_string_field(state, result, "focusIndicatorsPath", font.focus_indicators_path);
+    set_field(state, result, "atlasPath", font.atlas_path);
+    set_field(state, result, "maskAtlasPath", font.mask_atlas_path);
+    set_field(state, result, "focusIndicatorsPath", font.focus_indicators_path);
     lua_createtable(state, lua_array_length(font.glyphs.size()), 0);
     for (std::size_t index = 0; index < font.glyphs.size(); ++index) {
         const auto& glyph = font.glyphs[index];
         lua_createtable(state, 0, 6);
-        lua_pushinteger(state, static_cast<lua_Integer>(glyph.code));
-        lua_setfield(state, -2, "code");
-        lua_pushinteger(state, static_cast<lua_Integer>(glyph.x));
-        lua_setfield(state, -2, "x");
-        lua_pushinteger(state, static_cast<lua_Integer>(glyph.y));
-        lua_setfield(state, -2, "y");
-        lua_pushinteger(state, static_cast<lua_Integer>(glyph.width));
-        lua_setfield(state, -2, "width");
-        lua_pushinteger(state, static_cast<lua_Integer>(glyph.height));
-        lua_setfield(state, -2, "height");
+        set_field(state, -1, "code", static_cast<std::int64_t>(glyph.code));
+        set_field(state, -1, "x", static_cast<std::int64_t>(glyph.x));
+        set_field(state, -1, "y", static_cast<std::int64_t>(glyph.y));
+        set_field(state, -1, "width", static_cast<std::int64_t>(glyph.width));
+        set_field(state, -1, "height", static_cast<std::int64_t>(glyph.height));
         if (glyph.advance) {
-            lua_pushinteger(state, static_cast<lua_Integer>(*glyph.advance));
-            lua_setfield(state, -2, "advance");
+            set_field(state, -1, "advance", static_cast<std::int64_t>(*glyph.advance));
         }
         lua_rawseti(state, -2, lua_array_index(index));
     }
@@ -159,12 +147,9 @@ void push_field_font_metadata(lua_State* state, const producer::FieldFontResult&
     for (std::size_t index = 0; index < font.palette.size(); ++index) {
         const auto& color = font.palette[index];
         lua_createtable(state, 0, 3);
-        lua_pushinteger(state, static_cast<lua_Integer>(color.r));
-        lua_setfield(state, -2, "r");
-        lua_pushinteger(state, static_cast<lua_Integer>(color.g));
-        lua_setfield(state, -2, "g");
-        lua_pushinteger(state, static_cast<lua_Integer>(color.b));
-        lua_setfield(state, -2, "b");
+        set_field(state, -1, "r", static_cast<std::int64_t>(color.r));
+        set_field(state, -1, "g", static_cast<std::int64_t>(color.g));
+        set_field(state, -1, "b", static_cast<std::int64_t>(color.b));
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "palette");
@@ -173,7 +158,7 @@ void push_field_font_metadata(lua_State* state, const producer::FieldFontResult&
 void push_pokedex_metadata(lua_State* state, const producer::PokedexResult& pokedex) {
     lua_createtable(state, 0, 5);
     const int result = lua_gettop(state);
-    push_string_field(state, result, "nativeLanguage", pokedex.native_language);
+    set_field(state, result, "nativeLanguage", pokedex.native_language);
     lua_createtable(state, lua_array_length(pokedex.species_order.size()), 0);
     for (std::size_t index = 0; index < pokedex.species_order.size(); ++index) {
         lua_pushlstring(state, pokedex.species_order[index].data(),
@@ -185,15 +170,11 @@ void push_pokedex_metadata(lua_State* state, const producer::PokedexResult& poke
     for (std::size_t index = 0; index < pokedex.region_bounds.size(); ++index) {
         const producer::PokedexRegionBoundsResult& entry = pokedex.region_bounds[index];
         lua_createtable(state, 0, 5);
-        push_string_field(state, -1, "region", entry.region);
-        lua_pushinteger(state, static_cast<lua_Integer>(entry.x));
-        lua_setfield(state, -2, "x");
-        lua_pushinteger(state, static_cast<lua_Integer>(entry.y));
-        lua_setfield(state, -2, "y");
-        lua_pushinteger(state, static_cast<lua_Integer>(entry.width));
-        lua_setfield(state, -2, "width");
-        lua_pushinteger(state, static_cast<lua_Integer>(entry.height));
-        lua_setfield(state, -2, "height");
+        set_field(state, -1, "region", entry.region);
+        set_field(state, -1, "x", static_cast<std::int64_t>(entry.x));
+        set_field(state, -1, "y", static_cast<std::int64_t>(entry.y));
+        set_field(state, -1, "width", static_cast<std::int64_t>(entry.width));
+        set_field(state, -1, "height", static_cast<std::int64_t>(entry.height));
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "regionBounds");
@@ -201,13 +182,10 @@ void push_pokedex_metadata(lua_State* state, const producer::PokedexResult& poke
     for (std::size_t index = 0; index < pokedex.back_y_offset.size(); ++index) {
         const producer::PokedexBackYOffsetResult& row = pokedex.back_y_offset[index];
         lua_createtable(state, 0, 4);
-        push_string_field(state, -1, "key", row.key);
-        lua_pushinteger(state, static_cast<lua_Integer>(row.form));
-        lua_setfield(state, -2, "form");
-        lua_pushboolean(state, row.female);
-        lua_setfield(state, -2, "female");
-        lua_pushinteger(state, static_cast<lua_Integer>(row.offset));
-        lua_setfield(state, -2, "offset");
+        set_field(state, -1, "key", row.key);
+        set_field(state, -1, "form", static_cast<std::int64_t>(row.form));
+        set_field(state, -1, "female", static_cast<bool>(row.female));
+        set_field(state, -1, "offset", static_cast<std::int64_t>(row.offset));
         lua_rawseti(state, -2, lua_array_index(index));
     }
     lua_setfield(state, result, "backYOffset");
@@ -222,17 +200,14 @@ void push_source_facts_metadata(lua_State* state, const producer::SourceFactsRes
     for (std::size_t index = 0; index < facts.facts.size(); ++index) {
         const auto& fact = facts.facts[index];
         lua_createtable(state, 0, 3);
-        push_string_field(state, -1, "role", fact.role);
-        push_string_field(state, -1, "sha1", fact.sha1);
-        lua_pushinteger(state, static_cast<lua_Integer>(fact.size));
-        lua_setfield(state, -2, "size");
+        set_field(state, -1, "role", fact.role);
+        set_field(state, -1, "sha1", fact.sha1);
+        set_field(state, -1, "size", static_cast<std::int64_t>(fact.size));
         if (fact.file_id) {
-            lua_pushinteger(state, static_cast<lua_Integer>(*fact.file_id));
-            lua_setfield(state, -2, "fileId");
+            set_field(state, -1, "fileId", static_cast<std::int64_t>(*fact.file_id));
         }
         if (fact.member_count) {
-            lua_pushinteger(state, static_cast<lua_Integer>(*fact.member_count));
-            lua_setfield(state, -2, "memberCount");
+            set_field(state, -1, "memberCount", static_cast<std::int64_t>(*fact.member_count));
         }
         if (fact.values) {
             lua_createtable(state, lua_array_length(fact.values->size()), 0);
@@ -253,27 +228,21 @@ void push_follower_model_textures_metadata(lua_State* state,
         [&state](const producer::FollowerModelTextureSequenceResult& sequence) {
             lua_createtable(state, 0, 3);
             const int sequence_table = lua_gettop(state);
-            push_string_field(state, sequence_table, "playMode", sequence.play_mode);
-            lua_pushinteger(state, static_cast<lua_Integer>(sequence.loop_start_frame_idx));
-            lua_setfield(state, sequence_table, "loopStartFrameIdx");
+            set_field(state, sequence_table, "playMode", sequence.play_mode);
+            set_field(state, sequence_table, "loopStartFrameIdx",
+                      static_cast<std::int64_t>(sequence.loop_start_frame_idx));
             lua_createtable(state, lua_array_length(sequence.frames.size()), 0);
             for (std::size_t index = 0; index < sequence.frames.size(); ++index) {
                 const auto& frame = sequence.frames[index];
                 lua_createtable(state, 0, 8);
-                push_string_field(state, -1, "path", frame.path);
-                lua_pushinteger(state, static_cast<lua_Integer>(frame.width));
-                lua_setfield(state, -2, "width");
-                lua_pushinteger(state, static_cast<lua_Integer>(frame.height));
-                lua_setfield(state, -2, "height");
-                lua_pushinteger(state, static_cast<lua_Integer>(frame.origin_x));
-                lua_setfield(state, -2, "originX");
-                lua_pushinteger(state, static_cast<lua_Integer>(frame.origin_y));
-                lua_setfield(state, -2, "originY");
-                lua_pushinteger(state, static_cast<lua_Integer>(frame.duration));
-                lua_setfield(state, -2, "duration");
-                lua_pushboolean(state, frame.empty_cell ? 1 : 0);
-                lua_setfield(state, -2, "emptyCell");
-                push_string_field(state, -1, "bytesSha1", frame.bytes_sha1);
+                set_field(state, -1, "path", frame.path);
+                set_field(state, -1, "width", static_cast<std::int64_t>(frame.width));
+                set_field(state, -1, "height", static_cast<std::int64_t>(frame.height));
+                set_field(state, -1, "originX", static_cast<std::int64_t>(frame.origin_x));
+                set_field(state, -1, "originY", static_cast<std::int64_t>(frame.origin_y));
+                set_field(state, -1, "duration", static_cast<std::int64_t>(frame.duration));
+                set_field(state, -1, "emptyCell", static_cast<bool>(frame.empty_cell ? 1 : 0));
+                set_field(state, -1, "bytesSha1", frame.bytes_sha1);
                 lua_rawseti(state, -2, lua_array_index(index));
             }
             lua_setfield(state, sequence_table, "frames");
@@ -294,14 +263,11 @@ void push_follower_model_textures_metadata(lua_State* state,
         const auto& entry = textures.entries[index];
         lua_createtable(state, 0, 9);
         const int entry_table = lua_gettop(state);
-        push_string_field(state, entry_table, "key", entry.key);
-        lua_pushinteger(state, static_cast<lua_Integer>(entry.species));
-        lua_setfield(state, entry_table, "species");
-        lua_pushinteger(state, static_cast<lua_Integer>(entry.form));
-        lua_setfield(state, entry_table, "form");
-        push_string_field(state, entry_table, "gender", entry.gender);
-        lua_pushboolean(state, entry.large ? 1 : 0);
-        lua_setfield(state, entry_table, "large");
+        set_field(state, entry_table, "key", entry.key);
+        set_field(state, entry_table, "species", static_cast<std::int64_t>(entry.species));
+        set_field(state, entry_table, "form", static_cast<std::int64_t>(entry.form));
+        set_field(state, entry_table, "gender", entry.gender);
+        set_field(state, entry_table, "large", static_cast<bool>(entry.large ? 1 : 0));
         push_sequences(entry.ow_normal);
         lua_setfield(state, entry_table, "owNormal");
         push_sequences(entry.ow_shiny);

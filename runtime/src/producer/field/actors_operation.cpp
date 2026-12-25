@@ -31,6 +31,24 @@ using operation_detail::u32;
 
 Error invalid(std::string context) { return Error{ErrorCode::invalid_input, std::move(context)}; }
 
+// Zero-copy views of every member of one NARC over the pinned cartridge
+// bytes; the caller must keep the source owner alive while in use.
+Result<std::vector<std::span<const std::byte>>> narc_member_views(const rom::SourceOwner& source,
+                                                                  const std::string& path) {
+    auto directory = rom::inspect_narc(source, path);
+    if (!directory)
+        return Result<std::vector<std::span<const std::byte>>>::failure(directory.error());
+    std::vector<std::span<const std::byte>> views;
+    views.reserve(directory.value()->members.size());
+    for (std::uint32_t member_id = 0; member_id < directory.value()->members.size(); ++member_id) {
+        auto view = operation_detail::narc_member_view(source, path, member_id);
+        if (!view)
+            return Result<std::vector<std::span<const std::byte>>>::failure(view.error());
+        views.push_back(view.value());
+    }
+    return Result<std::vector<std::span<const std::byte>>>::success(std::move(views));
+}
+
 std::uint8_t byte_at(std::span<const std::byte> bytes, std::size_t offset) {
     return static_cast<std::uint8_t>(bytes[offset]);
 }
@@ -1411,8 +1429,8 @@ Result<ReflectionOut> decode_reflection_geometry(std::span<const std::byte> mode
 
 struct CompileInputs final {
     GraphicsTables graphics;
-    std::span<const std::vector<std::byte>> models;
-    std::span<const std::vector<std::byte>> statics;
+    std::span<const std::span<const std::byte>> models;
+    std::span<const std::span<const std::byte>> statics;
     ReflectionOut reflection_standard;
     ReflectionOut reflection_large;
     std::set<std::uint32_t> ripe_apricorn;
@@ -2453,10 +2471,11 @@ Result<PreparedArtifact> execute_field_actor_visuals(const FieldActorVisualsOper
     if (!models_buffer || !statics_buffer || !follower_buffer || !zone_buffer)
         return Result<PreparedArtifact>::failure(
             invalid_ctx("field-actor-visuals source archive is missing"));
-    auto models_members = parse_narc_members(models_buffer.value()->bytes());
-    auto statics_members = parse_narc_members(statics_buffer.value()->bytes());
-    auto follower_members = parse_narc_members(follower_buffer.value()->bytes());
-    auto zone_members = parse_narc_members(zone_buffer.value()->bytes());
+    auto models_members = actors::narc_member_views(context.source_owner, operation.models_path);
+    auto statics_members = actors::narc_member_views(context.source_owner, operation.statics_path);
+    auto follower_members =
+        actors::narc_member_views(context.source_owner, operation.follower_params_path);
+    auto zone_members = actors::narc_member_views(context.source_owner, operation.zone_events_path);
     if (!models_members || !statics_members || !follower_members || !zone_members)
         return Result<PreparedArtifact>::failure(
             invalid_ctx("field-actor-visuals archive is malformed"));
@@ -2531,10 +2550,10 @@ Result<PreparedArtifact> execute_field_actor_visuals(const FieldActorVisualsOper
 
     CompileInputs inputs;
     inputs.graphics = graphics.value();
-    inputs.models = std::span<const std::vector<std::byte>>(models_members.value().data(),
-                                                            models_members.value().size());
-    inputs.statics = std::span<const std::vector<std::byte>>(statics_members.value().data(),
-                                                             statics_members.value().size());
+    inputs.models = std::span<const std::span<const std::byte>>(models_members.value().data(),
+                                                                models_members.value().size());
+    inputs.statics = std::span<const std::span<const std::byte>>(statics_members.value().data(),
+                                                                 statics_members.value().size());
     inputs.reflection_standard = std::move(reflection_standard).value();
     inputs.reflection_large = std::move(reflection_large).value();
     for (const std::uint32_t sprite_id : operation.ripe_apricorn_sprite_ids)
@@ -3008,8 +3027,8 @@ execute_field_actor_loader_visuals(const FieldActorLoaderVisualsOperation& opera
     if (!models_buffer || !statics_buffer)
         return Result<PreparedArtifact>::failure(
             invalid_ctx("startup-loader-visuals source archive is missing"));
-    auto models_members = parse_narc_members(models_buffer.value()->bytes());
-    auto statics_members = parse_narc_members(statics_buffer.value()->bytes());
+    auto models_members = actors::narc_member_views(context.source_owner, operation.models_path);
+    auto statics_members = actors::narc_member_views(context.source_owner, operation.statics_path);
     if (!models_members || !statics_members)
         return Result<PreparedArtifact>::failure(
             invalid_ctx("startup-loader-visuals archive is malformed"));
@@ -3038,10 +3057,10 @@ execute_field_actor_loader_visuals(const FieldActorLoaderVisualsOperation& opera
 
     CompileInputs inputs;
     inputs.graphics = graphics.value();
-    inputs.models = std::span<const std::vector<std::byte>>(models_members.value().data(),
-                                                            models_members.value().size());
-    inputs.statics = std::span<const std::vector<std::byte>>(statics_members.value().data(),
-                                                             statics_members.value().size());
+    inputs.models = std::span<const std::span<const std::byte>>(models_members.value().data(),
+                                                                models_members.value().size());
+    inputs.statics = std::span<const std::span<const std::byte>>(statics_members.value().data(),
+                                                                 statics_members.value().size());
     inputs.reflection_standard = std::move(reflection_standard).value();
 
     FieldActorLoaderVisualsResult result;

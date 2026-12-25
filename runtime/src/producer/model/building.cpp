@@ -219,6 +219,18 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
         return Result<BuiltBuildingModelCore>::failure(textures.error());
     if (!embedded_only && model_member_id != 0U) {
         auto embedded = nitro::g3d::decode_model_texture_pack(model_member.value()->bytes());
+        if (!embedded) {
+            // Absent embedded pack is fine; a present but malformed TEX0
+            // section must fail instead of silently using the area pack.
+            auto probe = nitro::g3d::decode_file(model_member.value()->bytes(), "BMD0");
+            const bool has_tex0 =
+                probe && std::any_of(probe.value().sections.begin(), probe.value().sections.end(),
+                                     [](const nitro::g3d::Section& section) {
+                                         return section.magic == "TEX0";
+                                     });
+            if (has_tex0)
+                return Result<BuiltBuildingModelCore>::failure(embedded.error());
+        }
         if (embedded) {
             auto file = nitro::g3d::decode_file(model_member.value()->bytes(), "BMD0");
             auto models =
