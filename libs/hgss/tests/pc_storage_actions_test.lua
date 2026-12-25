@@ -48,6 +48,22 @@ local function boxUpdate(mons, box, slot, mon)
   preparation.publish()
 end
 
+-- Occupies every medicine slot while keeping one chosen item out, so an
+-- addition of that item can only fit once a slot frees up.
+local function fillMedicineExcept(bag, excluded)
+  local catalog = bag:catalog()
+  for nativeId = 0, 536 do
+    if #bag:pocketItems("medicine") >= catalog:pocket("medicine").capacity then
+      break
+    end
+    local key = catalog:itemKeyByNativeId(nativeId)
+    if key ~= excluded and catalog:item(key).pocket == "medicine" and bag:quantity(key) == 0 then
+      Assert.isTrue(bag:add(key, 1), "setup must occupy the medicine pocket")
+    end
+  end
+  Assert.equal(#bag:pocketItems("medicine"), catalog:pocket("medicine").capacity, "setup fills every medicine slot")
+end
+
 local function authoredMail()
   return {
     schema = "g4-mail-v1",
@@ -579,6 +595,70 @@ function T.griseous_orb_cannot_be_given_to_a_non_giratina()
   Assert.equal(intent.reason, "griseous_orb")
   Assert.deepEqual(mons:partyMon(0), beforeMon)
   Assert.equal(bag:quantity("ITEM_112"), beforeBag)
+end
+
+-- PCBox_HandleItemCommand prints the take prompt before PCBox_TakeHeldItemToBag
+-- tries Bag_AddItem, so a full Bag still asks first and only refuses at the
+-- confirmed transfer.
+function T.take_item_with_full_bag_asks_before_the_bag_full_refusal()
+  local mons, bag = services()
+  partyUpdate(mons, 0, function(mon)
+    mon.heldItem = "POTION"
+  end)
+  fillMedicineExcept(bag, "POTION")
+  Assert.isFalse(bag:hasSpace("POTION", 1), "setup must leave no room for the held Potion")
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local preview = actions:preview({ kind = "takeItem", source = { kind = "party", slot = 0 } })
+  Assert.equal(preview.kind, "confirm", "taking asks before the Bag capacity is ever tried")
+  local result = actions:commit(preview, true)
+  Assert.equal(result.kind, "refused")
+  Assert.equal(result.reason, "bag_full")
+  Assert.equal(mons:partyMon(0).heldItem, "POTION", "the refused take keeps the held item on the mon")
+  Assert.equal(bag:quantity("POTION"), 0, "the refused take adds nothing to the Bag")
+end
+
+-- PCBox_State_GiveItemFromBag installs the picked item directly: the PC Bag
+-- is only offered for an empty hand, so there is no replacement question.
+function T.give_item_to_a_holding_mon_installs_without_a_replacement_question()
+  local mons, bag = services()
+  Assert.isTrue(bag:add("SITRUS_BERRY", 1))
+  partyUpdate(mons, 0, function(mon)
+    mon.heldItem = "POTION"
+  end)
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local intent = actions:preview({
+    kind = "giveItem",
+    source = { kind = "party", slot = 0 },
+    item = "SITRUS_BERRY",
+  })
+  Assert.equal(intent.kind, "allowed", "giving from the Bag asks no replacement question in the PC Box")
+  Assert.equal(actions:commit(intent).kind, "changed")
+  Assert.equal(mons:partyMon(0).heldItem, "SITRUS_BERRY")
+  Assert.equal(bag:quantity("SITRUS_BERRY"), 0)
+  Assert.equal(bag:quantity("POTION"), 1, "the replaced holding returns to the Bag")
+end
+
+-- PCBox_CanSwapHeldItems screens the destination Egg, mail on either side,
+-- and the Griseous Orb pair; it does not screen holdability.
+function T.swap_items_does_not_screen_holdability()
+  local mons, bag = services()
+  local factory = CatalogFixture.makeFactory(0x778899bb, mons:catalog())
+  partyUpdate(mons, 0, function(mon)
+    mon.heldItem = "HM01"
+  end)
+  local boxMon = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))
+  boxMon.heldItem = "SITRUS_BERRY"
+  boxUpdate(mons, 0, 8, boxMon)
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local intent = actions:preview({
+    kind = "swapItems",
+    source = { kind = "party", slot = 0 },
+    destination = { kind = "box", box = 0, slot = 8 },
+  })
+  Assert.equal(intent.kind, "allowed")
+  Assert.equal(actions:commit(intent).kind, "changed")
+  Assert.equal(mons:partyMon(0).heldItem, "SITRUS_BERRY")
+  Assert.equal(assert(mons:boxMon(0, 8)).heldItem, "HM01")
 end
 
 -- PCBox_MovePartyMonToEnd saves and restores the moved mon's Aprijuice

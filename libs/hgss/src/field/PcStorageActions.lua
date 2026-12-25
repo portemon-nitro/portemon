@@ -369,11 +369,10 @@ function PcStorageActions:_previewItemTransfer(request, normalized, decision)
     if self:_isMail(mon.heldItem) then
       return refusal("mail")
     end
-    if not self._bag:hasSpace(mon.heldItem, 1) then
-      return refusal("bag_full")
-    end
     normalized.item = mon.heldItem
-    -- PCBox_PrintTakeItemPrompt: taking always asks before the transfer.
+    -- PCBox_PrintTakeItemPrompt asks before PCBox_TakeHeldItemToBag (and
+    -- PCBox_PutAwayHeldItem) ever tries Bag_AddItem, so a full Bag still
+    -- asks first; the confirmed commit is where a full Bag refuses.
     decision.kind = "confirm"
   else
     assert(type(request.item) == "string", "giving names a semantic item")
@@ -393,9 +392,9 @@ function PcStorageActions:_previewItemTransfer(request, normalized, decision)
     if not self._bag:has(request.item, 1) then
       return refusal("item_missing")
     end
-    if mon.heldItem ~= "NONE" and not request.confirmed then
-      decision.kind = "confirm"
-    end
+    -- PCBox_State_GiveItemFromBag installs the picked item directly: the
+    -- Bag is only offered for an empty hand, so no replacement question
+    -- ever appears (the party menu owns that prompt, not the PC Box).
   end
   return decision
 end
@@ -415,14 +414,13 @@ function PcStorageActions:_previewItemSwap(request, normalized, decision)
   if destination.isEgg then
     return refusal("egg")
   end
+  -- PCBox_CanSwapHeldItems screens only mail and the Griseous Orb pair on
+  -- either side; it never screens holdability.
   for _, pair in ipairs({ { source, destination.heldItem }, { destination, source.heldItem } }) do
     local mon, incoming = pair[1], pair[2]
     if incoming ~= "NONE" then
       if self:_isMail(incoming) then
         return refusal("mail")
-      end
-      if not self._bag:catalog():item(incoming).canHold then
-        return refusal("cannot_hold")
       end
       if self:_isGriseous(incoming) and mon.species ~= HeldItemFormPolicy.GIRATINA then
         return refusal("griseous_orb")

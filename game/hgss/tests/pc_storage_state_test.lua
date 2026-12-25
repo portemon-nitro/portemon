@@ -319,6 +319,22 @@ local function openOptions(mons, mode, configuration)
   }
 end
 
+-- Occupies every medicine slot while keeping one chosen item out, so an
+-- addition of that item can only fit once a slot frees up.
+local function fillMedicineExcept(bag, excluded)
+  local catalog = bag:catalog()
+  for nativeId = 0, 536 do
+    if #bag:pocketItems("medicine") >= catalog:pocket("medicine").capacity then
+      break
+    end
+    local key = catalog:itemKeyByNativeId(nativeId)
+    if key ~= excluded and catalog:item(key).pocket == "medicine" and bag:quantity(key) == 0 then
+      Assert.isTrue(bag:add(key, 1), "setup must occupy the medicine pocket")
+    end
+  end
+  Assert.equal(#bag:pocketItems("medicine"), catalog:pocket("medicine").capacity, "setup fills every medicine slot")
+end
+
 function T.each_mode_closes_without_moving_or_erasing_domain_custody()
   for mode = 0, 3 do
     for _, configuration in ipairs({ "dualDisplay", "nativeLike", "wide", "tall" }) do
@@ -484,6 +500,7 @@ function T.retail_lists_follow_each_mode_and_context()
   hold:updateFixed({ { type = "confirm" } })
   Assert.equal(mons:partyMon(0).heldItem, "NONE", "a held item is taken back to the Bag")
   Assert.equal(holdOptions.bag:quantity("POTION"), 1)
+  hold:updateFixed({ { type = "confirm" } })
   hold:updateFixed({ { type = "action", action = "heldItems" } })
   Assert.equal(pickerOpened, 1, "an empty hand opens the Bag picker to give an item")
   Assert.equal(hold:status().childKind, "heldItemPicker")
@@ -690,6 +707,10 @@ function T.move_swap_cancel_and_held_item_routes_keep_domain_owners_authoritativ
   items:updateFixed({})
   Assert.equal(mons:partyMon(0).heldItem, "POTION")
   Assert.equal(bag:quantity("POTION"), 0)
+  -- The give leaves the mon holding its item on the stylus, so the one-row
+  -- list is now BAG (put the held item away), never a stale GIVE.
+  Assert.deepEqual(items:status().menu.actions, { "bagItem" }, "a successful give arms the BAG row")
+  Assert.notNil(items:status().carry, "a successful give keeps the held item selected")
   items:dispose()
 end
 
@@ -817,41 +838,28 @@ function T.active_box_projection_keeps_all_thirty_slots_after_holes()
   state:dispose()
 end
 
-function T.give_item_existing_item_confirmation_can_cancel_or_commit_through_storage()
+-- PCBox_State_GiveItemFromBag installs the picked item with no Yes/No: the
+-- PC Bag is only offered while the mon's hand is empty, and a pick installs
+-- immediately, returning any replaced holding to the Bag.
+function T.give_item_pick_installs_without_a_replacement_question_in_pc_box()
   local mons = monService()
   local options = openOptions(mons, 3, "wide")
   local bag = options.bag
-  Assert.isTrue(bag:add("POTION", 1))
   Assert.isTrue(bag:add("SITRUS_BERRY", 1))
   setPartyHeldItem(mons, "POTION")
 
   options.childFactories.heldItemPicker = heldItemPicker("SITRUS_BERRY")
-  local cancelled = PcStorageState.new(options)
-  cancelled:updateFixed({ { type = "party" } })
-  cancelled:updateFixed({ { type = "action", action = "giveItem" } })
-  cancelled:updateFixed({})
-  Assert.equal(cancelled:status().lastAction.kind, "confirm", "replacing a held item requests confirmation")
-  local beforeCancelMon = mons:partyMon(0)
-  local beforeCancelRevision = bag:revision()
-  cancelled:updateFixed({ { type = "cancel" } })
-  Assert.deepEqual(mons:partyMon(0), beforeCancelMon, "cancelling replacement preserves the held item")
-  Assert.equal(bag:quantity("POTION"), 1, "cancelling replacement does not return the old item")
-  Assert.equal(bag:quantity("SITRUS_BERRY"), 1, "cancelling replacement does not take the new item")
-  Assert.equal(bag:revision(), beforeCancelRevision, "cancelling replacement does not publish Bag state")
-  cancelled:dispose()
-
-  options.childFactories.heldItemPicker = heldItemPicker("SITRUS_BERRY")
-  local confirmed = PcStorageState.new(options)
-  confirmed:updateFixed({ { type = "party" } })
-  confirmed:updateFixed({ { type = "action", action = "giveItem" } })
-  confirmed:updateFixed({})
-  local beforeConfirmRevision = bag:revision()
-  confirmed:updateFixed({ { type = "confirm" } })
-  Assert.equal(mons:partyMon(0).heldItem, "SITRUS_BERRY", "confirmation installs the picked item")
-  Assert.equal(bag:quantity("POTION"), 2, "confirmation returns the old held item")
-  Assert.equal(bag:quantity("SITRUS_BERRY"), 0, "confirmation consumes the selected item")
-  Assert.equal(bag:revision(), beforeConfirmRevision + 1, "confirmation publishes the Bag change once")
-  confirmed:dispose()
+  local state = PcStorageState.new(options)
+  state:updateFixed({ { type = "party" } })
+  state:updateFixed({ { type = "action", action = "giveItem" } })
+  local beforeRevision = bag:revision()
+  state:updateFixed({})
+  Assert.equal(state:status().lastAction.kind, "changed", "the pick installs with no replacement question")
+  Assert.equal(mons:partyMon(0).heldItem, "SITRUS_BERRY", "the picked item is now held")
+  Assert.equal(bag:quantity("POTION"), 1, "the replaced holding returns to the Bag")
+  Assert.equal(bag:quantity("SITRUS_BERRY"), 0, "the pick consumes the selected item")
+  Assert.equal(bag:revision(), beforeRevision + 1, "the give publishes the Bag change once")
+  state:dispose()
 end
 
 function T.give_item_refusal_from_picker_preserves_mon_and_bag()
@@ -2544,6 +2552,7 @@ function T.held_item_picker_status_rides_alongside_for_bag_preparation()
   state:updateFixed({ { type = "action", action = "heldItems" } })
   state:updateFixed({ { type = "confirm" } })
   Assert.equal(mons:partyMon(0).heldItem, "NONE", "a held item is taken back to the Bag")
+  state:updateFixed({ { type = "confirm" } })
   state:updateFixed({ { type = "action", action = "heldItems" } })
   Assert.equal(state:status().childKind, "heldItemPicker", "an empty hand opens the Bag picker")
   local status = state:status()
@@ -3640,7 +3649,9 @@ function T.release_followups_show_bye_bye_and_worried_once_each()
   returned:dispose()
 end
 
-function T.give_item_replacement_confirms_with_the_incoming_item()
+-- PCBox_State_GiveItemFromBag has no replacement question: the pick
+-- installs at once and prints the held line, waiting on one press.
+function T.give_item_pick_installs_and_prints_the_held_line()
   local mons = monService()
   local options = openOptions(mons, 3, "wide")
   local bag = options.bag
@@ -3652,11 +3663,12 @@ function T.give_item_replacement_confirms_with_the_incoming_item()
   state:updateFixed({ { type = "party" } })
   state:updateFixed({ { type = "action", action = "giveItem" } })
   state:updateFixed({})
-  local pending = state:_view().message
-  Assert.equal(pending.id, 26, "replacing a held item asks to put the incoming item away")
-  Assert.equal(pending.window, "W37")
-  Assert.isTrue(pending.yesNo)
-  Assert.equal(pending.subject, bag:catalog():item("SITRUS_BERRY").name)
+  Assert.equal(mons:partyMon(0).heldItem, "SITRUS_BERRY", "the pick installs with no question")
+  local held = state:_view().message
+  Assert.equal(held.id, 16, "giving prints ... is now being held.")
+  Assert.equal(held.window, "W37")
+  Assert.isNil(held.yesNo, "the held line is a result, not a question")
+  Assert.equal(held.subject, bag:catalog():item("SITRUS_BERRY").name)
   state:dispose()
 end
 
@@ -4723,6 +4735,104 @@ function T.item_results_print_the_source_took_and_held_lines()
   taking:dispose()
 end
 
+-- PCBox_TakeHeldItemToBag and PCBox_PutAwayHeldItem try Bag_AddItem only
+-- after the Yes press, so a full Bag still shows the take/put-away question
+-- first and prints "The Bag is full." only on confirmation.
+function T.take_and_put_away_ask_before_the_bag_full_message()
+  local held = monService()
+  local heldMon = held:partyMon(0)
+  heldMon.heldItem = "POTION"
+  local prepared = assert(held:preparePartyChanges(held:partyRevision(), { { slot = 0, mon = heldMon } }))
+  prepared.publish()
+  local moveOptions = openOptions(held, 2, "wide")
+  fillMedicineExcept(moveOptions.bag, "POTION")
+  Assert.isFalse(moveOptions.bag:hasSpace("POTION", 1), "setup must leave no room for the held Potion")
+  local taking = PcStorageState.new(moveOptions)
+  taking:updateFixed({ { type = "party" } })
+  taking:updateFixed({ { type = "action", action = "heldItems" } })
+  Assert.equal(taking:_view().message.id, 23, "taking asks before the Bag is tried")
+  taking:updateFixed({ { type = "confirm" } })
+  Assert.equal(taking:_view().message.id, 14, "confirming into a full Bag prints the Bag-full line")
+  Assert.equal(held:partyMon(0).heldItem, "POTION", "the refused take keeps the held item")
+  Assert.equal(moveOptions.bag:quantity("POTION"), 0)
+  taking:dispose()
+
+  local mons = monService()
+  local factory = CatalogFixture.makeFactory(0x99CC, mons:catalog())
+  local boxed = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))
+  boxed.heldItem = "POTION"
+  local stored = assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = boxed } } }))
+  stored.publish()
+  local itemOptions = openOptions(mons, 3, "wide")
+  fillMedicineExcept(itemOptions.bag, "POTION")
+  local putting = PcStorageState.new(itemOptions)
+  putting:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 0 } } })
+  putting:updateFixed({ { type = "confirm" } })
+  putting:updateFixed({ { type = "confirm" } })
+  Assert.equal(putting:_view().message.id, 26, "putting away asks before the Bag is tried")
+  putting:updateFixed({ { type = "confirm" } })
+  Assert.equal(putting:_view().message.id, 14, "confirming into a full Bag prints the Bag-full line")
+  Assert.equal(assert(mons:boxMon(0, 0)).heldItem, "POTION", "the refused put-away keeps the held item")
+  Assert.equal(itemOptions.bag:quantity("POTION"), 0)
+  putting:dispose()
+end
+
+-- Every held-item result line ends in PCBox_State_WaitButton: one press
+-- only acknowledges the line and returns to the list it came from, while
+-- directional input does nothing at all.
+function T.held_item_result_message_consumes_the_acknowledging_press()
+  local mons = monService()
+  local heldMon = mons:partyMon(0)
+  heldMon.heldItem = "POTION"
+  local prepared = assert(mons:preparePartyChanges(mons:partyRevision(), { { slot = 0, mon = heldMon } }))
+  prepared.publish()
+  local pickerOpened = 0
+  local options = openOptions(mons, 2, "wide")
+  options.childFactories = {
+    heldItemPicker = function()
+      pickerOpened = pickerOpened + 1
+      return {
+        updateFixed = function() end,
+        takeIntent = function() end,
+        status = function()
+          return {}
+        end,
+        dispose = function() end,
+      }
+    end,
+  }
+  local state = PcStorageState.new(options)
+  state:updateFixed({ { type = "party" } })
+  state:updateFixed({ { type = "confirm" } })
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:status().menu.actions[state:status().menu.selected], "heldItems", "the cursor reaches HELD ITEMS")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:_view().message.id, 23, "taking asks first")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(mons:partyMon(0).heldItem, "NONE", "the confirmed take moves the item")
+  Assert.equal(state:_view().message.id, 15, "taking prints Took the ...")
+  local selectedBefore = state:status().menu.selected
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:_view().message.id, 15, "directional input does not dismiss the result line")
+  Assert.equal(state:status().menu.selected, selectedBefore, "directional input does not reach the list")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(pickerOpened, 0, "the acknowledging press does not reopen the Bag picker")
+  Assert.isNil(state:status().childKind)
+  Assert.deepEqual(
+    state:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "acknowledgement returns to the action list"
+  )
+  Assert.equal(state:status().menu.selected, selectedBefore, "the list keeps its row")
+  state:updateFixed({ { type = "action", action = "heldItems" } })
+  Assert.equal(pickerOpened, 1, "the next press acts on the now-empty hand")
+  state:dispose()
+end
+
 function T.boxed_take_item_restores_input_after_cancel_and_putaway()
   local mons = monService()
   local factory = CatalogFixture.makeFactory(0x77CC, mons:catalog())
@@ -4761,8 +4871,14 @@ function T.boxed_take_item_restores_input_after_cancel_and_putaway()
   Assert.equal(take._grid:layoutName(), "item", "the browse grid is restored after the put-away")
   Assert.equal(take._grid:current().kind, "box", "the cursor sits on the mon's cell, not the closed menu row")
   take:updateFixed({ { type = "confirm" } })
-  Assert.isTrue(take:isActive(), "A after the result never closes or breaks Storage")
-  Assert.deepEqual(take:status().menu.actions, { "giveItem" }, "A on the cell opens the give list for the now-empty hand")
+  Assert.isTrue(take:isActive(), "acknowledging the result never closes or breaks Storage")
+  Assert.isNil(take:status().menu, "the acknowledging press only dismisses the result line")
+  take:updateFixed({ { type = "confirm" } })
+  Assert.deepEqual(
+    take:status().menu.actions,
+    { "giveItem" },
+    "the next A on the cell opens the give list for the now-empty hand"
+  )
   take:dispose()
 
   -- Move mode HELD ITEMS: confirming the take returns to the action list on
@@ -4784,7 +4900,11 @@ function T.boxed_take_item_restores_input_after_cancel_and_putaway()
   move:updateFixed({ { type = "confirm" } })
   Assert.equal(move:_view().message.id, 23, "taking asks Take this ...?")
   move:updateFixed({ { type = "cancel" } })
-  Assert.deepEqual(move:status().menu.actions, { "move", "summary", "heldItems", "markings", "release" }, "cancelling the take returns to the action list")
+  Assert.deepEqual(
+    move:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "cancelling the take returns to the action list"
+  )
   Assert.equal(move:status().menu.selected, 3, "the restored list keeps the HELD ITEMS row")
   Assert.equal(assert(mons:boxMon(0, 1)).heldItem, "SITRUS_BERRY", "cancelling keeps the held item")
   move:updateFixed({ { type = "confirm" } })
@@ -4793,6 +4913,12 @@ function T.boxed_take_item_restores_input_after_cancel_and_putaway()
   Assert.equal(assert(mons:boxMon(0, 1)).heldItem, "NONE", "the item leaves the mon")
   Assert.equal(moveOptions.bag:quantity("SITRUS_BERRY"), 1, "the item lands in the Bag")
   Assert.equal(move:status().menu.actions[move:status().menu.selected], "heldItems", "a confirmed take returns to the action list")
+  move:updateFixed({ { type = "cancel" } })
+  Assert.deepEqual(
+    move:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "the acknowledging B only dismisses the result line"
+  )
   move:updateFixed({ { type = "cancel" } })
   Assert.isTrue(move:isActive(), "B after the result never closes Storage")
   Assert.equal(move:status().phase, "browse", "cancelling the returned list closes it to browse")

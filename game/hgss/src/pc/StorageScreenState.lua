@@ -50,9 +50,9 @@ local Personality = require("libs.mons.src.gen4.Personality")
 ---@field _trayBox integer
 ---@field _boxTrayChangeBox boolean
 ---@field _prompt { kind: "exit"|"continue" }?
----@field _notice { id: integer, subject: string? }?
+---@field _notice { id: integer, subject: string?, itemMessage: boolean? }?
 ---@field _noticedAction table<string, unknown>?
----@field _resultNotice { id: integer, subject: string? }?
+---@field _resultNotice { id: integer, subject: string?, itemMessage: boolean? }?
 ---@field _noticedResult table<string, unknown>?
 ---@field _promptChoice { key: string, choice: string }?
 ---@field _drag table<string, unknown>?
@@ -419,6 +419,7 @@ function StorageScreenState:_syncNotice()
   local result = self._resultNotice
   if result ~= nil and result ~= self._noticedResult then
     self._noticedResult = result
+    self._noticedAction = self._lastAction
     self._notice = result
     return
   end
@@ -432,7 +433,16 @@ function StorageScreenState:_syncNotice()
     local id = refusalMessageId(action)
     if id ~= nil then
       local mon = self:_occupant(self:_address(self._focus))
-      self._notice = { id = id, subject = self:_itemSubject(mon, action) }
+      -- Held-item refusals end in a source wait-button step (the Egg, Mail,
+      -- Bag-full and Griseous lines all print and wait), so the press that
+      -- dismisses one must not also act on the list underneath.
+      local itemAction = action.action
+      local itemMessage = itemAction == "takeItem"
+        or itemAction == "giveItem"
+        or itemAction == "heldItems"
+        or itemAction == "bagItem"
+        or itemAction == "swapItems"
+      self._notice = { id = id, subject = self:_itemSubject(mon, action), itemMessage = itemMessage or nil }
     end
   end
 end
@@ -474,7 +484,9 @@ function StorageScreenState:_recordItemResult(action, itemKey, result)
     return
   end
   local id = action == "bagItem" and 27 or action == "giveItem" and 16 or 15
-  self._resultNotice = { id = id, subject = self:_itemName(itemKey) }
+  -- Item results end in PCBox_State_WaitButton before the source returns
+  -- to its list, so they carry the acknowledgement step with them.
+  self._resultNotice = { id = id, subject = self:_itemName(itemKey), itemMessage = true }
 end
 
 ---@return string?
@@ -482,20 +494,6 @@ function StorageScreenState:_pendingSubject()
   local request = self._pendingIntent and self._pendingIntent.request
   local source = request and request.source
   return source ~= nil and self:_itemSubject(self:_occupant(source), {}) or nil
-end
-
--- Names the incoming item for a give-item replacement confirmation (bank 25
--- msg 26 'Put away {item}?'), resolved through the live Bag catalog.
----@param request table<string, unknown>
----@return string?
-function StorageScreenState:_incomingItemSubject(request)
-  if type(request.item) ~= "string" then
-    return nil
-  end
-  local ok, item = pcall(function()
-    return self._bag:catalog():item(request.item)
-  end)
-  return ok and item.name or nil
 end
 
 -- The open two-row confirmation prompt and its highlighted row. The source
@@ -568,10 +566,6 @@ local function messageRecord(self)
     end
   end
   if self._pendingIntent ~= nil then
-    local request = self._pendingIntent.request
-    if request ~= nil and request.kind == "giveItem" then
-      return { id = 26, window = "W37", yesNo = true, subject = self:_incomingItemSubject(request) }
-    end
     -- Taking asks "Take this ...?"; the BAG half asks "Put away ...?".
     local id = self._pendingResultAction == "bagItem" and 26 or 23
     return { id = id, window = "W37", yesNo = true, subject = self:_pendingSubject() }
@@ -1453,6 +1447,9 @@ function StorageScreenState:_beginAction(action, data, address)
     local intent = self:_preview({ kind = action, source = source, item = data and data.item })
     if intent.kind == "allowed" then
       local result = self._actions:commit(intent)
+      if result.kind == "refused" then
+        result.action = resultAction
+      end
       self._lastAction = result
       self:_recordItemResult(resultAction, itemKey, result)
       self:_restoreAfterTakeItem(resultAction, result)
@@ -1856,21 +1853,38 @@ function StorageScreenState:_updateChild(events)
         source = request.source,
         item = intent.item,
       })
+      -- PCBox_State_GiveItemFromBag installs the pick directly (printing
+      -- "... is now being held." after a wait-button step); there is no
+      -- replacement question on this path.
+      local gave = false
       if decision.kind == "allowed" then
         local result = self._actions:commit(decision)
+        if result.kind == "refused" then
+          result.action = "giveItem"
+          self:_cue("SEQ_SE_DP_BOX03")
+        end
         self._lastAction = result
         self:_recordItemResult("giveItem", intent.item, result)
-      elseif decision.kind == "confirm" then
-        self._pendingIntent = decision
-        self._pendingResultAction = "giveItem"
-        self._pendingResultItem = intent.item
-        self._lastAction = decision
+        gave = result.kind == "changed" or result.kind == "unchanged"
       else
         self._lastAction = decision
         self:_cue("SEQ_SE_DP_BOX03")
       end
       self:_disposeChild()
-      self:_restoreReturnView()
+      if gave and self._mode == 3 then
+        -- Item mode leaves the new holding selected on the stylus
+        -- (PCBox_State_ItemModePrintItemHeld -> EndItemCommand): the
+        -- one-row list is BAG now, never the GIVE it came from.
+        local source = copy(request.source)
+        self._returnView = nil
+        self._menu = { actions = { "bagItem" }, selected = 1, address = source }
+        self._carry = { kind = "items", action = "swapItems", source = copy(source), mon = self:_monVisual(source) }
+        self._focus = { domain = source.kind, slot = source.slot }
+        self:_syncGridAvailability()
+        self:_placeCursor(assert(self:_firstMenuNode(), "the item list carries its source row node"))
+      else
+        self:_restoreReturnView()
+      end
       return
     end
   end
@@ -3444,11 +3458,18 @@ function StorageScreenState:_handleConfirmInput(event)
       ---@type table<string, unknown>
       local pending = assert(self._pendingIntent)
       local result = self._actions:commit(pending, true)
-      self._lastAction = result
       local request = pending.request
       assert(type(request) == "table", "a pending item intent names its request")
       ---@cast request table<string, unknown>
       local resultAction = self._pendingResultAction or request.kind
+      if result.kind == "refused" then
+        -- The confirmed transfer can still refuse here (a Bag that filled
+        -- since the question, printed after the error cue like
+        -- PCBox_TakeHeldItemToBag / PCBox_PutAwayHeldItem).
+        result.action = resultAction
+        self:_cue("SEQ_SE_DP_BOX03")
+      end
+      self._lastAction = result
       self:_recordItemResult(resultAction, self._pendingResultItem, result)
       self._pendingIntent = nil
       self._pendingResultAction, self._pendingResultItem = nil, nil
@@ -3840,6 +3861,29 @@ function StorageScreenState:updateFixed(events)
     end
     if self._notice ~= nil and dismisses then
       self:_cue("SEQ_SE_DP_DECIDE")
+    end
+    if self._child == nil and self._notice ~= nil and self._notice.itemMessage == true then
+      -- Held-item result and refusal lines end in PCBox_State_WaitButton:
+      -- one press (or touch) only acknowledges the line, directional
+      -- input does nothing, and nothing underneath acts this batch. The
+      -- list or browse grid restored under the line takes the next press.
+      local acknowledges = dismisses
+      if not acknowledges then
+        for _, event in ipairs(events) do
+          if event.type == "pointer_down" then
+            acknowledges = true
+            break
+          end
+        end
+      end
+      if acknowledges then
+        if not dismisses then
+          self:_cue("SEQ_SE_DP_DECIDE")
+        end
+        self._notice = nil
+      end
+      self:_ensurePublished()
+      return
     end
     self._notice = nil
     local acknowledged = self._releaseCheck
