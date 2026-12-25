@@ -64,11 +64,26 @@ bool has_love_type_metatable(lua_State* state, int index) {
     if (lua_getmetatable(state, absolute) == 0) {
         return false;
     }
-    // LÖVE registers its C++ Type* in the metatable under "__type".
-    lua_pushstring(state, "__type");
+    // LÖVE type metatables carry a "type" C closure whose first upvalue
+    // is the registered type name ("File", "Data", ...), and the registry
+    // holds that exact metatable under the same name. Foreign userdata
+    // (our own tickets, newproxy, io files) has neither, so this never
+    // reinterprets their bytes as a LÖVE Object.
+    lua_pushstring(state, "type");
     lua_rawget(state, -2);
-    const bool love_owned =
-        lua_type(state, -1) == LUA_TLIGHTUSERDATA && lua_touserdata(state, -1) != nullptr;
+    bool love_owned = false;
+    if (lua_iscfunction(state, -1) != 0) {
+        lua_getupvalue(state, -1, 1);
+        if (lua_type(state, -1) == LUA_TSTRING) {
+            const char* name = lua_tostring(state, -1);
+            if (name != nullptr) {
+                lua_getfield(state, LUA_REGISTRYINDEX, name);
+                love_owned = lua_rawequal(state, -1, -4) != 0;
+                lua_pop(state, 1);
+            }
+        }
+        lua_pop(state, 1);
+    }
     lua_pop(state, 2);
     return love_owned;
 }

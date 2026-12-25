@@ -327,7 +327,7 @@ function RomImporter:_beginTicket(input, mode)
     -- active intake): no ticket exists, so temporary-input ownership
     -- stays with the caller and nothing is cleaned up here.
     self._temporaryPath = nil
-    self._error = failureFromNative(tostring(ticket), "source intake could not start")
+    self._error = failureFromNative(ticket, "source intake could not start")
     self._errorCode = self._error.code
     self.state = RomImporter.STATES.ERROR
     return nil, self._error
@@ -372,7 +372,7 @@ function RomImporter:_finishDirect(descriptor)
     return self._ticket:takeSource()
   end)
   if not okTake or taken == nil then
-    return self:_fail(failureFromNative(tostring(taken), "verified source could not be taken"))
+    return self:_fail(failureFromNative(taken, "verified source could not be taken"))
   end
   self._verifiedSource = RomSource.wrapVerified(self._producer, taken.source, taken.descriptor)
   self._versionId = descriptor.versionId
@@ -432,7 +432,7 @@ function RomImporter:_pollTicket()
       return self._ticket:stageManaged(paths)
     end)
     if not ok then
-      return self:_fail(failureFromNative(tostring(stageResult), "managed source staging failed"))
+      return self:_fail(failureFromNative(stageResult, "managed source staging failed"))
     end
     self._staged = true
     return
@@ -453,14 +453,14 @@ function RomImporter:_pollTicket()
       return self._producer:sourcePermit(self._ticket, self._barrier)
     end)
     if not okPermit then
-      return self:_fail(failureFromNative(tostring(permit), "source publication was not permitted"))
+      return self:_fail(failureFromNative(permit, "source publication was not permitted"))
     end
     self._committed = true
     local okCommit, commitResult = pcall(function()
       return self._ticket:commit(permit)
     end)
     if not okCommit then
-      return self:_fail(failureFromNative(tostring(commitResult), "managed source publication failed"))
+      return self:_fail(failureFromNative(commitResult, "managed source publication failed"))
     end
     return
   end
@@ -470,7 +470,7 @@ function RomImporter:_pollTicket()
       return self._ticket:takeSource()
     end)
     if not okTake or taken == nil then
-      return self:_fail(failureFromNative(tostring(taken), "verified source could not be taken"))
+      return self:_fail(failureFromNative(taken, "verified source could not be taken"))
     end
     self._verifiedSource = RomSource.wrapVerified(self._producer, taken.source, taken.descriptor)
     self._versionId = taken.descriptor.versionId or self._versionId
