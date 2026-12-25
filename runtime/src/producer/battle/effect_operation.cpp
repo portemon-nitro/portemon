@@ -537,8 +537,9 @@ managed_resource_key(EffectState& state, const std::vector<std::uint32_t>& opera
 
 [[nodiscard]] Result<Lit>
 resolve_battler_particle_resource(EffectState& state, const std::vector<std::uint32_t>& operands) {
-    Resolution selection = resolve_selection("battler-particle-resource", operands);
-    const Literal* definition = source_input(51);
+    Resolution selection =
+        resolve_selection(state.operation.effect_sources, "battler-particle-resource", operands);
+    const Literal* definition = source_input(state.operation.effect_sources, 51);
     if (definition == nullptr)
         return Result<Lit>::failure(invalid("battle effect particle definition is missing"));
     const auto operand_count = lit_int(lit_get(*definition, "operandCount"));
@@ -570,7 +571,7 @@ resolve_battler_particle_resource(EffectState& state, const std::vector<std::uin
     if (decoder != "spl")
         return Result<Lit>::failure(invalid("battle effect particle source has no SPL decoder"));
     if (!particle_key) {
-        particle_key = resolve_particle_resource(member_id);
+        particle_key = resolve_particle_resource(state.operation.effect_sources, member_id);
     }
     DecodedParticle* particle = nullptr;
     if (particle_key) {
@@ -595,14 +596,15 @@ resolve_battler_particle_resource(EffectState& state, const std::vector<std::uin
 
 [[nodiscard]] Result<Lit>
 resolve_configured_sprite_staging(EffectState& state, const std::vector<std::uint32_t>& operands) {
-    Resolution selection = resolve_selection("configured-sprite-action", operands);
+    Resolution selection =
+        resolve_selection(state.operation.effect_sources, "configured-sprite-action", operands);
     if (!selection.resolved) {
         const std::string reason = selection.reason.empty()
                                        ? "battle effect configured sprite is unresolved"
                                        : selection.reason;
         return Result<Lit>::failure(invalid(reason.c_str()));
     }
-    const Literal* definition = source_input(78);
+    const Literal* definition = source_input(state.operation.effect_sources, 78);
     if (definition == nullptr)
         return Result<Lit>::failure(
             invalid("battle effect configured sprite definition is missing"));
@@ -651,7 +653,8 @@ resolve_configured_sprite_staging(EffectState& state, const std::vector<std::uin
     if (operands.size() != 8U)
         return Result<Lit>::failure(
             invalid("battle effect managed sprite template shape is invalid"));
-    const Literal* slots = source_table("BPS.MANAGED_SPRITE_TEMPLATE_SLOTS");
+    const Literal* slots =
+        source_table(state.operation.effect_sources, "BPS.MANAGED_SPRITE_TEMPLATE_SLOTS");
     std::vector<std::pair<std::string, Lit>> resource_keys;
     if (slots != nullptr && lit_is_table(*slots)) {
         for (std::int64_t position = 1;; ++position) {
@@ -678,7 +681,8 @@ resolve_configured_sprite_staging(EffectState& state, const std::vector<std::uin
 
 [[nodiscard]] Result<Lit>
 resolve_particle_action_staging(EffectState& state, const std::vector<std::uint32_t>& operands) {
-    Resolution selection = resolve_selection("battler-particle-action", operands);
+    Resolution selection =
+        resolve_selection(state.operation.effect_sources, "battler-particle-action", operands);
     if (!selection.resolved)
         return Result<Lit>::failure(invalid("battle effect particle action is unresolved"));
     const Literal* selections = lit_get(selection.value, "sourceEmitterSelections");
@@ -844,7 +848,8 @@ stage_selected_sources(EffectState& state, const std::string& role, const Lit& s
 [[nodiscard]] Result<std::monostate>
 register_managed_resource(EffectState& state, const std::string& role,
                           const std::vector<std::uint32_t>& operands, const Lit& resource_keys) {
-    const Literal* slot_table = source_table("BPS.MANAGED_SPRITE_SLOT_BY_ROLE");
+    const Literal* slot_table =
+        source_table(state.operation.effect_sources, "BPS.MANAGED_SPRITE_SLOT_BY_ROLE");
     const auto slot =
         slot_table != nullptr ? lit_string(lit_get(*slot_table, role.c_str())) : std::nullopt;
     if (!slot)
@@ -891,7 +896,7 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
 
 [[nodiscard]] Result<Lit> resolve_selected_source(EffectState& state, const std::string& role,
                                                   const std::vector<std::uint32_t>& operands) {
-    Resolution selection = resolve_selection(role, operands);
+    Resolution selection = resolve_selection(state.operation.effect_sources, role, operands);
     if (!selection.resolved) {
         const std::string reason = selection.reason.empty()
                                        ? "battle effect source selection is not established"
@@ -1024,7 +1029,7 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
 }
 
 [[nodiscard]] Result<Lit> read_emitter_placements(EffectState& state) {
-    const Lit& source = *source_table("BAS.EMITTER_PLACEMENTS");
+    const Lit& source = *source_table(state.operation.effect_sources, "BAS.EMITTER_PLACEMENTS");
     const std::size_t row_bytes =
         static_cast<std::size_t>(lit_int(lit_get(source, "vectorsPerBattlerType")).value_or(0)) *
         static_cast<std::size_t>(lit_int(lit_get(source, "vectorBytes")).value_or(0));
@@ -1051,7 +1056,8 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
         static_cast<std::size_t>(lit_int(lit_get(source, "perspectiveCount")).value_or(1));
     std::vector<std::pair<std::string, Lit>> placements;
     for (std::uint32_t battler_type = 0; battler_type < 6U; ++battler_type) {
-        const auto position = resolve_battler_position(battler_type);
+        const auto position =
+            resolve_battler_position(state.operation.effect_sources, battler_type);
         if (!position)
             return Result<Lit>::failure(invalid("battle effect battler type has no position"));
         std::vector<Lit> kinds;
@@ -1133,7 +1139,7 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
               {"mode16", "BAS.EMITTER_AXIS_MODE16"},
               {"mode18", "BAS.EMITTER_AXIS_MODE18"},
               {"mode20", "BAS.EMITTER_AXIS_MODE20"}}}) {
-        const Lit* source = source_table(table_key);
+        const Lit* source = source_table(state.operation.effect_sources, table_key);
         if (source == nullptr)
             return Result<std::pair<Lit, Lit>>::failure(
                 invalid("battle effect emitter axis table is missing"));
@@ -1154,8 +1160,8 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
         emitter_tables.emplace_back(name, literal_array(std::move(values)));
         return Result<std::monostate>::success();
     };
-    const Lit& offset_x = *source_table("BAS.EMITTER_OFFSET_X");
-    const Lit& offset_y = *source_table("BAS.EMITTER_OFFSET_Y");
+    const Lit& offset_x = *source_table(state.operation.effect_sources, "BAS.EMITTER_OFFSET_X");
+    const Lit& offset_y = *source_table(state.operation.effect_sources, "BAS.EMITTER_OFFSET_Y");
     auto offset_x_done = words_array(
         "offsetX",
         read_signed_words(
@@ -1172,14 +1178,16 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
             static_cast<std::size_t>(lit_int(lit_get(offset_y, "entryCount")).value_or(0))));
     if (!offset_y_done)
         return Result<std::pair<Lit, Lit>>::failure(offset_y_done.error());
-    const Lit& axis_base_source = *source_table("BAS.EMITTER_AXIS_BASE");
+    const Lit& axis_base_source =
+        *source_table(state.operation.effect_sources, "BAS.EMITTER_AXIS_BASE");
     auto axis_base_words = read_signed_words(
         state, axis_base_source, 4U,
         static_cast<std::size_t>(lit_int(lit_get(axis_base_source, "wordCount")).value_or(0)));
     if (!axis_base_words)
         return Result<std::pair<Lit, Lit>>::failure(axis_base_words.error());
     emitter_tables.emplace_back("axisBase", axis_row_record(axis_base_words.value(), 0));
-    auto axis_rows = read_axis_rows(state, *source_table("BAS.EMITTER_AXIS_ROWS"));
+    auto axis_rows = read_axis_rows(
+        state, *source_table(state.operation.effect_sources, "BAS.EMITTER_AXIS_ROWS"));
     if (!axis_rows)
         return Result<std::pair<Lit, Lit>>::failure(axis_rows.error());
     emitter_tables.emplace_back("axisRows", axis_rows.value());
@@ -1187,16 +1195,18 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
              {{"axisPositions", "BAS.EMITTER_AXIS_POSITIONS"},
               {"position30", "BAS.EMITTER_POSITIONS_MODE30"},
               {"position31", "BAS.EMITTER_POSITIONS_MODE31"}}}) {
-        auto pairs = read_position_pairs(state, *source_table(key));
+        auto pairs = read_position_pairs(state, *source_table(state.operation.effect_sources, key));
         if (!pairs)
             return Result<std::pair<Lit, Lit>>::failure(pairs.error());
         emitter_tables.emplace_back(name, pairs.value());
     }
-    auto position32 = read_position_pairs(state, *source_table("BAS.EMITTER_POSITIONS_MODE32"));
+    auto position32 = read_position_pairs(
+        state, *source_table(state.operation.effect_sources, "BAS.EMITTER_POSITIONS_MODE32"));
     if (!position32)
         return Result<std::pair<Lit, Lit>>::failure(position32.error());
     emitter_tables.emplace_back("position32", position32.value());
-    auto camera = read_camera_angles(state, *source_table("BAS.EMITTER_CAMERA_ANGLES"));
+    auto camera = read_camera_angles(
+        state, *source_table(state.operation.effect_sources, "BAS.EMITTER_CAMERA_ANGLES"));
     if (!camera)
         return Result<std::pair<Lit, Lit>>::failure(camera.error());
     emitter_tables.emplace_back("cameraAngles", camera.value());
@@ -1275,7 +1285,8 @@ void queue_character_raster(EffectState& state, const std::string& role, const L
         std::string archive;
         std::uint32_t member_id = 0;
         if (particle == nullptr) {
-            const Literal* source = resolve_particle_source(resource_key);
+            const Literal* source =
+                resolve_particle_source(state.operation.effect_sources, resource_key);
             if (source == nullptr ||
                 lit_string(lit_get(*source, "decoder")) != std::string("spl") ||
                 lit_string(lit_get(*source, "kind")) != std::string("particle"))
@@ -1453,7 +1464,8 @@ static Lit rename_resource_keys(const Lit& value,
 [[nodiscard]] Result<std::pair<bool, bool>> root_display_policy(EffectState& state,
                                                                 const EffectRoute& route) {
     if (route.kind == "battle-animation") {
-        const Literal* policies = source_table("BPS.FEEDBACK_DISPLAY_POLICY");
+        const Literal* policies =
+            source_table(state.operation.effect_sources, "BPS.FEEDBACK_DISPLAY_POLICY");
         const Literal* policy =
             policies != nullptr ? lit_idx(*policies, route.animation_category) : nullptr;
         if (policy == nullptr)
@@ -1520,7 +1532,7 @@ static void collect_required_context(const Lit& node,
 Result<Operation> decode_battle_effect(const InputValue& sources, const InputValue& parameters,
                                        const InputValue& outputs) {
     if (!empty_record(sources) ||
-        !exact_fields(parameters, {"archivePaths", "versionId", "effectSchema"}) ||
+        !exact_fields(parameters, {"archivePaths", "versionId", "effectSchema", "effectSources"}) ||
         !exact_fields(outputs, {"resources"}))
         return Result<Operation>::failure(invalid("battle effect inputs are invalid"));
     BattleEffectOperation operation;
@@ -1543,6 +1555,74 @@ Result<Operation> decode_battle_effect(const InputValue& sources, const InputVal
              operation.archive_paths.back().symbol >= entry.symbol))
             return Result<Operation>::failure(invalid("battle effect archive paths are invalid"));
         operation.archive_paths.push_back(std::move(entry));
+    }
+    const InputValue* sources_value = field(params, "effectSources");
+    auto decoded_sources =
+        sources_value != nullptr
+            ? decode_plain_literal(*sources_value)
+            : Result<LiteralValue>::failure(invalid("battle effect source tables are invalid"));
+    if (!decoded_sources)
+        return Result<Operation>::failure(decoded_sources.error());
+    operation.effect_sources = decoded_sources.value();
+    // Every table the resolvers read must arrive from Lua; a missing key
+    // is a malformed parameter, never a silent default.
+    static constexpr std::array<const char*, 53> required_source_tables{
+        "BAS.ANIMATION_NARCS",
+        "BAS.BACKGROUND_MEMBER_ROWS",
+        "BAS.BATTLER_PICTURE_TARGETS",
+        "BAS.CONFIGURED_SPRITE_TASK_COUNT",
+        "BAS.DISPATCH_ENTRIES",
+        "BAS.DISPATCH_EXTENT_BYTES",
+        "BAS.EFFECT_SOUND_BANKS",
+        "BAS.EMITTER_AXIS_BASE",
+        "BAS.EMITTER_AXIS_MODE1",
+        "BAS.EMITTER_AXIS_MODE10",
+        "BAS.EMITTER_AXIS_MODE12",
+        "BAS.EMITTER_AXIS_MODE14",
+        "BAS.EMITTER_AXIS_MODE16",
+        "BAS.EMITTER_AXIS_MODE18",
+        "BAS.EMITTER_AXIS_MODE20",
+        "BAS.EMITTER_AXIS_MODE8",
+        "BAS.EMITTER_AXIS_POSITIONS",
+        "BAS.EMITTER_AXIS_ROWS",
+        "BAS.EMITTER_CAMERA_ANGLES",
+        "BAS.EMITTER_OFFSET_X",
+        "BAS.EMITTER_OFFSET_Y",
+        "BAS.EMITTER_PLACEMENTS",
+        "BAS.EMITTER_POSITIONS_MODE30",
+        "BAS.EMITTER_POSITIONS_MODE31",
+        "BAS.EMITTER_POSITIONS_MODE32",
+        "BAS.HANDLER_LABELS",
+        "BAS.LOWER_NARC",
+        "BAS.MOVE_NARC",
+        "BAS.OBJECT_WINDOW_BG_ROWS",
+        "BAS.PARTICLE_RESOURCES",
+        "BAS.PARTICLE_SOURCE_INPUTS",
+        "BAS.SCENE_NARC",
+        "BAS.SIDE_MASK_BRANCHES",
+        "BAS.SOURCE_INPUTS",
+        "BAS.SPRITE_EFFECT_MODES",
+        "BAS.SUPPORTING_OVERLAYS",
+        "BAS.TRANSITION_NARC",
+        "BAS.VISUAL_TASK_KINDS",
+        "BAS.VISUAL_UPDATE_KINDS",
+        "BAS.provenance",
+        "BPS.FEEDBACK_DISPLAY_POLICY",
+        "BPS.MAIN_OBJ_PALETTE_BASE",
+        "BPS.MANAGED_SPRITE_SLOT_BY_ROLE",
+        "BPS.MANAGED_SPRITE_TEMPLATE_SLOTS",
+        "MON.moveKeys",
+        "SNDSEQ.byId",
+        "UP.BATTLER_PARTICLE_CANDIDATES",
+        "UP.BATTLER_POSITION_BY_INDEX",
+        "UP.BATTLER_POSITION_INDEX",
+        "UP.CONFIGURED_SPRITE_PARAMETERS",
+        "UP.CONFIGURED_SPRITE_TASKS",
+        "UP.NON_MOVE_ANIMATION_ROOTS",
+        "UP.PARTICLE_ACTION_PROFILES"};
+    for (const char* name : required_source_tables) {
+        if (effect_detail::source_table(operation.effect_sources, name) == nullptr)
+            return Result<Operation>::failure(invalid("battle effect source tables are invalid"));
     }
     const InputValue* descriptor = field(outputs.as_table(), "resources");
     bool resources_ok = false;
@@ -1609,7 +1689,7 @@ Result<PreparedArtifact> execute_battle_effect(const BattleEffectOperation& oper
     const auto* selected = std::get_if<BattleEffectSelector>(&context.selector);
     if (selected == nullptr || !effect_key_shape_valid(selected->effect_key))
         return Result<PreparedArtifact>::failure(invalid("battle effect selector is required"));
-    const auto route = resolve_route(selected->effect_key);
+    const auto route = resolve_route(operation.effect_sources, selected->effect_key);
     if (!route)
         return Result<PreparedArtifact>::failure(invalid("unknown battle effect key"));
     if (!context.source_owner)
@@ -1647,7 +1727,8 @@ Result<PreparedArtifact> execute_battle_effect(const BattleEffectOperation& oper
         output.value = resolved.value();
         return output;
     };
-    auto lowered = lower_stream(selected->effect_key, stream_bytes, resolver);
+    auto lowered =
+        lower_stream(operation.effect_sources, selected->effect_key, stream_bytes, resolver);
     if (!lowered)
         return Result<PreparedArtifact>::failure(lowered.error());
     auto closure = stage_closure_particles(state, lowered.value().instructions);

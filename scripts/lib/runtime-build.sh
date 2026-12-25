@@ -689,6 +689,14 @@ _run_host_fixture() {
     fi
   done
   wait "$pid" || code=$?
+  # Exit 0 alone is not proof the host tests ran (the fixture's
+  # love.load also exits 0): require the hook's own summary line.
+  if [ "$code" -eq 0 ] && ! grep -q "host tests: 0 failed check(s)" "$tmp/stderr.log"; then
+    printf 'runtime host fixture did not report a passing host-tests summary\n' >&2
+    cat "$tmp/stderr.log" >&2 2>/dev/null
+    rm -rf -- "$tmp"
+    return 1
+  fi
   if [ "$code" -ne 0 ]; then
     printf 'runtime host fixture exited with status %s\n' "$code" >&2
     cat "$tmp/stderr.log" >&2 2>/dev/null
@@ -763,13 +771,21 @@ _build_linux() {
     "-DPORTEMON_RUNTIME_BUILD_TEST_HOST=$test_host" \
     "-DPORTEMON_RUNTIME_SANITIZERS=$sanitizers" \
     "-DPORTEMON_RUNTIME_THREAD_SANITIZERS=$thread_sanitizers" \
+    "-DPORTEMON_RUNTIME_FUZZ=${PORTEMON_RUNTIME_FUZZ:-OFF}" \
     "-DBUILD_TESTING=$test_host" \
     "-DCMAKE_BUILD_TYPE=$build_type" \
     "-DCMAKE_POSITION_INDEPENDENT_CODE=ON" \
     "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" \
     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" || return 1
   if [ "$test_host" = "ON" ]; then
-    _builder_run cmake --build "$workspace" --target love portemon_runtime_tests --parallel "$jobs" || return 1
+    local test_targets=(love portemon_runtime_tests)
+    if [ "$thread_sanitizers" != "ON" ]; then
+      test_targets+=(portemon_runtime_allocation_tests)
+    fi
+    if [ "${PORTEMON_RUNTIME_FUZZ:-OFF}" = "ON" ]; then
+      test_targets+=(portemon_runtime_fuzz_lz portemon_runtime_fuzz_nitro portemon_runtime_fuzz_snapshot)
+    fi
+    _builder_run cmake --build "$workspace" --target "${test_targets[@]}" --parallel "$jobs" || return 1
     if [ "$thread_sanitizers" = "ON" ]; then
       TSAN_OPTIONS="halt_on_error=1" _builder_run ctest --test-dir "$workspace/portemon-runtime" --output-on-failure || return 1
     elif [ "$sanitizers" = "ON" ]; then

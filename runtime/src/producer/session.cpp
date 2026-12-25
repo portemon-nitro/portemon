@@ -396,6 +396,11 @@ void Session::process_completion(IoCompletion completion) noexcept {
                                      Error{ErrorCode::source_required, "boot source is not bound"}};
         const bool has_hydration_failure = failure.has_value();
         {
+            // Publish under control_mutex_ as well as mutex_: the
+            // helpers below drop mutex_ to work on session state,
+            // which is only race-free while control excludes the
+            // public verbs (see the lock rule in session.hpp).
+            std::unique_lock control_lock(control_mutex_);
             std::unique_lock lock(mutex_);
             if (!hydration_token_ || read->token != *hydration_token_)
                 return;
@@ -914,29 +919,25 @@ SessionStatus Session::status() const noexcept {
     bool retired = false;
     bool failed = false;
     bool hydrating = false;
-    const SourceStatus* source = nullptr;
-    const ScopeStatus* scopes = nullptr;
-    const std::optional<Error>* error = nullptr;
-    std::shared_ptr<const std::string> first_play;
     {
+        // Copy every guarded field while mutex_ is held: completion
+        // threads publish under mutex_ (holding control only around
+        // the helper-driven phases), so a pointer taken here and
+        // dereferenced after the unlock would race the publish.
         std::lock_guard lock(mutex_);
         retired = retired_;
         failed = terminal_error_.has_value();
         hydrating = hydration_pending_;
-        source = &source_status_;
-        scopes = &scope_status_;
-        error = &terminal_error_;
-        first_play = first_play_owner_;
+        result.source = source_status_;
+        result.scopes = scope_status_;
+        result.error = terminal_error_;
+        if (first_play_owner_ != nullptr)
+            result.first_play_recorded = *first_play_owner_;
     }
     result.retired = retired;
     result.failed = failed;
     result.state = retired ? "retired" : (failed ? "failed" : (hydrating ? "selecting" : "active"));
     result.identity = identity_;
-    result.source = *source;
-    result.scopes = *scopes;
-    result.error = *error;
-    if (first_play != nullptr)
-        result.first_play_recorded = *first_play;
     return result;
 }
 
@@ -1885,26 +1886,25 @@ SourceOfferResult Session::offer_source(rom::SourceOwner source) {
 
 SourceStatus Session::check_boot_source() {
     std::unique_lock control_lock(control_mutex_);
-    const SourceStatus* status = nullptr;
+    SourceStatus result;
     bool launch = false;
     {
         std::lock_guard lock(mutex_);
         if (retired_)
             return SourceStatus{"retired", Error{ErrorCode::closed, "session is retired"}};
         if (source_status_.state != "unchecked") {
-            status = &source_status_;
+            result = source_status_;
         } else if (hydration_pending_) {
             source_check_requested_ = true;
             source_status_ = SourceStatus{"checking", std::nullopt};
-            status = &source_status_;
+            result = source_status_;
         } else {
             begin_source_check_locked(SourceStatus{
                 "failed", Error{ErrorCode::source_required, "boot source is not bound"}});
-            status = &source_status_;
+            result = source_status_;
             launch = source_check_pending_;
         }
     }
-    SourceStatus result = *status;
     control_lock.unlock();
     if (launch)
         launch_source_check();

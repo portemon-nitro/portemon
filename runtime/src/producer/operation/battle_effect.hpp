@@ -24,7 +24,9 @@ struct BattleEffectArchivePath final {
 // hgss.battle_effect: compile one battle effect (move or battle
 // animation root) from the verified ROM under the {effectKey} selector.
 // The closed animation-program lowering and source-input staging are
-// native mechanics over checked-in source tables; archive selection
+// native mechanics over the animation source tables passed from Lua
+// (the single copy, in romdump/src/config/BattleAnimationSources.lua
+// and BattlePresentationSources.lua); archive selection likewise
 // arrives as frozen Lua parameters. The leaf publishes every staged
 // resource payload; the selector-scoped emit.bundle root writes the
 // record and marker from the result projection. No audio-bank edge
@@ -33,6 +35,10 @@ struct BattleEffectOperation final {
     std::vector<BattleEffectArchivePath> archive_paths;
     std::string version_id;
     std::string effect_schema;
+    // Decoded effectSources parameter: the Lua-owned animation source
+    // tables keyed as in the embedded dump they replaced (BAS.*, BPS.*,
+    // MON.moveKeys, SNDSEQ.byId, UP.*).
+    LiteralValue effect_sources;
     SelectorIdOutput resources;
     friend bool operator==(const BattleEffectOperation&, const BattleEffectOperation&) = default;
 };

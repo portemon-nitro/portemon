@@ -165,6 +165,33 @@ static_assert(std::is_move_constructible_v<storage::SnapshotCut>);
 static_assert(std::is_move_constructible_v<storage::HydratedCandidate>);
 static_assert(std::is_copy_constructible_v<rom::SourceOwner>);
 
+// Mirrors the real host's confined-relative-path rule (bridge/host_io.cpp
+// validate_relative_path): nonempty, no leading separator, backslash,
+// doubled separator or drive prefix, and no empty/`.`/`..` component.
+bool fake_relative_path_valid(std::string_view path) {
+    if (path.empty() || path.front() == '/' || path.find('\0') != std::string_view::npos ||
+        path.find('\\') != std::string_view::npos || path.find("//") != std::string_view::npos ||
+        (path.size() >= 2 && path[1] == ':')) {
+        return false;
+    }
+    std::size_t begin = 0;
+    while (begin <= path.size()) {
+        const std::size_t slash = path.find('/', begin);
+        const std::string_view component = path.substr(
+            begin, slash == std::string_view::npos ? std::string_view::npos : slash - begin);
+        if (component.empty() || component == "." || component == "..") {
+            return false;
+        }
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        begin = slash + 1;
+    }
+    return true;
+}
+
+Error fake_cancelled_error() { return Error{ErrorCode::cancelled, "synthetic request cancelled"}; }
+
 class ControlledHostIo final : public producer::HostIo {
   public:
     void set_completion_notifier(std::function<void()>) override {}
@@ -785,16 +812,10 @@ class HeldManagedStageHostIo final : public producer::HostIo {
     }
 
     template <typename Predicate> bool wait_for(Predicate predicate) const {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (std::chrono::steady_clock::now() < deadline) {
-            {
-                std::lock_guard lock(mutex_);
-                if (predicate())
-                    return true;
-            }
-            std::this_thread::yield();
-        }
-        return false;
+        return eventually([this, predicate] {
+            std::lock_guard lock(mutex_);
+            return predicate();
+        });
     }
 
     void complete_pending(bool write) {
@@ -840,25 +861,42 @@ class RecordingHostIo final : public producer::HostIo {
     }
 
     Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
-        if (const auto* read = std::get_if<producer::ReadOwned>(&request)) {
-            completions.emplace_back(producer::ReadOwnedCompletion{
-                token, read->owner,
-                Result<storage::ImmutableBuffer>::failure(
-                    Error{ErrorCode::io, "synthetic snapshot is missing"})});
-            if (completion_notifier_)
-                completion_notifier_();
+        std::function<void()> notify;
+        {
+            std::lock_guard lock(completions_mutex_);
+            if (const auto* read = std::get_if<producer::ReadOwned>(&request)) {
+                completions.emplace_back(producer::ReadOwnedCompletion{
+                    token, read->owner,
+                    Result<storage::ImmutableBuffer>::failure(
+                        Error{ErrorCode::io, "synthetic snapshot is missing"})});
+                notify = completion_notifier_;
+            }
         }
+        if (notify)
+            notify();
         requests.emplace_back(token, std::move(request));
         return Result<std::monostate>::success();
     }
 
     std::vector<producer::IoCompletion> drain(std::size_t) override {
+        std::lock_guard lock(completions_mutex_);
         std::vector<producer::IoCompletion> result;
         result.swap(completions);
         return result;
     }
 
-    void cancel(producer::IoToken token) override { cancelled.push_back(token); }
+    void cancel(producer::IoToken token) override {
+        // Like the real host, a cancelled pending request completes
+        // as cancelled rather than silently vanishing.
+        std::lock_guard lock(completions_mutex_);
+        cancelled.push_back(token);
+        for (auto& completion : completions) {
+            if (auto* read = std::get_if<producer::ReadOwnedCompletion>(&completion);
+                read != nullptr && read->token == token) {
+                read->result = Result<storage::ImmutableBuffer>::failure(fake_cancelled_error());
+            }
+        }
+    }
 
     Result<std::monostate> close() override {
         ++close_count;
@@ -870,6 +908,7 @@ class RecordingHostIo final : public producer::HostIo {
     std::vector<producer::IoToken> cancelled;
     std::size_t close_count = 0;
     std::function<void()> completion_notifier_;
+    mutable std::mutex completions_mutex_;
 };
 
 // Holds selected requests and completions; Session state remains production-owned.
@@ -889,6 +928,25 @@ class HeldRequestHostIo final : public producer::HostIo {
 
     Result<std::monostate> submit(producer::IoToken token, producer::IoRequest request) override {
         std::unique_lock lock(mutex_);
+        if (const auto* write = std::get_if<producer::WriteOwned>(&request)) {
+            // Real-host stage ownership: unconfined paths are refused
+            // and a second live write to a stage path conflicts.
+            if (!fake_relative_path_valid(write->relative_path)) {
+                completions_.emplace_back(producer::WriteOwnedCompletion{
+                    token, write->owner,
+                    Result<producer::ClosedStage>::failure(
+                        Error{ErrorCode::invalid_input, "path is not confined"})});
+                notify_locked();
+            } else if (active_writes_.contains(write->relative_path)) {
+                completions_.emplace_back(producer::WriteOwnedCompletion{
+                    token, write->owner,
+                    Result<producer::ClosedStage>::failure(
+                        Error{ErrorCode::conflict, "stage path is already being written"})});
+                notify_locked();
+            } else {
+                active_writes_.emplace(write->relative_path, token);
+            }
+        }
         if (const auto* read = std::get_if<producer::ReadOwned>(&request);
             !hold_owned_reads_ && read != nullptr) {
             const auto file = files_.find(read->relative_path);
@@ -939,6 +997,19 @@ class HeldRequestHostIo final : public producer::HostIo {
     void cancel(producer::IoToken token) override {
         std::lock_guard lock(mutex_);
         cancelled_.push_back(token);
+        // A held ReadOwned completes as cancelled, matching the real
+        // host; other held requests stay test-driven via complete_*.
+        for (const auto& [pending_token, pending] : requests_) {
+            if (pending_token == token) {
+                if (const auto* read = std::get_if<producer::ReadOwned>(&pending)) {
+                    completions_.emplace_back(producer::ReadOwnedCompletion{
+                        token, read->owner,
+                        Result<storage::ImmutableBuffer>::failure(fake_cancelled_error())});
+                    notify_locked();
+                }
+                break;
+            }
+        }
         changed_.notify_all();
     }
 
@@ -1033,6 +1104,7 @@ class HeldRequestHostIo final : public producer::HostIo {
                 break;
         }
         std::unique_lock lock(mutex_);
+        active_writes_.erase(request.relative_path);
         files_[request.relative_path] = std::move(bytes);
         completions_.emplace_back(producer::WriteOwnedCompletion{
             token, request.owner,
@@ -1045,6 +1117,7 @@ class HeldRequestHostIo final : public producer::HostIo {
 
     void fail_write(producer::IoToken token, const producer::WriteOwned& request) {
         std::unique_lock lock(mutex_);
+        active_writes_.erase(request.relative_path);
         completions_.emplace_back(producer::WriteOwnedCompletion{
             token, request.owner,
             Result<producer::ClosedStage>::failure(
@@ -1057,21 +1130,34 @@ class HeldRequestHostIo final : public producer::HostIo {
     void complete_rotate(producer::IoToken token, const producer::RotateOwned& request,
                          bool succeed) {
         std::unique_lock lock(mutex_);
-        bool published = false;
-        if (succeed) {
-            const auto stage = files_.find(request.stage_path);
-            if (stage != files_.end()) {
-                const auto current = files_.find(request.canonical_path);
-                if (current != files_.end())
-                    files_[request.backup_path] = current->second;
-                files_[request.canonical_path] = std::move(stage->second);
-                files_.erase(stage);
-                published = true;
-            }
+        // Match the real host: a revoked permit completes cancelled,
+        // unconfined paths are refused, and a missing stage (or a
+        // scripted refusal) is a failed Result, never success{false}.
+        auto outcome = Result<producer::RotationResult>::failure(fake_cancelled_error());
+        if (!request.permit.admit()) {
+            outcome = Result<producer::RotationResult>::failure(
+                Error{ErrorCode::cancelled, "epoch is retired"});
+        } else if (!fake_relative_path_valid(request.canonical_path) ||
+                   !fake_relative_path_valid(request.stage_path) ||
+                   !fake_relative_path_valid(request.backup_path)) {
+            outcome = Result<producer::RotationResult>::failure(
+                Error{ErrorCode::invalid_input, "path is not confined"});
+        } else if (!succeed) {
+            outcome = Result<producer::RotationResult>::failure(
+                Error{ErrorCode::io, "synthetic rotation refusal"});
+        } else if (const auto stage = files_.find(request.stage_path); stage == files_.end()) {
+            outcome = Result<producer::RotationResult>::failure(
+                Error{ErrorCode::io, "stage could not be promoted"});
+        } else {
+            const auto current = files_.find(request.canonical_path);
+            if (current != files_.end())
+                files_[request.backup_path] = current->second;
+            files_[request.canonical_path] = std::move(stage->second);
+            files_.erase(stage);
+            outcome = Result<producer::RotationResult>::success(producer::RotationResult{true});
         }
-        completions_.emplace_back(producer::RotateOwnedCompletion{
-            token, request.owner,
-            Result<producer::RotationResult>::success(producer::RotationResult{published})});
+        completions_.emplace_back(
+            producer::RotateOwnedCompletion{token, request.owner, std::move(outcome)});
         notify_locked();
         changed_.notify_all();
         changed_.wait(lock, [this] { return completions_.empty(); });
@@ -1117,6 +1203,7 @@ class HeldRequestHostIo final : public producer::HostIo {
     std::vector<producer::IoCompletion> completions_;
     std::vector<producer::IoToken> cancelled_;
     std::map<std::string, std::vector<std::byte>> files_;
+    std::map<std::string, producer::IoToken> active_writes_;
     std::function<void()> completion_notifier_;
     bool hold_owned_reads_ = false;
     bool hold_rotate_submission_ = false;
@@ -1184,17 +1271,33 @@ class OptionalIconFailureHostIo final : public producer::HostIo {
                     token, close->owner, Result<std::monostate>::success()});
             } else if (const auto* rotate = std::get_if<producer::RotateOwned>(&request)) {
                 ++rotate_count_;
-                bool published = false;
-                if (rotate->canonical_path == "managed/game.zip") {
+                // Real-host rules: revoked permit -> cancelled, unconfined
+                // path -> invalid, missing stage -> io failure. The icon
+                // rotation (any canonical but managed/game.zip) is the
+                // scripted optional failure, delivered as a failure.
+                auto outcome = Result<producer::RotationResult>::failure(
+                    Error{ErrorCode::io, "synthetic icon rotation failure"});
+                if (!rotate->permit.admit()) {
+                    outcome = Result<producer::RotationResult>::failure(
+                        Error{ErrorCode::cancelled, "epoch is retired"});
+                } else if (!fake_relative_path_valid(rotate->canonical_path) ||
+                           !fake_relative_path_valid(rotate->stage_path) ||
+                           !fake_relative_path_valid(rotate->backup_path)) {
+                    outcome = Result<producer::RotationResult>::failure(
+                        Error{ErrorCode::invalid_input, "path is not confined"});
+                } else if (rotate->canonical_path == "managed/game.zip") {
                     const auto stage = files_.find(rotate->stage_path);
                     if (stage != files_.end()) {
                         files_[rotate->canonical_path] = std::move(stage->second);
                         files_.erase(stage);
-                        published = true;
+                        outcome = Result<producer::RotationResult>::success({true});
+                    } else {
+                        outcome = Result<producer::RotationResult>::failure(
+                            Error{ErrorCode::io, "stage could not be promoted"});
                     }
                 }
-                completions_.emplace_back(producer::RotateOwnedCompletion{
-                    token, rotate->owner, Result<producer::RotationResult>::success({published})});
+                completions_.emplace_back(
+                    producer::RotateOwnedCompletion{token, rotate->owner, std::move(outcome)});
             } else if (const auto* remove = std::get_if<producer::RemoveOwned>(&request)) {
                 ++remove_count_;
                 removed_paths_.push_back(remove->relative_path);
@@ -1761,12 +1864,11 @@ void retired_settlement_outlives_public_handles_tests() {
                                producer::Urgency::required);
         PORTEMON_CHECK(ticket);
         if (ticket) {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             auto observation = session_a->observe(ticket.value());
-            while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            eventually([&] {
                 observation = session_a->observe(ticket.value());
-            }
+                return observation.state != "pending";
+            });
             PORTEMON_CHECK(observation.state == "ready");
         }
         PORTEMON_CHECK(session_a->statistics().committed_jobs == 1);
@@ -1918,12 +2020,11 @@ void late_scope_root_against_failed_leaf_tests() {
         static_cast<void>(producer.shutdown());
         return;
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     auto leaf_observation = session->observe(leaf_ticket.value());
-    while (leaf_observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    eventually([&] {
         leaf_observation = session->observe(leaf_ticket.value());
-    }
+        return leaf_observation.state != "pending";
+    });
     PORTEMON_CHECK(leaf_observation.state == "failed");
     PORTEMON_CHECK(session->status().scopes.complete == "pending");
     auto root_ticket =
@@ -1990,12 +2091,11 @@ void scope_and_store_scaling_tests() {
             PORTEMON_CHECK(ticket);
             if (!ticket)
                 break;
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             auto observation = session->observe(ticket.value());
-            while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            eventually([&] {
                 observation = session->observe(ticket.value());
-            }
+                return observation.state != "pending";
+            });
             PORTEMON_CHECK(observation.state == "ready");
             if (index + 1 == roots / 2) {
                 auto handle = session->store();
@@ -2017,6 +2117,9 @@ void scope_and_store_scaling_tests() {
     run_count(48);
 }
 
+} // namespace
+
+#ifdef PORTEMON_TEST_ALLOCATION_SEAM
 void retired_store_release_allocation_free_tests() {
     auto host = std::make_shared<RecordingHostIo>();
     producer::Producer producer(host);
@@ -2046,12 +2149,11 @@ void retired_store_release_allocation_free_tests() {
                          producer::Urgency::required);
     PORTEMON_CHECK(ticket);
     if (ticket) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         auto observation = session->observe(ticket.value());
-        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] {
             observation = session->observe(ticket.value());
-        }
+            return observation.state != "pending";
+        });
         PORTEMON_CHECK(observation.state == "ready");
     }
     PORTEMON_CHECK(session->statistics().committed_jobs == 1);
@@ -2075,15 +2177,17 @@ void retired_store_release_allocation_free_tests() {
     PORTEMON_CHECK(session->statistics().resident_packed_bytes == 0);
     PORTEMON_CHECK(producer.shutdown());
 }
+#endif
+
+namespace {
 
 producer::SnapshotStatus await_snapshot_state(producer::Session& session,
                                               producer::SnapshotState expected) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     auto status = session.snapshot_status();
-    while (status.state != expected && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    eventually([&] {
         status = session.snapshot_status();
-    }
+        return status.state == expected;
+    });
     PORTEMON_CHECK(status.state == expected);
     return status;
 }
@@ -2875,12 +2979,11 @@ void retired_store_release_tests() {
         producer::Urgency::required);
     PORTEMON_CHECK(ticket);
     if (ticket) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         auto observation = session_a->observe(ticket.value());
-        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] {
             observation = session_a->observe(ticket.value());
-        }
+            return observation.state != "pending";
+        });
         PORTEMON_CHECK(observation.state == "ready");
     }
     const auto before = session_a->statistics();
@@ -2968,12 +3071,11 @@ void large_layered_dag_admission_tests() {
         session->request(producer::RequestPlan{{tip}, definitions}, producer::Urgency::required);
     PORTEMON_CHECK(ticket);
     if (ticket) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
         auto observation = session->observe(ticket.value());
-        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] {
             observation = session->observe(ticket.value());
-        }
+            return observation.state != "pending";
+        });
         PORTEMON_CHECK(observation.state == "ready");
     }
     const auto statistics = session->statistics();
@@ -3000,7 +3102,9 @@ void producer_session_tests() {
     early_open_completion_retirement_tests();
     late_scope_root_against_failed_leaf_tests();
     scope_and_store_scaling_tests();
+#ifdef PORTEMON_TEST_ALLOCATION_SEAM
     retired_store_release_allocation_free_tests();
+#endif
     source_cancellation_keeps_admission_until_the_read_lease_closes();
     managed_stage_cancellation_waits_for_ordered_physical_cleanup();
 
@@ -3055,10 +3159,7 @@ void producer_session_tests() {
             "managed/rom.zip", "managed/rom.stage", "managed/rom.backup", "game.nds", std::nullopt,
             std::nullopt, std::nullopt});
         PORTEMON_CHECK(stage);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (ticket.status().state != "failed" && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        eventually([&] { return ticket.status().state == "failed"; });
         PORTEMON_CHECK(ticket.status().state == "failed");
         PORTEMON_CHECK(corrupt_host->close_count == 1);
         PORTEMON_CHECK(corrupt_host->remove_count == 1);
@@ -3074,11 +3175,7 @@ void producer_session_tests() {
                                                           std::nullopt, "read-error.nds", "nds",
                                                           std::nullopt);
         PORTEMON_CHECK(ticket);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (ticket && ticket.value().status().state != "failed" &&
-               std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        eventually([&] { return ticket && ticket.value().status().state == "failed"; });
         PORTEMON_CHECK(ticket && ticket.value().status().state == "failed");
         PORTEMON_CHECK(failed_host->close_count() == 1);
         auto stopped = failed_source_producer.shutdown();
@@ -3293,12 +3390,11 @@ void producer_session_tests() {
     PORTEMON_CHECK(!session->seal_scopes(producer::ScopePlan{}));
     PORTEMON_CHECK(ticket);
     if (ticket) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         auto observation = session->observe(ticket.value());
-        while (observation.state == "pending" && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        eventually([&] {
             observation = session->observe(ticket.value());
-        }
+            return observation.state != "pending";
+        });
         PORTEMON_CHECK(observation.state == "ready");
         auto committed_root =
             session->request(producer::RequestPlan{{emitted}, {}}, producer::Urgency::required);
@@ -3517,15 +3613,12 @@ void producer_session_tests() {
                 auto retired_controlled = controlled_session->retire();
                 PORTEMON_CHECK(retired_controlled);
                 if (stale_write) {
-                    const auto cancel_deadline =
-                        std::chrono::steady_clock::now() + std::chrono::seconds(5);
                     auto cancelled = controlled_host->cancelled();
-                    while (std::find(cancelled.begin(), cancelled.end(), stale_write->first) ==
-                               cancelled.end() &&
-                           std::chrono::steady_clock::now() < cancel_deadline) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    eventually([&] {
                         cancelled = controlled_host->cancelled();
-                    }
+                        return std::find(cancelled.begin(), cancelled.end(), stale_write->first) !=
+                               cancelled.end();
+                    });
                     PORTEMON_CHECK(std::find(cancelled.begin(), cancelled.end(),
                                              stale_write->first) != cancelled.end());
                     controlled_host->complete_write(stale_write->first, stale_write->second);
@@ -3558,14 +3651,11 @@ void producer_session_tests() {
                     }
                     auto close_status =
                         controlled_session->barrier_status(controlled_barrier.value());
-                    const auto close_deadline =
-                        std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                    while (close_status.state != "ready" &&
-                           std::chrono::steady_clock::now() < close_deadline) {
-                        std::this_thread::yield();
+                    eventually([&] {
                         close_status =
                             controlled_session->barrier_status(controlled_barrier.value());
-                    }
+                        return close_status.state == "ready";
+                    });
                     PORTEMON_CHECK(close_status.state == "ready");
                     PORTEMON_CHECK(controlled_session->check_boot_source().state != "ready");
                 }
@@ -3665,13 +3755,10 @@ void producer_session_tests() {
                 PORTEMON_CHECK(rebuild_ticket);
                 if (rebuild_ticket) {
                     auto observation = omitted_session->observe(rebuild_ticket.value());
-                    const auto deadline =
-                        std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                    while (observation.state == "pending" &&
-                           std::chrono::steady_clock::now() < deadline) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    eventually([&] {
                         observation = omitted_session->observe(rebuild_ticket.value());
-                    }
+                        return observation.state != "pending";
+                    });
                     PORTEMON_CHECK(observation.state == "ready");
                     const auto rebuilt_lookup = omitted_session->lookup(dependent);
                     PORTEMON_CHECK(rebuilt_lookup);

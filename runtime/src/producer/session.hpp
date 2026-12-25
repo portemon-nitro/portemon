@@ -180,13 +180,26 @@ struct SnapshotStatus final {
 
 struct SessionTestAccess;
 
-// Lock rule: control_mutex_ serializes the public verbs and
-// snapshot/source submissions against each other; mutex_ guards
-// every member below the mutex declarations. Helpers that take a
-// unique_lock& on mutex_ may unlock and relock it, but never drop
-// control_mutex_. Host submissions happen with the token already
-// installed under mutex_, never with either lock held across the
-// submit call itself.
+// Lock rule:
+// - mutex_ guards every mutable member of this class, on both
+//   sides of the mutex declarations. Immutable-after-construction
+//   members (identity_, families_, host_, executor_, accounting_,
+//   binding_, restore_, epoch_, mode_) are the only exception.
+//   Never take a pointer/reference to guarded state and dereference
+//   it after dropping mutex_: copy it while held (status(),
+//   check_boot_source(), snapshot_status()).
+// - control_mutex_ serializes the public verbs against each other
+//   and against completion handling. Helpers that take a
+//   unique_lock& on mutex_ (fail_job, update_ticket_states,
+//   update_scope_status) unlock mutex_ to work on state, so their
+//   callers must hold control_mutex_ for the whole call; that is
+//   what excludes concurrent verbs while mutex_ is dropped. The
+//   hydration publish phase in process_completion therefore takes
+//   control_mutex_ (then mutex_) before publishing, and releases
+//   both before launch_source_check().
+// - Lock order is always control_mutex_ before mutex_.
+// - Host submissions happen with the token already installed under
+//   mutex_, never with either lock held across the submit call.
 class Session final : public std::enable_shared_from_this<Session> {
   public:
     explicit Session(rom::SourceOwner source);

@@ -344,6 +344,17 @@ local CONFIGURED_SPRITE_PARAMETERS = {
 
 BattleAnimationSources.CONFIGURED_SPRITE_TASK_COUNT = #CONFIGURED_SPRITE_TASKS
 
+-- Tables passed to the native hgss.battle_effect operation as its
+-- effectSources parameter (the single copy; the native resolvers read
+-- them from the decoded parameter instead of an embedded duplicate).
+BattleAnimationSources.NON_MOVE_ANIMATION_ROOTS = NON_MOVE_ANIMATION_ROOTS
+BattleAnimationSources.BATTLER_POSITION_BY_INDEX = BATTLER_POSITION_BY_INDEX
+BattleAnimationSources.BATTLER_POSITION_INDEX = BATTLER_POSITION_INDEX
+BattleAnimationSources.BATTLER_PARTICLE_CANDIDATES = BATTLER_PARTICLE_CANDIDATES
+BattleAnimationSources.PARTICLE_ACTION_PROFILES = PARTICLE_ACTION_PROFILES
+BattleAnimationSources.CONFIGURED_SPRITE_TASKS = CONFIGURED_SPRITE_TASKS
+BattleAnimationSources.CONFIGURED_SPRITE_PARAMETERS = CONFIGURED_SPRITE_PARAMETERS
+
 -- Build-only member rows from battle_anim_data.s::gBattleAnimObjWindowBgFiles.
 -- Each row is {graphics, palette, screen} in NARC_a_0_0_7 for one
 -- BattleAnimObjWindowBg graphic selection (the runtime Arg0); the fourth

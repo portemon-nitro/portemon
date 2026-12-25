@@ -5,6 +5,7 @@ find_package(ZLIB REQUIRED)
 
 option(PORTEMON_RUNTIME_SANITIZERS "Instrument owned runtime code with ASan and UBSan" OFF)
 option(PORTEMON_RUNTIME_THREAD_SANITIZERS "Instrument owned runtime code with TSan" OFF)
+option(PORTEMON_RUNTIME_FUZZ "Build libFuzzer targets (requires the sanitizer profile)" OFF)
 
 set(PORTEMON_LOVE_SOURCE_DIR "" CACHE PATH "Pinned LÖVE source tree")
 set(PORTEMON_LUA_INCLUDE_DIR "" CACHE PATH "Lua headers from the configured LÖVE build")

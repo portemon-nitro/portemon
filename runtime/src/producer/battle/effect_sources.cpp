@@ -1,12 +1,8 @@
-// Battle-effect source tables access and resolver ports. The checked-in
-// JSON data (effect_sources_data.hpp) is parsed once into literal tables
-// mirroring the Lua catalog shapes; resolver logic here transliterates
+// Battle-effect source-table access and resolver ports over the
+// Lua-passed effectSources tables (decoded once by the hgss.battle_effect
+// operation decoder); resolver logic here transliterates
 // BattleAnimationSources functions over those tables.
 #include "runtime/src/producer/battle/effect_detail.hpp"
-
-#include "runtime/src/producer/battle/effect_sources_data.hpp"
-
-#include <json.hpp>
 
 #include <algorithm>
 #include <array>
@@ -15,76 +11,6 @@
 
 namespace portemon::runtime::producer::operation_detail::effect_detail {
 namespace {
-
-using Json = nlohmann::json;
-
-[[nodiscard]] Literal literal_from_json(const Json& value) {
-    if (value.is_boolean())
-        return literal_boolean(value.get<bool>());
-    if (value.is_number())
-        return literal_number(value.get<double>());
-    if (value.is_string())
-        return literal_string(value.get<std::string>());
-    if (value.is_array()) {
-        std::vector<Literal> items;
-        items.reserve(value.size());
-        for (const Json& item : value)
-            items.push_back(literal_from_json(item));
-        return literal_array(std::move(items));
-    }
-    if (value.is_object()) {
-        auto entries = std::make_shared<Literal::Table>();
-        for (const auto& [key, item] : value.items()) {
-            LiteralEntry entry;
-            entry.key = LiteralKey{key};
-            entry.value = literal_from_json(item);
-            entries->entries.push_back(std::move(entry));
-        }
-        return Literal{Literal::TableOwner(std::move(entries))};
-    }
-    return Literal{};
-}
-
-// Dump tables encode every Lua table as {"__t":[[key,value],...]} so
-// sparse integer keys survive; objects without the tag (none in the
-// root) fall through the generic object path above.
-[[nodiscard]] Literal table_from_dump(const Json& value) {
-    if (!value.is_object() || !value.contains("__t"))
-        return literal_from_json(value);
-    const Json& pairs = value.at("__t");
-    auto table = std::make_shared<Literal::Table>();
-    table->entries.reserve(pairs.size());
-    for (const Json& pair : pairs) {
-        LiteralEntry entry;
-        const Json& key = pair.at(0);
-        if (key.is_number()) {
-            const double number = key.get<double>();
-            entry.key = LiteralKey{static_cast<std::int64_t>(number)};
-        } else {
-            entry.key = LiteralKey{key.get<std::string>()};
-        }
-        entry.value = table_from_dump(pair.at(1));
-        table->entries.push_back(std::move(entry));
-    }
-    return Literal{Literal::TableOwner(std::move(table))};
-}
-
-[[nodiscard]] const Literal& parsed_root() {
-    static const Literal root = [] {
-        const std::string blob =
-            std::string(k_effect_sources_json1) + k_effect_sources_json2 + k_effect_sources_json3;
-        const Json parsed = Json::parse(blob);
-        auto table = std::make_shared<Literal::Table>();
-        for (const auto& [key, value] : parsed.items()) {
-            LiteralEntry entry;
-            entry.key = LiteralKey{key};
-            entry.value = table_from_dump(value);
-            table->entries.push_back(std::move(entry));
-        }
-        return Literal{Literal::TableOwner(std::move(table))};
-    }();
-    return root;
-}
 
 [[nodiscard]] Literal record_of(std::vector<std::pair<std::string, Literal>> fields) {
     return literal_record(std::move(fields));
@@ -161,9 +87,9 @@ using Json = nlohmann::json;
 
 } // namespace
 
-const Literal& sources_root() { return parsed_root(); }
-
-const Literal* source_table(const char* name) { return lit_get(parsed_root(), name); }
+const Literal* source_table(const Literal& sources, const char* name) {
+    return lit_get(sources, name);
+}
 
 const Literal* lit_get(const Literal& table, const char* name) {
     return literal_field_value(table, name);
@@ -251,14 +177,14 @@ std::int32_t signed8_of(std::uint32_t value) {
                           : static_cast<std::int32_t>(value);
 }
 
-std::optional<std::string> handler_label(std::uint32_t opcode) {
-    const Literal* labels = source_table("BAS.HANDLER_LABELS");
+std::optional<std::string> handler_label(const Literal& sources, std::uint32_t opcode) {
+    const Literal* labels = source_table(sources, "BAS.HANDLER_LABELS");
     return lit_string(labels != nullptr ? lit_idx(*labels, static_cast<std::int64_t>(opcode) + 1)
                                         : nullptr);
 }
 
-const Literal* source_input(std::uint32_t opcode) {
-    const Literal* inputs = source_table("BAS.SOURCE_INPUTS");
+const Literal* source_input(const Literal& sources, std::uint32_t opcode) {
+    const Literal* inputs = source_table(sources, "BAS.SOURCE_INPUTS");
     return inputs != nullptr ? lit_idx(*inputs, opcode) : nullptr;
 }
 
@@ -267,32 +193,33 @@ bool is_source_noop(std::uint32_t opcode) {
            (opcode >= 37U && opcode <= 43U) || opcode == 54U;
 }
 
-std::optional<std::string> resolve_task_kind(std::int64_t selector) {
-    const Literal* kinds = source_table("BAS.VISUAL_TASK_KINDS");
+std::optional<std::string> resolve_task_kind(const Literal& sources, std::int64_t selector) {
+    const Literal* kinds = source_table(sources, "BAS.VISUAL_TASK_KINDS");
     return lit_string(kinds != nullptr ? lit_idx(*kinds, selector) : nullptr);
 }
 
-std::optional<std::string> resolve_update_kind(std::int64_t selector) {
-    const Literal* kinds = source_table("BAS.VISUAL_UPDATE_KINDS");
+std::optional<std::string> resolve_update_kind(const Literal& sources, std::int64_t selector) {
+    const Literal* kinds = source_table(sources, "BAS.VISUAL_UPDATE_KINDS");
     return lit_string(kinds != nullptr ? lit_idx(*kinds, selector) : nullptr);
 }
 
-std::string resolve_sprite_effect_mode(std::uint32_t selector) {
-    const Literal* modes = source_table("BAS.SPRITE_EFFECT_MODES");
+std::string resolve_sprite_effect_mode(const Literal& sources, std::uint32_t selector) {
+    const Literal* modes = source_table(sources, "BAS.SPRITE_EFFECT_MODES");
     auto mode = lit_string(modes != nullptr ? lit_idx(*modes, selector) : nullptr);
     return mode.value_or("retain-source-draw-state");
 }
 
-std::optional<std::string> resolve_particle_resource(std::uint32_t member_id) {
-    const Literal* resources = source_table("BAS.PARTICLE_RESOURCES");
+std::optional<std::string> resolve_particle_resource(const Literal& sources,
+                                                     std::uint32_t member_id) {
+    const Literal* resources = source_table(sources, "BAS.PARTICLE_RESOURCES");
     return lit_string(resources != nullptr ? lit_idx(*resources, member_id) : nullptr);
 }
 
-const Literal* resolve_particle_source(const std::string& resource_key) {
-    const Literal* sources = source_table("BAS.PARTICLE_SOURCE_INPUTS");
-    if (sources == nullptr)
+const Literal* resolve_particle_source(const Literal& sources, const std::string& resource_key) {
+    const Literal* particle_sources = source_table(sources, "BAS.PARTICLE_SOURCE_INPUTS");
+    if (particle_sources == nullptr)
         return nullptr;
-    const auto* owner = std::get_if<Literal::TableOwner>(&sources->value);
+    const auto* owner = std::get_if<Literal::TableOwner>(&particle_sources->value);
     if (owner == nullptr || !*owner)
         return nullptr;
     for (const LiteralEntry& entry : (*owner)->entries) {
@@ -303,8 +230,8 @@ const Literal* resolve_particle_source(const std::string& resource_key) {
     return nullptr;
 }
 
-std::optional<std::string> resolve_battler_position(std::uint32_t index) {
-    const Literal* positions = source_table("UP.BATTLER_POSITION_BY_INDEX");
+std::optional<std::string> resolve_battler_position(const Literal& sources, std::uint32_t index) {
+    const Literal* positions = source_table(sources, "UP.BATTLER_POSITION_BY_INDEX");
     return lit_string(positions != nullptr ? lit_idx(*positions, index) : nullptr);
 }
 
@@ -312,10 +239,10 @@ bool effect_key_shape_valid(const std::string& effect_key) {
     return !effect_key.empty() && effect_key.find('/') == std::string::npos;
 }
 
-std::optional<EffectRoute> resolve_route(const std::string& effect_key) {
+std::optional<EffectRoute> resolve_route(const Literal& sources, const std::string& effect_key) {
     if (!effect_key_shape_valid(effect_key))
         return std::nullopt;
-    const Literal* move_keys = source_table("MON.moveKeys");
+    const Literal* move_keys = source_table(sources, "MON.moveKeys");
     if (move_keys != nullptr && lit_is_table(*move_keys)) {
         const auto* owner = std::get_if<Literal::TableOwner>(&move_keys->value);
         for (const LiteralEntry& entry : (*owner)->entries) {
@@ -331,7 +258,7 @@ std::optional<EffectRoute> resolve_route(const std::string& effect_key) {
             }
         }
     }
-    const Literal* roots = source_table("UP.NON_MOVE_ANIMATION_ROOTS");
+    const Literal* roots = source_table(sources, "UP.NON_MOVE_ANIMATION_ROOTS");
     if (roots != nullptr && lit_is_table(*roots)) {
         const auto* owner = std::get_if<Literal::TableOwner>(&roots->value);
         for (const LiteralEntry& entry : (*owner)->entries) {
@@ -350,15 +277,15 @@ std::optional<EffectRoute> resolve_route(const std::string& effect_key) {
     return std::nullopt;
 }
 
-Resolution resolve_configured_sprite(std::int64_t selector,
+Resolution resolve_configured_sprite(const Literal& sources, std::int64_t selector,
                                      const std::vector<std::uint32_t>& parameter_words) {
     if (selector < 0)
         return unresolved("configured sprite callback selector is invalid");
-    const Literal* tasks = source_table("UP.CONFIGURED_SPRITE_TASKS");
+    const Literal* tasks = source_table(sources, "UP.CONFIGURED_SPRITE_TASKS");
     const Literal* task = tasks != nullptr ? lit_idx(*tasks, selector + 1) : nullptr;
     if (task == nullptr)
         return unresolved("configured sprite callback selector is outside the pinned table");
-    const Literal* parameters_table = source_table("UP.CONFIGURED_SPRITE_PARAMETERS");
+    const Literal* parameters_table = source_table(sources, "UP.CONFIGURED_SPRITE_PARAMETERS");
     const Literal* fields =
         parameters_table != nullptr ? lit_idx(*parameters_table, selector) : nullptr;
     std::vector<std::pair<std::string, Literal>> parameters;
@@ -397,11 +324,11 @@ Resolution resolve_configured_sprite(std::int64_t selector,
 namespace {
 
 [[nodiscard]] std::optional<std::int64_t>
-battler_particle_candidate(std::uint32_t opcode, const std::string& attacker_type,
-                           const std::string& target_type) {
-    const Literal* candidates = source_table("UP.BATTLER_PARTICLE_CANDIDATES");
+battler_particle_candidate(const Literal& sources, std::uint32_t opcode,
+                           const std::string& attacker_type, const std::string& target_type) {
+    const Literal* candidates = source_table(sources, "UP.BATTLER_PARTICLE_CANDIDATES");
     const Literal* rows = candidates != nullptr ? lit_idx(*candidates, opcode) : nullptr;
-    const Literal* position_index = source_table("UP.BATTLER_POSITION_INDEX");
+    const Literal* position_index = source_table(sources, "UP.BATTLER_POSITION_INDEX");
     const auto attacker_index = lit_int(
         position_index != nullptr ? lit_get(*position_index, attacker_type.c_str()) : nullptr);
     const auto target_index = lit_int(
@@ -418,9 +345,9 @@ battler_particle_candidate(std::uint32_t opcode, const std::string& attacker_typ
 
 } // namespace
 
-Resolution resolve_particle_action(std::uint32_t opcode,
+Resolution resolve_particle_action(const Literal& sources, std::uint32_t opcode,
                                    const std::vector<std::uint32_t>& operands) {
-    const Literal* definition = source_input(opcode);
+    const Literal* definition = source_input(sources, opcode);
     if (definition == nullptr ||
         lit_string(lit_get(*definition, "role")) != std::string("battler-particle-action"))
         return unresolved("opcode has no battler particle action");
@@ -429,7 +356,7 @@ Resolution resolve_particle_action(std::uint32_t opcode,
         return unresolved("battler particle operand shape is invalid");
     const std::int64_t callback_operand =
         lit_int(lit_get(*definition, "callbackOperand")).value_or(0);
-    const Literal* profiles = source_table("UP.PARTICLE_ACTION_PROFILES");
+    const Literal* profiles = source_table(sources, "UP.PARTICLE_ACTION_PROFILES");
     const std::string profile =
         lit_string(profiles != nullptr
                        ? lit_idx(*profiles,
@@ -456,7 +383,7 @@ Resolution resolve_particle_action(std::uint32_t opcode,
     std::vector<std::pair<std::string, Literal>> selections;
     for (const char* attacker : positions) {
         for (const char* target : positions) {
-            const auto candidate = battler_particle_candidate(opcode, attacker, target);
+            const auto candidate = battler_particle_candidate(sources, opcode, attacker, target);
             Literal res_no = literal_string("source-assert");
             if (candidate) {
                 const std::int64_t operand_index =
@@ -477,7 +404,8 @@ Resolution resolve_particle_action(std::uint32_t opcode,
     }));
 }
 
-Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
+Resolution resolve_callback_plan(const Literal& sources,
+                                 const std::vector<std::uint32_t>& operands) {
     if (operands.size() < 2)
         return unresolved("battle animation callback frame is truncated");
     const std::uint32_t selector = operands[0];
@@ -909,14 +837,14 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
         if (count < 7U)
             return unresolved(
                 "battle background callback requires its palette destination operand");
-        const Literal* rows = source_table("BAS.BACKGROUND_MEMBER_ROWS");
+        const Literal* rows = source_table(sources, "BAS.BACKGROUND_MEMBER_ROWS");
         const Literal* row =
             rows != nullptr ? lit_idx(*rows, static_cast<std::int64_t>(op(3)) + 1) : nullptr;
         if (row == nullptr)
             return unresolved("battle background callback selector is outside the pinned table");
         const std::string task_kind = selector == 44U ? "battle-background-alpha-scroll-transition"
                                                       : "battle-background-sprite-slide-transition";
-        const std::string lower = lit_string(source_table("BAS.LOWER_NARC")).value_or("");
+        const std::string lower = lit_string(source_table(sources, "BAS.LOWER_NARC")).value_or("");
         const auto selection = [&lower, row](const char* slot, std::int64_t member_index,
                                              const char* decoder, const char* kind) {
             return std::make_pair(
@@ -1533,8 +1461,8 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
         const std::string callback = offset_y == 3    ? "battle-sprite-panel-slide-down"
                                      : offset_y == -3 ? "battle-sprite-panel-slide-up"
                                                       : "battle-sprite-panel-slide-far-up";
-        const Literal* rows = source_table("BAS.OBJECT_WINDOW_BG_ROWS");
-        const std::string lower = lit_string(source_table("BAS.LOWER_NARC")).value_or("");
+        const Literal* rows = source_table(sources, "BAS.OBJECT_WINDOW_BG_ROWS");
+        const std::string lower = lit_string(source_table(sources, "BAS.LOWER_NARC")).value_or("");
         std::vector<std::pair<std::string, Literal>> selections;
         for (std::uint32_t graphic = 0; graphic < 4U; ++graphic) {
             const Literal* row =
@@ -1577,9 +1505,10 @@ Resolution resolve_callback_plan(const std::vector<std::uint32_t>& operands) {
     return unresolved("battle animation callback selector is outside the normalized source set");
 }
 
-Resolution resolve_selection(const std::string& role, const std::vector<std::uint32_t>& operands) {
+Resolution resolve_selection(const Literal& sources, const std::string& role,
+                             const std::vector<std::uint32_t>& operands) {
     if (role == "battle-animation-callback")
-        return resolve_callback_plan(operands);
+        return resolve_callback_plan(sources, operands);
     if (role == "battler-particle-action") {
         std::uint32_t opcode = 0;
         switch (operands.size()) {
@@ -1600,10 +1529,10 @@ Resolution resolve_selection(const std::string& role, const std::vector<std::uin
         }
         if (opcode == 0)
             return unresolved("battler particle operand shape is invalid");
-        return resolve_particle_action(opcode, operands);
+        return resolve_particle_action(sources, opcode, operands);
     }
     if (role == "battler-particle-resource") {
-        const Literal* definition = source_input(51);
+        const Literal* definition = source_input(sources, 51);
         const std::int64_t operand_count =
             definition != nullptr ? lit_int(lit_get(*definition, "operandCount")).value_or(-1) : -1;
         if (definition == nullptr || operands.size() != static_cast<std::size_t>(operand_count))
@@ -1612,7 +1541,7 @@ Resolution resolve_selection(const std::string& role, const std::vector<std::uin
             lit_int(lit_get(*definition, "memberOperand")).value_or(0);
         const std::uint32_t member_id =
             operand_at(operands, static_cast<std::size_t>(member_operand));
-        const auto resource_key = resolve_particle_resource(member_id);
+        const auto resource_key = resolve_particle_resource(sources, member_id);
         if (!resource_key)
             return unresolved("particle member has no semantic resource identity");
         const std::string archive = lit_string(lit_get(*definition, "archiveSymbol")).value_or("");
@@ -1627,7 +1556,7 @@ Resolution resolve_selection(const std::string& role, const std::vector<std::uin
                                                 {"kind", literal_string(kind)}})}})},
         }));
     }
-    const Literal* inputs = source_table("BAS.SOURCE_INPUTS");
+    const Literal* inputs = source_table(sources, "BAS.SOURCE_INPUTS");
     if (inputs != nullptr && lit_is_table(*inputs)) {
         const auto* owner = std::get_if<Literal::TableOwner>(&inputs->value);
         std::vector<std::pair<std::int64_t, const Literal*>> ordered;
@@ -1645,14 +1574,15 @@ Resolution resolve_selection(const std::string& role, const std::vector<std::uin
                 return unresolved("source input operand shape is invalid");
             const std::uint32_t opcode = static_cast<std::uint32_t>(opcode_value);
             if (opcode == 21U) {
-                const Literal* rows = source_table("BAS.BACKGROUND_MEMBER_ROWS");
+                const Literal* rows = source_table(sources, "BAS.BACKGROUND_MEMBER_ROWS");
                 const Literal* row =
                     rows != nullptr
                         ? lit_idx(*rows, static_cast<std::int64_t>(operand_at(operands, 1)) + 1)
                         : nullptr;
                 if (row == nullptr)
                     return unresolved("battle background selector is outside the pinned table");
-                const std::string archive = lit_string(source_table("BAS.LOWER_NARC")).value_or("");
+                const std::string archive =
+                    lit_string(source_table(sources, "BAS.LOWER_NARC")).value_or("");
                 const auto member = [row, &archive](std::int64_t index, const char* decoder,
                                                     const char* kind) {
                     return record_of(
@@ -1671,9 +1601,10 @@ Resolution resolve_selection(const std::string& role, const std::vector<std::uin
                 }));
             }
             if (opcode >= 46U && opcode <= 49U)
-                return resolve_particle_action(opcode, operands);
+                return resolve_particle_action(sources, opcode, operands);
             if (opcode == 57U) {
-                const std::string archive = lit_string(source_table("BAS.SCENE_NARC")).value_or("");
+                const std::string archive =
+                    lit_string(source_table(sources, "BAS.SCENE_NARC")).value_or("");
                 const auto fixed = [&archive](std::uint32_t member_id, const char* decoder,
                                               const char* kind) {
                     return record_of({{"archiveSymbol", literal_string(archive)},
@@ -1691,7 +1622,7 @@ Resolution resolve_selection(const std::string& role, const std::vector<std::uin
                 }));
             }
             if (opcode == 58U) {
-                const Literal* targets = source_table("BAS.BATTLER_PICTURE_TARGETS");
+                const Literal* targets = source_table(sources, "BAS.BATTLER_PICTURE_TARGETS");
                 const auto target = lit_string(
                     targets != nullptr ? lit_idx(*targets, operand_at(operands, 1)) : nullptr);
                 if (!target)
@@ -1709,7 +1640,7 @@ Resolution resolve_selection(const std::string& role, const std::vector<std::uin
                 std::vector<std::uint32_t> parameter_words;
                 for (std::size_t index = 10; index <= operands.size(); ++index)
                     parameter_words.push_back(operands[index - 1]);
-                return resolve_configured_sprite(operand_at(operands, 2), parameter_words);
+                return resolve_configured_sprite(sources, operand_at(operands, 2), parameter_words);
             }
             const auto member_operand = lit_int(lit_get(*definition, "memberOperand"));
             if (member_operand) {

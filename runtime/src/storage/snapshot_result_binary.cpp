@@ -97,8 +97,9 @@ void fields(auto& visit, Is<producer::BattleEffectArchivePath> auto& aggregate) 
     visit(symbol), visit(path);
 }
 void fields(auto& visit, Is<producer::BattleEffectOperation> auto& aggregate) {
-    auto& [archive_paths, version_id, effect_schema, resources] = aggregate;
-    visit(archive_paths), visit(version_id), visit(effect_schema), visit(resources);
+    auto& [archive_paths, version_id, effect_schema, effect_sources, resources] = aggregate;
+    visit(archive_paths), visit(version_id), visit(effect_schema), visit(effect_sources),
+        visit(resources);
 }
 void fields(auto& visit, Is<producer::BattleEffectResult> auto& aggregate) {
     auto& [effect_key, record, payloads, paths] = aggregate;

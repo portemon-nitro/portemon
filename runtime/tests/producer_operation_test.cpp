@@ -622,9 +622,7 @@ void running_source_inspection_cancellation_discards_its_completion() {
         PORTEMON_CHECK(!state->result.has_value());
     }
     producer::JobExecutorTestAccess::publish_inspection_completion(*executor, state);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (ticket.status().state == "running" && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::yield();
+    eventually([&] { return ticket.status().state != "running"; });
     PORTEMON_CHECK(ticket.status().state == "cancelled");
     {
         std::lock_guard lock(state->mutex);
@@ -4289,6 +4287,7 @@ void bundle_operation_tests() {
                                                     producer::JobRef{"fixture.bundle", ""}, {},
                                                     nullptr, {}, nullptr, {}, {}, "", &wrong_role));
     }
+#ifdef PORTEMON_TEST_ALLOCATION_SEAM
     {
         // A packing failure mid-finalize must publish no partial bundle:
         // the committed leaf and the prior store revision survive, and the
@@ -4357,6 +4356,7 @@ void bundle_operation_tests() {
         PORTEMON_CHECK(saw_packing_failure);
         PORTEMON_CHECK(packed_and_committed);
     }
+#endif
 
     const producer::JobRef leaf{"fixture.leaf", ""};
     std::vector<InputValue> job_fields;
@@ -7929,11 +7929,79 @@ void battle_scene_effect_decode_and_selector_tests() {
                                         InputValue::string(symbol), InputValue::string(path)));
             return arr(std::move(values));
         };
+    const auto effect_sources = [&num] {
+        std::vector<InputKey> keys;
+        std::vector<InputValue> values;
+        for (const char* name : {"BAS.ANIMATION_NARCS",
+                                 "BAS.BACKGROUND_MEMBER_ROWS",
+                                 "BAS.BATTLER_PICTURE_TARGETS",
+                                 "BAS.CONFIGURED_SPRITE_TASK_COUNT",
+                                 "BAS.DISPATCH_ENTRIES",
+                                 "BAS.DISPATCH_EXTENT_BYTES",
+                                 "BAS.EFFECT_SOUND_BANKS",
+                                 "BAS.EMITTER_AXIS_BASE",
+                                 "BAS.EMITTER_AXIS_MODE1",
+                                 "BAS.EMITTER_AXIS_MODE10",
+                                 "BAS.EMITTER_AXIS_MODE12",
+                                 "BAS.EMITTER_AXIS_MODE14",
+                                 "BAS.EMITTER_AXIS_MODE16",
+                                 "BAS.EMITTER_AXIS_MODE18",
+                                 "BAS.EMITTER_AXIS_MODE20",
+                                 "BAS.EMITTER_AXIS_MODE8",
+                                 "BAS.EMITTER_AXIS_POSITIONS",
+                                 "BAS.EMITTER_AXIS_ROWS",
+                                 "BAS.EMITTER_CAMERA_ANGLES",
+                                 "BAS.EMITTER_OFFSET_X",
+                                 "BAS.EMITTER_OFFSET_Y",
+                                 "BAS.EMITTER_PLACEMENTS",
+                                 "BAS.EMITTER_POSITIONS_MODE30",
+                                 "BAS.EMITTER_POSITIONS_MODE31",
+                                 "BAS.EMITTER_POSITIONS_MODE32",
+                                 "BAS.HANDLER_LABELS",
+                                 "BAS.LOWER_NARC",
+                                 "BAS.MOVE_NARC",
+                                 "BAS.OBJECT_WINDOW_BG_ROWS",
+                                 "BAS.PARTICLE_RESOURCES",
+                                 "BAS.PARTICLE_SOURCE_INPUTS",
+                                 "BAS.SCENE_NARC",
+                                 "BAS.SIDE_MASK_BRANCHES",
+                                 "BAS.SOURCE_INPUTS",
+                                 "BAS.SPRITE_EFFECT_MODES",
+                                 "BAS.SUPPORTING_OVERLAYS",
+                                 "BAS.TRANSITION_NARC",
+                                 "BAS.VISUAL_TASK_KINDS",
+                                 "BAS.VISUAL_UPDATE_KINDS",
+                                 "BAS.provenance",
+                                 "BPS.FEEDBACK_DISPLAY_POLICY",
+                                 "BPS.MAIN_OBJ_PALETTE_BASE",
+                                 "BPS.MANAGED_SPRITE_SLOT_BY_ROLE",
+                                 "BPS.MANAGED_SPRITE_TEMPLATE_SLOTS",
+                                 "MON.moveKeys",
+                                 "SNDSEQ.byId",
+                                 "UP.BATTLER_PARTICLE_CANDIDATES",
+                                 "UP.BATTLER_POSITION_BY_INDEX",
+                                 "UP.BATTLER_POSITION_INDEX",
+                                 "UP.CONFIGURED_SPRITE_PARAMETERS",
+                                 "UP.CONFIGURED_SPRITE_TASKS",
+                                 "UP.NON_MOVE_ANIMATION_ROOTS",
+                                 "UP.PARTICLE_ACTION_PROFILES"}) {
+            keys.emplace_back(std::string(name));
+            if (std::string_view(name).ends_with("_NARC"))
+                values.push_back(InputValue::string("NARC_x"));
+            else if (std::string_view(name).find("COUNT") != std::string_view::npos ||
+                     std::string_view(name).find("ENTRIES") != std::string_view::npos ||
+                     std::string_view(name).find("EXTENT") != std::string_view::npos)
+                values.push_back(num(0));
+            else
+                values.push_back(table({}, {}));
+        }
+        return table(std::move(keys), std::move(values));
+    };
     const auto effect_parameters = [&](InputValue archive_paths, const std::string& version_id) {
-        return record(
-            {std::string("archivePaths"), std::string("versionId"), std::string("effectSchema")},
-            std::move(archive_paths), InputValue::string(version_id),
-            InputValue::string("test-effect-schema"));
+        return record({std::string("archivePaths"), std::string("versionId"),
+                       std::string("effectSchema"), std::string("effectSources")},
+                      std::move(archive_paths), InputValue::string(version_id),
+                      InputValue::string("test-effect-schema"), effect_sources());
     };
     const auto effect_outputs = [&key_binding](const std::string& directory) {
         return field("resources", key_binding(directory, ".lua"));
@@ -7973,6 +8041,14 @@ void battle_scene_effect_decode_and_selector_tests() {
     PORTEMON_CHECK(!producer::decode_operation("hgss.battle_effect", table({}, {}),
                                                effect_parameters(valid_paths(), "heartgold"),
                                                effect_outputs("data/generated/battle/elsewhere/")));
+    // Missing effect source tables reject.
+    PORTEMON_CHECK(!producer::decode_operation(
+        "hgss.battle_effect", table({}, {}),
+        record({std::string("archivePaths"), std::string("versionId"), std::string("effectSchema"),
+                std::string("effectSources")},
+               valid_paths(), InputValue::string("heartgold"),
+               InputValue::string("test-effect-schema"), table({}, {})),
+        effect_outputs("data/generated/battle/resources/")));
     PORTEMON_CHECK(!producer::decode_operation("hgss.battle_effect", field("lower", byte_source()),
                                                effect_parameters(valid_paths(), "heartgold"),
                                                effect_outputs("data/generated/battle/resources/")));

@@ -134,8 +134,9 @@ namespace {
     return Result<Literal>::success(*resource_keys);
 }
 
-[[nodiscard]] Result<std::string> resolve_sound(std::uint32_t sound_id, std::int64_t offset) {
-    const Literal* sounds = source_table("SNDSEQ.byId");
+[[nodiscard]] Result<std::string> resolve_sound(const Literal& sources, std::uint32_t sound_id,
+                                                std::int64_t offset) {
+    const Literal* sounds = source_table(sources, "SNDSEQ.byId");
     auto sound = lit_string(sounds != nullptr ? lit_idx(*sounds, sound_id) : nullptr);
     if (!sound || sound->empty())
         return Result<std::string>::failure(decode_error(offset, "unresolved sound selector"));
@@ -163,6 +164,7 @@ struct BranchRef final {
 };
 
 struct LoweringState final {
+    const Literal& effect_sources;
     const std::string& key;
     const std::vector<std::byte>& stream;
     const SourceResolver& resolver;
@@ -182,7 +184,7 @@ struct LoweringState final {
                                                        std::uint32_t opcode,
                                                        const std::string& label,
                                                        std::int64_t& offset) {
-    const Literal* definition = source_input(opcode);
+    const Literal* definition = source_input(state.effect_sources, opcode);
     if (definition == nullptr)
         return Result<Literal>::failure(
             decode_error(start, "particle handler frame is source-declared"));
@@ -431,12 +433,13 @@ struct LoweringState final {
 
 } // namespace
 
-Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<std::byte>& stream,
+Result<LoweredProgram> lower_stream(const Literal& sources, const std::string& key,
+                                    const std::vector<std::byte>& stream,
                                     const SourceResolver& resolver) {
     if (stream.empty() || stream.size() % 4U != 0U)
         return Result<LoweredProgram>::failure(
             decode_error(0, "command stream must contain complete 32-bit words"));
-    LoweringState state{key, stream, resolver, {}, {}, {}, {}, {}};
+    LoweringState state{sources, key, stream, resolver, {}, {}, {}, {}, {}};
     // Branch targets are indexed by owning instruction as they are
     // recorded, so the per-instruction checks below never rescan the
     // whole target list.
@@ -470,7 +473,7 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             return Result<LoweredProgram>::failure(opcode_result.error());
         const std::uint32_t opcode = opcode_result.value();
         offset = *offset + 4;
-        const auto label = handler_label(opcode);
+        const auto label = handler_label(state.effect_sources, opcode);
         if (!label)
             return Result<LoweredProgram>::failure(
                 decode_error(start, "unknown dispatch opcode " + std::to_string(opcode)));
@@ -502,7 +505,7 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             if (sound_id.value() == 0U) {
                 fields = {{"op", str("noop")}};
             } else {
-                auto sound = resolve_sound(sound_id.value(), start);
+                auto sound = resolve_sound(state.effect_sources, sound_id.value(), start);
                 if (!sound)
                     return Result<LoweredProgram>::failure(sound.error());
                 fields = {{"op", str("play-sound")}, {"sound", str(sound.value())}};
@@ -585,7 +588,7 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             if (sound_id.value() % 65536U == 0U) {
                 fields = {{"op", str("noop")}};
             } else {
-                auto sound = resolve_sound(sound_id.value() % 65536U, start);
+                auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
                 if (!sound)
                     return Result<LoweredProgram>::failure(sound.error());
                 fields = {{"op", str("play-positioned-sound")},
@@ -604,7 +607,7 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             auto sound_id = word_at(*offset);
             if (!sound_id)
                 return Result<LoweredProgram>::failure(sound_id.error());
-            auto sound = resolve_sound(sound_id.value() % 65536U, start);
+            auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
             if (!sound)
                 return Result<LoweredProgram>::failure(sound.error());
             auto v1 = word_at(*offset + 4);
@@ -628,7 +631,7 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             auto sound_id = word_at(*offset);
             if (!sound_id)
                 return Result<LoweredProgram>::failure(sound_id.error());
-            auto sound = resolve_sound(sound_id.value() % 65536U, start);
+            auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
             if (!sound)
                 return Result<LoweredProgram>::failure(sound.error());
             auto v1 = word_at(*offset + 4);
@@ -647,7 +650,7 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             auto sound_id = word_at(*offset);
             if (!sound_id)
                 return Result<LoweredProgram>::failure(sound_id.error());
-            auto sound = resolve_sound(sound_id.value() % 65536U, start);
+            auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
             if (!sound)
                 return Result<LoweredProgram>::failure(sound.error());
             auto v1 = word_at(*offset + 4);
@@ -713,11 +716,12 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             if (!mode_word || !first || !second)
                 return Result<LoweredProgram>::failure(
                     invalid("sprite effect operands are truncated"));
-            fields = {{"op", str("start-sprite-effect")},
-                      {"taskKind", str("managed-sprite-draw-loop")},
-                      {"taskStartRule", str("battle-helper-equals-one")},
-                      {"mode", str(resolve_sprite_effect_mode(mode_word.value()))},
-                      {"values", words_array({first.value(), second.value()})}};
+            fields = {
+                {"op", str("start-sprite-effect")},
+                {"taskKind", str("managed-sprite-draw-loop")},
+                {"taskStartRule", str("battle-helper-equals-one")},
+                {"mode", str(resolve_sprite_effect_mode(state.effect_sources, mode_word.value()))},
+                {"values", words_array({first.value(), second.value()})}};
             offset = *offset + 12;
         } else if (opcode == 86U) {
             auto first = word_at(*offset);
@@ -726,14 +730,15 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             if (!first || !packed_task || !packed_update)
                 return Result<LoweredProgram>::failure(
                     invalid("visual update operands are truncated"));
-            const auto task_kind =
-                resolve_task_kind(static_cast<std::int64_t>(packed_task.value() % 65536U));
+            const auto task_kind = resolve_task_kind(
+                state.effect_sources, static_cast<std::int64_t>(packed_task.value() % 65536U));
             if (!task_kind)
                 return Result<LoweredProgram>::failure(
                     decode_error(start, "invalid visual update task selector", *offset + 12));
             // Native packing: kind is the low s16 of packedUpdate and the
             // signed amount is its high half.
             const auto update_kind = resolve_update_kind(
+                state.effect_sources,
                 static_cast<std::int64_t>(signed16_of(packed_update.value() % 65536U)));
             if (!update_kind)
                 return Result<LoweredProgram>::failure(
@@ -913,7 +918,7 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
                     invalid("schedule-battle-task operands are truncated"));
             fields = {
                 {"op", str("schedule-battle-task")},
-                {"taskKind", str(resolve_task_kind(0).value_or(""))},
+                {"taskKind", str(resolve_task_kind(state.effect_sources, 0).value_or(""))},
                 {"taskInputRule", str("helper-equals-one-then-side-class-equals-three-else-first")},
                 {"values", words_array({first.value(), second.value(), third.value()})}};
             offset = *offset + 12;
@@ -999,7 +1004,7 @@ Result<LoweredProgram> lower_stream(const std::string& key, const std::vector<st
             auto sound_id = word_at(*offset);
             if (!sound_id)
                 return Result<LoweredProgram>::failure(sound_id.error());
-            auto sound = resolve_sound(sound_id.value() % 65536U, start);
+            auto sound = resolve_sound(state.effect_sources, sound_id.value() % 65536U, start);
             if (!sound)
                 return Result<LoweredProgram>::failure(sound.error());
             fields = {{"op", str("stop-sound")}, {"sound", str(sound.value())}};

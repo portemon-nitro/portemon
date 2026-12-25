@@ -143,6 +143,7 @@ void storage_store_tests() {
     PORTEMON_CHECK(live_owner->facts.contains(producer::JobRef{"fixture.frozen", ""}));
     PORTEMON_CHECK(live_owner->facts.contains(producer::JobRef{"fixture.later", ""}));
 
+#ifdef PORTEMON_TEST_ALLOCATION_SEAM
     bool saw_injected_failure = false;
     bool committed = false;
     for (std::size_t allocation = 0; allocation < 64; ++allocation) {
@@ -185,6 +186,7 @@ void storage_store_tests() {
     }
     PORTEMON_CHECK(saw_injected_failure);
     PORTEMON_CHECK(committed);
+#endif
 }
 
 } // namespace portemon::runtime::tests

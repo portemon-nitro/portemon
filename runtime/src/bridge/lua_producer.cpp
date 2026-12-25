@@ -7,6 +7,7 @@
 #include "runtime/src/bridge/lua_call.hpp"
 #include "runtime/src/bridge/lua_value.hpp"
 #include "runtime/src/producer/input_value.hpp"
+#include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/producer.hpp"
 #include "runtime/src/producer/request_decode.hpp"
 
@@ -224,39 +225,12 @@ struct StoreUserdata final {
 };
 
 const producer::InputValue* field(const producer::InputValue& value, std::string_view name) {
-    if (!value.is_table())
-        return nullptr;
-    const auto& table = value.as_table();
-    for (std::size_t index = 0; index < table.keys.size(); ++index) {
-        const auto* key = std::get_if<std::string>(&table.keys[index]);
-        if (key != nullptr && *key == name)
-            return &table.values[index];
-    }
-    return nullptr;
-}
-
-int absolute_stack_index(lua_State* state, int index) {
-    return index > 0 || index <= LUA_REGISTRYINDEX ? index : lua_gettop(state) + index + 1;
-}
-
-bool exact_fields(const producer::InputValue& value,
-                  std::initializer_list<std::string_view> expected) {
-    if (!value.is_table() || value.as_table().keys.size() != expected.size())
-        return false;
-    std::vector<std::string_view> seen;
-    seen.reserve(expected.size());
-    for (const auto& key_value : value.as_table().keys) {
-        const auto* key = std::get_if<std::string>(&key_value);
-        if (key == nullptr || std::find(expected.begin(), expected.end(), *key) == expected.end() ||
-            std::find(seen.begin(), seen.end(), *key) != seen.end())
-            return false;
-        seen.push_back(*key);
-    }
-    return true;
+    return value.is_table() ? producer::operation_detail::field(value.as_table(), name) : nullptr;
 }
 
 Result<std::string> string_field(const producer::InputValue& value, std::string_view name) {
-    const auto* item = field(value, name);
+    const auto* item =
+        value.is_table() ? producer::operation_detail::field(value.as_table(), name) : nullptr;
     if (item == nullptr || !item->is_string())
         return Result<std::string>::failure(
             Error{ErrorCode::invalid_input, "profile string field is missing or invalid"});
@@ -264,7 +238,8 @@ Result<std::string> string_field(const producer::InputValue& value, std::string_
 }
 
 Result<std::uint64_t> integer_field(const producer::InputValue& value, std::string_view name) {
-    const auto* item = field(value, name);
+    const auto* item =
+        value.is_table() ? producer::operation_detail::field(value.as_table(), name) : nullptr;
     if (item == nullptr || !item->is_number() || item->as_number() < 1.0 ||
         std::trunc(item->as_number()) != item->as_number() ||
         item->as_number() >= 18446744073709551616.0) {
@@ -357,7 +332,7 @@ const char* error_code_name(ErrorCode code) noexcept {
 
 void push_error_field(lua_State* state, int table, const char* name,
                       const std::optional<Error>& error) {
-    table = absolute_stack_index(state, table);
+    table = absolute_lua_index(state, table);
     if (error) {
         lua_createtable(state, 0, 2);
         lua_pushstring(state, error_code_name(error->code));
@@ -1263,8 +1238,9 @@ int source_ticket_stage_managed(lua_State* state) {
     std::optional<Error> failure;
     {
         auto paths = LuaReader::read(state, 2);
-        if (!paths || !exact_fields(paths.value(), {"canonical", "stage", "backup", "member",
-                                                    "icon", "iconStage", "iconBackup"})) {
+        if (!paths || !producer::operation_detail::exact_fields(
+                          paths.value(), {"canonical", "stage", "backup", "member", "icon",
+                                          "iconStage", "iconBackup"})) {
             failure = Error{ErrorCode::invalid_input, "managed stage paths are malformed"};
         } else {
             auto canonical = string_field(paths.value(), "canonical");
@@ -2431,13 +2407,15 @@ Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* use
         input_kind != nullptr && input_kind->is_string() && input_kind->as_string() == "located";
     const bool valid_shape =
         located ? (has_zip_entry
-                       ? exact_fields(input_value,
-                                      {"kind", "locator", "displayName", "format", "zipEntry"})
-                       : exact_fields(input_value, {"kind", "locator", "displayName", "format"}))
+                       ? producer::operation_detail::exact_fields(
+                             input_value, {"kind", "locator", "displayName", "format", "zipEntry"})
+                       : producer::operation_detail::exact_fields(
+                             input_value, {"kind", "locator", "displayName", "format"}))
                 : (has_zip_entry
-                       ? exact_fields(input_value,
-                                      {"kind", "data", "displayName", "format", "zipEntry"})
-                       : exact_fields(input_value, {"kind", "data", "displayName", "format"}));
+                       ? producer::operation_detail::exact_fields(
+                             input_value, {"kind", "data", "displayName", "format", "zipEntry"})
+                       : producer::operation_detail::exact_fields(
+                             input_value, {"kind", "data", "displayName", "format"}));
     if (!valid_shape || !catalog_value.value().is_table()) {
         return return_failure(
             Error{ErrorCode::invalid_input, "source admission input or catalog is malformed"});
@@ -2466,7 +2444,8 @@ Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* use
             return return_failure(
                 Error{ErrorCode::invalid_input, "source locator kind is invalid"});
         }
-        if (locator_kind.value() == "external_path" && exact_fields(*data, {"kind", "path"})) {
+        if (locator_kind.value() == "external_path" &&
+            producer::operation_detail::exact_fields(*data, {"kind", "path"})) {
             auto path = string_field(*data, "path");
             if (!path || path.value().empty()) {
                 return return_failure(
@@ -2474,7 +2453,7 @@ Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* use
             }
             source_input = producer::ExternalPath{path.value()};
         } else if (locator_kind.value() == "owned_temporary" &&
-                   exact_fields(*data, {"kind", "relativePath"})) {
+                   producer::operation_detail::exact_fields(*data, {"kind", "relativePath"})) {
             auto path = string_field(*data, "relativePath");
             if (!path || path.value().empty()) {
                 return return_failure(
@@ -2482,7 +2461,7 @@ Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* use
             }
             source_input = producer::OwnedTemporary{path.value()};
         } else if (locator_kind.value() == "managed_archive" &&
-                   exact_fields(*data, {"kind", "relativePath"})) {
+                   producer::operation_detail::exact_fields(*data, {"kind", "relativePath"})) {
             auto path = string_field(*data, "relativePath");
             if (!path || path.value().empty()) {
                 return return_failure(
@@ -2490,7 +2469,7 @@ Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* use
             }
             source_input = producer::ManagedArchive{path.value()};
         } else if (locator_kind.value() == "dropped_file" &&
-                   exact_fields(*data, {"kind", "file"}) &&
+                   producer::operation_detail::exact_fields(*data, {"kind", "file"}) &&
                    source_argument.dropped_file != nullptr) {
             source_input = producer::DroppedFile{};
         } else {
@@ -2541,8 +2520,9 @@ Result<producer::SourceTicket> producer_begin_source_value(ProducerUserdata* use
     catalog.reserve(ordered.size());
     for (std::size_t index = 0; index < ordered.size(); ++index) {
         if (ordered[index].first != static_cast<std::int64_t>(index + 1) ||
-            !exact_fields(*ordered[index].second,
-                          {"id", "label", "displayName", "sha1", "gameCode", "expectedSize"})) {
+            !producer::operation_detail::exact_fields(
+                *ordered[index].second,
+                {"id", "label", "displayName", "sha1", "gameCode", "expectedSize"})) {
             return return_failure(
                 Error{ErrorCode::invalid_input, "source catalog record is invalid"});
         }
@@ -2624,7 +2604,7 @@ producer_inspect_source_value(ProducerUserdata* userdata, lua_State* state,
     }
     rom::SourceInspectionQuery query{};
     if (kind.value() == "file" || kind.value() == "narc") {
-        if (!exact_fields(request.value(), {"kind", "fileId"})) {
+        if (!producer::operation_detail::exact_fields(request.value(), {"kind", "fileId"})) {
             return return_failure(
                 Error{ErrorCode::invalid_input, "source inspection request is malformed"});
         }
@@ -2637,7 +2617,8 @@ producer_inspect_source_value(ProducerUserdata* userdata, lua_State* state,
         query.kind = kind.value() == "file" ? rom::SourceInspectionQuery::Kind::file
                                             : rom::SourceInspectionQuery::Kind::narc;
     } else if (kind.value() == "member") {
-        if (!exact_fields(request.value(), {"kind", "fileId", "memberId", "detail"})) {
+        if (!producer::operation_detail::exact_fields(request.value(),
+                                                      {"kind", "fileId", "memberId", "detail"})) {
             return return_failure(
                 Error{ErrorCode::invalid_input, "source inspection request is malformed"});
         }
@@ -2654,13 +2635,14 @@ producer_inspect_source_value(ProducerUserdata* userdata, lua_State* state,
         query.member_id = *checked_member;
         query.detail = detail->as_boolean();
     } else if (kind.value() == "arm9") {
-        if (!exact_fields(request.value(), {"kind"})) {
+        if (!producer::operation_detail::exact_fields(request.value(), {"kind"})) {
             return return_failure(
                 Error{ErrorCode::invalid_input, "ARM9 inspection request is malformed"});
         }
         query.kind = rom::SourceInspectionQuery::Kind::arm9;
     } else if (kind.value() == "overlay") {
-        if (!exact_fields(request.value(), {"kind", "cpu", "overlayId"})) {
+        if (!producer::operation_detail::exact_fields(request.value(),
+                                                      {"kind", "cpu", "overlayId"})) {
             return return_failure(
                 Error{ErrorCode::invalid_input, "overlay inspection request is malformed"});
         }
@@ -2675,7 +2657,7 @@ producer_inspect_source_value(ProducerUserdata* userdata, lua_State* state,
         query.cpu = std::move(cpu).value();
         query.overlay_id = *overlay_id;
     } else if (kind.value() == "cartridge") {
-        if (!exact_fields(request.value(), {"kind"})) {
+        if (!producer::operation_detail::exact_fields(request.value(), {"kind"})) {
             return return_failure(
                 Error{ErrorCode::invalid_input, "cartridge inspection request is malformed"});
         }
@@ -2738,8 +2720,8 @@ producer_select_value(ProducerUserdata* userdata, lua_State* state, const char* 
                 return return_failure(kind.error());
             }
             if (kind.value() == "managed_archive") {
-                if (!exact_fields(binding_value.value(),
-                                  {"kind", "relativePath", "romSha1", "zipEntry"})) {
+                if (!producer::operation_detail::exact_fields(
+                        binding_value.value(), {"kind", "relativePath", "romSha1", "zipEntry"})) {
                     return return_failure(
                         Error{ErrorCode::invalid_input,
                               "managed archive binding has unknown or missing fields"});
@@ -2754,7 +2736,8 @@ producer_select_value(ProducerUserdata* userdata, lua_State* state, const char* 
                 binding =
                     producer::ManagedArchiveBinding{path.value(), sha1.value(), entry.value()};
             } else if (kind.value() == "external_path") {
-                if (!exact_fields(binding_value.value(), {"kind", "path", "zipEntry"})) {
+                if (!producer::operation_detail::exact_fields(binding_value.value(),
+                                                              {"kind", "path", "zipEntry"})) {
                     return return_failure(
                         Error{ErrorCode::invalid_input,
                               "external path binding has unknown or missing fields"});
@@ -3095,19 +3078,19 @@ void set_field(lua_State* state, int table, const char* name, const std::string&
 }
 
 void set_field(lua_State* state, int table, const char* name, bool value) {
-    table = absolute_stack_index(state, table);
+    table = absolute_lua_index(state, table);
     lua_pushboolean(state, value ? 1 : 0);
     lua_setfield(state, table, name);
 }
 
 void set_field(lua_State* state, int table, const char* name, double value) {
-    table = absolute_stack_index(state, table);
+    table = absolute_lua_index(state, table);
     lua_pushnumber(state, value);
     lua_setfield(state, table, name);
 }
 
 void set_field(lua_State* state, int table, const char* name, std::int64_t value) {
-    table = absolute_stack_index(state, table);
+    table = absolute_lua_index(state, table);
     lua_pushinteger(state, static_cast<lua_Integer>(value));
     lua_setfield(state, table, name);
 }
@@ -3124,26 +3107,26 @@ void set_field(lua_State* state, int table, const char* name,
         push_string_field(state, table, name, *value);
         return;
     }
-    table = absolute_stack_index(state, table);
+    table = absolute_lua_index(state, table);
     lua_pushnil(state);
     lua_setfield(state, table, name);
 }
 
 void set_field(lua_State* state, int table, const char* name, const producer::LiteralValue& value) {
-    table = absolute_stack_index(state, table);
+    table = absolute_lua_index(state, table);
     push_literal_value(state, value);
     lua_setfield(state, table, name);
 }
 
 void set_field(lua_State* state, int table, const char* name,
                const std::vector<std::uint32_t>& value) {
-    table = absolute_stack_index(state, table);
+    table = absolute_lua_index(state, table);
     push_id_sequence(state, value);
     lua_setfield(state, table, name);
 }
 
 void push_string_field(lua_State* state, int table, const char* name, const std::string& value) {
-    table = absolute_stack_index(state, table);
+    table = absolute_lua_index(state, table);
     lua_pushlstring(state, value.data(), value.size());
     lua_setfield(state, table, name);
 }

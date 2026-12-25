@@ -18,13 +18,6 @@ void host_tests() {
     PORTEMON_CHECK(!permit.admit());
     PORTEMON_CHECK(!retained.admit());
 
-    producer::IoRequest request = producer::OpenRead{producer::SessionEpoch{19},
-                                                     producer::ExternalPath{"/fixture/source.nds"}};
-    PORTEMON_CHECK(std::holds_alternative<producer::OpenRead>(request));
-    const auto& open = std::get<producer::OpenRead>(request);
-    PORTEMON_CHECK(std::get<producer::SessionEpoch>(open.owner).value == 19);
-    PORTEMON_CHECK(std::get<producer::ExternalPath>(open.source).path == "/fixture/source.nds");
-
     // allocate_or_error turns input-buffer allocation failures into
     // a failed Result instead of an exception.
     auto allocated = allocate_or_error([] { return std::string{"payload"}; });

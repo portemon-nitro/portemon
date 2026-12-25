@@ -40,21 +40,12 @@ void lua_order_and_escaping() {
     if (!encoded)
         return;
     const std::string& source = encoded.value();
-    const auto number_key = source.find("[2] = true");
-    const auto alpha_key = source.find("alpha = 1.5");
-    const auto reserved_key = source.find("[\"end\"] = \"line\\n\"");
-    // Control bytes are octal-escaped; high bytes pass through raw.
-    const std::string z_fragment = std::string("z = \"\\000") + static_cast<char>(0xff) + "\"";
-    const auto z_key = source.find(z_fragment);
-    PORTEMON_CHECK(number_key != std::string::npos);
-    PORTEMON_CHECK(alpha_key != std::string::npos);
-    PORTEMON_CHECK(reserved_key != std::string::npos);
-    PORTEMON_CHECK(z_key != std::string::npos);
-    PORTEMON_CHECK(number_key < alpha_key);
-    PORTEMON_CHECK(alpha_key < reserved_key);
-    PORTEMON_CHECK(reserved_key < z_key);
-    PORTEMON_CHECK(source.starts_with("return {\n"));
-    PORTEMON_CHECK(source.ends_with('\n'));
+    // Whole-string compare: canonical key order (numbers, then strings),
+    // reserved words bracketed, control bytes octal-escaped, high bytes raw.
+    const std::string expected = std::string("return {\n  [2] = true,\n  alpha = 1.5,\n"
+                                             "  [\"end\"] = \"line\\n\",\n  z = \"\\000") +
+                                 static_cast<char>(0xff) + "\",\n}\n";
+    PORTEMON_CHECK(source == expected);
 }
 
 void lua_large_table_and_invalid_number() {
