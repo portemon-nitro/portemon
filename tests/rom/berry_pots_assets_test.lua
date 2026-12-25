@@ -421,7 +421,9 @@ function T.compiled_art_matches_the_source_rasters_clips_text_and_inks(romFs, ve
     Assert.isNil(ripeBytes[bytes], versionId .. " " .. key .. " ripe art is distinct from every earlier berry")
     ripeBytes[bytes] = key
   end
-  for _, ordinal in ipairs({ 0, 32, 63 }) do
+  -- Every berry's pixels are witnessed, not a sample: a char/palette
+  -- member transposition for any ordinal must fail here.
+  for ordinal = 0, 63 do
     local key = assert(ItemSources.itemKeys[149 + ordinal])
     local charData = decodeMember(archive, 76 + ordinal, "decodeChar", versionId .. " witness plant char " .. ordinal)
     local palData = decodeMember(archive, 12 + ordinal, "decodePalette", versionId .. " witness plant palette " .. ordinal)
@@ -478,7 +480,9 @@ function T.compiled_art_matches_the_source_rasters_clips_text_and_inks(romFs, ve
   local function tileAt(tileId)
     return zeroBased and tiles[tileId] or tiles[tileId + 1]
   end
-  for _, tileId in ipairs({ 0, 3, 6, 9, 12, 15, 24 }) do
+  -- Every source tile is witnessed in order, including the
+  -- separator-below-selected group and the last corner tile.
+  for tileId = 0, 26 do
     assertFragmentPixels(
       bundle,
       assert(tileAt(tileId), versionId .. " list tile " .. tileId .. " resolves"),

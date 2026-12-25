@@ -585,6 +585,86 @@ function T.tests.the_items_excursion_refuses_ineligible_and_applies_mulch()
   screen:dispose()
 end
 
+-- The forwarded excursion status keeps the Bag page indicator: the
+-- parent's berry_pots discriminator must not overwrite the child's
+-- page table, or the Bag renderer concatenates nil page fields.
+function T.tests.the_excursion_status_keeps_the_bag_page_indicator()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Assert.isTrue(Drive.isBagChild(screen), "plant opens the Berries excursion")
+  local status = screen:status()
+  Assert.equal(type(status.page), "table", "the flattened excursion status keeps the Bag page table")
+  Assert.equal(type(status.page.current), "number", "the excursion page indicator carries its current page")
+  Assert.equal(type(status.page.count), "number", "the excursion page indicator carries its page count")
+  Assert.equal(status.page.current .. "/" .. status.page.count, "1/1", "the page indicator prints like the Bag renderer")
+  local child = Drive.bagChildOf(screen)
+  Assert.deepEqual(status.page, child.page, "the flattened page is the child's own page table")
+  screen:dispose()
+end
+
+-- Dispatching the plant/fertilize row destroys the context menu before
+-- the exit fade, as retail destroys its list-menu buttons: no menu
+-- lingers over the fade toward the Bag.
+function T.tests.the_context_menu_clears_before_the_bag_exit_fade()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), { "fertilize", "plant", "exit" }, "the empty pot offers plant")
+  Drive.navigate(screen, "down")
+  Drive.pressConfirm(screen)
+  Drive.waitFor(screen, function()
+    return Drive.phaseOf(screen) == "leaving"
+  end, "the exit fade toward the Bag", 40)
+  Assert.deepEqual(Drive.menuRowsOf(screen), {}, "the menu is gone once the exit fade begins")
+  screen:dispose()
+end
+
+-- A Bag child that throws mid-excursion fails the parent screen: the
+-- forwarded status must surface the preparation error (and read
+-- closed) instead of masking it behind the child's live status.
+function T.tests.a_bag_child_failure_surfaces_in_the_parent_status()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Assert.isTrue(Drive.isBagChild(screen), "plant opens the Berries excursion")
+  local childObject = screen._bagChild
+  Assert.notNil(childObject, "the excursion owns its Bag child object")
+  childObject.updateFixed = function()
+    error("bag child exploded", 0)
+  end
+  screen:updateFixed({})
+  Assert.notNil(Drive.preparationErrorOf(screen), "the parent status surfaces the child failure")
+  Assert.isFalse(screen:status().open, "the failed parent status reads closed")
+  screen:dispose()
+end
+
+-- The selection cursor resumes its clip during the first watering
+-- dwell: retail re-activates the cursor sprite when the pour starts.
+function T.tests.the_cursor_resumes_through_the_first_watering_dwell()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = growingPot(world, { stage = 1, moisture = 10 }) })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "water")
+  Drive.waitFor(screen, function()
+    return world.pots:pot(0).moisture == 100
+  end, "the first dwell tick waters the selected pot", 40)
+  local before = Drive.viewOf(screen:status()).cursorElapsed
+  Assert.equal(type(before), "number", "the view publishes the cursor clock")
+  for _ = 1, 3 do
+    screen:updateFixed({})
+  end
+  local after = Drive.viewOf(screen:status()).cursorElapsed
+  Assert.isTrue(after > before, "the cursor clock advances through the pour dwell")
+  screen:dispose()
+end
+
 -- Cancellation paths and private cursors: leaving the Items excursion
 -- and the Berries excursion by B consumes nothing and keeps each
 -- pocket's cursor for the next visit within the same open, while a

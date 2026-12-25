@@ -305,14 +305,14 @@ function T.phone_world_reads_kurt_orders_through_the_apricorn_service()
     playerData = { profile = { money = 3000 } },
     martService = {
       pendingKurt = function()
-        return { apricornKey = "WHITE_APRICORN", quantity = 3 }
+        return { apricornKey = "WHT_APRICORN", quantity = 3 }
       end,
     },
   }
   local context = PhoneWorldContext.new({ state = {}, runtime = runtime, flags = phoneFlags() })
   local pending = context:read("kurt.pending")
   Assert.equal(pending.quantity, 3, "the pending order carries its handed count")
-  Assert.equal(pending.apricorn, "WHITE_APRICORN", "the pending order carries its apricorn identity")
+  Assert.equal(pending.apricorn, "WHT_APRICORN", "the pending order carries its apricorn identity")
   local empty = PhoneWorldContext.new({
     state = {},
     runtime = {

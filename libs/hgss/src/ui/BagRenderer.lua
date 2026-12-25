@@ -1744,6 +1744,10 @@ function BagRenderer:_drawInteractive(presentation, icons, content, palettes)
   -- overlaps item content.
   self:_drawChromeFocus(presentation)
   local page = assert(presentation.page, "the bag presentation derives its page")
+  assert(
+    type(page.current) == "number" and type(page.count) == "number",
+    "the bag presentation derives its numeric page indicator"
+  )
   if layers.page then
     setColor(graphics, WHITE)
     self:_drawCenteredWithPalette(page.current .. "/" .. page.count, interactive.pageIndicator.rect, palettes.count)

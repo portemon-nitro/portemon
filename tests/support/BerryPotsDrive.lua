@@ -1123,7 +1123,14 @@ function Drive.confirmContextRow(screen, label)
   end
   Drive.pressConfirm(screen)
   for tick = 1, 40 do
-    if #Drive.menuRowsOf(screen) == 0 or Drive.isBagChild(screen) then
+    -- The rows clear at dispatch. An excursion then spends the exit
+    -- fade in the leaving phase before its Bag child opens, while a
+    -- stock refusal lands in its message wait: observable dispatch
+    -- is the cleared menu outside the leaving fade, or the child.
+    if Drive.isBagChild(screen) then
+      return tick
+    end
+    if #Drive.menuRowsOf(screen) == 0 and Drive.phaseOf(screen) ~= "leaving" then
       return tick
     end
     screen:updateFixed({})
@@ -1382,6 +1389,9 @@ function Drive.applicationOpen(runtime)
   if type(application) ~= "table" then
     return false
   end
+  if application.planterPage == "berry_pots" then
+    return true
+  end
   local page = application.page
   if type(page) == "string" then
     return page == "berry_pots"
@@ -1420,7 +1430,10 @@ function Drive.childStatusOf(game)
   local status = Drive.applicationStatusOf(game.runtime)
   Assert.notNil(status, "the planter application owns the host")
   local application = assert(status.application, "the planter application publishes its status")
-  if type(application.child) == "table" and application.page == "berry_pots" then
+  if
+    type(application.child) == "table"
+    and (application.page == "berry_pots" or application.planterPage == "berry_pots")
+  then
     return application.child
   end
   return application

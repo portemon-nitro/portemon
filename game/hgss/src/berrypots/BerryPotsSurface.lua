@@ -649,7 +649,16 @@ function Renderer:drawPair(graphics, status, plan)
         if icons ~= nil then
           for _, flight in ipairs(view.flights or {}) do
             if flight.berryKey ~= nil then
-              graphics.draw(icons:image(), icons:quadFor(flight.berryKey), flight.x, flight.y)
+              -- The retail icon sprite's cell origin is its center:
+              -- the flight anchor is the sprite position, so the
+              -- raster draws half a cell up-left of it.
+              local size = icons:dimensions(flight.berryKey)
+              graphics.draw(
+                icons:image(),
+                icons:quadFor(flight.berryKey),
+                flight.x - size.width / 2,
+                flight.y - size.height / 2
+              )
             end
           end
         end

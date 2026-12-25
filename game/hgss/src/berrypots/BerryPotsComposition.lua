@@ -164,10 +164,7 @@ function BerryPotsComposition.open(runtime, request)
   end)
   if not okScreen then
     local okRelease, releaseFailure = pcall(lease.release, lease)
-    if not okRelease then
-      error(tostring(screen) .. "; lease release failed: " .. tostring(releaseFailure), 0)
-    end
-    if releaseFailure ~= nil then
+    if not okRelease or releaseFailure ~= nil then
       error(tostring(screen) .. "; lease release failed: " .. tostring(releaseFailure), 0)
     end
     error(screen, 0)

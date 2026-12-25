@@ -3297,9 +3297,9 @@ local function dynamicFamilyCases()
     -- ball and count.
     familyCase("kurt handed order", "kurt", {
       facts = { kurtFlag127 = false, kurtMaking = false },
-      worldExtra = kurt({ quantity = 3, apricorn = "WHITE_APRICORN" }),
+      worldExtra = kurt({ quantity = 3, apricorn = "BLK_APRICORN" }),
       expect = { 2, 3 },
-      entryOpts = { { index = 2, fields = { ballItem = "FAST_BALL", kurtCount = 3 } } },
+      entryOpts = { { index = 2, fields = { ballItem = "HEAVY_BALL", kurtCount = 3 } } },
     }),
     familyCase("kurt making order", "kurt", {
       seed = 777,
