@@ -3458,7 +3458,7 @@ local function drawDoublesDetail(graphics, text, assets, sections, view, players
           drawBarTiles(graphics, assets, art, anchor, cell.objs, componentBase, patches, flash)
         end
         local caught = nil
-        if view.battleKind == "wild" and battler.side == 2 then
+        if (view.battleKind == "wild" or view.battleKind == "bug-contest") and battler.side == 2 then
           caught = battler.caught
         end
         local iconPatches =
@@ -3568,7 +3568,7 @@ local function drawSingleHud(graphics, text, assets, view, battler, artKey, anch
   -- patches below, so they ride the same staged component base.
   drawBarTiles(graphics, assets, artKey, anchor, objects, componentBase, healthPatches, flash)
   local caught = nil
-  if not playerBox and view.battleKind == "wild" then
+  if not playerBox and (view.battleKind == "wild" or view.battleKind == "bug-contest") then
     caught = battler.caught
   end
   drawBarTiles(

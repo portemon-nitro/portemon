@@ -446,6 +446,11 @@ function T.compiled_presentation_closes_every_role_with_source_geometry(romFs, v
     assertColor(entry.foreground, indices[1], "foreground")
     assertColor(entry.shadow, indices[2], "shadow")
     assertColor(entry.background, indices[3], "background")
+    if indices[3] == 0 then
+      Assert.equal(entry.background.a, 0, versionId .. " " .. role .. " background is transparent ink")
+    else
+      Assert.isNil(entry.background.a, versionId .. " " .. role .. " background stays opaque")
+    end
   end
   -- Glyphs bake through the independently decoded panel ink, never the
   -- manifest's own panel role.

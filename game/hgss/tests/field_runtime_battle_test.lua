@@ -3990,6 +3990,7 @@ end
 local function presentedContestLaunch(decision, resultWord, session, overrides)
   overrides = overrides or {}
   local healed = 0
+  local followerResets = 0
   local dispatches = {}
   local warps = {}
   local transitions = {}
@@ -4061,6 +4062,19 @@ local function presentedContestLaunch(decision, resultWord, session, overrides)
       end,
       dynamicWarp = function()
         return warps[#warps]
+      end,
+    },
+    -- The park's structural origin: the retail judging tile (46, 50)
+    -- is a field coordinate, so the staged record carries its local
+    -- tile inside the destination origin.
+    mapLoader = {
+      mapPlacement = function()
+        return { id = 96, originX = 32, originZ = 32 }
+      end,
+    },
+    followingMon = {
+      resetMovement = function()
+        followerResets = followerResets + 1
       end,
     },
     session = {
@@ -4152,6 +4166,9 @@ local function presentedContestLaunch(decision, resultWord, session, overrides)
     coveredStarts = function()
       return coveredStarts
     end,
+    followerResets = function()
+      return followerResets
+    end,
     ordinaryStarts = function()
       return ordinaryStarts
     end,
@@ -4165,8 +4182,8 @@ local function contestWarpStaged(fixture)
   for _, record in ipairs(fixture.warps) do
     if
       record.map == "MAP_NATIONAL_PARK"
-      and record.fieldX == 46
-      and record.fieldZ == 50
+      and record.fieldX == 14
+      and record.fieldZ == 18
       and record.direction == "north"
     then
       return true
@@ -4229,6 +4246,7 @@ function T.contest_catch_holds_the_launch_in_choice_until_the_stamped_completion
     "the matching completion resolves the candidate exactly once"
   )
   Assert.isTrue(fixture.launch.phase ~= "contest_choice", "the resolved choice leaves the choice phase")
+  Assert.equal(fixture.followerResets(), 1, "returning to the hunt field resets the follower movement once")
 
   pcall(function()
     return coordinator:completeContestChoice(fixture.launchId, {

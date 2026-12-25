@@ -6,6 +6,7 @@
 -- derive once from the borrowed mon derivation; the request snapshot
 -- is never mutated and no keeper is ever defaulted.
 
+local TextSpeedPolicy = require("libs.hgss.src.ui.TextSpeedPolicy")
 local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 
 ---@class BugContestSwapController
@@ -43,11 +44,12 @@ local YES_PREVIOUS_TARGET_Y = 242
 local NO_NEW_TARGET_Y = -50
 local NO_PREVIOUS_TARGET_Y = 72
 
--- Text printer pacing by the user's text speed option: the native
--- frame delays between glyphs (options text speeds 8/4/1), with no
--- settle tail. The acknowledgement and prompt gates read only
--- completion, never intermediate counts.
-local TICKS_PER_GLYPH = { slow = 8, mid = 4, fast = 1 }
+-- Text printer pacing by the user's text speed option through the
+-- shared policy: the native frame delays between glyphs (slow 8,
+-- mid 4, fast 1; the project-only fastest stop reveals its
+-- two-glyph budget per tick), with no settle tail. The
+-- acknowledgement and prompt gates read only completion, never
+-- intermediate counts.
 -- Ticks the latched Yes/No button blinks before the scroll starts
 -- (the native confirm-selection timer).
 local CHOICE_DWELL_TICKS = 8
@@ -144,6 +146,9 @@ function BugContestSwapController.new(opts)
     "the choice request carries at most one previous catch"
   )
   assert(type(opts.deriveMon) == "function", "the catch comparison borrows its mon derivation")
+  -- The borrowed text speed resolves through the shared policy at
+  -- admission: a malformed saved value faults here, never mid-print.
+  TextSpeedPolicy.forSpeed((opts.options or {}).textSpeed or "mid")
   local panels = {}
   local mode
   if request.previous == nil then
@@ -187,16 +192,19 @@ function BugContestSwapController:bindMessages(messages)
   self._messages = messages
 end
 
----@return integer ticksPerGlyph
-function BugContestSwapController:_ticksPerGlyph()
-  local speed = self._options.textSpeed
-  return TICKS_PER_GLYPH[speed] or 4
+-- The printer cadence for the borrowed options: ticks between
+-- glyph batches plus the glyph budget each batch reveals. Fastest
+-- carries a zero inter-glyph delay, so its batch lands every tick.
+---@return integer ticksPerGlyph, integer glyphsPerTick
+function BugContestSwapController:_printerCadence()
+  local policy = TextSpeedPolicy.forSpeed(self._options.textSpeed or "mid")
+  return math.max(1, policy.interGlyphDelay), policy.glyphBudget
 end
 
 ---@param messageId integer
 ---@return integer total printer ticks
 function BugContestSwapController:_printerTotalFor(messageId)
-  local perGlyph = self:_ticksPerGlyph()
+  local perGlyph, glyphsPerTick = self:_printerCadence()
   local glyphs = 0
   local messages = self._messages
   local tokens = type(messages) == "table" and messages[messageId] or nil
@@ -218,16 +226,16 @@ function BugContestSwapController:_printerTotalFor(messageId)
       end
     end
   end
-  return glyphs * perGlyph
+  return math.ceil(glyphs / glyphsPerTick) * perGlyph
 end
 
 -- One speedup press zeroes the current glyph delay: the printer
 -- advances to the next glyph boundary and no further. Held presses
 -- repeat this once per tick, cascading one glyph per tick.
 function BugContestSwapController:_advanceOneGlyph()
-  local perGlyph = self:_ticksPerGlyph()
-  local revealed = math.floor(self._printerTicks / perGlyph)
-  local nextBoundary = (revealed + 1) * perGlyph
+  local perGlyph, glyphsPerTick = self:_printerCadence()
+  local revealed = math.floor(self._printerTicks / perGlyph) * glyphsPerTick
+  local nextBoundary = math.ceil((revealed + 1) / glyphsPerTick) * perGlyph
   if nextBoundary > self._printerTicks then
     self._printerTicks = math.min(self._printerTotal, nextBoundary)
   end
@@ -518,7 +526,8 @@ function BugContestSwapController:view()
   end
   local revealed = nil
   if self._printing then
-    revealed = math.floor(self._printerTicks / self:_ticksPerGlyph())
+    local perGlyph, glyphsPerTick = self:_printerCadence()
+    revealed = math.floor(self._printerTicks / perGlyph) * glyphsPerTick
   end
   return {
     phase = self._phase,

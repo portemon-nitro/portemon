@@ -774,11 +774,17 @@ end
 function FieldBattleCoordinator:_stageContestJudgingWarp(_)
   local runtime = fieldRuntime(self)
   local travel = assert(runtime.fieldTravel, "the contest judging warp requires the travel owner")
+  -- The retail judging destination (field_misc_events.c
+  -- BugContest_WarpToJudging) names field tile (46, 50); the saved
+  -- dynamic-warp record carries the destination map's local tile, so
+  -- the destination origin converts between the two domains.
+  local loader = assert(runtime.mapLoader, "the contest judging warp requires the map loader")
+  local placement = loader:mapPlacement("MAP_NATIONAL_PARK")
   travel:setDynamicWarp({
     map = "MAP_NATIONAL_PARK",
     warpId = -1,
-    fieldX = 46,
-    fieldZ = 50,
+    fieldX = 46 - placement.originX,
+    fieldZ = 50 - placement.originZ,
     direction = "north",
   })
   local session = assert(runtime.session, "the contest judging warp requires the field session")
@@ -997,6 +1003,15 @@ function FieldBattleCoordinator:completeContestChoice(launchId, result)
     self:_stageContestJudgingWarp(launch)
     launch.phase = "contest_warp"
   else
+    -- The choice held the field absent under cover while the follower
+    -- stayed frozen mid-trail; returning to the hunt field resets its
+    -- movement (retail FollowMonResetMovement) so no stale trail
+    -- obligation resumes against the restored field.
+    local runtime = fieldRuntime(self)
+    local followingMon = runtime.followingMon
+    if type(followingMon) == "table" and type(followingMon.resetMovement) == "function" then
+      followingMon:resetMovement()
+    end
     if overworld ~= nil and overworld:phase() == "absent" then
       overworld:requestRestore()
     end

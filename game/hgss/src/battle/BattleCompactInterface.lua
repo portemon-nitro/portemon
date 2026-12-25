@@ -2294,7 +2294,7 @@ local function drawCompactHud(resources, view, content)
       sections.enemy,
       view,
       1,
-      view.battleKind == "wild"
+      view.battleKind == "wild" or view.battleKind == "bug-contest"
     )
     drawHudSide(
       graphics,

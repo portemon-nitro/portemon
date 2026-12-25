@@ -3274,6 +3274,9 @@ function T.native_health_box_icons_follow_side_and_encounter_visibility()
 
   local trainerFoeTiles = sourceTiles("hud:enemy", "trainer")
   Assert.isFalse(trainerFoeTiles[187], "trainer battles suppress the native caught marker")
+
+  local contestFoeTiles = sourceTiles("hud:enemy", "bug-contest")
+  Assert.isTrue(contestFoeTiles[187], "contest battles display the native caught marker")
   for _, tile in ipairs({ 181, 182, 183, 190, 191, 202, 203 }) do
     Assert.isTrue(trainerFoeTiles[tile], "trainer enemy keeps visible status/gender tile " .. tostring(tile))
   end
@@ -5237,6 +5240,7 @@ function T.doubled_enemy_caught_markers_follow_wild_and_trainer_visibility()
   end
   Assert.isTrue(hasCaughtMark(wild), "double wild foes display the native caught marker")
   Assert.isFalse(hasCaughtMark(trainer), "double trainer foes suppress the native caught marker")
+  Assert.isTrue(hasCaughtMark(drawnFor("bug-contest")), "contest foes display the native caught marker")
 end
 
 -- Multi-actor decisions name the acting battler above the interaction

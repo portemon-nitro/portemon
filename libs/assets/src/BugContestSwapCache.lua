@@ -134,7 +134,10 @@ end
 
 local IMAGE_KEYS = { path = true, width = true, height = true, origin = true }
 local FRAME_KEYS = { path = true, width = true, height = true, origin = true, duration = true }
-local COLOR_KEYS = { r = true, g = true, b = true }
+-- Palette colors carry their source RGB; the optional alpha byte is
+-- the runtime ink class (0 lowers a slot to transparent ink, as the
+-- panel roles' hardware-transparent background slot requires).
+local COLOR_KEYS = { r = true, g = true, b = true, a = true }
 
 -- The canonical compiler path for one image role: roles are closed,
 -- so a record naming another role's path (a same-size swap) fails
@@ -225,6 +228,11 @@ local function isColor(color)
   for _, component in ipairs({ "r", "g", "b" }) do
     local value = entry[component]
     if type(value) ~= "number" or value % 1 ~= 0 or value < 0 or value > 255 then
+      return false
+    end
+  end
+  if entry.a ~= nil then
+    if type(entry.a) ~= "number" or entry.a % 1 ~= 0 or entry.a ~= 0 then
       return false
     end
   end

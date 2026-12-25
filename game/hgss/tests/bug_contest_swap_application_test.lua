@@ -146,7 +146,7 @@ local function syntheticManifest()
   local cursor = sequenceRecord(2)
   local ink = { r = 1, g = 2, b = 3 }
   return {
-    schema = "g4-bug-contest-swap-v2",
+    schema = "g4-bug-contest-swap-v3",
     versionId = "heartgold",
     screens = { main = imageRecord(1, 256, 192), sub = imageRecord(2, 256, 192) },
     backgrounds = { main = imageRecord(1, 256, 192), sub = imageRecord(2, 256, 192) },
@@ -1440,6 +1440,29 @@ function T.tests.printer_pace_speedup_priority_and_confirm_dwell_follow_the_sour
   Assert.equal(controller:phase(), "choose", "the dwell lasts its full eight ticks")
   controller:updateFixed({})
   Assert.equal(controller:phase(), "scrolling", "the scroll begins when the dwell completes")
+end
+
+-- The project-only fastest stop resolves through the shared text
+-- policy: its two-glyph budget reveals two glyphs per tick instead
+-- of falling back to the mid pace.
+function T.tests.printer_fastest_reveals_two_glyphs_per_tick()
+  local controller = directController({ name = "PREV", level = 8, hp = 20, maxHp = 20 }, "fastest")
+  local tokens = {}
+  for _ = 1, 10 do
+    tokens[#tokens + 1] = { kind = "glyph" }
+  end
+  tokens[#tokens + 1] = { kind = "eos" }
+  controller:bindMessages({ [1] = tokens })
+  local printing = tickControllerUntil(controller, "the compare message prints", function(view)
+    return view.phase == "choose" and view.printerWaiting == true
+  end)
+  Assert.equal(printing.revealedGlyphs, 0, "printing starts before the first tick")
+  controller:updateFixed({})
+  Assert.equal(controller:view().revealedGlyphs, 2, "fastest reveals its two-glyph budget in one tick")
+  for _ = 1, 4 do
+    controller:updateFixed({})
+  end
+  Assert.isTrue(controller:view().prompt ~= nil, "ten glyphs finish printing in five fastest ticks")
 end
 
 return T
