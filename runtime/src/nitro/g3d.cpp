@@ -3,6 +3,7 @@
 
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/reader.hpp"
+#include "runtime/src/producer/map/terrain_conformer.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -1972,11 +1973,10 @@ Result<EncodedTextureBank> encode_texture_bank(std::string_view texture_name,
         EncodedTextureBank{std::move(bytes), codec::sha1_hex(identity_bytes)});
 }
 
-Result<std::vector<std::byte>>
-compile_static_model_bank(std::span<const ShapeReference> shapes,
-                          std::span<const EvaluatedDraw> draws,
-                          std::span<const MaterialRecord> materials,
-                          std::span<const std::optional<DecodedTexture>> textures) {
+Result<std::vector<std::byte>> compile_static_model_bank(
+    std::span<const ShapeReference> shapes, std::span<const EvaluatedDraw> draws,
+    std::span<const MaterialRecord> materials,
+    std::span<const std::optional<DecodedTexture>> textures, bool conform_terrain) {
     struct BankDraw final {
         std::vector<std::byte> vertices;
         std::vector<std::byte> indices;
@@ -2011,9 +2011,15 @@ compile_static_model_bank(std::span<const ShapeReference> shapes,
         std::array<std::uint8_t, 4> color;
         std::uint8_t source;
     };
+    struct TransformedDraw final {
+        gx::Geometry geometry;
+        bool terrain_eligible;
+    };
     std::optional<ColorState> carried_color;
     std::vector<BankDraw> bank_draws;
     bank_draws.reserve(draws.size());
+    std::vector<TransformedDraw> transformed_draws;
+    transformed_draws.reserve(draws.size());
     for (const EvaluatedDraw& draw : draws) {
         const auto shape =
             std::find_if(shapes.begin(), shapes.end(), [&](const ShapeReference& candidate) {
@@ -2049,22 +2055,9 @@ compile_static_model_bank(std::span<const ShapeReference> shapes,
             vertex_count > std::numeric_limits<std::uint32_t>::max() ||
             index_count > std::numeric_limits<std::uint32_t>::max())
             return fail("NATIVE_GX_DRAW_GEOMETRY_INVALID");
-        BankDraw packed{
-            {},
-            {},
-            static_cast<std::uint32_t>(vertex_count),
-            static_cast<std::uint32_t>(index_count),
-            vertex_count <= 65535U ? 2U : 4U,
-            {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
-             std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
-             std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 0,
-             0, 0},
-            0,
-            0};
-        packed.vertices.reserve(vertex_count * 13U * 4U);
-        const auto emit_float = [&](float value) {
-            append_u32(packed.vertices, std::bit_cast<std::uint32_t>(value));
-        };
+        gx::Geometry geometry;
+        geometry.vertices.reserve(vertex_count);
+        geometry.indices.assign(shape->geometry.indices.begin(), shape->geometry.indices.end());
         for (const gx::Vertex& source_vertex : shape->geometry.vertices) {
             ColorState state{source_vertex.color, source_vertex.color_source};
             if (source_vertex.color_source_explicit)
@@ -2103,20 +2096,67 @@ compile_static_model_bank(std::span<const ShapeReference> shapes,
             const float u = source_vertex.texture_coordinate[0] / (texture ? texture->width : 1.0F);
             const float v =
                 source_vertex.texture_coordinate[1] / (texture ? texture->height : 1.0F);
-            for (const float value :
-                 {x, y, z, u, v, nx, ny, nz, static_cast<float>(state.color[0]) / 255.0F,
-                  static_cast<float>(state.color[1]) / 255.0F,
-                  static_cast<float>(state.color[2]) / 255.0F,
-                  static_cast<float>(state.color[3]) / 255.0F, static_cast<float>(state.source)})
-                emit_float(value);
-            packed.bounds[0] = std::min(packed.bounds[0], static_cast<double>(x));
-            packed.bounds[1] = std::max(packed.bounds[1], static_cast<double>(x));
-            packed.bounds[2] = std::min(packed.bounds[2], static_cast<double>(y));
-            packed.bounds[3] = std::max(packed.bounds[3], static_cast<double>(y));
-            packed.bounds[4] = std::min(packed.bounds[4], static_cast<double>(z));
-            packed.bounds[5] = std::max(packed.bounds[5], static_cast<double>(z));
+            geometry.vertices.push_back(
+                gx::Vertex{{x, y, z}, {u, v}, {nx, ny, nz}, state.color, state.source, true});
         }
-        for (const std::uint32_t index : shape->geometry.indices) {
+        for (const std::uint32_t index : geometry.indices) {
+            if (index >= vertex_count)
+                return fail("NATIVE_GX_INDEX_OUT_OF_RANGE");
+        }
+        const std::uint32_t polygon_attr =
+            material->polygon_attribute_raw & material->polygon_attribute_mask;
+        const bool terrain_eligible = conform_terrain && ((polygon_attr >> 6U) & 3U) != 0U &&
+                                      ((polygon_attr >> 16U) & 31U) != 0U;
+        transformed_draws.push_back(TransformedDraw{std::move(geometry), terrain_eligible});
+    }
+    if (conform_terrain) {
+        std::vector<gx::Geometry*> eligible;
+        for (TransformedDraw& draw : transformed_draws)
+            if (draw.terrain_eligible)
+                eligible.push_back(&draw.geometry);
+        if (eligible.size() > 1) {
+            auto conformed = producer::map::conform_terrain_boundaries(eligible);
+            if (!conformed)
+                return fail(conformed.error().context);
+        }
+    }
+    for (const TransformedDraw& draw : transformed_draws) {
+        const gx::Geometry& geometry = draw.geometry;
+        const std::size_t vertex_count = geometry.vertices.size();
+        BankDraw packed{
+            {},
+            {},
+            static_cast<std::uint32_t>(vertex_count),
+            static_cast<std::uint32_t>(geometry.indices.size()),
+            vertex_count <= 65535U ? 2U : 4U,
+            {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 0,
+             0, 0},
+            0,
+            0};
+        packed.vertices.reserve(vertex_count * 13U * 4U);
+        for (const gx::Vertex& vertex : geometry.vertices) {
+            const auto emit_float = [&packed, &append_u32](float value) {
+                append_u32(packed.vertices, std::bit_cast<std::uint32_t>(value));
+            };
+            for (const float value :
+                 {vertex.position[0], vertex.position[1], vertex.position[2],
+                  vertex.texture_coordinate[0], vertex.texture_coordinate[1], vertex.normal[0],
+                  vertex.normal[1], vertex.normal[2], static_cast<float>(vertex.color[0]) / 255.0F,
+                  static_cast<float>(vertex.color[1]) / 255.0F,
+                  static_cast<float>(vertex.color[2]) / 255.0F,
+                  static_cast<float>(vertex.color[3]) / 255.0F,
+                  static_cast<float>(vertex.color_source)})
+                emit_float(value);
+            packed.bounds[0] = std::min(packed.bounds[0], static_cast<double>(vertex.position[0]));
+            packed.bounds[1] = std::max(packed.bounds[1], static_cast<double>(vertex.position[0]));
+            packed.bounds[2] = std::min(packed.bounds[2], static_cast<double>(vertex.position[1]));
+            packed.bounds[3] = std::max(packed.bounds[3], static_cast<double>(vertex.position[1]));
+            packed.bounds[4] = std::min(packed.bounds[4], static_cast<double>(vertex.position[2]));
+            packed.bounds[5] = std::max(packed.bounds[5], static_cast<double>(vertex.position[2]));
+        }
+        for (const std::uint32_t index : geometry.indices) {
             if (index >= vertex_count)
                 return fail("NATIVE_GX_INDEX_OUT_OF_RANGE");
             if (packed.index_width == 2U)

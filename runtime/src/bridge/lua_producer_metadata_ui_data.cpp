@@ -247,5 +247,73 @@ void push_source_facts_metadata(lua_State* state, const producer::SourceFactsRes
     lua_setfield(state, result, "facts");
     return;
 }
+void push_follower_model_textures_metadata(lua_State* state,
+                                           const producer::FollowerModelTexturesResult& textures) {
+    const auto push_sequence =
+        [&state](const producer::FollowerModelTextureSequenceResult& sequence) {
+            lua_createtable(state, 0, 3);
+            const int sequence_table = lua_gettop(state);
+            push_string_field(state, sequence_table, "playMode", sequence.play_mode);
+            lua_pushinteger(state, static_cast<lua_Integer>(sequence.loop_start_frame_idx));
+            lua_setfield(state, sequence_table, "loopStartFrameIdx");
+            lua_createtable(state, lua_array_length(sequence.frames.size()), 0);
+            for (std::size_t index = 0; index < sequence.frames.size(); ++index) {
+                const auto& frame = sequence.frames[index];
+                lua_createtable(state, 0, 8);
+                push_string_field(state, -1, "path", frame.path);
+                lua_pushinteger(state, static_cast<lua_Integer>(frame.width));
+                lua_setfield(state, -2, "width");
+                lua_pushinteger(state, static_cast<lua_Integer>(frame.height));
+                lua_setfield(state, -2, "height");
+                lua_pushinteger(state, static_cast<lua_Integer>(frame.origin_x));
+                lua_setfield(state, -2, "originX");
+                lua_pushinteger(state, static_cast<lua_Integer>(frame.origin_y));
+                lua_setfield(state, -2, "originY");
+                lua_pushinteger(state, static_cast<lua_Integer>(frame.duration));
+                lua_setfield(state, -2, "duration");
+                lua_pushboolean(state, frame.empty_cell ? 1 : 0);
+                lua_setfield(state, -2, "emptyCell");
+                push_string_field(state, -1, "bytesSha1", frame.bytes_sha1);
+                lua_rawseti(state, -2, lua_array_index(index));
+            }
+            lua_setfield(state, sequence_table, "frames");
+        };
+    const auto push_sequences =
+        [&state, &push_sequence](
+            const std::vector<producer::FollowerModelTextureSequenceResult>& sequences) {
+            lua_createtable(state, lua_array_length(sequences.size()), 0);
+            for (std::size_t index = 0; index < sequences.size(); ++index) {
+                push_sequence(sequences[index]);
+                lua_rawseti(state, -2, lua_array_index(index));
+            }
+        };
+    lua_createtable(state, 0, 1);
+    const int result = lua_gettop(state);
+    lua_createtable(state, lua_array_length(textures.entries.size()), 0);
+    for (std::size_t index = 0; index < textures.entries.size(); ++index) {
+        const auto& entry = textures.entries[index];
+        lua_createtable(state, 0, 9);
+        const int entry_table = lua_gettop(state);
+        push_string_field(state, entry_table, "key", entry.key);
+        lua_pushinteger(state, static_cast<lua_Integer>(entry.species));
+        lua_setfield(state, entry_table, "species");
+        lua_pushinteger(state, static_cast<lua_Integer>(entry.form));
+        lua_setfield(state, entry_table, "form");
+        push_string_field(state, entry_table, "gender", entry.gender);
+        lua_pushboolean(state, entry.large ? 1 : 0);
+        lua_setfield(state, entry_table, "large");
+        push_sequences(entry.ow_normal);
+        lua_setfield(state, entry_table, "owNormal");
+        push_sequences(entry.ow_shiny);
+        lua_setfield(state, entry_table, "owShiny");
+        push_sequence(entry.icon_normal);
+        lua_setfield(state, entry_table, "iconNormal");
+        push_sequence(entry.icon_shiny);
+        lua_setfield(state, entry_table, "iconShiny");
+        lua_rawseti(state, -2, lua_array_index(index));
+    }
+    lua_setfield(state, result, "entries");
+    return;
+}
 
 } // namespace portemon::runtime::bridge::lua_producer_detail

@@ -15,6 +15,7 @@
 #include "runtime/src/producer/operation/schema_ids.hpp"
 #include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/script/script_operation.hpp"
+#include "runtime/src/producer/ui/follower_model_textures.hpp"
 #include "runtime/src/producer/ui/g2d_operation.hpp"
 #include "runtime/src/producer/ui/raster_operation.hpp"
 #include "runtime/src/producer/ui/ui_data_operation.hpp"
@@ -443,6 +444,9 @@ struct ConfigurationValidator final {
     }
     bool operator()(const PictureTracksOperation& configuration) const {
         return valid_g2d_picture_tracks_configuration(configuration);
+    }
+    bool operator()(const FollowerModelTexturesOperation& configuration) const {
+        return valid_follower_model_textures_configuration(configuration);
     }
     bool operator()(const PhonebookOperation& configuration) const {
         return valid_phonebook_configuration(configuration);

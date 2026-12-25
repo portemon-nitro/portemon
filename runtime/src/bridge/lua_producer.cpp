@@ -525,6 +525,9 @@ void push_result_metadata(lua_State* state, const producer::FieldFontResult& res
 void push_result_metadata(lua_State* state, const producer::PictureTracksResult& result) {
     lua_producer_detail::push_picture_tracks_metadata(state, result);
 }
+void push_result_metadata(lua_State* state, const producer::FollowerModelTexturesResult& result) {
+    lua_producer_detail::push_follower_model_textures_metadata(state, result);
+}
 void push_result_metadata(lua_State* state, const producer::PokedexResult& result) {
     lua_producer_detail::push_pokedex_metadata(state, result);
 }

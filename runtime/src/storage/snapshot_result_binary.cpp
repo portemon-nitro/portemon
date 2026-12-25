@@ -689,6 +689,38 @@ void fields(auto& visit, Is<producer::FollowerInteractionsCatalogResult> auto& a
     auto& [catalog, name_banks] = aggregate;
     visit(catalog), visit(name_banks);
 }
+void fields(auto& visit, Is<producer::FollowerModelTextureEntryResult> auto& aggregate) {
+    auto& [key, species, form, gender, large, ow_normal, ow_shiny, icon_normal, icon_shiny] =
+        aggregate;
+    visit(key), visit(species), visit(form), visit(gender), visit(large);
+    visit(ow_normal), visit(ow_shiny), visit(icon_normal), visit(icon_shiny);
+}
+void fields(auto& visit, Is<producer::FollowerModelTextureFrameResult> auto& aggregate) {
+    auto& [path, width, height, origin_x, origin_y, duration, empty_cell, bytes_sha1] = aggregate;
+    visit(path), visit(width), visit(height), visit(origin_x), visit(origin_y);
+    visit(duration), visit(empty_cell), visit(bytes_sha1);
+}
+void fields(auto& visit, Is<producer::FollowerModelTextureSelection> auto& aggregate) {
+    auto& [key, species, form, gender, model_member, param_member] = aggregate;
+    visit(key), visit(species), visit(form), visit(gender);
+    visit(model_member), visit(param_member);
+}
+void fields(auto& visit, Is<producer::FollowerModelTextureSequenceResult> auto& aggregate) {
+    auto& [play_mode, loop_start_frame_idx, frames] = aggregate;
+    visit(play_mode), visit(loop_start_frame_idx), visit(frames);
+}
+void fields(auto& visit, Is<producer::FollowerModelTexturesOperation> auto& aggregate) {
+    auto& [models_path, params_path, ow_small_cells, ow_small_anim, ow_large_cells, ow_large_anim,
+           icon_small_cells, icon_small_anim, icon_large_cells, icon_large_anim, entries,
+           frames_output] = aggregate;
+    visit(models_path), visit(params_path), visit(ow_small_cells), visit(ow_small_anim);
+    visit(ow_large_cells), visit(ow_large_anim), visit(icon_small_cells), visit(icon_small_anim);
+    visit(icon_large_cells), visit(icon_large_anim), visit(entries), visit(frames_output);
+}
+void fields(auto& visit, Is<producer::FollowerModelTexturesResult> auto& aggregate) {
+    auto& [entries] = aggregate;
+    visit(entries);
+}
 void fields(auto& visit, Is<producer::FollowerInteractionsOperation> auto& aggregate) {
     auto& [rules, programs, motions, species_classes, messages, version_id, schema, charmap_version,
            rule_size, common_rule_count, section_rule_count, map_section_count, program_size,

@@ -4,6 +4,7 @@
 #include "runtime/src/nitro/g3d.hpp"
 #include "runtime/src/nitro/gx/gx.hpp"
 #include "runtime/src/producer/field/effects.hpp"
+#include "runtime/src/producer/map/terrain_conformer.hpp"
 #include "runtime/src/producer/model/model.hpp"
 #include "runtime/src/rom/source.hpp"
 #include "runtime/src/storage/buffer.hpp"
@@ -2180,6 +2181,38 @@ void mdl0_directory_rejects_missing_section_and_invalid_model_ranges() {
     }
 }
 
+void terrain_conformer_splits_t_junction_and_leaves_matched_edges_alone() {
+    const auto vertex = [](float x, float z, float u) {
+        return nitro::gx::Vertex{{x, 0, z}, {u, 0}, {0, 1, 0}, {255, 255, 255, 255}, 0, true};
+    };
+    nitro::gx::Geometry coarse{{vertex(0, 0, 0), vertex(2, 0, 2), vertex(0, 2, 0)}, {0, 1, 2}, {}};
+    nitro::gx::Geometry fine{{vertex(0, 0, 0), vertex(1, 0, 1), vertex(2, 0, 2), vertex(1, 2, 1)},
+                             {0, 1, 3, 1, 2, 3},
+                             {}};
+    std::array<nitro::gx::Geometry*, 2> batches{&coarse, &fine};
+    const auto conformed = producer::map::conform_terrain_boundaries(batches);
+    PORTEMON_CHECK(conformed);
+    PORTEMON_CHECK(coarse.vertices.size() == 4U);
+    PORTEMON_CHECK(coarse.indices.size() == 6U);
+    PORTEMON_CHECK(fine.vertices.size() == 4U);
+    bool found_split = false;
+    for (const nitro::gx::Vertex& split : coarse.vertices) {
+        if (split.position[0] == 1.0F && split.position[2] == 0.0F) {
+            found_split = true;
+            PORTEMON_CHECK(split.texture_coordinate[0] == 1.0F);
+        }
+    }
+    PORTEMON_CHECK(found_split);
+
+    nitro::gx::Geometry left{{vertex(0, 0, 0), vertex(1, 0, 1), vertex(0, 1, 0)}, {0, 1, 2}, {}};
+    nitro::gx::Geometry right{{vertex(1, 0, 1), vertex(2, 0, 2), vertex(1, 1, 1)}, {0, 1, 2}, {}};
+    std::array<nitro::gx::Geometry*, 2> matched{&left, &right};
+    const auto unchanged = producer::map::conform_terrain_boundaries(matched);
+    PORTEMON_CHECK(unchanged);
+    PORTEMON_CHECK(left.vertices.size() == 3U && right.vertices.size() == 3U);
+    PORTEMON_CHECK(left.indices.size() == 3U && right.indices.size() == 3U);
+}
+
 } // namespace
 
 void nitro_g3d_tests() {
@@ -2231,6 +2264,7 @@ void nitro_g3d_tests() {
     evp_matrix_decoder_projects_position_and_normal_matrices();
     sbc_nodemix_blends_evpmatrices_into_the_destination_slot();
     static_g4gx_draw_applies_sbc_matrix_uv_scale_seed_and_bounds();
+    terrain_conformer_splits_t_junction_and_leaves_matched_edges_alone();
     mdl0_directory_preserves_named_model_order_and_borrowed_ranges();
     mdl0_directory_rejects_missing_section_and_invalid_model_ranges();
 }

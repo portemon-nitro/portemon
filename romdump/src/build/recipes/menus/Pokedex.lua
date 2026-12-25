@@ -631,7 +631,7 @@ local function pokedexAreaOrder()
     seen[key] = true
     order[#order + 1] = key
   end
-  for key in pairs(keyBySymbol) do
+  for _, key in pairs(keyBySymbol) do
     assert(seen[key] == true, "pokedex area order leaves out " .. key)
   end
   return order

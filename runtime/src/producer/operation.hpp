@@ -69,7 +69,7 @@ using Operation = std::variant<
     SplParticlesOperation, OverlayWordsOperation, SourcePlan, FieldCellIndexOperation,
     WorldCatalogOperation, MapDataOperation, BattleDataOperation, PokedexDataOperation,
     EncountersOperation, PictureTracksOperation, EasyChatDataOperation, G2dCatalogResourceOperation,
-    BattleSceneOperation, BattleEffectOperation>;
+    BattleSceneOperation, BattleEffectOperation, FollowerModelTexturesOperation>;
 
 // Immutable ownership handle for an admitted operation configuration.
 // Session/job adoption is tracked outside this header; new owned
@@ -163,7 +163,7 @@ using OperationResult = std::variant<
     FollowerInteractionsCatalogResult, FieldActorVisualsResult, FieldActorLoaderVisualsResult,
     G2dScreenResult, G2dScreenRendersResult, OverlayWordsResult, FieldFontResult,
     PictureTracksResult, PokedexResult, G2dCatalogResourceResult, G2dCatalogResourcesResult,
-    BattleSceneResult, BattleEffectResult>;
+    BattleSceneResult, BattleEffectResult, FollowerModelTexturesResult>;
 
 [[nodiscard]] Result<std::monostate> validate_source_inventory(const SourceInventory& inventory);
 [[nodiscard]] Result<std::monostate> validate_field_cell_result(const FieldCellResult& result);

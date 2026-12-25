@@ -1993,7 +1993,8 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
     auto central_model = model::compile_static_model_projection(
         source_cell.value().land.map_model_bytes, source_cell.value().map_textures,
         field_cell_operation.model_directory, field_cell_operation.model_suffix,
-        field_cell_operation.texture_bank_directory, field_cell_operation.texture_bank_suffix);
+        field_cell_operation.texture_bank_directory, field_cell_operation.texture_bank_suffix,
+        true);
     if (!central_model)
         return Result<PreparedArtifact>::failure(central_model.error());
     // Terrain texture animation: decode the fldtanime schedule table

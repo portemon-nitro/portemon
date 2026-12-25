@@ -146,7 +146,7 @@ void source_plan_uses_centroid_representative_for_world_exclusions() {
     plan.scripts_path = "matrix.bin";
     plan.sound_path = "file.bin";
     plan.script_config.cache_format = "script-cache-v8";
-    plan.script_config.member_schema = "g4-script-member-v1";
+    plan.script_config.member_schema = "g4-script-member-v2";
     plan.map_catalog.push_back(
         producer::SourceMapRecord{7, "MAP_TEST", "test", 1, 0, "test", 1, "ALLOW"});
     auto artifact = producer::execute_operation(producer::Operation{plan}, {"source-plan", ""}, {},
@@ -383,7 +383,7 @@ void source_plan_reads_map_cells_from_verified_narc() {
     plan.scripts_path = "matrix.bin";
     plan.sound_path = "file.bin";
     plan.script_config.cache_format = "script-cache-v8";
-    plan.script_config.member_schema = "g4-script-member-v1";
+    plan.script_config.member_schema = "g4-script-member-v2";
     plan.message_bank_ids = {5, 13};
     plan.map_data_ids = {2, 8};
     plan.map_catalog.push_back(
@@ -417,7 +417,7 @@ void source_plan_discovers_script_members_from_the_script_archive() {
     plan.scripts_path = "matrix.bin";
     plan.sound_path = "file.bin";
     plan.script_config.cache_format = "script-cache-v8";
-    plan.script_config.member_schema = "g4-script-member-v1";
+    plan.script_config.member_schema = "g4-script-member-v2";
     producer::Operation operation{plan};
     auto artifact =
         producer::execute_operation(operation, {"source-plan", ""}, {}, verified.source);
@@ -442,7 +442,7 @@ void source_plan_discovers_audio_sequence_bank_bindings_from_sdat() {
     plan.scripts_path = "matrix.bin";
     plan.sound_path = "file.bin";
     plan.script_config.cache_format = "script-cache-v8";
-    plan.script_config.member_schema = "g4-script-member-v1";
+    plan.script_config.member_schema = "g4-script-member-v2";
     plan.sequence_symbols.push_back({0, "SEQ_A"});
     plan.sequence_symbols.push_back({0, "SEQ_TEST"});
     producer::Operation operation{plan};
@@ -652,7 +652,7 @@ void binding_acquired_source_is_indexed_for_path_reads_and_source_plan() {
     plan.scripts_path = "matrix.bin";
     plan.sound_path = "file.bin";
     plan.script_config.cache_format = "script-cache-v8";
-    plan.script_config.member_schema = "g4-script-member-v1";
+    plan.script_config.member_schema = "g4-script-member-v2";
     plan.map_catalog.push_back(
         producer::SourceMapRecord{7, "MAP_TEST", "test", 1, 0, "test", 1, "ALLOW"});
     auto artifact =

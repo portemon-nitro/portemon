@@ -358,6 +358,27 @@ EndingSources.CLOUD_SEQ = 7
 
 EndingSources.SHOWCASE_BACKGROUND_ARCHIVE = "NARC_a_0_9_7"
 
+EndingSources.SHOWCASE_CURSOR_GROUP = { charMember = 6, cellMember = 7, animMember = 8, paletteMember = 9 }
+
+EndingSources.SHOWCASE_ICON_SMALL = { charMember = 10, cellMember = 11, animMember = 12 }
+
+EndingSources.SHOWCASE_ICON_LARGE = { charMember = 13, cellMember = 14, animMember = 15 }
+
+-- Registration overworld-sprite cell/anim banks (the char members are
+-- replaced per mon by follower-model texture frames).
+EndingSources.REGISTRATION_OW_SMALL = { charMember = 9, cellMember = 10, animMember = 11, paletteMember = 15 }
+
+EndingSources.REGISTRATION_OW_LARGE = { charMember = 12, cellMember = 13, animMember = 14, paletteMember = 15 }
+
+-- Follower-model texture source: NSBTX members over the param index,
+-- plus the tp_param archive whose byte 1 at the species offset member
+-- carries the large-model flag.
+EndingSources.MMODEL_ARCHIVE = "NARC_data_mmodel_mmodel"
+
+EndingSources.MMODEL_MEMBER_BASE = 0x129
+
+EndingSources.TP_PARAM_ARCHIVE = "NARC_fielddata_tsurepoke_tp_param"
+
 EndingSources.SCENE_TRANSITION_TIMINGS = { 890, 1780, 2615, 3030, 4295 }
 
 EndingSources.BG2_SCREEN_MEMBERS = { 0x07, 0x11, 0x09, 0x0F, 0x0D, 0x0B }
@@ -757,6 +778,41 @@ function EndingSources.monSelections()
   return selections
 end
 
+-- Follower-texture fact chunking (the picture-height precedent): one
+-- entry per (species, form, gender) in mon-track iteration order.
+EndingSources.FOLLOWER_CHUNK = 32
+
+---@return table[] entries each { key, species, form, gender, modelMember, paramMember }
+function EndingSources.followerEntries()
+  local entries = {}
+  for speciesId = 1, MonSources.MAX_SPECIES do
+    local speciesKey = MonSources.speciesKeys[speciesId]
+    if speciesKey ~= nil and speciesKey ~= "EGG" and speciesKey ~= "BAD_EGG" and speciesKey ~= "NONE" then
+      local offset = assert(
+        MonSources.followerModelOffset(speciesId),
+        "a species has no follower model: " .. speciesKey
+      )
+      for _, form in ipairs(MonSources.runtimeForms(speciesId)) do
+        for _, gender in ipairs({ "male", "female" }) do
+          local paramIndex = assert(
+            MonSources.followerParamIndex(speciesId, form, gender == "female"),
+            "a species has no follower model: " .. speciesKey
+          )
+          entries[#entries + 1] = {
+            key = speciesKey,
+            species = speciesId,
+            form = form,
+            gender = gender,
+            modelMember = EndingSources.MMODEL_MEMBER_BASE + paramIndex,
+            paramMember = offset,
+          }
+        end
+      end
+    end
+  end
+  return entries
+end
+
 -- Every ending leaf name, in recipe construction order. The dance
 -- leaves cover sequences 0..7 (the cloud sequence is 7); cutscene
 -- leaves cover exactly the referenced (sprite, sequence) pairs plus
@@ -794,10 +850,17 @@ function EndingSources.leafNames()
   add("ending.player-ethan")
   add("ending.player-lyra")
   add("ending.shadow")
+  for seqNo = 0, 4 do
+    add("ending.showcase-cursor-" .. seqNo)
+  end
   add("ending.mon-tracks")
   local chunkCount = math.ceil(#EndingSources.heightEntries() / EndingSources.HEIGHT_CHUNK)
   for chunk = 0, chunkCount - 1 do
     add("ending.heights-" .. chunk)
+  end
+  local followerChunkCount = math.ceil(#EndingSources.followerEntries() / EndingSources.FOLLOWER_CHUNK)
+  for chunk = 0, followerChunkCount - 1 do
+    add("ending.follower-textures-" .. chunk)
   end
   return names
 end

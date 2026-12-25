@@ -367,23 +367,25 @@ parse_blocks(std::span<const std::byte> bytes) {
     const std::uint32_t cells_offset = u32le(4);
     const std::uint32_t data_offset = u32le(8);
     const std::uint32_t extended_offset = u32le(16);
-    if (cells_offset + cell_count * 8U > block.size() || data_offset > block.size() ||
-        (extended_offset != 0U && extended_offset >= block.size()))
+    if (static_cast<std::size_t>(cells_offset) + static_cast<std::size_t>(cell_count) * 8U >
+            block.size() ||
+        data_offset > block.size() || (extended_offset != 0U && extended_offset >= block.size()))
         return Result<Lit>::failure(invalid("battle effect multi-cell table exceeds the block"));
     std::vector<Lit> cells;
     for (std::uint32_t index = 0; index < cell_count; ++index) {
-        const std::size_t entry_at = cells_offset + index * 8U;
+        const std::size_t entry_at =
+            static_cast<std::size_t>(cells_offset) + static_cast<std::size_t>(index) * 8U;
         const std::uint32_t count = u16le(entry_at);
         const std::uint32_t attributes = u16le(entry_at + 2U);
         const std::uint32_t relative = u32le(entry_at + 4U);
-        const std::uint32_t cell_data_offset = data_offset + relative;
+        const std::size_t cell_data_offset = static_cast<std::size_t>(data_offset) + relative;
         if (cell_data_offset >= block.size())
             return Result<Lit>::failure(
                 invalid("battle effect multi-cell data offset exceeds the block"));
         cells.push_back(
             rec({{"count", num(count)},
                  {"attributes", num(attributes)},
-                 {"dataOffset", num(cell_data_offset)},
+                 {"dataOffset", num_signed(static_cast<std::int64_t>(cell_data_offset))},
                  {"data", literal_string(bytes_string(block.subspan(cell_data_offset)))}}));
     }
     return Result<Lit>::success(rec({{"format", str("NMCR")},
@@ -415,31 +417,36 @@ parse_blocks(std::span<const std::byte> bytes) {
     const std::uint32_t animations_offset = u32le(4);
     const std::uint32_t frames_offset = u32le(8);
     const std::uint32_t frame_data_offset = u32le(12);
-    if (animations_offset + animation_count * 16U > block.size() ||
-        frames_offset + frame_count * 8U > block.size())
+    if (static_cast<std::size_t>(animations_offset) +
+                static_cast<std::size_t>(animation_count) * 16U >
+            block.size() ||
+        static_cast<std::size_t>(frames_offset) + static_cast<std::size_t>(frame_count) * 8U >
+            block.size())
         return Result<Lit>::failure(
             invalid("battle effect multi-animation table exceeds the block"));
     std::vector<Lit> animations;
     for (std::uint32_t index = 0; index < animation_count; ++index) {
-        const std::size_t at = animations_offset + index * 16U;
+        const std::size_t at =
+            static_cast<std::size_t>(animations_offset) + static_cast<std::size_t>(index) * 16U;
         const std::uint32_t count = u16le(at);
         const std::uint32_t loop_start = u16le(at + 2U);
         const std::uint32_t animation_type = u32le(at + 4U);
         const std::uint32_t play_mode = u32le(at + 8U);
         const std::uint32_t relative_frames = u32le(at + 12U);
-        const std::uint32_t first_frame = frames_offset + relative_frames;
-        if (count == 0U || loop_start >= count || first_frame + count * 8U > block.size())
+        const std::size_t first_frame = static_cast<std::size_t>(frames_offset) + relative_frames;
+        if (count == 0U || loop_start >= count ||
+            first_frame + static_cast<std::size_t>(count) * 8U > block.size())
             return Result<Lit>::failure(
                 invalid("battle effect multi-animation frame range is invalid"));
         std::vector<Lit> frames;
         for (std::uint32_t frame_index = 0; frame_index < count; ++frame_index) {
-            const std::size_t frame_at = first_frame + frame_index * 8U;
-            const std::uint32_t data = frame_data_offset + u32le(frame_at);
+            const std::size_t frame_at = first_frame + static_cast<std::size_t>(frame_index) * 8U;
+            const std::size_t data = static_cast<std::size_t>(frame_data_offset) + u32le(frame_at);
             if (data >= block.size())
                 return Result<Lit>::failure(
                     invalid("battle effect multi-animation frame data is out of bounds"));
-            frames.push_back(
-                rec({{"dataOffset", num(data)}, {"duration", num(u16le(frame_at + 4U))}}));
+            frames.push_back(rec({{"dataOffset", num_signed(static_cast<std::int64_t>(data))},
+                                  {"duration", num(u16le(frame_at + 4U))}}));
         }
         animations.push_back(rec({{"frameCount", num(count)},
                                   {"loopStart", num(loop_start)},

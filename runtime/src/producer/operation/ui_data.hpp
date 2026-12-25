@@ -425,4 +425,79 @@ struct ResdatValidateResult final {
     friend bool operator==(const ResdatValidateResult&, const ResdatValidateResult&) = default;
 };
 
+// Follower-model ending art (hgss.follower_model_textures): realize one
+// entry per (species, form, gender) -- the registration overworld
+// sequences 0-3 and the showcase party-icon sequence 0, each in the
+// normal and shiny palette banks, over the entry's follower-model
+// NSBTX texture. The Lua recipe selects every model/param member and
+// cell/anim bank; this operation owns only the texture decode and the
+// G2D sequence rendering.
+struct FollowerModelTextureSelection final {
+    std::string key;
+    std::uint32_t species = 0;
+    std::uint32_t form = 0;
+    std::string gender;
+    std::uint32_t model_member = 0;
+    std::uint32_t param_member = 0;
+    friend bool operator==(const FollowerModelTextureSelection&,
+                           const FollowerModelTextureSelection&) = default;
+};
+
+struct FollowerModelTexturesOperation final {
+    std::string models_path;
+    std::string params_path;
+    RasterSourceInput ow_small_cells;
+    RasterSourceInput ow_small_anim;
+    RasterSourceInput ow_large_cells;
+    RasterSourceInput ow_large_anim;
+    RasterSourceInput icon_small_cells;
+    RasterSourceInput icon_small_anim;
+    RasterSourceInput icon_large_cells;
+    RasterSourceInput icon_large_anim;
+    std::vector<FollowerModelTextureSelection> entries;
+    Sha1FileOutput frames_output;
+};
+
+struct FollowerModelTextureFrameResult final {
+    std::string path;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::int32_t origin_x = 0;
+    std::int32_t origin_y = 0;
+    std::uint32_t duration = 0;
+    bool empty_cell = false;
+    std::string bytes_sha1;
+    friend bool operator==(const FollowerModelTextureFrameResult&,
+                           const FollowerModelTextureFrameResult&) = default;
+};
+
+struct FollowerModelTextureSequenceResult final {
+    std::string play_mode;
+    std::uint32_t loop_start_frame_idx = 0;
+    std::vector<FollowerModelTextureFrameResult> frames;
+    friend bool operator==(const FollowerModelTextureSequenceResult&,
+                           const FollowerModelTextureSequenceResult&) = default;
+};
+
+struct FollowerModelTextureEntryResult final {
+    std::string key;
+    std::uint32_t species = 0;
+    std::uint32_t form = 0;
+    std::string gender;
+    bool large = false;
+    // Overworld sequences 0-3 in source order, normal then shiny.
+    std::vector<FollowerModelTextureSequenceResult> ow_normal;
+    std::vector<FollowerModelTextureSequenceResult> ow_shiny;
+    FollowerModelTextureSequenceResult icon_normal;
+    FollowerModelTextureSequenceResult icon_shiny;
+    friend bool operator==(const FollowerModelTextureEntryResult&,
+                           const FollowerModelTextureEntryResult&) = default;
+};
+
+struct FollowerModelTexturesResult final {
+    std::vector<FollowerModelTextureEntryResult> entries;
+    friend bool operator==(const FollowerModelTexturesResult&,
+                           const FollowerModelTexturesResult&) = default;
+};
+
 } // namespace portemon::runtime::producer

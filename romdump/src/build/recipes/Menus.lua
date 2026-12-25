@@ -36,6 +36,14 @@ local EasyChatCache = require("libs.assets.src.EasyChatCache")
 local PokedexCache = require("libs.assets.src.PokedexCache")
 local SafariAreaCustomizerCache = require("libs.assets.src.SafariAreaCustomizerCache")
 local SafariDecorationCache = require("libs.assets.src.SafariDecorationCache")
+local AlphPuzzleCache = require("libs.assets.src.AlphPuzzleCache")
+local AlphInscriptionCache = require("libs.assets.src.AlphInscriptionCache")
+local BerryPotsCache = require("libs.assets.src.BerryPotsCache")
+local BugContestSwapCache = require("libs.assets.src.BugContestSwapCache")
+local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
+local UnownReportCache = require("libs.assets.src.UnownReportCache")
+local VoltorbFlipCache = require("libs.assets.src.VoltorbFlipCache")
+local SafariObjectModelCache = require("libs.assets.src.SafariObjectModelCache")
 
 local pokegearFamilies = Pokegear.families
 Menus.buildPokegearFinalize = Pokegear.buildPokegearFinalize
@@ -246,6 +254,43 @@ local function validatePokedex(cacheFs)
   return auditReady(cacheFs, "pokedex", PokedexCache.markerPath(), PokedexCache.isReady)
 end
 
+local function validateAlphPuzzle(cacheFs)
+  return auditReady(cacheFs, "alph-puzzle", AlphPuzzleCache.markerPath(), AlphPuzzleCache.isReady)
+end
+
+local function validateAlphInscription(cacheFs)
+  return auditReady(cacheFs, "alph-inscription", AlphInscriptionCache.markerPath(), AlphInscriptionCache.isReady)
+end
+
+local function validateBerryPots(cacheFs)
+  return auditReady(cacheFs, "berry-pots", BerryPotsCache.markerPath(), BerryPotsCache.isReady)
+end
+
+local function validateBugContestSwap(cacheFs)
+  return auditReady(cacheFs, "bug-contest-swap", BugContestSwapCache.markerPath(), BugContestSwapCache.isReady)
+end
+
+local function validatePokewalker(cacheFs)
+  return auditReady(cacheFs, "pokewalker", PokewalkerCache.markerPath(), PokewalkerCache.isReady)
+end
+
+local function validateUnownReport(cacheFs)
+  return auditReady(cacheFs, "unown-report", UnownReportCache.markerPath(), UnownReportCache.isReady)
+end
+
+local function validateVoltorbFlip(cacheFs)
+  return auditReady(cacheFs, "voltorb-flip", VoltorbFlipCache.markerPath(), VoltorbFlipCache.isReady)
+end
+
+local function validateSafariObjectModels(cacheFs)
+  return auditReady(
+    cacheFs,
+    "safari-object-models",
+    SafariObjectModelCache.markerPath(),
+    SafariObjectModelCache.isReady
+  )
+end
+
 Menus.validators = {
   bag = validateBag,
   ["move-icons"] = validateMoveIcons,
@@ -261,6 +306,14 @@ Menus.validators = {
   pokedex = validatePokedex,
   ["safari-area-customizer"] = validateSafariAreaCustomizer,
   ["safari-decoration"] = validateSafariDecoration,
+  ["alph-puzzle"] = validateAlphPuzzle,
+  ["alph-inscription"] = validateAlphInscription,
+  ["berry-pots"] = validateBerryPots,
+  ["bug-contest-swap"] = validateBugContestSwap,
+  pokewalker = validatePokewalker,
+  ["unown-report"] = validateUnownReport,
+  ["voltorb-flip"] = validateVoltorbFlip,
+  ["safari-object-models"] = validateSafariObjectModels,
 }
 
 return Menus

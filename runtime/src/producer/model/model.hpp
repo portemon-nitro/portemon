@@ -108,7 +108,8 @@ decode_build_model_animation_list(std::span<const std::byte> source);
 [[nodiscard]] Result<StaticModelProjection> compile_static_model_projection(
     std::span<const std::byte> model_bytes, const nitro::g3d::TexturePack& texture_pack,
     std::string_view model_bank_directory, std::string_view model_bank_suffix,
-    std::string_view texture_bank_directory, std::string_view texture_bank_suffix);
+    std::string_view texture_bank_directory, std::string_view texture_bank_suffix,
+    bool terrain_boundary_repair = false);
 [[nodiscard]] Result<LiteralValue>
 compile_transform_program(std::span<const std::byte> model_bytes);
 [[nodiscard]] Result<std::vector<DynamicDrawBatch>>

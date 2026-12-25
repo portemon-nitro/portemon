@@ -13,6 +13,7 @@
 #include "runtime/src/producer/field/weather.hpp"
 #include "runtime/src/producer/job.hpp"
 #include "runtime/src/producer/ui/easy_chat_data.hpp"
+#include "runtime/src/producer/ui/follower_model_textures.hpp"
 #include "runtime/src/producer/ui/fonts.hpp"
 #include "runtime/src/producer/ui/footprint_atlas.hpp"
 #include "runtime/src/producer/ui/g2d_operation.hpp"
@@ -346,6 +347,9 @@ Result<Operation> decode_operation(const std::string& name, const InputValue& so
     }
     if (name == "nitro.g2d.picture_tracks") {
         return decode_g2d_picture_tracks(sources, parameters, outputs);
+    }
+    if (name == "hgss.follower_model_textures") {
+        return decode_follower_model_textures(sources, parameters, outputs);
     }
     if (name == "hgss.easy_chat_data") {
         return decode_easy_chat_data(sources, parameters, outputs);
@@ -874,6 +878,9 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     if (std::holds_alternative<PictureTracksOperation>(operation)) {
         return validate_g2d_picture_tracks_result(operation, result);
     }
+    if (const auto* follower_operation = std::get_if<FollowerModelTexturesOperation>(&operation)) {
+        return validate_follower_model_textures_result(*follower_operation, result);
+    }
     if (const auto* resdat_operation = std::get_if<G2dResdatFramesOperation>(&operation)) {
         return validate_g2d_resdat_frames_result(*resdat_operation, result);
     }
@@ -1341,6 +1348,9 @@ validate_operation_result_paths(const OperationResult& result,
     if (std::holds_alternative<SourceFactsResult>(result)) {
         return validate_source_facts_result_paths(result, output_paths);
     }
+    if (std::holds_alternative<FollowerModelTexturesResult>(result)) {
+        return validate_follower_model_textures_result_paths(result, output_paths);
+    }
     if (const auto* spl_result = std::get_if<SplParticlesResult>(&result)) {
         const std::set<std::string> expected(spl_result->texture_paths.begin(),
                                              spl_result->texture_paths.end());
@@ -1627,6 +1637,13 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
     if (const auto* overlay_operation = std::get_if<OverlayWordsOperation>(&operation)) {
         return execute_overlay_words(
             *overlay_operation,
+            OperationExecutionContext{operation, job, std::move(depends), source_owner,
+                                      std::move(dependency_artifacts), accounting, selector,
+                                      producer_fingerprint, version_id, finalize});
+    }
+    if (const auto* follower_operation = std::get_if<FollowerModelTexturesOperation>(&operation)) {
+        return execute_follower_model_textures(
+            *follower_operation,
             OperationExecutionContext{operation, job, std::move(depends), source_owner,
                                       std::move(dependency_artifacts), accounting, selector,
                                       producer_fingerprint, version_id, finalize});

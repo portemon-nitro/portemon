@@ -903,6 +903,8 @@ local function endingFamilies(version)
   local spritePath = archivePath(cfg.REGISTRATION_SPRITE_ARCHIVE.symbol, version.id)
   local trainerPath = archivePath(cfg.REGISTRATION_TRAINER_ARCHIVE.symbol, version.id)
   local showcasePath = archivePath(cfg.SHOWCASE_BACKGROUND_ARCHIVE, version.id)
+  local mmodelPath = archivePath(cfg.MMODEL_ARCHIVE, version.id)
+  local tpParamPath = archivePath(cfg.TP_PARAM_ARCHIVE, version.id)
   local animPath = archivePath(cfg.REGISTRATION_ANIM_ARCHIVE.symbol, version.id)
   local motionPath = archivePath(SummarySources.archives.motion.symbol, version.id)
   local families = {}
@@ -1065,6 +1067,17 @@ local function endingFamilies(version)
     { spritePath, shadow.animMember },
     0
   )
+  local cursor = cfg.SHOWCASE_CURSOR_GROUP
+  for seqNo = 0, 4 do
+    animLeaf(
+      "ending.showcase-cursor-" .. seqNo,
+      { showcasePath, cursor.charMember },
+      { showcasePath, cursor.paletteMember },
+      { showcasePath, cursor.cellMember },
+      { showcasePath, cursor.animMember },
+      seqNo
+    )
+  end
 
   add({
     name = "ending.mon-tracks",
@@ -1108,6 +1121,44 @@ local function endingFamilies(version)
     })
   end
 
+  local followerEntries = cfg.followerEntries()
+  for chunkStart = 1, #followerEntries, cfg.FOLLOWER_CHUNK do
+    local chunkIndex = math.floor((chunkStart - 1) / cfg.FOLLOWER_CHUNK)
+    local chunkEntries = {}
+    for offset = 0, cfg.FOLLOWER_CHUNK - 1 do
+      local entry = followerEntries[chunkStart + offset]
+      if entry == nil then
+        break
+      end
+      chunkEntries[#chunkEntries + 1] = entry
+    end
+    add({
+      name = "ending.follower-textures-" .. chunkIndex,
+      operation = "hgss.follower_model_textures",
+      sources = {
+        models = { kind = "rom_file", path = mmodelPath },
+        params = { kind = "rom_file", path = tpParamPath },
+        owSmallCells = introMember(regPath, cfg.REGISTRATION_OW_SMALL.cellMember),
+        owSmallAnim = introMember(regPath, cfg.REGISTRATION_OW_SMALL.animMember),
+        owLargeCells = introMember(regPath, cfg.REGISTRATION_OW_LARGE.cellMember),
+        owLargeAnim = introMember(regPath, cfg.REGISTRATION_OW_LARGE.animMember),
+        iconSmallCells = introMember(showcasePath, cfg.SHOWCASE_ICON_SMALL.cellMember),
+        iconSmallAnim = introMember(showcasePath, cfg.SHOWCASE_ICON_SMALL.animMember),
+        iconLargeCells = introMember(showcasePath, cfg.SHOWCASE_ICON_LARGE.cellMember),
+        iconLargeAnim = introMember(showcasePath, cfg.SHOWCASE_ICON_LARGE.animMember),
+      },
+      parameters = { entries = chunkEntries },
+      outputs = {
+        frames = {
+          kind = "sha1_file",
+          directory = EndingAssetCache.DIR .. "/images/",
+          suffix = ".g4im",
+        },
+      },
+      size = "normal",
+    })
+  end
+
   add({
     name = "ending",
     operation = "emit.bundle",
@@ -1135,6 +1186,7 @@ end
 function Startup.buildEndingFinalize(results, romSha1, versionId)
   local cfg = EndingSources
   local Hashing = require("romdump.src.build.Hashing")
+  local MonSources = require("romdump.src.config.MonSources")
   local references = {}
   local seenReferences = {}
   local function result(name)
@@ -1154,15 +1206,13 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
     noteReference(path)
     return { path = path, sha1 = sha1 }
   end
-  local function sequenceRecord(leafName)
-    local leafResult = result(leafName)
-    local sequence = (leafResult.sequences and leafResult.sequences[1]) or leafResult
+  local function sequenceFromResult(sequence, what)
     local frames = {}
-    for index, frame in ipairs(assert(sequence.frames, "ending sequence frames are absent: " .. leafName)) do
+    for index, frame in ipairs(assert(sequence.frames, "ending sequence frames are absent: " .. what)) do
       if frame.emptyCell then
         frames[index] = { blank = true, durationTicks = frame.duration }
       else
-        local path = assert(frame.path, "ending frame carries no path: " .. leafName)
+        local path = assert(frame.path, "ending frame carries no path: " .. what)
         noteReference(path)
         frames[index] = {
           path = path,
@@ -1178,6 +1228,18 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
       loopStart = sequence.loopStartFrameIdx,
       frames = frames,
     }
+  end
+  local function sequenceRecord(leafName)
+    local leafResult = result(leafName)
+    local sequence = (leafResult.sequences and leafResult.sequences[1]) or leafResult
+    return sequenceFromResult(sequence, leafName)
+  end
+  local function sequenceSet(sequences, what)
+    local set = {}
+    for seqNo = 0, 3 do
+      set[seqNo] = sequenceFromResult(assert(sequences[seqNo + 1], "ending sequence is absent: " .. what .. seqNo), what .. seqNo)
+    end
+    return set
   end
 
   local scenes = {}
@@ -1251,15 +1313,43 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
     end
     return { cryDelay = script.cryDelay, steps = steps }
   end
+  local followerByEntry = {}
+  local followerChunkCount =
+    math.ceil(#cfg.followerEntries() / cfg.FOLLOWER_CHUNK)
+  for chunkIndex = 0, followerChunkCount - 1 do
+    local chunk = result("ending.follower-textures-" .. chunkIndex)
+    for _, entry in ipairs(assert(chunk.entries, "ending follower texture entries are absent")) do
+      followerByEntry[entry.key .. "/" .. entry.form .. "/" .. entry.gender] = entry
+    end
+  end
+  local function followerEntry(key, form, gender)
+    return assert(
+      followerByEntry[key .. "/" .. form .. "/" .. gender],
+      "ending follower texture entry is absent: " .. key
+    )
+  end
   local monTracks = {}
   for _, selection in ipairs(cfg.monSelections()) do
     local track = assert(trackByKey[selection.key], "ending mon track is missing: " .. selection.key)
     local front = assert(track.frontScript, "ending mon track front script is absent: " .. selection.key)
     local back = assert(track.backScript, "ending mon track back script is absent: " .. selection.key)
+    local ow = {}
+    for _, form in ipairs(MonSources.runtimeForms(selection.species)) do
+      local byGender = {}
+      for _, gender in ipairs({ "male", "female" }) do
+        local entry = followerEntry(selection.key, form, gender)
+        byGender[gender] = {
+          normal = sequenceSet(entry.owNormal, selection.key .. " ow "),
+          shiny = sequenceSet(entry.owShiny, selection.key .. " ow shiny "),
+        }
+      end
+      ow[form] = byGender
+    end
     monTracks[selection.key] = {
       front = bakeScript(front, selection.key),
       back = bakeScript(back, selection.key),
       heights = {},
+      ow = ow,
     }
   end
   for _, entry in ipairs(heightEntries) do
@@ -1300,10 +1390,34 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
     kanseiSe = cfg.REGISTRATION_KANSEI_SE,
     bgm = cfg.REGISTRATION_BGM,
   }
+  local icons = {}
+  for _, selection in ipairs(cfg.monSelections()) do
+    local byForm = {}
+    for _, form in ipairs(MonSources.runtimeForms(selection.species)) do
+      local byGender = {}
+      for _, gender in ipairs({ "male", "female" }) do
+        local entry = followerEntry(selection.key, form, gender)
+        byGender[gender] = {
+          large = entry.large,
+          normal = sequenceFromResult(entry.iconNormal, selection.key .. " icon "),
+          shiny = sequenceFromResult(entry.iconShiny, selection.key .. " icon shiny "),
+        }
+      end
+      byForm[form] = byGender
+    end
+    icons[selection.key] = byForm
+  end
+  local cursorSprites = {}
+  for seqNo = 0, 4 do
+    cursorSprites[seqNo] = sequenceRecord("ending.showcase-cursor-" .. seqNo)
+  end
   local showcase = {
     messageBank = cfg.SHOWCASE_MESSAGE_BANK,
     mainBg = screenRecord("ending.showcase-main"),
     subBg = screenRecord("ending.showcase-sub"),
+    icons = icons,
+    cursorSprites = cursorSprites,
+    shadow = { [0] = sequenceRecord("ending.shadow") },
   }
 
   local dependencies = {}
@@ -1351,6 +1465,17 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
           cfg.REGISTRATION_SHADOW.paletteMember,
         },
         spriteNarcId = resolved(cfg.REGISTRATION_SPRITE_ARCHIVE.symbol).narcId,
+        overworldMembers = {
+          cfg.REGISTRATION_OW_SMALL.charMember,
+          cfg.REGISTRATION_OW_SMALL.cellMember,
+          cfg.REGISTRATION_OW_SMALL.animMember,
+          cfg.REGISTRATION_OW_LARGE.charMember,
+          cfg.REGISTRATION_OW_LARGE.cellMember,
+          cfg.REGISTRATION_OW_LARGE.animMember,
+          cfg.REGISTRATION_OW_SMALL.paletteMember,
+        },
+        followerModelArchive = cfg.MMODEL_ARCHIVE,
+        followerParamArchive = cfg.TP_PARAM_ARCHIVE,
         animArchive = cfg.REGISTRATION_ANIM_ARCHIVE.symbol,
         animNarcId = resolved(cfg.REGISTRATION_ANIM_ARCHIVE.symbol).narcId,
         trainerArchive = cfg.REGISTRATION_TRAINER_ARCHIVE.symbol,
@@ -1359,6 +1484,27 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
       showcaseArt = {
         backgroundArchive = cfg.SHOWCASE_BACKGROUND_ARCHIVE,
         backgroundMembers = { 0, 1, 2, 3, 4, 5 },
+        spriteMembers = {
+          cfg.SHOWCASE_CURSOR_GROUP.charMember,
+          cfg.SHOWCASE_CURSOR_GROUP.cellMember,
+          cfg.SHOWCASE_CURSOR_GROUP.animMember,
+          cfg.SHOWCASE_CURSOR_GROUP.paletteMember,
+          cfg.SHOWCASE_ICON_SMALL.charMember,
+          cfg.SHOWCASE_ICON_SMALL.cellMember,
+          cfg.SHOWCASE_ICON_SMALL.animMember,
+          cfg.SHOWCASE_ICON_LARGE.charMember,
+          cfg.SHOWCASE_ICON_LARGE.cellMember,
+          cfg.SHOWCASE_ICON_LARGE.animMember,
+        },
+        shadowArchive = cfg.REGISTRATION_SPRITE_ARCHIVE.symbol,
+        shadowMembers = {
+          cfg.REGISTRATION_SHADOW.paletteMember,
+          cfg.REGISTRATION_SHADOW.charMember,
+          cfg.REGISTRATION_SHADOW.cellMember,
+          cfg.REGISTRATION_SHADOW.animMember,
+        },
+        followerModelArchive = cfg.MMODEL_ARCHIVE,
+        followerParamArchive = cfg.TP_PARAM_ARCHIVE,
       },
       creditSprites = cfg.CREDIT_SPRITE_RESOURCES,
       creditCutscenes = cfg.CUTSCENE_RESOURCES,
@@ -1376,6 +1522,22 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
     },
     provenance = provenance,
   }
+  -- Validate the built bundle with the runtime's own contract checker
+  -- before anything publishes: a missing follower/icon/cursor part
+  -- fails the build here instead of at ending load time.
+  local sectionsByName = { registration = registration, showcase = showcase, credits = credits }
+  local function loadBundleSection(_, path)
+    if path == EndingAssetCache.indexPath() then
+      return index
+    end
+    for name, section in pairs(sectionsByName) do
+      if path == index.sections[name] then
+        return section
+      end
+    end
+    return nil
+  end
+  EndingAssetCache.load({ loadLua = loadBundleSection })
   table.sort(references)
   return {
     records = {

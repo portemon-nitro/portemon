@@ -82,7 +82,7 @@ NativeAssetContract.fieldMapData = {
 NativeAssetContract.scripts = {
   cacheFormat = "script-cache-v8",
   indexSchema = "g4-script-index-v6",
-  memberSchema = "g4-script-member-v1",
+  memberSchema = "g4-script-member-v2",
 }
 
 NativeAssetContract.fieldWeather = {

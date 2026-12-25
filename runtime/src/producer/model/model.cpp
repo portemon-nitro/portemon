@@ -1082,7 +1082,8 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
 Result<StaticModelProjection> compile_static_model_projection(
     std::span<const std::byte> model_bytes, const nitro::g3d::TexturePack& texture_pack,
     std::string_view model_bank_directory, std::string_view model_bank_suffix,
-    std::string_view texture_bank_directory, std::string_view texture_bank_suffix) {
+    std::string_view texture_bank_directory, std::string_view texture_bank_suffix,
+    bool terrain_boundary_repair) {
     using namespace nitro::g3d;
     auto file = decode_file(model_bytes, "BMD0");
     if (!file)
@@ -1166,7 +1167,7 @@ Result<StaticModelProjection> compile_static_model_projection(
             bank_draws.push_back(draw);
     }
     auto bank = compile_static_model_bank(shapes.value(), bank_draws, materials.value(),
-                                          decoded_textures.value());
+                                          decoded_textures.value(), terrain_boundary_repair);
     if (!bank)
         return Result<StaticModelProjection>::failure(bank.error());
     const std::string bank_key = codec::sha1_hex(bank.value());

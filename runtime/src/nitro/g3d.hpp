@@ -375,11 +375,10 @@ decode_material_textures(std::span<const MaterialRecord> materials, const Textur
 [[nodiscard]] Result<EncodedTextureBank>
 encode_texture_bank(std::string_view texture_name, std::optional<std::string_view> palette_name,
                     const DecodedTexture& texture);
-[[nodiscard]] Result<std::vector<std::byte>>
-compile_static_model_bank(std::span<const ShapeReference> shapes,
-                          std::span<const EvaluatedDraw> draws,
-                          std::span<const MaterialRecord> materials,
-                          std::span<const std::optional<DecodedTexture>> textures);
+[[nodiscard]] Result<std::vector<std::byte>> compile_static_model_bank(
+    std::span<const ShapeReference> shapes, std::span<const EvaluatedDraw> draws,
+    std::span<const MaterialRecord> materials,
+    std::span<const std::optional<DecodedTexture>> textures, bool conform_terrain = false);
 [[nodiscard]] Result<Sbc> decode_sbc(std::span<const std::byte> source);
 [[nodiscard]] Result<Sbc> decode_model_sbc(const ModelReference& model, std::uint32_t sbc_offset,
                                            std::uint32_t material_offset);

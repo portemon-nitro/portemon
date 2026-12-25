@@ -1144,7 +1144,7 @@ void extended_result_snapshot_tests() {
         inventory.script_members = {{7U, {{0U, "vanilla.hgss.scr_seq.0007.script_000"}}}};
         inventory.script_generation_key = key;
         inventory.script_marker = marker;
-        inventory.script_member_schema = "g4-script-member-v1";
+        inventory.script_member_schema = "g4-script-member-v2";
         variant_round_trip(producer::JobRef{"fixture.source-inventory", ""}, {},
                            producer::OperationResult{std::move(inventory)}, "source_inventory");
     }
@@ -1352,7 +1352,7 @@ void storage_snapshot_tests() {
         inventory.script_members = {{7U, {{0U, "vanilla.hgss.scr_seq.0007.script_000"}}}};
         inventory.script_generation_key = key;
         inventory.script_marker = marker;
-        inventory.script_member_schema = "g4-script-member-v1";
+        inventory.script_member_schema = "g4-script-member-v2";
         const producer::JobRef source_job{"source-plan", ""};
         const producer::JobRef member_job{"script-member", "script-member:7"};
         const producer::JobRef summary_job{"script-summary", ""};

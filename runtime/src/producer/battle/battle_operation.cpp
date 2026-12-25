@@ -233,7 +233,8 @@ Result<Operation> decode_encounters(const InputValue& sources, const InputValue&
             slot.species.empty() || !input_u32(field(row->as_table(), "level"), slot.level) ||
             slot.level == 0U || !input_u32(field(row->as_table(), "regionMin"), slot.region_min) ||
             !input_u32(field(row->as_table(), "regionCount"), slot.region_count) ||
-            slot.region_count == 0U || slot.region_min + slot.region_count > roamers.routes.size())
+            slot.region_count == 0U ||
+            static_cast<std::uint64_t>(slot.region_min) + slot.region_count > roamers.routes.size())
             return Result<Operation>::failure(invalid("encounters roamer slots are invalid"));
         roamers.slots.push_back(std::move(slot));
     }
@@ -244,7 +245,7 @@ Result<Operation> decode_encounters(const InputValue& sources, const InputValue&
     for (const InputValue* row : safari_object_rows) {
         EncounterSafariObject object{};
         const InputValue* female =
-            row == nullptr ? nullptr : field(row->as_table(), "femaleModelKey");
+            row == nullptr || !row->is_table() ? nullptr : field(row->as_table(), "femaleModelKey");
         constexpr std::array<std::string_view, 5> required_fields{
             "width", "height", "objectType", "placementRequiresSurf", "modelKey"};
         constexpr std::array<std::string_view, 6> female_fields{

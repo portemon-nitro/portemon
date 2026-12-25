@@ -2865,7 +2865,7 @@ void script_member_variant_movement_and_reachability_tests() {
     inventory.script_members = {{0U, {{0U, "vanilla.hgss.scr_seq.0000.script_000"}}}};
     inventory.script_generation_key = std::string(key);
     inventory.script_marker = "script-cache-v8:" + std::string(40, 'a') + ":" + std::string(key);
-    inventory.script_member_schema = "g4-script-member-v1";
+    inventory.script_member_schema = "g4-script-member-v2";
     const std::vector<producer::DependencyArtifact> dependencies{
         {producer::JobRef{"source-plan", ""},
          std::make_shared<const producer::OperationResult>(inventory),
@@ -2975,7 +2975,7 @@ void script_operation_schemas_are_strict_and_keep_cache_paths() {
          std::string("commandCatalog"), std::string("stdCatalog"), std::string("memberBanks"),
          std::string("archiveSymbol"), std::string("archiveAlias"), std::string("archiveNarcId")},
         InputValue::string("script-cache-v8"), InputValue::string("g4-script-index-v6"),
-        InputValue::string("g4-script-member-v1"),
+        InputValue::string("g4-script-member-v2"),
         InputValue::string("hgss-script-command-catalog-v1"),
         InputValue::string("hgss-std-script-catalog-v1"),
         InputValue::string("hgss-script-member-banks-v1"),

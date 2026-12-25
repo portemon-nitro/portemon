@@ -43,6 +43,8 @@ void push_g2d_animation_metadata(lua_State* state, const producer::G2dAnimationR
 void push_g2d_animation_bank_metadata(lua_State* state,
                                       const producer::G2dAnimationBankResult& bank);
 void push_picture_tracks_metadata(lua_State* state, const producer::PictureTracksResult& tracks);
+void push_follower_model_textures_metadata(lua_State* state,
+                                           const producer::FollowerModelTexturesResult& textures);
 void push_resdat_validate_metadata(lua_State* state, const producer::ResdatValidateResult& resdat);
 void push_g2d_palette_metadata(lua_State* state, const producer::G2dPaletteResult& palette);
 void push_g2d_animation_metadata_metadata(
