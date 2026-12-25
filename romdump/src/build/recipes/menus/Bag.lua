@@ -665,8 +665,7 @@ local function buildBagFinalize(results, romSha1)
   end
   local function tokensFor(selector, what)
     local bank = assert(selector.bank, "bag message selector names its bank: " .. what)
-    local entry =
-      assert(entriesByBankId[bank .. ":" .. selector.index], "bag message entry is absent: " .. what)
+    local entry = assert(entriesByBankId[bank .. ":" .. selector.index], "bag message entry is absent: " .. what)
     return martTokenize(entry.tokens)
   end
   local function lowerLabel(selector, what)

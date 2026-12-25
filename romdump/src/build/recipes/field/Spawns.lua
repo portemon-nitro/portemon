@@ -4,7 +4,6 @@
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
 
-
 -- Builds the spawns finalize payload. The root is leafless: the index is
 -- a pure projection of the frozen FieldMoveSources destination tables,
 -- so the payload is built at request time from `romSha1` (the verified

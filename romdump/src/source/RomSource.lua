@@ -376,9 +376,7 @@ function RomSource:inspect(query)
       local cause = status.error
       local failure = Errors.new("ROM_INSPECTION_FAILED", "inspection failed", {})
       if type(cause) == "table" then
-        failure = Errors.new(cause.code or "ROM_INSPECTION_FAILED", cause.message or "inspection failed", {
-          context = cause.context,
-        })
+        failure = Errors.new(cause.code or "ROM_INSPECTION_FAILED", cause.message or "inspection failed", {})
       end
       return nil, failure
     end

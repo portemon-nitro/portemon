@@ -6,7 +6,6 @@ local MoveIconAssetSchema = require("libs.assets.src.MoveIconAssetSchema")
 local MoveIconSources = require("romdump.src.config.MoveIconSources")
 local MonSources = require("romdump.src.config.MonSources")
 
-
 -- Move-icons recipe: Lua-owned composition over generic operations. One
 -- cell leaf per semantic icon renders the shared animation frame cell
 -- with the icon's palette override; the cell projections carry the

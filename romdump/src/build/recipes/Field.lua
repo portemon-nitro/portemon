@@ -120,6 +120,9 @@ end
 -- and the completion marker. The catalog is pure recipe data, so the
 -- bundle has no leaves; `romSha1` is the verified source identity from
 -- the frozen profile.
+---@param _ table<string, unknown> leaf results (unused: the bundle has no leaves)
+---@param romSha1 string verified source identity from the frozen profile
+---@return table<string, unknown> finalize payload with catalog/provenance/marker records
 local function buildFieldWeatherFinalize(_, romSha1)
   local Hashing = require("romdump.src.build.Hashing")
   local presets = {}
@@ -144,8 +147,7 @@ local function buildFieldWeatherFinalize(_, romSha1)
       },
       {
         kind = "map_var_equals",
-        mapId = MapCatalog.idForSymbol(FieldWeatherSources.lakeOfRageMapSymbol)
-          or FieldWeatherSources.lakeOfRageMapId,
+        mapId = MapCatalog.idForSymbol(FieldWeatherSources.lakeOfRageMapSymbol) or FieldWeatherSources.lakeOfRageMapId,
         varId = 0x4037,
         value = 0xf229,
         weatherId = 0,
@@ -153,15 +155,13 @@ local function buildFieldWeatherFinalize(_, romSha1)
       {
         kind = "weather_flag_override",
         fromWeatherId = 9,
-        flagId = FieldScriptSymbols.flagsByName[FieldWeatherSources.defogFlagName]
-          or FieldWeatherSources.defogFlagId,
+        flagId = FieldScriptSymbols.flagsByName[FieldWeatherSources.defogFlagName] or FieldWeatherSources.defogFlagId,
         weatherId = 0,
       },
       {
         kind = "weather_flag_override",
         fromWeatherId = 11,
-        flagId = FieldScriptSymbols.flagsByName[FieldWeatherSources.flashFlagName]
-          or FieldWeatherSources.flashFlagId,
+        flagId = FieldScriptSymbols.flagsByName[FieldWeatherSources.flashFlagName] or FieldWeatherSources.flashFlagId,
         weatherId = 12,
       },
     },
@@ -200,7 +200,6 @@ local function effectKeyBinding(path, key, suffix)
   assert(path:sub(-#ending) == ending, "FieldEffectAssetCache output path has an unexpected key suffix")
   return { kind = "key", directory = path:sub(1, #path - #ending), suffix = suffix }
 end
-
 
 -- The source-plan map record shape shared by building-model leaves.
 function Field.mapRecord(map)

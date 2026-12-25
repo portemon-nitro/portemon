@@ -5,7 +5,6 @@ local FieldEntryCache = require("libs.assets.src.field.FieldEntryAssetCache")
 local FieldEntrySources = require("romdump.src.config.FieldEntrySources")
 local HgssArchives = require("romdump.src.config.HgssArchives")
 
-
 -- Builds the field-entry emit.bundle finalize payload from adopted leaf
 -- projections, in the oracle's dependency order: the asset contract, the
 -- areawindow archive and its banner members, the preview archive, then

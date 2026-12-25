@@ -1051,7 +1051,6 @@ function Mons.families(version)
   return families
 end
 
-
 local function sortedReferences(paths)
   local seen, references = {}, {}
   for _, path in ipairs(paths) do

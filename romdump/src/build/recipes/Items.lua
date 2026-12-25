@@ -772,7 +772,6 @@ local function carePresentationFamilies(version)
   return families
 end
 
-
 local function careCopy(value)
   if type(value) ~= "table" then
     return value

@@ -229,12 +229,7 @@ local function validatePokegear(cacheFs)
 end
 
 local function validateEasyChatData(cacheFs)
-  local ok, result = auditReady(
-    cacheFs,
-    "easy-chat-data",
-    EasyChatCache.dataMarkerPath(),
-    EasyChatCache.isDataReady
-  )
+  local ok, result = auditReady(cacheFs, "easy-chat-data", EasyChatCache.dataMarkerPath(), EasyChatCache.isDataReady)
   if not ok then
     return ok, result
   end
@@ -242,8 +237,7 @@ local function validateEasyChatData(cacheFs)
   -- full schema over the loaded payload in the audit path.
   local validated, err = EasyChatAssetSchema.validateCatalog(cacheFs:loadLua(EasyChatCache.catalogPath()))
   if validated == nil then
-    return false,
-      "easy-chat-data audit: catalog is invalid: " .. tostring(err and err.message or err)
+    return false, "easy-chat-data audit: catalog is invalid: " .. tostring(err and err.message or err)
   end
   return true
 end
@@ -253,12 +247,7 @@ local function validateEasyChat(cacheFs)
 end
 
 local function validatePokedexData(cacheFs)
-  local ok, result = auditReady(
-    cacheFs,
-    "pokedex-data",
-    PokedexCache.dataMarkerPath(),
-    PokedexCache.isDataReady
-  )
+  local ok, result = auditReady(cacheFs, "pokedex-data", PokedexCache.dataMarkerPath(), PokedexCache.isDataReady)
   if not ok then
     return ok, result
   end
@@ -266,10 +255,8 @@ local function validatePokedexData(cacheFs)
   -- presentation finalizer never sees its bytes, so the audit path is
   -- where the full schema runs over the loaded payload.
   local monOk, monCatalog = pcall(MonCache.loadCatalog, cacheFs)
-  local validated, err = PokedexAssetSchema.validateCatalog(
-    PokedexCache.loadCatalog(cacheFs),
-    monOk and monCatalog or nil
-  )
+  local validated, err =
+    PokedexAssetSchema.validateCatalog(PokedexCache.loadCatalog(cacheFs), monOk and monCatalog or nil)
   if validated == nil then
     return false, "pokedex-data audit: catalog is invalid: " .. tostring(err and err.message or err)
   end

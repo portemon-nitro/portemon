@@ -13,7 +13,6 @@ local MapCatalog = require("romdump.src.config.MapSources").catalog
 local PlayerAvatar = require("romdump.src.catalog.hgss.player_avatar")
 local ApricornSources = require("romdump.src.config.ApricornSources")
 
-
 local LEAF_NAME = "actors.visuals"
 
 local function archiveInfo(alias, versionId)
@@ -301,10 +300,7 @@ local function buildActorsFinalize(results, romSha1, versionId)
       "follower visual " .. fact.visualId .. " cannot face and walk: render kind " .. tostring(fact.kind)
     )
     assert(fact.allDirectionsIdleWalk, "follower visual " .. fact.visualId .. " cannot face and walk")
-    assert(
-      fact.allDirectionsShinyIdle,
-      "follower visual " .. fact.visualId .. " is missing a shiny_idle pose"
-    )
+    assert(fact.allDirectionsShinyIdle, "follower visual " .. fact.visualId .. " is missing a shiny_idle pose")
     assert(
       fact.distinctIdleWalkFrames > 1,
       "follower visual " .. fact.visualId .. " aliases every idle and walk pose to one frame"

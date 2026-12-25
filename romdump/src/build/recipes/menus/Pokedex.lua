@@ -7,7 +7,6 @@ local PokedexAssetSchema = require("libs.assets.src.PokedexAssetSchema")
 local PokedexSources = require("romdump.src.config.PokedexSources")
 local MapCatalog = require("romdump.src.config.MapSources").catalog
 
-
 -- Pokedex recipe: the semantic dex catalog is the native
 -- hgss.pokedex_data domain operation (dex source tables joined to the
 -- typed mon-catalog result, compact Pokedex projection for finalize);

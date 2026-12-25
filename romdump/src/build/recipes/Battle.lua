@@ -324,7 +324,6 @@ end
 
 Battle.trainerPictureClassRows = trainerPictureClassRows
 
-
 -- Builds the battle-trainer-picture emit.bundle finalize payload from the
 -- adopted frames/palette leaf projections. The record and marker mirror
 -- the oracle leaf exactly: published sequences/frames with source-index

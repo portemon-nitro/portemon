@@ -19,7 +19,6 @@ local READ_CODES = { READ_FAILED = StorageErrors.CACHE_READ_FAILED }
 ---@field method integer 0 (STORE) or 8 (raw DEFLATE)
 ---@field body love.Data immutable ZIP member body
 ---@field unsignedCrc32 integer CRC32 of the logical bytes
----@field compressedSha256 string lowercase SHA-256 of the exact body
 
 ---@alias ResidentCache.BatchEntry ResidentCache.BlobRef
 

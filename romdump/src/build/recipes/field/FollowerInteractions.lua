@@ -12,7 +12,6 @@ local FieldEffects = require("romdump.src.config.FieldEffects")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local MonSources = require("romdump.src.config.MonSources")
 
-
 local LEAF_NAME = "follower-interactions.catalog"
 
 local function reactionDefinitions()

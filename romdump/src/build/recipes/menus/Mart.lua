@@ -25,7 +25,6 @@ local function martCopy(value)
   return result
 end
 
-
 local function martNarcMember(path, memberId)
   return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
 end

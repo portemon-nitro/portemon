@@ -26,7 +26,6 @@ local StarterChoiceSources = require("romdump.src.config.StarterChoiceSources")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 
-
 local Startup = {}
 
 local LEAF_NAME = "new-game-init.source"
@@ -1236,7 +1235,8 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
   local function sequenceSet(sequences, what)
     local set = {}
     for seqNo = 0, 3 do
-      set[seqNo] = sequenceFromResult(assert(sequences[seqNo + 1], "ending sequence is absent: " .. what .. seqNo), what .. seqNo)
+      set[seqNo] =
+        sequenceFromResult(assert(sequences[seqNo + 1], "ending sequence is absent: " .. what .. seqNo), what .. seqNo)
     end
     return set
   end
@@ -1313,8 +1313,7 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
     return { cryDelay = script.cryDelay, steps = steps }
   end
   local followerByEntry = {}
-  local followerChunkCount =
-    math.ceil(#cfg.followerEntries() / cfg.FOLLOWER_CHUNK)
+  local followerChunkCount = math.ceil(#cfg.followerEntries() / cfg.FOLLOWER_CHUNK)
   for chunkIndex = 0, followerChunkCount - 1 do
     local chunk = result("ending.follower-textures-" .. chunkIndex)
     for _, entry in ipairs(assert(chunk.entries, "ending follower texture entries are absent")) do
