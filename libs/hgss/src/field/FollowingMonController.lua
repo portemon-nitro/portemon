@@ -49,7 +49,6 @@ FollowingMonController.__index = FollowingMonController
 ---@field _recallTransitionPending boolean one-shot recall-transition latch for the next actual walk
 ---@field _hopReleasePending boolean one-shot release-ball latch after the nurse hop
 ---@field _movementType string persistent follower map-object movement mode
----@field _lastFollowerCommand { direction: string, speed: string }? last real follower walk; descriptive only, never an obligation
 ---@field _action { progress: integer, duration: integer }?
 ---@field _hopIntoBall { actorId: string, mapId: integer, state: integer, moveStep: integer, step: integer, timer: integer, toLeft: boolean, large: boolean, offset: { x: number, y: number, z: number }, shrinkOriginZ: number?, ballId: integer? }? active nurse-healing follower hop
 ---@field _suspended boolean
@@ -113,7 +112,7 @@ FollowingMonController.__index = FollowingMonController
 ---@field _enqueueLedgeCatchUp fun(self: FollowingMonController, mapId: integer, tx: FieldPlayer.MovementTransaction, speed: string): boolean
 ---@field _beginLedgeFollow fun(self: FollowingMonController, mapId: integer, tx: FieldPlayer.MovementTransaction)
 ---@field _beginVacatedSteer fun(self: FollowingMonController, mapId: integer, tx: FieldPlayer.MovementTransaction)
----@field _beginReplayLastWalk fun(self: FollowingMonController, mapId: integer, tx: FieldPlayer.MovementTransaction)
+---@field _beginMirrorStep fun(self: FollowingMonController, mapId: integer, tx: FieldPlayer.MovementTransaction)
 ---@field _beginActorWalk fun(self: FollowingMonController, mapId: integer, direction: string, speed: string): boolean
 ---@field _enqueueVacatedTarget fun(self: FollowingMonController, tx: FieldPlayer.MovementTransaction, speed: string)
 ---@field _enqueueReplay fun(self: FollowingMonController, mapId: integer, direction: string, speed: string)
@@ -272,7 +271,6 @@ function FollowingMonController.new(opts)
     _recallTransitionPending = false,
     _hopReleasePending = false,
     _movementType = "follow_player",
-    _lastFollowerCommand = nil,
     _action = nil,
     _hopIntoBall = nil,
     _suspended = false,
@@ -633,7 +631,6 @@ function FollowingMonController:_publish(mapId)
       self._queue = {}
       self._consumedStep = nil
       self._ledgeLanding = nil
-      self._lastFollowerCommand = nil
       self._mapEntry = false
       rebaselinePlayerObservation(self)
     end
@@ -656,7 +653,6 @@ function FollowingMonController:_publish(mapId)
     if exactId ~= nil then
       self._published = self._lead
       self._pendingHiddenLead = nil
-      self._lastFollowerCommand = nil
       self._mapEntry = false
     end
     return
@@ -675,7 +671,6 @@ function FollowingMonController:_publish(mapId)
   if id ~= nil then
     self._published = self._lead
     self._pendingHiddenLead = nil
-    self._lastFollowerCommand = nil
   end
 end
 
@@ -693,7 +688,6 @@ function FollowingMonController:_suppress()
   self._published = nil
   self._pendingHiddenLead = nil
   self._rejoinHidden = false
-  self._lastFollowerCommand = nil
   self._recallTransitionPending = false
   self:_clearHopIntoBall()
   self._hopReleasePending = false
@@ -724,7 +718,6 @@ function FollowingMonController:_discontinuity(mapId)
   self._published = nil
   self._pendingHiddenLead = nil
   self._rejoinHidden = false
-  self._lastFollowerCommand = nil
   self._recallTransitionPending = false
   self:_clearHopIntoBall()
   self._hopReleasePending = false
@@ -760,7 +753,6 @@ function FollowingMonController:_handleMapChange(mapId, coveredRebuild)
   self._queue = {}
   self._action = nil
   self._movementType = "follow_player"
-  self._lastFollowerCommand = nil
   self._recallTransitionPending = false
   self._published = nil
   self._pendingHiddenLead = nil
@@ -834,17 +826,15 @@ function FollowingMonController:_observeMovementStart(mapId)
   elseif self._movementType == "follow_transition_a" then
     self:_beginVacatedSteer(mapId, tx)
   elseif self._movementType == "follow_transition_b" then
-    self:_beginReplayLastWalk(mapId, tx)
+    self:_beginMirrorStep(mapId, tx)
   else
     error("unknown follower movement mode " .. tostring(self._movementType))
   end
 end
 
--- Run one follower walk through the actor owner and remember it as the
--- last real walk. A classified physical placement rejection reconciles
--- through the discontinuity path (which forgets the remembered walk);
--- every other failure propagates. Answers whether the actor is now
--- walking.
+-- Run one follower walk through the actor owner. A classified physical
+-- placement rejection reconciles through the discontinuity path; every
+-- other failure propagates. Answers whether the actor is now walking.
 ---@param self FollowingMonController
 ---@param mapId integer
 ---@param direction string
@@ -880,7 +870,6 @@ function FollowingMonController:_beginActorWalk(mapId, direction, speed)
     duration = MovementCalibration.SPEED_TICKS[speed],
   }
   self._actors:advanceScriptedAction(partnerId, 0, self._action.duration)
-  self._lastFollowerCommand = { direction = direction, speed = speed }
   return true
 end
 
@@ -1096,26 +1085,19 @@ function FollowingMonController:_beginVacatedSteer(mapId, tx)
   self:_beginActorWalk(mapId, direction, speed)
 end
 
--- Replay the last real follower walk without steering toward the vacated
--- tile. A controller that never started a real walk yet seeds the replay
--- from the live transaction once; the seed is remembered only when its
--- walk actually starts, exactly like any other walk.
+-- Mirror the player's own step without steering toward the vacated
+-- tile (retail FollowPlayerState_MirrorStart repeats the player's
+-- movement command verbatim): a scripted push south, south, east walks
+-- the follower south, south, east in formation, where replaying the
+-- follower's last trail walk would repeat its previous direction for
+-- every pushed step and strand it diagonal to the player.
 ---@param self FollowingMonController
 ---@param mapId integer
 ---@param tx FieldPlayer.MovementTransaction
-function FollowingMonController:_beginReplayLastWalk(mapId, tx)
+function FollowingMonController:_beginMirrorStep(mapId, tx)
   self:_revealRejoined()
-  local remembered = self._lastFollowerCommand
-  local direction ---@type string
-  local speed ---@type string
-  if remembered ~= nil then
-    direction = assert(remembered.direction, "remembered follower direction is required")
-    speed = assert(remembered.speed, "remembered follower speed is required")
-    assert(MovementCalibration.SPEED_TICKS[speed] ~= nil, "unknown follower walk speed " .. tostring(speed))
-  else
-    direction = tx.direction
-    speed = followerSpeed(tx.speed)
-  end
+  local direction = assert(tx.direction, "mirrored player direction is required")
+  local speed = followerSpeed(tx.speed)
   self._consumedStep = {
     mapId = tx.mapId,
     fromX = tx.from.fieldX,
@@ -1123,7 +1105,7 @@ function FollowingMonController:_beginReplayLastWalk(mapId, tx)
     toX = tx.to.fieldX,
     toZ = tx.to.fieldZ,
   }
-  assert(self._actors:partnerId() ~= nil, "replay requires the partner actor")
+  assert(self._actors:partnerId() ~= nil, "mirror requires the partner actor")
   if self._paused or self._action ~= nil then
     self:_enqueueReplay(mapId, direction, speed)
     return
@@ -1311,7 +1293,6 @@ function FollowingMonController:_yieldToScriptedPartner()
   self._queue = {}
   self._consumedStep = nil
   self._ledgeLanding = nil
-  self._lastFollowerCommand = nil
   rebaselinePlayerObservation(self)
   return true
 end
@@ -1542,7 +1523,6 @@ function FollowingMonController:handleMapExit()
   self._action = nil
   self._queue = {}
   self._movementType = "follow_player"
-  self._lastFollowerCommand = nil
   self._recallTransitionPending = false
   self:_clearHopIntoBall()
   self._hopReleasePending = false
@@ -1626,7 +1606,6 @@ end
 function FollowingMonController:resetMovement()
   self:settleMovement()
   self._queue = {}
-  self._lastFollowerCommand = nil
   self._consumedStep = nil
   self._ledgeLanding = nil
 end
@@ -2123,7 +2102,6 @@ function FollowingMonController:swapPositionsWithPlayer()
   local playerFacing = dx == 1 and "west" or dx == -1 and "east" or dz == 1 and "north" or "south"
   self:settleMovement()
   self._queue = {}
-  self._lastFollowerCommand = nil
   self._consumedStep = nil
   self._ledgeLanding = nil
   player:setScriptPosition({ fieldX = partner.fieldX, fieldZ = partner.fieldZ })
@@ -2156,7 +2134,6 @@ function FollowingMonController:dispose()
   self._hopReleasePending = false
   self._actors:clearPartner()
   self._lead = nil
-  self._lastFollowerCommand = nil
   self._recallTransitionPending = false
   self._published = nil
   self._pendingHiddenLead = nil

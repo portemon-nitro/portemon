@@ -827,12 +827,11 @@ function T.tests.elm_choreography_trails_releases_and_idles_the_stable_follower(
       "follow_player",
       "the script restores ordinary free following after its transition segment"
     )
-    local remembered = assert(
-      game.runtime.followingMon._lastFollowerCommand,
-      "the scripted transition segment leaves a remembered follower command"
+    local trailed = assert(
+      game.runtime.actors:getById(partnerId),
+      "the scripted transition segment leaves the stable partner"
     )
-    Assert.equal(remembered.direction, "west", "the remembered command keeps the last executed walk direction")
-    Assert.equal(remembered.speed, "normal", "the remembered command keeps the last executed walk speed")
+    Assert.equal(trailed.facing, "west", "the transition segment keeps the last executed walk facing west")
 
     -- Ordinary following after the release: one normal player step into a
     -- reachable tile starts the same stable partner in the same epoch and

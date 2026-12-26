@@ -7639,8 +7639,30 @@ local function decodeAnimationScreen(archive, memberId, _, label)
   return decodeScreen(archive, memberId, label .. " screen")
 end
 
+-- Battle-animation cells publish raw NCER OBJ tile bases, which count in
+-- the cell bank's VRAM-mapping units (32 << mapping bytes), not in decoded
+-- character tiles. Normalize them to character-tile indices against the
+-- paired character depth every shipped cell shares, exactly like the
+-- transition resource sets: an unnormalized 64K-mapping cell (Mean Look's
+-- eye) otherwise renders each frame half a frame adrift in the tile strip.
 local function decodeAnimationCells(archive, memberId, _, label)
-  return decodeCells(archive, memberId, label .. " cells")
+  local bytes = decodeMember(archive, memberId, label .. " cells")
+  local decoded, err = G2dDecoder.decodeCell(bytes, { label = label .. " cells" })
+  local cells = mustDecode(decoded, err, label .. " cells", memberId)
+  local mapping, mappingErr = G2dDecoder.decodeCellMapping(bytes, { label = label .. " cells" })
+  mapping = mustDecode(mapping, mappingErr, label .. " cell mapping", memberId)
+  local depth = nil ---@type integer?
+  for _, cell in ipairs(cells.cells) do
+    for _, obj in ipairs(cell.objs) do
+      local objDepth = obj.colorMode == "256-color" and 4 or 3
+      if depth == nil then
+        depth = objDepth
+      end
+      assert(objDepth == depth, label .. " cells share one character depth")
+    end
+  end
+  TransitionCellNormalizer.normalize(cells, mapping, depth or 3)
+  return cells
 end
 
 local function decodeAnimationSequences(archive, memberId, _, label)

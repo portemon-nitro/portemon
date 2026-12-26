@@ -1408,10 +1408,9 @@ function T.scripted_partner_motion_supersedes_the_observed_player_step()
 end
 
 -- The previous-tile transition mode steers the follower toward the tile the
--- player vacated and remembers the executed walk as the follower command:
--- one cardinal step at the transaction pace, no duplicate obligation, and a
--- descriptive command record that never holds a wait by itself.
-function T.transition_a_steers_to_the_vacated_tile_and_remembers_the_follower_command()
+-- player vacated: one cardinal step at the transaction pace, no duplicate
+-- obligation.
+function T.transition_a_steers_to_the_vacated_tile()
   local w = world()
   w.svc:setLead(0, mon())
   tick(w, 2)
@@ -1442,28 +1441,24 @@ function T.transition_a_steers_to_the_vacated_tile_and_remembers_the_follower_co
   Assert.equal(actor:getFieldPosition().fieldZ, vacated.fieldZ, "the follower settles onto the vacated tile")
   Assert.equal(#w.controller._queue, 0, "no duplicate obligation remains queued")
   Assert.isTrue(w.controller:isMovementSettled(), "the transition step settles")
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "the executed transition walk is remembered as the follower command"
-  )
-  Assert.isTrue(w.controller:isMovementSettled(), "the remembered command never holds a wait by itself")
   w.mgr:dispose()
 end
 
--- Seeds an east/fast remembered command through two real scripted walks: an
--- east step whose trail walks south, then a north step whose trail walks
--- east at fast pace. Returns with the player standing north of the follower.
+-- Seeds follower geometry through two real scripted walks: an east step
+-- whose trail walks south, then a north step whose trail walks east at fast
+-- pace. Returns with the player standing north of the follower.
 local function seedEastFastCommand(w)
   driveScriptedWalk(w, "east", "fast")
   driveScriptedWalk(w, "north", "fast")
 end
 
--- The command-replay transition mode is observably distinct from
--- previous-tile steering: with an east/fast command remembered and the next
--- vacated tile lying north of the follower, replay steps east at fast pace
--- while steering steps north onto the vacated tile at the transaction pace.
-function T.transition_b_replays_the_remembered_command_instead_of_steering()
+-- The mirror transition mode repeats the player's own step instead of
+-- steering: with the vacated tile lying north of the follower, a player
+-- step north at normal pace mirrors north at normal pace, while steering
+-- also lands north but derives its direction and pace from the vacated
+-- tile. The modes part observably on a turning player step: east mirrors
+-- east even though the vacated tile lies elsewhere.
+function T.transition_b_mirrors_the_player_step_instead_of_steering()
   local replay = world()
   replay.svc:setLead(0, mon())
   tick(replay, 2)
@@ -1474,12 +1469,12 @@ function T.transition_b_replays_the_remembered_command_instead_of_steering()
 
   replay.player:beginScriptedAction({ action = "walk", direction = "north", speed = "normal" })
   replay.controller:update()
-  Assert.isFalse(replay.controller:isMovementSettled(), "the replay starts while the player step is in flight")
-  local actor = assert(replay.mgr:getById(partnerId), "the partner survives the replay start")
-  local motion = assert(actor:scriptedMotionState(), "the replay has an active presentation")
-  Assert.equal(motion.action, "walk", "the replay walks instead of steering toward the vacated tile")
-  Assert.equal(motion.speed, "fast", "the replay keeps the remembered speed, not the transaction speed")
-  Assert.equal(actor.facing, "east", "the replay faces the remembered direction, not the vacated tile")
+  Assert.isFalse(replay.controller:isMovementSettled(), "the mirror starts while the player step is in flight")
+  local actor = assert(replay.mgr:getById(partnerId), "the partner survives the mirror start")
+  local motion = assert(actor:scriptedMotionState(), "the mirror has an active presentation")
+  Assert.equal(motion.action, "walk", "the mirror walks instead of steering toward the vacated tile")
+  Assert.equal(motion.speed, "normal", "the mirror keeps the player step speed")
+  Assert.equal(actor.facing, "north", "the mirror faces the player step direction")
   for progress = 1, MovementCalibration.SPEED_TICKS.normal do
     replay.player:advanceScriptedAction(progress, MovementCalibration.SPEED_TICKS.normal)
     replay.controller:update()
@@ -1488,19 +1483,14 @@ function T.transition_b_replays_the_remembered_command_instead_of_steering()
   for _ = 1, 12 do
     replay.controller:update()
   end
-  actor = assert(replay.mgr:getById(partnerId), "the partner survives the replay")
+  actor = assert(replay.mgr:getById(partnerId), "the partner survives the mirror")
+  Assert.equal(actor:getFieldPosition().fieldX, followerStart.fieldX, "the mirror holds its column")
   Assert.equal(
-    actor:getFieldPosition().fieldX,
-    followerStart.fieldX + 1,
-    "the replay steps east instead of onto the vacated tile"
+    actor:getFieldPosition().fieldZ,
+    followerStart.fieldZ - 1,
+    "the mirror steps north with the player instead of onto the vacated tile"
   )
-  Assert.equal(actor:getFieldPosition().fieldZ, followerStart.fieldZ, "the replay holds its row while stepping east")
-  Assert.isTrue(replay.controller:isMovementSettled(), "the replay settles with no stale obligation")
-  Assert.deepEqual(
-    replay.controller._lastFollowerCommand,
-    { direction = "east", speed = "fast" },
-    "replaying preserves the remembered command"
-  )
+  Assert.isTrue(replay.controller:isMovementSettled(), "the mirror settles with no stale obligation")
   replay.mgr:dispose()
 
   local steering = world()
@@ -1935,19 +1925,13 @@ function T.fast_scripted_walk_trails_at_its_own_pace_and_keeps_queued_speeds()
 end
 
 -- A repeated set under the same mode is still a reset boundary for stale
--- work, but the live actor never retired: the queue and in-flight step
--- drop while the remembered walk survives, and the dropped commit never
+-- work: the queue and in-flight step drop, and the dropped commit never
 -- replays after release.
-function T.repeated_mode_set_drops_stale_work_but_keeps_the_last_walk()
+function T.repeated_mode_set_drops_stale_work()
   local w = world()
   w.svc:setLead(0, mon())
   tick(w, 2)
   driveScriptedWalk(w, "south", "normal")
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "setup remembers the executed walk"
-  )
   w.controller:setMovementPaused(true)
   w.player:beginScriptedAction({ action = "walk", direction = "south", speed = "fast" })
   w.controller:update()
@@ -1955,11 +1939,6 @@ function T.repeated_mode_set_drops_stale_work_but_keeps_the_last_walk()
   w.controller:setMovementType("follow_player")
   Assert.equal(#w.controller._queue, 0, "a repeated set clears the retained obligation")
   Assert.isNil(w.controller._action, "a repeated set holds no in-flight obligation")
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "a repeated set keeps the remembered walk"
-  )
   Assert.isTrue(w.controller._paused, "a repeated set preserves the pause latch")
   for progress = 1, MovementCalibration.SPEED_TICKS.fast do
     w.player:advanceScriptedAction(progress, MovementCalibration.SPEED_TICKS.fast)
@@ -1969,19 +1948,13 @@ function T.repeated_mode_set_drops_stale_work_but_keeps_the_last_walk()
   Assert.equal(#w.controller._queue, 0, "the dropped commit never re-enqueues")
   w.controller:setMovementPaused(false)
   tick(w, 5)
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "release replays no dropped history and keeps the walk"
-  )
   Assert.isTrue(w.controller:isMovementSettled(), "the follower stays settled after the release")
   w.mgr:dispose()
 end
 
--- Switching modes with queued replay work drops the queued replay but
--- keeps the remembered walk: queueing alone never publishes, and the new
--- mode starts clean from the live actor.
-function T.switching_modes_drops_queued_replay_but_keeps_the_last_walk()
+-- Switching modes with queued mirror work drops the queued mirror: the
+-- new mode starts clean from the live actor.
+function T.switching_modes_drops_queued_mirror()
   local w = world()
   w.svc:setLead(0, mon())
   tick(w, 2)
@@ -1993,22 +1966,12 @@ function T.switching_modes_drops_queued_replay_but_keeps_the_last_walk()
   Assert.equal(#w.controller._queue, 1, "the paused replay retains its obligation")
   Assert.equal(
     w.controller._queue[1].direction,
-    "south",
-    "the queued replay carries the remembered direction, not the player step"
-  )
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "queueing a replay publishes nothing"
+    "east",
+    "the queued mirror carries the player step direction"
   )
   w.controller:setMovementType("follow_transition_a")
   Assert.equal(w.controller._movementType, "follow_transition_a", "the new mode stores")
-  Assert.equal(#w.controller._queue, 0, "the mode switch clears the queued replay")
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "the mode switch keeps the remembered walk"
-  )
+  Assert.equal(#w.controller._queue, 0, "the mode switch clears the queued mirror")
   for progress = 1, MovementCalibration.SPEED_TICKS.normal do
     w.player:advanceScriptedAction(progress, MovementCalibration.SPEED_TICKS.normal)
   end
@@ -2017,104 +1980,51 @@ function T.switching_modes_drops_queued_replay_but_keeps_the_last_walk()
   Assert.equal(#w.controller._queue, 0, "the dropped commit never re-enqueues under the new mode")
   w.controller:setMovementPaused(false)
   tick(w, 5)
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "release replays no dropped replay"
-  )
   Assert.isTrue(w.controller:isMovementSettled(), "the follower stays settled after the release")
   w.mgr:dispose()
 end
 
--- The remembered walk describes the live partner actor: losing the lead
--- or changing maps forgets it, and a fresh install remembers nothing
--- until a new real walk starts.
-function T.retiring_the_partner_forgets_the_last_walk()
-  local w = world()
-  w.svc:setLead(0, mon())
-  tick(w, 2)
-  driveScriptedWalk(w, "south", "normal")
-  Assert.notNil(w.controller._lastFollowerCommand, "setup remembers the executed walk")
-  w.svc:clearLead()
-  tick(w, 2)
-  Assert.isNil(w.controller._lastFollowerCommand, "losing the lead forgets the walk")
-  Assert.isTrue(w.controller:isMovementSettled(), "the retired follower stays settled")
-  w.svc:setLead(0, mon())
-  tick(w, 2)
-  Assert.notNil(w.mgr:partnerId(), "the new lead reinstalls the partner")
-  Assert.isNil(w.controller._lastFollowerCommand, "a fresh install remembers nothing")
-  driveScriptedWalk(w, "south", "normal")
-  Assert.isNil(w.controller._lastFollowerCommand, "a step off the overlapping birth tile starts no walk")
-  driveScriptedWalk(w, "south", "normal")
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "a new real walk is remembered again"
-  )
-  local nextMap = runtimeMap(62)
-  w.mgr:enterMap(nextMap, FieldEventState.new())
-  w.player.currentMap = nextMap
-  tick(w, 3)
-  Assert.notNil(w.mgr:partnerId(), "the new map reinstalls the partner")
-  Assert.isNil(w.controller._lastFollowerCommand, "a map change forgets the walk")
-  Assert.isTrue(w.controller:isMovementSettled(), "the reinstalled follower stays settled")
-  w.mgr:dispose()
-end
-
--- Settlement observes real obligations only: a remembered walk with an
+-- Settlement observes real obligations only: a completed walk with an
 -- empty queue is settled, and pausing a stationary follower changes
 -- nothing.
-function T.remembered_walk_never_holds_a_wait_by_itself()
+function T.completed_walk_never_holds_a_wait()
   local w = world()
   w.svc:setLead(0, mon())
   tick(w, 2)
   driveScriptedWalk(w, "south", "normal")
-  Assert.notNil(w.controller._lastFollowerCommand, "setup remembers the executed walk")
-  Assert.isTrue(w.controller:isMovementSettled(), "the remembered walk alone stays settled")
+  Assert.isTrue(w.controller:isMovementSettled(), "the completed walk stays settled")
   w.controller:setMovementPaused(true)
   tick(w, 3)
   Assert.isTrue(w.controller:isMovementSettled(), "a paused stationary follower stays settled")
   w.controller:setMovementPaused(false)
   tick(w, 2)
-  Assert.isTrue(w.controller:isMovementSettled(), "release starts no obligation from the memory")
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "idling never rewrites the remembered walk"
-  )
+  Assert.isTrue(w.controller:isMovementSettled(), "release starts no obligation")
   w.mgr:dispose()
 end
 
--- A controller that never started a real walk seeds its first replay from
--- the live step and remembers exactly the walk the actor executes.
-function T.first_replay_seeds_from_the_live_step()
+-- The mirror mode follows the live player step from the first step: a
+-- fresh controller mirrors the transaction direction and pace verbatim.
+function T.first_mirror_follows_the_live_step()
   local w = world()
   w.svc:setLead(0, mon())
   tick(w, 2)
-  Assert.isNil(w.controller._lastFollowerCommand, "a fresh controller remembers nothing")
   w.controller:setMovementType("follow_transition_b")
   local vacated = driveScriptedWalk(w, "east", "normal")
   local actor = assert(w.mgr:getById(assert(w.mgr:partnerId(), "setup installs the partner")))
-  Assert.equal(actor:getFieldPosition().fieldX, vacated.fieldX + 1, "the seeded replay steps with the live direction")
-  Assert.equal(actor:getFieldPosition().fieldZ, vacated.fieldZ - 1, "the seeded replay holds the live row")
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "east", speed = "normal" },
-    "the seeded walk becomes the remembered walk"
-  )
-  Assert.isTrue(w.controller:isMovementSettled(), "the seeded replay settles")
+  Assert.equal(actor:getFieldPosition().fieldX, vacated.fieldX + 1, "the mirror steps with the live direction")
+  Assert.equal(actor:getFieldPosition().fieldZ, vacated.fieldZ - 1, "the mirror holds the live row")
+  Assert.isTrue(w.controller:isMovementSettled(), "the mirror settles")
   w.mgr:dispose()
 end
 
--- A rejected replay start publishes nothing: the placement rejection
--- reconciles through the discontinuity path, leaving no obligation and
--- no remembered walk behind.
-function T.rejected_replay_start_publishes_nothing()
+-- A rejected mirror start publishes nothing: the placement rejection
+-- reconciles through the discontinuity path, leaving no obligation
+-- behind.
+function T.rejected_mirror_start_publishes_nothing()
   local w = world()
   w.svc:setLead(0, mon())
   tick(w, 2)
   w.controller:setMovementType("follow_transition_b")
-  Assert.isNil(w.controller._lastFollowerCommand, "a fresh controller remembers nothing")
   local begin = w.mgr.beginScriptedAction
   w.mgr.beginScriptedAction = function()
     Errors.raise(FieldErrors.FIELD_COORDINATES_OUT_OF_COVERAGE, "test placement rejection", {})
@@ -2122,7 +2032,6 @@ function T.rejected_replay_start_publishes_nothing()
   w.player:beginScriptedAction({ action = "walk", direction = "east", speed = "normal" })
   w.controller:update()
   w.mgr.beginScriptedAction = begin
-  Assert.isNil(w.controller._lastFollowerCommand, "a rejected start remembers nothing")
   Assert.isNil(w.controller._action, "a rejected start holds no in-flight obligation")
   Assert.equal(#w.controller._queue, 0, "a rejected start queues nothing")
   for progress = 1, MovementCalibration.SPEED_TICKS.normal do
@@ -2130,14 +2039,12 @@ function T.rejected_replay_start_publishes_nothing()
   end
   w.player:commitScriptedAction()
   tick(w, 5)
-  Assert.isNil(w.controller._lastFollowerCommand, "recovery publishes no walk on its own")
   w.mgr:dispose()
 end
 
 -- Failures the placement classifier does not recognize propagate to the
--- caller instead of reconciling, and no walk is remembered as though
--- movement began.
-function T.unrelated_actor_failure_propagates_without_remembering()
+-- caller instead of reconciling, and no walk begins.
+function T.unrelated_actor_failure_propagates()
   local w = world()
   w.svc:setLead(0, mon())
   tick(w, 2)
@@ -2152,24 +2059,18 @@ function T.unrelated_actor_failure_propagates_without_remembering()
   end)
   w.mgr.beginScriptedAction = begin
   Assert.isTrue(tostring(err):find("boom-test-failure", 1, true) ~= nil, "the unrelated failure propagates")
-  Assert.isNil(w.controller._lastFollowerCommand, "a failed start remembers nothing")
   Assert.isNil(w.controller._action, "a failed start holds no in-flight obligation")
   w.mgr:dispose()
 end
 
--- A slower remembered replay must not discard a later queued replay when it
--- completes: two fast player steps behind a normal remembered walk execute
--- both follower replays in order, and the final tile reflects both.
-function T.transition_b_second_fast_replay_survives_first_replay_completion()
+-- A queued mirror must not discard a later queued mirror when the first
+-- completes: two fast player east steps execute both follower mirrors in
+-- order, and the final tile reflects both.
+function T.transition_b_second_mirror_survives_first_completion()
   local w = world()
   w.svc:setLead(0, mon())
   tick(w, 2)
   driveScriptedWalk(w, "south", "normal")
-  Assert.deepEqual(
-    w.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "setup remembers the normal walk"
-  )
   w.controller:setMovementType("follow_transition_b")
   local partnerId = assert(w.mgr:partnerId(), "setup installs the partner")
   local start = assert(w.mgr:getPosition(partnerId), "the follower position is required")
@@ -2177,20 +2078,18 @@ function T.transition_b_second_fast_replay_survives_first_replay_completion()
 
   w.player:beginScriptedAction({ action = "walk", direction = "east", speed = "fast" })
   w.controller:update()
-  Assert.notNil(w.controller._action, "the first replay starts immediately")
-  Assert.equal(#w.controller._queue, 0, "an immediate replay queues nothing")
+  Assert.notNil(w.controller._action, "the first mirror starts immediately")
+  Assert.equal(#w.controller._queue, 0, "an immediate mirror queues nothing")
   for progress = 1, MovementCalibration.SPEED_TICKS.fast do
     w.player:advanceScriptedAction(progress, MovementCalibration.SPEED_TICKS.fast)
-    w.controller:update()
   end
   w.player:commitScriptedAction()
   w.controller:update()
-  Assert.notNil(w.controller._action, "the normal replay is still in flight after the fast player step")
 
   w.player:beginScriptedAction({ action = "walk", direction = "east", speed = "fast" })
   w.controller:update()
-  Assert.notNil(w.controller._action, "the first replay is still active when the second step starts")
-  Assert.equal(#w.controller._queue, 1, "the second replay waits while the first is active")
+  Assert.notNil(w.controller._action, "the first mirror is still active when the second step starts")
+  Assert.equal(#w.controller._queue, 1, "the second mirror waits while the first is active")
 
   for progress = 1, MovementCalibration.SPEED_TICKS.fast do
     w.player:advanceScriptedAction(progress, MovementCalibration.SPEED_TICKS.fast)
@@ -2200,12 +2099,53 @@ function T.transition_b_second_fast_replay_survives_first_replay_completion()
   for _ = 1, 40 do
     w.controller:update()
   end
-  local actor = assert(w.mgr:getById(partnerId), "the partner survives both replays")
-  Assert.equal(actor:getFieldPosition().fieldX, startX, "both replays hold the remembered column")
-  Assert.equal(actor:getFieldPosition().fieldZ, startZ + 2, "both remembered replays execute in order")
-  Assert.equal(#w.controller._queue, 0, "no pending replay remains")
-  Assert.isNil(w.controller._action, "no replay remains in flight")
-  Assert.isTrue(w.controller:isMovementSettled(), "both replays settle")
+  local actor = assert(w.mgr:getById(partnerId), "the partner survives both mirrors")
+  Assert.equal(actor:getFieldPosition().fieldX, startX + 2, "both mirrors step east in order")
+  Assert.equal(actor:getFieldPosition().fieldZ, startZ, "both mirrors hold the row")
+  Assert.equal(#w.controller._queue, 0, "no pending mirror remains")
+  Assert.isNil(w.controller._action, "no mirror remains in flight")
+  Assert.isTrue(w.controller:isMovementSettled(), "both mirrors settle")
+  w.mgr:dispose()
+end
+
+-- The Burned Tower rival push: under the mirror mode the scripted player
+-- steps south, south, east must walk the follower south, south, east in
+-- formation, and the restored ordinary follow then trails onto the vacated
+-- tile with no discontinuity reinstall.
+function T.mirror_push_keeps_formation_and_restored_follow_resyncs()
+  local w = world()
+  w.svc:setLead(0, mon())
+  tick(w, 3)
+  local partnerId = assert(w.mgr:partnerId(), "setup installs the partner")
+  driveOrdinaryStep(w, "south")
+  settleTrail(w)
+  driveOrdinaryStep(w, "north")
+  driveOrdinaryStep(w, "north")
+  settleTrail(w)
+  w.controller:setMovementType("follow_transition_b")
+  driveScriptedWalk(w, "south", "normal")
+  driveScriptedWalk(w, "south", "normal")
+  driveScriptedWalk(w, "east", "normal")
+  local pushed = assert(w.mgr:getById(partnerId), "the partner survives the push")
+  Assert.equal(pushed:getFieldPosition().fieldX, w.player.fieldX, "the mirrored follower keeps the player column")
+  Assert.equal(
+    pushed:getFieldPosition().fieldZ,
+    w.player.fieldZ + 1,
+    "the mirrored follower trails one tile behind the pushed player"
+  )
+  w.controller:setMovementPaused(true)
+  w.controller:setMovementType("follow_player")
+  w.controller:setMovementPaused(false)
+  local before = assert(w.mgr:getById(partnerId), "the partner survives the restore")
+  local vacated = { fieldX = w.player.fieldX, fieldZ = w.player.fieldZ }
+  driveOrdinaryStep(w, "south")
+  driveOrdinaryStep(w, "south")
+  settleTrail(w)
+  local restored = assert(w.mgr:getById(partnerId), "the partner survives the restored follow")
+  Assert.equal(restored, before, "the restored follow reinstalls no actor")
+  Assert.equal(restored:getFieldPosition().fieldX, vacated.fieldX, "the restored follower trails onto the vacated tile")
+  Assert.equal(restored:getFieldPosition().fieldZ, vacated.fieldZ, "the restored follower trails onto the vacated tile")
+  Assert.isTrue(w.controller:isMovementSettled(), "the restored follower settles")
   w.mgr:dispose()
 end
 
@@ -2252,7 +2192,7 @@ function T.started_queue_head_leaves_pending_queue_at_start()
     w.controller:update()
   end
   local actor = assert(w.mgr:getById(partnerId), "the partner survives the drained queue")
-  Assert.equal(actor:getFieldPosition().fieldX, 4, "both queued walks hold the remembered column")
+  Assert.equal(actor:getFieldPosition().fieldX, 4, "both queued walks hold the column")
   Assert.equal(actor:getFieldPosition().fieldZ, 6, "both queued walks replay in order")
   Assert.isTrue(w.controller:isMovementSettled(), "the drained queue settles")
   w.mgr:dispose()
@@ -2518,7 +2458,7 @@ end
 
 -- A queued coordinate obligation already occupied by the follower drains
 -- as satisfied: no walk starts and no snap reinstalls the actor. A
--- direction-only replay head still executes its remembered walk.
+-- direction-only replay head still executes its mirrored walk.
 function T.queued_same_tile_target_drains_without_movement()
   local w = world()
   w.svc:setLead(0, mon())
@@ -2586,11 +2526,6 @@ function T.queued_same_tile_target_drains_without_movement()
   replay.svc:setLead(0, mon())
   tick(replay, 2)
   driveScriptedWalk(replay, "south", "normal")
-  Assert.deepEqual(
-    replay.controller._lastFollowerCommand,
-    { direction = "south", speed = "normal" },
-    "setup remembers the executed walk"
-  )
   replay.controller:setMovementType("follow_transition_b")
   local replayId = assert(replay.mgr:partnerId(), "setup installs the partner")
   local replayStart = assert(replay.mgr:getPosition(replayId), "the follower position is required")
@@ -2603,7 +2538,7 @@ function T.queued_same_tile_target_drains_without_movement()
   local walker = assert(replay.mgr:getById(replayId), "the partner survives the replay start")
   local motion = assert(walker:scriptedMotionState(), "the replay head still executes its walk")
   Assert.equal(motion.action, "walk", "the replay head walks instead of draining as satisfied")
-  Assert.equal(walker.facing, "south", "the replay keeps the remembered direction")
+  Assert.equal(walker.facing, "east", "the replay keeps the mirrored player direction")
   for progress = 1, MovementCalibration.SPEED_TICKS.normal do
     replay.player:advanceScriptedAction(progress, MovementCalibration.SPEED_TICKS.normal)
     replay.controller:update()
@@ -2613,8 +2548,8 @@ function T.queued_same_tile_target_drains_without_movement()
     replay.controller:update()
   end
   walker = assert(replay.mgr:getById(replayId), "the partner survives the replay")
-  Assert.equal(walker:getFieldPosition().fieldX, replayStart.fieldX, "the replay holds its column")
-  Assert.equal(walker:getFieldPosition().fieldZ, replayStart.fieldZ + 1, "the replay steps the remembered walk")
+  Assert.equal(walker:getFieldPosition().fieldX, replayStart.fieldX + 1, "the replay steps east")
+  Assert.equal(walker:getFieldPosition().fieldZ, replayStart.fieldZ, "the replay holds its row")
   Assert.isTrue(replay.controller:isMovementSettled(), "the replay settles")
   replay.mgr:dispose()
 end
