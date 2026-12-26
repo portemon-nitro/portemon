@@ -914,6 +914,10 @@ Resolution resolve_callback_plan(const Literal& sources,
                                    {"vanished", literal_boolean(op(4) != 0U)}}));
     }
     if (selector == 65U) {
+        // The path operands (offsets, delay, duration) are read
+        // unconditionally; a short frame has no defaults to fall back on.
+        if (count < 5U)
+            return unresolved("particle emitter path callback operands are truncated");
         if (op(3) > 70U)
             return unresolved("particle emitter path callback has an invalid emitter slot");
         std::optional<std::string> pair_order;
@@ -1531,8 +1535,9 @@ Resolution resolve_selection(const Literal& sources, const std::string& role,
             return unresolved("battler particle operand shape is invalid");
         return resolve_particle_action(sources, opcode, operands);
     }
-    if (role == "battler-particle-resource") {
-        const Literal* definition = source_input(sources, 51);
+    if (role == "battler-particle-resource" || role == "battler-particle-resource-ex") {
+        const Literal* definition =
+            source_input(sources, role == "battler-particle-resource-ex" ? 52U : 51U);
         const std::int64_t operand_count =
             definition != nullptr ? lit_int(lit_get(*definition, "operandCount")).value_or(-1) : -1;
         if (definition == nullptr || operands.size() != static_cast<std::size_t>(operand_count))
@@ -1542,19 +1547,20 @@ Resolution resolve_selection(const Literal& sources, const std::string& role,
         const std::uint32_t member_id =
             operand_at(operands, static_cast<std::size_t>(member_operand));
         const auto resource_key = resolve_particle_resource(sources, member_id);
-        if (!resource_key)
-            return unresolved("particle member has no semantic resource identity");
         const std::string archive = lit_string(lit_get(*definition, "archiveSymbol")).value_or("");
         const std::string decoder = lit_string(lit_get(*definition, "decoder")).value_or("");
         const std::string kind = lit_string(lit_get(*definition, "kind")).value_or("");
-        return resolved(record_of({
-            {"resourceKeys", record_of({{"particle", literal_string(*resource_key)}})},
-            {"sourceSelections",
-             record_of({{"particle", record_of({{"archiveSymbol", literal_string(archive)},
-                                                {"memberId", literal_number(member_id)},
-                                                {"decoder", literal_string(decoder)},
-                                                {"kind", literal_string(kind)}})}})},
-        }));
+        std::vector<std::pair<std::string, Literal>> selection_fields;
+        if (resource_key)
+            selection_fields.emplace_back("resourceKeys",
+                                          record_of({{"particle", literal_string(*resource_key)}}));
+        selection_fields.emplace_back(
+            "sourceSelections",
+            record_of({{"particle", record_of({{"archiveSymbol", literal_string(archive)},
+                                               {"memberId", literal_number(member_id)},
+                                               {"decoder", literal_string(decoder)},
+                                               {"kind", literal_string(kind)}})}}));
+        return resolved(record_of(std::move(selection_fields)));
     }
     const Literal* inputs = source_table(sources, "BAS.SOURCE_INPUTS");
     if (inputs != nullptr && lit_is_table(*inputs)) {

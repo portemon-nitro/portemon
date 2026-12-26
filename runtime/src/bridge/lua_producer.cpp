@@ -249,12 +249,26 @@ Result<std::uint64_t> integer_field(const producer::InputValue& value, std::stri
     return Result<std::uint64_t>::success(static_cast<std::uint64_t>(item->as_number()));
 }
 
+int raise_error(lua_State* state, Error error);
+
 ProducerUserdata* check_producer(lua_State* state, int index) {
-    return static_cast<ProducerUserdata*>(luaL_checkudata(state, index, producer_metatable));
+    auto* userdata =
+        static_cast<ProducerUserdata*>(luaL_checkudata(state, index, producer_metatable));
+    if (!userdata->value) {
+        raise_error(state, Error{ErrorCode::closed, "producer is closed"});
+        return nullptr; // unreachable: raise_error unwinds through Lua
+    }
+    return userdata;
 }
 
 SessionUserdata* check_session(lua_State* state, int index) {
-    return static_cast<SessionUserdata*>(luaL_checkudata(state, index, session_metatable));
+    auto* userdata =
+        static_cast<SessionUserdata*>(luaL_checkudata(state, index, session_metatable));
+    if (!userdata->value) {
+        raise_error(state, Error{ErrorCode::closed, "session is closed"});
+        return nullptr; // unreachable: raise_error unwinds through Lua
+    }
+    return userdata;
 }
 
 TicketUserdata* check_ticket(lua_State* state, int index) {
@@ -285,7 +299,12 @@ InspectionTicketUserdata* check_inspection_ticket(lua_State* state, int index) {
 }
 
 StoreUserdata* check_store(lua_State* state, int index) {
-    return static_cast<StoreUserdata*>(luaL_checkudata(state, index, store_metatable));
+    auto* userdata = static_cast<StoreUserdata*>(luaL_checkudata(state, index, store_metatable));
+    if (!userdata->value) {
+        raise_error(state, Error{ErrorCode::closed, "store is closed"});
+        return nullptr; // unreachable: raise_error unwinds through Lua
+    }
+    return userdata;
 }
 
 const char* error_code_name(ErrorCode code) noexcept {
@@ -326,8 +345,36 @@ const char* error_code_name(ErrorCode code) noexcept {
         return "SOURCE_CONSUMED";
     case ErrorCode::stale_permit:
         return "STALE_PERMIT";
+    case ErrorCode::not_found:
+        return "NOT_FOUND";
     }
     return "TERMINAL";
+}
+
+int error_table_tostring(lua_State* state) {
+    lua_getfield(state, 1, "code");
+    lua_getfield(state, 1, "message");
+    const char* code = lua_tostring(state, -2);
+    const char* message = lua_tostring(state, -1);
+    lua_pushfstring(state, "%s: %s", code != nullptr ? code : "ERROR",
+                    message != nullptr ? message : "");
+    return 1;
+}
+
+// One registry metatable for every native {code, message} table so
+// tostring(cause) prints the cause instead of a table address.
+void set_error_metatable(lua_State* state, int index) {
+    const int absolute = absolute_lua_index(state, index);
+    luaL_getmetatable(state, "portemon.native_error");
+    if (lua_isnil(state, -1)) {
+        lua_pop(state, 1);
+        luaL_newmetatable(state, "portemon.native_error");
+        lua_pushcfunction(state, error_table_tostring);
+        lua_setfield(state, -2, "__tostring");
+        lua_pop(state, 1);
+        luaL_getmetatable(state, "portemon.native_error");
+    }
+    lua_setmetatable(state, absolute);
 }
 
 void push_error_field(lua_State* state, int table, const char* name,
@@ -335,6 +382,7 @@ void push_error_field(lua_State* state, int table, const char* name,
     table = absolute_lua_index(state, table);
     if (error) {
         lua_createtable(state, 0, 2);
+        set_error_metatable(state, -1);
         lua_pushstring(state, error_code_name(error->code));
         lua_setfield(state, -2, "code");
         lua_pushlstring(state, error->context.data(), error->context.size());
@@ -546,6 +594,7 @@ int raise_error_table(lua_State* state, const char* code_name, std::string messa
     lua_setfield(state, -2, "code");
     lua_pushlstring(state, scratch.get(), size);
     lua_setfield(state, -2, "message");
+    set_error_metatable(state, -1);
     scratch.reset();
     return lua_error(state);
 }
@@ -630,7 +679,7 @@ int status_emit(lua_State* state, void* data) {
     lua_setfield(state, result, "failed");
     lua_createtable(state, 0, 7);
     const int identity = lua_gettop(state);
-    lua_pushinteger(state, static_cast<lua_Integer>(current.identity.schema));
+    lua_pushnumber(state, static_cast<double>(current.identity.schema));
     lua_setfield(state, identity, "schema");
     push_string_field(state, identity, "versionId", current.identity.version_id);
     push_string_field(state, identity, "romSha1", current.identity.rom_sha1);
@@ -677,16 +726,6 @@ int session_status(lua_State* state) {
     EmitContext context{&status_emit, nullptr, {}, false};
     stage_protected_emit(state, context);
     auto holder = std::make_unique<producer::SessionStatus>(session->value->status());
-    // lua_Integer may be 32 bits: refuse a schema it cannot represent
-    // instead of narrowing silently.
-    if constexpr (sizeof(lua_Integer) < sizeof(std::uint32_t)) {
-        if (holder->identity.schema >
-            static_cast<std::uint32_t>(std::numeric_limits<lua_Integer>::max())) {
-            holder.reset();
-            lua_pop(state, 2);
-            return raise_message(state, "Lua integer cannot represent this schema counter");
-        }
-    }
     const int results = emit_holder_result(state, context, holder);
     if (results < 0)
         return raise_message(state, std::move(context.failure));
@@ -2820,7 +2859,10 @@ int producer_shutdown(lua_State* state) {
 }
 
 int producer_gc(lua_State* state) {
-    ProducerUserdata* userdata = check_producer(state, 1);
+    // Bypass check_producer: finalization must stay idempotent on an
+    // already-empty userdata instead of raising CLOSED.
+    ProducerUserdata* userdata =
+        static_cast<ProducerUserdata*>(luaL_checkudata(state, 1, producer_metatable));
     if (userdata->value)
         static_cast<void>(userdata->value->shutdown());
     std::exchange(userdata->value, {});
@@ -3068,7 +3110,9 @@ namespace lua_producer_detail {
 void push_id_sequence(lua_State* state, const std::vector<std::uint32_t>& ids) {
     lua_createtable(state, lua_array_length(ids.size()), 0);
     for (std::size_t index = 0; index < ids.size(); ++index) {
-        lua_pushinteger(state, static_cast<lua_Integer>(ids[index]));
+        // Through double: exact for every uint32 and safe where
+        // lua_Integer is 32 bits.
+        lua_pushnumber(state, static_cast<double>(ids[index]));
         lua_rawseti(state, -2, lua_array_index(index));
     }
 }
@@ -3091,7 +3135,9 @@ void set_field(lua_State* state, int table, const char* name, double value) {
 
 void set_field(lua_State* state, int table, const char* name, std::int64_t value) {
     table = absolute_lua_index(state, table);
-    lua_pushinteger(state, static_cast<lua_Integer>(value));
+    // Through double: exact for the id/counter magnitudes projected
+    // here and safe where lua_Integer is 32 bits (armeabi-v7a).
+    lua_pushnumber(state, static_cast<double>(value));
     lua_setfield(state, table, name);
 }
 

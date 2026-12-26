@@ -169,7 +169,7 @@ function HoOhAppearanceScene.new(options)
   assert(options.versionId == "heartgold" or options.versionId == "soulsilver", "Ho-Oh scene requires a game version")
   assert(type(options.playerPosition) == "function", "Ho-Oh scene requires the live player position")
   assert(type(options.currentCamera) == "function", "Ho-Oh scene requires the live field camera")
-  assert(type(options.timeOfDayCode) == "function", "Ho-Oh scene requires the live RTC time-of-day code")
+  assert(type(options.timeOfDayCode) == "function", "Ho-Oh scene requires the frozen field time-of-day code")
   assert(type(options.setBirdHeight) == "function", "Ho-Oh scene requires the legend actor height writer")
   assert(type(options.revealBird) == "function", "Ho-Oh scene requires the legend actor reveal")
   assert(type(options.setBirdFlap) == "function", "Ho-Oh scene requires the legend actor flap writer")
@@ -629,7 +629,7 @@ function HoOhAppearanceScene:command(op, destination)
   end
 end
 
--- The time-of-day variant of the cinematic for the live RTC code.
+-- The time-of-day variant of the cinematic for the frozen field code.
 ---@return integer variant 0, 1 or 2
 function HoOhAppearanceScene:currentVariant()
   return timeOfDayVariant(self.timeOfDayCode())

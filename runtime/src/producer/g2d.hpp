@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/src/error.hpp"
+#include "runtime/src/producer/ui/raster.hpp"
 #include "runtime/src/storage/buffer.hpp"
 
 #include <cstddef>
@@ -119,21 +120,23 @@ struct PaletteLoad final {
 };
 
 struct PaletteRemap final {
-    std::span<const PaletteBankCopy> copies;
+    // Owned vectors, never spans: a remap is stored and passed across
+    // calls, so a view into a caller-local table would dangle.
+    std::vector<PaletteBankCopy> copies;
     // Alternate palette bytes consulted by from_alternate copies; empty
     // when no copy reads it.
-    std::span<const std::byte> alternate;
+    std::vector<std::byte> alternate;
     // Single-entry replacements applied after the bank copies.
-    std::span<const PaletteEntryOverride> entries;
+    std::vector<PaletteEntryOverride> entries;
     // Palette banks darkened toward black after the copies (and before
     // the entry replacements): each listed bank's 5-bit channels blend
     // by source + floor(-source * dim_numerator / dim_divisor).
-    std::span<const std::uint32_t> dim_banks{};
+    std::vector<std::uint32_t> dim_banks{};
     std::uint32_t dim_numerator = 0;
     std::uint32_t dim_divisor = 0;
     // Partial palette loads applied from the pre-remap snapshot before the
     // bank copies.
-    std::span<const PaletteLoad> loads{};
+    std::vector<PaletteLoad> loads{};
 };
 
 [[nodiscard]] Result<CellBank> decode_cell_bank(std::span<const std::byte> cell);
@@ -175,6 +178,18 @@ struct UnionRenderedFrame final {
 
 [[nodiscard]] Result<std::vector<AnimationSequence>>
 decode_animation_bank(std::span<const std::byte> animation);
+
+// Image-returning screen render (G2D-2/UI-7): decoded once, encoded
+// once by callers that publish a file; render_screen is the encoded
+// wrapper kept for existing battle/raster callers.
+[[nodiscard]] Result<raster::Image>
+render_screen_image(std::span<const std::byte> character, std::span<const std::byte> palette,
+                    std::span<const std::byte> screen, bool transparent_zero, bool backdrop,
+                    std::shared_ptr<storage::ByteAccounting> accounting,
+                    bool force_palette_zero = false,
+                    std::optional<std::uint8_t> palette_bank = std::nullopt,
+                    std::optional<PaletteRemap> remap = std::nullopt,
+                    std::uint32_t entry_bytes = 2U, bool hardware_blocks = false);
 
 [[nodiscard]] Result<storage::ImmutableBuffer>
 render_screen(std::span<const std::byte> character, std::span<const std::byte> palette,

@@ -56,6 +56,7 @@ local PATH_COMMANDS = {
 local ORDINARY_OPTIONS = {
   ["--dev"] = { field = "dev", kind = "boolean" },
   ["--allow-compile-exclusions"] = { field = "allowCompileExclusions", kind = "boolean" },
+  ["--keep-going"] = { field = "keepGoing", kind = "boolean" },
   ["--version"] = { field = "version", kind = "singleton" },
   ["--output"] = { field = "outputPath", kind = "singleton" },
   ["--require"] = { field = "requirements", kind = "repeated" },

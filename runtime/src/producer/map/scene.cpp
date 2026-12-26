@@ -15,34 +15,7 @@ Result<SceneTopology> invalid_topology(const char* message) {
 } // namespace
 
 Result<MatrixCell> select_map_center_cell(const MapMatrix& matrix, std::uint32_t map_header_id) {
-    std::vector<const MatrixCell*> matching;
-    for (const MatrixCell& cell : matrix.cells)
-        if (cell.map_header_id == map_header_id)
-            matching.push_back(&cell);
-    if (matching.empty())
-        return Result<MatrixCell>::failure(
-            Error{ErrorCode::invalid_input, "map has no cell in its configured matrix"});
-    if (matching.size() == 1U)
-        return Result<MatrixCell>::success(*matching.front());
-
-    double center_x = 0;
-    double center_z = 0;
-    for (const MatrixCell* cell : matching) {
-        center_x += cell->x;
-        center_z += cell->z;
-    }
-    center_x /= static_cast<double>(matching.size());
-    center_z /= static_cast<double>(matching.size());
-    const auto central = std::min_element(
-        matching.begin(), matching.end(),
-        [center_x, center_z](const MatrixCell* left, const MatrixCell* right) {
-            const double left_x = static_cast<double>(left->x) - center_x;
-            const double left_z = static_cast<double>(left->z) - center_z;
-            const double right_x = static_cast<double>(right->x) - center_x;
-            const double right_z = static_cast<double>(right->z) - center_z;
-            return left_x * left_x + left_z * left_z < right_x * right_x + right_z * right_z;
-        });
-    return Result<MatrixCell>::success(**central);
+    return select_representative_cell(matrix, map_header_id);
 }
 
 Result<SceneTopology> select_scene_topology(const SourceInventory& inventory,
@@ -93,23 +66,13 @@ Result<SceneTopology> select_scene_topology(const SourceInventory& inventory,
     if (matching.empty())
         return invalid_topology("map has no cell in its configured matrix");
 
-    double center_x = 0;
-    double center_z = 0;
-    for (const SourceCellDescriptor& cell : matching) {
-        center_x += cell.x;
-        center_z += cell.z;
-    }
-    center_x /= static_cast<double>(matching.size());
-    center_z /= static_cast<double>(matching.size());
-    const auto central = std::min_element(
-        matching.begin(), matching.end(),
-        [center_x, center_z](const auto& left, const auto& right) {
-            const double left_x = static_cast<double>(left.x) - center_x;
-            const double left_z = static_cast<double>(left.z) - center_z;
-            const double right_x = static_cast<double>(right.x) - center_x;
-            const double right_z = static_cast<double>(right.z) - center_z;
-            return left_x * left_x + left_z * left_z < right_x * right_x + right_z * right_z;
-        });
+    std::vector<const SourceCellDescriptor*> matching_ptrs;
+    matching_ptrs.reserve(matching.size());
+    for (const SourceCellDescriptor& cell : matching)
+        matching_ptrs.push_back(&cell);
+    const SourceCellDescriptor* central =
+        select_representative_cell_ptr<SourceCellDescriptor>(matching_ptrs);
+    assert(central != nullptr);
 
     SceneTopology topology{matrix->width, matrix->height, central->x, central->z, *central, {}};
     topology.cells.push_back(SceneCell{*central, 0, 0});

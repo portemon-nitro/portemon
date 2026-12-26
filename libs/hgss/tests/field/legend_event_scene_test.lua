@@ -63,8 +63,22 @@ local function wingDefinition()
   return {
     sound = "SEQ_SE_GS_STOPPERKAIJO",
     parts = {
-      { model = { key = "part-0" }, clips = { intro = clip(3, { "intro.joint" }), loop = clip(4, { "loop.joint" }), ["end"] = clip(2, { "end.joint" }) } },
-      { model = { key = "part-1" }, clips = { intro = clip(3, { "intro.joint" }), loop = clip(4, { "loop.joint" }), ["end"] = clip(2, { "end.joint" }) } },
+      {
+        model = { key = "part-0" },
+        clips = {
+          intro = clip(3, { "intro.joint" }),
+          loop = clip(4, { "loop.joint" }),
+          ["end"] = clip(2, { "end.joint" }),
+        },
+      },
+      {
+        model = { key = "part-1" },
+        clips = {
+          intro = clip(3, { "intro.joint" }),
+          loop = clip(4, { "loop.joint" }),
+          ["end"] = clip(2, { "end.joint" }),
+        },
+      },
     },
   }
 end
@@ -275,13 +289,15 @@ function T.wing_phase_handoffs_replace_real_attachments_and_finish_each_loop_cha
     key = "fixture:wing",
     nodes = { { index = 0 } },
     meshes = { { id = 0, nodeIndex = 0, materialIndex = 0 } },
-    materials = { {
-      id = 0,
-      name = "surface",
-      alphaMode = "opaque",
-      baseColor = { r = 255, g = 255, b = 255, a = 255 },
-      polygonAlpha = 255,
-    } },
+    materials = {
+      {
+        id = 0,
+        name = "surface",
+        alphaMode = "opaque",
+        baseColor = { r = 255, g = 255, b = 255, a = 255 },
+        polygonAlpha = 255,
+      },
+    },
     animations = animations,
   })
   local instance = ModelInstance.new(definition)
@@ -299,9 +315,16 @@ function T.wing_phase_handoffs_replace_real_attachments_and_finish_each_loop_cha
   function handle:dispose()
     disposed = disposed + 1
   end
-  local scene = sceneWith({ legend_wing = {
-    parts = { { model = { key = definition.key }, clips = phases } },
-  } }, { modelFactory = function() return handle end })
+  local scene = sceneWith(
+    { legend_wing = {
+      parts = { { model = { key = definition.key }, clips = phases } },
+    } },
+    {
+      modelFactory = function()
+        return handle
+      end,
+    }
+  )
 
   local function activeIds()
     local ids = {}
@@ -355,16 +378,13 @@ end
 
 function T.the_wing_effect_runs_intro_then_requests_its_child_before_the_loop_and_end()
   local models = {}
-  local scene, audio = sceneWith(
-    { legend_wing = wingDefinition() },
-    {
-      modelFactory = function(_, part)
-        local model = fakeModel(part)
-        models[#models + 1] = model
-        return model
-      end,
-    }
-  )
+  local scene, audio = sceneWith({ legend_wing = wingDefinition() }, {
+    modelFactory = function(_, part)
+      local model = fakeModel(part)
+      models[#models + 1] = model
+      return model
+    end,
+  })
   scene:begin("wing", { kind = 0 })
   scene:step()
   Assert.equal(audio.played[1], "SEQ_SE_GS_STOPPERKAIJO", "the source wing sound plays on load")
@@ -439,7 +459,11 @@ function T.a_mid_loop_child_return_finishes_at_the_next_loop_boundary()
     local expectedLoopTicks = expectedRemaining == 0 and 1 or expectedRemaining
     Assert.isTrue(steps <= expectedLoopTicks + 3, "mid-loop return " .. childTicks .. " finishes without a fresh cycle")
     if childTicks < loopFrames then
-      Assert.equal(steps, (loopFrames - childTicks) + 2, "child duration " .. childTicks .. " leaves the exact remainder")
+      Assert.equal(
+        steps,
+        (loopFrames - childTicks) + 2,
+        "child duration " .. childTicks .. " leaves the exact remainder"
+      )
     end
   end
 end
@@ -477,7 +501,11 @@ function T.a_cancelled_wing_effect_releases_its_model_and_publishes_nothing()
 end
 
 function T.a_missing_source_asset_faults_before_the_scene_claims_anything()
-  local scene = sceneWith({}, { modelFactory = function() error("must not be called") end })
+  local scene = sceneWith({}, {
+    modelFactory = function()
+      error("must not be called")
+    end,
+  })
   local err = Assert.throws(function()
     scene:begin("wing", { kind = 0 })
   end)
@@ -510,7 +538,11 @@ function T.lance_departure_runs_the_fly_with_object_steps_and_clears_offsets()
     end
   end
   Assert.equal(outcomes[#outcomes], "complete", "the cut-in finishes through its own steps")
-  Assert.equal(audio.played[#audio.played], LegendEventScene.LANCE_FLY_SOUND, "fly-away plays its source sound at status 3")
+  Assert.equal(
+    audio.played[#audio.played],
+    LegendEventScene.LANCE_FLY_SOUND,
+    "fly-away plays its source sound at status 3"
+  )
   -- StepWaitBeforePickUp returns TRUE while its 20-count busy loop runs, so
   -- creation and pickup fall through in the same native invocation instead
   -- of 20 field ticks; the port creates the flyer immediately once fly
@@ -542,16 +574,8 @@ function T.lance_departure_offsets_from_the_departing_trainer_not_the_dragonite(
   actors.ids[8] = "map:88:object:8"
   actors.ids[10] = "map:88:object:10"
   scene:begin("lance_departure", { first = 8, second = 10 })
-  Assert.deepEqual(
-    captured.lance,
-    { x = 6, y = 0, z = 7 },
-    "the cut-in keeps the departing trainer's world position"
-  )
-  Assert.deepEqual(
-    captured.dragonite,
-    { x = 8, y = 0, z = 10 },
-    "the Dragonite keeps its own world position"
-  )
+  Assert.deepEqual(captured.lance, { x = 6, y = 0, z = 7 }, "the cut-in keeps the departing trainer's world position")
+  Assert.deepEqual(captured.dragonite, { x = 8, y = 0, z = 10 }, "the Dragonite keeps its own world position")
   local expected = LanceDepartureEffect.screenOffsetFor(captured.player, captured.lance)
   Assert.deepEqual(expected, { x = (6 - 4) * 8, z = (7 - 6) * 16 }, "the sprite offset is Lance-relative")
   local trainer = scene:presentation().departure.trainer
@@ -604,7 +628,13 @@ function T.lance_hides_at_first_status_3_not_at_swoop_setup()
     scene:updatePresentation()
     scene:step()
     local departure = scene:presentation().departure
-    if departure ~= nil and departure.trainer.visible and departure.trainer.sequence == 1 and departure.flyer ~= nil and departure.flyer.visible then
+    if
+      departure ~= nil
+      and departure.trainer.visible
+      and departure.trainer.sequence == 1
+      and departure.flyer ~= nil
+      and departure.flyer.visible
+    then
       sawSwoopVisible = sawSwoopVisible or not actors.hidden.lance
       Assert.isTrue(not actors.hidden.lance, "Lance stays visible through status 1")
     end
@@ -735,7 +765,12 @@ function T.the_egg_cutscene_waits_for_every_source_animation_record()
     self.active = false
     return true
   end
-  local scene = sceneWith(definitions, { screen = screen, modelFactory = function() return fakeModel() end })
+  local scene = sceneWith(definitions, {
+    screen = screen,
+    modelFactory = function()
+      return fakeModel()
+    end,
+  })
   scene:begin("egg_cutscene", { choice = 2 })
   local ticks = #drive(scene, 100)
   Assert.equal(
@@ -779,7 +814,11 @@ function T.a_cinematic_scene_other_than_the_arceus_montage_is_refused()
 end
 
 function T.a_running_scene_is_not_stable_for_save_and_a_settled_one_is()
-  local scene = sceneWith({ legend_wing = wingDefinition() }, { modelFactory = function() return fakeModel() end })
+  local scene = sceneWith({ legend_wing = wingDefinition() }, {
+    modelFactory = function()
+      return fakeModel()
+    end,
+  })
   Assert.isTrue(scene:isStableForSave(), "an idle field is stable")
   scene:begin("wing", { kind = 0 })
   Assert.isFalse(scene:isStableForSave(), "a running scene owns a presentation")
@@ -788,13 +827,56 @@ function T.a_running_scene_is_not_stable_for_save_and_a_settled_one_is()
 end
 
 function T.a_second_scene_cannot_steal_the_field_from_a_running_one()
-  local scene = sceneWith({ legend_wing = wingDefinition() }, { modelFactory = function() return fakeModel() end })
+  local scene = sceneWith({ legend_wing = wingDefinition() }, {
+    modelFactory = function()
+      return fakeModel()
+    end,
+  })
   scene:begin("wing", { kind = 0 })
   local err = Assert.throws(function()
     scene:begin("wing", { kind = 0 })
   end)
   Assert.isTrue(Errors.is(err))
   Assert.equal(err.code, "FIELD_LEGEND_SCENE_BUSY")
+end
+
+-- The registration scene's completion must release its claim: the
+-- owning script continues into the game-clear transaction, and the
+-- field is saveable once the scene returned (a settled scene whose
+-- claim lingered would refuse every capture in the Hall of Fame room).
+function T.a_completed_hall_of_fame_scene_releases_the_field_for_save()
+  local foreground = "test.hof_script"
+  local scene = sceneWith({
+    hall_of_fame_machine = {
+      machineModelMemberId = 0,
+      ballPositions = { { offset = { x = 0, y = 0, z = 0 } }, { offset = { x = 1, y = 0, z = 0 } } },
+      models = { { key = "ball" } },
+      placementSound = "SEQ_SE_DP_501",
+      spawnIntervalSourceFrames = 2,
+      ballAnimation = "ball.open",
+      ballAnimationFrameCount = 3,
+    },
+  }, {
+    anchorOf = function()
+      return { x = 10, y = 20, z = 30 }
+    end,
+    foregroundScript = function()
+      return foreground
+    end,
+  })
+  scene:begin("hall_of_fame", { count = 2 })
+  Assert.isTrue(scene:isRunning())
+  Assert.isFalse(scene:isStableForSave(), "a running registration scene owns the field")
+  local status = "wait"
+  local ticks = 1
+  while status ~= "complete" do
+    Assert.isTrue(ticks < 100, "the registration scene settles")
+    status = scene:step()
+    ticks = ticks + 1
+  end
+  foreground = nil
+  Assert.isFalse(scene:isRunning(), "a completed registration scene releases its claim")
+  Assert.isTrue(scene:isStableForSave(), "a completed registration scene leaves the field saveable")
 end
 
 return { metadata = {}, tests = T }

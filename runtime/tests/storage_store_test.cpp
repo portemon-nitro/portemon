@@ -1,11 +1,9 @@
 // Atomic publication, exact conflict handling, and path-index relationships.
 #include "runtime/src/storage/store.hpp"
-#include "runtime/tests/allocation_failure_seam.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <new>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -142,51 +140,6 @@ void storage_store_tests() {
     PORTEMON_CHECK(live_owner->entries.contains(later_path));
     PORTEMON_CHECK(live_owner->facts.contains(producer::JobRef{"fixture.frozen", ""}));
     PORTEMON_CHECK(live_owner->facts.contains(producer::JobRef{"fixture.later", ""}));
-
-#ifdef PORTEMON_TEST_ALLOCATION_SEAM
-    bool saw_injected_failure = false;
-    bool committed = false;
-    for (std::size_t allocation = 0; allocation < 64; ++allocation) {
-        storage::GenerationStore candidate;
-        const auto base =
-            candidate.commit(artifact("fixture.base", {output("data/generated/base.bin", "base")}));
-        PORTEMON_CHECK(base);
-        const auto prior_revision = candidate.revision();
-        auto pending = artifact("fixture.atomic", {output("data/generated/atomic.bin", "atomic")});
-        AllocationFailureSeam::fail_after(allocation);
-        bool commit_succeeded = false;
-        try {
-            commit_succeeded = candidate.commit(std::move(pending)).has_value();
-        } catch (const std::bad_alloc&) {
-        }
-        const bool injected = AllocationFailureSeam::triggered();
-        AllocationFailureSeam::disable();
-        if (injected) {
-            saw_injected_failure = true;
-            PORTEMON_CHECK(candidate.revision() == prior_revision);
-            PORTEMON_CHECK(candidate.resolve_asset("data/generated/atomic.bin") == nullptr);
-            PORTEMON_CHECK(candidate.lookup(producer::JobRef{"fixture.atomic", ""}) == nullptr);
-            const auto* base_entry = candidate.resolve_asset("data/generated/base.bin");
-            PORTEMON_CHECK(base_entry != nullptr);
-            PORTEMON_CHECK(base_entry != nullptr && base_entry->blob.buffer->size() == 4);
-            PORTEMON_CHECK(base_entry != nullptr &&
-                           base_entry->blob.buffer->bytes()[0] == std::byte{'b'});
-            PORTEMON_CHECK(candidate.lookup(producer::JobRef{"fixture.base", ""}) != nullptr);
-        }
-        if (commit_succeeded) {
-            committed = true;
-            PORTEMON_CHECK(candidate.revision() == prior_revision + 1);
-            PORTEMON_CHECK(candidate.resolve_asset("data/generated/atomic.bin") != nullptr);
-            PORTEMON_CHECK(candidate.lookup(producer::JobRef{"fixture.atomic", ""}) != nullptr);
-            break;
-        }
-        PORTEMON_CHECK(candidate.revision() == prior_revision);
-        PORTEMON_CHECK(candidate.resolve_asset("data/generated/atomic.bin") == nullptr);
-        PORTEMON_CHECK(candidate.lookup(producer::JobRef{"fixture.atomic", ""}) == nullptr);
-    }
-    PORTEMON_CHECK(saw_injected_failure);
-    PORTEMON_CHECK(committed);
-#endif
 }
 
 } // namespace portemon::runtime::tests

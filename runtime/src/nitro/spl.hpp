@@ -1,6 +1,6 @@
-// Strict byte decoder for the retail SPL particle resource file.
-// 0x20-byte header with
-// the emitter/texture counts, one emitter record after another with
+// Strict byte decoder for the retail SPL particle resource file: a
+// 0x20-byte header with the emitter/texture counts, one emitter record
+// after another with
 // flag-selected optional scale/color/alpha/texture-animation/child and
 // field blocks, then the texture blocks. Only structural decoding happens
 // here; emitter assignment and the runtime vocabulary stay with the

@@ -14,8 +14,10 @@ local StandardFade = require("libs.hgss.src.presentation.StandardFade")
 ---@field _labels table<string, string> the CHANGE/QUIT menu labels
 ---@field _effect fun(sequence: string)? source UI sound effect boundary
 ---@field _cursor integer the focused skin, 0..5
+---@field _skin integer the saved (current) skin behind the preview patch
 ---@field _menuCursor integer the focused menu option, 0 for CHANGE and 1 for QUIT
 ---@field _menuOpen boolean
+---@field _menuSettle { choice: integer, ticks: integer }? the blinking menu choice
 ---@field _swap { stage: string, fade: StandardFade }? the active skin-swap fade
 ---@field _disposed boolean
 local ConfigureController = {}
@@ -228,10 +230,14 @@ function ConfigureController.new(opts)
   local preferences = opts.state:readPreferences()
   assert(type(preferences) == "table", "the setup card reads its saved preferences")
   local unlocked = sourceSkins(opts.assets)
-  local cursor = preferences.skin
-  if not isSkin(cursor) or not isUnlocked(unlocked, cursor) then
-    cursor = unlocked[1]
+  local savedSkin = preferences.skin
+  if not isSkin(savedSkin) then
+    savedSkin = unlocked[1]
   end
+  -- The source setup card always opens with its cursor on the first
+  -- cell (SetSpecIndexAndCursorPos(1, 0)); the saved skin shows as the
+  -- preview patch, not as the cursor position.
+  local cursor = unlocked[1]
   assert(isSkin(cursor), "the setup cursor starts on a valid skin")
   return setmetatable({
     _state = opts.state,
@@ -239,8 +245,10 @@ function ConfigureController.new(opts)
     _labels = { change = opts.labels.change, quit = opts.labels.quit },
     _effect = opts.effect,
     _cursor = cursor,
+    _skin = savedSkin,
     _menuCursor = 0,
     _menuOpen = false,
+    _menuSettle = nil,
     _swap = nil,
     _disposed = false,
   }, ConfigureController)
@@ -256,6 +264,10 @@ end
 local CURSOR_SOUND = "SEQ_SE_GS_GEARCURSOR"
 local DECIDE_SOUND = "SEQ_SE_GS_GEARDECIDE"
 local CANCEL_SOUND = "SEQ_SE_GS_GEARCANCEL"
+local SELECT_SOUND = "SEQ_SE_DP_SELECT"
+-- The source list menu blinks the chosen entry for eight ticks before
+-- the choice returns (touchscreen_list_menu.c animTimer).
+local MENU_SETTLE_TICKS = 8
 
 ---@param sequence string
 function ConfigureController:_play(sequence)
@@ -269,7 +281,35 @@ end
 function ConfigureController:_openMenu()
   self._menuCursor = 0
   self._menuOpen = true
-  self:_play(DECIDE_SOUND)
+  self._menuSettle = nil
+  self:_play(SELECT_SOUND)
+end
+
+-- Applies a settled menu choice after its blink: CHANGE latches the
+-- swap fade, QUIT simply closes the menu.
+---@param choice integer zero-based menu entry
+function ConfigureController:_applyMenuChoice(choice)
+  self._menuSettle = nil
+  if choice == 0 then
+    self:_commitSkin()
+  else
+    self._menuOpen = false
+  end
+end
+
+-- Advances the menu blink one tick; returns true while settling.
+---@return boolean settling
+function ConfigureController:_advanceMenuSettle()
+  local settle = self._menuSettle
+  if settle == nil then
+    return false
+  end
+  settle.ticks = settle.ticks - 1
+  if settle.ticks <= 0 then
+    self:_applyMenuChoice(settle.choice)
+    return false
+  end
+  return true
 end
 
 -- Chooses the focused menu option: CHANGE closes the menu and latches
@@ -291,6 +331,7 @@ function ConfigureController:_advanceSwap()
   if swap.fade.completed then
     if swap.stage == "out" then
       self._state:setPreference("skin", self._cursor)
+      self._skin = self._cursor
       self._swap = { stage = "in", fade = StandardFade.new({ direction = "in" }) }
     else
       self._swap = nil
@@ -313,6 +354,9 @@ function ConfigureController:updateFixed(uiInput)
     self:_advanceSwap()
     return
   end
+  if self:_advanceMenuSettle() then
+    return
+  end
   for _, event in ipairs(uiInput) do
     if type(event) == "table" and type(event.type) == "string" then
       self:_handle(event)
@@ -329,7 +373,7 @@ function ConfigureController:_handle(event)
     if self._menuOpen then
       if event.direction == "up" or event.direction == "down" then
         self._menuCursor = (self._menuCursor + 1) % 2
-        self:_play(CURSOR_SOUND)
+        self:_play(SELECT_SOUND)
       end
     else
       local moved = stepCursor(self._cursor, event.direction)
@@ -340,11 +384,7 @@ function ConfigureController:_handle(event)
     end
   elseif event.type == "confirm" then
     if self._menuOpen then
-      if self._menuCursor == 0 then
-        self:_commitSkin()
-      else
-        self._menuOpen = false
-      end
+      self._menuSettle = { choice = self._menuCursor, ticks = MENU_SETTLE_TICKS }
     elseif isUnlocked(self:_unlocked(), self._cursor) then
       self:_openMenu()
     end
@@ -360,11 +400,7 @@ function ConfigureController:_handle(event)
         local row = menuRowRect(menu, index)
         if event.x >= row.x and event.x < row.x + row.width and event.y >= row.y and event.y < row.y + row.height then
           self._menuCursor = index
-          if index == 0 then
-            self:_commitSkin()
-          else
-            self._menuOpen = false
-          end
+          self._menuSettle = { choice = index, ticks = MENU_SETTLE_TICKS }
           return
         end
       end
@@ -404,6 +440,8 @@ function ConfigureController:view()
   end
   local out = {
     thumbnails = thumbnails,
+    unlockedSkins = self:_unlocked(),
+    currentSkin = self._skin,
     selectedSkin = self._cursor,
     fade = self._swap ~= nil and self._swap.fade.coefficient / 16 or 0,
     menu = nil,

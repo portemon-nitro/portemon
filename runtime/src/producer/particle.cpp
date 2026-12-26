@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <utility>
 
 namespace portemon::runtime::producer::particle {
@@ -88,6 +89,7 @@ LiteralValue array(std::vector<LiteralValue> values) {
             encoded.push_back(static_cast<char>((value >> shift) & 0xffU));
     };
     if (!overflow) {
+        encoded.reserve(24U + palette.size() * 4U + indices.size());
         append_u16(1U);
         append_u32(width);
         append_u32(height);
@@ -103,6 +105,7 @@ LiteralValue array(std::vector<LiteralValue> values) {
                        indices.size());
         return Result<std::string>::success(std::move(encoded));
     }
+    encoded.reserve(24U + pixels.size());
     append_u16(2U);
     append_u32(width);
     append_u32(height);
@@ -117,15 +120,15 @@ double s16_number(std::int16_t value) { return static_cast<double>(value); }
 
 double s16_fx(std::int32_t value) { return static_cast<double>(value) / 4096.0; }
 
-double u16_number(std::uint16_t value) {
+double signed16_number(std::uint16_t value) {
     return static_cast<double>(value >= 32768U ? static_cast<std::int32_t>(value) - 65536
                                                : static_cast<std::int32_t>(value));
 }
 
 LiteralValue rgb555(std::uint16_t word) {
-    return record({{"r", number(word % 32U)},
-                   {"g", number((word / 32U) % 32U)},
-                   {"b", number((word / 1024U) % 32U)}});
+    return record({{"r", number(word & 31U)},
+                   {"g", number((word >> 5U) & 31U)},
+                   {"b", number((word >> 10U) & 31U)}});
 }
 
 struct StagedTexture final {
@@ -138,7 +141,7 @@ Result<CompiledParticles>
 compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
              const std::function<std::string(std::uint32_t)>& texture_path, CompileMode mode) {
     const bool embed_pixels = mode == CompileMode::embedded;
-    const bool oracle_staged_shape = mode == CompileMode::staged;
+    const bool staged_shape = mode == CompileMode::staged;
     if (!embed_pixels && !texture_path)
         return failure("particle compilation names its texture paths");
     auto decoded = nitro::spl::decode(member);
@@ -203,8 +206,8 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
         auto raster = encode_g4im(texture.width, texture.height, pixels.value().rgba);
         if (!raster)
             return Result<CompiledParticles>::failure(raster.error());
-        compiled.files.emplace_back(image, raster.value());
-        if (oracle_staged_shape) {
+        compiled.files.emplace_back(image, std::move(raster).value());
+        if (staged_shape) {
             // Staged shape: format and the texel+palette source hash ride
             // beside the sampler/alpha facts.
             texture_values.push_back(record({
@@ -238,12 +241,12 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             return failure("particle emitter " + std::to_string(emitter.id) + ": " +
                            std::string(message));
         };
-        const std::uint32_t circle_axis = (emitter.flag / 64U) % 4U;
+        const std::uint32_t circle_axis = ((emitter.flag >> 6U) & 3U);
         if (circle_axis == 3U && emitter.axis[0] == 0 && emitter.axis[1] == 0 &&
             emitter.axis[2] == 0)
             return emitter_failure("particle emitter circle axis names a zero emitter axis");
-        const std::uint32_t draw_type = (emitter.flag / 16U) % 4U;
-        const std::uint32_t rotation_axis = (emitter.flag / 131072U) % 4U;
+        const std::uint32_t draw_type = ((emitter.flag >> 4U) & 3U);
+        const std::uint32_t rotation_axis = ((emitter.flag >> 17U) & 3U);
         if ((draw_type == 2U || draw_type == 3U) && rotation_axis > 1U)
             return emitter_failure(
                 "particle emitter indexes an out-of-range polygon rotation function");
@@ -261,9 +264,9 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             const std::uint16_t thresholds = reader.u16le(at + 6U).value();
             const std::uint16_t etc = reader.u16le(at + 8U).value();
             std::vector<std::pair<std::string, LiteralValue>> scale{
-                {"startFx", number(u16_number(reader.u16le(at).value()))},
-                {"normalFx", number(u16_number(reader.u16le(at + 2U).value()))},
-                {"finishFx", number(u16_number(reader.u16le(at + 4U).value()))},
+                {"startFx", number(signed16_number(reader.u16le(at).value()))},
+                {"normalFx", number(signed16_number(reader.u16le(at + 2U).value()))},
+                {"finishFx", number(signed16_number(reader.u16le(at + 4U).value()))},
                 {"inTick", number(thresholds % 256U)},
                 {"outTick", number((thresholds / 256U) % 256U)},
             };
@@ -307,8 +310,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             animation_fields.emplace_back("alpha", record(std::move(alpha)));
         }
         std::uint32_t texture_id = emitter.texture_index;
-        LiteralValue texture_anim{};
-        bool has_texture_anim = false;
+        std::optional<LiteralValue> texture_anim;
         if (emitter.texture_anim_offset) {
             const std::size_t at = emitter.texture_anim_offset.value();
             const std::uint8_t use_num = reader.u8(at + 8U).value();
@@ -328,23 +330,21 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                                    {"diff", number(reader.u8(at + 9U).value())},
                                    {"random", boolean(etc % 2U == 1U)},
                                    {"loop", boolean(((etc / 2U) % 2U) == 1U)}});
-            has_texture_anim = true;
         }
         const auto staged_texture = by_texture.find(texture_id);
-        if (!has_texture_anim && staged_texture == by_texture.end())
+        if (!texture_anim && staged_texture == by_texture.end())
             return emitter_failure("particle emitter references a missing texture");
-        if (has_texture_anim) {
-            // The texture animation must start on the emitter texture.
+        if (texture_anim) {
+            // The animation's first texture becomes the active texture.
             const std::uint8_t first_ref = reader.u8(emitter.texture_anim_offset.value()).value();
             texture_id = first_ref;
         }
         const StagedTexture& active = staged[by_texture.find(texture_id)->second];
-        LiteralValue child_value{};
-        bool has_child = false;
+        std::optional<LiteralValue> child_value;
         if (emitter.child) {
             const nitro::spl::ChildRecord& child = emitter.child.value();
-            const std::uint32_t child_rotation = (child.flag / 8U) % 4U;
-            const std::uint32_t child_draw = (child.flag / 128U) % 4U;
+            const std::uint32_t child_rotation = ((child.flag >> 3U) & 3U);
+            const std::uint32_t child_draw = ((child.flag >> 7U) & 3U);
             if (child_draw >= 2U && child.polygon_rotation_axis > 1U)
                 return emitter_failure(
                     "particle child indexes an out-of-range polygon rotation function");
@@ -356,10 +356,10 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             if (child_texture == by_texture.end())
                 return emitter_failure("particle child references a missing texture");
             std::vector<std::pair<std::string, LiteralValue>> normalized{
-                {"useScaleAnm", boolean(((child.flag / 2U) % 2U) == 1U)},
-                {"useAlphaAnm", boolean(((child.flag / 4U) % 2U) == 1U)},
-                {"followEmitter", boolean(((child.flag / 32U) % 2U) == 1U)},
-                {"useChildColor", boolean(((child.flag / 64U) % 2U) == 1U)},
+                {"useScaleAnm", boolean(((child.flag >> 1U) & 1U) == 1U)},
+                {"useAlphaAnm", boolean(((child.flag >> 2U) & 1U) == 1U)},
+                {"followEmitter", boolean(((child.flag >> 5U) & 1U) == 1U)},
+                {"useChildColor", boolean(((child.flag >> 6U) & 1U) == 1U)},
                 {"childColor", record({{"r", number(child.color_rgb[0])},
                                        {"g", number(child.color_rgb[1])},
                                        {"b", number(child.color_rgb[2])}})},
@@ -391,7 +391,6 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             if (child.dpol_center)
                 normalized.emplace_back("directionFromCenter", boolean(true));
             child_value = record(std::move(normalized));
-            has_child = true;
         }
         std::vector<LiteralValue> field_values;
         for (const nitro::spl::FieldRecord& field : emitter.fields) {
@@ -400,9 +399,10 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                 field_values.push_back(record({
                     {"kind", text("gravity")},
                     {"magnitude",
-                     record({{"x", number(u16_number(reader.u16le(at).value()) / 4096.0)},
-                             {"y", number(u16_number(reader.u16le(at + 2U).value()) / 4096.0)},
-                             {"z", number(u16_number(reader.u16le(at + 4U).value()) / 4096.0)}})},
+                     record(
+                         {{"x", number(signed16_number(reader.u16le(at).value()) / 4096.0)},
+                          {"y", number(signed16_number(reader.u16le(at + 2U).value()) / 4096.0)},
+                          {"z", number(signed16_number(reader.u16le(at + 4U).value()) / 4096.0)}})},
                 }));
             } else if (field.kind == "random") {
                 if (reader.u16le(at + 6U).value() == 0U)
@@ -410,9 +410,10 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                 field_values.push_back(record({
                     {"kind", text("random")},
                     {"magnitude",
-                     record({{"x", number(u16_number(reader.u16le(at).value()) / 4096.0)},
-                             {"y", number(u16_number(reader.u16le(at + 2U).value()) / 4096.0)},
-                             {"z", number(u16_number(reader.u16le(at + 4U).value()) / 4096.0)}})},
+                     record(
+                         {{"x", number(signed16_number(reader.u16le(at).value()) / 4096.0)},
+                          {"y", number(signed16_number(reader.u16le(at + 2U).value()) / 4096.0)},
+                          {"z", number(signed16_number(reader.u16le(at + 4U).value()) / 4096.0)}})},
                     {"interval", number(reader.u16le(at + 6U).value())},
                 }));
             } else if (field.kind == "magnet") {
@@ -426,7 +427,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                     {"position", record({{"x", number(component(at))},
                                          {"y", number(component(at + 4U))},
                                          {"z", number(component(at + 8U))}})},
-                    {"magnitude", number(u16_number(reader.u16le(at + 12U).value()) / 4096.0)},
+                    {"magnitude", number(signed16_number(reader.u16le(at + 12U).value()) / 4096.0)},
                 }));
             } else if (field.kind == "spin") {
                 const std::uint16_t axis = reader.u16le(at + 2U).value();
@@ -443,7 +444,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                 field_values.push_back(record({
                     {"kind", text("collision")},
                     {"height", number(static_cast<double>(height) / 4096.0)},
-                    {"bounceFx", number(u16_number(reader.u16le(at + 4U).value()))},
+                    {"bounceFx", number(signed16_number(reader.u16le(at + 4U).value()))},
                     {"response",
                      text(response == 0U ? "kill" : (response == 1U ? "bounce" : "none"))},
                 }));
@@ -458,7 +459,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
                     {"position", record({{"x", number(component(at))},
                                          {"y", number(component(at + 4U))},
                                          {"z", number(component(at + 8U))}})},
-                    {"ratio", number(u16_number(reader.u16le(at + 12U).value()))},
+                    {"ratio", number(signed16_number(reader.u16le(at + 12U).value()))},
                 }));
             } else {
                 return emitter_failure("particle field is outside the observed set");
@@ -472,7 +473,7 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             {"generation",
              record({{"countFx", number(static_cast<double>(emitter.generation_count))},
                      {"interval", number(emitter.generation_interval)}})},
-            {"initPosType", number(emitter.flag % 16U)},
+            {"initPosType", number((emitter.flag & 15U))},
             {"circleAxis", number(circle_axis)},
             {"drawType", number(draw_type)},
             {"radius", number(static_cast<double>(emitter.radius) / 4096.0)},
@@ -495,8 +496,8 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             {"lifeRandom", number(emitter.random_particle_life)},
             {"rotation", record({{"min", number(s16_number(emitter.rotation_min))},
                                  {"max", number(s16_number(emitter.rotation_max))}})},
-            {"useRotationAnim", boolean(((emitter.flag / 4096U) % 2U) == 1U)},
-            {"useInitRotationRandom", boolean(((emitter.flag / 8192U) % 2U) == 1U)},
+            {"useRotationAnim", boolean(((emitter.flag >> 12U) & 1U) == 1U)},
+            {"useInitRotationRandom", boolean(((emitter.flag >> 13U) & 1U) == 1U)},
             {"initRotation", number(emitter.init_rotation)},
             {"airResist", number(emitter.air_resist)},
             {"aspect", number(s16_fx(emitter.aspect))},
@@ -523,23 +524,23 @@ compile_impl(std::span<const std::byte> member, std::uint32_t emitter_count,
             normalized.emplace_back("fixedPolygonId", boolean(true));
         if (emitter.direction_from_center)
             normalized.emplace_back("directionFromCenter", boolean(true));
-        if (has_texture_anim)
-            normalized.emplace_back("textureAnim", std::move(texture_anim));
+        if (texture_anim)
+            normalized.emplace_back("textureAnim", std::move(*texture_anim));
         if (emitter.offset_pos != 0U || emitter.offset_x != 0 || emitter.offset_y != 0)
             normalized.emplace_back("textureOffset",
                                     record({{"mode", number(emitter.offset_pos)},
                                             {"x", number(s16_fx(emitter.offset_x))},
                                             {"y", number(s16_fx(emitter.offset_y))}}));
-        if (((emitter.flag / 2097152U) % 2U) == 1U)
+        if (((emitter.flag >> 21U) & 1U) == 1U)
             normalized.emplace_back("drawChildFirst", boolean(true));
-        if (((emitter.flag / 32768U) % 2U) == 1U)
+        if (((emitter.flag >> 15U) & 1U) == 1U)
             normalized.emplace_back("followEmitter", boolean(true));
-        if (((emitter.flag / 16384U) % 2U) != 1U)
+        if (((emitter.flag >> 14U) & 1U) != 1U)
             normalized.emplace_back("persistent", boolean(true));
-        if (((emitter.flag / 4194304U) % 2U) == 1U)
+        if (((emitter.flag >> 22U) & 1U) == 1U)
             normalized.emplace_back("hideParent", boolean(true));
-        if (has_child)
-            normalized.emplace_back("child", std::move(child_value));
+        if (child_value)
+            normalized.emplace_back("child", std::move(*child_value));
         emitter_values.push_back(record(std::move(normalized)));
     }
     compiled.emitters = array(std::move(emitter_values));

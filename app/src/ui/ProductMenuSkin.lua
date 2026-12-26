@@ -145,6 +145,41 @@ function ProductMenuSkin.drawCard(graphics, skin, button, variant, focused, disa
   })
 end
 
+-- The Return glyph: the pokegear back arrow, horizontally flipped and
+-- traced pixel-for-pixel from the source button at its native 24x16:
+-- tail bars at the top-left, the shaft on the right, and the arrowhead
+-- stepping down to the tip at the bottom-left. Painted in the glyph
+-- black over the standard card face; focus stays the card rim.
+local BACK_ICON_WIDTH = 24
+local BACK_ICON_HEIGHT = 16
+local BACK_GLYPH = { 0, 0, 0, 1 }
+local BACK_ICON_RECTS = {
+  { 2, 0, 2, 3 },
+  { 5, 0, 2, 3 },
+  { 8, 0, 15, 1 },
+  { 8, 1, 16, 2 },
+  { 21, 3, 3, 10 },
+  { 5, 9, 2, 1 },
+  { 4, 10, 3, 1 },
+  { 3, 11, 4, 1 },
+  { 2, 12, 5, 1 },
+  { 1, 13, 23, 1 },
+  { 0, 14, 24, 1 },
+  { 0, 15, 23, 1 },
+}
+
+---@param graphics love.graphics
+---@param rect { x:number, y:number, width:number, height:number } the footer slot carrying the icon
+function ProductMenuSkin.drawBackIcon(graphics, rect)
+  assert(type(rect) == "table" and type(rect.x) == "number", "back icon needs its footer slot")
+  local ix = rect.x + math.floor((rect.width - BACK_ICON_WIDTH) / 2)
+  local iy = rect.y + math.floor((rect.height - BACK_ICON_HEIGHT) / 2)
+  graphics.setColor(BACK_GLYPH[1], BACK_GLYPH[2], BACK_GLYPH[3], BACK_GLYPH[4])
+  for _, glyphRect in ipairs(BACK_ICON_RECTS) do
+    graphics.rectangle("fill", ix + glyphRect[1], iy + glyphRect[2], glyphRect[3], glyphRect[4])
+  end
+end
+
 ---@param graphics love.graphics
 ---@param textRenderer table<string, function>
 ---@param skin ProductMenuSkin

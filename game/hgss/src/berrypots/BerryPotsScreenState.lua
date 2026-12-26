@@ -696,9 +696,16 @@ function BerryPotsScreenState:status()
       status[key] = value
     end
     status.child = childStatus
-    status.page = "berry_pots"
+    -- The planter discriminator lives beside the child fields, never
+    -- over them: page is the Bag pagination table the renderer
+    -- prints, so overwriting it with a flow string breaks the draw.
+    status.planterPage = "berry_pots"
     status.phase = "bag"
     status.preparing = false
+    if self._preparationError ~= nil then
+      status.preparationError = self._preparationError
+      status.open = false
+    end
     return status
   end
   if not self._resolved and not self._disposed then
@@ -1078,6 +1085,9 @@ function BerryPotsScreenState:_dispatchRow(rowId)
     end
     self._requestedAction = action
     self._bagPocket = action == "fertilize" and "items" or "berries"
+    -- Retail destroys the list-menu buttons when the confirmation
+    -- blink expires, before the fade out: no menu lingers over it.
+    self._contextRows = nil
     self:_beginLeaving("bag")
     return
   end
@@ -1205,6 +1215,9 @@ function BerryPotsScreenState:_stepWatering(mapped)
     if old >= 15 then
       self:_play(WATER_CUE)
       self._waterCueActive = true
+      -- Retail re-activates the cursor sprite as the pour starts; it
+      -- freezes again only once a destination is queued.
+      self._cursorFrozen = false
       self._canMode = "pour"
       self._canElapsed = 0
       self._waterWait = 0

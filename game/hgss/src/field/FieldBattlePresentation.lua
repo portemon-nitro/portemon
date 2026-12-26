@@ -1404,9 +1404,11 @@ end
 -- the reason; a pending pool borrow answers nil alone so the caller polls
 -- again instead of failing closed, while a missing direct read is a
 -- legitimate wait and answers nil alone. Answers the image on success.
-local function resolveStagedImage(envelope, graphics, images, failures, cacheFs, key, path, stagedToken)
+-- A staged sampler rides the borrow (particle textures tile by their
+-- retail wrap); without one the shared clamped borrow serves.
+local function resolveStagedImage(envelope, graphics, images, failures, cacheFs, key, path, stagedToken, sampler)
   if envelope._pool ~= nil then
-    local image, failure = acquirePooled(envelope, key, path, stagedToken)
+    local image, failure = acquirePooled(envelope, key, path, stagedToken, sampler)
     if image == nil then
       if failure == nil then
         return nil
@@ -1426,6 +1428,14 @@ local function resolveStagedImage(envelope, graphics, images, failures, cacheFs,
     assert(type(failure) == "string", "staged upload failures carry their reason")
     failures[key] = failure --[[@as string]]
     return nil, failure
+  end
+  if
+    type(sampler) == "table"
+    and (sampler.wrapX == "clamp" or sampler.wrapX == "repeat" or sampler.wrapX == "mirroredrepeat")
+    and (sampler.wrapY == "clamp" or sampler.wrapY == "repeat" or sampler.wrapY == "mirroredrepeat")
+    and type(image.setWrap) == "function"
+  then
+    image:setWrap(sampler.wrapX, sampler.wrapY)
   end
   images[key] = image
   return image
@@ -1830,6 +1840,7 @@ end
 ---@param manifest FieldBattlePresentation.StagedManifest
 ---@param key string drawable key under resolution
 ---@return string? cache-relative staged image path, nil without a staged counterpart
+---@return table<string, string>? staged sampler for evolution particle textures, nil for every other key
 local function stagedArtPath(manifest, key)
   local evolutionCursorRole, evolutionCursorFrame = key:match("^battle:evolution%-cursor:([%a]+):(%d+)$")
   if evolutionCursorRole == "idle" or evolutionCursorRole == "select" then
@@ -1857,7 +1868,7 @@ local function stagedArtPath(manifest, key)
     local textures = type(particles) == "table" and particles.textures or nil
     for _, texture in ipairs(type(textures) == "table" and textures or {}) do
       if texture.id == tonumber(evolutionTextureId) then
-        return texture.image
+        return texture.image, texture.sampler
       end
     end
     return nil
@@ -1927,6 +1938,7 @@ end
 ---@param envelope FieldBattlePresentation
 ---@param key string drawable key under resolution
 ---@return string? cache-relative staged image path, nil without a staged evolution leaf
+---@return table<string, string>? staged sampler for evolution particle textures, nil for every other key
 local function launchEvolutionArtPath(envelope, key)
   local leaf = envelope._launchLeafRecords.evolution
   if type(leaf) ~= "table" then
@@ -1957,7 +1969,7 @@ local function launchEvolutionArtPath(envelope, key)
     local textures = type(particles) == "table" and particles.textures or nil
     for _, texture in ipairs(type(textures) == "table" and textures or {}) do
       if texture.id == tonumber(evolutionTextureId) then
-        return texture.image
+        return texture.image, texture.sampler
       end
     end
     return nil
@@ -3819,12 +3831,15 @@ function FieldBattlePresentation:_preparationServices()
       return drawable
     end
     local staged = stagedManifest(envelope._manifest)
-    local artPath = staged ~= nil and stagedArtPath(staged, key) or nil
+    local artPath, artSampler
+    if staged ~= nil then
+      artPath, artSampler = stagedArtPath(staged, key)
+    end
     if artPath == nil then
-      artPath = launchEvolutionArtPath(envelope, key)
+      artPath, artSampler = launchEvolutionArtPath(envelope, key)
     end
     if artPath ~= nil then
-      return resolveStagedImage(envelope, graphics, images, failures, cacheFs, key, artPath)
+      return resolveStagedImage(envelope, graphics, images, failures, cacheFs, key, artPath, nil, artSampler)
     end
     local selector = exactPortraitSelector(key)
     if selector ~= nil then

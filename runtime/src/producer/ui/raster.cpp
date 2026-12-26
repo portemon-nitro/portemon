@@ -46,7 +46,8 @@ void blend_over(std::vector<std::uint8_t>& buffer, std::size_t offset, std::uint
             static_cast<std::uint64_t>(source) * source_a * 255U +
             static_cast<std::uint64_t>(destination) * destination_a * inverse_a;
         const std::uint64_t denominator = 255U * output_a;
-        return static_cast<std::uint8_t>((2U * numerator + denominator) / (2U * denominator));
+        return static_cast<std::uint8_t>(
+            std::min<std::uint64_t>((2U * numerator + denominator) / (2U * denominator), 255U));
     };
     buffer[offset] = blend_channel(source_r, buffer[offset]);
     buffer[offset + 1U] = blend_channel(source_g, buffer[offset + 1U]);
@@ -55,6 +56,20 @@ void blend_over(std::vector<std::uint8_t>& buffer, std::size_t offset, std::uint
 }
 
 } // namespace
+
+Result<Image> make_image(std::uint32_t width, std::uint32_t height) {
+    if (width == 0U || height == 0U || width > 4096U || height > 4096U)
+        return Result<Image>::failure(invalid("raster dimensions are invalid"));
+    const std::uint64_t count = static_cast<std::uint64_t>(width) * height;
+    if (count > (64ULL * 1024ULL * 1024ULL) / 4ULL)
+        return Result<Image>::failure(invalid("raster is too large"));
+    auto pixels = allocate_or_error(
+        [count]() { return std::vector<std::uint8_t>(static_cast<std::size_t>(count) * 4U, 0U); },
+        "raster allocation failed");
+    if (!pixels)
+        return Result<Image>::failure(pixels.error());
+    return Result<Image>::success(Image{width, height, std::move(pixels).value()});
+}
 
 Result<Image> decode_g4im(std::span<const std::byte> bytes) {
     const codec::Reader reader(bytes);
@@ -72,14 +87,16 @@ Result<Image> decode_g4im(std::span<const std::byte> bytes) {
     const std::uint64_t count = static_cast<std::uint64_t>(width.value()) * height.value();
     if (count > (64ULL * 1024ULL * 1024ULL) / 4ULL)
         return Result<Image>::failure(invalid("raster is too large"));
-    Image image{width.value(), height.value(), {}};
-    image.pixels.resize(static_cast<std::size_t>(count) * 4U);
     if (mode.value() == 1U) {
         const std::uint64_t palette_bytes = static_cast<std::uint64_t>(colors.value()) * 4U;
         if (colors.value() == 0U || colors.value() > 256U ||
-            24ULL + palette_bytes + count > bytes.size() || size.value() != palette_bytes + count ||
+            palette_bytes + count > bytes.size() - 24ULL || size.value() != palette_bytes + count ||
             bytes.size() != 24ULL + size.value())
             return Result<Image>::failure(invalid("indexed raster is truncated"));
+        auto made = make_image(width.value(), height.value());
+        if (!made)
+            return made;
+        Image image = std::move(made).value();
         for (std::uint64_t index = 0; index < count; ++index) {
             const std::uint8_t slot =
                 std::to_integer<std::uint8_t>(bytes[24U + palette_bytes + index]);
@@ -95,6 +112,10 @@ Result<Image> decode_g4im(std::span<const std::byte> bytes) {
     if (mode.value() == 2U) {
         if (size.value() != count * 4U || 24ULL + count * 4U != bytes.size())
             return Result<Image>::failure(invalid("RGBA raster is truncated"));
+        auto made = make_image(width.value(), height.value());
+        if (!made)
+            return made;
+        Image image = std::move(made).value();
         for (std::uint64_t index = 0; index < count * 4U; ++index)
             image.pixels[index] = std::to_integer<std::uint8_t>(bytes[24U + index]);
         return Result<Image>::success(std::move(image));
@@ -110,24 +131,53 @@ Result<std::string> encode_g4im(const Image& image) {
     const std::span<const std::uint8_t> pixels(image.pixels);
     // Canonical G4IM encode: first-seen palette order, indexed branch up to
     // 256 distinct colors, raw RGBA otherwise.
-    std::map<std::uint32_t, std::uint8_t> slots;
+    // Flat 1024-entry hash table (at most 256 colours are ever stored)
+    // plus a last-colour cache for runs; no per-pixel tree lookup.
+    struct Slot final {
+        std::uint32_t word = 0;
+        std::uint8_t index = 0;
+        bool occupied = false;
+    };
+    std::array<Slot, 1024U> slots{};
     std::vector<std::array<std::uint8_t, 4>> palette;
     std::vector<std::uint8_t> indices;
     indices.reserve(static_cast<std::size_t>(width) * height);
     bool overflow = false;
+    std::uint32_t last_word = 0;
+    std::uint8_t last_index = 0;
+    bool have_last = false;
     for (std::size_t index = 0; index < pixels.size(); index += 4U) {
         const std::uint32_t word = static_cast<std::uint32_t>(pixels[index]) |
                                    (static_cast<std::uint32_t>(pixels[index + 1U]) << 8U) |
                                    (static_cast<std::uint32_t>(pixels[index + 2U]) << 16U) |
                                    (static_cast<std::uint32_t>(pixels[index + 3U]) << 24U);
-        const auto found = slots.find(word);
-        if (found != slots.end()) {
-            indices.push_back(found->second);
+        if (have_last && word == last_word) {
+            indices.push_back(last_index);
+            continue;
+        }
+        std::size_t slot = (word * 0x9e3779b1U) >> 22U;
+        bool found = false;
+        while (slots[slot].occupied) {
+            if (slots[slot].word == word) {
+                found = true;
+                break;
+            }
+            slot = (slot + 1U) & 1023U;
+        }
+        if (found) {
+            last_word = word;
+            last_index = slots[slot].index;
+            have_last = true;
+            indices.push_back(last_index);
         } else if (palette.size() < 256U) {
-            slots.emplace(word, static_cast<std::uint8_t>(palette.size()));
+            const auto assigned = static_cast<std::uint8_t>(palette.size());
+            slots[slot] = Slot{word, assigned, true};
             palette.push_back(
                 {pixels[index], pixels[index + 1U], pixels[index + 2U], pixels[index + 3U]});
-            indices.push_back(static_cast<std::uint8_t>(palette.size() - 1U));
+            indices.push_back(assigned);
+            last_word = word;
+            last_index = assigned;
+            have_last = true;
         } else {
             overflow = true;
             break;

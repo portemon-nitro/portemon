@@ -202,16 +202,42 @@ end
 
 local function failureText(cause)
   if type(cause) == "table" then
-    return tostring(cause.message or cause.code or cause)
+    local text = cause.message or cause.code
+    if text == nil then
+      local nested = cause.error or cause.cause or cause.reason
+      if type(nested) == "table" then
+        text = nested.message or nested.code
+      elseif nested ~= nil then
+        text = nested
+      end
+    end
+    if text ~= nil then
+      return tostring(text)
+    end
+    return "production failure (no causal message)"
   end
   return tostring(cause)
+end
+
+local function refKeyOf(ref)
+  local fields = {}
+  for field in pairs(ref.selector or {}) do
+    fields[#fields + 1] = field
+  end
+  table.sort(fields)
+  local parts = { ref.family }
+  for _, field in ipairs(fields) do
+    parts[#parts + 1] = field .. "=" .. tostring(ref.selector[field])
+  end
+  return table.concat(parts, "|")
 end
 
 ---@param coordinator ProductionSession
 ---@param parsed CacheBuilder.Requirement[]
 ---@param exhaustive boolean
+---@param keepGoing boolean|nil keep sweeping past failures until the sweep settles
 ---@return table<string, unknown> outcome
-local function driveRequirements(coordinator, parsed, exhaustive)
+local function driveRequirements(coordinator, parsed, exhaustive, keepGoing)
   local entries = {}
   local failures = {}
   local planned = 0
@@ -245,10 +271,25 @@ local function driveRequirements(coordinator, parsed, exhaustive)
       end
     end
     if completeRequested then
-      -- A sweep failure settles the complete request with its cause
-      -- even when the native scope never leaves pending (its root
-      -- definition may never have submitted).
-      if coordinator:sweepFailure() ~= nil then
+      if keepGoing then
+        -- Keep-going: do not settle on the first failure. The sweep
+        -- runs until every root has been attempted (or the native
+        -- session settles terminally), so the report can list each
+        -- failed job with its own cause in one run.
+        local status = coordinator.session:status()
+        if status ~= nil and status.state == "failed" then
+          return true
+        end
+        if coordinator:sweepFailure() ~= nil then
+          return true
+        end
+        if not coordinator:sweepSettled() then
+          return false
+        end
+      elseif coordinator:sweepFailure() ~= nil then
+        -- A sweep failure settles the complete request with its cause
+        -- even when the native scope never leaves pending (its root
+        -- definition may never have submitted).
         return true
       end
       local status = coordinator.session:status()
@@ -275,8 +316,15 @@ local function driveRequirements(coordinator, parsed, exhaustive)
         slot.ready = true
       else
         failed = failed + 1
-        local cause = sweepFailure or (complete ~= nil and complete.error or nil)
-        failures[#failures + 1] = "complete: " .. failureText(cause or "complete scope did not become ready")
+        local failedRoots = coordinator:failedRoots()
+        if #failedRoots > 0 then
+          for _, failure in ipairs(failedRoots) do
+            failures[#failures + 1] = "complete: " .. refKeyOf(failure) .. ": " .. failureText(failure.failure)
+          end
+        else
+          local cause = sweepFailure or (complete ~= nil and complete.error or nil)
+          failures[#failures + 1] = "complete: " .. failureText(cause or "complete scope did not become ready")
+        end
       end
     elseif slot.handle ~= nil then
       local observation = coordinator:observe(slot.handle)
@@ -303,7 +351,7 @@ local function driveRequirements(coordinator, parsed, exhaustive)
 end
 
 ---@param versionId string
----@param options table<string, unknown> { producer, receipt, requirements, rebuild?, allowCompileExclusions?, dev?, log? }
+---@param options table<string, unknown> { producer, receipt, requirements, rebuild?, allowCompileExclusions?, keepGoing?, dev?, log? }
 ---@return table<string, unknown>|nil report
 ---@return Errors.Error|string|nil err
 function CacheBuilder.prepareVersion(versionId, options)
@@ -383,7 +431,7 @@ function CacheBuilder.prepareVersion(versionId, options)
         cause = failureText(cause or "native session did not activate"),
       })
     end
-    local outcome = driveRequirements(coordinator, parsed, exhaustive)
+    local outcome = driveRequirements(coordinator, parsed, exhaustive, options.keepGoing == true)
     -- Durability is part of success: drive the flush until the
     -- revision current at settle time is durable. A failed write
     -- settles the wait immediately so the check below raises with
@@ -440,7 +488,7 @@ function CacheBuilder.prepareVersion(versionId, options)
 end
 
 ---@param versionIds string[]
----@param options { producer?: unknown, receipt?: table<string, string>, allowCompileExclusions?: boolean, dev?: boolean, log?: fun(line: string) }|nil
+---@param options { producer?: unknown, receipt?: table<string, string>, allowCompileExclusions?: boolean, keepGoing?: boolean, dev?: boolean, log?: fun(line: string) }|nil
 ---@return table<string, unknown>|nil report, string|nil err
 function CacheBuilder.buildVersions(versionIds, options)
   options = options or {}
@@ -460,6 +508,7 @@ function CacheBuilder.buildVersions(versionIds, options)
       receipt = options.receipt,
       requirements = { "complete" },
       allowCompileExclusions = options.allowCompileExclusions,
+      keepGoing = options.keepGoing,
       dev = options.dev,
       log = log,
     })

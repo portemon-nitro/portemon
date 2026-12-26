@@ -196,6 +196,9 @@ Result<GraphicsTables> decode_graphics_tables(const FieldActorVisualsOperation& 
             if (end < start)
                 return Result<GraphicsTables>::failure(
                     invalid("field-actor animation range is inverted"));
+            if (end > 0xffffU)
+                return Result<GraphicsTables>::failure(
+                    invalid("field-actor animation range end exceeds the u16 timeline"));
             descriptor.ranges.push_back(RangeRecord{start, end, end_mode, end_mode == 0U});
             cursor += k_range_size;
             if (descriptor.ranges.size() > k_max_ranges)
@@ -316,6 +319,9 @@ Result<FrameSet> collect_frames(const Timeline& timeline, std::span<const RangeR
     for (const RangeRecord& range : ranges) {
         if (range.end_frame < range.start_frame)
             return Result<FrameSet>::failure(invalid("field-actor animation range is inverted"));
+        if (range.end_frame > 0xffffU)
+            return Result<FrameSet>::failure(
+                invalid("field-actor animation range end exceeds the u16 timeline"));
         std::vector<DisplayedFrame> mapped;
         for (std::uint32_t frame = range.start_frame;; ++frame) {
             const auto [texture_slot, palette_slot] = timeline_at(timeline, frame);
@@ -1441,8 +1447,9 @@ Result<VisualOut> compile_sprite(const FieldActorVisualsOperation& operation,
                                  bool alternate_standing = false) {
     const auto record_found = inputs.graphics.by_sprite_id.find(sprite_id);
     if (record_found == inputs.graphics.by_sprite_id.end())
-        return Result<VisualOut>::failure(
-            invalid("field-actor sprite is absent from the graphics table"));
+        return Result<VisualOut>::failure(invalid("field-actor sprite " +
+                                                  std::to_string(sprite_id) +
+                                                  " is absent from the graphics table"));
     const GraphicsRecord& record = inputs.graphics.records[record_found->second];
     if (record.visual_descriptor == operation.static_descriptor && alternate_standing)
         return Result<VisualOut>::failure(invalid(
@@ -1464,7 +1471,9 @@ Result<VisualOut> compile_sprite(const FieldActorVisualsOperation& operation,
         auto compiled = compile_model_batches(model_bytes, operation.source_units_per_tile);
         if (!compiled)
             return Result<VisualOut>::failure(compiled.error());
-        return compile_static_from_batches(compiled.value(), pack.value(), operation);
+        const nitro::g3d::TexturePack absent_pack{};
+        return compile_static_from_batches(compiled.value(),
+                                           pack.value() ? *pack.value() : absent_pack, operation);
     }
     if (record.visual_descriptor >= inputs.graphics.descriptors.size())
         return Result<VisualOut>::failure(
@@ -1620,6 +1629,10 @@ Result<VisualOut> compile_sprite(const FieldActorVisualsOperation& operation,
             reflection.polygon.polygon_alpha, reflection.polygon.polygon_mode,
             AlphaUsageFacts{visual.atlas.alpha_usage.has_zero, visual.atlas.alpha_usage.has_partial,
                             visual.atlas.alpha_usage.has_opaque});
+        if (reflection.alpha_class != "opaque" && reflection.alpha_class != "cutout")
+            return Result<VisualOut>::failure(
+                invalid("field-actor sprite " + std::to_string(sprite_id) +
+                        " reflection alpha class is not opaque or cutout"));
         visual.reflection = std::move(reflection);
     }
     return Result<VisualOut>::success(std::move(visual));
@@ -1996,6 +2009,65 @@ Result<Operation> decode_field_actor_visuals(const InputValue& sources,
                                              const InputValue& parameters,
                                              const InputValue& outputs) {
     if (!exact_fields(sources, {"overlay", "models", "statics", "followerParams", "zoneEvents"}) ||
+        !exact_fields(parameters,
+                      {
+                          "cacheFormat",
+                          "mapCatalogVersion",
+                          "visualSchema",
+                          "indexSchema",
+                          "provenanceSchema",
+                          "provenanceRepo",
+                          "romVersionId",
+                          "manifestSchema",
+                          "graphicsAddress",
+                          "expectedRecordCount",
+                          "expectedTerminatorOffset",
+                          "descriptorsAddress",
+                          "descriptorCount",
+                          "modelKeysAddress",
+                          "timelineKeysAddress",
+                          "effectFlagsAddress",
+                          "effectFlagsCount",
+                          "staticDescriptor",
+                          "staticTableAddress",
+                          "staticTableCount",
+                          "reflectionMemberId",
+                          "largeReflectionMemberId",
+                          "noVisualSpriteId",
+                          "variableFirst",
+                          "variableLast",
+                          "variableBase",
+                          "directionOrder",
+                          "pivotX",
+                          "pivotY",
+                          "modelOffsetX",
+                          "modelOffsetY",
+                          "modelOffsetZ",
+                          "billboardMode",
+                          "mirrorEastWest",
+                          "sourceUnitsPerTile",
+                          "followerDisplayOffset",
+                          "avatarSpriteIds",
+                          "ripeApricornSpriteIds",
+                          "apricornSelectionSpriteIds",
+                          "mapEventMemberIds",
+                          "paramIndexes",
+                          "followerSpriteBase",
+                          "followerVisualBase",
+                          "largeModelKey",
+                          "idleModes",
+                          "legendBirdKeys",
+                          "gestureBindings",
+                          "facingShiftsLarge",
+                          "facingShiftsStandard",
+                          "avatars",
+                          "apricornDepletedTreeSpriteId",
+                          "apricornTreePairs",
+                          "apricornFruitPairs",
+                          "modelsInfo",
+                          "staticsInfo",
+                          "followerParamsInfo",
+                      }) ||
         !exact_fields(outputs, {"visuals", "atlases"}))
         return Result<Operation>::failure(invalid_ctx("field-actor-visuals profile is invalid"));
     FieldActorVisualsOperation operation{};
@@ -2737,6 +2809,41 @@ Result<Operation> decode_field_actor_loader_visuals(const InputValue& sources,
                                                     const InputValue& parameters,
                                                     const InputValue& outputs) {
     if (!exact_fields(sources, {"overlay", "models", "statics"}) ||
+        !exact_fields(parameters,
+                      {
+                          "graphicsAddress",
+                          "expectedRecordCount",
+                          "expectedTerminatorOffset",
+                          "descriptorsAddress",
+                          "descriptorCount",
+                          "modelKeysAddress",
+                          "timelineKeysAddress",
+                          "effectFlagsAddress",
+                          "effectFlagsCount",
+                          "staticDescriptor",
+                          "staticTableAddress",
+                          "staticTableCount",
+                          "reflectionMemberId",
+                          "billboardMode",
+                          "mirrorEastWest",
+                          "sourceUnitsPerTile",
+                          "pivotX",
+                          "pivotY",
+                          "modelOffsetX",
+                          "modelOffsetY",
+                          "modelOffsetZ",
+                          "followerDisplayOffset",
+                          "largeModelKey",
+                          "directionOrder",
+                          "legendBirdKeys",
+                          "idleModes",
+                          "gestureBindings",
+                          "facingShiftsLarge",
+                          "facingShiftsStandard",
+                          "subjects",
+                          "modelsInfo",
+                          "staticsInfo",
+                      }) ||
         !exact_fields(outputs, {"atlases"}))
         return Result<Operation>::failure(invalid_ctx("startup-loader-visuals profile is invalid"));
     FieldActorLoaderVisualsOperation operation{};

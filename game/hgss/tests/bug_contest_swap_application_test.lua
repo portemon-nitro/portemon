@@ -87,9 +87,27 @@ local function sequenceRecord(pathIndex)
     playMode = "forward_loop",
     loopStartFrameIdx = 0,
     frames = {
-      { path = ASSET_DIR .. "/anim-" .. pathIndex .. "-0.g4im", width = 96, height = 64, origin = { x = -48, y = -32 }, duration = 4 },
-      { path = ASSET_DIR .. "/anim-" .. pathIndex .. "-1.g4im", width = 96, height = 64, origin = { x = -48, y = -32 }, duration = 8 },
-      { path = ASSET_DIR .. "/anim-" .. pathIndex .. "-2.g4im", width = 96, height = 64, origin = { x = -48, y = -32 }, duration = 8 },
+      {
+        path = ASSET_DIR .. "/anim-" .. pathIndex .. "-0.g4im",
+        width = 96,
+        height = 64,
+        origin = { x = -48, y = -32 },
+        duration = 4,
+      },
+      {
+        path = ASSET_DIR .. "/anim-" .. pathIndex .. "-1.g4im",
+        width = 96,
+        height = 64,
+        origin = { x = -48, y = -32 },
+        duration = 8,
+      },
+      {
+        path = ASSET_DIR .. "/anim-" .. pathIndex .. "-2.g4im",
+        width = 96,
+        height = 64,
+        origin = { x = -48, y = -32 },
+        duration = 8,
+      },
     },
   }
 end
@@ -146,7 +164,7 @@ local function syntheticManifest()
   local cursor = sequenceRecord(2)
   local ink = { r = 1, g = 2, b = 3 }
   return {
-    schema = "g4-bug-contest-swap-v2",
+    schema = "g4-bug-contest-swap-v3",
     versionId = "heartgold",
     screens = { main = imageRecord(1, 256, 192), sub = imageRecord(2, 256, 192) },
     backgrounds = { main = imageRecord(1, 256, 192), sub = imageRecord(2, 256, 192) },
@@ -642,7 +660,10 @@ local function panelsOf(harness)
         level = factNumber(node, { level = true }),
         currentHp = currentHp,
         maxHp = factNumber(node, { maxHp = true, maxHP = true, maxHealth = true }),
-        hpFill = factNumber(hpNode, { fillPixels = true, hpPixels = true, filledPixels = true, fill = true, length = true }),
+        hpFill = factNumber(
+          hpNode,
+          { fillPixels = true, hpPixels = true, filledPixels = true, fill = true, length = true }
+        ),
         hpColor = factString(hpNode, { hpColor = true, barColor = true, color = true }),
         node = node,
       }
@@ -669,7 +690,10 @@ local function waitUntil(harness, predicate, budget, label)
     end
     step(harness, {})
   end
-  Assert.isTrue(predicate(), label .. " (phase=" .. phaseOf(harness) .. ", message=" .. tostring(messageIdOf(harness)) .. ")")
+  Assert.isTrue(
+    predicate(),
+    label .. " (phase=" .. phaseOf(harness) .. ", message=" .. tostring(messageIdOf(harness)) .. ")"
+  )
 end
 
 ---@param harness table
@@ -904,10 +928,7 @@ function T.tests.first_catch_acknowledges_only_to_keep_new()
   Assert.equal(result.choice, "keep_new", "a first catch can only keep the new mon")
 
   Assert.deepEqual(request, harness.snapshot, "the screen never rewrites the request snapshot")
-  Assert.isTrue(
-    #harness.cues >= 1 and harness.cues[#harness.cues] ~= nil,
-    "the acknowledgement plays its source cue"
-  )
+  Assert.isTrue(#harness.cues >= 1 and harness.cues[#harness.cues] ~= nil, "the acknowledgement plays its source cue")
   local sawSelect = false
   for _, cue in ipairs(harness.cues) do
     if cue == "SEQ_SE_DP_SELECT" then
@@ -1030,11 +1051,7 @@ function T.tests.yes_via_dpad_and_confirm_keeps_new_with_source_scroll()
   assertPositions(positions.CHIKORITA, expectedNew, "the new panel")
   assertPositions(positions.SHEDINJA, expectedPrev, "the previous panel")
   Assert.equal(positions.CHIKORITA[#positions.CHIKORITA], expectedNewFinal, "the new panel stops short of snapping")
-  Assert.equal(
-    positions.SHEDINJA[#positions.SHEDINJA],
-    expectedPrevFinal,
-    "the previous panel stops short of snapping"
-  )
+  Assert.equal(positions.SHEDINJA[#positions.SHEDINJA], expectedPrevFinal, "the previous panel stops short of snapping")
   Assert.isNil(resultOf(harness), "no result publishes before the post-scroll acknowledgement")
 
   waitPrinted(harness, "acknowledge", 2)
@@ -1117,7 +1134,11 @@ function T.tests.yes_via_touch_keeps_new()
     return phaseOf(harness) == "scrolling" or promptOpenSelection(harness) == nil
   end, 6000, "touching Yes closes the prompt and starts the scroll")
   local positions = recordScroll(harness)
-  Assert.equal(positions.CHIKORITA[#positions.CHIKORITA], select(1, simulateScroll(32, 72)), "touch Yes scrolls like confirm Yes")
+  Assert.equal(
+    positions.CHIKORITA[#positions.CHIKORITA],
+    select(1, simulateScroll(32, 72)),
+    "touch Yes scrolls like confirm Yes"
+  )
   waitPrinted(harness, "acknowledge", 2)
   touch(harness, 128, 96)
   waitPhase(harness, "complete")
@@ -1127,10 +1148,10 @@ function T.tests.yes_via_touch_keeps_new()
   Assert.equal(harness.lease._releases(), 1, "the lease releases exactly once")
 end
 
--- A press captured and then cancelled by focus loss settles nothing:
--- the stale release lands on a closed prompt and the real choice
--- still has to be made fresh.
-function T.tests.focus_loss_cancels_a_captured_press_without_choosing()
+-- Touch commits on touch-down inside the row, exactly like the
+-- native hitbox: focus loss or a release elsewhere afterwards
+-- cannot unchoose the row the press landed on.
+function T.tests.touch_down_on_a_row_commits_before_release_or_focus_loss()
   local service, factory = makeMonService()
   local previous = makeMon(factory, service, "SHEDINJA", "genderless", 1)
   local newMon = makeMon(factory, service, "CHIKORITA", "male", 1)
@@ -1139,22 +1160,20 @@ function T.tests.focus_loss_cancels_a_captured_press_without_choosing()
   reachPrompt(harness)
   local hostX, hostY = hostPoint(harness, PROMPT_X + PROMPT_W / 2, PROMPT_Y + PROMPT_H + PROMPT_H / 2)
   step(harness, { { type = "pointer_down", pointerId = 9, x = hostX, y = hostY } })
+  Assert.equal(phaseOf(harness), "choose", "the latched choice dwells before the scroll")
+  Assert.isNil(resultOf(harness), "the latched choice settles nothing until completion")
   if type(harness.screen.cancelPointerCapture) == "function" then
     harness.screen:cancelPointerCapture()
   end
   step(harness, { { type = "pointer_up", pointerId = 9, x = hostX, y = hostY } })
-  Assert.equal(phaseOf(harness), "choose", "a cancelled press never leaves the choose phase")
-  Assert.equal(promptOpenSelection(harness), "yes", "a cancelled press never toggles or chooses")
-  Assert.isNil(resultOf(harness), "a cancelled press settles nothing")
-  confirm(harness)
   waitUntil(harness, function()
     return phaseOf(harness) == "scrolling" or promptOpenSelection(harness) == nil
-  end, 6000, "a fresh confirm still chooses after the cancelled press")
+  end, 6000, "the touch-down choice scrolls after its dwell")
   recordScroll(harness)
-  waitPrinted(harness, "acknowledge", 2)
+  waitPrinted(harness, "acknowledge", 3)
   confirm(harness)
   waitPhase(harness, "complete")
-  Assert.equal(assert(resultOf(harness)).choice, "keep_new", "the fresh confirm kept the new catch")
+  Assert.equal(assert(resultOf(harness)).choice, "keep_previous", "the touched No row kept the previous catch")
   disposeScreen(harness)
 end
 
@@ -1244,7 +1263,7 @@ end
 -- source 232 cutoff while the logical position continues, and the
 -- cursor sprite lives from the compare message start until the
 -- keeper is chosen.
-local function directController(previous)
+local function directController(previous, textSpeed)
   local Controller = require("game.hgss.src.bugcontest.BugContestSwapController")
   local function derive(mon)
     return {
@@ -1264,7 +1283,7 @@ local function directController(previous)
       previous = previous,
     },
     deriveMon = derive,
-    options = { textSpeed = "fast" },
+    options = { textSpeed = textSpeed or "fast" },
   })
 end
 
@@ -1289,12 +1308,20 @@ function T.tests.scroll_steps_every_tick_regardless_of_input_and_freezes_at_the_
     return view.prompt ~= nil
   end)
 
-  -- The choosing tick itself never scrolls.
+  -- The choosing tick latches the keeper into the eight-tick confirm
+  -- dwell; no panel moves until the dwell ends, and the tick that
+  -- begins the scroll still takes no scroll step.
   local startY = driven:view().panels[2].y
   driven:updateFixed({ { type = "confirm" } })
   idle:updateFixed({ { type = "confirm" } })
-  Assert.equal(driven:phase(), "scrolling", "confirming Yes starts the scroll")
-  Assert.equal(driven:view().panels[2].y, startY, "no scroll step lands on the choosing tick")
+  Assert.equal(driven:phase(), "choose", "confirming Yes latches into the dwell before scrolling")
+  Assert.equal(driven:view().panels[2].y, startY, "no scroll step lands during the confirm dwell")
+  for _ = 1, 7 do
+    driven:updateFixed({})
+    idle:updateFixed({})
+  end
+  Assert.equal(driven:phase(), "scrolling", "the dwell ends into the scroll")
+  Assert.equal(driven:view().panels[2].y, startY, "no scroll step lands on the tick the scroll begins")
 
   -- Every later tick steps once, with or without inert input.
   for _ = 1, 80 do
@@ -1397,6 +1424,66 @@ function T.tests.panel_numbers_use_the_native_number_printer_placements()
     { "slash.g4im@100,8", "digit-2.g4im@124,8", "digit-0.g4im@132,8" },
     "the slash prefix still advances the field by sixteen pixels"
   )
+end
+
+-- Printer pacing follows the native 8/4/1 frame delays with no
+-- settle padding: one press during printing reveals one glyph, a
+-- held press cascades one glyph per tick, and same-tick prompt
+-- edges settle by the native confirm-over-navigate priority into
+-- the eight-tick dwell.
+function T.tests.printer_pace_speedup_priority_and_confirm_dwell_follow_the_source()
+  local controller = directController({ name = "PREV", level = 8, hp = 20, maxHp = 20 }, "slow")
+  local tokens = {}
+  for _ = 1, 10 do
+    tokens[#tokens + 1] = { kind = "glyph" }
+  end
+  tokens[#tokens + 1] = { kind = "eos" }
+  controller:bindMessages({ [1] = tokens })
+  local printing = tickControllerUntil(controller, "the compare message prints", function(view)
+    return view.phase == "choose" and view.printerWaiting == true
+  end)
+  Assert.equal(printing.revealedGlyphs, 0, "printing starts at the first glyph delay")
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(controller:view().revealedGlyphs, 1, "one press advances exactly one glyph")
+  Assert.isTrue(controller:view().printerWaiting, "one press never completes the message")
+  controller:updateFixed({ { type = "confirm", ["repeat"] = true } })
+  Assert.equal(controller:view().revealedGlyphs, 2, "a held press cascades one glyph per tick")
+  tickControllerUntil(controller, "the prompt opens", function(view)
+    return view.prompt ~= nil
+  end)
+  controller:updateFixed({ { type = "navigate", direction = "down" }, { type = "confirm" } })
+  Assert.equal(controller:view().choice, "keep_new", "confirm beats a same-tick navigate edge")
+  Assert.equal(controller:phase(), "choose", "the latched choice dwells before scrolling")
+  Assert.isTrue(controller:view().prompt.confirming, "the prompt reports its confirm dwell")
+  for _ = 1, 6 do
+    controller:updateFixed({})
+  end
+  Assert.equal(controller:phase(), "choose", "the dwell lasts its full eight ticks")
+  controller:updateFixed({})
+  Assert.equal(controller:phase(), "scrolling", "the scroll begins when the dwell completes")
+end
+
+-- The project-only fastest stop resolves through the shared text
+-- policy: its two-glyph budget reveals two glyphs per tick instead
+-- of falling back to the mid pace.
+function T.tests.printer_fastest_reveals_two_glyphs_per_tick()
+  local controller = directController({ name = "PREV", level = 8, hp = 20, maxHp = 20 }, "fastest")
+  local tokens = {}
+  for _ = 1, 10 do
+    tokens[#tokens + 1] = { kind = "glyph" }
+  end
+  tokens[#tokens + 1] = { kind = "eos" }
+  controller:bindMessages({ [1] = tokens })
+  local printing = tickControllerUntil(controller, "the compare message prints", function(view)
+    return view.phase == "choose" and view.printerWaiting == true
+  end)
+  Assert.equal(printing.revealedGlyphs, 0, "printing starts before the first tick")
+  controller:updateFixed({})
+  Assert.equal(controller:view().revealedGlyphs, 2, "fastest reveals its two-glyph budget in one tick")
+  for _ = 1, 4 do
+    controller:updateFixed({})
+  end
+  Assert.isTrue(controller:view().prompt ~= nil, "ten glyphs finish printing in five fastest ticks")
 end
 
 return T

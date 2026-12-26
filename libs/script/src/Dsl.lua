@@ -462,6 +462,11 @@ function M.pokegearRegisterCard(spec)
   return op("pokegear_register_card", spec)
 end
 
+function M.pokegearSetMapUnlockLevel(spec)
+  assert(type(spec) == "table", "companion map unlock spec must be a table")
+  return op("pokegear_set_map_unlock_level", spec)
+end
+
 function M.pokegearSetTrigger(spec)
   assert(type(spec) == "table", "companion trigger spec must be a table")
   return op("pokegear_set_trigger", spec)
@@ -775,6 +780,9 @@ function M.getObjectCoords(spec)
 end
 function M.getPlayerFacing(spec)
   return op("get_player_facing", spec)
+end
+function M.getObjectFacing(spec)
+  return op("get_object_facing", spec)
 end
 
 -- Generated/advanced source-faithful menu builder forms. These deliberately

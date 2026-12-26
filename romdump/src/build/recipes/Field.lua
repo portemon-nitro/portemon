@@ -652,7 +652,6 @@ function Field.families(version, catalog)
       operation = "hgss.map",
       sources = {
         areaData = { kind = "rom_file", path = HgssArchives.resolve("area_data", version.id).path },
-        lightProfile = { kind = "rom_file", path = "data/area01light.txt" },
       },
       parameters = { mapCatalog = fullMapCatalog, starterLab = starterLabParam(), fogPresets = FOG_PRESETS },
       outputs = {

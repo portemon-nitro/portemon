@@ -15,8 +15,6 @@ local CHOICE_BAND_FACTS = {
   heldBehavior = { key = "held", params = { nativeId = 999, holdEffect = 55, modifier = 0 } },
 }
 
-
-
 ---@param moves string[] move keys for the holder
 ---@param heldItem string? held item key
 ---@param ability string? battle ability key
@@ -46,11 +44,12 @@ local function choiceScenario(contracts, holder, reserve)
     pack,
     trainerMons,
     { foe },
-    { "TACKLE", "GROWL", "TAIL_WHIP", "SAND_ATTACK", "U_TURN" },
+    { "TACKLE", "GROWL", "TAIL_WHIP", "SAND_ATTACK", "U_TURN", "SLEEP_TALK" },
     {
-    passes = {},
-    itemFacts = { CHOICE_BAND = CHOICE_BAND_FACTS },
-  })
+      passes = {},
+      itemFacts = { CHOICE_BAND = CHOICE_BAND_FACTS },
+    }
+  )
   return F.waitingSession(contracts, scenario)
 end
 
@@ -104,10 +103,14 @@ function T.choice_execution_locks_the_selected_move()
   local foeActor = foeReq.actors[1]
   local ok, err = session:submit(SessionFixture.replyFor(first, { tackle }))
   Assert.isTrue(ok, "the opening Tackle submits: " .. tostring(err))
-  local okFoe, foeErr = session:submit(SessionFixture.replyFor(
-    foeReq,
-    { { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } } }
-  ))
+  local okFoe, foeErr = session:submit(
+    SessionFixture.replyFor(
+      foeReq,
+      {
+        { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
+      }
+    )
+  )
   Assert.isTrue(okFoe, "the foe reply submits: " .. tostring(foeErr))
   session:advance(512)
   local live = session:_live()
@@ -131,7 +134,6 @@ function T.choice_execution_locks_the_selected_move()
   session:dispose()
 end
 
-
 -- A snapshot taken while locked restores locked: answering from the
 -- restored capture keeps the holder on its move with identical RNG.
 function T.choice_lock_survives_snapshot_restore()
@@ -144,10 +146,14 @@ function T.choice_lock_survives_snapshot_restore()
   Assert.isTrue(ok, "the opening Tackle submits: " .. tostring(err))
   local foeReq = openFor(session, "player")
   local foeActor = foeReq.actors[1]
-  local okFoe = session:submit(SessionFixture.replyFor(
-    foeReq,
-    { { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } } }
-  ))
+  local okFoe = session:submit(
+    SessionFixture.replyFor(
+      foeReq,
+      {
+        { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
+      }
+    )
+  )
   Assert.isTrue(okFoe, "the foe reply submits")
   session:advance(512)
   local captured = session:capture()
@@ -172,10 +178,14 @@ function T.choice_lock_clears_on_switch_out_and_in()
   Assert.isTrue(session:submit(SessionFixture.replyFor(first, { attackAt(session, first, 11, 0) })), "Tackle submits")
   local foeReq = openFor(session, "player")
   local foeActor = foeReq.actors[1]
-  session:submit(SessionFixture.replyFor(
-    foeReq,
-    { { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } } }
-  ))
+  session:submit(
+    SessionFixture.replyFor(
+      foeReq,
+      {
+        { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
+      }
+    )
+  )
   session:advance(512)
   -- Switch to the reserve.
   local switchBatch = openFor(session, "trainer:1")
@@ -193,16 +203,13 @@ function T.choice_lock_clears_on_switch_out_and_in()
   )
   local foeSwitch = openFor(session, "player")
   local foeSwitchActor = foeSwitch.actors[1]
-  session:submit(SessionFixture.replyFor(
-    foeSwitch,
+  session:submit(SessionFixture.replyFor(foeSwitch, {
     {
-      {
-        actor = foeSwitchActor,
-        kind = "attack",
-        payload = { moveSlot = 0, target = { kind = "position", position = 2 } },
-      },
-    }
-  ))
+      actor = foeSwitchActor,
+      kind = "attack",
+      payload = { moveSlot = 0, target = { kind = "position", position = 2 } },
+    },
+  }))
   session:advance(512)
   -- Switch back to the holder.
   local backBatch = openFor(session, "trainer:1")
@@ -220,16 +227,13 @@ function T.choice_lock_clears_on_switch_out_and_in()
   )
   local foeBack = openFor(session, "player")
   local foeBackActor = foeBack.actors[1]
-  session:submit(SessionFixture.replyFor(
-    foeBack,
+  session:submit(SessionFixture.replyFor(foeBack, {
     {
-      {
-        actor = foeBackActor,
-        kind = "attack",
-        payload = { moveSlot = 0, target = { kind = "position", position = 2 } },
-      },
-    }
-  ))
+      actor = foeBackActor,
+      kind = "attack",
+      payload = { moveSlot = 0, target = { kind = "position", position = 2 } },
+    },
+  }))
   session:advance(512)
   local again = openFor(session, "trainer:1")
   local enabled = {}
@@ -260,10 +264,14 @@ function T.choice_lock_admission_refuses_other_moves()
   Assert.isTrue(session:submit(SessionFixture.replyFor(first, { attackAt(session, first, 11, 0) })), "Tackle submits")
   local foeReq = openFor(session, "player")
   local foeActor = foeReq.actors[1]
-  session:submit(SessionFixture.replyFor(
-    foeReq,
-    { { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } } }
-  ))
+  session:submit(
+    SessionFixture.replyFor(
+      foeReq,
+      {
+        { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
+      }
+    )
+  )
   session:advance(512)
   local second = openFor(session, "trainer:1")
   local ok, err = session:submit(SessionFixture.replyFor(second, { attackAt(session, second, 11, 1) }))
@@ -271,7 +279,6 @@ function T.choice_lock_admission_refuses_other_moves()
   Assert.isTrue(string.find(tostring(err), "choice", 1, true) ~= nil, "the refusal names Choice: " .. tostring(err))
   session:dispose()
 end
-
 
 -- Losing the Choice item unlocks the holder: with no effective Choice
 -- holding, the next decision enables every usable slot.
@@ -283,10 +290,14 @@ function T.choice_lock_clears_when_the_item_is_lost()
   Assert.isTrue(session:submit(SessionFixture.replyFor(first, { attackAt(session, first, 11, 0) })), "Tackle submits")
   local foeReq = openFor(session, "player")
   local foeActor = foeReq.actors[1]
-  session:submit(SessionFixture.replyFor(
-    foeReq,
-    { { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } } }
-  ))
+  session:submit(
+    SessionFixture.replyFor(
+      foeReq,
+      {
+        { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
+      }
+    )
+  )
   session:advance(512)
   -- The holder loses its item (Knock Off equivalent): the stored lock no
   -- longer binds once the effective holding leaves Choice.
@@ -321,10 +332,14 @@ function T.struggle_never_relocks_the_choice()
   Assert.isTrue(session:submit(SessionFixture.replyFor(first, { attackAt(session, first, 11, 0) })), "Tackle submits")
   local foeReq = openFor(session, "player")
   local foeActor = foeReq.actors[1]
-  session:submit(SessionFixture.replyFor(
-    foeReq,
-    { { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } } }
-  ))
+  session:submit(
+    SessionFixture.replyFor(
+      foeReq,
+      {
+        { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
+      }
+    )
+  )
   session:advance(512)
   -- Spend every slot: the holder can only struggle next.
   local live = session:_live()
@@ -360,10 +375,14 @@ function T.successful_pivot_never_relocks_the_choice()
   Assert.isTrue(session:submit(SessionFixture.replyFor(first, { attackAt(session, first, 11, 0) })), "U-turn submits")
   local foeReq = openFor(session, "player")
   local foeActor = foeReq.actors[1]
-  session:submit(SessionFixture.replyFor(
-    foeReq,
-    { { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } } }
-  ))
+  session:submit(
+    SessionFixture.replyFor(
+      foeReq,
+      {
+        { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
+      }
+    )
+  )
   session:advance(512)
   -- The pivot stages a replacement batch for the trainer.
   local pending = session:_live().pending
@@ -404,6 +423,65 @@ function T.successful_pivot_never_relocks_the_choice()
     end
   end
   Assert.deepEqual(enabled, { 0 }, "the newcomer answers with its own usable slot")
+  session:dispose()
+end
+
+-- A called move still locks the selected move: the sleeping holder
+-- selects Sleep Talk, the called strike executes another move, and
+-- the lock stores the selected Sleep Talk like every other selection.
+function T.choice_lock_stores_the_selected_called_move()
+  local contracts = SessionFixture.sessionContracts()
+  local holder = holderWith({ "SLEEP_TALK", "TACKLE", "GROWL" }, "CHOICE_BAND")
+  local holderMon = holder.mon --[[@as table<string, unknown>]]
+  local holderCondition = holderMon.condition --[[@as table<string, unknown>]]
+  holderCondition.effects = { { key = "sleep", version = 1, state = { turns = 3 } } }
+  local foe = F.testMon(41, 41, "TOTODILE", 20, { ability = "TORRENT", moves = { "TACKLE" } })
+  local pack = SessionFixture.inventory("trainer-stock", { 2 }, {})
+  local scenario = F.trainerScenario(
+    pack,
+    { holder },
+    { foe },
+    { "TACKLE", "GROWL", "SLEEP_TALK" },
+    { passes = {}, itemFacts = { CHOICE_BAND = CHOICE_BAND_FACTS } }
+  )
+  -- Sleep Talk's banned-effect reference set resolves through the same
+  -- facts table; stub each reference off the candidates' effect.
+  for _, key in ipairs({
+    "BIDE",
+    "RAZOR_WIND",
+    "SKY_ATTACK",
+    "SKULL_BASH",
+    "SOLAR_BEAM",
+    "FLY",
+    "DIVE",
+    "DIG",
+    "BOUNCE",
+    "SHADOW_FORCE",
+  }) do
+    scenario.moveFacts[key] = { power = 0, accuracy = 100, category = "status", moveType = "normal", effect = 9999 }
+  end
+  local session = F.waitingSession(contracts, scenario)
+  local first = openFor(session, "trainer:1")
+  local ok, err = session:submit(SessionFixture.replyFor(first, { attackAt(session, first, 11, 0) }))
+  Assert.isTrue(ok, "the Sleep Talk selection submits: " .. tostring(err))
+  local foeReq = openFor(session, "player")
+  local foeActor = foeReq.actors[1]
+  local okFoe, foeErr = session:submit(
+    SessionFixture.replyFor(
+      foeReq,
+      {
+        { actor = foeActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
+      }
+    )
+  )
+  Assert.isTrue(okFoe, "the foe reply submits: " .. tostring(foeErr))
+  session:advance(512)
+  local live = session:_live()
+  Assert.equal(
+    live.choiceLocks[live.combatants[11].active.activation],
+    "SLEEP_TALK",
+    "the lock stores the selected calling move, not the called strike"
+  )
   session:dispose()
 end
 

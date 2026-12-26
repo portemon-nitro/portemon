@@ -884,7 +884,9 @@ T["a completed common child is archived after its last owner task retires"] = fu
   h.scheduler:step(100, nil)
   local childId
   for _, instance in ipairs(h.scheduler:instances()) do
-    if instance.contextSlot == 1 then childId = instance.instanceId end
+    if instance.contextSlot == 1 then
+      childId = instance.instanceId
+    end
   end
   Assert.notNil(childId, "the completed child remains available while its effect owner is active")
   Assert.equal(assert(h.scheduler:instance(childId)).status, "completed")
@@ -1973,6 +1975,32 @@ T["player facing writes source direction codes"] = function()
     hBad.services.events:eventFor("script.error", badId),
     "an unknown facing must fault instead of writing a direction code"
   )
+end
+
+-- ScrCmd_GetObjectFacing writes the live actor's source direction code so
+-- generated scripts can branch on which way a fighter faces before moving
+-- its group (the Goldenrod Underground Machoke trainers).
+T["object facing writes source direction codes"] = function()
+  local codes = { north = 0, south = 1, west = 2, east = 3 }
+  for facing, code in pairs(codes) do
+    local h = harness()
+    h.services.actors:add("fighter", { facing = facing })
+    startForeground(
+      h,
+      script("test.objectfacing." .. facing, {
+        locals = { of = "integer" },
+        steps = {
+          S.getObjectFacing({ actor = "fighter", result = S.local_("of") }),
+          S.waitTicks({ ticks = 1 }),
+          S.stop(),
+        },
+      }),
+      100
+    )
+    h.scheduler:step(100, nil)
+    local instance = assert(h.scheduler:instances()[1])
+    Assert.equal(instance.locals.of, code, "facing " .. facing .. " must write source code " .. tostring(code))
+  end
 end
 
 return { tests = T }

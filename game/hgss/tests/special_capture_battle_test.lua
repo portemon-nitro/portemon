@@ -318,8 +318,15 @@ function T.last_ball_miss_terminates_without_another_decision()
       end
     end
   end
-  Assert.equal(terminalPacket.result.escapeCause, "safari_balls_out", "the terminal receipt names the out-of-balls close")
-  Assert.isTrue(brokeFreeEvent.payload.safariOutOfBalls == true, "the final break-free event carries the out-of-balls narration flag")
+  Assert.equal(
+    terminalPacket.result.escapeCause,
+    "safari_balls_out",
+    "the terminal receipt names the out-of-balls close"
+  )
+  Assert.isTrue(
+    brokeFreeEvent.payload.safariOutOfBalls == true,
+    "the final break-free event carries the out-of-balls narration flag"
+  )
 end
 
 -- Safari's native vocabulary is the whole decision policy: strikes
@@ -691,12 +698,9 @@ local function contestSessionWithHeldCatch(party, catalog, factory)
     for position = 1, 10 do
       sets[set][position] = {
         species = "EEVEE",
-        minLevel = 5,
-        maxLevel = 12,
         lvlmin = 5,
         lvlmax = 12,
         rate = 100,
-        weight = 100,
         score = 40,
       }
     end

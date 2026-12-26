@@ -95,6 +95,75 @@ BattlePresentationCache.TERRAINS = {
 
 BattlePresentationCache.TIMES = { "day", "evening", "night" }
 
+-- The first six backgrounds (through snow) are outdoor: their palettes
+-- follow the time of day. Every other background plays under its
+-- interior day band.
+BattlePresentationCache.OUTDOOR_BACKGROUND_COUNT = 6
+
+---@param background string
+---@return boolean true for the outdoor backgrounds whose scenes follow the time band
+function BattlePresentationCache.isOutdoorBackground(background)
+  for index = 1, BattlePresentationCache.OUTDOOR_BACKGROUND_COUNT do
+    if BattlePresentationCache.BACKGROUNDS[index] == background then
+      return true
+    end
+  end
+  return false
+end
+
+-- Default battle terrain per background when the standing tile names no
+-- special class (FieldSystem_GetTerrainFromStandingTile precedence in
+-- the source battle setup).
+BattlePresentationCache.DEFAULT_BATTLE_TERRAINS = {
+  general = "plain",
+  ocean = "water",
+  city = "building",
+  forest = "grass",
+  mountain = "mountain",
+  snow = "snow",
+  building_1 = "building",
+  building_2 = "building",
+  building_3 = "building",
+  cave_1 = "cave",
+  cave_2 = "cave",
+  cave_3 = "cave",
+  will = "will",
+  koga = "koga",
+  bruno = "bruno",
+  karen = "karen",
+  lance = "lance",
+  distortion_world = "distortion_world",
+}
+
+-- Terrain classes a standing tile can select over the background
+-- default, in source precedence order.
+BattlePresentationCache.STANDING_TERRAINS = { "ice", "grass", "sand", "snow", "great_marsh", "cave", "water" }
+
+-- Every scene key battle selection can produce: each background's own
+-- default terrain plus every standing terrain, under every time band
+-- for outdoor backgrounds and the day band only elsewhere. This is the
+-- one enumeration the producer's complete scope and the field's scene
+-- demand both derive from.
+---@return string[] scene keys in background, terrain, then time order
+function BattlePresentationCache.battleSceneKeys()
+  local keys = {}
+  for _, background in ipairs(BattlePresentationCache.BACKGROUNDS) do
+    local terrains = { BattlePresentationCache.DEFAULT_BATTLE_TERRAINS[background] }
+    for _, terrain in ipairs(BattlePresentationCache.STANDING_TERRAINS) do
+      if terrain ~= terrains[1] then
+        terrains[#terrains + 1] = terrain
+      end
+    end
+    local times = BattlePresentationCache.isOutdoorBackground(background) and BattlePresentationCache.TIMES or { "day" }
+    for _, terrain in ipairs(terrains) do
+      for _, time in ipairs(times) do
+        keys[#keys + 1] = BattlePresentationCache.sceneKey(background, terrain, time)
+      end
+    end
+  end
+  return keys
+end
+
 ---@class BattlePresentationCache.SceneResource
 ---@field key string semantic resource identity
 ---@field path string generated cache path
@@ -146,6 +215,7 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 ---@field width integer
 ---@field height integer
 ---@field image string cache-relative staged G4IM path
+---@field sampler? { wrapX: string, wrapY: string, minFilter: string, magFilter: string } staged SPL sampler state (wrap values clamp, repeat, or mirroredrepeat)
 
 ---@class BattlePresentationCache.EncounterParticleSet
 ---@field startTick integer encounter animation tick the set starts on

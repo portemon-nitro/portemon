@@ -21,6 +21,8 @@ local LOADING_ADMISSION = 32
 local SWEEP_LOOKAHEAD = 64
 local SWEEP_QUIET_SECONDS = 1.0
 local FLUSH_QUIET_SECONDS = 2.0
+local FLUSH_MAX_RETRIES = 5
+local FLUSH_RETRY_CAP_SECONDS = 60.0
 local URGENCY_RANK = { required = 0, near = 1, sweep = 2 }
 
 local DISCOVERY_FAMILIES = { ["source-plan"] = true, ["mon-layout"] = true }
@@ -79,6 +81,9 @@ end
 ---@field observe fun(self: ProductionSession, handle: ProductionSessionRequest): table<string, unknown>
 ---@field enableSweep fun(self: ProductionSession)
 ---@field sweepFailure fun(self: ProductionSession): table<string, unknown>|string|nil
+---@field flushFailure fun(self: ProductionSession): table<string, unknown>|string|nil
+---@field failedRoots fun(self: ProductionSession): table<string, unknown>[]
+---@field sweepSettled fun(self: ProductionSession): boolean
 ---@field update fun(self: ProductionSession, now: number, loading: boolean)
 ---@field close fun(self: ProductionSession): userdata
 
@@ -322,6 +327,141 @@ function ProductionSession:_promoteSubmitted(state, urgency)
   return true, nil
 end
 
+---@param state ProductionSessionRootState
+---@param cause table<string, unknown>|string causal failure
+local function failRoot(self, state, cause)
+  state.failure = cause
+  self:_deactivateRoot(state)
+  self._settledCount = (self._settledCount or 0) + 1
+end
+
+-- One plan expansion, guarded: a recipe assertion while planning one
+-- asset fails only that asset's root with its cause instead of taking
+-- down the whole process through the caller's update loop.
+---@param ref table<string, unknown>
+---@return table<string, unknown>? request
+---@return table<string, unknown>[]? prerequisites
+---@return string? planning error text
+function ProductionSession:_safePlanRequest(ref)
+  local ok, request, prerequisites = pcall(function()
+    return self.plan:request(ref.family, ref.selector)
+  end)
+  if not ok then
+    return nil, nil, tostring(request)
+  end
+  return request, prerequisites, nil
+end
+
+-- Expand one root through the plan, admitting named prerequisites when
+-- the plan gates on them and re-expanding once when they settle in the
+-- same pass. A planning error settles the root failed.
+---@param state ProductionSessionRootState
+---@param ref table<string, unknown>
+---@param budget table<string, integer>
+---@param seen table<string, boolean>
+---@return table<string, unknown>? request nil while prerequisites are pending
+---@return boolean failed true when the root settled failed
+function ProductionSession:_expandRequest(state, ref, budget, seen)
+  local request, prerequisites, planningError = self:_safePlanRequest(ref)
+  if planningError ~= nil then
+    failRoot(self, state, planningError)
+    return nil, true
+  end
+  if request ~= nil then
+    return request, false
+  end
+  assert(prerequisites ~= nil, "production request expansion lacks prerequisites")
+  for _, prerequisite in ipairs(prerequisites) do
+    local outcome = self:_admitRoot(prerequisite, state.urgency, budget, seen)
+    if outcome == "failed" then
+      local prerequisiteState = self._roots[refKeyOf(prerequisite)]
+      failRoot(self, state, prerequisiteState ~= nil and prerequisiteState.failure or "production prerequisite failed")
+      return nil, true
+    end
+  end
+  -- Prerequisites that were already restored settle in this same
+  -- pass; one immediate re-expansion avoids a wasted round-trip.
+  local allCommitted = true
+  for _, prerequisite in ipairs(prerequisites) do
+    if not self:_committed(prerequisite) then
+      allCommitted = false
+      break
+    end
+  end
+  if allCommitted and budget.remaining > 0 then
+    budget.remaining = budget.remaining - 1
+    local expanded, _, reexpandError = self:_safePlanRequest(ref)
+    if reexpandError ~= nil then
+      failRoot(self, state, reexpandError)
+      return nil, true
+    end
+    request = expanded
+  end
+  return request, false
+end
+
+-- Jobs that must not submit this pass: bundle markers whose bundle has
+-- not committed, finalize jobs with an uncommitted dependency, and
+-- anything transitively depending on a deferred job (the native owner
+-- requires every submitted job's dependencies defined or committed).
+---@param jobs table<string, unknown>[]
+---@param depCommitted fun(dep: table<string, unknown>): boolean
+---@return table<string, boolean> deferred job keys
+local function deferredJobKeys(jobs, depCommitted)
+  local deferred = {}
+  for _, job in ipairs(jobs) do
+    local jobKey = refKeyOf({ family = job.family, selector = job.selector })
+    if job.bundleMarker then
+      -- A marker whose bundle already committed natively is a
+      -- satisfied dependency, not an unresolved definition: the
+      -- restored fact stands without re-adopting its leaves or
+      -- re-finalizing it, so dependents may submit against it.
+      if not depCommitted({ family = job.family, selector = job.selector }) then
+        deferred[jobKey] = true
+      end
+    elseif job.finalize ~= nil then
+      for _, dependency in ipairs(job.depends or {}) do
+        if not depCommitted(dependency) then
+          deferred[jobKey] = true
+          break
+        end
+      end
+    end
+  end
+  -- Transitive deferral through a reverse index worklist: each
+  -- edge is walked once when its dependency defers, instead of
+  -- repeated whole-expansion passes until a fixpoint.
+  local dependents = {}
+  for _, job in ipairs(jobs) do
+    local jobKey = refKeyOf({ family = job.family, selector = job.selector })
+    for _, dependency in ipairs(job.depends or {}) do
+      local depKey = refKeyOf(dependency)
+      local list = dependents[depKey]
+      if list == nil then
+        list = {}
+        dependents[depKey] = list
+      end
+      list[#list + 1] = jobKey
+    end
+  end
+  local queue = {}
+  for jobKey in pairs(deferred) do
+    queue[#queue + 1] = jobKey
+  end
+  local queueIndex = 1
+  while queueIndex <= #queue do
+    local deferredKey = queue[queueIndex]
+    queueIndex = queueIndex + 1
+    for _, dependentKey in ipairs(dependents[deferredKey] or {}) do
+      if not deferred[dependentKey] then
+        deferred[dependentKey] = true
+        queue[#queue + 1] = dependentKey
+      end
+    end
+  end
+  return deferred
+end
+
 -- Admit one semantic root through the single continuation. Returns
 -- "submitted" once the root's own job (or its committed fact) is in
 -- flight, "pending" while prerequisites are unresolved or the update
@@ -346,9 +486,8 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
     state.urgency = urgency
     local promoted, cause = self:_promoteSubmitted(state, urgency)
     if not promoted then
-      state.failure = cause
-      self:_deactivateRoot(state)
-      self._settledCount = (self._settledCount or 0) + 1
+      assert(cause ~= nil, "production promotion failure lacks a cause")
+      failRoot(self, state, cause)
       return "failed"
     end
   end
@@ -382,34 +521,12 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
   state._attemptedSettled = self._settledCount or 0
   state._attemptedAt = now
   seen[state.key] = true
-  local request, prerequisites = self.plan:request(ref.family, ref.selector)
+  local request, expansionFailed = self:_expandRequest(state, ref, budget, seen)
+  if expansionFailed then
+    return "failed"
+  end
   if request == nil then
-    for _, prerequisite in ipairs(prerequisites) do
-      local outcome = self:_admitRoot(prerequisite, state.urgency, budget, seen)
-      if outcome == "failed" then
-        local prerequisiteState = self._roots[refKeyOf(prerequisite)]
-        state.failure = prerequisiteState ~= nil and prerequisiteState.failure or "production prerequisite failed"
-        self:_deactivateRoot(state)
-        self._settledCount = (self._settledCount or 0) + 1
-        return "failed"
-      end
-    end
-    -- Prerequisites that were already restored settle in this same
-    -- pass; one immediate re-expansion avoids a wasted round-trip.
-    local allCommitted = true
-    for _, prerequisite in ipairs(prerequisites) do
-      if not self:_committed(prerequisite) then
-        allCommitted = false
-        break
-      end
-    end
-    if allCommitted and budget.remaining > 0 then
-      budget.remaining = budget.remaining - 1
-      request = self.plan:request(ref.family, ref.selector)
-    end
-    if request == nil then
-      return "pending"
-    end
+    return "pending"
   end
   local committedCache = {}
   local function depCommitted(dep)
@@ -429,9 +546,7 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
     local outcome = self:_admitRoot(depRef, state.urgency, budget, seen)
     if outcome == "failed" then
       local depState = self._roots[refKeyOf(depRef)]
-      state.failure = depState ~= nil and depState.failure or "production prerequisite failed"
-      self:_deactivateRoot(state)
-      self._settledCount = (self._settledCount or 0) + 1
+      failRoot(self, state, depState ~= nil and depState.failure or "production prerequisite failed")
       return false
     end
     return true
@@ -449,61 +564,7 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
       end
     end
   end
-  -- Deferred jobs never submit in this pass: marker jobs, finalize
-  -- jobs whose dependencies are still uncommitted, and anything that
-  -- transitively depends on a deferred job (the native owner requires
-  -- every submitted job's dependencies to be defined or committed).
-  local deferred = {}
-  for _, job in ipairs(request.jobs) do
-    local jobKey = refKeyOf({ family = job.family, selector = job.selector })
-    if job.bundleMarker then
-      -- A marker whose bundle already committed natively is a
-      -- satisfied dependency, not an unresolved definition: the
-      -- restored fact stands without re-adopting its leaves or
-      -- re-finalizing it, so dependents may submit against it.
-      if not depCommitted({ family = job.family, selector = job.selector }) then
-        deferred[jobKey] = true
-      end
-    elseif job.finalize ~= nil then
-      for _, dependency in ipairs(job.depends or {}) do
-        if not depCommitted(dependency) then
-          deferred[jobKey] = true
-          break
-        end
-      end
-    end
-  end
-  -- Transitive deferral through a reverse index worklist: each
-  -- edge is walked once when its dependency defers, instead of
-  -- repeated whole-expansion passes until a fixpoint.
-  local dependents = {}
-  for _, job in ipairs(request.jobs) do
-    local jobKey = refKeyOf({ family = job.family, selector = job.selector })
-    for _, dependency in ipairs(job.depends or {}) do
-      local depKey = refKeyOf(dependency)
-      local list = dependents[depKey]
-      if list == nil then
-        list = {}
-        dependents[depKey] = list
-      end
-      list[#list + 1] = jobKey
-    end
-  end
-  local queue = {}
-  for jobKey in pairs(deferred) do
-    queue[#queue + 1] = jobKey
-  end
-  local queueIndex = 1
-  while queueIndex <= #queue do
-    local deferredKey = queue[queueIndex]
-    queueIndex = queueIndex + 1
-    for _, dependentKey in ipairs(dependents[deferredKey] or {}) do
-      if not deferred[dependentKey] then
-        deferred[dependentKey] = true
-        queue[#queue + 1] = dependentKey
-      end
-    end
-  end
+  local deferred = deferredJobKeys(request.jobs, depCommitted)
   local submitJobs, submitRoots = {}, {}
   local rootInSubmit = false
   for _, job in ipairs(request.jobs) do
@@ -687,6 +748,10 @@ function ProductionSession:_maybeFlush(now)
     return
   end
   if snapshot.state == "dirty" then
+    -- New work since the last failure earns a fresh retry budget.
+    self._flushAttempts = 0
+    self._flushRetryAt = nil
+    self._flushFailure = nil
     if self._flushDueAt == nil then
       self._flushDueAt = now + FLUSH_QUIET_SECONDS
     end
@@ -700,8 +765,33 @@ function ProductionSession:_maybeFlush(now)
         self._flushDueAt = nil
       end
     end
-  elseif snapshot.state == "clean" or snapshot.state == "failed" then
+  elseif snapshot.state == "clean" then
     self._flushDueAt = nil
+    self._flushAttempts = 0
+    self._flushRetryAt = nil
+    self._flushFailure = nil
+  elseif snapshot.state == "failed" then
+    self._flushDueAt = nil
+    -- Latch the causal error once; retry the write with growing delay
+    -- up to a bound so a transient failure (disk full, AV lock) on the
+    -- last flush of a sweep is not silently lost at exit.
+    if self._flushFailure == nil then
+      self._flushFailure = snapshot.error or "snapshot flush failed"
+    end
+    local attempts = self._flushAttempts or 0
+    if attempts < FLUSH_MAX_RETRIES then
+      if self._flushRetryAt == nil then
+        local delay = math.min(FLUSH_QUIET_SECONDS * (2 ^ attempts), FLUSH_RETRY_CAP_SECONDS)
+        self._flushRetryAt = now + delay
+      end
+      if now >= self._flushRetryAt then
+        self._flushAttempts = attempts + 1
+        self._flushRetryAt = nil
+        pcall(function()
+          return self.session:flush()
+        end)
+      end
+    end
   end
 end
 
@@ -775,6 +865,9 @@ function ProductionSession.new(options)
     _roots = {},
     _sweepFailure = nil,
     _flushDueAt = nil,
+    _flushAttempts = 0,
+    _flushRetryAt = nil,
+    _flushFailure = nil,
     _now = nil,
     _scopesSealed = false,
     _scopes = nil,
@@ -1326,6 +1419,39 @@ end
 ---@return table<string, unknown>|string|nil failure the first sweep failure, when present
 function ProductionSession:sweepFailure()
   return self._sweepFailure
+end
+
+---@return table<string, unknown>|string|nil failure the latched snapshot flush failure, when present
+function ProductionSession:flushFailure()
+  return self._flushFailure
+end
+
+-- Every root settled failed with its own cause, in deterministic key
+-- order, so builders can list all failures instead of the first.
+---@return table<string, unknown>[] failures each {family, selector, failure}
+function ProductionSession:failedRoots()
+  local failures = {}
+  for _, state in pairs(self._roots or {}) do
+    if state.failure ~= nil then
+      failures[#failures + 1] = {
+        family = state.ref.family,
+        selector = copyRef(state.ref).selector,
+        failure = state.failure,
+      }
+    end
+  end
+  table.sort(failures, function(left, right)
+    return refKeyOf(left) < refKeyOf(right)
+  end)
+  return failures
+end
+
+-- True once the sweep has enrolled every remaining root and none are
+-- buffered or in flight. Keep-going builders wait for this instead of
+-- settling on the first failure.
+---@return boolean settled
+function ProductionSession:sweepSettled()
+  return self._sweepExhausted == true and #self._sweepBuffer == 0 and (self._sweepInFlightCount or 0) == 0
 end
 
 function ProductionSession:enableSweep()

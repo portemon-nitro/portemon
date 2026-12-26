@@ -157,8 +157,8 @@ function T.version_two_records_migrate_clearing_only_the_stale_bit()
   bucket.phone.safariAreas = nil
 
   local restored = PokegearState.restore(bucket, catalogRefs())
-  Assert.equal(restored:capture().schema, "hgss-pokegear-v3", "restored records write the current schema")
-  Assert.equal(restored:capture().stateVersion, 3, "restored records write the current version")
+  Assert.equal(restored:capture().schema, "hgss-pokegear-v4", "restored records write the current schema")
+  Assert.equal(restored:capture().stateVersion, 4, "restored records write the current version")
   Assert.deepEqual(restored:readPhone().safariAreas, {}, "migration seeds an empty changed-area list")
   Assert.isNil(restored:readPhone().triggers[TRIGGER_6], "the stale bit without a payload clears")
   Assert.equal(restored:readPhone().triggers[TRIGGER_9], true, "unrelated pending triggers survive migration")
@@ -186,7 +186,7 @@ function T.version_one_records_chain_through_both_migrations()
     { [0] = { BAOBA_KEY }, {}, {} },
     "the flat version-one journal migrates into its chunk lists"
   )
-  Assert.equal(restored:capture().stateVersion, 3, "the record lands on the current version")
+  Assert.equal(restored:capture().stateVersion, 4, "the record lands on the current version")
   Assert.deepEqual(restored:readPhone().safariAreas, {}, "the chained migration seeds the empty payload")
   Assert.isNil(restored:readPhone().triggers[TRIGGER_6], "the chained migration clears the stale bit")
 end

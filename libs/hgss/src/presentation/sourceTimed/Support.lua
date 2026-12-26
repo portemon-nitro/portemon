@@ -143,23 +143,67 @@ function Support.activation(args, context)
     end
     return nil
   end
-  if ATTACKER_PICTURE_NAMES[name] == true then
-    local attacker = topology.attacker --[[@as table<string, unknown>?]]
-    if type(attacker) == "table" and type(attacker.combatant) == "number" then
-      return {
-        combatant = attacker.combatant,
-        activation = attacker.activation,
-        pictureHeight = attacker.pictureHeight,
-      }
+  local function addressed(record)
+    if type(record) ~= "table" or type(record.combatant) ~= "number" then
+      return nil
     end
-    return nil
+    return {
+      combatant = record.combatant,
+      activation = record.activation,
+      pictureHeight = record.pictureHeight,
+    }
+  end
+  -- The paired names collect the same-side partner (native
+  -- ROLE_ATTACKER_PARTNER / ROLE_DEFENDER_PARTNER through
+  -- GetPartnerBattler): derivation by partner side type follows the
+  -- base battler, the frozen partner binding is the fallback, and a
+  -- solo base resolves to itself like the native role switch.
+  local function partnerOr(base, partnerField)
+    local partnerSideType = { [2] = 4, [4] = 2, [3] = 5, [5] = 3 }
+    if type(base) == "table" and type(base.sideType) == "number" then
+      local wanted = partnerSideType[
+        base.sideType --[[@as integer]]
+      ]
+      local sources = type(context.sourceBattlers) == "table" and context.sourceBattlers or topology.sourceBattlers
+      if wanted ~= nil and type(sources) == "table" then
+        for _, candidate in ipairs(sources) do
+          if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
+            return addressed(candidate)
+          end
+        end
+      end
+    end
+    local partner = topology[partnerField]
+    if type(partner) == "table" and type(partner.combatant) == "number" then
+      return addressed(partner)
+    end
+    return addressed(base)
+  end
+  local attacker = topology.attacker --[[@as table<string, unknown>?]]
+  if
+    name == "active-battler-pair-when-enabled"
+    or name == "attacker-related-position-when-paired"
+    or name == "first-battler-for-active-position-first"
+  then
+    return partnerOr(attacker, "attackerPartner")
+  end
+  if ATTACKER_PICTURE_NAMES[name] == true then
+    return addressed(attacker)
+  end
+  local targets = topology.targets --[[@as table<integer, table<string, unknown>>?]]
+  local defender = topology.defender
+  if type(defender) ~= "table" and type(targets) == "table" then
+    defender = targets[1]
+  end
+  if
+    name == "opposing-battler-pair-when-enabled"
+    or name == "target-related-position-when-paired"
+    or name == "first-battler-for-active-position-second"
+  then
+    return partnerOr(defender, "defenderPartner")
   end
   if TARGET_PICTURE_NAMES[name] == true then
-    local targets = topology.targets --[[@as table<integer, table<string, unknown>>?]]
-    if type(targets) == "table" and type(targets[1]) == "table" and type(targets[1].combatant) == "number" then
-      local first = targets[1]
-      return { combatant = first.combatant, activation = first.activation, pictureHeight = first.pictureHeight }
-    end
+    return addressed(defender)
   end
   return nil
 end

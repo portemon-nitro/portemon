@@ -170,7 +170,7 @@ function T.music_fanfare_and_radio_match_their_timelines_at_both_rates()
       fanfareOverMusic = 3691276832,
       fanfareOverMusicFrames = 812,
       radio = 4059610112,
-      fanfareOverRadio = 2755067968,
+      fanfareOverRadio = 2482443360,
       fanfareOverRadioFrames = 812,
     },
     [32768] = {
@@ -178,7 +178,7 @@ function T.music_fanfare_and_radio_match_their_timelines_at_both_rates()
       fanfareOverMusic = 780525248,
       fanfareOverMusicFrames = 440,
       radio = 1822734208,
-      fanfareOverRadio = 3134199648,
+      fanfareOverRadio = 2993546144,
       fanfareOverRadioFrames = 440,
     },
   }

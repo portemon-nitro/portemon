@@ -56,7 +56,7 @@ local function healthPercent(state, battler)
 end
 -- Health-percentage conditional jumps (handlers ov10_0221C4B8/C510/C568/C5C0
 -- for opcodes 5/6/7/8): 100 * hp / maxHp with integer division compares
--- against the operand as >=/<=/==/!= and skips the jump distance.
+-- against the operand as </>/==/!= and skips the jump distance.
 ---@param state TrainerAiProgramState command state under execution
 ---@param selector integer battler selector under evaluation
 ---@param value integer percentage under comparison
@@ -67,9 +67,9 @@ local function healthGate(state, selector, value, jump, kind)
   local percent = healthPercent(state, Context.resolveBattler(state, selector))
   local take = false
   if kind == 5 then
-    take = percent >= value
+    take = percent < value
   elseif kind == 6 then
-    take = percent <= value
+    take = percent > value
   elseif kind == 7 then
     take = percent == value
   else
@@ -131,9 +131,9 @@ local function scratchGate(state, limit, jump, kind)
   elseif kind == 18 then
     take = scratch > limit
   elseif kind == 34 then
-    take = state.scratch == (limit % 4294967296)
+    take = scratch == limit
   else
-    take = state.scratch ~= (limit % 4294967296)
+    take = scratch ~= limit
   end
   if take then
     return jump
@@ -242,8 +242,8 @@ local function movePowerOf(state, moveId)
   return power --[[@as integer]]
 end
 -- Damaging-move roster jumps (handlers ov10_0221CA9C/CB00): opcode 27
--- jumps when the attacker holds no damaging move, opcode 28 jumps when it
--- holds at least one. Empty move identities never qualify.
+-- jumps when the attacker holds a damaging move, opcode 28 when it holds
+-- none. Empty move identities never qualify.
 ---@param state TrainerAiProgramState command state under execution
 ---@param jump integer relative word distance under the taken branch
 ---@param present boolean true jumps when a damaging move is present
@@ -319,8 +319,9 @@ local function loadCurDetail(state, field)
 end
 -- Battler fact loads into scratch (handler ov10_0221CB80 for opcode 30):
 -- the operand selects attacker/target type identities, the current move
--- type, or partner type identities. Partner battlers absent from the
--- battle read zero, matching zero-initialized battle memory.
+-- type, or partner type identities. Mode 7 reads the defender partner's
+-- first type again (the native mode-7 read). Partner battlers absent
+-- from the battle read zero, matching zero-initialized battle memory.
 ---@param state TrainerAiProgramState command state under execution
 ---@param mode integer load selector under evaluation
 local function loadBattlerFact(state, mode)
@@ -351,6 +352,7 @@ local function loadBattlerFact(state, mode)
     battler = Context.partnerOf(tgt)
   elseif mode == 8 then
     battler = Context.partnerOf(atk)
+    field = "t2"
   else
     error(BattleErrors.missingBehavior("trainer programs load their battler facts", { mode = mode }))
   end
@@ -649,10 +651,10 @@ local function effectRosterGate(state, mode, effect, jump, present)
   return nil
 end
 -- Locked-move jumps (handler ov10_0221DD5C for opcode 60): mode 0 tests
--- the encore hold, mode 1 the disable hold, and other modes the encore
--- hold again; a match with the current move jumps. Holds arrive as
--- numeric move identities, zero for no hold. Native check 0 selects the
--- disabled move, check 1 the encored move (CHECK_DISABLE/CHECK_ENCORE).
+-- the disable hold, mode 1 the encore hold, and other modes never jump;
+-- a match with the current move jumps. Holds arrive as numeric move
+-- identities, zero for no hold. Native check 0 selects the disabled move,
+-- check 1 the encored move (CHECK_DISABLE/CHECK_ENCORE).
 ---@param state TrainerAiProgramState command state under execution
 ---@param mode integer hold selector under the test
 ---@param jump integer relative word distance under the taken branch
@@ -764,7 +766,7 @@ local function speedGate(state, expect, jump, equal)
 end
 -- Single-operand battler loads into scratch (handlers ov10_0221DDF0 for
 -- opcode 64 reading the held item, ov10_0221EA44 for opcode 66 reading
--- the low item nibble, ov10_0221EAC8 for opcode 68 reading a shifted
+-- the battler gender, ov10_0221EAC8 for opcode 68 reading a shifted
 -- battler word, ov10_0221EB00 for opcode 69 reading the battle type,
 -- ov10_0221EB18 for opcode 70 reading the recycled item, ov10_0221E5B0
 -- for opcode 100 summing raised stages, ov10_0221E0BC for opcode 90
@@ -812,7 +814,11 @@ local function singleLoad(state, selector, kind)
     end
     state.scratch = fling --[[@as integer]]
   elseif kind == 108 then
-    state.scratch = record.ability --[[@as integer]]
+    local effAbility = record.effAbility --[[@as integer?]]
+    if type(effAbility) ~= "number" then
+      effAbility = record.ability --[[@as integer]]
+    end
+    state.scratch = effAbility
   else
     error(BattleErrors.missingBehavior("trainer programs load their battler facts", { kind = kind }))
   end
@@ -1184,7 +1190,7 @@ local function h25_list(state, op, pc, after, arg)
 end
 -- Opcode 27 command: transcribed operand order and outcome vocabulary.
 local function h27_damaging(state, op, _, after, arg)
-  local target = damagingGate(state, arg(1), op == 28)
+  local target = damagingGate(state, arg(1), op == 27)
   if target ~= nil then
     return after + target
   end
@@ -1320,7 +1326,7 @@ local function h57_effect_roster(state, op, _, after, arg)
   end
   return after
 end
--- Opcode 59 command (handler ov10_0221D724 for IfBattlerUnderEffect):
+-- Opcode 59 command (IfBattlerUnderEffect):
 -- battler selector, check (0 disabled turns, 1 encore turns), jump.
 local function h59_encore(state, _, _, after, arg)
   local target = Preview.encoreGate(state, arg(1), arg(2), arg(3))

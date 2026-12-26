@@ -151,10 +151,16 @@ struct EffectState final {
 
     [[nodiscard]] Result<std::span<const std::byte>> overlay_slice(const Lit& descriptor,
                                                                    std::size_t byte_count) {
-        const std::string cpu = lit_string(lit_get(descriptor, "cpu")).value_or("");
-        const std::uint32_t overlay_id =
-            static_cast<std::uint32_t>(lit_int(lit_get(descriptor, "overlayId")).value_or(0));
-        const std::int64_t address = lit_int(lit_get(descriptor, "address")).value_or(0);
+        const auto cpu_value = lit_string(lit_get(descriptor, "cpu"));
+        const auto overlay_value = lit_int(lit_get(descriptor, "overlayId"));
+        const auto address_value = lit_int(lit_get(descriptor, "address"));
+        if (!cpu_value || cpu_value->empty() || !overlay_value || *overlay_value < 0 ||
+            *overlay_value > 0xffffffffLL || !address_value)
+            return Result<std::span<const std::byte>>::failure(
+                invalid("battle effect overlay table descriptor is incomplete"));
+        const std::string cpu = *cpu_value;
+        const std::uint32_t overlay_id = static_cast<std::uint32_t>(*overlay_value);
+        const std::int64_t address = *address_value;
         auto image = overlay_image(cpu, overlay_id);
         if (!image)
             return Result<std::span<const std::byte>>::failure(image.error());
@@ -192,6 +198,10 @@ struct EffectState final {
                     invalid("battle effect resource identity is ambiguous"));
             return Result<std::monostate>::success();
         }
+        const auto colliding = resource_payloads.find(payload_path);
+        if (colliding != resource_payloads.end() && !(colliding->second == payload))
+            return Result<std::monostate>::failure(
+                invalid("battle effect resource payload path is ambiguous"));
         resolved_resources.emplace(resource_key,
                                    ResolvedResource{kind, content_identity, payload_path});
         resource_payloads.emplace(payload_path, std::move(payload));
@@ -367,8 +377,7 @@ parse_blocks(std::span<const std::byte> bytes) {
     const std::uint32_t cells_offset = u32le(4);
     const std::uint32_t data_offset = u32le(8);
     const std::uint32_t extended_offset = u32le(16);
-    if (static_cast<std::size_t>(cells_offset) + static_cast<std::size_t>(cell_count) * 8U >
-            block.size() ||
+    if (cells_offset > block.size() || cell_count > (block.size() - cells_offset) / 8U ||
         data_offset > block.size() || (extended_offset != 0U && extended_offset >= block.size()))
         return Result<Lit>::failure(invalid("battle effect multi-cell table exceeds the block"));
     std::vector<Lit> cells;
@@ -378,6 +387,9 @@ parse_blocks(std::span<const std::byte> bytes) {
         const std::uint32_t count = u16le(entry_at);
         const std::uint32_t attributes = u16le(entry_at + 2U);
         const std::uint32_t relative = u32le(entry_at + 4U);
+        if (relative >= block.size() - static_cast<std::size_t>(data_offset))
+            return Result<Lit>::failure(
+                invalid("battle effect multi-cell data offset exceeds the block"));
         const std::size_t cell_data_offset = static_cast<std::size_t>(data_offset) + relative;
         if (cell_data_offset >= block.size())
             return Result<Lit>::failure(
@@ -417,11 +429,9 @@ parse_blocks(std::span<const std::byte> bytes) {
     const std::uint32_t animations_offset = u32le(4);
     const std::uint32_t frames_offset = u32le(8);
     const std::uint32_t frame_data_offset = u32le(12);
-    if (static_cast<std::size_t>(animations_offset) +
-                static_cast<std::size_t>(animation_count) * 16U >
-            block.size() ||
-        static_cast<std::size_t>(frames_offset) + static_cast<std::size_t>(frame_count) * 8U >
-            block.size())
+    if (animations_offset > block.size() ||
+        animation_count > (block.size() - animations_offset) / 16U ||
+        frames_offset > block.size() || frame_count > (block.size() - frames_offset) / 8U)
         return Result<Lit>::failure(
             invalid("battle effect multi-animation table exceeds the block"));
     std::vector<Lit> animations;
@@ -433,15 +443,22 @@ parse_blocks(std::span<const std::byte> bytes) {
         const std::uint32_t animation_type = u32le(at + 4U);
         const std::uint32_t play_mode = u32le(at + 8U);
         const std::uint32_t relative_frames = u32le(at + 12U);
+        if (frames_offset > block.size() || relative_frames > block.size() - frames_offset)
+            return Result<Lit>::failure(
+                invalid("battle effect multi-animation frame range is invalid"));
         const std::size_t first_frame = static_cast<std::size_t>(frames_offset) + relative_frames;
-        if (count == 0U || loop_start >= count ||
-            first_frame + static_cast<std::size_t>(count) * 8U > block.size())
+        if (count == 0U || loop_start >= count || count > (block.size() - first_frame) / 8U)
             return Result<Lit>::failure(
                 invalid("battle effect multi-animation frame range is invalid"));
         std::vector<Lit> frames;
         for (std::uint32_t frame_index = 0; frame_index < count; ++frame_index) {
             const std::size_t frame_at = first_frame + static_cast<std::size_t>(frame_index) * 8U;
-            const std::size_t data = static_cast<std::size_t>(frame_data_offset) + u32le(frame_at);
+            const std::uint32_t relative_data = u32le(frame_at);
+            if (frame_data_offset > block.size() ||
+                relative_data >= block.size() - static_cast<std::size_t>(frame_data_offset))
+                return Result<Lit>::failure(
+                    invalid("battle effect multi-animation frame data is out of bounds"));
+            const std::size_t data = static_cast<std::size_t>(frame_data_offset) + relative_data;
             if (data >= block.size())
                 return Result<Lit>::failure(
                     invalid("battle effect multi-animation frame data is out of bounds"));
@@ -565,8 +582,8 @@ resolve_battler_particle_resource(EffectState& state, const std::vector<std::uin
             archive = lit_string(lit_get(*selected, "archiveSymbol")).value_or(archive);
             decoder = lit_string(lit_get(*selected, "decoder")).value_or(decoder);
         }
-        const Lit& resource_keys = *lit_get(selection.value, "resourceKeys");
-        particle_key = lit_string(lit_get(resource_keys, "particle"));
+        if (const Literal* resource_keys = lit_get(selection.value, "resourceKeys"))
+            particle_key = lit_string(lit_get(*resource_keys, "particle"));
     }
     if (decoder != "spl")
         return Result<Lit>::failure(invalid("battle effect particle source has no SPL decoder"));

@@ -2198,7 +2198,17 @@ local function ensureEntryHealth(live, speciesFacts)
     if combatant.maxHp == nil and type(speciesFacts) == "table" then
       local ok, stats = pcall(projectCombatant, combatant, speciesFacts, NativePassiveBridge.wrap(live), live)
       if ok and type(stats) == "table" then
-        combatant.maxHp = stats.hp
+        -- The single-health species keeps its one-point maximum (retail
+        -- CalcMonStats), beside the formula maximum every other species
+        -- backfills from.
+        local mon = combatant.mon
+        if
+          type(mon) == "table" and (mon --[[@as table<string, unknown>]]).species == "SHEDINJA"
+        then
+          combatant.maxHp = 1
+        else
+          combatant.maxHp = stats.hp
+        end
       end
     end
   end
@@ -4112,6 +4122,10 @@ local function answerMidTurnSweep(
   for _, combatantId in ipairs(order) do
     local work = ResidualAnswers.consumable(state, context, health, ceilings, combatantId, sample.typeMap, moveFacts)
     if work ~= nil then
+      -- Commit before emission so each event's checkpoint observes the
+      -- health its own consumable spent, exactly like the timing and
+      -- residual phase passes (a berry eaten here heals visibly).
+      commitTimingHealth(state, health, ceilings)
       for _, event in ipairs(work.events) do
         emitInnateEvent(context, event --[[@as table<string, unknown>]], noBlink)
       end
@@ -5163,8 +5177,9 @@ end
 -- the gate holds on charge-turn or attack-message display, approximated by
 -- a non-failed selection. A non-Choice effective holding clears the
 -- attacker's and every settled target's activation lock; a Choice holding
--- stores the own selected move except Struggle, called moves, and
--- successful U-turn/Baton Pass pivots. Stale locks clear lazily at read.
+-- stores the own selected move except Struggle and successful U-turn/
+-- Baton Pass pivots (called moves lock the selection that called them).
+-- Stale locks clear lazily at read.
 ---@param state table<string, unknown> live battle state under mutation
 ---@param actor table<string, unknown> executing actor owning the activation
 ---@param requestedMove string requested move identity
@@ -5209,17 +5224,15 @@ function StrikeFacts.updateChoiceLock(
     ChoiceLock.clearActivation(state, attackerActivation)
   else
     local excluded = false
-    if requestedMove ~= executingMove then
+    if requestedMove == "STRUGGLE" then
       excluded = true
-    elseif executingMove == "STRUGGLE" then
+    elseif requestedMove == "U_TURN" and pivoted == true then
       excluded = true
-    elseif executingMove == "U_TURN" and pivoted == true then
-      excluded = true
-    elseif executingMove == "BATON_PASS" and succeeded == true then
+    elseif requestedMove == "BATON_PASS" and succeeded == true then
       excluded = true
     end
     if not excluded then
-      ChoiceLock.set(state, attackerActivation, executingMove)
+      ChoiceLock.set(state, attackerActivation, requestedMove)
     end
   end
   -- Native target clearing: every settled target whose effective holding
@@ -6533,8 +6546,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
   --- still translate from the event itself.
   ---@param state table<string, unknown> live battle state under the activity read
   ---@param record table<string, unknown> timing outcome under projection
+  ---@param beforeHealth table<integer, integer>? pre-pass health by combatant, read when the pass already committed
   ---@return table<string, unknown>? detached semantic facts, nil when the outcome carries none
-  local function timingFacts(state, record)
+  local function timingFacts(state, record, beforeHealth)
     local kind = record.kind --[[@as string]]
     local key = record.key
     if type(key) ~= "string" then
@@ -6573,7 +6587,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         return nil
       end
       local operation = { kind = "status-gate", subject = subject, source = source, condition = key, outcome = "hurt" }
-      local before = live.hp
+      local before = beforeHealth ~= nil and beforeHealth[combatant] or live.hp
       local ceiling = live.maxHp
       if type(before) ~= "number" or type(ceiling) ~= "number" then
         return { operation = operation }
@@ -6728,7 +6742,16 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         timing = timing,
       }))
     end
+    -- The pass snapshot rides the tick facts below: committing the
+    -- sampled health before emission lets each event's checkpoint
+    -- observe the health its own pass spent, exactly like damage
+    -- applied through the context before emission.
+    local beforeHealth = {} ---@type table<integer, integer>
+    for combatantId, hp in pairs(sample.health) do
+      beforeHealth[combatantId] = hp
+    end
     local outcome = dispatchOwner:invoke(timing --[[@as string]], context)
+    commitTimingHealth(state, sample.health, sample.ceilings)
     for _, event in
       ipairs(outcome.events --[[@as table<integer, table<string, unknown>>]])
     do
@@ -6742,7 +6765,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           { kind = record.kind },
           copyValue(record),
           nil,
-          timingFacts(state, record)
+          timingFacts(state, record, beforeHealth)
         )
       end
     end
@@ -6759,7 +6782,6 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           sample.typeMap
         )
     end
-    commitTimingHealth(state, sample.health, sample.ceilings)
     sweepExpiredEffects(state)
     sweepFaints(state, order)
     if timing == "entry" then
@@ -7057,7 +7079,6 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         end
       end
       local cause = { key = "BIDE", combatant = actor.combatant, activation = actor.activation }
-      executor:_observeTrainerMove(state, actor.combatant --[[@as integer]], "BIDE")
       StrikeFacts.recordHistory(state, actor, {
         requestedMove = "BIDE",
         executingMove = "BIDE",
@@ -7078,6 +7099,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       if target ~= nil then
         local outcome = context:damage(target --[[@as integer]], storedDamage * 2, cause)
         local dealt = outcome.before - outcome.after
+        executor:_observeTrainerMove(state, actor.combatant --[[@as integer]], "BIDE")
         context:noteDamageTaken(target --[[@as integer]], actor.combatant --[[@as integer]], "physical", dealt)
         local targetEntry = BattleState.combatant(state, target --[[@as integer]]).active
         local targetActivation = type(targetEntry) == "table"
@@ -7144,11 +7166,10 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       moveName = disobeyed.move --[[@as string]]
       ownerSlot = disobeyed.moveSlot --[[@as integer]]
     end
-    -- Executed strikes reveal their move to every opposing trainer
-    -- memory; a fresh entry clears that knowledge again at arrival.
-    -- Routed through the executor so the turn closure keeps its
-    -- upvalue budget.
-    executor:_observeTrainerMove(state, actor.combatant --[[@as integer]], moveName)
+    -- Successful strikes reveal their move to every opposing trainer
+    -- memory after resolution; a fresh entry clears that knowledge
+    -- again at arrival. Routed through the executor so the turn
+    -- closure keeps its upvalue budget.
     local moveRecord = moveFacts[moveName]
     local policy = effectivePolicy(
       state,
@@ -7228,7 +7249,6 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           return
         end
       end
-      executor:_observeTrainerMove(state, executionActorId, moveName)
     end
     local executionActor = actor
     local effectiveCombatant = combatant
@@ -7646,10 +7666,13 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       end
     end
     -- Native Choice history commits after the strike resolves: the same
-    -- gate, Struggle/called-move exclusions, and successful-pivot
-    -- exclusion decide the activation-scoped lock, with target clearing.
+    -- gate, Struggle exclusion, and successful-pivot exclusion decide
+    -- the activation-scoped lock, with target clearing.
     do
       local succeeded = not (type(node) == "table" and node.result == "failed")
+      if succeeded then
+        executor:_observeTrainerMove(state, executionActorId, choiceExecuting)
+      end
       StrikeFacts.updateChoiceLock(
         state,
         executionActor,
@@ -9025,6 +9048,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         uproarKind = residualUproarKind,
         resume = resume,
       }, 1)
+      -- Commit the phase health before its events emit so each
+      -- checkpoint observes the damage or recovery its phase spent.
+      commitTimingHealth(state, health, ceilings)
       for _, event in ipairs(outcome.events) do
         local record = event --[[@as table<string, unknown>]]
         if record.kind == "faint" then
@@ -9169,7 +9195,6 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           context:emit(record.kind --[[@as string]], cause, payload, nil, residualFacts)
         end
       end
-      commitTimingHealth(state, health, ceilings)
       sweepFaints(state, turnOrder)
       local children = state.progressionChildren --[[@as table<integer, unknown>]]
       if #children > 0 then
@@ -12991,9 +13016,10 @@ function HgssSessionExecutor:answerTrainer(request)
   -- before any bookkeeping exists.
   -- Mid-turn pivot prompts constrain the live combatant to its offered
   -- switch fragments: the exposed request carries bare actors, so the
-  -- answer resolves the offered replacement here instead of running
-  -- the ordinary attack scoring, mirroring the binding that rejects
-  -- every non-switch pivot reply.
+  -- answer resolves the replacement through the native post-KO
+  -- selector over the offered reserves instead of running the ordinary
+  -- attack scoring, mirroring the binding that rejects every
+  -- non-switch pivot reply.
   local pending = state.pending --[[@as table<string, unknown>?]]
   local intent = type(pending) == "table" and pending.switchIntent or nil
   if type(intent) == "table" then
@@ -13003,6 +13029,7 @@ function HgssSessionExecutor:answerTrainer(request)
       local addressed = request.actors[1] --[[@as table<string, unknown>]]
       if addressed.combatant == pivotCombatant then
         local options = self:decisionOptions(request.requestId --[[@as integer]])
+        local candidates = {}
         if type(options) == "table" then
           local offered = (options --[[@as table<string, unknown>]]).actors --[[@as table<integer, unknown>?]]
           if type(offered) == "table" then
@@ -13016,21 +13043,32 @@ function HgssSessionExecutor:answerTrainer(request)
                   local choice = candidate.choice --[[@as table<string, unknown>?]]
                   if candidate.enabled == true and type(choice) == "table" and choice.kind == "switch" then
                     local payload = choice.payload --[[@as table<string, unknown>?]]
-                    if type(payload) == "table" then
-                      return {
-                        requestId = request.requestId,
-                        epoch = request.epoch,
-                        controller = request.controller,
-                        choices = {
-                          { actor = addressed, kind = "switch", payload = { replacement = payload.replacement } },
-                        },
-                      }
+                    if type(payload) == "table" and type(payload.replacement) == "number" then
+                      candidates[#candidates + 1] = payload.replacement --[[@as integer]]
                     end
                   end
                 end
               end
             end
           end
+        end
+        if #candidates > 0 then
+          local pivotCombatantRecord = BattleState.combatant(state, pivotCombatant)
+          local picked = self:pickPostKoReserve(
+            state,
+            pivotCombatantRecord.participant --[[@as integer]],
+            candidates,
+            pivotCombatant,
+            nil
+          )
+          return {
+            requestId = request.requestId,
+            epoch = request.epoch,
+            controller = request.controller,
+            choices = {
+              { actor = addressed, kind = "switch", payload = { replacement = picked } },
+            },
+          }
         end
         error(BattleErrors.invalidState("pivot prompts offer their replacement", { request = request.requestId }))
       end

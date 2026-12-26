@@ -50,6 +50,38 @@ function T.string_trainer_classes_keep_their_names()
   Assert.equal(context.trainerClass, "LEADER_FALKNER", "named classes keep their semantic key")
 end
 
+-- Scripted static encounters (the Squirt Bottle Sudowoodo) author their
+-- species as the native numeric identity: the captured context resolves
+-- it through the mon catalog exactly like scenario materialization, so
+-- wild selection reads the living species instead of a raw number.
+function T.numeric_wild_species_resolve_to_their_names_for_selection()
+  local owner = FieldBattleCoordinator.new({
+    playerData = { profile = { gender = 0 } },
+    monCatalog = {
+      speciesKeyByNativeId = function(_, nativeId)
+        return nativeId == 185 and "SUDOWOODO" or nil
+      end,
+    },
+  })
+  local environment = { time = "day", terrain = "plain", hour = 12 }
+  local context = owner:_captureTransitionContext(
+    { kind = "wild", payload = { species = 185, level = 20, args = { 0 } } },
+    environment
+  )
+  Assert.equal(context.wildSpecies, "SUDOWOODO", "a numeric scripted species reads as its living name")
+  Assert.isFalse(context.wildSetupFallback, "a resolved scripted species is no setup fallback")
+  local descriptor =
+    owner:_captureTransitionContext({ kind = "wild", payload = { mon = { species = 185, level = 20 } } }, environment)
+  Assert.equal(descriptor.wildSpecies, "SUDOWOODO", "a numeric descriptor species reads as its living name")
+  local named =
+    owner:_captureTransitionContext({ kind = "wild", payload = { species = "HO_OH", level = 45 } }, environment)
+  Assert.equal(named.wildSpecies, "HO_OH", "a named species rides the context untouched")
+  local unknown =
+    owner:_captureTransitionContext({ kind = "wild", payload = { species = 9999, level = 20 } }, environment)
+  Assert.isNil(unknown.wildSpecies, "an unknown numeric species is never fabricated into a name")
+  Assert.isTrue(unknown.wildSetupFallback, "an unresolved species keeps the explicit fallback")
+end
+
 function T.missing_trainers_still_fail_loudly()
   Assert.throws(function()
     capture(66, 404)
@@ -86,6 +118,11 @@ local function predictionRuntime(requests, state)
       end,
     }
   end
+  if state.frozenHour ~= nil then
+    runtime.fieldCivilTime = function()
+      return { hour = state.frozenHour }
+    end
+  end
   if state.movementMode ~= nil then
     runtime.playerAvatar = {
       status = function()
@@ -94,6 +131,28 @@ local function predictionRuntime(requests, state)
     }
   end
   return runtime
+end
+
+-- A headless launch (no bound presented factory) still captures the
+-- launch environment before the field changes, so the conditional balls
+-- read the standing terrain exactly like a presented launch.
+function T.headless_launches_capture_their_terrain_environment()
+  local requests = {}
+  local runtime = predictionRuntime(requests)
+  runtime.overworld = {
+    requestLeave = function()
+      requests[#requests + 1] = "leave"
+    end,
+  }
+  runtime.session.currentMap = { mapId = 61, fieldData = { battleBackground = "cave_1" } }
+  local coordinator = FieldBattleCoordinator.new(runtime)
+  local launchId = coordinator:launchBattle({ kind = "wild", details = {} })
+  Assert.isTrue(type(launchId) == "string" and launchId ~= "", "the headless launch admits under an identity")
+  local launch = coordinator._battleLaunch
+  Assert.isTrue(type(launch) == "table", "the headless launch is admitted")
+  local environment = launch.environment
+  Assert.isTrue(type(environment) == "table", "the headless launch carries its captured environment")
+  Assert.equal(environment.terrain, "cave", "the headless launch captures the standing cave terrain")
 end
 
 function T.predicted_scene_key_tracks_memo_expiry_without_reselecting()
@@ -430,11 +489,7 @@ function T.presented_trainer_admission_preseeds_its_opener()
     }),
   })
   local variantAdmitted = admit({ trainer = 7, storyVariant = "rival_blue" }, variantCatalog)
-  Assert.equal(
-    variantAdmitted.foeMon.species,
-    "CHARMANDER",
-    "the variant opener resolves from the swapped party"
-  )
+  Assert.equal(variantAdmitted.foeMon.species, "CHARMANDER", "the variant opener resolves from the swapped party")
 end
 
 -- Doubles and partner admission pre-seed every foe-side opener without
@@ -539,6 +594,29 @@ function T.presented_trainer_doubles_admission_preseeds_every_foe_side_opener()
   Assert.equal(single.foeMon.species, "PIDGEY", "a singles launch keeps its foe opener")
   Assert.isNil(single.foeMon2, "a singles launch stages no second foe")
   Assert.isNil(single.allyMon, "a singles launch stages no ally")
+end
+
+-- The battle scene clock reads the frozen field time (the retail
+-- BattleSetup timeOfDay capture from Field_GetTimeOfDay), never the
+-- live host hour: a wake jump advances wild encounter slots live, but
+-- the launched battle keeps the checkpoint band until the gated field
+-- observation advances it.
+function T.battle_scene_clock_reads_the_frozen_field_time()
+  local requests = {}
+  local runtime = predictionRuntime(requests, { clockHour = 23, frozenHour = 12 })
+  local coordinator = FieldBattleCoordinator.new(runtime)
+  coordinator:bindBattlePresentation(function(_)
+    error("no launch is admitted by a prediction read", 0)
+  end)
+  coordinator:prefetchEncounterScene()
+  Assert.equal(
+    coordinator:predictedSceneKey(),
+    "general/plain/day",
+    "the predicted scene follows the frozen midday band, not the live night hour"
+  )
+  local launch = coordinator:_captureLaunchEnvironment({ kind = "wild", payload = {} }, "grass")
+  Assert.equal(launch.time, "day", "the live launch agrees with the frozen prediction")
+  Assert.equal(launch.hour, 12, "the launch carries the frozen hour")
 end
 
 return { tests = T }

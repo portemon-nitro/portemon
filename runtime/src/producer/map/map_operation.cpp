@@ -265,14 +265,13 @@ Result<Operation> decode_world_catalog(const InputValue& sources, const InputVal
 
 Result<Operation> decode_map(const InputValue& sources, const InputValue& parameters,
                              const InputValue& outputs) {
-    if (!exact_fields(sources, {"areaData", "lightProfile"}) ||
+    if (!exact_fields(sources, {"areaData"}) ||
         !(exact_fields(parameters, {"mapCatalog", "fogPresets"}) ||
           exact_fields(parameters, {"mapCatalog", "starterLab", "fogPresets"})) ||
         !exact_fields(outputs, {"mapDirectory"}))
         return Result<Operation>::failure(invalid("map profile bindings are invalid"));
     MapOperation operation{};
-    if (!input_source_path(field(sources.as_table(), "areaData"), operation.area_data_path) ||
-        !input_source_path(field(sources.as_table(), "lightProfile"), operation.light_profile_path))
+    if (!input_source_path(field(sources.as_table(), "areaData"), operation.area_data_path))
         return Result<Operation>::failure(invalid("map source path is invalid"));
     std::vector<const InputValue*> records;
     if (!input_array(field(parameters.as_table(), "mapCatalog"), records) || records.empty())
@@ -1198,62 +1197,10 @@ Result<std::string> encode_field_cell_index(const SourceInventory& inventory) {
     return codec::encode_lua_data(literal);
 }
 
-struct WorldMatrix final {
-    std::uint32_t width;
-    std::uint32_t height;
-    bool has_headers;
-    std::vector<std::uint16_t> headers;
-    std::vector<std::uint16_t> land_data;
-};
-
-Result<WorldMatrix> read_world_matrix(const rom::SourceOwner& source, const std::string& path,
-                                      std::uint32_t matrix_member_id, std::uint32_t default_map_id,
-                                      std::shared_ptr<storage::ByteAccounting> accounting) {
-    auto member = rom::read_narc_member(source, path, matrix_member_id, std::move(accounting));
-    if (!member)
-        return Result<WorldMatrix>::failure(member.error());
-    const auto bytes = member.value()->bytes();
-    if (bytes.size() < 5)
-        return Result<WorldMatrix>::failure(invalid("world catalog matrix header is truncated"));
-    const std::size_t width = std::to_integer<unsigned>(bytes[0]);
-    const std::size_t height = std::to_integer<unsigned>(bytes[1]);
-    const unsigned has_headers = std::to_integer<unsigned>(bytes[2]);
-    const unsigned has_altitudes = std::to_integer<unsigned>(bytes[3]);
-    const std::size_t name_length = std::to_integer<unsigned>(bytes[4]);
-    const std::size_t count = width * height;
-    if (width == 0 || height == 0 || count > 799 || has_headers > 1 || has_altitudes > 1 ||
-        name_length > 16 || name_length > bytes.size() - 5)
-        return Result<WorldMatrix>::failure(invalid("world catalog matrix header is invalid"));
-    std::size_t cursor = 5 + name_length;
-    std::vector<std::uint16_t> headers(count, static_cast<std::uint16_t>(default_map_id));
-    if (has_headers != 0) {
-        if (count > (bytes.size() - cursor) / 2)
-            return Result<WorldMatrix>::failure(
-                invalid("world catalog matrix headers are truncated"));
-        for (std::size_t index = 0; index < count; ++index)
-            headers[index] = u16(bytes, cursor + index * 2);
-        cursor += count * 2;
-    }
-    if (has_altitudes != 0) {
-        if (count > bytes.size() - cursor)
-            return Result<WorldMatrix>::failure(
-                invalid("world catalog matrix altitudes are truncated"));
-        cursor += count;
-    }
-    if (count > (bytes.size() - cursor) / 2)
-        return Result<WorldMatrix>::failure(invalid("world catalog matrix models are truncated"));
-    std::vector<std::uint16_t> land_data(count);
-    for (std::size_t index = 0; index < count; ++index)
-        land_data[index] = u16(bytes, cursor + index * 2);
-    return Result<WorldMatrix>::success(
-        WorldMatrix{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
-                    has_headers != 0, std::move(headers), std::move(land_data)});
-}
-
 Result<std::string>
 encode_world_catalog(const WorldCatalogOperation& operation, const rom::SourceOwner& source,
                      const std::shared_ptr<storage::ByteAccounting>& accounting) {
-    std::map<std::uint32_t, WorldMatrix> matrices;
+    std::map<std::uint32_t, map::MapMatrix> matrices;
     std::vector<LiteralValue> maps;
     std::vector<LiteralValue> excluded;
     std::vector<std::pair<std::uint32_t, LiteralValue>> by_id;
@@ -1264,16 +1211,19 @@ encode_world_catalog(const WorldCatalogOperation& operation, const rom::SourceOw
     for (const SourceMapRecord& record : operation.map_catalog) {
         auto found = matrices.find(record.matrix_member_id);
         if (found == matrices.end()) {
-            auto decoded = read_world_matrix(source, operation.map_matrices_path,
-                                             record.matrix_member_id, record.id, accounting);
+            auto member = rom::read_narc_member(source, operation.map_matrices_path,
+                                                record.matrix_member_id, accounting);
+            if (!member)
+                return Result<std::string>::failure(member.error());
+            auto decoded = map::decode_map_matrix(member.value()->bytes(), record.id);
             if (!decoded)
                 return Result<std::string>::failure(decoded.error());
             found = matrices.emplace(record.matrix_member_id, std::move(decoded).value()).first;
         }
-        const WorldMatrix& matrix = found->second;
+        const map::MapMatrix& matrix = found->second;
         std::vector<std::size_t> matching;
-        for (std::size_t index = 0; index < matrix.headers.size(); ++index)
-            if ((matrix.has_headers ? matrix.headers[index] : record.id) == record.id)
+        for (std::size_t index = 0; index < matrix.cells.size(); ++index)
+            if (!matrix.has_headers || matrix.cells[index].map_header_id == record.id)
                 matching.push_back(index);
         const char* reason = nullptr;
         std::size_t chosen = 0;
@@ -1282,33 +1232,14 @@ encode_world_catalog(const WorldCatalogOperation& operation, const rom::SourceOw
         } else if (matching.empty()) {
             reason = "no_matching_cell";
         } else {
-            std::vector<std::size_t> usable;
+            std::vector<const map::MatrixCell*> pool;
+            pool.reserve(matching.size());
             for (const std::size_t index : matching)
-                if (matrix.land_data[index] != 0xffffU)
-                    usable.push_back(index);
-            const std::vector<std::size_t>& pool = usable.empty() ? matching : usable;
-            double center_x = 0.0;
-            double center_z = 0.0;
-            for (const std::size_t index : pool) {
-                const std::size_t col = index % matrix.width;
-                const std::size_t row = index / matrix.width;
-                center_x += static_cast<double>(col);
-                center_z += static_cast<double>(row);
-            }
-            center_x /= static_cast<double>(pool.size());
-            center_z /= static_cast<double>(pool.size());
-            double distance = std::numeric_limits<double>::infinity();
-            for (const std::size_t index : pool) {
-                const std::size_t col = index % matrix.width;
-                const std::size_t row = index / matrix.width;
-                const double dx = static_cast<double>(col) - center_x;
-                const double dz = static_cast<double>(row) - center_z;
-                const double candidate = dx * dx + dz * dz;
-                if (candidate < distance) {
-                    chosen = index;
-                    distance = candidate;
-                }
-            }
+                pool.push_back(&matrix.cells[index]);
+            const map::MatrixCell* selected =
+                map::select_representative_cell_ptr<map::MatrixCell>(pool);
+            assert(selected != nullptr);
+            chosen = selected->index;
         }
         if (reason != nullptr) {
             excluded.push_back(literal_record(
@@ -1340,8 +1271,7 @@ encode_world_catalog(const WorldCatalogOperation& operation, const rom::SourceOw
                    {"x", literal_number(x)},
                    {"z", literal_number(z)},
                    {"index", literal_number(static_cast<std::uint32_t>(chosen))},
-                   {"landDataMemberId",
-                    literal_number(static_cast<std::uint32_t>(matrix.land_data[chosen]))},
+                   {"landDataMemberId", literal_number(matrix.cells[chosen].land_data_member_id)},
                    {"selection", literal_string(matching.size() == 1 ? "unique_cell"
                                                                      : "matching_region_centroid")},
                    {"matchCount", literal_number(static_cast<std::uint32_t>(matching.size()))}})},
@@ -1456,6 +1386,26 @@ Result<PreparedArtifact> execute_world_catalog(const WorldCatalogOperation& worl
     outputs.push_back({world_operation.output.path, std::move(packed).value()});
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), OperationResult{}});
+}
+
+TextureSwapPack synthetic_texture_swap_pack(const nitro::g3d::TexturePack& replacement_pack,
+                                            const nitro::g3d::TexturePack& base_pack,
+                                            const nitro::g3d::PaletteRecord& base_palette) {
+    TextureSwapPack swap;
+    swap.pack = replacement_pack;
+    swap.source_bytes.reserve(replacement_pack.source.size() + base_pack.source.size());
+    swap.source_bytes.insert(swap.source_bytes.end(), replacement_pack.source.begin(),
+                             replacement_pack.source.end());
+    swap.source_bytes.insert(swap.source_bytes.end(), base_pack.source.begin(),
+                             base_pack.source.end());
+    swap.pack.source =
+        std::span<const std::byte>(swap.source_bytes.data(), swap.source_bytes.size());
+    swap.pack.palette_data_offset = base_pack.palette_data_offset + replacement_pack.source.size();
+    swap.pack.palette_data_end = base_pack.palette_data_end + replacement_pack.source.size();
+    nitro::g3d::PaletteRecord shifted = base_palette;
+    shifted.data_absolute += replacement_pack.source.size();
+    swap.pack.palettes = {shifted};
+    return swap;
 }
 
 namespace {
@@ -1827,66 +1777,37 @@ LiteralValue literal_bdhc_terrain(const FieldCellSource& source) {
          {"accessEntries", literal_array(std::move(access_entries))}});
 }
 
-std::vector<double> building_transform(const map::BuildingPlacement& placement) {
-    using Matrix = std::array<double, 16>;
-    const auto multiply = [](const Matrix& left, const Matrix& right) {
-        Matrix out{};
-        for (std::size_t column = 0; column < 4; ++column)
-            for (std::size_t row = 0; row < 4; ++row)
-                for (std::size_t inner = 0; inner < 4; ++inner)
-                    out[column * 4 + row] += left[inner * 4 + row] * right[column * 4 + inner];
-        return out;
-    };
-    const auto identity = [] {
-        Matrix result{};
-        result[0] = result[5] = result[10] = result[15] = 1.0;
-        return result;
-    };
-    const auto rotation_x = [&] {
-        Matrix result = identity();
-        const double cosine = std::cos(placement.rotation[0]);
-        const double sine = std::sin(placement.rotation[0]);
-        result[5] = cosine;
-        result[9] = -sine;
-        result[6] = sine;
-        result[10] = cosine;
-        return result;
-    };
-    const auto rotation_y = [&] {
-        Matrix result = identity();
-        const double cosine = std::cos(placement.rotation[1]);
-        const double sine = std::sin(placement.rotation[1]);
-        result[0] = cosine;
-        result[8] = sine;
-        result[2] = -sine;
-        result[10] = cosine;
-        return result;
-    };
-    const auto rotation_z = [&] {
-        Matrix result = identity();
-        const double cosine = std::cos(placement.rotation[2]);
-        const double sine = std::sin(placement.rotation[2]);
-        result[0] = cosine;
-        result[4] = -sine;
-        result[1] = sine;
-        result[5] = cosine;
-        return result;
-    };
-    Matrix translation = identity();
-    translation[12] = placement.position[0];
-    translation[13] = placement.position[1];
-    translation[14] = placement.position[2];
-    Matrix scale = identity();
-    scale[0] = placement.scale[0];
-    scale[5] = placement.scale[1];
-    scale[10] = placement.scale[2];
-    Matrix transform = multiply(translation, rotation_z());
-    transform = multiply(transform, rotation_y());
-    transform = multiply(transform, rotation_x());
-    transform = multiply(transform, scale);
-    return {transform.begin(), transform.end()};
+LiteralValue building_instance_literal(const FieldCellBuildingInstance& building) {
+    std::vector<LiteralValue> transform;
+    transform.reserve(building.transform.size());
+    for (double value : building.transform)
+        transform.push_back(literal_number(value));
+    std::vector<std::pair<std::string, LiteralValue>> fields{
+        {"placementIndex", literal_number(building.placement_index)},
+        {"modelKey", literal_string(building.model_key)},
+        {"transform", literal_array(std::move(transform))}};
+    if (building.semantic_role)
+        fields.emplace_back("semanticRole", literal_string(*building.semantic_role));
+    return literal_record(std::move(fields));
 }
 
+LiteralValue cell_identity_literal(const SourceCellDescriptor& descriptor,
+                                   std::string_view producer_fingerprint) {
+    return literal_record(
+        {{"producerFingerprint", literal_string(std::string(producer_fingerprint))},
+         {"cacheFormat", literal_string("field-cell-cache-v4")},
+         {"indexSchema", literal_string("g4-field-cell-index-v3")},
+         {"cellSchema", literal_string("g4-field-cell-v5")},
+         {"descriptor",
+          literal_record({{"matrixMemberId", literal_number(descriptor.selector.matrix_member_id)},
+                          {"index", literal_number(descriptor.selector.index)},
+                          {"x", literal_number(descriptor.x)},
+                          {"z", literal_number(descriptor.z)},
+                          {"mapHeaderId", literal_number(descriptor.map_header_id)},
+                          {"altitude", literal_number(descriptor.altitude)},
+                          {"landDataMemberId", literal_number(descriptor.land_data_member_id)},
+                          {"areaDataMemberId", literal_number(descriptor.area_data_member_id)}})}});
+}
 Result<FieldCellSource>
 read_field_cell_source(const FieldCellOperation& operation, const rom::SourceOwner& source,
                        const SourceCellSelector& selector,
@@ -2141,9 +2062,11 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
                 // Replacement texels decode under the base palette: lay
                 // the replacement bytes ahead of the base pack bytes in
                 // one synthetic pack source so both offset spaces hold.
-                std::vector<std::byte> combined;
                 std::optional<std::string_view> palette_name;
-                nitro::g3d::TexturePack synthetic = replacement_pack;
+                TextureSwapPack swap_pack;
+                if (base_texture->format == 7) {
+                    swap_pack.pack = replacement_pack;
+                }
                 if (base_texture->format != 7) {
                     if (!reference->palette_name)
                         return Result<PreparedArtifact>::failure(
@@ -2156,28 +2079,16 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
                     if (base_palette == base_pack.palettes.end())
                         return Result<PreparedArtifact>::failure(
                             invalid("field texture-animation base palette is absent"));
-                    const auto replacement_source = replacement_pack.source;
-                    const auto base_source = base_pack.source;
-                    combined.reserve(replacement_source.size() + base_source.size());
-                    combined.insert(combined.end(), replacement_source.begin(),
-                                    replacement_source.end());
-                    combined.insert(combined.end(), base_source.begin(), base_source.end());
-                    synthetic.source = combined;
-                    synthetic.palette_data_offset =
-                        base_pack.palette_data_offset + replacement_source.size();
-                    synthetic.palette_data_end =
-                        base_pack.palette_data_end + replacement_source.size();
-                    nitro::g3d::PaletteRecord shifted = *base_palette;
-                    shifted.data_absolute += replacement_source.size();
-                    synthetic.palettes = {shifted};
+                    swap_pack =
+                        synthetic_texture_swap_pack(replacement_pack, base_pack, *base_palette);
                     palette_name = *reference->palette_name;
                 }
-                auto decoded =
-                    nitro::g3d::decode_texture(synthetic, replacement_texture->name, palette_name);
+                auto decoded = nitro::g3d::decode_texture(swap_pack.pack, replacement_texture->name,
+                                                          palette_name);
                 if (!decoded)
                     return Result<PreparedArtifact>::failure(decoded.error());
-                auto encoded = nitro::g3d::encode_texture_bank(reference->texture_name,
-                                                               palette_name, decoded.value());
+                auto encoded = model::encode_texture_bank(reference->texture_name, palette_name,
+                                                          decoded.value());
                 if (!encoded)
                     return Result<PreparedArtifact>::failure(encoded.error());
                 const std::string texture_path = field_cell_operation.texture_bank_directory +
@@ -2206,7 +2117,7 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
             return Result<PreparedArtifact>::failure(building.error());
         building_models.emplace(placement.model_member_id, std::move(building).value());
     }
-    // Starter-lab parity (oracle compileSelected): when this cell's map is
+    // Starter-lab parity: when this cell's map is
     // the catalogued starter-lab map and its building member is not placed
     // by the land data, compile it as a selected extra model so the map
     // scene can reference it as a runtime prop. It joins model_key_of and
@@ -2338,8 +2249,11 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
                     std::find(field_cell_operation.terminal_model_members.begin(),
                               field_cell_operation.terminal_model_members.end(),
                               member_id) != field_cell_operation.terminal_model_members.end();
+                const auto placement_transform = map::building_transform(placement);
                 cell.building_instances.push_back(FieldCellBuildingInstance{
-                    placement.index, building.key, building_transform(placement),
+                    placement.index,
+                    building.key,
+                    {placement_transform.begin(), placement_transform.end()},
                     is_terminal ? std::optional<std::string>("pc_terminal") : std::nullopt});
             }
         }
@@ -2370,21 +2284,8 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
         return Result<PreparedArtifact>::failure(encoded_terrain.error());
 
     const SourceCellDescriptor& descriptor = source_cell.value().descriptor;
-    LiteralValue descriptor_identity =
-        literal_record({{"matrixMemberId", literal_number(descriptor.selector.matrix_member_id)},
-                        {"index", literal_number(descriptor.selector.index)},
-                        {"x", literal_number(descriptor.x)},
-                        {"z", literal_number(descriptor.z)},
-                        {"mapHeaderId", literal_number(descriptor.map_header_id)},
-                        {"altitude", literal_number(descriptor.altitude)},
-                        {"landDataMemberId", literal_number(descriptor.land_data_member_id)},
-                        {"areaDataMemberId", literal_number(descriptor.area_data_member_id)}});
-    LiteralValue dependency_identity = literal_record(
-        {{"producerFingerprint", literal_string(std::string(context.producer_fingerprint))},
-         {"cacheFormat", literal_string("field-cell-cache-v4")},
-         {"indexSchema", literal_string("g4-field-cell-index-v3")},
-         {"cellSchema", literal_string("g4-field-cell-v5")},
-         {"descriptor", descriptor_identity}});
+    LiteralValue dependency_identity =
+        cell_identity_literal(descriptor, context.producer_fingerprint);
     auto encoded_dependency_identity = codec::encode_lua_data(dependency_identity);
     if (!encoded_dependency_identity)
         return Result<PreparedArtifact>::failure(encoded_dependency_identity.error());
@@ -2401,7 +2302,7 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
                         {"dependencyHash", literal_string(dependency_hash)},
                         {"matrixMemberId", literal_number(descriptor.selector.matrix_member_id)},
                         {"index", literal_number(descriptor.selector.index)},
-                        {"descriptor", std::move(descriptor_identity)},
+                        {"descriptor", std::move(dependency_identity)},
                         {"mapHeaderId", literal_number(descriptor.map_header_id)},
                         {"landDataMemberId", literal_number(descriptor.land_data_member_id)},
                         {"areaDataMemberId", literal_number(descriptor.area_data_member_id)},
@@ -2510,14 +2411,10 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     auto area = map::decode_area_data(area_member.value()->bytes());
     if (!area)
         return Result<PreparedArtifact>::failure(area.error());
-    static constexpr std::array<std::string_view, 5> light_paths{
-        "data/area00light.txt", "data/area01light.txt", "data/area02light.txt",
-        "data/dun20_01light.txt", "data/dun20_02light.txt"};
-    const std::uint8_t light_profile = area.value().light_type_raw == 0   ? 1
-                                       : area.value().light_type_raw == 2 ? 3
-                                                                          : 0;
-    auto light_bytes = rom::read_file(context.source_owner, std::string(light_paths[light_profile]),
-                                      context.accounting);
+    const std::uint8_t light_profile = map::light_profile_for(area.value());
+    auto light_bytes =
+        rom::read_file(context.source_owner,
+                       std::string(map::light_profile_path_for(light_profile)), context.accounting);
     if (!light_bytes)
         return Result<PreparedArtifact>::failure(light_bytes.error());
     auto light_records = map::parse_light_profile_text(light_bytes.value()->bytes());
@@ -2529,8 +2426,8 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     std::optional<LiteralValue> second_dungeon_records;
     std::string second_light_sha1;
     if (area.value().light_type_raw == 2) {
-        auto second_bytes =
-            rom::read_file(context.source_owner, std::string(light_paths[4]), context.accounting);
+        auto second_bytes = rom::read_file(
+            context.source_owner, std::string(map::light_profile_path_for(4)), context.accounting);
         if (!second_bytes)
             return Result<PreparedArtifact>::failure(second_bytes.error());
         second_light_sha1 = codec::sha1_hex(second_bytes.value()->bytes());
@@ -2585,19 +2482,8 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     for (const FieldCellMaterial& material : central->materials)
         material_values.push_back(literal_field_cell_material(material));
     std::vector<LiteralValue> building_values;
-    for (const FieldCellBuildingInstance& building : central->building_instances) {
-        std::vector<LiteralValue> transform;
-        transform.reserve(building.transform.size());
-        for (double value : building.transform)
-            transform.push_back(literal_number(value));
-        std::vector<std::pair<std::string, LiteralValue>> building_fields{
-            {"placementIndex", literal_number(building.placement_index)},
-            {"modelKey", literal_string(building.model_key)},
-            {"transform", literal_array(std::move(transform))}};
-        if (building.semantic_role)
-            building_fields.emplace_back("semanticRole", literal_string(*building.semantic_role));
-        building_values.push_back(literal_record(std::move(building_fields)));
-    }
+    for (const FieldCellBuildingInstance& building : central->building_instances)
+        building_values.push_back(building_instance_literal(building));
     std::vector<LiteralValue> neighbor_values;
     for (std::size_t i = 1; i < topology.value().cells.size(); ++i) {
         const map::SceneCell& placement = topology.value().cells[i];
@@ -2658,21 +2544,7 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     std::vector<LiteralValue> cell_dependencies;
     for (const auto& placement : topology.value().cells) {
         const SourceCellDescriptor& descriptor = placement.descriptor;
-        LiteralValue descriptor_identity = literal_record(
-            {{"matrixMemberId", literal_number(descriptor.selector.matrix_member_id)},
-             {"index", literal_number(descriptor.selector.index)},
-             {"x", literal_number(descriptor.x)},
-             {"z", literal_number(descriptor.z)},
-             {"mapHeaderId", literal_number(descriptor.map_header_id)},
-             {"altitude", literal_number(descriptor.altitude)},
-             {"landDataMemberId", literal_number(descriptor.land_data_member_id)},
-             {"areaDataMemberId", literal_number(descriptor.area_data_member_id)}});
-        LiteralValue identity = literal_record(
-            {{"producerFingerprint", literal_string(std::string(context.producer_fingerprint))},
-             {"cacheFormat", literal_string("field-cell-cache-v4")},
-             {"indexSchema", literal_string("g4-field-cell-index-v3")},
-             {"cellSchema", literal_string("g4-field-cell-v5")},
-             {"descriptor", descriptor_identity}});
+        LiteralValue identity = cell_identity_literal(descriptor, context.producer_fingerprint);
         auto identity_bytes = codec::encode_lua_data(identity);
         if (!identity_bytes)
             return Result<PreparedArtifact>::failure(identity_bytes.error());
@@ -2688,7 +2560,7 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
              {"marker", literal_string(cell_marker)}}));
     }
     LiteralValue cell_dependency_value = literal_array(std::move(cell_dependencies));
-    // Starter-lab runtime props (oracle MapAssetCompiler parity): only the
+    // Starter-lab runtime props: only the
     // catalogued starter-lab map carries them; every other map's scene and
     // dependencies stay byte-identical.
     std::optional<LiteralValue> starter_runtime_props;
@@ -2751,14 +2623,15 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
         {"versionRomSha1", literal_string(context.source_owner->sha1())},
         {"producerFingerprint", literal_string(std::string(context.producer_fingerprint))},
         {"mapCatalogRecord", record_value(*profile_map)},
-        {"fieldLightSourcePath", literal_string(std::string(light_paths[light_profile]))},
+        {"fieldLightSourcePath",
+         literal_string(std::string(map::light_profile_path_for(light_profile)))},
         {"fieldLightSourceSha1", literal_string(codec::sha1_hex(light_bytes.value()->bytes()))},
         {"cells", cell_dependency_value},
         {"areaDataMemberId", literal_number(profile_map->area_data_member_id)},
         {"areaDataMemberSha1", literal_string(codec::sha1_hex(area_member.value()->bytes()))}};
     if (area.value().light_type_raw == 2) {
         dependency_fields.emplace_back("secondDungeonFieldLightSourcePath",
-                                       literal_string(std::string(light_paths[4])));
+                                       literal_string(std::string(map::light_profile_path_for(4))));
         dependency_fields.emplace_back("secondDungeonFieldLightSourceSha1",
                                        literal_string(second_light_sha1));
     }

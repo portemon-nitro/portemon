@@ -128,7 +128,6 @@ struct FogPreset final {
 
 struct MapOperation final {
     std::string area_data_path;
-    std::string light_profile_path;
     std::vector<MapCatalogRecord> map_catalog;
     MapDirectoryOutput map_directory;
     std::optional<StarterLabSelection> starter_lab;

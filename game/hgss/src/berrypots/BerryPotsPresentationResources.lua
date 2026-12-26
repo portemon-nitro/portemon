@@ -198,12 +198,15 @@ local function prepareTexts(owner, lease, manifest, projection)
       font:prepareLineQuads(line.tokens)
     end
   end
-  -- Plain status roles print through the wide window with no slots.
+  -- Plain status roles print through the wide window with no slots,
+  -- except idle: retail prints TOUCH_POT through the narrow 152px
+  -- window and every other message through the wide 216px one.
   for _, role in ipairs({ "idle", "noBerries", "noFertilizer", "wateringHelp", "watered", "softSoil" }) do
+    local width = role == "idle" and 152 or 216
     addLines(
       texts.roles,
       role,
-      layout(assert(messages[role], "message publishes: " .. role), fontDef1, 216, 0, 0),
+      layout(assert(messages[role], "message publishes: " .. role), fontDef1, width, 0, 0),
       owner._text1
     )
   end

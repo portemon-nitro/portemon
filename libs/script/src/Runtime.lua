@@ -1808,34 +1808,70 @@ local function handleReleaseAll(_, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
-local function handleLockActor(node, run)
-  local actorId = semanticsFor(run).requireActor(node.actor, run)
-  run.environment:acquireLock(ScriptEnvironment.LOCK_ACTOR_PREFIX .. actorId, actorId, run.instance.instanceId)
-  if node.waitUntilPausable then
-    -- The pause task watches the actor's movement and completes when the
-    -- actor is at a pausable boundary (or is not moving at all).
-    return blockOnTask(run, "actor_pause", { actor = actorId })
+-- ScrCmd_Lock/ScrCmd_Release resolve their object and no-op when it is
+-- absent, which the source asserts is only ever the walking partner: the
+-- follower is unpublished while stowed on the Bicycle or surfing, yet
+-- still answers follower_is_active, so a trainer scene releasing the
+-- partner mid-ride must continue. Every other absent actor keeps the
+-- strict requireActor fault. Returns nil only for the absent partner.
+-- The block keeps this chunk inside LuaJIT's main-function local budget.
+do
+  ---@param run table<string, unknown>
+  ---@param ref unknown
+  ---@return string? actorId
+  local function lockReleaseActorId(run, ref)
+    local semantics = semanticsFor(run)
+    local actorId = semantics.findActor(ref, run)
+    if actorId ~= nil and run.services.actors:exists(actorId) then
+      return actorId
+    end
+    if
+      type(ref) == "table" and (ref --[[@as table<string, unknown>]]).special == "partner"
+    then
+      return nil
+    end
+    return semantics.requireActor(ref, run)
   end
-  return Runtime.OUTCOME_CONTINUE
-end
 
-local function handleReleaseActor(node, run)
-  local actorId = semanticsFor(run).requireActor(node.actor, run)
-  run.environment:releaseLock(ScriptEnvironment.LOCK_ACTOR_PREFIX .. actorId, actorId, run.instance.instanceId)
-  -- Retail Release unpauses any object including the walking partner: the
-  -- guide-gent tour leaves the follower paused (Toggle 1) and only releases
-  -- the partner actor, so the release itself must resume the trail.
-  local followingMon = run.services.followingMon
-  if followingMon ~= nil and type(followingMon.setMovementPaused) == "function" then
-    local partnerId
-    if run.services.actors ~= nil and type(run.services.actors.partnerId) == "function" then
-      partnerId = run.services.actors:partnerId()
+  local function handleLockActor(node, run)
+    local actorId = lockReleaseActorId(run, node.actor)
+    if actorId == nil then
+      return Runtime.OUTCOME_CONTINUE
     end
-    if partnerId ~= nil and actorId == partnerId then
-      followingMon:setMovementPaused(false)
+    run.environment:acquireLock(ScriptEnvironment.LOCK_ACTOR_PREFIX .. actorId, actorId, run.instance.instanceId)
+    if node.waitUntilPausable then
+      -- The pause task watches the actor's movement and completes when the
+      -- actor is at a pausable boundary (or is not moving at all).
+      return blockOnTask(run, "actor_pause", { actor = actorId })
     end
+    return Runtime.OUTCOME_CONTINUE
   end
-  return Runtime.OUTCOME_CONTINUE
+
+  local function handleReleaseActor(node, run)
+    local actorId = lockReleaseActorId(run, node.actor)
+    if actorId ~= nil then
+      run.environment:releaseLock(ScriptEnvironment.LOCK_ACTOR_PREFIX .. actorId, actorId, run.instance.instanceId)
+    end
+    -- Retail Release unpauses any object including the walking partner: the
+    -- guide-gent tour leaves the follower paused (Toggle 1) and only releases
+    -- the partner actor, so the release itself must resume the trail. An
+    -- absent partner (stowed follower) unpauses through the follower service
+    -- the same way, since its hidden object still exists in the source.
+    local followingMon = run.services.followingMon
+    if followingMon ~= nil and type(followingMon.setMovementPaused) == "function" then
+      local partnerId
+      if run.services.actors ~= nil and type(run.services.actors.partnerId) == "function" then
+        partnerId = run.services.actors:partnerId()
+      end
+      if actorId == nil or (partnerId ~= nil and actorId == partnerId) then
+        followingMon:setMovementPaused(false)
+      end
+    end
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  HANDLERS.lock_actor = handleLockActor
+  HANDLERS.release_actor = handleReleaseActor
 end
 
 local function handleFacePlayer(node, run)
@@ -2322,6 +2358,22 @@ local function handleGetPlayerFacing(node, run)
     )
   end
   local code = semantics.encodePlayerFacing(run.services.player:facing(), run)
+  semantics.writeRef(node.result, code, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.get_object_facing(node, run)
+  local semantics = semanticsFor(run)
+  if type(semantics.encodeFacing) ~= "function" then
+    Errors.raise(
+      ScriptErrors.SCRIPT_SERVICE_MISSING,
+      "script semantics cannot encode the object facing",
+      { scriptId = run.instance.scriptId }
+    )
+  end
+  local actorId = semantics.requireActor(node.actor, run)
+  local facing = run.services.actors:getFacing(actorId)
+  local code = semantics.encodeFacing(facing, run)
   semantics.writeRef(node.result, code, run)
   return Runtime.OUTCOME_CONTINUE
 end
@@ -3294,12 +3346,17 @@ do
       for _, name in ipairs({ "isScriptedCall", "scriptedCall", "callScriptID", "scriptId" }) do
         if node[name] ~= nil then
           local value = semanticsFor(run).evaluateValue(node[name], run)
-          if type(value) == "number" and value % 1 == 0 then
-            if name == "isScriptedCall" or name == "scriptedCall" then
-              request.isScriptedCall = value
-            else
-              request.callScriptID = value
-            end
+          if type(value) ~= "number" or value % 1 ~= 0 then
+            Errors.raise(
+              ScriptErrors.SCRIPT_INVALID_REFERENCE,
+              "scripted call fields carry integer values when present",
+              { scriptId = scriptId, op = "pokegear_open", field = name, value = value }
+            )
+          end
+          if name == "isScriptedCall" or name == "scriptedCall" then
+            request.isScriptedCall = value
+          else
+            request.callScriptID = value
           end
         end
       end
@@ -3308,6 +3365,13 @@ do
         request = request,
         parentOwner = "script:" .. tostring(scriptId),
       })
+    end
+    if node.mode ~= "townMap" and node.mode ~= "fly" then
+      Errors.raise(
+        ScriptErrors.SCRIPT_INVALID_REFERENCE,
+        "pokegear_open names a known companion mode",
+        { scriptId = scriptId, op = "pokegear_open", mode = node.mode }
+      )
     end
     return blockOnTask(run, "pokegear_application", {
       kind = node.mode,
@@ -3509,6 +3573,26 @@ do
     return Runtime.OUTCOME_CONTINUE
   end
   HANDLERS.pokegear_register_card = GearEval.handlePokegearRegisterCard
+  -- The source setter reads one byte and ignores levels at or above
+  -- three; valid tiers commit through the durable companion state.
+  function GearEval.handlePokegearSetMapUnlockLevel(node, run)
+    requireForeground(run, "pokegear_set_map_unlock_level")
+    local level = semanticsFor(run).evaluateValue(node.level, run)
+    if type(level) ~= "number" or level % 1 ~= 0 or level < 0 or level > 255 then
+      Errors.raise(
+        ScriptErrors.SCRIPT_INVALID_REFERENCE,
+        "map unlock levels carry a source byte",
+        { scriptId = run.instance.scriptId, op = "pokegear_set_map_unlock_level", level = level }
+      )
+    end
+    if level < 3 then
+      local state = GearEval.gearState(run)
+      assert(type(state.setPreference) == "function", "map unlock tiers commit through the companion state")
+      state:setPreference("mapUnlockLevel", level)
+    end
+    return Runtime.OUTCOME_CONTINUE
+  end
+  HANDLERS.pokegear_set_map_unlock_level = GearEval.handlePokegearSetMapUnlockLevel
   HANDLERS.pokegear_set_trigger = GearEval.handlePokegearSetTrigger
   HANDLERS.phone_resolve_contact = GearEval.handlePhoneResolveContact
   HANDLERS.phone_contact_message = GearEval.handlePhoneContactMessage
@@ -3894,8 +3978,6 @@ HANDLERS.lock_player = handleLockPlayer
 HANDLERS.release_player = handleReleasePlayer
 HANDLERS.lock_all = handleLockAll
 HANDLERS.release_all = handleReleaseAll
-HANDLERS.lock_actor = handleLockActor
-HANDLERS.release_actor = handleReleaseActor
 HANDLERS.face_player = handleFacePlayer
 HANDLERS.face = handleFace
 HANDLERS.show_object = handleShowObject
@@ -4749,6 +4831,24 @@ function HANDLERS.battle_points_check(node, run)
   semanticsFor(run).writeRef(node.result, affordable and 1 or 0, run)
   return Runtime.OUTCOME_CONTINUE
 end
+
+-- The Battle Tower record-milestone capability (src/frontier_field_support.c:
+-- BattleTower_GetRecordMilestone / BattleTower_ClaimRecordMilestone): the
+-- generic runtime knows only these operations, while the streak counter and
+-- claim flags stay with the injected frontier-records owner.
+---@class ScriptBattleTowerMilestoneService
+---@field milestone fun(self: ScriptBattleTowerMilestoneService): integer
+---@field claimMilestone fun(self: ScriptBattleTowerMilestoneService): integer
+function HANDLERS.battle_tower_milestone_read(node, run)
+  local records = requireService(run, "battleTowerMilestone") --[[@as ScriptBattleTowerMilestoneService]]
+  semanticsFor(run).writeRef(node.result, records:milestone(), run)
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.battle_tower_milestone_claim(node, run)
+  local records = requireService(run, "battleTowerMilestone") --[[@as ScriptBattleTowerMilestoneService]]
+  semanticsFor(run).writeRef(node.result, records:claimMilestone(), run)
+  return Runtime.OUTCOME_CONTINUE
+end
 -- The saved Game Corner wallet capability the source coin commands borrow from
 -- the composed field platform: the generic runtime knows only these
 -- operations, while the live balance and its source u16 arithmetic stay with
@@ -4989,6 +5089,12 @@ do
     local contest = requireService(run, "bugContest") --[[@as ScriptBugContestService]]
     local records = contest:winner(node.rank)
     assert(type(records) == "table", "contest winner buffering returns its records")
+    -- The native buffer always writes name, species, and score; only
+    -- the trainer-class slot is optional (player winner). A partial
+    -- record faults here instead of leaving stale text buffered.
+    for _, slot in ipairs({ 0, 1, 3 }) do
+      assert(type(records[slot]) == "string", "contest winner buffering fills slot " .. slot)
+    end
     for slot = 0, 3 do
       local text = records[slot]
       if text ~= nil then

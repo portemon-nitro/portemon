@@ -925,6 +925,53 @@ function T.descriptor_foes_record_the_live_section_and_clock_date()
   Assert.equal(met.level, 4)
 end
 
+-- A bare species/level wild launch (no prepared encounter behind it)
+-- still stamps the wild species' Pokedex caught flag onto the scenario
+-- environment, so the Repeat Ball reads it like a prepared launch.
+function T.bare_wild_launches_stamp_the_caught_flag()
+  local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+  local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
+  local ItemFixture = require("libs.items.tests.item_fixture")
+  local ScriptRng = require("libs.hgss.src.script.ScriptRng")
+  local runtime = fakeRuntime({
+    versionId = "heartgold",
+    monLanguage = "english",
+    monCatalog = CatalogFixture.makeCatalog(),
+    itemCatalog = ItemFixture.makeCatalog(),
+    cacheFs = {
+      loadLua = function(_)
+        return { schema = FieldFontCache.SCHEMA, charmap = CatalogFixture.CHARMAP }
+      end,
+    },
+    dexKnowledge = {
+      isCaught = function(_, species)
+        return species == "TOTODILE"
+      end,
+    },
+    playerData = { profile = CatalogFixture.profile() },
+    session = {
+      setBattleActive = function() end,
+      currentMap = { mapId = 16, mapSectionNativeId = 77 },
+    },
+    scripts = { worldState = { rng = ScriptRng.new(1234) } },
+    localClock = {
+      nowLocal = function()
+        return { year = 2026, month = 10, day = 9, hour = 12 }
+      end,
+    },
+  })
+  local scenario = runtime:buildBattleScenario({
+    id = "bare-caught",
+    kind = "wild",
+    payload = { species = "TOTODILE", level = 4 },
+  })
+  local environment = scenario.environment
+  Assert.isTrue(type(environment) == "table", "the bare wild scenario carries its environment")
+  local caught = environment.caughtSpecies
+  Assert.isTrue(type(caught) == "table", "the bare wild scenario stamps the caught flags")
+  Assert.isTrue(caught.TOTODILE == true, "the caught wild species rides the scenario environment")
+end
+
 -- Ordinary step attempts keep their encounter-table lookup while the
 -- prepared mon records the live section and host clock date. Direct
 -- service use without that context keeps its neutral record.
@@ -1881,7 +1928,7 @@ function T.sweet_scent_inside_a_live_contest_hunt_reads_the_session_slots()
       return { kind = "miss", reason = "no_opportunity" }
     end,
   }
-  local contestSlots = { { species = "EEVEE", level = 5, minLevel = 5, maxLevel = 5 } }
+  local contestSlots = { { species = "EEVEE", lvlmin = 5, lvlmax = 5, rate = 100, score = 40 } }
   local flagState = contestLiveFlagState()
   local runtime = fakeRuntime({
     _encounters = service,
@@ -1944,7 +1991,7 @@ function T.committed_step_inside_a_live_contest_hunt_reads_the_session_slots()
       return { kind = "miss", reason = "no_opportunity" }
     end,
   }
-  local contestSlots = { { species = "EEVEE", minLevel = 5, maxLevel = 12, rate = 80, score = 40 } }
+  local contestSlots = { { species = "EEVEE", lvlmin = 5, lvlmax = 12, rate = 80, score = 40 } }
   local flagState = contestLiveFlagState()
   local runtime = fakeRuntime({
     _encounters = service,
@@ -1995,12 +2042,29 @@ function T.committed_step_inside_a_live_contest_hunt_reads_the_session_slots()
   Assert.equal(seen[1].method, "grass", "without the live flag the step keeps the ordinary land encounter")
 
   flagState.live = true
+  runtime._currentRadioEffect = function()
+    return "march"
+  end
   runtime:_consumeCommittedStep()
   local context = assert(seen[2], "the live step attempts once")
   Assert.equal(context.method, "bug_contest", "the committed step routes to the contest context inside a hunt")
   Assert.equal(context.modifiers.bugContest.slots, contestSlots, "the step carries the session contest slots")
-  Assert.equal(context.modifiers.radio, "none", "no radio replacement stages inside a hunt")
+  Assert.equal(
+    context.modifiers.radio,
+    "march",
+    "the live march rate stages inside a hunt; species replacements never reach contest slots"
+  )
   Assert.equal(context.modifiers.swarm, false, "no swarm replacement stages inside a hunt")
+
+  -- The hunt follows the live flag off the contest map too: the
+  -- native step check selects contest generation from the flag
+  -- alone, on whatever map the player stands on.
+  runtime.session.currentMap.mapId = 11
+  runtime.session.currentMap.mapSymbol = nil
+  runtime:_consumeCommittedStep()
+  local offMap = assert(seen[3], "the off-map step attempts once")
+  Assert.equal(offMap.method, "bug_contest", "an off-map step inside a live hunt still routes to the contest context")
+  Assert.equal(offMap.modifiers.bugContest.slots, contestSlots, "the off-map step carries the session contest slots")
 end
 
 -- Producer-prepared encounters for the admission lanes: the real
@@ -2029,7 +2093,7 @@ local function producerContestEncounter()
   })
   local slots = {}
   for index = 1, 10 do
-    slots[index] = { species = "EEVEE", minLevel = 5, maxLevel = 5, rate = 100 - index * 10, score = 40 }
+    slots[index] = { species = "EEVEE", lvlmin = 5, lvlmax = 5, rate = 100 - index * 10, score = 40 }
   end
   local context = EncounterFixture.context({ method = "bug_contest", movement = "field_move" })
   context.modifiers = EncounterFixture.modifiers({ bugContest = { slots = slots } })
@@ -3926,6 +3990,7 @@ end
 local function presentedContestLaunch(decision, resultWord, session, overrides)
   overrides = overrides or {}
   local healed = 0
+  local followerResets = 0
   local dispatches = {}
   local warps = {}
   local transitions = {}
@@ -3997,6 +4062,19 @@ local function presentedContestLaunch(decision, resultWord, session, overrides)
       end,
       dynamicWarp = function()
         return warps[#warps]
+      end,
+    },
+    -- The park's structural origin: the retail judging tile (46, 50)
+    -- is a field coordinate, so the staged record carries its local
+    -- tile inside the destination origin.
+    mapLoader = {
+      mapPlacement = function()
+        return { id = 96, originX = 32, originZ = 32 }
+      end,
+    },
+    followingMon = {
+      resetMovement = function()
+        followerResets = followerResets + 1
       end,
     },
     session = {
@@ -4088,6 +4166,9 @@ local function presentedContestLaunch(decision, resultWord, session, overrides)
     coveredStarts = function()
       return coveredStarts
     end,
+    followerResets = function()
+      return followerResets
+    end,
     ordinaryStarts = function()
       return ordinaryStarts
     end,
@@ -4101,8 +4182,8 @@ local function contestWarpStaged(fixture)
   for _, record in ipairs(fixture.warps) do
     if
       record.map == "MAP_NATIONAL_PARK"
-      and record.fieldX == 46
-      and record.fieldZ == 50
+      and record.fieldX == 14
+      and record.fieldZ == 18
       and record.direction == "north"
     then
       return true
@@ -4165,6 +4246,7 @@ function T.contest_catch_holds_the_launch_in_choice_until_the_stamped_completion
     "the matching completion resolves the candidate exactly once"
   )
   Assert.isTrue(fixture.launch.phase ~= "contest_choice", "the resolved choice leaves the choice phase")
+  Assert.equal(fixture.followerResets(), 1, "returning to the hunt field resets the follower movement once")
 
   pcall(function()
     return coordinator:completeContestChoice(fixture.launchId, {

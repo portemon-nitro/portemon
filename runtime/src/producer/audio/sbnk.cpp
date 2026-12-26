@@ -99,7 +99,8 @@ Result<std::vector<SbnkInstrument>> decode_sbnk(std::span<const std::byte> bytes
         instrument.type = type;
         if (type >= 1U && type <= 5U) {
             if (!read_parameters(bytes, offset, instrument.parameters))
-                return invalid("SBNK direct instrument parameters are truncated");
+                return invalid("SBNK direct instrument parameters are truncated at program " +
+                               std::to_string(program) + " offset " + std::to_string(offset));
         } else if (type == 0x10U) {
             if (offset > bytes.size() || bytes.size() - offset < 2U ||
                 !read_u8(bytes, offset, instrument.min_key) ||
@@ -136,7 +137,8 @@ Result<std::vector<SbnkInstrument>> decode_sbnk(std::span<const std::byte> bytes
             if (instrument.leaves.empty())
                 continue;
         } else {
-            return invalid("SBNK instrument type is unsupported");
+            return invalid("SBNK instrument type " + std::to_string(type) +
+                           " is unsupported at program " + std::to_string(program));
         }
         instruments.push_back(std::move(instrument));
     }

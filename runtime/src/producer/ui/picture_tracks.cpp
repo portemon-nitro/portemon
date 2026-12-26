@@ -313,13 +313,15 @@ void add_attr(Machine& machine, i32 attr, i64 value) {
     if (machine.fade_mode == 0x1B) {
         if (acc74 < 0) {
             const i32 step = to_s32(acc74);
-            const i32 adjust = asr32(step + asr32(step, 31) + asr32(asr32(step, 31), 29), 3);
+            const i32 adjust =
+                asr32(add32(step, add32(asr32(step, 31), asr32(asr32(step, 31), 29))), 3);
             add_attr(machine, attr_y, -adjust);
         }
     } else if (machine.fade_mode == 0x1D) {
         if (acc74 != 0) {
             const i32 step = to_s32(acc74);
-            const i32 adjust = asr32(step + asr32(step, 31) + asr32(asr32(step, 31), 29), 3);
+            const i32 adjust =
+                asr32(add32(step, add32(asr32(step, 31), asr32(asr32(step, 31), 29))), 3);
             add_attr(machine, attr_y, -adjust);
         }
     } else if (machine.fade_mode != 0x1C) {
@@ -1108,8 +1110,8 @@ struct FrameState final {
     const i32 x = attr_or(machine, attr_x).value_or(208);
     const i32 y = attr_or(machine, attr_y).value_or(0);
     sample.frame_index = frame.step;
-    sample.offset_x = frame.x_offset + (x - 208);
-    sample.offset_y = y - 104;
+    sample.offset_x = add32(frame.x_offset, add32(x, -208));
+    sample.offset_y = add32(y, -104);
     sample.scale_x = static_cast<double>(attr_or(machine, attr_affinew).value_or(256)) / 256.0;
     sample.scale_y = static_cast<double>(attr_or(machine, attr_affineh).value_or(256)) / 256.0;
     sample.rotation_turns = static_cast<double>(attr_or(machine, attr_zrot).value_or(0)) / 65536.0;

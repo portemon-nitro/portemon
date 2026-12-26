@@ -2,9 +2,8 @@
 #include "runtime/src/codec/lua.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
-#include <limits>
+#include <cstdio>
 #include <new>
 #include <string_view>
 #include <type_traits>
@@ -46,14 +45,14 @@ void append_string(std::string& output, std::string_view value) {
 Result<std::string> number_text(double value) {
     if (!std::isfinite(value))
         return Result<std::string>::failure(invalid("Lua number is not finite"));
+    // std::to_chars(double) is unavailable on the macOS 12 / iOS 15
+    // deployment targets; "%.17g" produces identical text.
     char buffer[64];
-    const auto converted =
-        std::to_chars(std::begin(buffer), std::end(buffer), value, std::chars_format::general,
-                      std::numeric_limits<double>::max_digits10);
-    if (converted.ec != std::errc{}) {
+    const int written = std::snprintf(buffer, sizeof(buffer), "%.17g", value);
+    if (written < 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
         return Result<std::string>::failure(Error{ErrorCode::terminal, "number formatting failed"});
     }
-    return Result<std::string>::success(std::string(buffer, converted.ptr));
+    return Result<std::string>::success(std::string(buffer, static_cast<std::size_t>(written)));
 }
 
 bool identifier(std::string_view value) {

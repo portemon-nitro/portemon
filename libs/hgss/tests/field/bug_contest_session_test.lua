@@ -32,12 +32,9 @@ end
 local function slot(species, score)
   return {
     species = species,
-    minLevel = 5,
-    maxLevel = 12,
     lvlmin = 5,
     lvlmax = 12,
     rate = 100,
-    weight = 100,
     score = score,
   }
 end
@@ -336,6 +333,77 @@ function T.terminal_reasons_stay_distinct_including_the_final_ball_catch()
   Assert.equal(resolved.kind, "ended", "resolving the final-ball catch ends the contest")
   Assert.equal(resolved.reason, "final_ball_caught", "the final-ball catch keeps its terminal reason")
   Assert.deepEqual(finalSession:heldMon(), caught, "the final-ball catch stays held for judging")
+end
+
+-- Corrupt facts refuse loudly instead of settling plausibly: a held
+-- catch outside the contest set faults at judging, advancing an
+-- already-ended session stays ended under its preserved reason, an
+-- unknown battle result spends nothing, and a fled battle continues
+-- the hunt. Invalid compiled records refuse at construction.
+function T.corrupt_facts_refuse_instead_of_settling_plausibly()
+  local service, factory = makeService()
+  local session = newSession(service, queueStream(contestDraws()))
+  local begun = session:begin(service:partyRevision(), service:boxRevision())
+  local lead = service:partyMon(0)
+  local outsider = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE", level = 7 }))
+  local applied = session:applyBattleReceipt(receiptFor(service, begun.sessionId, "corrupt-1", outsider, lead, 19))
+  session:resolveCandidate(applied.choiceId, "keep_new")
+  Assert.throws(function()
+    return session:judge()
+  end, "a held catch outside the contest set faults at judging instead of scoring zero")
+
+  local lossService = makeService()
+  local lossSession = newSession(lossService, queueStream(contestDraws()))
+  local lossBegun = lossSession:begin(lossService:partyRevision(), lossService:boxRevision())
+  local lost = lossSession:applyBattleReceipt(
+    receiptFor(lossService, lossBegun.sessionId, "corrupt-loss", nil, lossService:partyMon(0), 19, "loss")
+  )
+  Assert.equal(lost.kind, "ended")
+  local advanced = lossSession:advanceMinutes(1)
+  Assert.equal(advanced.kind, "ended", "advancing an ended session stays ended")
+  Assert.equal(advanced.reason, "loss", "the earlier terminal reason is preserved")
+
+  local fledService, _ = makeService()
+  local fledSession = newSession(fledService, queueStream(contestDraws()))
+  local fledBegun = fledSession:begin(fledService:partyRevision(), fledService:boxRevision())
+  Assert.throws(function()
+    return fledSession:applyBattleReceipt(
+      receiptFor(fledService, fledBegun.sessionId, "corrupt-result", nil, fledService:partyMon(0), 19, "banana")
+    )
+  end, "an unknown battle result is refused")
+  Assert.equal(fledSession:sportBalls(), 20, "the refused result spends no ball")
+  local fled = fledSession:applyBattleReceipt(
+    receiptFor(fledService, fledBegun.sessionId, "corrupt-result", nil, fledService:partyMon(0), 19, "fled")
+  )
+  Assert.equal(fled.kind, "continue", "a fled battle continues the hunt like the native restore")
+  Assert.equal(fledSession:sportBalls(), 19)
+
+  local badOpponents = opponentData()
+  badOpponents.opponents[0][1].score = 1
+  badOpponents.opponents[0][1].randmod = 10
+  Assert.throws(function()
+    return BugContest.new({
+      mons = service,
+      encounterData = encounterData(),
+      opponentData = badOpponents,
+      stream = queueStream(contestDraws()),
+      weekday = 2,
+      nationalDex = false,
+    })
+  end, "an opponent score below its draw modulus refuses at construction")
+
+  local badSets = encounterData()
+  badSets.sets[0][1].lvlmax = 0
+  Assert.throws(function()
+    return BugContest.new({
+      mons = service,
+      encounterData = badSets,
+      opponentData = opponentData(),
+      stream = queueStream(contestDraws()),
+      weekday = 2,
+      nationalDex = false,
+    })
+  end, "a zero maximum level refuses at construction")
 end
 
 return { tests = T }

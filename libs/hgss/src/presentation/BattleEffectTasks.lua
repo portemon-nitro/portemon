@@ -356,28 +356,6 @@ local function visualDuration(parameters)
   return nil
 end
 
--- Semantic picture targets resolving to the occurrence attacker side.
-local ATTACKER_PICTURE_NAMES = {
-  attacker = true,
-  ["active-position-first"] = true,
-  ["active-battler"] = true,
-  ["active-battler-pair-when-enabled"] = true,
-  ["all-battler-positions"] = true,
-  ["attacker-related-position-when-paired"] = true,
-}
-
--- Semantic picture targets resolving to the first occurrence target.
-local TARGET_PICTURE_NAMES = {
-  target = true,
-  ["active-position-second"] = true,
-  ["opposing-battler"] = true,
-  ["opposing-battler-pair-when-enabled"] = true,
-  ["other-battler-positions"] = true,
-  ["target-related-position-when-paired"] = true,
-  ["first-battler-state-one-or-three"] = true,
-  ["first-battler-state-five"] = true,
-}
-
 local SOURCE_BATTLER_TYPES = {
   ["first-battler-state-zero-or-two"] = { [0] = true, [2] = true },
   ["first-battler-state-one-or-three"] = { [1] = true, [3] = true },
@@ -385,79 +363,125 @@ local SOURCE_BATTLER_TYPES = {
   ["first-battler-state-five"] = { [5] = true },
 }
 
--- Native opposing battler type behind ShakeTargets/vanish writes
--- (BattleAnimUtil_GetOpposingBattlerType): the battler directly across
--- from the attacker, not the first event target. In doubles a diagonal
--- target differs from this slot.
----@param sideType integer attacker battler type 0..5
----@return integer opposing battler type 0..5
-local function opposingBattlerType(sideType)
-  if sideType == 0 then
-    return 1
+-- Partner and across slot identities behind the native role bits
+-- (BattleAnimUtil_GetPartnerBattler / GetOpposingBattlerType):
+-- partners share a side, the across battler mirrors the attacker's
+-- slot on the foe side. Solo types have no partner.
+local PARTNER_SIDE_TYPE = { [2] = 4, [4] = 2, [3] = 5, [5] = 3 }
+local OPPOSING_SIDE_TYPE = { [0] = 1, [1] = 0, [2] = 3, [3] = 2, [4] = 5, [5] = 4 }
+
+local RoleResolve = {}
+
+---@param record unknown battler topology record under reading
+---@return table<string, unknown>? combatant and activation pair, nil when unaddressed
+function RoleResolve.activationOf(record)
+  if type(record) ~= "table" or type(record.combatant) ~= "number" then
+    return nil
   end
-  if sideType == 1 then
-    return 0
-  end
-  if sideType == 2 then
-    return 3
-  end
-  if sideType == 3 then
-    return 2
-  end
-  if sideType == 4 then
-    return 5
-  end
-  return 4
+  return {
+    combatant = record.combatant,
+    activation = record.activation,
+    pictureHeight = record.pictureHeight,
+  }
 end
 
--- Resolves the opposing battler activation behind one occurrence: the
--- sourceBattlers entry (or topology target) carrying the opposing type.
--- Falls back to the first event target only when no typed battler is
--- addressable, so singles without sourceBattlers keep working.
 ---@param context table<string, unknown> occurrence-bound playback context
----@return table<string, unknown>? opposing combatant and activation pair
-local function opposingActivation(context)
+---@return table<integer, table<string, unknown>>? ordered source battlers, nil when unaddressed
+function RoleResolve.sourceBattlersOf(context)
+  if type(context) ~= "table" then
+    return nil
+  end
+  if type(context.sourceBattlers) == "table" then
+    return context.sourceBattlers --[[@as table<integer, table<string, unknown>>]]
+  end
+  local topology = context.topology
+  if type(topology) == "table" and type(topology.sourceBattlers) == "table" then
+    return topology.sourceBattlers --[[@as table<integer, table<string, unknown>>]]
+  end
+  return nil
+end
+
+-- Resolves the defender record behind the compiled opposing-battler
+-- set: the native ROLE_DEFENDER bit collects through
+-- BattleAnimUtil_CollectPicsByFlags to the actual defender
+-- (BattleAnimSystem_GetDefender), never to the slot directly across
+-- from the attacker. A diagonal doubles target therefore shakes
+-- itself, not the across foe. The frozen topology names the defender
+-- outright; contexts without one fall back to the first event target,
+-- which every admission leads with its defender.
+---@param context table<string, unknown> occurrence-bound playback context
+---@return table<string, unknown>? defender topology record
+function RoleResolve.defenderRecord(context)
   local topology = type(context) == "table" and context.topology or nil
   if type(topology) ~= "table" then
     return nil
   end
-  local attacker = topology.attacker
-  local sideType = type(attacker) == "table" and attacker.sideType or nil
-  if type(sideType) ~= "number" or sideType % 1 ~= 0 or sideType < 0 or sideType > 5 then
-    return nil
-  end
-  local wanted = opposingBattlerType(sideType --[[@as integer]])
-  local candidates = nil
-  if type(context.sourceBattlers) == "table" then
-    candidates = context.sourceBattlers
-  elseif type(topology.sourceBattlers) == "table" then
-    candidates = topology.sourceBattlers
-  end
-  if type(candidates) == "table" then
-    for _, candidate in ipairs(candidates) do
-      if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
-        return {
-          combatant = candidate.combatant,
-          activation = candidate.activation,
-          pictureHeight = candidate.pictureHeight,
-        }
-      end
-    end
+  local defender = topology.defender
+  if type(defender) == "table" and type(defender.combatant) == "number" then
+    return defender --[[@as table<string, unknown>]]
   end
   local targets = topology.targets
-  if type(targets) == "table" then
-    for _, target in ipairs(targets) do
-      if type(target) == "table" and target.sideType == wanted and type(target.combatant) == "number" then
-        return {
-          combatant = target.combatant,
-          activation = target.activation,
-          pictureHeight = target.pictureHeight,
-        }
+  if type(targets) == "table" and type(targets[1]) == "table" and type(targets[1].combatant) == "number" then
+    return targets[1] --[[@as table<string, unknown>]]
+  end
+  return nil
+end
+
+-- Resolves the same-side partner record behind a base battler: the
+-- source battler holding the partner side type first, else the
+-- frozen topology's partner binding. Solo bases have no partner.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param base table<string, unknown>? base battler record
+---@param partnerField string topology partner binding name
+---@return table<string, unknown>? partner topology record
+function RoleResolve.partnerRecord(context, base, partnerField)
+  -- Derivation by partner side type follows the base battler itself;
+  -- the frozen partner binding is only its own role battler's
+  -- shortcut, so it serves solely as the fallback when the ordered
+  -- source battlers cannot answer.
+  if type(base) == "table" and type(base.sideType) == "number" then
+    local wanted = PARTNER_SIDE_TYPE[
+      base.sideType --[[@as integer]]
+    ]
+    local sources = wanted ~= nil and RoleResolve.sourceBattlersOf(context) or nil
+    if sources ~= nil then
+      for _, candidate in ipairs(sources) do
+        if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
+          return candidate --[[@as table<string, unknown>]]
+        end
       end
     end
-    if type(targets[1]) == "table" and type(targets[1].combatant) == "number" then
-      local first = targets[1]
-      return { combatant = first.combatant, activation = first.activation, pictureHeight = first.pictureHeight }
+  end
+  local topology = type(context) == "table" and context.topology or nil
+  if type(topology) == "table" then
+    local partner = topology[partnerField]
+    if type(partner) == "table" and type(partner.combatant) == "number" then
+      return partner --[[@as table<string, unknown>]]
+    end
+  end
+  return nil
+end
+
+-- Resolves the battler directly across from the attacker by native
+-- side type (the ROLE_ALL / ROLE_ALL_BUT_ATTACKER opponent), from
+-- the ordered source battlers.
+---@param context table<string, unknown> occurrence-bound playback context
+---@param attacker table<string, unknown>? attacker topology record
+---@return table<string, unknown>? across topology record
+function RoleResolve.opposingRecord(context, attacker)
+  if type(attacker) ~= "table" or type(attacker.sideType) ~= "number" then
+    return nil
+  end
+  local wanted = OPPOSING_SIDE_TYPE[
+    attacker.sideType --[[@as integer]]
+  ]
+  local sources = wanted ~= nil and RoleResolve.sourceBattlersOf(context) or nil
+  if sources == nil then
+    return nil
+  end
+  for _, candidate in ipairs(sources) do
+    if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
+      return candidate --[[@as table<string, unknown>]]
     end
   end
   return nil
@@ -491,35 +515,56 @@ local function plannedActivation(args, context)
   if type(name) ~= "string" then
     return nil
   end
-  if ATTACKER_PICTURE_NAMES[name] == true then
-    local attacker = topology.attacker --[[@as table<string, unknown>?]]
-    if type(attacker) == "table" and type(attacker.combatant) == "number" then
-      return {
-        combatant = attacker.combatant,
-        activation = attacker.activation,
-        pictureHeight = attacker.pictureHeight,
-      }
-    end
-    return nil
-  end
-  if TARGET_PICTURE_NAMES[name] == true then
-    if name == "opposing-battler" then
-      local opposing = opposingActivation(context)
-      if opposing ~= nil then
-        return opposing
-      end
+  local attacker = topology.attacker --[[@as table<string, unknown>?]]
+  local stateTypes = SOURCE_BATTLER_TYPES[name]
+  if stateTypes ~= nil then
+    local sources = RoleResolve.sourceBattlersOf(context)
+    if sources == nil or #sources < 1 then
       return nil
     end
-    local targets = topology.targets --[[@as table<integer, table<string, unknown>>?]]
-    if type(targets) == "table" and type(targets[1]) == "table" and type(targets[1].combatant) == "number" then
-      local first = targets[1]
-      return {
-        combatant = first.combatant,
-        activation = first.activation,
-        pictureHeight = first.pictureHeight,
-      }
+    for _, candidate in ipairs(sources) do
+      if type(candidate) == "table" and candidate.sideType ~= nil and stateTypes[candidate.sideType] == true then
+        return RoleResolve.activationOf(candidate)
+      end
     end
-    return nil
+    -- BattleAnimSystem_GetBattlerByRole falls back to battler index
+    -- zero when a state role has no active match; the ordered source
+    -- battlers lead with that battler.
+    return RoleResolve.activationOf(sources[1])
+  end
+  local function partnerOr(base, partnerField)
+    return RoleResolve.activationOf(RoleResolve.partnerRecord(context, base, partnerField))
+      or RoleResolve.activationOf(base)
+  end
+  if
+    name == "attacker"
+    or name == "active-position-first"
+    or name == "active-battler"
+    or name == "all-battler-positions"
+  then
+    return RoleResolve.activationOf(attacker)
+  elseif
+    name == "active-battler-pair-when-enabled"
+    or name == "attacker-related-position-when-paired"
+    or name == "first-battler-for-active-position-first"
+  then
+    -- Role-switch tasks resolve a solo partner to the battler itself
+    -- (GetPartnerBattler); collections gate partners to doubles and
+    -- are served by the multi-activation resolvers below.
+    return partnerOr(attacker, "attackerPartner")
+  elseif
+    name == "target"
+    or name == "active-position-second"
+    or name == "opposing-battler"
+    or name == "other-battler-positions"
+  then
+    return RoleResolve.activationOf(RoleResolve.defenderRecord(context))
+  elseif
+    name == "opposing-battler-pair-when-enabled"
+    or name == "target-related-position-when-paired"
+    or name == "first-battler-for-active-position-second"
+  then
+    return partnerOr(RoleResolve.defenderRecord(context), "defenderPartner")
   end
   return nil
 end
@@ -606,6 +651,26 @@ local function positionPathActivations(parameters, context, kind)
     end
     available[#available + 1] = target
   end
+  -- Partner and across roles address battlers that are neither the
+  -- attacker nor an event target; the ordered source battlers
+  -- present every live slot, so they widen the pool when present.
+  local sources = RoleResolve.sourceBattlersOf(context)
+  if sources ~= nil then
+    local known = {}
+    for _, candidate in ipairs(available) do
+      known[candidate.combatant] = true
+    end
+    for _, candidate in ipairs(sources) do
+      if
+        type(candidate) == "table"
+        and type(candidate.combatant) == "number"
+        and known[candidate.combatant] ~= true
+      then
+        known[candidate.combatant] = true
+        available[#available + 1] = candidate
+      end
+    end
+  end
   local function addUnique(into, candidate)
     for _, current in ipairs(into) do
       if current.combatant == candidate.combatant and current.activation == candidate.activation then
@@ -622,9 +687,24 @@ local function positionPathActivations(parameters, context, kind)
       addUnique(selected, candidate)
     end
   elseif path == "active-and-related-pair" then
-    for _, candidate in ipairs(available) do
-      if candidate.combatant ~= attacker.combatant then
-        addUnique(selected, candidate)
+    if sources ~= nil then
+      -- ROLE_ALL_BUT_ATTACKER: the attacker's partner, the across
+      -- foe, and that foe's partner, never the event-target list.
+      local function addRecord(record)
+        if type(record) == "table" then
+          addUnique(selected, record)
+        end
+      end
+      addRecord(RoleResolve.partnerRecord(context, attacker, "attackerPartner"))
+      local across = RoleResolve.opposingRecord(context, attacker)
+      addRecord(across)
+      addRecord(RoleResolve.partnerRecord(context, across, "defenderPartner"))
+    end
+    if #selected == 0 then
+      for _, candidate in ipairs(available) do
+        if candidate.combatant ~= attacker.combatant then
+          addUnique(selected, candidate)
+        end
       end
     end
   elseif path == "selected-position-anchors" then
@@ -1950,43 +2030,63 @@ BattleBlendTransition.__index = BattleBlendTransition
 local function backgroundActivations(pictureSets, context, kind)
   local topology = type(context) == "table" and context.topology or nil
   local attacker = type(topology) == "table" and topology.attacker or nil
-  local targets = type(topology) == "table" and topology.targets or nil
-  local wantAttacker, wantTargets, wantOpposing = false, false, false
-  for _, set in ipairs(pictureSets) do
-    if set == "all-battler-positions" then
-      wantAttacker, wantTargets = true, true
-    elseif set == "opposing-battler" then
-      wantOpposing = true
-    elseif ATTACKER_PICTURE_NAMES[set] == true then
-      wantAttacker = true
-    elseif TARGET_PICTURE_NAMES[set] == true then
-      wantTargets = true
-    else
-      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures a known battler set, not " .. tostring(set), 0)
-    end
-  end
+  local defender = RoleResolve.defenderRecord(context)
   local activations = {}
-  if wantAttacker then
-    if type(attacker) ~= "table" or type(attacker.combatant) ~= "number" then
+  local seen = {}
+  local function add(record)
+    local activation = RoleResolve.activationOf(record)
+    if activation == nil or #activations >= 4 then
+      return
+    end
+    local key = tostring(activation.combatant) .. ":" .. tostring(activation.activation)
+    if seen[key] == true then
+      return
+    end
+    seen[key] = true
+    activations[#activations + 1] = { combatant = activation.combatant, activation = activation.activation }
+  end
+  local function requireAttacker()
+    if RoleResolve.activationOf(attacker) == nil then
       error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures its occurrence attacker", 0)
     end
-    activations[#activations + 1] = { combatant = attacker.combatant, activation = attacker.activation }
   end
-  if wantOpposing then
-    local opposing = opposingActivation(context)
-    if opposing == nil then
-      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures its opposing battler", 0)
-    end
-    activations[#activations + 1] = opposing
-  end
-  if wantTargets then
-    if type(targets) ~= "table" or #targets < 1 then
-      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures its occurrence targets", 0)
-    end
-    for _, target in ipairs(targets) do
-      if type(target) == "table" and type(target.combatant) == "number" and #activations < 4 then
-        activations[#activations + 1] = { combatant = target.combatant, activation = target.activation }
+  for _, set in ipairs(pictureSets) do
+    if set == "all-battler-positions" or set == "other-battler-positions" then
+      -- ROLE_ALL / ROLE_ALL_BUT_ATTACKER: attacker (all only), its
+      -- partner, the across foe, and that foe's partner, in native
+      -- order. Partners collect in doubles only.
+      if set == "all-battler-positions" then
+        requireAttacker()
+        add(attacker)
       end
+      add(RoleResolve.partnerRecord(context, attacker, "attackerPartner"))
+      local across = RoleResolve.opposingRecord(context, attacker) or defender
+      add(across)
+      add(RoleResolve.partnerRecord(context, across, "defenderPartner"))
+    elseif set == "opposing-battler" then
+      if RoleResolve.activationOf(defender) == nil then
+        error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures its opposing battler", 0)
+      end
+      add(defender)
+    elseif set == "active-battler" or set == "attacker" or set == "active-position-first" then
+      requireAttacker()
+      add(attacker)
+    elseif set == "active-battler-pair-when-enabled" or set == "attacker-related-position-when-paired" then
+      add(RoleResolve.partnerRecord(context, attacker, "attackerPartner"))
+    elseif set == "opposing-battler-pair-when-enabled" or set == "target-related-position-when-paired" then
+      add(RoleResolve.partnerRecord(context, defender, "defenderPartner"))
+    elseif set == "target" or set == "active-position-second" then
+      local targets = type(topology) == "table" and topology.targets or nil
+      if type(targets) ~= "table" or #targets < 1 then
+        error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures its occurrence targets", 0)
+      end
+      for _, target in ipairs(targets) do
+        add(target)
+      end
+    elseif SOURCE_BATTLER_TYPES[set] ~= nil then
+      add(plannedActivation({ battlerTarget = set }, context))
+    else
+      error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " pictures a known battler set, not " .. tostring(set), 0)
     end
   end
   if #activations < 1 then

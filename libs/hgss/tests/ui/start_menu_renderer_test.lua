@@ -371,9 +371,134 @@ function T.registered_items_draw_their_tabs_then_item_icons()
   renderer:release()
 end
 
+-- The shortcut focus cursor parks above the focused registered tab and
+-- draws after (above) every registered tab in the surface's draw order:
+-- the cursor is the last draw of the frame.
+function T.shortcut_focus_cursor_draws_above_the_focused_registered_tab()
+  local manifest = iconManifest()
+  local cursorFrame = "assets/generated/apricorn-box/selection-cursor-sequence-3-frame-1.g4im"
+  local selectionCursor = {
+    image = "assets/generated/apricorn-box/selection-cursor.g4im",
+    width = 12,
+    height = 12,
+    offsetX = 0,
+    offsetY = 0,
+    states = {
+      [3] = {
+        playMode = "forward_loop",
+        totalTicks = 1,
+        frames = {
+          {
+            image = cursorFrame,
+            width = 12,
+            height = 12,
+            offsetX = 0,
+            offsetY = 0,
+            durationTicks = 1,
+          },
+        },
+      },
+    },
+  }
+  local cache = iconCache(manifest)
+  cache:write(cursorFrame, RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255)))
+  local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 }, { 12, 12 } } })
+  local renderer = StartMenuRenderer.new({
+    cacheFs = cache,
+    manifest = manifest,
+    text = recordingText(),
+    graphics = lg,
+    selectionCursor = selectionCursor,
+  })
+  renderer:draw({
+    selectedPosition = 0,
+    actions = {},
+    registeredItems = { "icon_box", "icon_case" },
+    shortcutFocus = { kind = "registered_item", slot = 2 },
+    animationTick = 0,
+  }, canonicalPlacement(), recordingItemIcons())
+  -- Chrome, tab+icon per item, then the cursor above them all.
+  Assert.equal(#lg.draws, 6, "the focus cursor draws after every registered tab")
+  local cursorDraw = lg.draws[#lg.draws]
+  Assert.isNil(cursorDraw.quad, "the last draw is the apricorn cursor, not a tab or icon")
+  local tab = assert(manifest.startMenu.registeredItems[2], "the fixture carries the second tab")
+  local expectedX = tab.button.anchor.x + (tab.button.visual.rect.width - 12) / 2 + 8
+  local expectedY = tab.button.anchor.y - 12 + 12
+  Assert.deepEqual(
+    { cursorDraw.x, cursorDraw.y },
+    { expectedX, expectedY },
+    "the cursor parks against the focused tab's top edge"
+  )
+  renderer:release()
+end
+
 -- The closed-menu shortcuts draw the Running Shoes toggle and the
 -- registered-item tabs without the menu chrome or any action, and report the
 -- canonical bounds of that cluster so the host can pin it to a screen edge.
+-- The bug-contest presentation draws the retail touchscreen info:
+-- the Sport Ball icon and its count label always, plus the caught
+-- mon icon and level label once a catch is held.
+function T.bug_contest_info_draws_ball_count_and_caught_mon()
+  local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 } } })
+  local text = recordingText()
+  local renderer = StartMenuRenderer.new({
+    cacheFs = iconCache(ICON_MANIFEST),
+    manifest = ICON_MANIFEST,
+    text = text,
+    graphics = lg,
+  })
+  local monIcons = {
+    isPrepared = function(_, iconKey)
+      return iconKey == "icon_caterpie"
+    end,
+    quadFor = function(_, iconKey, frameIndex)
+      return { iconKey = iconKey, frame = frameIndex }
+    end,
+    handleFor = function()
+      return nil
+    end,
+    image = function()
+      return { id = "mon-icons" }
+    end,
+  }
+  renderer:draw({
+    selectedPosition = 0,
+    actions = {},
+    bugContest = {
+      ballIconKey = "icon_sport_ball",
+      countLabel = "x17",
+      heldIconKey = "icon_caterpie",
+      levelLabel = "LV. 12",
+    },
+  }, canonicalPlacement(), recordingItemIcons(), monIcons)
+  Assert.equal(#lg.draws, 3, "chrome plus the ball icon and the caught-mon icon")
+  Assert.deepEqual(
+    { lg.draws[2].quad.iconKey, lg.draws[2].x, lg.draws[2].y },
+    { "icon_sport_ball", 100, 104 },
+    "the sport ball icon"
+  )
+  Assert.deepEqual(
+    { lg.draws[3].quad.iconKey, lg.draws[3].x, lg.draws[3].y },
+    { "icon_caterpie", 104, 136 },
+    "the caught mon icon at its repositioned anchor"
+  )
+  local labels = {}
+  for _, draw in ipairs(text.draws) do
+    labels[draw.text] = draw
+  end
+  Assert.deepEqual({ labels["x17"].x, labels["x17"].y }, { 124, 112 }, "the ball count centers in its window")
+  Assert.deepEqual({ labels["LV. 12"].x, labels["LV. 12"].y }, { 96, 168 }, "the mon level centers in its window")
+  Assert.deepEqual(labels["x17"].palette, ICON_MANIFEST.startMenu.labelPalette, "labels draw through the label palette")
+
+  renderer:draw({
+    selectedPosition = 0,
+    actions = {},
+    bugContest = { ballIconKey = "icon_sport_ball", countLabel = "x20" },
+  }, canonicalPlacement(), recordingItemIcons(), monIcons)
+  Assert.equal(#lg.draws, 5, "without a catch only the ball icon draws beside the chrome")
+  renderer:release()
+end
+
 function T.shortcuts_draw_without_the_menu_surface()
   local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 } } })
   local renderer = StartMenuRenderer.new({
@@ -456,7 +581,8 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
     renderer:draw({
       selectedPosition = 1,
       actions = { { id = "vanilla.pokemon", position = 1, icon = 1 } },
-      runningShoes = { locked = locked, focused = true },
+      runningShoes = { locked = locked },
+      shortcutFocus = { kind = "running_shoes" },
       animationTick = 0,
     }, canonicalPlacement())
     Assert.equal(#lg.primitives, 0, "the cursor path draws no themed primitives")
@@ -474,7 +600,8 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
   renderer:draw({
     selectedPosition = 1,
     actions = { { id = "vanilla.pokemon", position = 1, icon = 1 } },
-    runningShoes = { locked = false, focused = true },
+    runningShoes = { locked = false },
+    shortcutFocus = { kind = "running_shoes" },
     animationTick = 1,
   }, canonicalPlacement())
   local secondCursor = lg.draws[#lg.draws]
@@ -573,7 +700,8 @@ function T.rejects_a_malformed_animation_tick()
     renderer:draw({
       selectedPosition = 0,
       actions = {},
-      runningShoes = { locked = false, focused = true },
+      runningShoes = { locked = false },
+      shortcutFocus = { kind = "running_shoes" },
       animationTick = -1,
     }, canonicalPlacement())
   end, "a negative cursor tick must be rejected")
@@ -581,7 +709,8 @@ function T.rejects_a_malformed_animation_tick()
     renderer:draw({
       selectedPosition = 0,
       actions = {},
-      runningShoes = { locked = false, focused = true },
+      runningShoes = { locked = false },
+      shortcutFocus = { kind = "running_shoes" },
       animationTick = 1.5,
     }, canonicalPlacement())
   end, "a fractional cursor tick must be rejected")

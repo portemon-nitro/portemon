@@ -30,7 +30,7 @@ void host_tests() {
     // PORTEMON_TRY forwards the original error unchanged across
     // Result types (the merged-check error loss this replaces).
     const auto cross_type = [](Result<int> source) -> Result<std::string> {
-        PORTEMON_TRY(number, source);
+        PORTEMON_TRY(number, std::move(source));
         return Result<std::string>::success(std::to_string(number));
     };
     auto forwarded = cross_type(Result<int>::failure(Error{ErrorCode::codec, "inner cause"}));

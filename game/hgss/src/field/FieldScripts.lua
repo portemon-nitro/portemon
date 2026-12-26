@@ -521,6 +521,7 @@ end
 ---@field travel table<string, unknown>|nil the durable travel owner for spawn updates (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field gameStats table<string, unknown>|nil the live game-stats owner behind script score events and the Battle Point statistics (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field battlePoints table<string, unknown>|nil the saved Battle Point wallet behind its script commands and window (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field battleTowerMilestone table<string, unknown>|nil the frontier-records owner behind the Battle Tower record-milestone commands (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field athletePoints table<string, unknown>|nil the saved Athlete Point wallet behind the Pokéathlon commands (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field bank table<string, unknown>|nil the script-owned Mom bank host behind the transfer, savings window and balance queries (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field mailbox table<string, unknown>|nil the canonical mailbox behind the Kenya mailbox scan (absent -> the scan answers the party only)
@@ -547,7 +548,7 @@ end
 ---@field starterBalls table<string, unknown>|nil the Elm starter-ball runtime-prop controller (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field followerInteractionCatalog table<string, unknown> validated generated follower-interaction catalog
 ---@field followerReactionTicks table<string, integer>|nil follower reaction emote kind -> emote action duration (required with the catalog)
----@field clock table<string, unknown> live local clock
+---@field clock table<string, unknown> frozen field clock (script hour and follower situation)
 ---@field fashionCase table<string, unknown> live fashion accessory inventory
 ---@field pcApplications table<string, unknown> the script-owned PC application host
 ---@field pcTerminal table<string, unknown> source PC terminal effects
@@ -1107,6 +1108,7 @@ function FieldScripts.new(opts)
       money = moneyService,
       coins = coinsService,
       battlePoints = battlePointsService,
+      battleTowerMilestone = opts.battleTowerMilestone,
       athletePoints = athletePointsService,
       bank = opts.bank,
       npcServices = npcServices,

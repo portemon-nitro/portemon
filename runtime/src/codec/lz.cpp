@@ -1,6 +1,8 @@
 // Bounded Nintendo LZ10/LZ11 decompression.
 #include "runtime/src/codec/lz.hpp"
 
+#include "runtime/src/codec/endian.hpp"
+
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -9,6 +11,23 @@ namespace portemon::runtime::codec {
 namespace {
 Error lz_error(std::string detail) { return Error{ErrorCode::codec, std::move(detail)}; }
 } // namespace
+
+LzKind lz_kind(std::span<const std::byte> input) noexcept {
+    if (input.size() < 5U) {
+        return LzKind::none;
+    }
+    const std::uint32_t short_size = load_le_u32(input, 1U) & 0xffffffU;
+    if (input[0] == std::byte{0x10}) {
+        return short_size > 0U ? LzKind::lz10 : LzKind::none;
+    }
+    if (input[0] != std::byte{0x11}) {
+        return LzKind::none;
+    }
+    if (short_size > 0U) {
+        return LzKind::lz11;
+    }
+    return input.size() >= 9U && load_le_u32(input, 4U) > 0U ? LzKind::lz11 : LzKind::none;
+}
 
 Result<std::vector<std::byte>> decode_lz10(std::span<const std::byte> input) {
     if (input.size() < 4U || input[0] != std::byte{0x10})
@@ -19,7 +38,12 @@ Result<std::vector<std::byte>> decode_lz10(std::span<const std::byte> input) {
         std::to_integer<std::uint8_t>(input[1]) |
         (static_cast<std::size_t>(std::to_integer<std::uint8_t>(input[2])) << 8U) |
         (static_cast<std::size_t>(std::to_integer<std::uint8_t>(input[3])) << 16U);
-    std::vector<std::byte> output(output_size);
+    auto allocated =
+        allocate_or_error([&output_size] { return std::vector<std::byte>(output_size); },
+                          "could not allocate LZ10 output");
+    if (!allocated)
+        return Result<std::vector<std::byte>>::failure(allocated.error());
+    auto output = std::move(allocated).value();
     std::size_t written = 0;
     std::size_t source = 4U;
     while (written < output_size) {
@@ -89,7 +113,12 @@ Result<std::vector<std::byte>> decode_lz11(std::span<const std::byte> input) {
     if (output_size > static_cast<std::uint64_t>(remaining) * 16384U + 16U)
         return Result<std::vector<std::byte>>::failure(
             lz_error("LZ11 declared output size exceeds the encodable bound"));
-    std::vector<std::byte> output(output_size);
+    auto allocated =
+        allocate_or_error([&output_size] { return std::vector<std::byte>(output_size); },
+                          "could not allocate LZ11 output");
+    if (!allocated)
+        return Result<std::vector<std::byte>>::failure(allocated.error());
+    auto output = std::move(allocated).value();
     std::size_t written = 0;
     while (written < output_size) {
         if (!source_has(source, 1U))

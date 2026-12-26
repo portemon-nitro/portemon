@@ -43,7 +43,20 @@ local CLOSE_RECT = { 152, 184, 194, 254 }
 -- the two entries sit in a three-row-pitch frame at row four.
 local MENU_ITEMS = { "fly", "quit" }
 local MENU_ROW = 4
-local MENU_WIDTH = 4
+
+-- The menu frame width in tiles: the widest entry text at one tile per
+-- character cell, exactly like the setup menu's label-derived width
+-- (the source derives it from the font-rendered text width).
+---@param labels string[]?
+---@return integer
+local function menuWidthTiles(labels)
+  local width = 0
+  for _, label in ipairs(labels or {}) do
+    width = math.max(width, #label)
+  end
+  assert(width > 0, "fly menu labels name their entries")
+  return width
+end
 
 ---@param rect integer[]
 ---@param x number
@@ -197,7 +210,10 @@ end
 -- The source UI tones on the fly card: opening the destination menu,
 -- cancelling, and touching the map. Menu choices settle silently behind
 -- the opening tone, and gated input never reaches these handlers.
-local DECIDE_SOUND = "SEQ_SE_GS_GEARDECIDE"
+local SELECT_SOUND = "SEQ_SE_DP_SELECT"
+-- The source list menu blinks the chosen entry for eight ticks before
+-- the choice returns (touchscreen_list_menu.c animTimer).
+local MENU_SETTLE_TICKS = 8
 local CANCEL_SOUND = "SEQ_SE_GS_GEARCANCEL"
 local MAP_TOUCH_SOUND = "SEQ_SE_GS_GEARMAPTOUCH"
 
@@ -211,7 +227,7 @@ end
 
 function FlyMapController:_openMenu()
   local flypoint = self:_confirmable()
-  if flypoint == nil then
+  if flypoint == nil or self:_keyFor(flypoint) == nil then
     return
   end
   local pointX = self._touch.held and self._touch.x or self._world.cursorX
@@ -220,21 +236,49 @@ function FlyMapController:_openMenu()
     flypoint = flypoint,
     cursor = 0,
     x = (column >= 8 and column <= 15) and 3 or 11,
+    settle = nil,
   }
-  playEffect(self, DECIDE_SOUND)
+  playEffect(self, SELECT_SOUND)
 end
 
 ---@param choice integer zero-based menu entry
 function FlyMapController:_chooseMenu(choice)
-  local menu = self._menu --[[@as table<string, unknown>]]
+  local menu = assert(self._menu, "menu choices read the open menu") --[[@as table<string, unknown>]]
+  if menu.settle ~= nil then
+    return
+  end
+  menu.settle = { choice = choice, ticks = MENU_SETTLE_TICKS }
+end
+
+-- Applies a settled menu choice after its blink: Fly returns the
+-- permitted destination, Quit simply closes the menu.
+---@param choice integer
+---@param flypoint table<string, unknown>
+function FlyMapController:_applyMenuChoice(choice, flypoint)
   self._menu = nil
   if choice ~= 0 then
     return
   end
-  local key = self:_keyFor(menu.flypoint --[[@as table<string, unknown>]])
+  local key = self:_keyFor(flypoint)
   if key ~= nil then
     self._terminal = { kind = "destination", operationId = self._operationId, flypointKey = key }
   end
+end
+
+-- Advances the menu blink one tick; returns true while settling.
+---@return boolean settling
+function FlyMapController:_advanceMenuSettle()
+  local menu = self._menu
+  if menu == nil or menu.settle == nil then
+    return false
+  end
+  local settle = menu.settle --[[@as table<string, unknown>]]
+  settle.ticks = settle.ticks - 1
+  if settle.ticks <= 0 then
+    self:_applyMenuChoice(settle.choice --[[@as integer]], menu.flypoint --[[@as table<string, unknown>]])
+    return false
+  end
+  return true
 end
 
 ---@param event table<string, unknown>
@@ -264,12 +308,14 @@ function FlyMapController:_touchDown()
   local touch = self._touch
   if self._menu ~= nil then
     local menu = self._menu --[[@as table<string, unknown>]]
+    local labels = self._messages ~= nil and { self._messages.menuLabel(0), self._messages.menuLabel(1) } or nil
+    local width = menuWidthTiles(labels)
     for index = 0, #MENU_ITEMS - 1 do
       local rect = {
         (MENU_ROW + 1) * 8 + 24 * index,
         (MENU_ROW + 1) * 8 + 24 * index + 16,
         (menu.x + 1) * 8,
-        (menu.x + 1 + MENU_WIDTH) * 8,
+        (menu.x + 1 + width) * 8,
       }
       if inRect(rect, touch.x, touch.y) then
         self:_chooseMenu(index)
@@ -305,6 +351,10 @@ function FlyMapController:updateFixed(events)
   assert(not self._disposed, "a disposed fly selector steps nothing")
   assert(type(events) == "table", "the fly selector steps an event list")
   if self._terminal ~= nil then
+    return
+  end
+  if self:_advanceMenuSettle() then
+    self._world:tick()
     return
   end
   local world = self._world
@@ -347,6 +397,7 @@ function FlyMapController:updateFixed(events)
         local menu = self._menu --[[@as table<string, unknown>]]
         if direction == "up" or direction == "down" then
           menu.cursor = (menu.cursor + (direction == "down" and 1 or #MENU_ITEMS - 1)) % #MENU_ITEMS
+          playEffect(self, SELECT_SOUND)
         end
       else
         up = up or direction == "up"
@@ -523,7 +574,9 @@ function FlyMapController:status()
     panel = self:_panel(),
     prompt = prompt,
     closeLabel = closeLabel,
-    menu = menu ~= nil and { x = menu.x, cursor = menu.cursor, width = MENU_WIDTH, labels = menuLabels } or nil,
+    menu = menu ~= nil
+        and { x = menu.x, cursor = menu.cursor, width = menuWidthTiles(menuLabels), labels = menuLabels }
+      or nil,
     closePressed = false,
   }
   local Renderer = require("libs.hgss.src.presentation.PokegearFlyMapRenderer")

@@ -484,7 +484,6 @@ Result<PreparedArtifact> execute_audio_summary(const AudioSummaryOperation&,
         [](const auto& dependency) { return dependency.job.family == "audio-catalog"; });
     if (catalog_dependency == context.dependency_artifacts.end() ||
         catalog_dependency->outputs.size() != 1U ||
-        catalog_dependency->outputs.front().path != "data/generated/audio/index.lua" ||
         !validate_output(catalog_dependency->outputs.front()))
         return Result<PreparedArtifact>::failure(
             invalid("audio-summary catalog output is incomplete"));
@@ -503,22 +502,18 @@ Result<PreparedArtifact> execute_audio_summary(const AudioSummaryOperation&,
                     invalid("audio-summary bank output is corrupt"));
             output_paths.push_back(output.path);
         }
-        const auto bank_path = "data/generated/audio/banks/" + zero_padded(bank_id, 4U) + ".lua";
-        if (!bank_paths.contains(bank_path))
-            return Result<PreparedArtifact>::failure(
-                invalid("audio-summary bank asset is missing"));
-        std::vector<std::uint32_t> sequence_ids;
+        // Output paths are owned by the recipes that declared these
+        // dependencies, so the summary cannot require particular
+        // directory or naming conventions. It does require the
+        // bank artifact to publish at least the bank file plus one
+        // file per sequence the inventory assigns to this bank.
+        std::set<std::uint32_t> bank_sequence_ids;
         for (const SourceAudioSequence& sequence : inventory->audio_sequences)
-            if (sequence.bank_id == bank_id &&
-                (sequence_ids.empty() || sequence_ids.back() != sequence.sequence_id))
-                sequence_ids.push_back(sequence.sequence_id);
-        for (const std::uint32_t sequence_id : sequence_ids) {
-            const auto sequence_path =
-                "data/generated/audio/sequences/" + zero_padded(sequence_id, 4U) + ".lua";
-            if (!bank_paths.contains(sequence_path))
-                return Result<PreparedArtifact>::failure(
-                    invalid("audio-summary sequence asset is missing"));
-        }
+            if (sequence.bank_id == bank_id)
+                bank_sequence_ids.insert(sequence.sequence_id);
+        if (dependency.outputs.size() < bank_sequence_ids.size() + 1U)
+            return Result<PreparedArtifact>::failure(
+                invalid("audio-summary sequence asset is missing"));
     }
     if (context.depends.size() != expected_dependencies.size())
         return Result<PreparedArtifact>::failure(

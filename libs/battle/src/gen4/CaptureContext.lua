@@ -48,9 +48,9 @@ local KNOWN_BALLS = {
   CHERISH_BALL = true,
 }
 
---- Balls that land without staging odds or spending draws.
+--- Balls that land without staging odds or spending draws. The Master Ball
+--- is not one: retail runs its shake checks before forcing the catch.
 local GUARANTEED_BALLS = {
-  MASTER_BALL = true,
   PARK_BALL = true,
 }
 

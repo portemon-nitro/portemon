@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string_view>
 
 namespace portemon::runtime::producer::messages {
@@ -341,44 +342,44 @@ Result<std::string> render_text(const Message& message,
     return "unsupported_control";
 }
 
-[[nodiscard]] std::string control_name(std::uint16_t control) {
+[[nodiscard]] std::optional<std::string> control_name(std::uint16_t control) {
     if (is_strvar_family(control)) {
         const std::uint16_t family = static_cast<std::uint16_t>(control & 0xff00U);
         if (family == 0x0100U)
-            return "STRVAR_1";
+            return std::string{"STRVAR_1"};
         if (family == 0x0300U)
-            return "STRVAR_3";
+            return std::string{"STRVAR_3"};
         if (family == 0x0400U)
-            return "STRVAR_4";
-        return "STRVAR_34";
+            return std::string{"STRVAR_4"};
+        return std::string{"STRVAR_34"};
     }
     switch (control) {
     case 0x0200U:
-        return "YESNO";
+        return std::string{"YESNO"};
     case 0x0201U:
-        return "PAUSE";
+        return std::string{"PAUSE"};
     case 0x0202U:
-        return "WAIT";
+        return std::string{"WAIT"};
     case 0x0203U:
-        return "CURSOR_X";
+        return std::string{"CURSOR_X"};
     case 0x0204U:
-        return "CURSOR_Y";
+        return std::string{"CURSOR_Y"};
     case 0x0205U:
-        return "ALN_CENTER";
+        return std::string{"ALN_CENTER"};
     case 0x0206U:
-        return "ALN_RIGHT";
+        return std::string{"ALN_RIGHT"};
     case 0x0207U:
-        return "UNK_207";
+        return std::string{"UNK_207"};
     case 0x0208U:
-        return "UNK_208";
+        return std::string{"UNK_208"};
     case 0xff00U:
-        return "COLOR";
+        return std::string{"COLOR"};
     case 0xff01U:
-        return "SIZE";
+        return std::string{"SIZE"};
     case 0xff02U:
-        return "UNK_FF02";
+        return std::string{"UNK_FF02"};
     default:
-        return "";
+        return std::nullopt;
     }
 }
 
@@ -420,11 +421,13 @@ tokenize_words_internal(const std::vector<std::uint16_t>& units,
             arg_values.reserve(args.size());
             for (std::uint16_t arg : args)
                 arg_values.push_back(token_number(arg));
-            tokens.push_back(token_record({{"kind", token_text(control_kind(control))},
-                                           {"control", token_number(control)},
-                                           {"name", token_text(control_name(control))},
-                                           {"args", token_array(std::move(arg_values))},
-                                           {"raw", raw_of(control_raw)}}));
+            std::vector<std::pair<std::string, LiteralValue>> fields{
+                {"kind", token_text(control_kind(control))}, {"control", token_number(control)}};
+            if (const auto name = control_name(control))
+                fields.emplace_back("name", token_text(*name));
+            fields.emplace_back("args", token_array(std::move(arg_values)));
+            fields.emplace_back("raw", raw_of(control_raw));
+            tokens.push_back(token_record(std::move(fields)));
             index += 3U + argument_count;
             if ((control == 0x0207U || control == 0x0208U) && index < units.size() &&
                 units[index] == 0xe000U)

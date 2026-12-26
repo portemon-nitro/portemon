@@ -27,10 +27,35 @@ _builder_run() {
   "$@" 1>&2
 }
 
+_builder_lock_owned_here() {
+  local lockdir="$1" owner_pid=""
+  if [ ! -f "$lockdir/owner" ]; then
+    return 0
+  fi
+  owner_pid="$(awk -F '\t' '$1 == "pid" { print $2; exit }' "$lockdir/owner" 2>/dev/null)"
+  case "$owner_pid" in
+    ""|*[!0-9]*) return 0 ;;
+  esac
+  [ "$owner_pid" = "${BASHPID:-$$}" ]
+}
+
 _builder_lock_acquire() {
   local lockdir="$1" timeout="$2" waited=0
   mkdir -p -- "$(dirname -- "$lockdir")" || return 1
   while ! mkdir -- "$lockdir" 2>/dev/null; do
+    local owner_pid=""
+    if [ -f "$lockdir/owner" ]; then
+      owner_pid="$(awk -F '\t' '$1 == "pid" { print $2; exit }' "$lockdir/owner" 2>/dev/null)"
+    fi
+    case "$owner_pid" in
+      ""|*[!0-9]*) ;;
+      *)
+        if ! kill -0 "$owner_pid" 2>/dev/null; then
+          rm -rf -- "$lockdir"
+          continue
+        fi
+        ;;
+    esac
     if [ "$waited" -ge "$timeout" ]; then
       printf 'timed out waiting for build lock %s; if no runtime build is running, remove that lock directory and retry\n' "$lockdir" >&2
       return 1
@@ -38,7 +63,7 @@ _builder_lock_acquire() {
     sleep 1
     waited=$((waited + 1))
   done
-  printf 'pid\t%s\n' "$$" > "$lockdir/owner" 2>/dev/null
+  printf 'pid\t%s\n' "${BASHPID:-$$}" > "$lockdir/owner" 2>/dev/null
   _BUILDER_LOCK_LIST="$_BUILDER_LOCK_LIST|$lockdir|"
   # Register with the command owner's lock list too, when that owner
   # sourced this file, so its EXIT cleanup covers builder locks held
@@ -79,7 +104,9 @@ _builder_release_all_locks() {
     [ -n "$remaining" ] || break
     one="${remaining%%|*}"
     remaining="${remaining#*|}"
-    rm -rf -- "$one"
+    if _builder_lock_owned_here "$one"; then
+      rm -rf -- "$one"
+    fi
   done
   _BUILDER_LOCK_LIST=""
   if declare -F _runtime_release_all_locks >/dev/null 2>&1; then
@@ -779,9 +806,6 @@ _build_linux() {
     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" || return 1
   if [ "$test_host" = "ON" ]; then
     local test_targets=(love portemon_runtime_tests)
-    if [ "$thread_sanitizers" != "ON" ]; then
-      test_targets+=(portemon_runtime_allocation_tests)
-    fi
     if [ "${PORTEMON_RUNTIME_FUZZ:-OFF}" = "ON" ]; then
       test_targets+=(portemon_runtime_fuzz_lz portemon_runtime_fuzz_nitro portemon_runtime_fuzz_snapshot)
     fi

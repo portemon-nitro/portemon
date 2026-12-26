@@ -1,5 +1,6 @@
 // Checked trainer-catalog normalization for the closed hgss.trainers operation.
 #include "runtime/src/producer/battle/trainers.hpp"
+#include "runtime/src/producer/operation/schema_ids.hpp"
 
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/reader.hpp"
@@ -453,7 +454,7 @@ Result<LiteralValue> assemble_catalog(const TrainersOperation& operation,
     }
 
     return Result<LiteralValue>::success(
-        literal_record({{"schema", literal_string("g4-trainer-catalog-v3")},
+        literal_record({{"schema", literal_string(std::string(schema_ids::trainer_catalog_schema))},
                         {"version", literal_record({{"id", literal_string(operation.version_id)}})},
                         {"trainers", literal_indexed(std::move(trainers))},
                         {"nativeMovementByType", literal_record(std::move(movement_rows))},

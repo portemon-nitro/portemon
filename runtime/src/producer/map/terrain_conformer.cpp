@@ -229,18 +229,45 @@ Result<std::monostate> conform_terrain_boundaries(std::span<nitro::gx::Geometry*
                 candidate_source.try_emplace(point, static_cast<std::uint32_t>(batch_index));
         }
 
+        // Candidates sorted by x: an edge can only split at points inside
+        // its x bounds, so binary-search that window instead of testing
+        // every candidate. Events are sorted afterwards, so the result
+        // is identical to the exhaustive scan.
+        struct Candidate final {
+            double x;
+            std::uint32_t point;
+            std::uint32_t batch;
+        };
+        std::vector<Candidate> candidates;
+        candidates.reserve(candidate_source.size());
+        for (const auto& [point, candidate_batch] : candidate_source)
+            candidates.push_back(Candidate{positions[point][0], point, candidate_batch});
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const Candidate& a, const Candidate& b) { return a.x < b.x; });
+
         std::vector<SplitEvent> events;
         for (std::size_t batch_index = 0; batch_index < batches.size(); ++batch_index) {
             for (const auto& [pair, edge] : analyses[batch_index].edges) {
-                for (const auto& [point, candidate_batch] : candidate_source) {
+                const double min_x =
+                    std::min(positions[pair.first][0], positions[pair.second][0]) - tolerance;
+                const double max_x =
+                    std::max(positions[pair.first][0], positions[pair.second][0]) + tolerance;
+                const auto first =
+                    std::lower_bound(candidates.begin(), candidates.end(), min_x,
+                                     [](const Candidate& c, double value) { return c.x < value; });
+                const auto last =
+                    std::upper_bound(candidates.begin(), candidates.end(), max_x,
+                                     [](double value, const Candidate& c) { return value < c.x; });
+                for (auto it = first; it != last; ++it) {
+                    const std::uint32_t point = it->point;
                     if (!may_lie_inside_edge_bounds(positions, pair.first, pair.second, point))
                         continue;
                     const auto t = split_param(positions, pair.first, pair.second, point);
                     if (!t)
                         continue;
-                    events.push_back(SplitEvent{static_cast<std::uint32_t>(batch_index),
-                                                candidate_batch, pair.first, pair.second, edge.ia,
-                                                edge.ib, point, *t});
+                    events.push_back(SplitEvent{static_cast<std::uint32_t>(batch_index), it->batch,
+                                                pair.first, pair.second, edge.ia, edge.ib, point,
+                                                *t});
                 }
             }
         }

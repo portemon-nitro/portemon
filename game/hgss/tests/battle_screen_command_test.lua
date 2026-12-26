@@ -3274,6 +3274,9 @@ function T.native_health_box_icons_follow_side_and_encounter_visibility()
 
   local trainerFoeTiles = sourceTiles("hud:enemy", "trainer")
   Assert.isFalse(trainerFoeTiles[187], "trainer battles suppress the native caught marker")
+
+  local contestFoeTiles = sourceTiles("hud:enemy", "bug-contest")
+  Assert.isTrue(contestFoeTiles[187], "contest battles display the native caught marker")
   for _, tile in ipairs({ 181, 182, 183, 190, 191, 202, 203 }) do
     Assert.isTrue(trainerFoeTiles[tile], "trainer enemy keeps visible status/gender tile " .. tostring(tile))
   end
@@ -3344,6 +3347,64 @@ function T.native_cursor_uses_corner_flips_and_animated_translation()
       "corner " .. corner .. " receives its vertical animation offset"
     )
   end
+end
+
+-- The learn-move give-up question answers through the same held Yes/No
+-- offer as Shift and use-next: the keypad cursor must frame the focused
+-- answer cell in confirm mode too, tracking d-pad toggles between them.
+function T.confirm_prompt_keypad_cursor_frames_the_focused_answer()
+  local cursor = {
+    cells = {},
+    animations = {},
+  }
+  local flips = { { false, false }, { true, false }, { false, true }, { true, true } }
+  for corner = 1, 4 do
+    cursor.cells[corner] = {
+      objs = {
+        {
+          x = -8,
+          y = -8,
+          tile = corner - 1,
+          width = 16,
+          height = 16,
+          flipH = flips[corner][1],
+          flipV = flips[corner][2],
+        },
+      },
+    }
+    cursor.animations[corner] = {
+      playMode = "forward_loop",
+      frames = {
+        { cell = corner - 1, duration = 6, x = 0, y = 0 },
+        { cell = corner - 1, duration = 6, x = (corner % 2 == 1 and -1 or 1), y = (corner <= 2 and -1 or 1) },
+      },
+    }
+  end
+  local focused = {}
+  for _, selection in ipairs({ "yes", "no" }) do
+    local draws = drawsOf(
+      drawNativePane(
+        "interaction",
+        nativeView({
+          mode = "confirm",
+          selection = selection,
+          twoOption = { top = "Yes", bottom = "No" },
+          cursor = cursor,
+          cursorVisible = true,
+          cursorTick = 0,
+        }),
+        "two-option",
+        {}
+      ).graphics,
+      "cursor"
+    )
+    Assert.isTrue(#draws > 0, "the confirm prompt frames the focused " .. selection .. " answer")
+    focused[selection] = draws[1]
+  end
+  Assert.isTrue(
+    focused.yes.y > focused.no.y or focused.yes.y < focused.no.y,
+    "toggling the answer moves the cursor frame to the other cell"
+  )
 end
 
 function T.active_player_and_health_box_bob_in_opposite_phases()
@@ -5179,6 +5240,7 @@ function T.doubled_enemy_caught_markers_follow_wild_and_trainer_visibility()
   end
   Assert.isTrue(hasCaughtMark(wild), "double wild foes display the native caught marker")
   Assert.isFalse(hasCaughtMark(trainer), "double trainer foes suppress the native caught marker")
+  Assert.isTrue(hasCaughtMark(drawnFor("bug-contest")), "contest foes display the native caught marker")
 end
 
 -- Multi-actor decisions name the acting battler above the interaction

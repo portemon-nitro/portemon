@@ -15,6 +15,16 @@ namespace {
 
 Error terminal(const char* message) { return Error{ErrorCode::terminal, message}; }
 
+Error cancelled_error(const char* message) { return Error{ErrorCode::cancelled, message}; }
+
+[[noreturn]] void executor_fatal(const char* message) noexcept {
+    std::fputs("portemon: job executor shutdown on its own thread: ", stderr);
+    std::fputs(message, stderr);
+    std::fputc('\n', stderr);
+    std::fflush(stderr);
+    std::abort();
+}
+
 const InputValue* asset_ref_field(const InputValue& value, std::string_view name) {
     if (!value.is_table())
         return nullptr;
@@ -244,20 +254,19 @@ Result<std::monostate> JobExecutor::submit(JobRef job, std::shared_ptr<const Ope
                                            Completion completion, OperationSelector selector,
                                            std::shared_ptr<const std::string> producer_fingerprint,
                                            std::shared_ptr<const std::string> version_id,
-                                           std::optional<BundleFinalize> finalize) {
+                                           std::optional<BundleFinalize> finalize,
+                                           std::shared_ptr<const std::atomic<bool>> cancelled) {
     if (operation == nullptr)
         return Result<std::monostate>::failure(
             Error{ErrorCode::invalid_input, "production job has no operation"});
     std::lock_guard lock(mutex_);
     if (!accepting_)
         return Result<std::monostate>::failure(Error{ErrorCode::closed, "job executor is closed"});
-    if (tasks_.size() >= queue_capacity_)
-        return Result<std::monostate>::failure(
-            Error{ErrorCode::out_of_range, "job executor queue is full"});
     tasks_.push_back(JobTask{std::move(job), std::move(operation), std::move(selector),
                              std::move(depends), std::move(source), std::move(dependency_artifacts),
                              std::move(accounting), std::move(producer_fingerprint),
-                             std::move(version_id), std::move(finalize), std::move(completion)});
+                             std::move(version_id), std::move(finalize), std::move(completion),
+                             std::move(cancelled)});
     work_ready_.notify_one();
     return Result<std::monostate>::success();
 }
@@ -373,39 +382,60 @@ Result<std::monostate> JobExecutor::post(std::function<void()> task) {
 }
 
 void JobExecutor::shutdown() noexcept {
-    {
-        std::lock_guard lock(mutex_);
-        accepting_ = false;
-        stop_workers_ = true;
-    }
-    work_ready_.notify_all();
-    const auto join_quietly = [](std::thread& thread) {
+    const auto join_or_fatal = [](std::thread& thread, const char* role) {
         if (!thread.joinable())
             return;
-        if (thread.get_id() == std::this_thread::get_id()) {
-            // shutdown() reached from this thread itself (the last
-            // executor reference dropped on a worker/coordinator):
-            // joining would throw inside noexcept. Detach so the
-            // thread object can be destroyed; see the report for
-            // the residual lifetime risk of the detached thread.
-            thread.detach();
-            return;
-        }
+        if (thread.get_id() == std::this_thread::get_id())
+            // Detaching would leave a thread using this executor's
+            // members after destruction. Production joins from the
+            // main thread first; reaching this is a fatal misuse.
+            executor_fatal(role);
         try {
             thread.join();
-        } catch (...) {
-            if (thread.joinable())
-                thread.detach();
+        } catch (const std::exception& error) {
+            executor_fatal(error.what());
         }
     };
+    std::deque<Task> queued;
+    {
+        std::lock_guard lock(mutex_);
+        if (!accepting_ && stop_workers_) {
+            // shutdown already ran (destructor after explicit call).
+            queued.clear();
+        } else {
+            accepting_ = false;
+            stop_workers_ = true;
+            queued.swap(tasks_);
+        }
+    }
+    work_ready_.notify_all();
     for (std::thread& worker : workers_)
-        join_quietly(worker);
+        join_or_fatal(worker, "worker thread cannot be joined from itself");
+    // Queued work settles cancelled instead of running: workers are
+    // gone, so completions are invoked directly from here, exactly
+    // once per task.
+    for (Task& task : queued) {
+        if (auto* job = std::get_if<JobTask>(&task)) {
+            if (job->completion)
+                job->completion(std::move(job->job),
+                                Result<PreparedArtifact>::failure(
+                                    cancelled_error("job executor is shut down")));
+        } else if (auto* admission = std::get_if<SourceAdmissionTask>(&task)) {
+            publish_finished(SourceAdmissionFinished{
+                std::move(admission->state), Result<rom::VerifiedCartridge>::failure(
+                                                 cancelled_error("job executor is shut down"))});
+        } else if (auto* inspection = std::get_if<SourceInspectionTask>(&task)) {
+            publish_finished(SourceInspectionFinished{
+                std::move(inspection->state), Result<rom::SourceInspectionResult>::failure(
+                                                  cancelled_error("job executor is shut down"))});
+        }
+    }
     {
         std::lock_guard lock(mutex_);
         stop_coordinator_ = true;
     }
     completion_ready_.notify_all();
-    join_quietly(coordinator_);
+    join_or_fatal(coordinator_, "coordinator thread cannot be joined from itself");
     workers_.clear();
 }
 
@@ -440,6 +470,8 @@ void JobExecutor::worker_loop() noexcept {
                     std::move(source_task->zip_entry), source_task->accounting);
             } catch (const std::bad_alloc&) {
                 allocation_fatal();
+            } catch (const std::exception& error) {
+                outcome = Result<rom::VerifiedCartridge>::failure(terminal(error.what()));
             } catch (...) {
                 outcome = Result<rom::VerifiedCartridge>::failure(
                     terminal("source admission threw an exception"));
@@ -458,6 +490,8 @@ void JobExecutor::worker_loop() noexcept {
                                               inspection_task->accounting);
             } catch (const std::bad_alloc&) {
                 allocation_fatal();
+            } catch (const std::exception& error) {
+                outcome = Result<rom::SourceInspectionResult>::failure(terminal(error.what()));
             } catch (...) {
                 outcome = Result<rom::SourceInspectionResult>::failure(
                     terminal("source inspection threw an exception"));
@@ -469,6 +503,13 @@ void JobExecutor::worker_loop() noexcept {
             continue;
         }
         JobTask job_task = std::move(std::get<JobTask>(task));
+        if (job_task.cancelled != nullptr && job_task.cancelled->load(std::memory_order_acquire)) {
+            publish_finished(JobFinished{std::move(job_task.job),
+                                         Result<PreparedArtifact>::failure(cancelled_error(
+                                             "production job was cancelled before it started")),
+                                         std::move(job_task.completion)});
+            continue;
+        }
         std::optional<Result<PreparedArtifact>> outcome;
         try {
             outcome = execute_operation(
@@ -482,6 +523,8 @@ void JobExecutor::worker_loop() noexcept {
                 job_task.finalize.has_value() ? &job_task.finalize.value() : nullptr);
         } catch (const std::bad_alloc&) {
             allocation_fatal();
+        } catch (const std::exception& error) {
+            outcome = Result<PreparedArtifact>::failure(terminal(error.what()));
         } catch (...) {
             outcome =
                 Result<PreparedArtifact>::failure(terminal("production job threw an exception"));
@@ -526,6 +569,8 @@ void JobExecutor::coordinator_loop() noexcept {
                         task();
                     } catch (const std::bad_alloc&) {
                         allocation_fatal();
+                    } catch (const std::exception& error) {
+                        executor_fatal(error.what());
                     } catch (...) {
                         // Coordinator tasks must report failure through their owning state.
                     }
@@ -546,10 +591,14 @@ void JobExecutor::coordinator_loop() noexcept {
                                                 std::move(finished.result));
                         } catch (const std::bad_alloc&) {
                             allocation_fatal();
+                        } catch (const std::exception& error) {
+                            // The callback owns failure latching; an
+                            // escaping exception here is a programming
+                            // error, and losing the completion would
+                            // strand its ticket. End the process.
+                            executor_fatal(error.what());
                         } catch (...) {
-                            // The owning session latches its terminal
-                            // error from the completion callback; the
-                            // coordinator never unwinds into workers.
+                            executor_fatal("completion callback threw an exception");
                         }
                     } else if constexpr (std::is_same_v<T, SourceAdmissionFinished>) {
                         std::function<void(storage::ImmutableBuffer)> encode_icon;

@@ -2,10 +2,12 @@
 #include "runtime/src/nitro/g2d.hpp"
 
 #include "runtime/src/codec/reader.hpp"
+#include "runtime/src/nitro/gx/gx.hpp"
 
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -22,11 +24,6 @@ std::string reverse_magic(std::span<const std::byte> bytes, std::size_t offset) 
             static_cast<char>(std::to_integer<unsigned char>(bytes[offset + 3U - index])));
     return magic;
 }
-
-struct Block final {
-    std::size_t offset;
-    std::size_t size;
-};
 
 Result<NcgrCharacter> malformed(std::string context) {
     return Result<NcgrCharacter>::failure(invalid(std::move(context)));
@@ -48,7 +45,67 @@ Result<NanrBank> malformed_animation(std::string context) {
     return Result<NanrBank>::failure(invalid(std::move(context)));
 }
 
+// Shared container walk for the strict (blocks-fill-the-file) form.
+// The retail-tail form additionally accepts a declared size sixteen
+// bytes past the complete blocks with the last block wholly missing.
+Result<std::span<const std::byte>> find_block_impl(std::span<const std::byte> bytes,
+                                                   std::string_view file_magic,
+                                                   std::string_view block_magic, bool retail_tail,
+                                                   std::string_view label) {
+    const codec::Reader reader(bytes);
+    const auto magic = reader.ascii(0, 4);
+    const auto bom = reader.u16le(4);
+    const auto file_size = reader.u32le(8);
+    const auto header_size = reader.u16le(12);
+    const auto block_count = reader.u16le(14);
+    const bool tail = retail_tail && file_size && file_size.value() == bytes.size() + 16U;
+    const auto fail = [&](std::string_view what) {
+        return Result<std::span<const std::byte>>::failure(
+            invalid(std::string(label) + " " + std::string(what)));
+    };
+    if (!magic || magic.value() != file_magic || !bom || bom.value() != 0xfeffU || !file_size ||
+        (file_size.value() != bytes.size() && !tail) || !header_size || header_size.value() < 16U ||
+        header_size.value() > bytes.size() || !block_count)
+        return fail("header is malformed");
+    std::size_t offset = header_size.value();
+    std::size_t parsed = 0;
+    std::optional<std::span<const std::byte>> found;
+    for (std::size_t index = 0; index < block_count.value(); ++index) {
+        if (offset > bytes.size() || bytes.size() - offset < 8U) {
+            if (tail)
+                break;
+            return fail("block header is truncated at offset " + std::to_string(offset));
+        }
+        ++parsed;
+        const std::string block_magic_found = reverse_magic(bytes, offset);
+        const auto size = reader.u32le(offset + 4U);
+        if (!size || size.value() < 8U || size.value() > bytes.size() - offset)
+            return fail("block is out of bounds at offset " + std::to_string(offset));
+        if (block_magic_found == block_magic) {
+            if (found)
+                return fail("block is duplicated at offset " + std::to_string(offset));
+            found = bytes.subspan(offset + 8U, size.value() - 8U);
+        }
+        offset += size.value();
+    }
+    if (tail) {
+        if (parsed >= block_count.value())
+            return fail("header is malformed");
+    } else if (offset != bytes.size()) {
+        return fail("blocks do not fill the file");
+    }
+    if (!found)
+        return fail(std::string(block_magic) + " block is missing");
+    return Result<std::span<const std::byte>>::success(*found);
+}
+
 } // namespace
+
+Result<std::span<const std::byte>> find_block(std::span<const std::byte> bytes,
+                                              std::string_view file_magic,
+                                              std::string_view block_magic) {
+    return find_block_impl(bytes, file_magic, block_magic, false, std::string(file_magic));
+}
 
 Result<NcgrCharacter> decode_ncgr(std::span<const std::byte> bytes) {
     const codec::Reader reader(bytes);
@@ -59,41 +116,17 @@ Result<NcgrCharacter> decode_ncgr(std::span<const std::byte> bytes) {
     const auto block_count = reader.u16le(14);
     // Retail background CHAR envelopes declare exactly sixteen bytes past
     // the complete blocks (one wholly-missing trailing block); every
-    // other overshoot stays rejected, mirroring the retired decoder's
-    // retail-tail option.
+    // other overshoot stays rejected.
     const bool retail_tail = file_size && file_size.value() == bytes.size() + 16U;
     if (!magic || magic.value() != "RGCN" || !bom || bom.value() != 0xfeffU || !file_size ||
         (file_size.value() != bytes.size() && !retail_tail) || !header_size ||
         header_size.value() < 16U || header_size.value() > bytes.size() || !block_count)
         return malformed("NCGR header is malformed");
 
-    std::map<std::string, Block> blocks;
-    std::size_t offset = header_size.value();
-    std::size_t parsed = 0;
-    for (std::size_t index = 0; index < block_count.value(); ++index) {
-        if (offset > bytes.size() || bytes.size() - offset < 8U) {
-            if (retail_tail)
-                break;
-            return malformed("NCGR block header is truncated");
-        }
-        ++parsed;
-        const std::string block_magic = reverse_magic(bytes, offset);
-        const auto size = reader.u32le(offset + 4U);
-        if (!size || size.value() < 8U || size.value() > bytes.size() - offset ||
-            !blocks.emplace(block_magic, Block{offset + 8U, size.value() - 8U}).second)
-            return malformed("NCGR block is duplicated or out of bounds");
-        offset += size.value();
-    }
-    if (retail_tail) {
-        if (parsed >= block_count.value())
-            return malformed("NCGR header is malformed");
-    } else if (offset != bytes.size()) {
-        return malformed("NCGR blocks do not fill the file");
-    }
-    const auto found = blocks.find("CHAR");
-    if (found == blocks.end())
-        return malformed("NCGR character block is missing");
-    const auto character = bytes.subspan(found->second.offset, found->second.size);
+    auto block_found = find_block_impl(bytes, "RGCN", "CHAR", true, "NCGR");
+    if (!block_found)
+        return malformed(block_found.error().context);
+    const auto character = block_found.value();
     const codec::Reader character_reader(character);
     const auto depth = character_reader.u32le(4U);
     const auto tile_byte_count = character_reader.u32le(16U);
@@ -205,11 +238,8 @@ Result<NclrPalette> decode_nclr(std::span<const std::byte> bytes) {
         if (!word)
             return malformed_palette("NCLR color word is truncated");
         palette.color_words.push_back(word.value());
-        const std::uint32_t red = word.value() & 0x1fU;
-        const std::uint32_t green = (word.value() >> 5U) & 0x1fU;
-        const std::uint32_t blue = (word.value() >> 10U) & 0x1fU;
-        palette.colors.push_back(RgbColor{(red * 255U + 15U) / 31U, (green * 255U + 15U) / 31U,
-                                          (blue * 255U + 15U) / 31U});
+        const auto rgb = nitro::gx::rgb555_to_rgb888(word.value());
+        palette.colors.push_back(RgbColor{rgb[0], rgb[1], rgb[2]});
     }
     return Result<NclrPalette>::success(std::move(palette));
 }
@@ -226,29 +256,16 @@ Result<NscrScreen> decode_nscr(std::span<const std::byte> bytes) {
         header_size.value() > bytes.size() || !block_count)
         return malformed_screen("NSCR header is malformed");
 
-    std::map<std::string, Block> blocks;
-    std::size_t offset = header_size.value();
-    for (std::size_t index = 0; index < block_count.value(); ++index) {
-        if (offset > bytes.size() || bytes.size() - offset < 8U)
-            return malformed_screen("NSCR block header is truncated");
-        const std::string block_magic = reverse_magic(bytes, offset);
-        const auto block_size = reader.u32le(offset + 4U);
-        if (!block_size || block_size.value() < 8U || block_size.value() > bytes.size() - offset ||
-            !blocks.emplace(block_magic, Block{offset + 8U, block_size.value() - 8U}).second)
-            return malformed_screen("NSCR block is duplicated or out of bounds");
-        offset += block_size.value();
-    }
-    if (offset != bytes.size())
-        return malformed_screen("NSCR blocks do not fill the file");
-    const auto found = blocks.find("SCRN");
-    if (found == blocks.end())
-        return malformed_screen("NSCR screen block is missing");
-    const std::size_t payload = found->second.offset;
+    auto block_found = find_block_impl(bytes, "RCSN", "SCRN", false, "NSCR");
+    if (!block_found)
+        return malformed_screen(block_found.error().context);
+    const std::size_t payload = static_cast<std::size_t>(block_found.value().data() - bytes.data());
+    const std::size_t payload_size = block_found.value().size();
     const auto width = reader.u16le(payload);
     const auto height = reader.u16le(payload + 2U);
     const auto color_mode = reader.u32le(payload + 4U);
     const auto data_size = reader.u32le(payload + 8U);
-    if (found->second.size < 12U || !width || !height || !color_mode || !data_size ||
+    if (payload_size < 12U || !width || !height || !color_mode || !data_size ||
         width.value() == 0U || height.value() == 0U || width.value() % 8U != 0U ||
         height.value() % 8U != 0U)
         return malformed_screen("NSCR dimensions or header are invalid");
@@ -256,7 +273,7 @@ Result<NscrScreen> decode_nscr(std::span<const std::byte> bytes) {
     const std::size_t rows = height.value() / 8U;
     const std::size_t entry_count = columns * rows;
     if (entry_count > std::numeric_limits<std::size_t>::max() / 2U ||
-        data_size.value() != entry_count * 2U || data_size.value() > found->second.size - 12U)
+        data_size.value() != entry_count * 2U || data_size.value() > payload_size - 12U)
         return malformed_screen("NSCR entry data size is invalid");
 
     NscrScreen screen{width.value(), height.value(), {}};
@@ -312,25 +329,11 @@ Result<NcerBank> decode_ncer(std::span<const std::byte> bytes) {
         header_size.value() > bytes.size() || !block_count)
         return malformed_cell("NCER header is malformed");
 
-    std::map<std::string, Block> blocks;
-    std::size_t offset = header_size.value();
-    for (std::size_t index = 0; index < block_count.value(); ++index) {
-        if (offset > bytes.size() || bytes.size() - offset < 8U)
-            return malformed_cell("NCER block header is truncated");
-        const std::string block_magic = reverse_magic(bytes, offset);
-        const auto block_size = reader.u32le(offset + 4U);
-        if (!block_size || block_size.value() < 8U || block_size.value() > bytes.size() - offset ||
-            !blocks.emplace(block_magic, Block{offset + 8U, block_size.value() - 8U}).second)
-            return malformed_cell("NCER block is duplicated or out of bounds");
-        offset += block_size.value();
-    }
-    if (offset != bytes.size())
-        return malformed_cell("NCER blocks do not fill the file");
-    const auto found = blocks.find("CEBK");
-    if (found == blocks.end())
-        return malformed_cell("NCER cell block is missing");
-    const std::size_t payload = found->second.offset;
-    const std::size_t chunk_size = found->second.size;
+    auto block_found = find_block_impl(bytes, "RECN", "CEBK", false, "NCER");
+    if (!block_found)
+        return malformed_cell(block_found.error().context);
+    const std::size_t payload = static_cast<std::size_t>(block_found.value().data() - bytes.data());
+    const std::size_t chunk_size = block_found.value().size();
     if (chunk_size < 0x20U)
         return malformed_cell("NCER cell block is shorter than its header");
     const auto cell_count = reader.u16le(payload);
@@ -347,6 +350,8 @@ Result<NcerBank> decode_ncer(std::span<const std::byte> bytes) {
                                           static_cast<std::size_t>(cell_count.value()) * stride;
     NcerBank bank;
     bank.cells.reserve(cell_count.value());
+    std::uint64_t total_objects = 0;
+    constexpr std::uint64_t max_total_objects = 1U << 18U;
     constexpr std::uint32_t dimensions[3][4][2] = {
         {{8, 8}, {16, 16}, {32, 32}, {64, 64}},
         {{16, 8}, {32, 8}, {32, 16}, {64, 32}},
@@ -359,7 +364,12 @@ Result<NcerBank> decode_ncer(std::span<const std::byte> bytes) {
         if (!object_count || !object_offset || attributes_offset > chunk_size ||
             object_offset.value() > chunk_size - attributes_offset ||
             object_count.value() > (chunk_size - attributes_offset - object_offset.value()) / 6U)
-            return malformed_cell("NCER object table exceeds the block");
+            return malformed_cell("NCER object table exceeds the block at cell " +
+                                  std::to_string(cell_index) + " offset " + std::to_string(entry));
+        total_objects += object_count.value();
+        if (total_objects > max_total_objects)
+            return malformed_cell("NCER total object count exceeds the limit at cell " +
+                                  std::to_string(cell_index));
         NcerCell cell;
         cell.objects.reserve(object_count.value());
         for (std::size_t object_index = 0; object_index < object_count.value(); ++object_index) {
@@ -410,25 +420,11 @@ Result<NanrBank> decode_nanr(std::span<const std::byte> bytes) {
         header_size.value() > bytes.size() || !block_count)
         return malformed_animation("NANR header is malformed");
 
-    std::map<std::string, Block> blocks;
-    std::size_t offset = header_size.value();
-    for (std::size_t index = 0; index < block_count.value(); ++index) {
-        if (offset > bytes.size() || bytes.size() - offset < 8U)
-            return malformed_animation("NANR block header is truncated");
-        const std::string block_magic = reverse_magic(bytes, offset);
-        const auto block_size = reader.u32le(offset + 4U);
-        if (!block_size || block_size.value() < 8U || block_size.value() > bytes.size() - offset ||
-            !blocks.emplace(block_magic, Block{offset + 8U, block_size.value() - 8U}).second)
-            return malformed_animation("NANR block is duplicated or out of bounds");
-        offset += block_size.value();
-    }
-    if (offset != bytes.size())
-        return malformed_animation("NANR blocks do not fill the file");
-    const auto found = blocks.find("ABNK");
-    if (found == blocks.end())
-        return malformed_animation("NANR animation block is missing");
-    const std::size_t payload = found->second.offset;
-    const std::size_t chunk_size = found->second.size;
+    auto block_found = find_block_impl(bytes, "RNAN", "ABNK", false, "NANR");
+    if (!block_found)
+        return malformed_animation(block_found.error().context);
+    const std::size_t payload = static_cast<std::size_t>(block_found.value().data() - bytes.data());
+    const std::size_t chunk_size = block_found.value().size();
     if (chunk_size < 0x18U)
         return malformed_animation("NANR animation block is shorter than its header");
     const auto animation_count = reader.u16le(payload);
@@ -446,6 +442,8 @@ Result<NanrBank> decode_nanr(std::span<const std::byte> bytes) {
 
     NanrBank bank;
     bank.animations.reserve(animation_count.value());
+    std::uint64_t total_frames = 0;
+    constexpr std::uint64_t max_total_frames = 1U << 18U;
     constexpr std::string_view play_modes[] = {"", "forward", "forward_loop", "reverse",
                                                "reverse_loop"};
     for (std::size_t animation_index = 0; animation_index < animation_count.value();
@@ -459,12 +457,18 @@ Result<NanrBank> decode_nanr(std::span<const std::byte> bytes) {
         if (!frame_count || !loop_start || !animation_type_word || !play_mode ||
             !first_frame_offset || frame_count.value() == 0U || play_mode.value() > 4U ||
             play_mode.value() == 0U || loop_start.value() >= frame_count.value())
-            return malformed_animation("NANR animation sequence metadata is invalid");
+            return malformed_animation("NANR animation sequence metadata is invalid at animation " +
+                                       std::to_string(animation_index) + " offset " +
+                                       std::to_string(sequence));
         const std::uint32_t animation_type = animation_type_word.value() & 0xffffU;
         const std::uint32_t cell_type = animation_type_word.value() >> 16U;
         if (animation_type > 2U || (cell_type != 1U && cell_type != 2U) ||
             first_frame_offset.value() % 8U != 0U)
             return malformed_animation("NANR animation type or frame offset is invalid");
+        total_frames += frame_count.value();
+        if (total_frames > max_total_frames)
+            return malformed_animation("NANR total frame count exceeds the limit at animation " +
+                                       std::to_string(animation_index));
         const std::size_t first_frame = first_frame_offset.value() / 8U;
         if (first_frame > frame_table_count.value() ||
             frame_count.value() > frame_table_count.value() - first_frame)

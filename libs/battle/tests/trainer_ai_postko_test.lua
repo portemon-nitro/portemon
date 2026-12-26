@@ -200,9 +200,9 @@ local function pickSingle(state, faintedId, reserveIds, opponentIds, auths)
   end
   local picked = TrainerAi.selectPostKo(state, auths, faintedId, reserveIds, opponentIds, proxy, nil)
   Assert.isTrue(type(picked) == "number", "post-KO selection answers a reserve")
-  return picked --[[@as integer]], labels
+  return picked, --[[@as integer]]
+    labels
 end
-
 
 ---@param hpBase integer species HP base stat
 ---@param level integer battle level
@@ -313,18 +313,13 @@ function T.stage_one_prefers_live_foe_types_over_static()
   local auths = authorities(moveFacts, species)
   local outgoingMon = testMon("EEVEE", 10, { ability = "RUN_AWAY", moves = { "TACKLE" } })
   local reserveA = testMon("PICHU", 10, { ability = "STATIC", moves = { "VOLT_TACKLE" } })
-  local reserveB =
-    testMon("CHIKORITA", 10, { ability = "OVERGROW", moves = { "RAZOR_LEAF" } })
+  local reserveB = testMon("CHIKORITA", 10, { ability = "OVERGROW", moves = { "RAZOR_LEAF" } })
   local foeMon = testMon("TOTODILE", 10, { ability = "TORRENT", moves = { "TACKLE" } })
   local function setup()
-    return singleState(
-      { mon = outgoingMon, hpBase = 55, level = 10, ability = "RUN_AWAY" },
-      {
-        { mon = reserveA, hpBase = 20, level = 10 },
-        { mon = reserveB, hpBase = 45, level = 10 },
-      },
-      { mon = foeMon, hpBase = 50, level = 10 }
-    )
+    return singleState({ mon = outgoingMon, hpBase = 55, level = 10, ability = "RUN_AWAY" }, {
+      { mon = reserveA, hpBase = 20, level = 10 },
+      { mon = reserveB, hpBase = 45, level = 10 },
+    }, { mon = foeMon, hpBase = 50, level = 10 })
   end
   -- Static Water: Electric and Grass both score 160; party order keeps
   -- the Electric reserve, whose Volt Tackle covers super-effectively.
@@ -342,7 +337,6 @@ function T.stage_one_prefers_live_foe_types_over_static()
     Assert.equal(picked, ids.reserves[2], "live Ground flips the winner to the Grass reserve")
   end
 end
-
 
 -- Burn halves physical damage before the final +2: a computed physical
 -- base of 4 narrows to 4 after the native order (4/2+2) while the old
@@ -377,14 +371,10 @@ function T.stage_two_burn_halves_before_plus_two()
   local reserveA = testMon("CHIKORITA", 5, { ability = "OVERGROW", moves = { "WATER_GUN" } })
   local reserveB = testMon("CHIKORITA", 5, { ability = "OVERGROW", moves = { "TACKLE" } })
   local foeMon = testMon("TOTODILE", 1, { ability = "TORRENT", moves = { "TACKLE" } })
-  local state, ids = singleState(
-    { mon = outgoingMon, hpBase = 45, level = 5, ability = "OVERGROW" },
-    {
-      { mon = reserveA, hpBase = 45, level = 5 },
-      { mon = reserveB, hpBase = 45, level = 5 },
-    },
-    { mon = foeMon, hpBase = 50, level = 1 }
-  )
+  local state, ids = singleState({ mon = outgoingMon, hpBase = 45, level = 5, ability = "OVERGROW" }, {
+    { mon = reserveA, hpBase = 45, level = 5 },
+    { mon = reserveB, hpBase = 45, level = 5 },
+  }, { mon = foeMon, hpBase = 50, level = 1 })
   local picked = pickSingle(state, ids.outgoing, ids.reserves, { ids.foe }, auths)
   Assert.equal(picked, ids.reserves[2], "burn before +2 keeps the burned striker ahead 4 to 3")
 end
@@ -416,14 +406,10 @@ function T.stage_two_sun_applies_to_the_compiled_type_before_plus_two()
   local reserveB = testMon("TOTODILE", 10, { ability = "TORRENT", moves = { "TACKLE" } })
   local foeMon = testMon("EEVEE", 10, { ability = "RUN_AWAY", moves = { "TACKLE" } })
   local function setup(weather)
-    local state, ids = singleState(
-      { mon = outgoingMon, hpBase = 50, level = 10, ability = "TORRENT" },
-      {
-        { mon = reserveA, hpBase = 50, level = 10 },
-        { mon = reserveB, hpBase = 50, level = 10 },
-      },
-      { mon = foeMon, hpBase = 55, level = 10 }
-    )
+    local state, ids = singleState({ mon = outgoingMon, hpBase = 50, level = 10, ability = "TORRENT" }, {
+      { mon = reserveA, hpBase = 50, level = 10 },
+      { mon = reserveB, hpBase = 50, level = 10 },
+    }, { mon = foeMon, hpBase = 55, level = 10 })
     state.environment.weather = weather
     return state, ids
   end
@@ -438,7 +424,6 @@ function T.stage_two_sun_applies_to_the_compiled_type_before_plus_two()
     Assert.equal(picked, ids.reserves[2], "sun halves the Water ride below the neutral rival")
   end
 end
-
 
 -- Screens, Choice Band, and Huge Power apply in the native pre-+2 order:
 -- a 5-all tie with the neutral rival behind breaks toward the striker
@@ -500,8 +485,7 @@ function T.stage_two_screens_choice_band_and_huge_power()
     Assert.equal(picked, ids.reserves[2], "Huge Power breaks the tie toward the striker")
   end
   do
-    local state, ids =
-      setup({ ability = "OVERGROW", moves = { "TACKLE" }, heldItem = "CHOICE_BAND" }, false)
+    local state, ids = setup({ ability = "OVERGROW", moves = { "TACKLE" }, heldItem = "CHOICE_BAND" }, false)
     local picked = pickSingle(state, ids.outgoing, ids.reserves, { ids.foe }, auths)
     Assert.equal(picked, ids.reserves[2], "Choice Band breaks the tie toward the striker")
   end
@@ -542,14 +526,10 @@ function T.stage_two_first_u8_narrowing_changes_the_winner()
   local reserveA = testMon("PICHU", 100, { ability = "STATIC", moves = { "VOLT_TACKLE" } })
   local reserveB = testMon("PICHU", 100, { ability = "STATIC", moves = { "TACKLE" } })
   local foeMon = testMon("EEVEE", 85, { ability = "RUN_AWAY", moves = { "TACKLE" } })
-  local state, ids = singleState(
-    { mon = outgoingMon, hpBase = 20, level = 100, ability = "STATIC" },
-    {
-      { mon = reserveA, hpBase = 20, level = 100 },
-      { mon = reserveB, hpBase = 20, level = 100 },
-    },
-    { mon = foeMon, hpBase = 55, level = 85 }
-  )
+  local state, ids = singleState({ mon = outgoingMon, hpBase = 20, level = 100, ability = "STATIC" }, {
+    { mon = reserveA, hpBase = 20, level = 100 },
+    { mon = reserveB, hpBase = 20, level = 100 },
+  }, { mon = foeMon, hpBase = 55, level = 85 })
   -- Stage the outgoing attack to +6 before the faint preserves it: the
   -- departed record carries battle-time stages into the damage.
   -- The departed record preserves the battle-time +6 attack stage.
@@ -558,7 +538,6 @@ function T.stage_two_first_u8_narrowing_changes_the_winner()
   Assert.equal(picked, ids.reserves[1], "the intermediate narrowing keeps the 189 striker over 113")
   Assert.deepEqual(labels, {}, "singles stage two draws nothing")
 end
-
 
 -- Doubles draws one opposing slot even when a slot is vacant: with one
 -- living foe and one vacant opposing position, the selector still
@@ -671,8 +650,6 @@ function T.doubles_vacant_slot_still_draws_once()
   Assert.deepEqual(secondLabels, firstLabels, "the same seed replays the same draw labels")
 end
 
-
-
 -- Forced replacement runs the same selector through the native seam:
 -- a knocked-out lead's internal obligation auto-picks the stage-two
 -- winner during the advance, and restore replays the identical pick.
@@ -719,12 +696,60 @@ function T.forced_replacement_answers_through_the_native_seam()
   session:dispose()
   local revived = Executor.restore(captured, F.trainerContent())
   revived:advance(512)
-  Assert.equal(
-    revived:_live().positions[2].occupant,
-    13,
-    "restore replays the identical replacement"
-  )
+  Assert.equal(revived:_live().positions[2].occupant, 13, "restore replays the identical replacement")
   revived:dispose()
+end
+
+-- Stage two applies effectiveness sequentially per defending type
+-- with native division at each step: a narrowed 5 into resisted then
+-- super-effective types reads 5 -> 2 -> 4, never the combined 5, so
+-- the plain neutral rival at 5 wins. The electric reserve hides from
+-- stage one behind its Normalize (its strike flags Normal there),
+-- while stage two scores the fainted battler's electric strike.
+-- Hand evaluation: outgoing CHIKORITA L5 atk 9, level factor 4, foe
+-- def 6, power 30: floor(9*30*4/6) = 180; floor(180/50) = 3; +2 = 5.
+function T.stage_two_applies_effectiveness_sequentially_per_type()
+  local grass = { hp = 45, attack = 49, defense = 65, speed = 45, specialAttack = 49, specialDefense = 65 }
+  local normal = { hp = 55, attack = 55, defense = 50, speed = 55, specialAttack = 45, specialDefense = 65 }
+  local dual = { hp = 50, attack = 65, defense = 64, speed = 43, specialAttack = 44, specialDefense = 48 }
+  local species = {
+    CHIKORITA = { [0] = speciesFactsFor(grass, { "grass" }, { "OVERGROW" }) },
+    FAKEE = { [0] = speciesFactsFor(normal, { "normal" }, { "RUN_AWAY" }) },
+    DUALMON = { [0] = speciesFactsFor(dual, { "grass", "water" }, { "TORRENT" }) },
+  }
+  local moveFacts = {
+    SPARK = {
+      nativeId = 85,
+      effect = 0,
+      power = 30,
+      moveType = "electric",
+      category = "physical",
+      accuracy = 100,
+      range = 0,
+    },
+    POUND = {
+      nativeId = 1,
+      effect = 0,
+      power = 30,
+      moveType = "normal",
+      category = "physical",
+      accuracy = 100,
+      range = 0,
+    },
+    TACKLE = TACKLE_FACTS,
+    STRUGGLE = STRUGGLE_FACTS,
+  }
+  local auths = authorities(moveFacts, species)
+  local outgoingMon = testMon("CHIKORITA", 5, { ability = "OVERGROW", moves = { "TACKLE" } })
+  local reserveA = testMon("FAKEE", 5, { ability = "NORMALIZE", moves = { "SPARK" } })
+  local reserveB = testMon("FAKEE", 5, { ability = "RUN_AWAY", moves = { "POUND" } })
+  local foeMon = testMon("DUALMON", 1, { ability = "TORRENT", moves = { "TACKLE" } })
+  local state, ids = singleState({ mon = outgoingMon, hpBase = 45, level = 5, ability = "OVERGROW" }, {
+    { mon = reserveA, hpBase = 55, level = 5 },
+    { mon = reserveB, hpBase = 55, level = 5 },
+  }, { mon = foeMon, hpBase = 50, level = 1 })
+  local picked = pickSingle(state, ids.outgoing, ids.reserves, { ids.foe }, auths)
+  Assert.equal(picked, ids.reserves[2], "sequential division drops the electric ride below the neutral rival")
 end
 
 return { tests = T }

@@ -1351,6 +1351,135 @@ function T.distinct_resume_requests_execute_separately()
   Assert.equal(starts, 1)
 end
 
+function T.battle_return_load_runs_once_only_while_engaging_a_static()
+  local engaging = false
+  local settled = true
+  local starts = {}
+  local s = FieldSession.new(baseOptions({
+    eventState = {
+      getVar = function() end,
+      setFlag = function() end,
+      clearTempFieldEventData = function() end,
+      isFlagSet = function()
+        return engaging
+      end,
+    },
+    initController = {
+      hasLifecycle = function(_, lifecycle)
+        return lifecycle == "on_load"
+      end,
+      startLifecycle = function(_, lifecycle, tick)
+        starts[#starts + 1] = { lifecycle = lifecycle, tick = tick }
+        settled = false
+        return true
+      end,
+      isLifecycleSettled = function()
+        return settled
+      end,
+    },
+  }))
+  Assert.isTrue(s:advanceBattleReturnInit(), "an ordinary battle return owes no load")
+  Assert.deepEqual(starts, {}, "no load starts while no static is engaging")
+  engaging = true
+  s.tick = 41
+  Assert.isFalse(s:advanceBattleReturnInit(), "the return waits for its load lifecycle")
+  Assert.deepEqual(starts, { { lifecycle = "on_load", tick = 42 } }, "the load starts once at the next tick")
+  Assert.isFalse(s:advanceBattleReturnInit(), "polling while unsettled does not restart the load")
+  Assert.equal(#starts, 1)
+  settled = true
+  Assert.isTrue(s:advanceBattleReturnInit(), "the return settles once the load completes")
+  engaging = false -- the load script itself clears the engaging flag
+  Assert.isTrue(s:advanceBattleReturnInit(), "the cleared flag owes nothing on later polls")
+  Assert.equal(#starts, 1)
+  engaging = true
+  Assert.isFalse(s:advanceBattleReturnInit(), "a later static battle return owes its load again")
+  Assert.equal(#starts, 2)
+end
+
+-- Retail FieldMap_Init runs its on-resume script on every return to the
+-- field, before the suspended script resumes: a map whose on-resume swaps
+-- a battled trainer for its post-battle stand-in depends on that ordering,
+-- so the battle return owes the resume lifecycle even with no static
+-- encounter engaging, and only settles once it completes.
+function T.battle_return_runs_on_resume_once_before_settling()
+  local settled = true
+  local starts = {}
+  local s = FieldSession.new(baseOptions({
+    eventState = {
+      getVar = function() end,
+      setFlag = function() end,
+      clearTempFieldEventData = function() end,
+      isFlagSet = function()
+        return false
+      end,
+    },
+    initController = {
+      hasLifecycle = function(_, lifecycle)
+        return lifecycle == "on_resume"
+      end,
+      startLifecycle = function(_, lifecycle, tick)
+        starts[#starts + 1] = { lifecycle = lifecycle, tick = tick }
+        settled = false
+        return true
+      end,
+      isLifecycleSettled = function()
+        return settled
+      end,
+    },
+  }))
+  s.tick = 41
+  Assert.isFalse(s:advanceBattleReturnInit(), "the return waits for its resume lifecycle")
+  Assert.deepEqual(starts, { { lifecycle = "on_resume", tick = 42 } }, "the resume starts once at the next tick")
+  Assert.isFalse(s:advanceBattleReturnInit(), "polling while unsettled does not restart the resume")
+  Assert.equal(#starts, 1)
+  settled = true
+  Assert.isTrue(s:advanceBattleReturnInit(), "the return settles once the resume completes")
+  Assert.isFalse(s:advanceBattleReturnInit(), "a later battle return owes its resume again")
+  Assert.deepEqual(starts[2], { lifecycle = "on_resume", tick = 42 }, "the second return runs the resume again")
+end
+
+-- When a static encounter's load is owed, the resume still runs after it:
+-- the load settles first (and clears the engaging flag), then the resume
+-- starts, and the return settles only once the resume completes.
+function T.battle_return_runs_resume_after_the_engaging_load()
+  local engaging = true
+  local settled = true
+  local starts = {}
+  local s = FieldSession.new(baseOptions({
+    eventState = {
+      getVar = function() end,
+      setFlag = function() end,
+      clearTempFieldEventData = function() end,
+      isFlagSet = function()
+        return engaging
+      end,
+    },
+    initController = {
+      hasLifecycle = function()
+        return true
+      end,
+      startLifecycle = function(_, lifecycle, tick)
+        starts[#starts + 1] = { lifecycle = lifecycle, tick = tick }
+        settled = false
+        return true
+      end,
+      isLifecycleSettled = function()
+        return settled
+      end,
+    },
+  }))
+  s.tick = 41
+  Assert.isFalse(s:advanceBattleReturnInit(), "the return waits for its load lifecycle")
+  Assert.deepEqual(starts, { { lifecycle = "on_load", tick = 42 } }, "the load runs first")
+  settled = true
+  engaging = false -- the load script itself clears the engaging flag
+  Assert.isFalse(s:advanceBattleReturnInit(), "the return then waits for its resume lifecycle")
+  Assert.deepEqual(starts[2], { lifecycle = "on_resume", tick = 42 }, "the resume runs after the load")
+  settled = true
+  Assert.isTrue(s:advanceBattleReturnInit(), "the return settles once the resume completes")
+  Assert.equal(#starts, 2)
+end
+
 function T.child_resume_without_lifecycle_still_arbitrates_the_menu_edge()
   local host = applicationHostFake()
   local input = idleInput()
@@ -2892,7 +3021,6 @@ function T.plain_locked_transition_stays_frozen()
   Assert.equal(animatedSteps, 1, "the scene clock advances on every locked tick")
 end
 
-
 -- The ladder avatar animates its climb clip for the whole locked transition:
 -- the transition owns the vertical motion and the ladder sprite advances on
 -- every field update even on ticks that report no player step completion.
@@ -4185,7 +4313,8 @@ local function recordingEventState()
       set[#set + 1] = flag
     end,
     clearTempFieldEventData = function() end,
-  }, set
+  },
+    set
 end
 
 function T.map_connection_crossing_into_a_fly_map_marks_its_flypoint()
@@ -7236,8 +7365,7 @@ function T.a_gym_mechanism_claims_the_completed_step_before_ordinary_publication
     fuchsiaBumpCue = function()
       return { handled = false }
     end,
-    noteViridianSlide = function()
-    end,
+    noteViridianSlide = function() end,
   }
   local session = FieldSession.new(baseOptions({ player = player, gymMechanism = mechanism }))
   session:updateFixed({})
@@ -7346,6 +7474,29 @@ function T.trainer_sight_yields_to_eligible_on_frame_script()
   Assert.equal(sightCalls2, 1, "sight claims the tick the frame script refused")
 end
 
+-- A mid-step player (walking or jumping, as a rider crossing a sight ray
+-- at speed) is never sight-claimed before the movement update: the script
+-- lock would freeze the in-flight step with locomotion still active, and
+-- the trainer approach waits on that locomotion ending. The completed-step
+-- claim owns the arrival tile instead, where the step has settled idle.
+function T.trainer_sight_never_claims_a_mid_step_player_before_its_arrival()
+  for _, motion in ipairs({ "walking", "jumping" }) do
+    local player = defaultPlayer()
+    player.motion = motion
+    local session = FieldSession.new(baseOptions({ player = player }))
+    local sightCalls = 0
+    session:setTrainerSightClaim(function()
+      sightCalls = sightCalls + 1
+      return true
+    end)
+    session:updateFixed({})
+    Assert.equal(sightCalls, 0, "sight does not claim while " .. motion .. " is in flight")
+    player.motion = "idle"
+    session:updateFixed({})
+    Assert.equal(sightCalls, 1, "sight claims once the player settles " .. motion)
+  end
+end
+
 -- Retail ordinary-input priority: trainer sight beats fresh lower-priority
 -- edges (Start menu, registered item, incoming call) on the same tick.
 -- Sight runs after active-owner gates and the settled boundary but before
@@ -7425,8 +7576,7 @@ local function bumpGatingSession(tiles, preparePlayer)
       asked[#asked + 1] = { fieldX = fieldX, fieldZ = fieldZ }
       return { handled = true, sequence = "SEQ_SE_GS_TOUMEINAKABEHIT" }
     end,
-    noteViridianSlide = function()
-    end,
+    noteViridianSlide = function() end,
   }
   local session, player = movementSession({
     tiles = tiles,
@@ -7523,8 +7673,7 @@ function T.a_spin_slide_loop_sound_starts_and_stops_with_the_task()
       play = function(_, sequence)
         played[#played + 1] = sequence
       end,
-      playFootstep = function()
-      end,
+      playFootstep = function() end,
       stopSequenceWithFade = function(_, sequence, frames)
         stopped[#stopped + 1] = { sequence = sequence, frames = frames }
       end,

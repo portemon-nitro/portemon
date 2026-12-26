@@ -519,6 +519,14 @@ void backwards_overlay_decoder_matches_checked_compression_contract() {
     if (!bad_stream)
         PORTEMON_CHECK(bad_stream.error().code == ErrorCode::codec);
 
+    // One-past regression: header_length == packed_length == packed.size()
+    // must reject instead of wrapping the backwards source index.
+    const std::vector<std::byte> one_past{u8(8), u8(0), u8(0), u8(8), u8(8), u8(0), u8(0), u8(0)};
+    const auto wrapped = rom::decode_backwards_overlay(one_past, 16);
+    PORTEMON_CHECK(!wrapped);
+    if (!wrapped)
+        PORTEMON_CHECK(wrapped.error().code == ErrorCode::codec);
+
     const std::vector<std::byte> unsupported{u8(1), u8(2), u8(3)};
     const auto bad_footer = rom::decode_backwards_overlay(unsupported, 3);
     PORTEMON_CHECK(!bad_footer);

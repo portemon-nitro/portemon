@@ -3,7 +3,6 @@
 
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/reader.hpp"
-#include "runtime/src/producer/map/terrain_conformer.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -301,6 +300,10 @@ Result<std::vector<JointAnimation>> decode_nsbca(std::span<const std::byte> sour
         JointChannel* channel;
     };
     const codec::Reader reader(section->bytes);
+    // Decoded-element budget: aliased records may repeat one key block
+    // per target, so file size alone does not bound the output.
+    constexpr std::size_t max_decoded_elements = 1U << 20;
+    std::size_t decoded_elements = 0;
     std::vector<JointAnimation> animations;
     animations.reserve(dictionary.value().entries.size());
     for (const DictionaryEntry& entry : dictionary.value().entries) {
@@ -319,6 +322,8 @@ Result<std::vector<JointAnimation>> decode_nsbca(std::span<const std::byte> sour
             frame_count.value() == 0 || !target_count || !animation_flags || !rotation_offset ||
             !compressed_rotation_offset)
             return malformed_jnt("NSBCA_RECORD_HEADER_OUT_OF_BOUNDS");
+        if (target_count.value() > 256U)
+            return malformed_jnt("NSBCA_TARGET_COUNT_EXCEEDS_NODE_LIMIT");
         if (record > section->bytes.size())
             return malformed_jnt("NSBCA_RECORD_OUT_OF_BOUNDS");
         const auto target_offsets =
@@ -487,6 +492,9 @@ Result<std::vector<JointAnimation>> decode_nsbca(std::span<const std::byte> sour
                 }
                 if (pending.rotation)
                     note_rotation(static_cast<std::uint32_t>(key.front()));
+                decoded_elements += key.size();
+                if (decoded_elements > max_decoded_elements)
+                    return malformed_jnt("NSBCA_DECODED_ELEMENTS_EXCEED_LIMIT");
                 curve.keys.push_back(std::move(key));
             }
         }
@@ -655,7 +663,7 @@ Result<std::vector<MaterialAnimation>> decode_nsbma(std::span<const std::byte> s
         const auto frame_count = reader.u16le(record + 4U);
         const auto target_count = reader.u8(record + 9U);
         const auto target_offset = reader.u16le(record + 14U);
-        if (!frame_count || !target_count || !target_offset)
+        if (!frame_count || frame_count.value() == 0 || !target_count || !target_offset)
             return malformed_material("NSBMA_RECORD_HEADER_OUT_OF_BOUNDS");
         const std::size_t table = record + 8U + target_offset.value();
         const auto stride = reader.u16le(table);
@@ -711,6 +719,8 @@ Result<std::vector<MaterialAnimation>> decode_nsbma(std::span<const std::byte> s
                                           channel.alpha,
                                           {}};
                 if (!constant) {
+                    if (offset_or_value == 0)
+                        return malformed_material("NSBMA_COMPILE_ABSENT_CHANNEL");
                     const std::size_t base = record + offset_or_value;
                     const auto next =
                         std::upper_bound(curve_bases.begin(), curve_bases.end(), base);
@@ -1394,15 +1404,18 @@ Result<TexturePack> decode_btx0(std::span<const std::byte> source) {
     return decode_tex0(tex0->bytes);
 }
 
-Result<TexturePack> decode_model_texture_pack(std::span<const std::byte> source) {
+Result<std::optional<TexturePack>> decode_model_texture_pack(std::span<const std::byte> source) {
     const auto file = decode_file(source, "BMD0");
     if (!file)
-        return Result<TexturePack>::failure(file.error());
+        return Result<std::optional<TexturePack>>::failure(file.error());
     const Section* tex0 = find_section(file.value(), "TEX0");
     if (tex0 == nullptr)
-        return Result<TexturePack>::failure(
-            Error{ErrorCode::invalid_input, "NSBMD_TEX0_SECTION_MISSING"});
-    return decode_tex0(tex0->bytes);
+        return Result<std::optional<TexturePack>>::success(std::nullopt);
+    auto pack = decode_tex0(tex0->bytes);
+    if (!pack)
+        return Result<std::optional<TexturePack>>::failure(pack.error());
+    return Result<std::optional<TexturePack>>::success(
+        std::optional<TexturePack>(std::move(pack).value()));
 }
 
 Result<std::vector<EvaluatedDraw>>
@@ -1892,331 +1905,10 @@ decode_material_textures(std::span<const MaterialRecord> materials, const Textur
     return Result<std::vector<std::optional<DecodedTexture>>>::success(std::move(decoded));
 }
 
-Result<EncodedTextureBank> encode_texture_bank(std::string_view texture_name,
-                                               std::optional<std::string_view> palette_name,
-                                               const DecodedTexture& texture) {
-    if (texture_name.empty() || texture_name.size() > 0xffffU ||
-        texture_name.find('\0') != std::string_view::npos ||
-        (palette_name && (palette_name->empty() || palette_name->size() > 0xffffU ||
-                          palette_name->find('\0') != std::string_view::npos)) ||
-        texture.width == 0 || texture.height == 0 ||
-        texture.rgba.size() != static_cast<std::size_t>(texture.width) * texture.height * 4U)
-        return Result<EncodedTextureBank>::failure(
-            Error{ErrorCode::invalid_input, "NATIVE_TEXTURE_BANK_BAD_FIELD"});
-    const auto u16 = [](std::string& out, std::uint16_t value) {
-        out.push_back(static_cast<char>(value & 0xffU));
-        out.push_back(static_cast<char>(value >> 8U));
-    };
-    const auto u32 = [](std::string& out, std::uint32_t value) {
-        for (std::size_t index = 0; index < 4; ++index)
-            out.push_back(static_cast<char>((value >> (index * 8U)) & 0xffU));
-    };
-    const std::size_t pixels = static_cast<std::size_t>(texture.width) * texture.height;
-    std::unordered_map<std::uint32_t, std::uint8_t> palette_indices;
-    std::vector<std::array<std::byte, 4>> palette;
-    std::vector<std::byte> indices(pixels);
-    bool indexed = true;
-    for (std::size_t pixel = 0; pixel < pixels; ++pixel) {
-        const std::size_t offset = pixel * 4U;
-        const std::uint32_t word =
-            std::to_integer<std::uint8_t>(texture.rgba[offset]) |
-            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(texture.rgba[offset + 1U]))
-             << 8U) |
-            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(texture.rgba[offset + 2U]))
-             << 16U) |
-            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(texture.rgba[offset + 3U]))
-             << 24U);
-        auto found = palette_indices.find(word);
-        if (found == palette_indices.end()) {
-            if (palette.size() == 256U) {
-                indexed = false;
-                break;
-            }
-            const auto index = static_cast<std::uint8_t>(palette.size());
-            palette_indices.emplace(word, index);
-            palette.push_back({texture.rgba[offset], texture.rgba[offset + 1U],
-                               texture.rgba[offset + 2U], texture.rgba[offset + 3U]});
-            found = palette_indices.find(word);
-        }
-        indices[pixel] = static_cast<std::byte>(found->second);
-    }
-    std::string raster{"G4IM", 4};
-    u16(raster, 1);
-    u16(raster, indexed ? 1 : 2);
-    u32(raster, texture.width);
-    u32(raster, texture.height);
-    u32(raster, indexed ? static_cast<std::uint32_t>(palette.size()) : 0U);
-    const std::uint32_t payload_size =
-        indexed ? static_cast<std::uint32_t>(palette.size() * 4U + pixels)
-                : static_cast<std::uint32_t>(pixels * 4U);
-    u32(raster, payload_size);
-    if (indexed) {
-        for (const auto& color : palette)
-            for (const std::byte channel : color)
-                raster.push_back(static_cast<char>(std::to_integer<std::uint8_t>(channel)));
-        for (const std::byte index : indices)
-            raster.push_back(static_cast<char>(std::to_integer<std::uint8_t>(index)));
-    } else {
-        for (const std::byte channel : texture.rgba)
-            raster.push_back(static_cast<char>(std::to_integer<std::uint8_t>(channel)));
-    }
-    std::string bytes{"G4TX", 4};
-    u16(bytes, 2);
-    u16(bytes, 0);
-    u16(bytes, static_cast<std::uint16_t>(texture_name.size()));
-    u16(bytes, static_cast<std::uint16_t>(palette_name ? palette_name->size() : 0));
-    u32(bytes, static_cast<std::uint32_t>(raster.size()));
-    bytes.append(texture_name);
-    if (palette_name)
-        bytes.append(*palette_name);
-    bytes.append(raster);
-    std::string identity{"texdec-v4"};
-    identity.append(bytes);
-    const auto identity_bytes = std::as_bytes(std::span(identity.data(), identity.size()));
-    return Result<EncodedTextureBank>::success(
-        EncodedTextureBank{std::move(bytes), codec::sha1_hex(identity_bytes)});
-}
-
-Result<std::vector<std::byte>> compile_static_model_bank(
-    std::span<const ShapeReference> shapes, std::span<const EvaluatedDraw> draws,
-    std::span<const MaterialRecord> materials,
-    std::span<const std::optional<DecodedTexture>> textures, bool conform_terrain) {
-    struct BankDraw final {
-        std::vector<std::byte> vertices;
-        std::vector<std::byte> indices;
-        std::uint32_t vertex_count;
-        std::uint32_t index_count;
-        std::uint32_t index_width;
-        std::array<double, 9> bounds;
-        std::size_t vertex_offset;
-        std::size_t index_offset;
-    };
-    const auto fail = [](std::string code) {
-        return Result<std::vector<std::byte>>::failure(
-            Error{ErrorCode::invalid_input, std::move(code)});
-    };
-    const auto append_u16 = [](std::vector<std::byte>& output, std::uint16_t value) {
-        output.push_back(static_cast<std::byte>(value & 0xffU));
-        output.push_back(static_cast<std::byte>(value >> 8U));
-    };
-    const auto append_u32 = [](std::vector<std::byte>& output, std::uint32_t value) {
-        for (std::size_t index = 0; index < 4; ++index)
-            output.push_back(static_cast<std::byte>((value >> (index * 8U)) & 0xffU));
-    };
-    const auto append_u64 = [](std::vector<std::byte>& output, std::uint64_t value) {
-        for (std::size_t index = 0; index < 8; ++index)
-            output.push_back(static_cast<std::byte>((value >> (index * 8U)) & 0xffU));
-    };
-    const auto align4 = [](std::size_t value) { return (value + 3U) & ~std::size_t{3}; };
-    const auto rgb5 = [](std::uint16_t value) {
-        return static_cast<std::uint8_t>((static_cast<unsigned>(value) * 255U + 15U) / 31U);
-    };
-    struct ColorState final {
-        std::array<std::uint8_t, 4> color;
-        std::uint8_t source;
-    };
-    struct TransformedDraw final {
-        gx::Geometry geometry;
-        bool terrain_eligible;
-    };
-    std::optional<ColorState> carried_color;
-    std::vector<BankDraw> bank_draws;
-    bank_draws.reserve(draws.size());
-    std::vector<TransformedDraw> transformed_draws;
-    transformed_draws.reserve(draws.size());
-    for (const EvaluatedDraw& draw : draws) {
-        const auto shape =
-            std::find_if(shapes.begin(), shapes.end(), [&](const ShapeReference& candidate) {
-                return candidate.index == draw.shape_index;
-            });
-        if (shape == shapes.end())
-            return fail("NATIVE_GX_DRAW_SHAPE_NOT_FOUND");
-        const auto material =
-            std::find_if(materials.begin(), materials.end(), [&](const MaterialRecord& candidate) {
-                return candidate.index == draw.material_index;
-            });
-        if (material == materials.end())
-            return fail("NATIVE_GX_DRAW_MATERIAL_NOT_FOUND");
-        if (draw.material_reapplied) {
-            const std::uint16_t diffuse =
-                static_cast<std::uint16_t>(material->diffuse_ambient_raw & 0x7fffU);
-            if ((material->diffuse_ambient_raw & 0x8000U) != 0)
-                carried_color = ColorState{{rgb5(diffuse & 31U), rgb5((diffuse >> 5U) & 31U),
-                                            rgb5((diffuse >> 10U) & 31U), 255},
-                                           2};
-            else
-                carried_color.reset();
-        }
-        if (draw.material_index >= textures.size())
-            return fail("NATIVE_GX_TEXTURE_MATERIAL_INDEX_OUT_OF_RANGE");
-        const DecodedTexture* texture =
-            textures[draw.material_index] ? &*textures[draw.material_index] : nullptr;
-        if (texture && (texture->width == 0 || texture->height == 0))
-            return fail("NATIVE_GX_TEXTURE_DIMENSIONS_INVALID");
-        const std::size_t vertex_count = shape->geometry.vertices.size();
-        const std::size_t index_count = shape->geometry.indices.size();
-        if (vertex_count == 0 || index_count == 0 || index_count % 3U != 0 ||
-            vertex_count > std::numeric_limits<std::uint32_t>::max() ||
-            index_count > std::numeric_limits<std::uint32_t>::max())
-            return fail("NATIVE_GX_DRAW_GEOMETRY_INVALID");
-        gx::Geometry geometry;
-        geometry.vertices.reserve(vertex_count);
-        geometry.indices.assign(shape->geometry.indices.begin(), shape->geometry.indices.end());
-        for (const gx::Vertex& source_vertex : shape->geometry.vertices) {
-            ColorState state{source_vertex.color, source_vertex.color_source};
-            if (source_vertex.color_source_explicit)
-                carried_color = state;
-            else if (carried_color)
-                state = *carried_color;
-            else
-                return fail("NATIVE_GX_VERTEX_COLOR_SOURCE_UNRESOLVED");
-            const float x = (draw.matrix[0] * source_vertex.position[0] +
-                             draw.matrix[4] * source_vertex.position[1] +
-                             draw.matrix[8] * source_vertex.position[2] + draw.matrix[12]) /
-                            16.0F;
-            const float y = (draw.matrix[1] * source_vertex.position[0] +
-                             draw.matrix[5] * source_vertex.position[1] +
-                             draw.matrix[9] * source_vertex.position[2] + draw.matrix[13]) /
-                            16.0F;
-            const float z = (draw.matrix[2] * source_vertex.position[0] +
-                             draw.matrix[6] * source_vertex.position[1] +
-                             draw.matrix[10] * source_vertex.position[2] + draw.matrix[14]) /
-                            16.0F;
-            float nx = draw.matrix[0] * source_vertex.normal[0] +
-                       draw.matrix[4] * source_vertex.normal[1] +
-                       draw.matrix[8] * source_vertex.normal[2];
-            float ny = draw.matrix[1] * source_vertex.normal[0] +
-                       draw.matrix[5] * source_vertex.normal[1] +
-                       draw.matrix[9] * source_vertex.normal[2];
-            float nz = draw.matrix[2] * source_vertex.normal[0] +
-                       draw.matrix[6] * source_vertex.normal[1] +
-                       draw.matrix[10] * source_vertex.normal[2];
-            const float normal_length = std::sqrt(nx * nx + ny * ny + nz * nz);
-            if (normal_length > 0.0F) {
-                nx /= normal_length;
-                ny /= normal_length;
-                nz /= normal_length;
-            }
-            const float u = source_vertex.texture_coordinate[0] / (texture ? texture->width : 1.0F);
-            const float v =
-                source_vertex.texture_coordinate[1] / (texture ? texture->height : 1.0F);
-            geometry.vertices.push_back(
-                gx::Vertex{{x, y, z}, {u, v}, {nx, ny, nz}, state.color, state.source, true});
-        }
-        for (const std::uint32_t index : geometry.indices) {
-            if (index >= vertex_count)
-                return fail("NATIVE_GX_INDEX_OUT_OF_RANGE");
-        }
-        const std::uint32_t polygon_attr =
-            material->polygon_attribute_raw & material->polygon_attribute_mask;
-        const bool terrain_eligible = conform_terrain && ((polygon_attr >> 6U) & 3U) != 0U &&
-                                      ((polygon_attr >> 16U) & 31U) != 0U;
-        transformed_draws.push_back(TransformedDraw{std::move(geometry), terrain_eligible});
-    }
-    if (conform_terrain) {
-        std::vector<gx::Geometry*> eligible;
-        for (TransformedDraw& draw : transformed_draws)
-            if (draw.terrain_eligible)
-                eligible.push_back(&draw.geometry);
-        if (eligible.size() > 1) {
-            auto conformed = producer::map::conform_terrain_boundaries(eligible);
-            if (!conformed)
-                return fail(conformed.error().context);
-        }
-    }
-    for (const TransformedDraw& draw : transformed_draws) {
-        const gx::Geometry& geometry = draw.geometry;
-        const std::size_t vertex_count = geometry.vertices.size();
-        BankDraw packed{
-            {},
-            {},
-            static_cast<std::uint32_t>(vertex_count),
-            static_cast<std::uint32_t>(geometry.indices.size()),
-            vertex_count <= 65535U ? 2U : 4U,
-            {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
-             std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
-             std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 0,
-             0, 0},
-            0,
-            0};
-        packed.vertices.reserve(vertex_count * 13U * 4U);
-        for (const gx::Vertex& vertex : geometry.vertices) {
-            const auto emit_float = [&packed, &append_u32](float value) {
-                append_u32(packed.vertices, std::bit_cast<std::uint32_t>(value));
-            };
-            for (const float value :
-                 {vertex.position[0], vertex.position[1], vertex.position[2],
-                  vertex.texture_coordinate[0], vertex.texture_coordinate[1], vertex.normal[0],
-                  vertex.normal[1], vertex.normal[2], static_cast<float>(vertex.color[0]) / 255.0F,
-                  static_cast<float>(vertex.color[1]) / 255.0F,
-                  static_cast<float>(vertex.color[2]) / 255.0F,
-                  static_cast<float>(vertex.color[3]) / 255.0F,
-                  static_cast<float>(vertex.color_source)})
-                emit_float(value);
-            packed.bounds[0] = std::min(packed.bounds[0], static_cast<double>(vertex.position[0]));
-            packed.bounds[1] = std::max(packed.bounds[1], static_cast<double>(vertex.position[0]));
-            packed.bounds[2] = std::min(packed.bounds[2], static_cast<double>(vertex.position[1]));
-            packed.bounds[3] = std::max(packed.bounds[3], static_cast<double>(vertex.position[1]));
-            packed.bounds[4] = std::min(packed.bounds[4], static_cast<double>(vertex.position[2]));
-            packed.bounds[5] = std::max(packed.bounds[5], static_cast<double>(vertex.position[2]));
-        }
-        for (const std::uint32_t index : geometry.indices) {
-            if (index >= vertex_count)
-                return fail("NATIVE_GX_INDEX_OUT_OF_RANGE");
-            if (packed.index_width == 2U)
-                append_u16(packed.indices, static_cast<std::uint16_t>(index));
-            else
-                append_u32(packed.indices, index);
-        }
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            packed.bounds[6U + axis] =
-                (packed.bounds[axis * 2U] + packed.bounds[axis * 2U + 1U]) / 2.0;
-        bank_draws.push_back(std::move(packed));
-    }
-    std::size_t cursor = align4(16U + bank_draws.size() * 92U);
-    for (BankDraw& draw : bank_draws) {
-        draw.vertex_offset = cursor;
-        cursor = align4(cursor + draw.vertices.size());
-        draw.index_offset = cursor;
-        cursor = align4(cursor + draw.indices.size());
-    }
-    if (cursor > std::numeric_limits<std::uint32_t>::max())
-        return fail("NATIVE_GX_BANK_TOO_LARGE");
-    std::vector<std::byte> output;
-    output.reserve(cursor);
-    output.insert(output.end(), {std::byte{'G'}, std::byte{'4'}, std::byte{'G'}, std::byte{'X'}});
-    append_u16(output, 3);
-    append_u16(output, 0);
-    append_u32(output, static_cast<std::uint32_t>(cursor));
-    append_u32(output, static_cast<std::uint32_t>(bank_draws.size()));
-    for (const BankDraw& draw : bank_draws) {
-        append_u32(output, draw.vertex_count);
-        append_u32(output, draw.index_count);
-        append_u32(output, draw.index_width);
-        append_u32(output, static_cast<std::uint32_t>(draw.vertex_offset));
-        append_u32(output, static_cast<std::uint32_t>(draw.index_offset));
-        for (const double bound : draw.bounds)
-            append_u64(output, std::bit_cast<std::uint64_t>(bound));
-    }
-    output.resize(align4(output.size()));
-    for (const BankDraw& draw : bank_draws) {
-        output.insert(output.end(), draw.vertices.begin(), draw.vertices.end());
-        output.resize(align4(output.size()));
-        output.insert(output.end(), draw.indices.begin(), draw.indices.end());
-        output.resize(align4(output.size()));
-    }
-    assert(output.size() == cursor);
-    return Result<std::vector<std::byte>>::success(std::move(output));
-}
-
 Result<Sbc> decode_sbc(std::span<const std::byte> source) {
     const codec::Reader reader(source);
     Sbc sbc{};
     std::size_t position = 0;
-    std::uint8_t current_node = 0;
-    std::uint8_t current_material = 0;
-    bool material_since_shape = true;
-    bool inverse_position_scale = false;
     while (position < source.size()) {
         const auto command = reader.u8(position);
         if (!command)
@@ -2325,28 +2017,6 @@ Result<Sbc> decode_sbc(std::span<const std::byte> source) {
                     return slot_invalid();
         }
 
-        switch (opcode) {
-        case 0x02:
-        case 0x06:
-        case 0x07:
-        case 0x08:
-            current_node = args[0];
-            break;
-        case 0x04:
-            current_material = args[0];
-            material_since_shape = true;
-            break;
-        case 0x05:
-            sbc.draws.push_back(SbcDraw{current_node, current_material, args[0],
-                                        material_since_shape, inverse_position_scale});
-            material_since_shape = false;
-            break;
-        case 0x0b:
-            inverse_position_scale = option == 1;
-            break;
-        default:
-            break;
-        }
         ++sbc.opcode_counts[opcode];
         position += argument_count + 1U;
         if (opcode == 0x01)

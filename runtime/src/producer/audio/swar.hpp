@@ -11,7 +11,6 @@
 namespace portemon::runtime::producer::audio {
 
 struct SwarSample final {
-    std::uint32_t sample_rate;
     std::uint16_t base_timer;
     std::uint32_t frames;
     bool loop_enabled;

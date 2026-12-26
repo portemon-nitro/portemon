@@ -1,6 +1,9 @@
 // ZIP32 record primitives (local, central, and end records).
 #include "runtime/src/codec/zip.hpp"
 
+#include "runtime/src/codec/endian.hpp"
+
+#include <algorithm>
 #include <cassert>
 #include <limits>
 #include <optional>
@@ -77,14 +80,11 @@ void append_zip_end_record(std::vector<std::byte>& bytes, std::uint16_t member_c
 }
 
 std::uint16_t read_zip_u16(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    assert(offset <= bytes.size() && bytes.size() - offset >= 2);
-    return static_cast<std::uint16_t>(std::to_integer<unsigned int>(bytes[offset]) |
-                                      (std::to_integer<unsigned int>(bytes[offset + 1]) << 8U));
+    return load_le_u16(bytes, offset);
 }
 
 std::uint32_t read_zip_u32(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return static_cast<std::uint32_t>(read_zip_u16(bytes, offset)) |
-           (static_cast<std::uint32_t>(read_zip_u16(bytes, offset + 2)) << 16U);
+    return load_le_u32(bytes, offset);
 }
 
 Result<ZipDirectory> read_zip_directory(std::span<const std::byte> bytes, std::string_view label) {
@@ -124,7 +124,7 @@ Result<ZipDirectory> read_zip_directory(std::span<const std::byte> bytes, std::s
     ZipDirectory directory;
     directory.directory_offset = central_offset;
     directory.end_offset = end;
-    directory.entries.reserve(member_count);
+    directory.entries.reserve(std::min<std::size_t>(member_count, 1024));
     std::size_t cursor = central_offset;
     for (std::uint16_t index = 0; index < member_count; ++index) {
         if (cursor > end || end - cursor < 46 || read_zip_u32(bytes, cursor) != 0x02014b50U)

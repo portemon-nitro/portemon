@@ -61,6 +61,38 @@ jobs:
           esac
           echo "runtime-v$VERSION will be built from $GITHUB_SHA"
 
+  # Format/tidy qualification as its own job so it cannot skip the
+  # native test steps in the linux release job.
+  linux-check:
+    needs: preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
+
+      - name: Install LÖVE Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config zlib1g-dev \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
+            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
+            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
+            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
+
+      - name: Check native source and tool policy
+        run: bash scripts/runtime.sh check
+
   linux:
     needs: preflight
     runs-on: ubuntu-22.04
@@ -88,14 +120,14 @@ jobs:
             libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
             libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
 
-      - name: Check native source and tool policy
-        run: bash scripts/runtime.sh check
-
       - name: Run native host contracts in Debug and Release
         run: bash scripts/runtime.sh test
 
       - name: Run native host contracts with sanitizers
         run: bash scripts/runtime.sh test --sanitizers
+
+      - name: Run native host contracts with ThreadSanitizer
+        run: bash scripts/runtime.sh test --thread-sanitizers
 
       - name: Build the Linux runtime from source
         run: |
@@ -340,7 +372,7 @@ jobs:
           retention-days: 2
 
   release:
-    needs: [preflight, linux, windows, apple, android]
+    needs: [preflight, linux, linux-check, windows, apple, android]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:

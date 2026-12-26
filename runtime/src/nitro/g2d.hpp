@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace portemon::runtime::nitro::g2d {
@@ -110,6 +111,12 @@ struct NanrSummary final {
     std::uint64_t frame_count;
     std::uint64_t total_duration;
 };
+
+// Finds one payload block in a strict Nitro container: header, block
+// walk, duplicate and fill checks run here once per file kind.
+[[nodiscard]] Result<std::span<const std::byte>> find_block(std::span<const std::byte> bytes,
+                                                            std::string_view file_magic,
+                                                            std::string_view block_magic);
 
 [[nodiscard]] Result<NcgrCharacter> decode_ncgr(std::span<const std::byte> bytes);
 [[nodiscard]] NcgrProjection project_ncgr(const NcgrCharacter& decoded);

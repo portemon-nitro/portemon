@@ -12,11 +12,7 @@ template <typename Output> bool valid_id_output_shape(const Output& output) {
 }
 
 bool valid_id_output_shape(const IdOutput& output) {
-    return (output.directory.starts_with("data/generated/") ||
-            output.directory.starts_with("assets/generated/")) &&
-           output.directory.ends_with('/') && !output.suffix.empty() &&
-           output.suffix.front() == '.' && output.suffix.find('/') == std::string::npos &&
-           output.min_digits <= 10U;
+    return valid_id_output_shape<IdOutput>(output) && output.min_digits <= 10U;
 }
 
 } // namespace

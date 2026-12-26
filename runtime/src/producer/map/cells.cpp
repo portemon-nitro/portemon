@@ -76,4 +76,18 @@ Result<MapMatrix> decode_map_matrix(std::span<const std::byte> source,
                                                 altitudes_flag.value() != 0, std::move(cells)});
 }
 
+Result<MatrixCell> select_representative_cell(const MapMatrix& matrix,
+                                              std::uint32_t map_header_id) {
+    std::vector<const MatrixCell*> matching;
+    matching.reserve(matrix.cells.size());
+    for (const MatrixCell& cell : matrix.cells)
+        if (!matrix.has_headers || cell.map_header_id == map_header_id)
+            matching.push_back(&cell);
+    const MatrixCell* chosen = select_representative_cell_ptr<MatrixCell>(matching);
+    if (chosen == nullptr)
+        return Result<MatrixCell>::failure(
+            Error{ErrorCode::invalid_input, "map has no cell in its configured matrix"});
+    return Result<MatrixCell>::success(*chosen);
+}
+
 } // namespace portemon::runtime::producer::map

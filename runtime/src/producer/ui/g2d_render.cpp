@@ -315,41 +315,40 @@ Result<DecodedPalette> apply_palette_bank_copies(DecodedPalette base, const Pale
     return Result<DecodedPalette>::success(std::move(base));
 }
 
-static Result<storage::ImmutableBuffer>
+static Result<raster::Image>
 render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::byte> palette_bytes,
                    std::span<const std::byte> screen_bytes, bool transparent_zero, bool backdrop,
-                   std::shared_ptr<storage::ByteAccounting> accounting, bool force_palette_zero,
-                   std::optional<std::uint8_t> palette_bank,
+                   bool force_palette_zero, std::optional<std::uint8_t> palette_bank,
                    std::optional<PaletteRemap> remap = std::nullopt, std::uint32_t entry_bytes = 2U,
                    bool hardware_blocks = false) {
     if (entry_bytes != 1U && entry_bytes != 2U)
-        return Result<storage::ImmutableBuffer>::failure(
-            invalid("G2D screen entry width is invalid"));
+        return Result<raster::Image>::failure(invalid("G2D screen entry width is invalid"));
     auto character = nitro::g2d::decode_ncgr(char_bytes);
+    if (!character)
+        return Result<raster::Image>::failure(character.error());
     auto screen_blocks = g2d_blocks(screen_bytes, "NSCR");
-    if (!character || !screen_blocks)
-        return Result<storage::ImmutableBuffer>::failure(
-            invalid("G2D input container is malformed"));
+    if (!screen_blocks)
+        return Result<raster::Image>::failure(screen_blocks.error());
     const auto screen_block = screen_blocks.value().find("SCRN");
     if (screen_block == screen_blocks.value().end())
-        return Result<storage::ImmutableBuffer>::failure(invalid("G2D input block is missing"));
+        return Result<raster::Image>::failure(invalid("G2D input block is missing"));
     const codec::Reader palette_reader(palette_bytes);
     const auto palette_signature = palette_reader.ascii(0, 4);
     const bool direct_rlcn = palette_signature && palette_signature.value() == "RLCN";
     auto decoded_palette = decode_palette_colors(palette_bytes);
     if (!decoded_palette)
-        return Result<storage::ImmutableBuffer>::failure(decoded_palette.error());
+        return Result<raster::Image>::failure(decoded_palette.error());
     // Retail palettes may declare a wider depth than the character data
     // (e.g. a 256-color palette behind 4bpp tiles); indexing follows the
     // character depth with bounds checks below. Palette-bank remaps are
     // depth-driven, so they keep requiring an exact depth match.
     if (direct_rlcn && remap && (!remap->copies.empty() || !remap->dim_banks.empty()) &&
         decoded_palette.value().depth != character.value().depth)
-        return Result<storage::ImmutableBuffer>::failure(invalid("G2D palette depth is invalid"));
+        return Result<raster::Image>::failure(invalid("G2D palette depth is invalid"));
     if (remap) {
         auto remapped = apply_palette_bank_copies(std::move(decoded_palette.value()), *remap);
         if (!remapped)
-            return Result<storage::ImmutableBuffer>::failure(remapped.error());
+            return Result<raster::Image>::failure(remapped.error());
         decoded_palette = std::move(remapped);
     }
 
@@ -363,7 +362,7 @@ render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::b
 
     const auto sb = screen_bytes.subspan(screen_block->second.payload, screen_block->second.size);
     if (sb.size() < 12)
-        return Result<storage::ImmutableBuffer>::failure(invalid("G2D screen block is truncated"));
+        return Result<raster::Image>::failure(invalid("G2D screen block is truncated"));
     const std::size_t width = u16(sb, 0);
     const std::size_t height = u16(sb, 2);
     const std::size_t screen_size = u32(sb, 8);
@@ -374,20 +373,18 @@ render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::b
         columns * rows > (sb.size() - 12) / entry_bytes ||
         screen_size != columns * rows * entry_bytes || screen_size > sb.size() - 12 ||
         width > 4096 || height > 4096)
-        return Result<storage::ImmutableBuffer>::failure(
+        return Result<raster::Image>::failure(
             invalid("G2D screen dimensions or entries are invalid"));
     if (width > std::numeric_limits<std::size_t>::max() / height / 4)
-        return Result<storage::ImmutableBuffer>::failure(
+        return Result<raster::Image>::failure(
             Error{ErrorCode::overflow, "G2D raster size overflows"});
     const std::size_t pixel_count = width * height;
     if (pixel_count > (64U * 1024U * 1024U) / 4U)
-        return Result<storage::ImmutableBuffer>::failure(
-            invalid("G2D raster exceeds its byte limit"));
+        return Result<raster::Image>::failure(invalid("G2D raster exceeds its byte limit"));
     std::vector<Rgba> pixels(pixel_count, Rgba{0, 0, 0, 0});
     if (backdrop) {
         if (colors.empty())
-            return Result<storage::ImmutableBuffer>::failure(
-                invalid("G2D backdrop needs palette color zero"));
+            return Result<raster::Image>::failure(invalid("G2D backdrop needs palette color zero"));
         std::fill(pixels.begin(), pixels.end(), colors.front());
     }
     // A 512-pixel-wide text background stores its map as consecutive
@@ -410,7 +407,7 @@ render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::b
                     ? 0U
                     : palette_bank.value_or(static_cast<std::uint8_t>(entry >> 12U));
             if (tile >= tiles.size() / bytes_per_tile)
-                return Result<storage::ImmutableBuffer>::failure(
+                return Result<raster::Image>::failure(
                     invalid("G2D screen references a missing tile"));
             for (std::size_t y = 0; y < 8; ++y) {
                 for (std::size_t x = 0; x < 8; ++x) {
@@ -423,7 +420,7 @@ render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::b
                         continue;
                     const std::size_t palette_index = bank * (depth == 3 ? 16U : 256U) + value;
                     if (palette_index >= colors.size())
-                        return Result<storage::ImmutableBuffer>::failure(
+                        return Result<raster::Image>::failure(
                             invalid("G2D pixel exceeds its palette"));
                     const std::size_t px = column * 8 + (flip_h ? 7 - x : x);
                     const std::size_t py = row * 8 + (flip_v ? 7 - y : y);
@@ -433,89 +430,11 @@ render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::b
         }
     }
 
-    std::map<std::uint32_t, std::uint8_t> palette_index;
-    std::vector<Rgba> unique;
-    std::vector<std::byte> indices;
-    indices.reserve(pixel_count);
-    for (const Rgba& pixel : pixels) {
-        const std::uint32_t word = static_cast<std::uint32_t>(pixel.r) |
-                                   (static_cast<std::uint32_t>(pixel.g) << 8U) |
-                                   (static_cast<std::uint32_t>(pixel.b) << 16U) |
-                                   (static_cast<std::uint32_t>(pixel.a) << 24U);
-        auto found = palette_index.find(word);
-        if (found == palette_index.end() && unique.size() < 256) {
-            const auto index = static_cast<std::uint8_t>(unique.size());
-            found = palette_index.emplace(word, index).first;
-            unique.push_back(pixel);
-        }
-        if (found == palette_index.end()) {
-            std::vector<std::byte> encoded;
-            encoded.reserve(24 + pixel_count * 4);
-            const auto append16 = [&encoded](std::uint16_t v) {
-                encoded.push_back(static_cast<std::byte>(v & 255U));
-                encoded.push_back(static_cast<std::byte>(v >> 8U));
-            };
-            const auto append32 = [&encoded](std::uint32_t v) {
-                for (unsigned shift = 0; shift < 32; shift += 8)
-                    encoded.push_back(static_cast<std::byte>((v >> shift) & 255U));
-            };
-            encoded.insert(encoded.end(),
-                           {std::byte{'G'}, std::byte{'4'}, std::byte{'I'}, std::byte{'M'}});
-            append16(1);
-            append16(2);
-            append32(static_cast<std::uint32_t>(width));
-            append32(static_cast<std::uint32_t>(height));
-            append32(0);
-            append32(static_cast<std::uint32_t>(pixel_count * 4));
-            for (const Rgba& item : pixels) {
-                encoded.push_back(static_cast<std::byte>(item.r));
-                encoded.push_back(static_cast<std::byte>(item.g));
-                encoded.push_back(static_cast<std::byte>(item.b));
-                encoded.push_back(static_cast<std::byte>(item.a));
-            }
-            auto builder = storage::BufferBuilder::create(encoded.size(), std::move(accounting),
-                                                          storage::ByteCategory::active_logical);
-            if (!builder)
-                return Result<storage::ImmutableBuffer>::failure(builder.error());
-            auto appended = builder.value().append(encoded);
-            if (!appended)
-                return Result<storage::ImmutableBuffer>::failure(appended.error());
-            return std::move(builder).value().seal();
-        }
-        indices.push_back(static_cast<std::byte>(found->second));
-    }
-    std::vector<std::byte> encoded;
-    encoded.reserve(24 + unique.size() * 4 + indices.size());
-    const auto append16 = [&encoded](std::uint16_t v) {
-        encoded.push_back(static_cast<std::byte>(v & 255U));
-        encoded.push_back(static_cast<std::byte>(v >> 8U));
-    };
-    const auto append32 = [&encoded](std::uint32_t v) {
-        for (unsigned shift = 0; shift < 32; shift += 8)
-            encoded.push_back(static_cast<std::byte>((v >> shift) & 255U));
-    };
-    encoded.insert(encoded.end(), {std::byte{'G'}, std::byte{'4'}, std::byte{'I'}, std::byte{'M'}});
-    append16(1);
-    append16(1);
-    append32(static_cast<std::uint32_t>(width));
-    append32(static_cast<std::uint32_t>(height));
-    append32(static_cast<std::uint32_t>(unique.size()));
-    append32(static_cast<std::uint32_t>(unique.size() * 4 + indices.size()));
-    for (const Rgba& pixel : unique) {
-        encoded.push_back(static_cast<std::byte>(pixel.r));
-        encoded.push_back(static_cast<std::byte>(pixel.g));
-        encoded.push_back(static_cast<std::byte>(pixel.b));
-        encoded.push_back(static_cast<std::byte>(pixel.a));
-    }
-    encoded.insert(encoded.end(), indices.begin(), indices.end());
-    auto builder = storage::BufferBuilder::create(encoded.size(), std::move(accounting),
-                                                  storage::ByteCategory::active_logical);
-    if (!builder)
-        return Result<storage::ImmutableBuffer>::failure(builder.error());
-    auto appended = builder.value().append(encoded);
-    if (!appended)
-        return Result<storage::ImmutableBuffer>::failure(appended.error());
-    return std::move(builder).value().seal();
+    raster::Image image{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), {}};
+    image.pixels.reserve(pixels.size() * 4U);
+    for (const Rgba& pixel : pixels)
+        image.pixels.insert(image.pixels.end(), {pixel.r, pixel.g, pixel.b, pixel.a});
+    return Result<raster::Image>::success(std::move(image));
 }
 
 Result<CellBank> decode_cell_bank(std::span<const std::byte> cell) {
@@ -840,57 +759,20 @@ Result<SpriteImage> render_cell(std::span<const std::byte> character,
                              std::byte{'N'}, std::byte{'R'}, std::byte{'C'}, std::byte{'S'}});
         put32(static_cast<std::uint32_t>(8U + screen_payload.size()));
         screen_bytes.insert(screen_bytes.end(), screen_payload.begin(), screen_payload.end());
-        auto raster = render_screen_impl(character, palette, screen_bytes, true, false, accounting,
-                                         false, std::nullopt, remap);
+        auto raster = render_screen_impl(character, palette, screen_bytes, true, false, false,
+                                         std::nullopt, remap);
         if (!raster)
             return Result<SpriteImage>::failure(raster.error());
-        const auto raster_bytes = raster.value()->bytes();
-        const codec::Reader image_reader(raster_bytes);
-        const auto mode = image_reader.u16le(6U);
-        const auto image_width = image_reader.u32le(8U);
-        const auto image_height = image_reader.u32le(12U);
-        const auto color_count = image_reader.u32le(16U);
-        if (!mode || !image_width || !image_height || !color_count ||
-            image_width.value() != object.width || image_height.value() != object.height)
+        if (raster.value().width != object.width || raster.value().height != object.height ||
+            raster.value().pixels.size() !=
+                static_cast<std::size_t>(object.width) * object.height * 4U)
             return Result<SpriteImage>::failure(invalid("G2D sprite tile raster is malformed"));
         std::vector<Rgba> object_pixels(static_cast<std::size_t>(object.width) * object.height);
-        if (mode.value() == 1U) {
-            const std::size_t palette_bytes = static_cast<std::size_t>(color_count.value()) * 4U;
-            if (color_count.value() == 0U || color_count.value() > 256U ||
-                raster_bytes.size() < 24U + palette_bytes + object_pixels.size())
-                return Result<SpriteImage>::failure(
-                    invalid("G2D sprite indexed raster is truncated"));
-            std::vector<Rgba> raster_palette;
-            raster_palette.reserve(color_count.value());
-            for (std::size_t color = 0; color < color_count.value(); ++color) {
-                const std::size_t offset = 24U + color * 4U;
-                raster_palette.push_back(
-                    {std::to_integer<std::uint8_t>(raster_bytes[offset]),
-                     std::to_integer<std::uint8_t>(raster_bytes[offset + 1U]),
-                     std::to_integer<std::uint8_t>(raster_bytes[offset + 2U]),
-                     std::to_integer<std::uint8_t>(raster_bytes[offset + 3U])});
-            }
-            for (std::size_t pixel = 0; pixel < object_pixels.size(); ++pixel) {
-                const std::size_t slot =
-                    std::to_integer<std::uint8_t>(raster_bytes[24U + palette_bytes + pixel]);
-                if (slot >= raster_palette.size())
-                    return Result<SpriteImage>::failure(
-                        invalid("G2D sprite raster index is invalid"));
-                object_pixels[pixel] = raster_palette[slot];
-            }
-        } else if (mode.value() == 2U) {
-            if (raster_bytes.size() < 24U + object_pixels.size() * 4U)
-                return Result<SpriteImage>::failure(invalid("G2D sprite RGBA raster is truncated"));
-            for (std::size_t pixel = 0; pixel < object_pixels.size(); ++pixel) {
-                const std::size_t offset = 24U + pixel * 4U;
-                object_pixels[pixel] = {std::to_integer<std::uint8_t>(raster_bytes[offset]),
-                                        std::to_integer<std::uint8_t>(raster_bytes[offset + 1U]),
-                                        std::to_integer<std::uint8_t>(raster_bytes[offset + 2U]),
-                                        std::to_integer<std::uint8_t>(raster_bytes[offset + 3U])};
-            }
-        } else {
-            return Result<SpriteImage>::failure(
-                invalid("G2D sprite raster representation is unknown"));
+        for (std::size_t pixel = 0; pixel < object_pixels.size(); ++pixel) {
+            const std::size_t offset = pixel * 4U;
+            object_pixels[pixel] = {
+                raster.value().pixels[offset], raster.value().pixels[offset + 1U],
+                raster.value().pixels[offset + 2U], raster.value().pixels[offset + 3U]};
         }
         const std::size_t origin_x = static_cast<std::size_t>(object.x - min_x);
         const std::size_t origin_y = static_cast<std::size_t>(object.y - min_y);
@@ -1438,9 +1320,29 @@ render_screen(std::span<const std::byte> character, std::span<const std::byte> p
               std::uint32_t entry_bytes, bool hardware_blocks) {
     if (palette_bank && *palette_bank > 15U)
         return Result<storage::ImmutableBuffer>::failure(invalid("G2D palette bank is invalid"));
+    auto image =
+        render_screen_image(character, palette, screen, transparent_zero, backdrop, accounting,
+                            force_palette_zero, palette_bank, remap, entry_bytes, hardware_blocks);
+    if (!image)
+        return Result<storage::ImmutableBuffer>::failure(image.error());
+    auto encoded = raster::encode_g4im(image.value());
+    if (!encoded)
+        return Result<storage::ImmutableBuffer>::failure(encoded.error());
+    return make_g2d_buffer(std::as_bytes(std::span<const char>(encoded.value())),
+                           std::move(accounting));
+}
+
+Result<raster::Image>
+render_screen_image(std::span<const std::byte> character, std::span<const std::byte> palette,
+                    std::span<const std::byte> screen, bool transparent_zero, bool backdrop,
+                    std::shared_ptr<storage::ByteAccounting>, bool force_palette_zero,
+                    std::optional<std::uint8_t> palette_bank, std::optional<PaletteRemap> remap,
+                    std::uint32_t entry_bytes, bool hardware_blocks) {
+    if (palette_bank && *palette_bank > 15U)
+        return Result<raster::Image>::failure(invalid("G2D palette bank is invalid"));
     return render_screen_impl(character, palette, screen, transparent_zero, backdrop,
-                              std::move(accounting), force_palette_zero, palette_bank, remap,
-                              entry_bytes, hardware_blocks);
+                              force_palette_zero, palette_bank, remap, entry_bytes,
+                              hardware_blocks);
 }
 
 Result<ScreenGeometry> screen_geometry(std::span<const std::byte> screen,
@@ -1482,8 +1384,7 @@ render_screen_indices(std::span<const std::byte> character, std::span<const std:
         return Result<storage::ImmutableBuffer>::failure(geometry.error());
     auto blocks = g2d_blocks(screen, "NSCR");
     if (!blocks)
-        return Result<storage::ImmutableBuffer>::failure(
-            invalid("G2D input container is malformed"));
+        return Result<storage::ImmutableBuffer>::failure(blocks.error());
     const auto found = blocks.value().find("SCRN");
     if (found == blocks.value().end())
         return Result<storage::ImmutableBuffer>::failure(invalid("G2D input block is missing"));
@@ -1499,8 +1400,8 @@ render_screen_indices(std::span<const std::byte> character, std::span<const std:
     std::vector<std::byte> indices(width * height, std::byte{0});
     for (std::size_t row = 0; row < rows; ++row) {
         for (std::size_t column = 0; column < columns; ++column) {
-            const std::size_t entry_index =
-                screen_entry_index(row, column, width, height, hardware_blocks);
+            const std::size_t entry_index = screen_entry_index(
+                row, column, width, height, hardware_blocks && entry_bytes == 2U);
             const std::uint16_t entry =
                 entry_bytes == 1U
                     ? static_cast<std::uint16_t>(std::to_integer<unsigned>(sb[12 + entry_index]))

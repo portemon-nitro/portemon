@@ -4,6 +4,7 @@
 #include "runtime/src/codec/lz.hpp"
 #include "runtime/src/nitro/g3d.hpp"
 #include "runtime/src/producer/audio/swar.hpp"
+#include "runtime/src/producer/battle/effect_detail.hpp"
 #include "runtime/src/producer/field/actors_operation.hpp"
 #include "runtime/src/producer/field/effects.hpp"
 #include "runtime/src/producer/field/follower_operation.hpp"
@@ -18,6 +19,7 @@
 #include "runtime/src/producer/model/model.hpp"
 #include "runtime/src/producer/producer.hpp"
 #include "runtime/src/producer/profile.hpp"
+#include "runtime/src/producer/selector.hpp"
 #include "runtime/src/producer/ui/easy_chat_data.hpp"
 #include "runtime/src/producer/ui/fonts.hpp"
 #include "runtime/src/producer/ui/footprint_atlas.hpp"
@@ -27,7 +29,6 @@
 #include "runtime/src/producer/ui/pokedex_data.hpp"
 #include "runtime/src/producer/ui/raster.hpp"
 #include "runtime/src/storage/store.hpp"
-#include "runtime/tests/allocation_failure_seam.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
@@ -36,6 +37,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <new>
 #include <numbers>
@@ -187,6 +189,11 @@ void field_actor_decoders_match_source_layouts() {
             PORTEMON_CHECK(collected.value().per_range[0][1] == (actors::DisplayedFrame{2U, 5U}));
         }
         PORTEMON_CHECK(!actors::collect_frames(timeline.value(), ranges, 1U, 2U));
+        // Timeline thresholds are u16: a range end above 0xFFFF is rejected
+        // rather than iterated tick by tick.
+        const std::array<actors::RangeRecord, 1> oversized_range{
+            actors::RangeRecord{0, 0x10000U, 0, true}};
+        PORTEMON_CHECK(!actors::collect_frames(timeline.value(), oversized_range, 4U, 2U));
         auto fallback = actors::collect_frames(timeline.value(), ranges, 1U, 1U);
         PORTEMON_CHECK(fallback);
         if (fallback) {
@@ -1772,9 +1779,7 @@ void operation_decode_tests() {
 
     std::vector<InputValue> map_source_values;
     map_source_values.push_back(rom_source("area_data.narc"));
-    map_source_values.push_back(rom_source("data/area01light.txt"));
-    auto map_sources =
-        table({std::string("areaData"), std::string("lightProfile")}, std::move(map_source_values));
+    auto map_sources = table({std::string("areaData")}, std::move(map_source_values));
     std::vector<InputValue> map_directory_fields;
     map_directory_fields.push_back(InputValue::string("id"));
     map_directory_fields.push_back(InputValue::string("data/generated/maps/"));
@@ -2884,7 +2889,7 @@ void script_member_variant_movement_and_reachability_tests() {
     const auto contains = [&](std::string_view needle) {
         return bundle.find(needle) != std::string::npos;
     };
-    PORTEMON_CHECK(contains("reason = \"test_deferred_reason\""));
+    PORTEMON_CHECK(contains("reason = \"test_deferred_reason: test deferred note\""));
     PORTEMON_CHECK(contains("arguments = { [1] = 65, [2] = 16963,"));
     PORTEMON_CHECK(contains("arguments = { [1] = 2, [2] = 4660,"));
     PORTEMON_CHECK(contains("arguments = { [1] = 7, [2] = 9, [3] = 8,"));
@@ -2904,6 +2909,386 @@ void script_member_variant_movement_and_reachability_tests() {
          at = bundle.find("trajectory_segment", at + 1U))
         ++trajectory_count;
     PORTEMON_CHECK(trajectory_count == 10U);
+}
+
+void script_member_branch_order_restart_and_unsupported_tests() {
+    const auto put16 = [](std::vector<std::byte>& bytes, std::size_t offset, std::uint16_t value) {
+        bytes[offset] = static_cast<std::byte>(value & 0xffU);
+        bytes[offset + 1U] = static_cast<std::byte>(value >> 8U);
+    };
+    const auto put32 = [](std::vector<std::byte>& bytes, std::size_t offset, std::uint32_t value) {
+        for (std::size_t index = 0; index < 4; ++index)
+            bytes[offset + index] = static_cast<std::byte>((value >> (index * 8U)) & 0xffU);
+    };
+    struct BodyBuilder final {
+        std::vector<std::byte> bytes;
+        void u16(std::uint16_t value) {
+            bytes.push_back(static_cast<std::byte>(value & 0xffU));
+            bytes.push_back(static_cast<std::byte>(value >> 8U));
+        }
+        void u8(std::uint8_t value) { bytes.push_back(static_cast<std::byte>(value)); }
+        void u32(std::uint32_t value) {
+            for (std::size_t index = 0; index < 4; ++index)
+                u8(static_cast<std::uint8_t>((value >> (index * 8U)) & 0xffU));
+        }
+        // Absolute member offset of the next byte to append (8-byte header).
+        [[nodiscard]] std::size_t here() const { return 8U + bytes.size(); }
+        void rel32_to(std::uint32_t target) {
+            const auto target_signed = static_cast<std::int64_t>(target);
+            const auto from = static_cast<std::int64_t>(here() + 4U);
+            u32(static_cast<std::uint32_t>(target_signed - from));
+        }
+    };
+    const auto record = [](std::uint32_t opcode, std::string name,
+                           std::vector<std::uint8_t> widths) {
+        return producer::ScriptCommandRecord{
+            opcode,      std::move(name), std::move(widths), std::string("continue_same_tick"),
+            {},          std::nullopt,    std::nullopt,      std::nullopt,
+            std::nullopt};
+    };
+    struct RunResult final {
+        bool ok = false;
+        std::string bundle;
+        producer::ScriptMemberResult result{};
+        bool has_result = false;
+    };
+    const auto run_member = [&](const std::vector<std::byte>& body,
+                                std::vector<producer::ScriptCommandRecord> catalog,
+                                std::vector<producer::ScriptMovementRecord> movement_catalog) {
+        RunResult run;
+        std::vector<std::byte> member(8U);
+        put32(member, 0, 4U);
+        put16(member, 4, 0xfd13U);
+        member.insert(member.end(), body.begin(), body.end());
+        const std::string file_name = "scripts.narc";
+        const auto make_narc = [&](const std::vector<std::byte>& member_bytes) {
+            const std::size_t btaf_size = 12U + 8U;
+            const std::size_t gmif_offset = 16U + btaf_size;
+            std::vector<std::byte> narc(gmif_offset + 8U + member_bytes.size());
+            const auto put_magic = [&](std::size_t offset, std::string_view value) {
+                for (std::size_t index = 0; index < value.size(); ++index)
+                    narc[offset + index] = static_cast<std::byte>(value[index]);
+            };
+            put_magic(0, "NARC");
+            put16(narc, 4, 0xfffeU);
+            put16(narc, 6, 0x0100U);
+            put32(narc, 8, static_cast<std::uint32_t>(narc.size()));
+            put16(narc, 12, 16);
+            put16(narc, 14, 2);
+            put_magic(16, "BTAF");
+            put32(narc, 20, static_cast<std::uint32_t>(btaf_size));
+            put16(narc, 24, 1);
+            put32(narc, 28, 0);
+            put32(narc, 32, static_cast<std::uint32_t>(member_bytes.size()));
+            put_magic(gmif_offset, "GMIF");
+            put32(narc, gmif_offset + 4U, static_cast<std::uint32_t>(8U + member_bytes.size()));
+            std::copy(member_bytes.begin(), member_bytes.end(),
+                      narc.begin() + static_cast<std::ptrdiff_t>(gmif_offset + 8U));
+            return narc;
+        };
+        const auto narc = make_narc(member);
+        constexpr std::size_t fnt_offset = 0x200;
+        constexpr std::size_t fat_offset = 0x300;
+        constexpr std::size_t data_offset = 0x400;
+        const std::size_t fnt_size = 8U + 1U + file_name.size() + 1U;
+        std::vector<std::byte> rom(data_offset + narc.size());
+        for (std::size_t index = 0; index < 4; ++index)
+            rom[0x0c + index] = static_cast<std::byte>("HNIJ"[index]);
+        put32(rom, 0x40, static_cast<std::uint32_t>(fnt_offset));
+        put32(rom, 0x44, static_cast<std::uint32_t>(fnt_size));
+        put32(rom, 0x48, static_cast<std::uint32_t>(fat_offset));
+        put32(rom, 0x4c, 8U);
+        put32(rom, 0x80, static_cast<std::uint32_t>(rom.size()));
+        put32(rom, fnt_offset, 8U);
+        put16(rom, fnt_offset + 4U, 0U);
+        put16(rom, fnt_offset + 6U, 1U);
+        std::size_t cursor = fnt_offset + 8U;
+        rom[cursor++] = static_cast<std::byte>(file_name.size());
+        for (const char character : file_name)
+            rom[cursor++] = static_cast<std::byte>(character);
+        rom[cursor] = std::byte{0};
+        put32(rom, fat_offset, static_cast<std::uint32_t>(data_offset));
+        put32(rom, fat_offset + 4U, static_cast<std::uint32_t>(data_offset + narc.size()));
+        std::copy(narc.begin(), narc.end(), rom.begin() + static_cast<std::ptrdiff_t>(data_offset));
+        auto source_buffer = storage::BufferBuilder::create(rom.size());
+        if (!source_buffer || !source_buffer.value().append(std::as_bytes(std::span(rom))))
+            return run;
+        auto sealed_source = std::move(source_buffer).value().seal();
+        if (!sealed_source)
+            return run;
+        const std::string rom_sha1 = codec::sha1_hex(sealed_source.value()->bytes());
+        const rom::CartridgeVersion version{"script-fixture", rom_sha1,  "HNIJ",
+                                            rom.size(),       "Fixture", "Script fixture"};
+        auto verified = rom::verify_cartridge(std::move(sealed_source).value(), {version},
+                                              version.id, "script-fixture.nds");
+        if (!verified)
+            return run;
+        producer::ScriptMemberOperation operation;
+        operation.scripts_path = "scripts.narc";
+        operation.command_catalog = std::move(catalog);
+        operation.movement_catalog = std::move(movement_catalog);
+        operation.bundle = producer::SelectorIdOutput{"data/generated/script/generations/", ".lua"};
+        constexpr std::string_view key = "0123456789abcdef0123456789abcdef01234567";
+        producer::SourceInventory inventory;
+        inventory.script_member_ids = {0U};
+        inventory.script_members = {{0U, {{0U, "vanilla.hgss.scr_seq.0000.script_000"}}}};
+        inventory.script_generation_key = std::string(key);
+        inventory.script_marker =
+            "script-cache-v8:" + std::string(40, 'a') + ":" + std::string(key);
+        inventory.script_member_schema = "g4-script-member-v2";
+        const std::vector<producer::DependencyArtifact> dependencies{
+            {producer::JobRef{"source-plan", ""},
+             std::make_shared<const producer::OperationResult>(inventory),
+             {}}};
+        auto artifact = producer::execute_operation(
+            producer::Operation{operation}, producer::JobRef{"script-member", "script-member:0"},
+            {producer::JobRef{"source-plan", ""}}, verified.value().source, dependencies, nullptr,
+            producer::OperationSelector{producer::ScriptMemberSelector{0U}});
+        if (!artifact)
+            return run;
+        const auto* result = std::get_if<producer::ScriptMemberResult>(&artifact.value().result);
+        if (result == nullptr)
+            return run;
+        run.result = *result;
+        run.has_result = true;
+        auto materialized = artifact.value().outputs.front().blob.materialize();
+        if (!materialized)
+            return run;
+        const auto bundle_bytes = materialized.value()->bytes();
+        run.bundle.assign(bundle_bytes.begin(), bundle_bytes.end());
+        run.ok = true;
+        return run;
+    };
+    const auto hex_label = [](std::size_t offset) {
+        char buffer[16];
+        std::snprintf(buffer, sizeof(buffer), "_%04zX", offset);
+        return std::string(buffer);
+    };
+    const auto deferred_record = [](std::uint32_t opcode, std::string name,
+                                    std::vector<std::uint8_t> widths) {
+        return producer::ScriptCommandRecord{opcode,
+                                             std::move(name),
+                                             std::move(widths),
+                                             std::string("continue_same_tick"),
+                                             {},
+                                             std::string("test_feature"),
+                                             std::string("deferred"),
+                                             std::string("test_deferred_reason"),
+                                             std::string("test deferred note")};
+    };
+    // Branch into an already-decoded block: S3 is discovered after S2 but
+    // falls through into it, so emission must follow source order.
+    {
+        BodyBuilder body;
+        body.u16(28);
+        body.u16(1);
+        const std::size_t goto_s2_at = body.bytes.size();
+        body.u32(0);
+        body.u16(28);
+        body.u16(1);
+        const std::size_t goto_s3_at = body.bytes.size();
+        body.u32(0);
+        body.u16(4);
+        body.u8(0x41);
+        body.u16(0x4243);
+        body.u16(2);
+        const std::size_t s3_offset = body.here();
+        body.u16(4);
+        body.u8(0x42);
+        body.u16(0x1111);
+        const std::size_t s2_offset = body.here();
+        body.u16(4);
+        body.u8(0x43);
+        body.u16(0x2222);
+        body.u16(2);
+        BodyBuilder patch;
+        patch.bytes = body.bytes;
+        // Recompute relative operands against absolute member offsets.
+        const auto write_rel = [&](std::size_t body_at, std::size_t target_member_offset) {
+            const std::int64_t from = static_cast<std::int64_t>(8U + body_at + 4U);
+            const std::int64_t rel = static_cast<std::int64_t>(target_member_offset) - from;
+            put32(patch.bytes, body_at, static_cast<std::uint32_t>(rel));
+        };
+        write_rel(goto_s2_at, s2_offset);
+        write_rel(goto_s3_at, s3_offset);
+        auto run = run_member(patch.bytes,
+                              {record(2, "ScrCmd_End", {}),
+                               deferred_record(4, "ScrCmd_DeferredThing", {1, 2}),
+                               record(28, "ScrCmd_GoToIf", {2, 4})},
+                              {});
+        PORTEMON_CHECK(run.ok);
+        if (run.ok) {
+            PORTEMON_CHECK(run.result.instruction_count == 7U);
+            const std::size_t s3_step = run.bundle.find("[1] = 66");
+            const std::size_t s2_step = run.bundle.find("[1] = 67");
+            PORTEMON_CHECK(s3_step != std::string::npos && s2_step != std::string::npos &&
+                           s3_step < s2_step);
+            PORTEMON_CHECK(run.bundle.find("test_deferred_reason: test deferred note") !=
+                           std::string::npos);
+        }
+    }
+    // RestartCurrentScript falls through to the End that follows it.
+    {
+        BodyBuilder body;
+        body.u16(21);
+        body.u16(2);
+        body.u16(4);
+        body.u8(0x7e);
+        body.u16(0x7777);
+        auto run = run_member(body.bytes,
+                              {record(2, "ScrCmd_End", {}),
+                               deferred_record(4, "ScrCmd_DeferredThing", {1, 2}),
+                               record(21, "ScrCmd_RestartCurrentScript", {})},
+                              {});
+        PORTEMON_CHECK(run.ok);
+        if (run.ok) {
+            PORTEMON_CHECK(run.result.instruction_count == 2U);
+            const std::size_t signal_at = run.bundle.find("signal_caller");
+            const std::size_t stop_at = run.bundle.find("{ op = \"stop\"", signal_at);
+            PORTEMON_CHECK(signal_at != std::string::npos && stop_at != std::string::npos);
+            PORTEMON_CHECK(run.bundle.find("[1] = 126") == std::string::npos);
+        }
+    }
+    // An opcode with no lowering emits an unsupported step, not a failure.
+    {
+        BodyBuilder body;
+        body.u16(4);
+        body.u8(9);
+        body.u8(8);
+        body.u16(2);
+        auto run = run_member(
+            body.bytes, {record(2, "ScrCmd_End", {}), record(4, "ScrCmd_LoadByte", {1, 1})}, {});
+        PORTEMON_CHECK(run.ok);
+        if (run.ok) {
+            PORTEMON_CHECK(run.result.unsupported.size() == 1U &&
+                           run.result.unsupported.front().opcode == 4U);
+            PORTEMON_CHECK(run.bundle.find("originalName = \"ScrCmd_LoadByte\"") !=
+                           std::string::npos);
+        }
+    }
+    // A jump to the branch half of a compare+branch pair keeps its label.
+    {
+        BodyBuilder body;
+        body.u16(22);
+        const std::size_t goto_at = body.bytes.size();
+        body.u32(0);
+        body.u16(10);
+        body.u16(5);
+        const std::size_t branch_offset = body.here();
+        body.u16(28);
+        body.u16(1);
+        const std::size_t gotoif_rel_at = body.bytes.size();
+        body.u32(0);
+        const std::size_t end_offset = body.here();
+        body.u16(2);
+        BodyBuilder patch;
+        patch.bytes = body.bytes;
+        const auto write_rel = [&](std::size_t body_at, std::size_t target) {
+            const std::int64_t from = static_cast<std::int64_t>(8U + body_at + 4U);
+            put32(patch.bytes, body_at,
+                  static_cast<std::uint32_t>(static_cast<std::int64_t>(target) - from));
+        };
+        write_rel(goto_at, branch_offset);
+        write_rel(gotoif_rel_at, end_offset);
+        auto run = run_member(patch.bytes,
+                              {record(2, "ScrCmd_End", {}), record(10, "ScrCmd_CheckFlag", {2}),
+                               record(22, "ScrCmd_GoTo", {4}), record(28, "ScrCmd_GoToIf", {2, 4})},
+                              {});
+        PORTEMON_CHECK(run.ok);
+        if (run.ok) {
+            const std::string label = hex_label(branch_offset);
+            PORTEMON_CHECK(run.bundle.find("{ op = \"label\", name = \"" + label + "\"") !=
+                           std::string::npos);
+            PORTEMON_CHECK(run.bundle.find("target = \"" + label + "\"") != std::string::npos);
+        }
+    }
+    // Variable-valued operands of 210/348/452 render as variable references.
+    {
+        BodyBuilder body;
+        body.u16(210);
+        body.u16(1);
+        body.u16(0x4000);
+        body.u16(348);
+        body.u16(0x4000);
+        body.u16(452);
+        body.u16(0x4000);
+        body.u8(1);
+        body.u16(2);
+        auto run =
+            run_member(body.bytes,
+                       {record(2, "ScrCmd_End", {}), record(210, "ScrCmd_BufferMapSecName", {2, 2}),
+                        record(348, "ScrCmd_WaitButtonOrDelay", {2}),
+                        record(452, "ScrCmd_ShowPokemonPicWindow", {2, 1})},
+                       {});
+        PORTEMON_CHECK(run.ok);
+        if (run.ok) {
+            PORTEMON_CHECK(run.bundle.find("value = { value = \"var\", id = 16384 }") !=
+                           std::string::npos);
+            PORTEMON_CHECK(run.bundle.find("ticks = { value = \"var\", id = 16384 }") !=
+                           std::string::npos);
+            PORTEMON_CHECK(run.bundle.find("species = { value = \"var\", id = 16384 }") !=
+                           std::string::npos);
+        }
+    }
+    // Labels keep every hex digit of offsets past 64 KiB.
+    {
+        BodyBuilder body;
+        body.u16(22);
+        const std::size_t goto_at = body.bytes.size();
+        body.u32(0);
+        body.bytes.resize(70000U, std::byte{0});
+        const std::size_t far_offset = body.here();
+        body.u16(2);
+        BodyBuilder patch;
+        patch.bytes = body.bytes;
+        const std::int64_t from = static_cast<std::int64_t>(8U + goto_at + 4U);
+        put32(patch.bytes, goto_at,
+              static_cast<std::uint32_t>(static_cast<std::int64_t>(far_offset) - from));
+        auto run = run_member(patch.bytes,
+                              {record(2, "ScrCmd_End", {}), record(22, "ScrCmd_GoTo", {4})}, {});
+        PORTEMON_CHECK(run.ok);
+        if (run.ok) {
+            const std::string label = hex_label(far_offset);
+            PORTEMON_CHECK(run.bundle.find("{ op = \"label\", name = \"" + label + "\"") !=
+                           std::string::npos);
+        }
+    }
+    // A movement block whose expansions pass the fragment cap fails cleanly.
+    {
+        BodyBuilder body;
+        body.u16(94);
+        body.u16(255);
+        const std::size_t apply_rel_at = body.bytes.size();
+        body.u32(0);
+        body.u16(95);
+        body.u16(2);
+        const std::size_t block_offset = body.here();
+        body.u16(105);
+        body.u16(4000);
+        body.u16(254);
+        body.u16(0);
+        BodyBuilder patch;
+        patch.bytes = body.bytes;
+        const std::int64_t from = static_cast<std::int64_t>(8U + apply_rel_at + 4U);
+        put32(patch.bytes, apply_rel_at,
+              static_cast<std::uint32_t>(static_cast<std::int64_t>(block_offset) - from));
+        auto run =
+            run_member(patch.bytes,
+                       {record(2, "ScrCmd_End", {}), record(94, "ScrCmd_ApplyMovement", {2, 4}),
+                        record(95, "ScrCmd_WaitMovement", {})},
+                       {{105U, "MoveAction_105", 1U}, {254U, "EndMovement", 1U}});
+        PORTEMON_CHECK(!run.ok);
+    }
+    // GoTo with a 2-byte operand width is rejected, never dereferenced.
+    {
+        BodyBuilder body;
+        body.u16(22);
+        body.u16(0);
+        body.u16(2);
+        auto run = run_member(body.bytes,
+                              {record(2, "ScrCmd_End", {}), record(22, "ScrCmd_GoTo", {2})}, {});
+        PORTEMON_CHECK(!run.ok);
+    }
 }
 
 void script_operation_schemas_are_strict_and_keep_cache_paths() {
@@ -3614,6 +3999,64 @@ void mechanism_map_center_uses_matching_region_centroid() {
         PORTEMON_CHECK(selected.value().land_data_member_id == 12);
     }
     PORTEMON_CHECK(!producer::map::select_map_center_cell(matrix, 5));
+    // Placeholder cells (land member 0xFFFF) never represent a map when a
+    // real cell with the same header exists, even at the exact centroid.
+    producer::map::MapMatrix safari{
+        3,        1,
+        "safari", true,
+        false,    {{0, 0, 0, 357, 0, 0xffffU}, {1, 1, 0, 357, 0, 0xffffU}, {2, 2, 0, 357, 0, 42U}}};
+    auto representative = producer::map::select_representative_cell(safari, 357);
+    PORTEMON_CHECK(representative);
+    if (representative) {
+        PORTEMON_CHECK(representative.value().land_data_member_id == 42U);
+        PORTEMON_CHECK(representative.value().index == 2U);
+    }
+    auto centered = producer::map::select_map_center_cell(safari, 357);
+    PORTEMON_CHECK(centered && centered.value().land_data_member_id == 42U);
+    // With only placeholders, the centroid placeholder is the fallback.
+    producer::map::MapMatrix placeholders{
+        2, 1, "only", true, false, {{0, 0, 0, 9, 0, 0xffffU}, {1, 1, 0, 9, 0, 0xffffU}}};
+    auto fallback_cell = producer::map::select_representative_cell(placeholders, 9);
+    PORTEMON_CHECK(fallback_cell && fallback_cell.value().index == 0U);
+}
+
+void building_transform_places_scale_on_the_diagonal() {
+    const auto transform = producer::map::building_transform(producer::map::BuildingPlacement{
+        0, 17, {8.5, 1.03125, -5.0}, {0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}});
+    const std::array<double, 16> expected{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 8.5, 1.03125, -5, 1};
+    PORTEMON_CHECK(transform == expected);
+    const auto scaled = producer::map::building_transform(
+        producer::map::BuildingPlacement{0, 17, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {2.0, 3.0, 4.0}});
+    PORTEMON_CHECK(scaled[0] == 2.0 && scaled[5] == 3.0 && scaled[10] == 4.0);
+    PORTEMON_CHECK(scaled[1] == 0.0 && scaled[2] == 0.0 && scaled[4] == 0.0 && scaled[8] == 0.0);
+}
+
+void texture_swap_pack_uses_base_palette_range_shifted_by_replacement() {
+    nitro::g3d::TexturePack replacement{};
+    replacement.texture_data_offset = 0;
+    replacement.compressed_texture_data_offset = 0;
+    replacement.compressed_palette_index_offset = 0;
+    replacement.palette_data_offset = 2844;
+    replacement.palette_data_end = 2860;
+    const std::vector<std::byte> replacement_source(100, std::byte{1});
+    replacement.source = replacement_source;
+    nitro::g3d::TexturePack base{};
+    base.texture_data_offset = 0;
+    base.compressed_texture_data_offset = 0;
+    base.compressed_palette_index_offset = 0;
+    base.palette_data_offset = 35552;
+    base.palette_data_end = 37072;
+    const std::vector<std::byte> base_source(50, std::byte{2});
+    base.source = base_source;
+    const nitro::g3d::PaletteRecord base_palette{0, "pal0", 35552, 0, 35552};
+    auto swap =
+        producer::operation_detail::synthetic_texture_swap_pack(replacement, base, base_palette);
+    PORTEMON_CHECK(swap.pack.palette_data_offset == 35552U + 100U);
+    PORTEMON_CHECK(swap.pack.palette_data_end == 37072U + 100U);
+    PORTEMON_CHECK(swap.pack.palettes.size() == 1U);
+    if (swap.pack.palettes.size() == 1U)
+        PORTEMON_CHECK(swap.pack.palettes[0].data_absolute == 35552U + 100U);
+    PORTEMON_CHECK(swap.source_bytes.size() == 150U);
 }
 
 void pattern_animation_compiles_to_runtime_clip_shape() {
@@ -3895,6 +4338,45 @@ void message_bank_compiles_decrypted_glyphs_to_current_g4msg() {
         text_seed = (text_seed + 18749U) % 65536U;
     }
     PORTEMON_CHECK(!producer::messages::decode_text_bank(text_member, {{0x0041U, "A"}}, {}));
+    {
+        // UI-5 regression: an unknown control code yields no name
+        // field at all (never an empty name the asset validator
+        // rejects as non-canonical).
+        const auto tokenized = producer::messages::tokenize_words(
+            {0xfffeU, 0x9999U, 0x0001U, 0x0007U, 0xffffU}, {{0x0041U, "A"}});
+        PORTEMON_CHECK(tokenized);
+        if (tokenized) {
+            bool saw_control_without_name = false;
+            bool saw_empty_name = false;
+            const auto* root =
+                std::get_if<producer::LiteralValue::TableOwner>(&tokenized.value().value);
+            if (root) {
+                for (const producer::LiteralEntry& token_entry : (*root)->entries) {
+                    const auto* record =
+                        std::get_if<producer::LiteralValue::TableOwner>(&token_entry.value.value);
+                    if (!record)
+                        continue;
+                    bool is_control = false;
+                    bool has_name = false;
+                    for (const producer::LiteralEntry& field_entry : (*record)->entries) {
+                        if (std::holds_alternative<std::string>(field_entry.key.value) &&
+                            std::get<std::string>(field_entry.key.value) == "control")
+                            is_control = true;
+                        if (std::holds_alternative<std::string>(field_entry.key.value) &&
+                            std::get<std::string>(field_entry.key.value) == "name") {
+                            has_name = true;
+                            if (std::holds_alternative<std::string>(field_entry.value.value) &&
+                                std::get<std::string>(field_entry.value.value).empty())
+                                saw_empty_name = true;
+                        }
+                    }
+                    if (is_control && !has_name)
+                        saw_control_without_name = true;
+                }
+            }
+            PORTEMON_CHECK(saw_control_without_name && !saw_empty_name);
+        }
+    }
 }
 
 void field_font_glyph_member_preserves_tile_and_pixel_order() {
@@ -4043,6 +4525,20 @@ void field_font_glyph_member_preserves_tile_and_pixel_order() {
                        std::byte{0xff});
         PORTEMON_CHECK(projection.value().mask_atlas.pixels[background_pixel + 3U] ==
                        std::byte{0xff});
+    }
+    {
+        // UI-1 regression: extreme focus geometry must fail cleanly,
+        // not wrap the size arithmetic and read past the tile block.
+        auto extreme = parameters;
+        extreme.focus_frame_width = 536870920U;
+        extreme.focus_frame_height = 81314896U;
+        extreme.focus_frame_count = 3544619572U;
+        PORTEMON_CHECK(
+            !producer::fonts::compile_font(0U, bytes, focus_member, palette, extreme, charmap));
+        extreme = parameters;
+        extreme.focus_frame_count = 0xFFFFFFFFU;
+        PORTEMON_CHECK(
+            !producer::fonts::compile_font(0U, bytes, focus_member, palette, extreme, charmap));
     }
 }
 
@@ -4287,76 +4783,6 @@ void bundle_operation_tests() {
                                                     producer::JobRef{"fixture.bundle", ""}, {},
                                                     nullptr, {}, nullptr, {}, {}, "", &wrong_role));
     }
-#ifdef PORTEMON_TEST_ALLOCATION_SEAM
-    {
-        // A packing failure mid-finalize must publish no partial bundle:
-        // the committed leaf and the prior store revision survive, and the
-        // same finalize packs and commits atomically once allocations succeed.
-        const producer::JobRef pack_leaf{"fixture.pack-leaf", ""};
-        const producer::JobRef pack_root{"fixture.bundle", ""};
-        bool saw_packing_failure = false;
-        bool packed_and_committed = false;
-        for (std::size_t allocation = 0; allocation < 512; ++allocation) {
-            storage::GenerationStore store;
-            auto leaf_blob = storage::StoredBlob::pack(bytes("leaf-body"));
-            PORTEMON_CHECK(leaf_blob);
-            if (!leaf_blob) {
-                break;
-            }
-            auto leaf_commit = store.commit(producer::PreparedArtifact{
-                pack_leaf,
-                {},
-                {producer::PreparedOutput{"data/generated/bundle/leaf.bin",
-                                          std::move(leaf_blob).value()}},
-                {}});
-            PORTEMON_CHECK(leaf_commit);
-            if (!leaf_commit) {
-                break;
-            }
-            const auto prior_revision = store.revision();
-            AllocationFailureSeam::fail_after(allocation);
-            std::optional<producer::PreparedArtifact> packed;
-            try {
-                auto result = producer::execute_operation(bundle_operation, pack_root, {}, nullptr,
-                                                          {}, nullptr, {}, {}, "", &finalize);
-                if (result) {
-                    packed = std::move(result).value();
-                }
-            } catch (const std::bad_alloc&) {
-            }
-            const bool injected = AllocationFailureSeam::triggered();
-            AllocationFailureSeam::disable();
-            if (injected) {
-                saw_packing_failure = true;
-                PORTEMON_CHECK(!packed.has_value());
-                PORTEMON_CHECK(store.revision() == prior_revision);
-                PORTEMON_CHECK(store.lookup(pack_root) == nullptr);
-                PORTEMON_CHECK(store.lookup(pack_leaf) != nullptr);
-                PORTEMON_CHECK(store.resolve_asset("data/generated/bundle/leaf.bin") != nullptr);
-                PORTEMON_CHECK(store.resolve_asset("data/generated/bundle/manifest.lua") ==
-                               nullptr);
-                PORTEMON_CHECK(store.resolve_asset("data/generated/bundle/complete") == nullptr);
-                continue;
-            }
-            if (packed) {
-                auto committed = store.commit(std::move(packed.value()));
-                PORTEMON_CHECK(committed);
-                PORTEMON_CHECK(store.revision() == prior_revision + 1);
-                PORTEMON_CHECK(store.lookup(pack_root) != nullptr);
-                PORTEMON_CHECK(store.lookup(pack_leaf) != nullptr);
-                PORTEMON_CHECK(store.resolve_asset("data/generated/bundle/manifest.lua") !=
-                               nullptr);
-                PORTEMON_CHECK(store.resolve_asset("data/generated/bundle/complete") != nullptr);
-                packed_and_committed = true;
-                break;
-            }
-            PORTEMON_CHECK(false);
-            break;
-        }
-        PORTEMON_CHECK(saw_packing_failure);
-        PORTEMON_CHECK(packed_and_committed);
-    }
-#endif
 
     const producer::JobRef leaf{"fixture.leaf", ""};
     std::vector<InputValue> job_fields;
@@ -4481,6 +4907,18 @@ void raster_operation_tests() {
         }
         return pixels;
     };
+    {
+        // UI-2 regression: white alpha-128 over white alpha-1 must stay
+        // 255, not wrap the unclamped 256 result to 0.
+        producer::raster::PlacedLayer under;
+        under.image = producer::raster::Image{1U, 1U, {255U, 255U, 255U, 1U}};
+        producer::raster::PlacedLayer over;
+        over.image = producer::raster::Image{1U, 1U, {255U, 255U, 255U, 128U}};
+        const std::array<producer::raster::PlacedLayer, 2> layers{under, over};
+        auto blended = producer::raster::compose(1U, 1U, layers);
+        PORTEMON_CHECK(blended && blended.value().pixels[0] == 255U &&
+                       blended.value().pixels[1] == 255U && blended.value().pixels[2] == 255U);
+    }
     const std::vector<std::uint8_t> base_pixels{255, 0, 0,   255, 0,   255, 0,   255,
                                                 0,   0, 255, 255, 255, 255, 255, 255};
     const std::vector<std::uint8_t> wash_pixels(16U, 0U);
@@ -5212,13 +5650,11 @@ void g2d_extension_operation_tests() {
         operation.sha1_frames_output->directory = "assets/generated/g2d/sha1-frames/";
         operation.atlas_output = producer::FileOutput{"assets/generated/g2d/atlas.g4im"};
         PORTEMON_CHECK(!producer::validate_profile(profile_with(producer::Operation{operation})));
-        // Admission rejects this combination (above); the executor no
-        // longer re-validates, so a direct call is still caught by the
-        // result validator applied to whatever it produced.
+        // Admission rejects this combination (above), and central
+        // result validation in execute_operation rejects the result
+        // a direct call would produce, failing the job instead.
         auto invalid_combo = execute(producer::Operation{operation}, "fixture.animation-sha1");
-        PORTEMON_CHECK(invalid_combo &&
-                       !producer::validate_operation_result(producer::Operation{operation},
-                                                            invalid_combo.value().result));
+        PORTEMON_CHECK(!invalid_combo);
     }
     // raster.compose palette copies + screen edits and frame-origin
     // placement: dest 0 <- bank 1 turns value 1 blue; an out-of-range or
@@ -5357,6 +5793,43 @@ void g2d_extension_operation_tests() {
         operation.frame_ids = {0U, 1U};
         PORTEMON_CHECK(!producer::validate_profile(profile_with(producer::Operation{operation})));
         PORTEMON_CHECK(!execute(producer::Operation{operation}, "fixture.animation-file"));
+    }
+    // G2D-1 regression: frameMasks renders through the slot-window
+    // remap (owned palette entries); cell 0 draws palette slot 1, so
+    // with window [1,2) every drawn pixel masks white.
+    {
+        producer::G2dAnimationOperation operation;
+        operation.character = source(character);
+        operation.palette = source(palette);
+        operation.cells = source(cells);
+        operation.animation = source(animation);
+        operation.sequence_id = 0;
+        operation.frame_ids = {0U};
+        operation.frames_output = {"assets/generated/g2d/mask-frames/", ".g4im", 1, 0, {}};
+        operation.mask_frames_output =
+            producer::IdOutput{"assets/generated/g2d/mask-frames-mask/", ".g4im", 1, 0, ""};
+        operation.mask_slot_offset = 1U;
+        operation.mask_slot_count = 1U;
+        auto artifact = execute(producer::Operation{operation}, "fixture.animation-masks");
+        PORTEMON_CHECK(artifact);
+        if (artifact) {
+            const auto* result =
+                std::get_if<producer::G2dAnimationResult>(&artifact.value().result);
+            PORTEMON_CHECK(result != nullptr && result->frames.size() == 1 &&
+                           result->frames[0].mask_path ==
+                               "assets/generated/g2d/mask-frames-mask/0.g4im");
+            PORTEMON_CHECK(artifact.value().outputs.size() == 2U);
+            if (artifact.value().outputs.size() == 2U)
+                PORTEMON_CHECK(pixel(read_rgba(artifact.value().outputs[1].blob), 8U, 3U, 3U) ==
+                               (std::array<std::uint8_t, 4>{255, 255, 255, 255}));
+        }
+        // Slot outside the window: drawn pixels stay transparent.
+        operation.mask_slot_offset = 5U;
+        auto outside = execute(producer::Operation{operation}, "fixture.animation-masks");
+        PORTEMON_CHECK(outside);
+        if (outside && outside.value().outputs.size() == 2U)
+            PORTEMON_CHECK(pixel(read_rgba(outside.value().outputs[1].blob), 8U, 3U, 3U) ==
+                           (std::array<std::uint8_t, 4>{0, 0, 0, 0}));
     }
     // nitro.g2d.palette: ordered bank/entry selection, absolute indices.
     {
@@ -5505,9 +5978,7 @@ void g2d_extension_operation_tests() {
         operation.output = {"assets/generated/g2d/also-file.g4im"};
         PORTEMON_CHECK(!producer::validate_profile(profile_with(producer::Operation{operation})));
         auto invalid_combo = execute(producer::Operation{operation}, "fixture.screen-sha1");
-        PORTEMON_CHECK(invalid_combo &&
-                       !producer::validate_operation_result(producer::Operation{operation},
-                                                            invalid_combo.value().result));
+        PORTEMON_CHECK(!invalid_combo);
     }
     // hgss.message_entries: MAT archive bytes and committed G4MSG.
     {
@@ -8149,6 +8620,122 @@ void battle_scene_effect_decode_and_selector_tests() {
     }
 }
 
+// Synthetic lowering marker tests: opcodes retail streams may not use
+// still lower to the semantic shapes the asset schema accepts.
+void battle_lowering_synthetic_tests() {
+    namespace fx = producer::operation_detail::effect_detail;
+    using producer::operation_detail::literal_array;
+    using producer::operation_detail::literal_number;
+    using producer::operation_detail::literal_record;
+    using producer::operation_detail::literal_string;
+    using Lit = fx::Literal;
+    const auto rec = [](std::vector<std::pair<std::string, Lit>> fields) {
+        return literal_record(std::move(fields));
+    };
+    const auto str = [](const std::string& value) { return literal_string(value); };
+    std::vector<Lit> labels;
+    for (std::uint32_t opcode = 0; opcode < 88U; ++opcode)
+        labels.push_back(str("handler-" + std::to_string(opcode)));
+    const Lit sources = rec({{"BAS.HANDLER_LABELS", literal_array(std::move(labels))},
+                             {"BAS.SOURCE_INPUTS", literal_record({})},
+                             {"BAS.VISUAL_TASK_KINDS", literal_array({str("visual-task")})},
+                             {"SNDSEQ.byId", literal_record({})}});
+    const auto stream_of = [](std::vector<std::uint32_t> words) {
+        std::vector<std::byte> bytes;
+        for (const std::uint32_t word : words)
+            for (std::uint32_t shift = 0; shift < 32U; shift += 8U)
+                bytes.push_back(static_cast<std::byte>((word >> shift) & 0xffU));
+        return bytes;
+    };
+    const fx::SourceResolver resolver =
+        [&rec, &str](const std::string& role,
+                     const std::vector<std::uint32_t>& operands) -> fx::Resolution {
+        fx::Resolution resolved;
+        resolved.resolved = true;
+        if (role == "battler-particle-resource-ex") {
+            PORTEMON_CHECK(operands.size() == 3U);
+            resolved.value =
+                rec({{"resourceKeys", rec({{"particle", str("battle/particle/ex-resource")}})}});
+        } else if (role == "battle-background") {
+            resolved.value =
+                rec({{"runtimeSelection", str("battle-background-screen-selection")},
+                     {"resourceKeys", rec({{"character", str("character")},
+                                           {"palette", str("palette")},
+                                           {"screenDefault", str("screen-default")},
+                                           {"screenAlternate", str("screen-alternate")}})}});
+        } else {
+            resolved.resolved = false;
+            resolved.reason = "unexpected role in synthetic test";
+        }
+        return resolved;
+    };
+    const auto field_of = [](const Lit& instruction, const char* name) {
+        return fx::lit_string(fx::lit_get(instruction, name));
+    };
+    // Opcode 23 lowers to set-effect-pan carrying one signed pan value.
+    {
+        auto program = fx::lower_stream(sources, "synthetic", stream_of({23U, 0x80U}), resolver);
+        PORTEMON_CHECK(program);
+        if (program && program.value().instructions.size() == 1U) {
+            const Lit& instruction = program.value().instructions.front();
+            PORTEMON_CHECK(field_of(instruction, "op") ==
+                           std::optional<std::string>("set-effect-pan"));
+            const Lit* values = fx::lit_get(instruction, "values");
+            PORTEMON_CHECK(values != nullptr && fx::lit_int(fx::lit_idx(*values, 1)) ==
+                                                    std::optional<std::int64_t>(-128));
+        }
+    }
+    // Opcode 52 loads a particle system like opcode 51: system index,
+    // one skipped word, then the member word resolved through the ex role.
+    {
+        auto program =
+            fx::lower_stream(sources, "synthetic", stream_of({52U, 3U, 999U, 17U}), resolver);
+        PORTEMON_CHECK(program);
+        if (program && program.value().instructions.size() == 1U) {
+            const Lit& instruction = program.value().instructions.front();
+            PORTEMON_CHECK(field_of(instruction, "op") ==
+                           std::optional<std::string>("create-battler-effect"));
+            PORTEMON_CHECK(fx::lit_int(fx::lit_get(instruction, "systemIndex")) ==
+                           std::optional<std::int64_t>(3));
+            PORTEMON_CHECK(field_of(instruction, "resource") ==
+                           std::optional<std::string>("battle/particle/ex-resource"));
+        }
+    }
+    // Opcode 34 starts a visual task with three staged background sets.
+    {
+        auto program =
+            fx::lower_stream(sources, "synthetic", stream_of({34U, 1U, 2U, 3U}), resolver);
+        PORTEMON_CHECK(program);
+        if (program && program.value().instructions.size() == 1U) {
+            const Lit& instruction = program.value().instructions.front();
+            PORTEMON_CHECK(field_of(instruction, "op") ==
+                           std::optional<std::string>("start-visual-task"));
+            PORTEMON_CHECK(field_of(instruction, "taskKind") ==
+                           std::optional<std::string>("battle-background-resource-load"));
+            const Lit* sets = fx::lit_get(instruction, "backgroundResourceSets");
+            PORTEMON_CHECK(sets != nullptr);
+            if (sets != nullptr) {
+                for (const char* side : {"player", "enemy", "contest"}) {
+                    const Lit* set = fx::lit_get(*sets, side);
+                    PORTEMON_CHECK(set != nullptr);
+                    if (set != nullptr)
+                        PORTEMON_CHECK(field_of(*set, "character") ==
+                                       std::optional<std::string>("character"));
+                }
+            }
+        }
+    }
+    // Callback selector 65 without its offset/duration operands fails
+    // instead of building a path from zero-filled words.
+    {
+        auto plan = fx::resolve_callback_plan(sources, {65U, 2U, 0U, 0U});
+        PORTEMON_CHECK(!plan.resolved);
+        auto complete =
+            fx::resolve_callback_plan(sources, {65U, 9U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U});
+        PORTEMON_CHECK(complete.resolved);
+    }
+}
+
 void battle_catalog_resources_multi_tests() {
     const auto num = [](double value) {
         auto result = InputValue::number(value);
@@ -9501,6 +10088,37 @@ void battle_message_bank_mode_tests() {
     }
 }
 
+void selector_canonical_identity_tests() {
+    const auto scene = [](std::string key) {
+        std::vector<InputValue> values;
+        values.push_back(InputValue::string(std::move(key)));
+        return table({InputKey{std::string("sceneKey")}}, std::move(values));
+    };
+    // Battle-scene keys are exactly three non-empty segments in both
+    // directions; the encoder must not admit two-segment keys that
+    // the decoder then rejects as non-canonical.
+    PORTEMON_CHECK(!producer::encode_selector("battle-scene", scene("a/b")));
+    PORTEMON_CHECK(!producer::encode_selector("battle-scene", scene("a//c")));
+    PORTEMON_CHECK(!producer::encode_selector("battle-scene", scene("a/b/c/d")));
+    auto encoded = producer::encode_selector("battle-scene", scene("a/b/c"));
+    PORTEMON_CHECK(encoded);
+    if (encoded)
+        PORTEMON_CHECK(encoded.value() == "battle-scene:a/b/c");
+    PORTEMON_CHECK(!producer::decode_selector("battle-scene:a/b"));
+    PORTEMON_CHECK(producer::decode_selector("battle-scene:a/b/c"));
+    // Decoding accepts only canonical text: re-encoding must reproduce
+    // the input byte for byte (no leading zeros, no unsorted or
+    // duplicate generic keys).
+    PORTEMON_CHECK(!producer::decode_selector("map:007"));
+    PORTEMON_CHECK(producer::decode_selector("map:7"));
+    PORTEMON_CHECK(!producer::decode_selector("generic:t{s1:b=i1;s1:a=i2;}"));
+    PORTEMON_CHECK(producer::decode_selector("generic:t{s1:a=i2;s1:b=i1;}"));
+    PORTEMON_CHECK(!producer::decode_selector("generic:t{s1:a=i1;s1:a=i2;}"));
+    auto empty = producer::encode_selector("anything", table({}, {}));
+    PORTEMON_CHECK(empty && empty.value().empty());
+    PORTEMON_CHECK(producer::decode_selector(""));
+}
+
 void producer_operation_tests() {
     {
         std::vector<std::byte> swar(0x54U);
@@ -9542,7 +10160,6 @@ void producer_operation_tests() {
 
         const auto decoded = producer::audio::decode_swar_sample(swar, 0U);
         PORTEMON_CHECK(decoded);
-        PORTEMON_CHECK(decoded.value().sample_rate == 22050U);
         PORTEMON_CHECK(decoded.value().base_timer == 0x1234U);
         PORTEMON_CHECK(decoded.value().frames == 4U);
         PORTEMON_CHECK(decoded.value().loop_enabled);
@@ -9566,6 +10183,7 @@ void producer_operation_tests() {
     raster_operation_tests();
     g2d_extension_operation_tests();
     battle_scene_effect_decode_and_selector_tests();
+    battle_lowering_synthetic_tests();
     battle_catalog_resources_multi_tests();
     battle_spl_embed_decode_tests();
     battle_screen_renders_tests();
@@ -9588,6 +10206,7 @@ void producer_operation_tests() {
     mon_layout_operation_uses_closed_source_and_output_bindings();
     audio_summary_requires_catalog_and_complete_bank_closures();
     script_member_variant_movement_and_reachability_tests();
+    script_member_branch_order_restart_and_unsupported_tests();
     script_operation_schemas_are_strict_and_keep_cache_paths();
     operation_behavior_tests();
     source_inventory_validation_tests();
@@ -9596,6 +10215,8 @@ void producer_operation_tests() {
     field_cell_matrix_and_area_source_decoders_match_rom_layouts();
     canonical_map_scene_topology_uses_source_plan_and_centroid_cell();
     mechanism_map_center_uses_matching_region_centroid();
+    building_transform_places_scale_on_the_diagonal();
+    texture_swap_pack_uses_base_palette_range_shifted_by_replacement();
     pattern_animation_compiles_to_runtime_clip_shape();
     srt_animation_compiles_to_runtime_clip_shape();
     joint_animation_compiles_to_runtime_clip_shape();
@@ -9616,6 +10237,7 @@ void producer_operation_tests() {
     shared_g2d_renderer_uses_canonical_rgb555_expansion();
     message_bank_compiles_decrypted_glyphs_to_current_g4msg();
     field_font_glyph_member_preserves_tile_and_pixel_order();
+    selector_canonical_identity_tests();
 }
 
 } // namespace portemon::runtime::tests

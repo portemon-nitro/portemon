@@ -36,6 +36,10 @@ struct SnapshotCut final {
 
 class SnapshotCursor final : public producer::ByteStream {
   public:
+    // Builds a cursor without throwing: preparation failures
+    // (accounting overflow, inconsistent cut) return as Errors.
+    [[nodiscard]] static Result<std::shared_ptr<SnapshotCursor>>
+    create(SnapshotCut cut, std::shared_ptr<ByteAccounting> accounting = {});
     explicit SnapshotCursor(SnapshotCut cut, std::shared_ptr<ByteAccounting> accounting = {});
     SnapshotCursor(const SnapshotCursor&) = delete;
     SnapshotCursor& operator=(const SnapshotCursor&) = delete;

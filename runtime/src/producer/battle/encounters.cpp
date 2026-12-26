@@ -1,5 +1,6 @@
 // Checked encounter-table normalization for the closed hgss.encounters operation.
 #include "runtime/src/producer/battle/encounters.hpp"
+#include "runtime/src/producer/operation/schema_ids.hpp"
 
 #include "runtime/src/codec/reader.hpp"
 
@@ -37,11 +38,12 @@ LiteralValue literal_record(FieldList fields) {
     return LiteralValue{LiteralValue::TableOwner(std::move(table))};
 }
 
-Result<std::string> resolve_species(std::uint32_t /*member_id*/, std::uint32_t species_id,
+Result<std::string> resolve_species(std::uint32_t member_id, std::uint32_t species_id,
                                     const std::map<std::uint32_t, std::string>& species) {
     const auto found = species.find(species_id);
     if (found == species.end() || species_id == 0U)
-        return Result<std::string>::failure(invalid("encounter member carries an unknown species"));
+        return Result<std::string>::failure(invalid(
+            "encounter member " + std::to_string(member_id) + " carries an unknown species"));
     return Result<std::string>::success(found->second);
 }
 
@@ -367,16 +369,19 @@ Result<LiteralValue> decode_bug_contest(std::span<const std::byte> encounter_byt
             auto score = encounters.u8(offset + 5U);
             if (!species_id || !min_level || !max_level || !rate || !score)
                 return Result<LiteralValue>::failure(invalid("bug contest encounter is invalid"));
+            if (max_level.value() < 1U)
+                return Result<LiteralValue>::failure(
+                    invalid("bug contest encounter set " + std::to_string(set) + " slot " +
+                            std::to_string(position) + " carries a zero maximum level"));
             if (min_level.value() > max_level.value())
                 return Result<LiteralValue>::failure(
-                    invalid("bug contest level window is inverted"));
+                    invalid("bug contest encounter set " + std::to_string(set) + " slot " +
+                            std::to_string(position) + " carries an inverted level window"));
             auto key = resolve_species(0U, species_id.value(), species);
             if (!key)
                 return Result<LiteralValue>::failure(key.error());
             slots.push_back(literal_record({{"species", literal_string(std::move(key).value())},
-                                            {"minLevel", literal_number(min_level.value())},
                                             {"lvlmin", literal_number(min_level.value())},
-                                            {"maxLevel", literal_number(max_level.value())},
                                             {"lvlmax", literal_number(max_level.value())},
                                             {"rate", literal_number(rate.value())},
                                             {"score", literal_number(score.value())}}));
@@ -395,6 +400,10 @@ Result<LiteralValue> decode_bug_contest(std::span<const std::byte> encounter_byt
             auto randmod = trainers.u16le(offset + 6U);
             if (!national || !day || !species_id || !score || !randmod)
                 return Result<LiteralValue>::failure(invalid("bug contest opponent is invalid"));
+            if (randmod.value() < 1U || score.value() < randmod.value())
+                return Result<LiteralValue>::failure(
+                    invalid("bug contest opponent " + std::to_string(opponent) + " slot " +
+                            std::to_string(position) + " carries a score below its draw modulus"));
             auto key = resolve_species(0U, species_id.value(), species);
             if (!key)
                 return Result<LiteralValue>::failure(key.error());
@@ -646,7 +655,7 @@ Result<LiteralValue> assemble_catalog(const EncountersOperation& operation,
     if (!pokeathlon)
         return Result<LiteralValue>::failure(pokeathlon.error());
     return Result<LiteralValue>::success(literal_record(
-        {{"schema", literal_string("g4-encounter-catalog-v5")},
+        {{"schema", literal_string(std::string(schema_ids::encounter_catalog_schema))},
          {"version", literal_record({{"id", literal_string(operation.version_id)}})},
          {"tables", std::move(tables_value)},
          {"roamers", literal_record({{"slots", literal_array(std::move(slot_values))},

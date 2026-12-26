@@ -765,6 +765,16 @@ local CASES = {
     end,
     { op = "get_player_facing", result = { value = "local", name = "player_facing" } },
   },
+  get_object_facing = {
+    function()
+      return S.getObjectFacing({ actor = "elm", result = S.local_("elm_facing") })
+    end,
+    {
+      op = "get_object_facing",
+      actor = "elm",
+      result = { value = "local", name = "elm_facing" },
+    },
+  },
 
   -- Movement constructors
   apply_movement = {

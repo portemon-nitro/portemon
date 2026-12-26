@@ -161,6 +161,19 @@ class HostIoImpl final : public HostIo {
 
     void cancel(IoToken token) override {
         std::lock_guard<std::mutex> lock(mutex_);
+        // Only tokens that are queued, active, or an in-flight write
+        // can be cancelled. A token that was never submitted (a late
+        // cancel racing submission, or a finished operation) is
+        // ignored instead of poisoning a future submission that
+        // reuses the number.
+        const bool known =
+            active_tokens_.contains(token) ||
+            std::any_of(work_.begin(), work_.end(), [token](const Work& item) {
+                return std::visit([token](const auto& value) { return value.token == token; },
+                                  item);
+            });
+        if (!known)
+            return;
         cancelled_.insert(token);
         condition_.notify_all();
     }
@@ -221,6 +234,7 @@ class HostIoImpl final : public HostIo {
     template <typename Completion> void complete(Completion completion) {
         std::lock_guard<std::mutex> lock(mutex_);
         cancelled_.erase(completion.token);
+        active_tokens_.erase(completion.token);
         completions_.emplace_back(std::move(completion));
         if (completion_notifier_)
             completion_notifier_();
@@ -419,6 +433,16 @@ class HostIoImpl final : public HostIo {
         if (!path) {
             return Result<ImmutableBuffer>::failure(path.error());
         }
+        // Missing is distinct from unreadable: callers treat only
+        // not_found as "nothing there yet" and must never mistake a
+        // transient read failure for an absent snapshot.
+        std::error_code exists_error;
+        if (!std::filesystem::exists(path.value(), exists_error)) {
+            if (exists_error)
+                return Result<ImmutableBuffer>::failure(io_error("owned file could not be opened"));
+            return Result<ImmutableBuffer>::failure(
+                Error{ErrorCode::not_found, "owned file does not exist"});
+        }
         std::ifstream file(path.value(), std::ios::binary);
         if (!file) {
             return Result<ImmutableBuffer>::failure(io_error("owned file could not be opened"));
@@ -616,8 +640,14 @@ class HostIoImpl final : public HostIo {
                 work_.pop_front();
             }
             if (const auto* continuation = std::get_if<ContinueWrite>(&task)) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    active_tokens_.insert(continuation->token);
+                }
                 try {
                     continue_write(continuation->token);
+                } catch (const std::bad_alloc&) {
+                    allocation_fatal();
                 } catch (const std::exception& error) {
                     settle_write(continuation->token,
                                  Result<ClosedStage>::failure(io_error(error.what())));
@@ -628,6 +658,10 @@ class HostIoImpl final : public HostIo {
                 continue;
             }
             auto request = std::get<RequestTask>(std::move(task));
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                active_tokens_.insert(request.token);
+            }
             if (is_cancelled(request.token)) {
                 fail_request(request.token, request.request,
                              Error{ErrorCode::cancelled, "operation was cancelled"});
@@ -635,6 +669,8 @@ class HostIoImpl final : public HostIo {
             }
             try {
                 process_request(request.token, std::move(request.request));
+            } catch (const std::bad_alloc&) {
+                allocation_fatal();
             } catch (const std::exception& error) {
                 fail_request(request.token, request.request, io_error(error.what()));
             } catch (...) {
@@ -663,6 +699,8 @@ class HostIoImpl final : public HostIo {
     void continue_write(IoToken token) {
         auto found = writes_.find(token);
         if (found == writes_.end()) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active_tokens_.erase(token);
             return;
         }
         WriteProgress& progress = found->second;
@@ -882,6 +920,7 @@ class HostIoImpl final : public HostIo {
     std::deque<IoCompletion> completions_;
     std::function<void()> completion_notifier_;
     std::set<IoToken> cancelled_;
+    std::set<IoToken> active_tokens_;
     std::map<std::uint64_t, ReadHandle> reads_;
     std::map<IoToken, WriteProgress> writes_;
     std::set<std::filesystem::path> active_write_paths_;

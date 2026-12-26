@@ -455,6 +455,18 @@ function BagPresentationFixture.manifest()
         },
       },
       pageIndicator = { rect = bagRect(80, 168, 56, 16), textAt = { x = 0, y = 0 } },
+      pageArrows = {
+        previous = {
+          visual = { image = "bag/page-arrow-previous", width = 16, height = 16 },
+          center = { x = 24, y = 176 },
+          hitRect = { x = 0, y = 168, width = 40, height = 24 },
+        },
+        next = {
+          visual = { image = "bag/page-arrow-next", width = 16, height = 16 },
+          center = { x = 64, y = 176 },
+          hitRect = { x = 40, y = 168, width = 40, height = 24 },
+        },
+      },
       cancel = {
         rect = bagRect(192, 168, 64, 24),
         textRect = bagRect(192, 168, 56, 16),
@@ -480,7 +492,7 @@ function BagPresentationFixture.manifest()
           segments = {
             { kind = "text", value = "It contained\n" },
             { kind = "move" },
-            { kind = "text", value = ".\nTeach " },
+            { kind = "text", value = ".\rTeach " },
             { kind = "move" },
             { kind = "text", value = "\nto a Pokémon?" },
           },

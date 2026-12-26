@@ -311,6 +311,21 @@ function T.malformed_manifests_are_rejected()
     manifest.growth.PECHA_BERRY.yieldMultiplier = 1.5
   end, "a fractional yield multiplier must fail")
   assertInvalid(function(manifest)
+    manifest.growth.PECHA_BERRY.yieldMultiplier = 4
+  end, "a yield multiplier past the save yield bound must fail")
+  assertInvalid(function(manifest)
+    manifest.growth.PECHA_BERRY.intervalMinutes = 1441
+  end, "an interval past the save timer bound must fail")
+  assertInvalid(function(manifest)
+    manifest.backgrounds.top.offsetX = 8
+  end, "a background pane offset must fail")
+  assertInvalid(function(manifest)
+    manifest.listMenu.tiles[1].width = 16
+  end, "a non-native list tile size must fail")
+  assertInvalid(function(manifest)
+    manifest.listMenu.tiles[1].offsetY = 8
+  end, "a list tile offset must fail")
+  assertInvalid(function(manifest)
     manifest.common.soil.frames[1].ticks = 0
   end, "a zero-duration clip frame must fail")
   assertInvalid(function(manifest)

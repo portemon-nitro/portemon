@@ -207,13 +207,28 @@ target_compile_definitions(portemon_runtime PRIVATE
 )
 
 if(MSVC)
-  target_compile_options(portemon_runtime PRIVATE /W4 /WX /permissive- /EHsc /Zc:__cplusplus /fp:strict)
+  target_compile_options(portemon_runtime PRIVATE /W4 /WX /permissive- /EHsc /Zc:__cplusplus /fp:strict /GS)
 else()
   target_compile_options(portemon_runtime PRIVATE
       -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow
       -Wold-style-cast -Wcast-align -Wnon-virtual-dtor -Woverloaded-virtual
       -Wformat=2 -Werror -Wmissing-prototypes -fno-fast-math -ffp-contract=off
+      -fstack-protector-strong
   )
+endif()
+
+# libc++ hardening and stack protection in every profile. The
+# sanitizer profiles below define the stronger EXTENSIVE variants
+# (including _GLIBCXX_ASSERTIONS, consistently for library and test
+# code), so the FAST definition applies only when neither sanitizer
+# is active. _GLIBCXX_ASSERTIONS stays out of the release profile:
+# libstdc++'s debug-mode basic_string out-of-line instantiations in
+# library objects can then satisfy unrelated test-object references
+# and pull whole bridge translation units into host test executables
+# that do not link LuaJIT or LÖVE object symbols.
+if(NOT PORTEMON_RUNTIME_SANITIZERS AND NOT PORTEMON_RUNTIME_THREAD_SANITIZERS)
+  target_compile_definitions(portemon_runtime PRIVATE
+      _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
 endif()
 
 if(PORTEMON_RUNTIME_THREAD_SANITIZERS)

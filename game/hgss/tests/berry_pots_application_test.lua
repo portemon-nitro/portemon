@@ -166,10 +166,7 @@ function T.tests.menu_feedback_holds_eight_ticks_and_touch_wins_the_batch()
   Drive.navigate(screen, "down")
   Assert.equal(Drive.focusedRowOf(screen), 2, "the exit row holds focus")
   local ticks = Drive.confirmContextRow(screen, "exit")
-  Assert.isTrue(
-    ticks >= 7 and ticks <= 9,
-    "the exit dispatch waits out the eight-tick feedback, took " .. ticks
-  )
+  Assert.isTrue(ticks >= 7 and ticks <= 9, "the exit dispatch waits out the eight-tick feedback, took " .. ticks)
   Drive.waitIdle(screen)
 
   -- Touch-first arbitration: a new touch on pot 2 and a confirm key in
@@ -286,7 +283,10 @@ function T.tests.growth_effects_switch_at_fifteen_and_end_at_thirty()
       break
     end
   end
-  Assert.isTrue(switchTick >= 13 and switchTick <= 16, "the visible plant switches at the fifteenth tick, took " .. switchTick)
+  Assert.isTrue(
+    switchTick >= 13 and switchTick <= 16,
+    "the visible plant switches at the fifteenth tick, took " .. switchTick
+  )
   Assert.isTrue(Drive.growthEffectsOf(screen)[0] == true, "the effect still runs right after the switch")
 
   Drive.waitFor(screen, function(candidate)
@@ -379,8 +379,14 @@ function T.tests.the_watering_chain_dwells_transits_and_crosses_pots()
       break
     end
   end
-  Assert.isTrue(crossedEmptyAt ~= nil and crossedEmptyAt >= 6 and crossedEmptyAt <= 8, "the empty crossed pot wets at transit tick seven, took " .. tostring(crossedEmptyAt))
-  Assert.isTrue(crossedRipeAt ~= nil and crossedRipeAt >= 13 and crossedRipeAt <= 15, "the ripe crossed pot wets at transit tick fourteen, took " .. tostring(crossedRipeAt))
+  Assert.isTrue(
+    crossedEmptyAt ~= nil and crossedEmptyAt >= 6 and crossedEmptyAt <= 8,
+    "the empty crossed pot wets at transit tick seven, took " .. tostring(crossedEmptyAt)
+  )
+  Assert.isTrue(
+    crossedRipeAt ~= nil and crossedRipeAt >= 13 and crossedRipeAt <= 15,
+    "the ripe crossed pot wets at transit tick fourteen, took " .. tostring(crossedRipeAt)
+  )
   Assert.equal(select(1, Drive.canOf(screen)), 112, "the can snaps to the destination anchor on arrival")
 
   -- The destination dwell waters its pot, accepts one wrap back to
@@ -451,7 +457,10 @@ function T.tests.harvest_flights_fanfare_and_the_final_commit()
   Assert.equal(firstFlight.index, 0, "the flight belongs to the harvested pot")
   Assert.equal(firstFlight.x, 35, "the flight launches at the source anchor x")
   Assert.equal(firstFlight.y, 80, "the flight launches at the source anchor y")
-  Assert.isTrue(secondAt ~= nil and secondAt - firstAt >= 7 and secondAt - firstAt <= 9, "the next icon launches eight ticks later, took " .. tostring(secondAt and firstAt and secondAt - firstAt))
+  Assert.isTrue(
+    secondAt ~= nil and secondAt - firstAt >= 7 and secondAt - firstAt <= 9,
+    "the next icon launches eight ticks later, took " .. tostring(secondAt and firstAt and secondAt - firstAt)
+  )
   Assert.isTrue(Drive.audioCueCount(world.audio, Drive.DECIDE_CUE) >= 2, "each launch voices the decide cue")
 
   Drive.waitFor(screen, function(candidate)
@@ -500,7 +509,10 @@ function T.tests.harvest_commit_lands_on_the_message_timeout()
       break
     end
   end
-  Assert.isTrue(committedAt ~= nil and committedAt >= 59 and committedAt <= 63, "the timeout commits on the sixty-first poll, took " .. tostring(committedAt))
+  Assert.isTrue(
+    committedAt ~= nil and committedAt >= 59 and committedAt <= 63,
+    "the timeout commits on the sixty-first poll, took " .. tostring(committedAt)
+  )
   Assert.equal(world.pots:pot(0).stage, 0, "the timed-out harvest clears the pot")
   Drive.waitIdle(screen)
   screen:dispose()
@@ -582,6 +594,90 @@ function T.tests.the_items_excursion_refuses_ineligible_and_applies_mulch()
   Assert.equal(Drive.messageRoleOf(screen), "mulchScattered", "the return prints the scattered message")
   Drive.waitIdle(screen)
   Assert.equal(Drive.messageRoleOf(screen), "idle", "the applied-message acknowledgement returns to idle")
+  screen:dispose()
+end
+
+-- The forwarded excursion status keeps the Bag page indicator: the
+-- parent's berry_pots discriminator must not overwrite the child's
+-- page table, or the Bag renderer concatenates nil page fields.
+function T.tests.the_excursion_status_keeps_the_bag_page_indicator()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Assert.isTrue(Drive.isBagChild(screen), "plant opens the Berries excursion")
+  local status = screen:status()
+  Assert.equal(type(status.page), "table", "the flattened excursion status keeps the Bag page table")
+  Assert.equal(type(status.page.current), "number", "the excursion page indicator carries its current page")
+  Assert.equal(type(status.page.count), "number", "the excursion page indicator carries its page count")
+  Assert.equal(
+    status.page.current .. "/" .. status.page.count,
+    "1/1",
+    "the page indicator prints like the Bag renderer"
+  )
+  local child = Drive.bagChildOf(screen)
+  Assert.deepEqual(status.page, child.page, "the flattened page is the child's own page table")
+  screen:dispose()
+end
+
+-- Dispatching the plant/fertilize row destroys the context menu before
+-- the exit fade, as retail destroys its list-menu buttons: no menu
+-- lingers over the fade toward the Bag.
+function T.tests.the_context_menu_clears_before_the_bag_exit_fade()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Assert.deepEqual(Drive.menuRowsOf(screen), { "fertilize", "plant", "exit" }, "the empty pot offers plant")
+  Drive.navigate(screen, "down")
+  Drive.pressConfirm(screen)
+  Drive.waitFor(screen, function()
+    return Drive.phaseOf(screen) == "leaving"
+  end, "the exit fade toward the Bag", 40)
+  Assert.deepEqual(Drive.menuRowsOf(screen), {}, "the menu is gone once the exit fade begins")
+  screen:dispose()
+end
+
+-- A Bag child that throws mid-excursion fails the parent screen: the
+-- forwarded status must surface the preparation error (and read
+-- closed) instead of masking it behind the child's live status.
+function T.tests.a_bag_child_failure_surfaces_in_the_parent_status()
+  local world = Drive.makeWorld()
+  Drive.stock(world, world.cheri, 1)
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "plant")
+  Assert.isTrue(Drive.isBagChild(screen), "plant opens the Berries excursion")
+  local childObject = screen._bagChild
+  Assert.notNil(childObject, "the excursion owns its Bag child object")
+  childObject.updateFixed = function()
+    error("bag child exploded", 0)
+  end
+  screen:updateFixed({})
+  Assert.notNil(Drive.preparationErrorOf(screen), "the parent status surfaces the child failure")
+  Assert.isFalse(screen:status().open, "the failed parent status reads closed")
+  screen:dispose()
+end
+
+-- The selection cursor resumes its clip during the first watering
+-- dwell: retail re-activates the cursor sprite when the pour starts.
+function T.tests.the_cursor_resumes_through_the_first_watering_dwell()
+  local world = Drive.makeWorld()
+  withPots(world, { [1] = growingPot(world, { stage = 1, moisture = 10 }) })
+  local screen = openWorld(world)
+  Drive.pressConfirm(screen)
+  Drive.confirmContextRow(screen, "water")
+  Drive.waitFor(screen, function()
+    return world.pots:pot(0).moisture == 100
+  end, "the first dwell tick waters the selected pot", 40)
+  local before = Drive.viewOf(screen:status()).cursorElapsed
+  Assert.equal(type(before), "number", "the view publishes the cursor clock")
+  for _ = 1, 3 do
+    screen:updateFixed({})
+  end
+  local after = Drive.viewOf(screen:status()).cursorElapsed
+  Assert.isTrue(after > before, "the cursor clock advances through the pour dwell")
   screen:dispose()
 end
 
@@ -691,7 +787,11 @@ function T.tests.bag_return_applies_before_catchup_with_the_entry_cursor_shape()
   Drive.navigate(screen, "right")
   Drive.navigate(screen, "left")
   Assert.isTrue(Drive.cursorTallOf(screen), "the next selection refresh takes the caught-up tall shape")
-  Assert.equal(Drive.audioCueCount(world.audio, Drive.ITEM_USED_CUE), 1, "the valid application voices the item-used cue once")
+  Assert.equal(
+    Drive.audioCueCount(world.audio, Drive.ITEM_USED_CUE),
+    1,
+    "the valid application voices the item-used cue once"
+  )
   Assert.equal(world.stats:bucket().berriesPlanted, 1, "the planting stat lands once")
   screen:dispose()
 end
@@ -764,11 +864,7 @@ function T.tests.message_templates_bind_substitutions_by_source_field_slot()
   for _, token in ipairs(expanded) do
     codes[#codes + 1] = token.code
   end
-  Assert.deepEqual(
-    codes,
-    { 2, 32, 32, 3, 4, 5, 6, 7 },
-    "the quantity token binds slot 1 before the berry name slot 0"
-  )
+  Assert.deepEqual(codes, { 2, 32, 32, 3, 4, 5, 6, 7 }, "the quantity token binds slot 1 before the berry name slot 0")
 end
 
 -- The registered route publishes the taken close result's shared input
@@ -933,11 +1029,7 @@ function T.tests.refused_watering_touch_does_not_suppress_keyboard_queueing()
     },
     { type = "navigate", direction = "right" },
   })
-  Assert.equal(
-    Drive.selectedIndexOf(screen),
-    1,
-    "the keyboard direction queues the next pot when the touch refuses"
-  )
+  Assert.equal(Drive.selectedIndexOf(screen), 1, "the keyboard direction queues the next pot when the touch refuses")
   screen:dispose()
 end
 
@@ -1043,7 +1135,10 @@ function T.tests.message_wait_times_out_on_the_sixty_first_poll()
       break
     end
   end
-  Assert.isTrue(idleAt ~= nil and idleAt >= 59 and idleAt <= 63, "idle returns on the sixty-first poll, took " .. tostring(idleAt))
+  Assert.isTrue(
+    idleAt ~= nil and idleAt >= 59 and idleAt <= 63,
+    "idle returns on the sixty-first poll, took " .. tostring(idleAt)
+  )
   screen:dispose()
 end
 

@@ -72,8 +72,7 @@ bool has_love_type_metatable(lua_State* state, int index) {
     lua_pushstring(state, "type");
     lua_rawget(state, -2);
     bool love_owned = false;
-    if (lua_iscfunction(state, -1) != 0) {
-        lua_getupvalue(state, -1, 1);
+    if (lua_iscfunction(state, -1) != 0 && lua_getupvalue(state, -1, 1) != nullptr) {
         if (lua_type(state, -1) == LUA_TSTRING) {
             const char* name = lua_tostring(state, -1);
             if (name != nullptr) {
@@ -260,8 +259,8 @@ int read_entry(lua_State* state, void* opaque) {
         const void* identity = frame.identity;
         // Canonical entry order (integer keys ascending, then string keys
         // lexicographically) makes admission deterministic regardless of
-        // the host Lua table iteration order, mirroring the retired
-        // LuaWriter ordering for literal encoding.
+        // the host Lua table iteration order, matching the literal
+        // encoding order.
         {
             std::vector<std::size_t> order(frame.keys.size());
             for (std::size_t index = 0; index < order.size(); ++index)
@@ -339,6 +338,8 @@ Result<producer::InputValue> LuaReader::read(lua_State* state, int index) {
                 Error{ErrorCode::invalid_input, "Lua reader produced no value"});
         }
         return Result<producer::InputValue>::success(std::move(*context.root));
+    } catch (const std::bad_alloc&) {
+        fatal_allocation_failure();
     } catch (const std::exception& error) {
         lua_settop(state, original_top);
         return Result<producer::InputValue>::failure(Error{ErrorCode::invalid_input, error.what()});

@@ -76,46 +76,23 @@
 
 namespace portemon::runtime::producer {
 using namespace operation_detail;
-namespace {
-using namespace operation_detail;
-
-struct Rgba final {
-    std::uint8_t r, g, b, a;
-};
-
-// Shared screen-edit list decode (screen operation and raster screen
-// layers carry identical per-entry replacement/copy edits).
-// Ordered palette bank copies: {destBank, sourceBank, fromState?} rows.
-// Palette dim: {banks, numerator, divisor} darkening whole palette
-// banks toward black before rendering.
-// Palette band recolor: {index, palette, bandBase, logicalId, clamp?}
-// replacing one render-palette entry with a band-resolved source color.
-// One raster layer input. Compose layers carry placement (explicit
-// composition, optional signed offset/crop); metrics images reject
-// placement fields entirely.
-
-} // namespace
 
 // Decompresses one resolved G2D source per its reference lz10 mode:
 // identity for none and for auto-detected raw bytes (lead byte other
-// than 0x10); LZ10 decoding for strict mode and for auto-detected
-// 0x10-led bytes (the oracle unwrap rule: a 0x10 lead always attempts
-// an LZ10 decode, malformed streams fail).
+// than 0x10/0x11); LZ10/LZ11 decoding for strict mode and for
+// auto-detected envelope-led bytes. Malformed streams fail.
 Result<storage::ImmutableBuffer>
 decompress_g2d_source(storage::ImmutableBuffer bytes, Lz10Mode mode,
                       const std::shared_ptr<storage::ByteAccounting>& accounting) {
-    // Auto-detection mirrors the retired oracle unwrap: an 0x10 lead only
-    // selects LZ10 when the stream carries a plausible envelope (at
-    // least five bytes with a nonzero declared length), so raw members
-    // that merely start with 0x10 stay raw.
+    // Auto-detection only selects LZ10/LZ11 when the stream carries a
+    // plausible envelope (at least five bytes with a nonzero declared
+    // length), so raw members that merely start with 0x10/0x11 stay raw.
     const bool plausible_lz10 = bytes->bytes().size() >= 5 &&
                                 bytes->bytes().front() == std::byte{0x10} &&
                                 (std::to_integer<unsigned>(bytes->bytes()[1]) |
                                  (std::to_integer<unsigned>(bytes->bytes()[2]) << 8U) |
                                  (std::to_integer<unsigned>(bytes->bytes()[3]) << 16U)) != 0U;
-    // LZ11 members share the u24 declared-length envelope layout; retail
-    // archives carry both compressions (the retired producer decoded
-    // LZ11 explicitly for its flagged members).
+    // LZ11 members share the u24 declared-length envelope layout.
     const bool plausible_lz11 = bytes->bytes().size() >= 5 &&
                                 bytes->bytes().front() == std::byte{0x11} &&
                                 (std::to_integer<unsigned>(bytes->bytes()[1]) |
@@ -718,8 +695,6 @@ Result<OperationSelector> validate_selector(const Operation& operation,
     return Result<OperationSelector>::success(OperationSelector{});
 }
 
-namespace {} // namespace
-
 Result<std::monostate> validate_operation_result(const Operation& operation,
                                                  const OperationResult& result) {
     if (std::holds_alternative<SourcePlan>(operation)) {
@@ -750,13 +725,7 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     }
     if (std::holds_alternative<EmitBundle>(operation)) {
         const auto* bundle_result = std::get_if<BundleDefinitionResult>(&result);
-        const auto digest_valid = [](std::string_view value) {
-            return value.size() == 64U &&
-                   std::all_of(value.begin(), value.end(), [](unsigned char character) {
-                       return (character >= '0' && character <= '9') ||
-                              (character >= 'a' && character <= 'f');
-                   });
-        };
+        const auto digest_valid = [](std::string_view value) { return is_lower_hex(value, 64U); };
         if (bundle_result == nullptr || !digest_valid(bundle_result->definition_digest))
             return Result<std::monostate>::failure(invalid("bundle definition result is required"));
         return Result<std::monostate>::success();
@@ -919,32 +888,16 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
         return validate_mon_portrait_visual_selected_result(operation, selector, result);
     }
     if (std::holds_alternative<EmitBundle>(operation) &&
-        std::get_if<BattleTrainerPictureSelector>(&selector) != nullptr) {
-        return validate_operation_result(operation, result);
-    }
-    if (std::holds_alternative<EmitBundle>(operation) &&
-        std::get_if<BattleBallSelector>(&selector) != nullptr) {
-        return validate_operation_result(operation, result);
-    }
-    if (std::holds_alternative<EmitBundle>(operation) &&
-        std::get_if<OpeningSceneSelector>(&selector) != nullptr) {
+        !std::holds_alternative<std::monostate>(selector)) {
         return validate_operation_result(operation, result);
     }
     if (std::holds_alternative<BattleEffectOperation>(operation)) {
         return validate_battle_effect_result(std::get<BattleEffectOperation>(operation), selector,
                                              result);
     }
-    if (std::holds_alternative<EmitBundle>(operation) &&
-        std::get_if<BattleEffectSelector>(&selector) != nullptr) {
-        return validate_operation_result(operation, result);
-    }
     if (std::holds_alternative<BattleSceneOperation>(operation)) {
         return validate_battle_scene_result(std::get<BattleSceneOperation>(operation), selector,
                                             result);
-    }
-    if (std::holds_alternative<EmitBundle>(operation) &&
-        std::get_if<BattleSceneSelector>(&selector) != nullptr) {
-        return validate_operation_result(operation, result);
     }
     if (std::holds_alternative<MapOperation>(operation)) {
         return validate_map_selected_result(operation, selector, result);
@@ -955,14 +908,6 @@ Result<std::monostate> validate_operation_result(const Operation& operation,
     if (std::holds_alternative<MonCatalogOperation>(operation) ||
         std::holds_alternative<MonLayoutOperation>(operation)) {
         return validate_mon_catalog_layout_selected_result(operation, selector, result);
-    }
-    if (std::holds_alternative<EmitBundle>(operation) &&
-        std::get_if<MonIconPageSelector>(&selector) != nullptr) {
-        return validate_operation_result(operation, result);
-    }
-    if (std::holds_alternative<EmitBundle>(operation) &&
-        std::get_if<BundleSelector>(&selector) != nullptr) {
-        return validate_operation_result(operation, result);
     }
     if (std::holds_alternative<FieldMessageBankOperation>(operation)) {
         return validate_message_bank_selected_result(selector, result);
@@ -1167,11 +1112,11 @@ Result<std::monostate> validate_source_inventory(const SourceInventory& inventor
 }
 
 Result<std::monostate> validate_field_cell_result(const FieldCellResult& cell) {
-    if (cell.schema != "g4-field-cell-v5" || cell.x > UINT32_MAX / 32U ||
+    if (cell.schema != schema_ids::field_cell_schema || cell.x > UINT32_MAX / 32U ||
         cell.z > UINT32_MAX / 32U || cell.origin.x != cell.x * 32U ||
         cell.origin.z != cell.z * 32U || !std::isfinite(cell.origin.y) ||
         cell.collision.width != 32 || cell.collision.height != 32 ||
-        cell.terrain.schema != "g4-terrain-surfaces-v1" ||
+        cell.terrain.schema != schema_ids::map_terrain_schema ||
         !std::isfinite(cell.calibration.model_extent_tiles_x) ||
         !std::isfinite(cell.calibration.model_extent_tiles_z) ||
         !std::isfinite(cell.calibration.pos_scale) || cell.calibration.model_extent_tiles_x <= 0 ||
@@ -1755,10 +1700,19 @@ execute_operation(const Operation& operation, const JobRef& job, std::vector<Job
     auto dependencies_valid = validate_dependency_artifacts(depends, dependency_artifacts);
     if (!dependencies_valid)
         return Result<PreparedArtifact>::failure(dependencies_valid.error());
-    return std::visit(OperationExecutor{operation, job, depends, source_owner, dependency_artifacts,
-                                        accounting, selector, producer_fingerprint, version_id,
-                                        finalize},
-                      operation);
+    auto artifact = std::visit(OperationExecutor{operation, job, depends, source_owner,
+                                                 dependency_artifacts, accounting, selector,
+                                                 producer_fingerprint, version_id, finalize},
+                               operation);
+    if (!artifact)
+        return artifact;
+    // Every result is validated once here, at the single execution
+    // owner, so an executor/validator disagreement fails the job
+    // visibly instead of being dropped silently on snapshot restore.
+    auto result_valid = validate_operation_result(operation, selector, artifact.value().result);
+    if (!result_valid)
+        return Result<PreparedArtifact>::failure(result_valid.error());
+    return artifact;
 }
 
 } // namespace portemon::runtime::producer

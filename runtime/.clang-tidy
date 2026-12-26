@@ -22,6 +22,8 @@ Checks: >-
   modernize-make-unique,
   modernize-use-nodiscard,
   bugprone-string-literal-with-embedded-nul,
+  bugprone-unchecked-optional-access,
+  misc-unused-parameters,
   bugprone-implicit-widening-of-multiplication-result,
   bugprone-misplaced-widening-cast,
   bugprone-empty-catch,

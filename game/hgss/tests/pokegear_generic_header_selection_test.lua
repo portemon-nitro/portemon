@@ -64,7 +64,7 @@ local function fixtureCatalog(headers, memberId)
       [30] = { kind = "none" },
       [33] = { kind = "rematch" },
       [34] = { kind = "rematch" },
-      [35] = { kind = "none" },
+      [35] = { kind = "none", male = { bank = 680, entry = 8 }, female = { bank = 680, entry = 8 } },
     },
   }
 end

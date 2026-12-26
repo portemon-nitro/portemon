@@ -342,6 +342,7 @@ function Runner._runPrepareCache()
     requirements = requirements,
     rebuild = rebuild,
     allowCompileExclusions = opts.allowCompileExclusions,
+    keepGoing = opts.keepGoing == true,
     dev = opts.dev == true,
   })
   if report == nil then

@@ -49,9 +49,12 @@ local function audioStandIn()
 end
 
 local function fieldAudioStandIn(effective)
-  local fieldAudio = { effective = effective, finishes = {} }
+  local fieldAudio = { effective = effective, finishes = {}, fades = {} }
   function fieldAudio:effectiveMusic()
     return self.effective
+  end
+  function fieldAudio:fadeMusicOut(spec)
+    self.fades[#self.fades + 1] = spec
   end
   function fieldAudio:finishRadioUi(args)
     self.finishes[#self.finishes + 1] = args
@@ -129,6 +132,7 @@ local function harness(saved, effective, audio, fieldAudio)
   local program = programStandIn(audio)
   local map = mapFacts()
   local liveFlags = flags()
+  local effects = {}
   local controller = RadioController.new({
     state = state,
     catalog = {},
@@ -141,6 +145,9 @@ local function harness(saved, effective, audio, fieldAudio)
     end,
     audio = audio,
     fieldAudio = fieldAudio,
+    effect = function(sequence)
+      effects[#effects + 1] = sequence
+    end,
   })
   return {
     controller = controller,
@@ -149,22 +156,62 @@ local function harness(saved, effective, audio, fieldAudio)
     audio = audio,
     fieldAudio = fieldAudio,
     flags = liveFlags,
+    effects = effects,
   }
 end
 
-function T.tests.constructor_opens_saved_cursor_without_tuning_or_audio()
-  local h = harness({ x = 128, y = 128 })
-  local status = h.controller:status()
-  Assert.equal(status.station, 255, "the saved cursor starts no station")
-  Assert.equal(status.signal, 0, "the saved cursor starts no signal")
-  Assert.deepEqual(status.cursor, { x = 128, y = 128 }, "the saved position stays the cursor")
-  Assert.equal(status.program.show, nil, "no program runs before tuning")
-  Assert.equal(h.program.begins, 0, "construction never tunes")
-  Assert.equal(h.fieldAudio.finishes[1], nil, "construction never settles audio")
+function T.tests.construction_defers_radio_start_to_the_first_tick()
+  local h = harness({ x = 112, y = 76 })
+  -- Construction is the source Radio_Load: it records the cursor and
+  -- touches no audio, so a pending candidate that is disposed before
+  -- its first tick settles nothing at all.
+  Assert.equal(h.controller:status().station, 255, "construction alone opens no station")
+  Assert.equal(h.program.begins, 0, "construction tunes nothing")
+  h.controller:dispose()
+  Assert.equal(#h.fieldAudio.finishes, 0, "dispose before start settles no audio")
+  Assert.equal(h.program.begins, 0, "dispose before start begins nothing")
+
+  local started = harness({ x = 112, y = 76 })
+  started.controller:updateFixed({})
+  Assert.equal(started.controller:status().station, 255, "the entry fade defers the station open")
+  Assert.equal(started.program.begins, 0, "no station opens during the entry fade")
+  Assert.equal(#started.fieldAudio.fades, 1, "a tuned entry fades the field music first")
+  Assert.equal(started.fieldAudio.fades[1].durationTicks, 6, "the tuned entry fade runs six source frames")
+  started.controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(started.program.begins, 0, "input waits out the entry fade like the source input loop")
+  for _ = 1, 4 do
+    started.controller:updateFixed({})
+  end
+  local status = started.controller:status()
+  Assert.equal(status.station, 0, "the saved cursor opens its station when the fade completes")
+  Assert.equal(status.signal, 2, "the saved cursor reads its clear reception")
+  Assert.deepEqual(status.cursor, { x = 112, y = 76 }, "the saved position stays the cursor")
+  Assert.equal(started.program.begins, 1, "the fade tunes the remembered station exactly once")
+  Assert.equal(started.fieldAudio.finishes[1], nil, "starting never settles audio")
+
+  local fading = harness({ x = 112, y = 76 })
+  fading.controller:updateFixed({})
+  fading.controller:dispose()
+  Assert.equal(fading.program.begins, 0, "disposing during the entry fade begins nothing")
+  Assert.equal(#fading.fieldAudio.finishes, 1, "disposing during the entry fade restores the field music once")
+  Assert.isTrue(fading.fieldAudio.finishes[1].restore == true, "the fade-interrupted exit uses the restore path")
+
+  local silent = harness({ x = 128, y = 92 })
+  Assert.equal(silent.program.begins, 0, "construction before start begins nothing")
+  Assert.equal(#silent.fieldAudio.fades, 0, "construction before start fades nothing")
+  silent.controller:updateFixed({})
+  Assert.equal(silent.controller:status().station, 255, "a saved cursor outside every station stays silent")
+  Assert.equal(silent.controller:status().signal, 0, "a stationless saved cursor reads no signal")
+  Assert.equal(silent.program.begins, 0, "a stationless saved cursor begins nothing")
+  Assert.equal(#silent.fieldAudio.fades, 1, "an untuned entry fades the field music out")
+  Assert.equal(silent.fieldAudio.fades[1].durationTicks, 6, "the entry fade runs six source frames")
+  silent.controller:dispose()
+  Assert.equal(#silent.fieldAudio.finishes, 1, "an untuned exit restores the faded field music once")
+  Assert.isTrue(silent.fieldAudio.finishes[1].restore == true, "the untuned exit uses the restore path")
 end
 
 function T.tests.set_cursor_quantizes_legal_integers_and_rejects_outside_aims()
-  local h = harness({ x = 128, y = 128 })
+  local h = harness({ x = 128, y = 92 })
   h.controller:setCursor(112.4, 75.6)
   local tuned = h.controller:status()
   Assert.deepEqual(tuned.cursor, { x = 112, y = 76 }, "fractional aims quantize to nearest integers")
@@ -175,11 +222,15 @@ function T.tests.set_cursor_quantizes_legal_integers_and_rejects_outside_aims()
   h.controller:setCursor(127.6, 143.9)
   Assert.deepEqual(
     h.controller:status().cursor,
-    { x = 128, y = 144 },
-    "near-rim rounding chooses a legal integer inside the dial"
+    { x = 128, y = 143 },
+    "near-rim rounding chooses a legal integer strictly inside the dial"
   )
   h.controller:setCursor(179.6, 92)
-  Assert.deepEqual(h.controller:status().cursor, { x = 180, y = 92 }, "the inclusive rim keeps the rounded coordinate")
+  Assert.deepEqual(
+    h.controller:status().cursor,
+    { x = 179, y = 92 },
+    "the strict rim keeps the rounded coordinate inside"
+  )
 
   local before = h.controller:status()
   for _, bad in ipairs({
@@ -198,28 +249,37 @@ function T.tests.set_cursor_quantizes_legal_integers_and_rejects_outside_aims()
   end
 
   h.controller:dispose()
-  Assert.deepEqual(h.state.preference, { x = 180, y = 92 }, "disposal persists only an integral legal cursor")
+  Assert.deepEqual(h.state.preference, { x = 179, y = 92 }, "disposal persists only an integral legal cursor")
   Assert.equal(h.state.preference.x % 1, 0, "persisted x stays integral")
   Assert.equal(h.state.preference.y % 1, 0, "persisted y stays integral")
 end
 
 function T.tests.one_fixed_tick_advances_program_once_and_status_is_detached()
   local h = harness({ x = 112, y = 76 }, 4)
+  Assert.equal(h.program.begins, 0, "construction alone tunes nothing")
   h.controller:updateFixed({})
+  Assert.equal(h.program.begins, 0, "the entry fade defers the tuning past the first tick")
   Assert.equal(h.program.ticks, 1, "an idle child tick still advances the broadcast once")
-  Assert.equal(h.program.begins, 0, "the saved cursor is never tuned by an idle tick")
+  for _ = 1, 5 do
+    h.controller:updateFixed({})
+  end
+  Assert.equal(h.program.begins, 1, "the sixth tick tunes the saved station exactly once")
+  Assert.equal(h.program.ticks, 6, "every fade tick advanced the program once")
   h.controller:updateFixed({})
-  Assert.equal(h.program.ticks, 2, "each fixed tick advances once")
+  Assert.equal(h.program.begins, 1, "an idle tick never retunes the opened station")
+  Assert.equal(h.program.ticks, 7, "each fixed tick advances once")
   local first = h.controller:status()
   local second = h.controller:status()
   Assert.isTrue(first ~= second, "status returns a fresh detached snapshot")
   Assert.isTrue(first.program ~= second.program, "program status is freshly detached")
   Assert.isTrue(first.program.body ~= second.program.body, "program body is freshly detached")
-  Assert.equal(h.program.ticks, 2, "status reads never advance the program")
+  Assert.equal(h.program.ticks, 7, "status reads never advance the program")
   h.controller:setCursor(112.4, 75.6)
-  Assert.equal(h.program.begins, 1, "the accepted cursor tunes the program")
+  Assert.equal(h.program.begins, 1, "the same station retunes nothing")
+  h.controller:setCursor(152, 76)
+  Assert.equal(h.program.begins, 2, "a new station tunes the program once")
   h.controller:updateFixed({})
-  Assert.equal(h.program.ticks, 3, "the tuning tick advances the program exactly once")
+  Assert.equal(h.program.ticks, 8, "the tuning tick advances the program exactly once")
 end
 
 function T.tests.stable_and_paused_continuing_audio_survives_disposal()
@@ -248,7 +308,7 @@ end
 function T.tests.finite_or_cleared_transients_restore_effective_music_once()
   local h = harness({ x = 112, y = 76 }, 42)
   h.controller:setCursor(112, 76)
-  h.audio:set("radio.music.jingle")
+  h.audio:set("radio.talk.jingle")
   h.controller:dispose()
   Assert.equal(#h.fieldAudio.finishes, 1, "a finite cue exit settles field audio once")
   Assert.equal(h.fieldAudio.finishes[1].mapMusic, 42, "the settlement restores the effective field music")
@@ -259,9 +319,9 @@ function T.tests.finite_or_cleared_transients_restore_effective_music_once()
 
   local silent = harness({ x = 112, y = 76 }, nil)
   silent.controller:setCursor(112, 76)
-  silent.audio:set("radio.commercial")
+  silent.audio:set("radio.talk.jingle")
   silent.controller:dispose()
-  Assert.equal(#silent.fieldAudio.finishes, 1, "a commercial exit settles once")
+  Assert.equal(#silent.fieldAudio.finishes, 1, "a finite-cue exit settles once")
   Assert.isNil(silent.fieldAudio.finishes[1].mapMusic, "silence is restored as an explicit nil track")
 end
 
@@ -275,30 +335,112 @@ function T.tests.untouched_reopen_and_reception_loss_settle_once()
 
   local loss = harness({ x = 112, y = 76 }, 42)
   loss.controller:setCursor(112, 76)
-  loss.audio:set("radio.music.jingle")
+  loss.audio:set("radio.talk.jingle")
   loss.controller:setCursor(128, 92)
   Assert.equal(loss.program.closes, 1, "leaving every station closes the tuned show once")
-  Assert.equal(#loss.fieldAudio.finishes, 1, "reception loss restores effective music once")
-  Assert.equal(loss.fieldAudio.finishes[1].restore, true, "loss restoration uses the station-closed path")
-  Assert.equal(loss.fieldAudio.finishes[1].mapMusic, 42, "loss restoration uses the effective field music")
+  Assert.equal(#loss.fieldAudio.finishes, 0, "reception loss stays silent inside the gear")
   loss.controller:dispose()
-  Assert.equal(#loss.fieldAudio.finishes, 1, "disposal after a settled loss never restores again")
+  Assert.equal(#loss.fieldAudio.finishes, 1, "unload after a loss restores effective music once")
+  Assert.equal(loss.fieldAudio.finishes[1].restore, true, "unload restoration uses the restore path")
+  Assert.equal(loss.fieldAudio.finishes[1].mapMusic, 42, "unload restoration uses the effective field music")
+  loss.controller:dispose()
+  Assert.equal(#loss.fieldAudio.finishes, 1, "repeated disposal never restores again")
   Assert.equal(loss.audio.latch, nil, "reception loss leaves the radio latch clear")
 end
 
-function T.tests.failed_begin_still_disposes_idempotently()
-  local h = harness({ x = 112, y = 76 }, 42)
+function T.tests.failed_begin_clears_the_station_and_retries_on_the_next_move()
+  local h = harness({ x = 128, y = 92 }, 42)
   h.program.failBegin = true
   local ok = pcall(function()
     h.controller:setCursor(112, 76)
   end)
   Assert.isFalse(ok, "a failed program begin propagates")
   Assert.equal(h.program.begins, 1, "the failed tune was attempted once")
+  Assert.equal(h.controller:status().station, 255, "a failed begin leaves no stale station behind")
+  Assert.equal(h.controller:status().signal, 0, "a failed begin leaves no stale signal behind")
+  h.program.failBegin = false
+  h.controller:setCursor(114, 76)
+  Assert.equal(h.program.begins, 2, "movement inside the failed station retries its begin")
+  Assert.equal(h.controller:status().station, 0, "the retried tune opens its station")
   h.controller:dispose()
+  Assert.equal(#h.fieldAudio.finishes, 1, "disposal after a failed tune restores field audio once")
+  Assert.isTrue(h.fieldAudio.finishes[1].restore == true, "the failed-tune settlement uses the restore path")
   Assert.equal(h.program.disposes, 1, "disposal releases the program after failed tuning")
   h.controller:dispose()
   Assert.equal(h.program.disposes, 1, "disposal stays idempotent after a failed tune")
-  Assert.deepEqual(h.state.preference, { x = 112, y = 76 }, "the accepted cursor still persists")
+  Assert.deepEqual(h.state.preference, { x = 114, y = 76 }, "the accepted cursor still persists")
+end
+
+function T.tests.pad_grab_needs_cursor_proximity_and_release_never_retunes()
+  local h = harness({ x = 112, y = 76 }, 42)
+  local effectCount = #h.effects
+  Assert.isFalse(h.controller:beginPad(152, 76), "a distant tap never teleports the cursor")
+  Assert.deepEqual(h.controller:status().cursor, { x = 112, y = 76 }, "a rejected grab keeps the cursor")
+  Assert.equal(h.program.begins, 0, "a rejected grab retunes nothing")
+  Assert.isFalse(h.controller:movePad(152, 76), "held motion without an accepted grab never drags")
+  Assert.deepEqual(h.controller:status().cursor, { x = 112, y = 76 }, "a failed grab never teleports on move")
+  Assert.equal(h.program.begins, 0, "a failed grab begins nothing on move")
+  Assert.equal(#h.effects, effectCount, "a grab voices no cursor tone")
+  Assert.isTrue(h.controller:beginPad(116, 76), "a tap within eight pixels grabs the cursor")
+  Assert.deepEqual(h.controller:status().cursor, { x = 116, y = 76 }, "the grab snaps to the tapped point")
+  Assert.isTrue(h.controller:movePad(152, 76), "a held drag moves the cursor")
+  Assert.equal(h.controller:status().station, 1, "the drag tunes the dragged station")
+  local begins = h.program.begins
+  h.controller:endPad(112, 76)
+  Assert.deepEqual(h.controller:status().cursor, { x = 152, y = 76 }, "release never retunes to the release point")
+  Assert.equal(h.program.begins, begins, "release begins nothing")
+  Assert.isFalse(h.controller:movePad(112, 76), "motion after release never drags again")
+  Assert.deepEqual(h.controller:status().cursor, { x = 152, y = 76 }, "post-release motion keeps the cursor")
+end
+
+function T.tests.key_walk_tests_the_full_endpoint_per_axis()
+  local h = harness({ x = 128, y = 92 }, 42)
+  h.controller:setCursor(178, 92)
+  h.controller:nudge("right")
+  Assert.deepEqual(
+    h.controller:status().cursor,
+    { x = 178, y = 92 },
+    "an endpoint outside the rim blocks the whole axis step"
+  )
+  h.controller:nudge("down")
+  Assert.deepEqual(h.controller:status().cursor, { x = 178, y = 94 }, "an inside endpoint moves the full two pixels")
+end
+
+function T.tests.held_direction_sets_walk_both_axes_at_once()
+  local h = harness({ x = 128, y = 92 }, 42)
+  h.controller:updateFixed({ { type = "navigate", directions = { right = true, down = true } } })
+  Assert.deepEqual(
+    h.controller:status().cursor,
+    { x = 130, y = 94 },
+    "a diagonal held set steps both axes like heldKeys"
+  )
+  h.controller:updateFixed({ { type = "navigate", directions = { left = true, right = true, up = true } } })
+  Assert.deepEqual(
+    h.controller:status().cursor,
+    { x = 132, y = 92 },
+    "right overwrites left and up steps alone, matching the source assignments"
+  )
+end
+
+function T.tests.direct_preset_selection_snaps_and_tones()
+  local h = harness({ x = 128, y = 92 }, 42)
+  Assert.isNil(h.controller:status().presetSelected, "no preset marker is lit before a preset selection")
+  h.controller:setPreset(0)
+  Assert.equal(h.controller:status().presetSelected, 0, "a preset touch lights its own marker")
+  h.controller:nudge("right")
+  Assert.isNil(h.controller:status().presetSelected, "a key walk turns the preset markers off")
+  h.controller:stepPreset()
+  Assert.equal(h.controller:status().presetSelected, 1, "the A-key step lights the next marker")
+  Assert.isTrue(h.controller:beginPad(152, 76), "a tap on the cursor grabs it")
+  Assert.isNil(h.controller:status().presetSelected, "a cursor grab turns the preset markers off")
+  h.controller:endPad(152, 76)
+  h.controller:setPreset(0)
+  Assert.deepEqual(h.controller:status().cursor, { x = 112, y = 76 }, "preset zero snaps to the first channel")
+  Assert.equal(h.controller:status().station, 0, "preset zero opens the first station")
+  Assert.equal(h.effects[#h.effects], "SEQ_SE_GS_GEARCURSOR", "a direct preset voices the cursor tone")
+  h.controller:setPreset(2)
+  Assert.deepEqual(h.controller:status().cursor, { x = 96, y = 108 }, "preset two snaps to the third channel")
+  Assert.equal(h.controller:status().station, 2, "preset two opens the third station")
 end
 
 return T

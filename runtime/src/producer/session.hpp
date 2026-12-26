@@ -156,12 +156,6 @@ struct BarrierStatus final {
     std::optional<Error> error;
 };
 
-struct BarrierTestObservation final {
-    std::uint64_t token = 0;
-    bool complete = false;
-    std::size_t source_tasks = 0;
-};
-
 enum class SnapshotState : std::uint8_t { clean, dirty, writing, failed, closed };
 
 struct SnapshotStatus final {
@@ -180,26 +174,19 @@ struct SnapshotStatus final {
 
 struct SessionTestAccess;
 
-// Lock rule:
-// - mutex_ guards every mutable member of this class, on both
-//   sides of the mutex declarations. Immutable-after-construction
-//   members (identity_, families_, host_, executor_, accounting_,
-//   binding_, restore_, epoch_, mode_) are the only exception.
-//   Never take a pointer/reference to guarded state and dereference
-//   it after dropping mutex_: copy it while held (status(),
-//   check_boot_source(), snapshot_status()).
-// - control_mutex_ serializes the public verbs against each other
-//   and against completion handling. Helpers that take a
-//   unique_lock& on mutex_ (fail_job, update_ticket_states,
-//   update_scope_status) unlock mutex_ to work on state, so their
-//   callers must hold control_mutex_ for the whole call; that is
-//   what excludes concurrent verbs while mutex_ is dropped. The
-//   hydration publish phase in process_completion therefore takes
-//   control_mutex_ (then mutex_) before publishing, and releases
-//   both before launch_source_check().
-// - Lock order is always control_mutex_ before mutex_.
-// - Host submissions happen with the token already installed under
-//   mutex_, never with either lock held across the submit call.
+// Lock rule: a single mutex_ guards every mutable member of this
+// class. Immutable-after-construction members (identity_, host_,
+// executor_, accounting_, binding_, restore_, epoch_, mode_) are
+// the only exception; families_ is mutated only under mutex_
+// (complete_job releases consumed EmitBytes payloads there).
+// Helpers never unlock a caller's lock: fail_job,
+// update_scope_status and closure_failure require mutex_ held;
+// update_ticket_states locks mutex_ itself. Where work must happen unlocked
+// (dependency decode, store preparation, host submits), callers
+// copy what they need under mutex_, drop it explicitly, and
+// re-check identity (token, retired_, basis) before publishing.
+// Host submissions install their token under mutex_ and never run
+// with it held (see submit_tracked).
 class Session final : public std::enable_shared_from_this<Session> {
   public:
     explicit Session(rom::SourceOwner source);
@@ -249,43 +236,50 @@ class Session final : public std::enable_shared_from_this<Session> {
     void process_completion(IoCompletion completion) noexcept;
     void schedule_jobs();
     void complete_job(JobRef job, Result<PreparedArtifact> result);
-    void fail_job(std::unique_lock<std::mutex>& lock, const JobRef& job, const Error* error,
-                  ErrorCode code, std::string_view context) noexcept;
-    void update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept;
+    // Requires mutex_ held.
+    void fail_job(const JobRef& job, const Error* error, ErrorCode code,
+                  std::string_view context) noexcept;
+    // Locks mutex_ itself (callers must not hold it); decodes
+    // ticket metadata with the lock dropped.
+    void update_ticket_states() noexcept;
     // Drop resident-store ownership once no physical source task
     // remains; callers hold mutex_. Independently retained bodies
     // (issued references, snapshot cuts, in-flight preparations)
     // hold their own shared state and are unaffected.
     void release_resident_store_locked() noexcept;
-    void update_scope_status(std::unique_lock<std::mutex>& lock) noexcept;
+    // Requires mutex_ held.
+    void update_scope_status() noexcept;
     // Memoized per pass by the caller: layered DAGs share subtrees
     // across roots, so each distinct ref is walked once per pass
-    // instead of once per (root, path) pair.
-    [[nodiscard]] const Error* closure_failure_locked(const JobRef& root,
-                                                      std::map<JobRef, const Error*>& memo) const;
-    [[nodiscard]] std::size_t admission_capacity_locked() const noexcept;
+    // instead of once per (root, path) pair. Requires mutex_ held.
+    [[nodiscard]] const Error* closure_failure(const JobRef& root,
+                                               std::map<JobRef, const Error*>& memo) const;
+    // Requires mutex_ held.
+    [[nodiscard]] std::size_t admission_capacity() const noexcept;
     void begin_source_check_locked(SourceStatus missing_binding_status);
+    // Latches the snapshot failure state (failed + error, no write
+    // in flight). Requires mutex_ held.
+    void fail_snapshot(Error error) noexcept;
+    // The one token sequence: allocate + install the token under
+    // mutex_, submit unlocked, on refusal clear the slot only if
+    // it still holds this token, and cancel immediately if the
+    // session retired while submitting. `current` reports whether
+    // the slot still holds this token after a failed submit.
+    struct TrackedSubmission final {
+        IoToken token = 0;
+        Result<std::monostate> result = Result<std::monostate>::failure(
+            Error{ErrorCode::terminal, "tracked submission has not run"});
+        bool current = false;
+    };
+    [[nodiscard]] TrackedSubmission submit_tracked(std::optional<IoToken>& slot, IoRequest request);
     void launch_source_check() noexcept;
+    // Verify + index a fully read boot source, publishing under mutex_.
+    void finish_source_bytes(storage::ImmutableBuffer bytes) noexcept;
     void process_open_read(OpenReadCompletion completion) noexcept;
     void process_read_range(ReadRangeCompletion completion) noexcept;
     void process_close_read(const CloseReadCompletion& completion) noexcept;
     void close_source() noexcept;
     void submit_remove_stage(const std::string& stage_path) noexcept;
-    // Jobs whose executor submit found the queue full: held here
-    // and retried on the next pump instead of failing the session.
-    struct PendingSubmit final {
-        JobRef ref;
-        std::shared_ptr<const Operation> operation;
-        std::vector<JobRef> depends;
-        rom::SourceOwner source;
-        std::vector<DependencyArtifact> dependency_artifacts;
-        std::shared_ptr<storage::ByteAccounting> accounting;
-        OperationSelector selector;
-        std::shared_ptr<const std::string> producer_fingerprint;
-        std::shared_ptr<const std::string> version_id;
-        std::optional<BundleFinalize> finalize;
-    };
-    std::deque<PendingSubmit> pending_submits_;
     void submit_snapshot_cut(storage::SnapshotCut cut,
                              const std::shared_ptr<const ScopePlan>& scopes,
                              const std::shared_ptr<const std::string>& first_play) noexcept;
@@ -327,9 +321,6 @@ class Session final : public std::enable_shared_from_this<Session> {
     bool scope_tracker_ready_ = false;
     bool scope_definition_dirty_ = false;
     std::size_t scope_scan_failures_ = 0;
-    // Roots visited by failure rescans; read by tests to prove the
-    // commit hot path performs no whole-scope traversal.
-    std::size_t scope_root_visits_ = 0;
     std::shared_ptr<const std::string> first_play_owner_;
     SourceStatus source_status_;
     // Tokens are caller-allocated (HostIo::next_token) and installed
@@ -347,7 +338,13 @@ class Session final : public std::enable_shared_from_this<Session> {
     std::size_t source_read_offset_ = 0;
     std::size_t source_read_length_ = 0;
     EpochPermit snapshot_permit_;
-    mutable std::mutex control_mutex_;
+    // Set at retirement: queued executor jobs check it and settle
+    // cancelled instead of running discarded work.
+    std::shared_ptr<std::atomic<bool>> cancelled_ = std::make_shared<std::atomic<bool>>(false);
+    // An existing snapshot could not be read (distinct from a
+    // missing one): flush stays refused so a later save can never
+    // overwrite the unreadable cache.
+    bool snapshot_read_failed_ = false;
     mutable std::mutex mutex_;
     GenerationIdentity identity_;
     std::shared_ptr<const std::string> producer_fingerprint_;

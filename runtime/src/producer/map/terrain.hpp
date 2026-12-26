@@ -112,6 +112,12 @@ struct BdhcData final {
     std::vector<std::uint16_t> access_entries;
 };
 
+// Field-light profile index and source path for one area record: the
+// single owner shared by map scenes and map-data render environments.
+[[nodiscard]] std::uint8_t light_profile_for(const AreaData& area);
+[[nodiscard]] std::string_view light_profile_path_for(std::uint8_t profile);
+// Column-major placement transform (translation * Rz * Ry * Rx * scale).
+[[nodiscard]] std::array<double, 16> building_transform(const BuildingPlacement& placement);
 [[nodiscard]] Result<AreaData> decode_area_data(std::span<const std::byte> source);
 [[nodiscard]] Result<LandData> decode_land_data(std::span<const std::byte> source);
 // Parses one field-light profile text into its normalized record array.

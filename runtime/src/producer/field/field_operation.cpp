@@ -150,10 +150,11 @@ Result<PreparedArtifact> execute_field_emotes(const FieldEmotesOperation& emotes
     auto texture_pack = nitro::g3d::decode_model_texture_pack(member.value()->bytes());
     if (!texture_pack)
         return Result<PreparedArtifact>::failure(texture_pack.error());
+    const nitro::g3d::TexturePack absent_texture_pack{};
     auto projection = model::compile_static_model_projection(
-        member.value()->bytes(), texture_pack.value(), emotes_operation.geometry.directory,
-        emotes_operation.geometry.suffix, emotes_operation.textures.directory,
-        emotes_operation.textures.suffix);
+        member.value()->bytes(), texture_pack.value() ? *texture_pack.value() : absent_texture_pack,
+        emotes_operation.geometry.directory, emotes_operation.geometry.suffix,
+        emotes_operation.textures.directory, emotes_operation.textures.suffix);
     if (!projection)
         return Result<PreparedArtifact>::failure(projection.error());
     const LiteralValue descriptor =

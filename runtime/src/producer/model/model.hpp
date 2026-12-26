@@ -105,6 +105,19 @@ struct BuildModelAnimationList final {
 [[nodiscard]] Result<BuildModelAnimationList>
 decode_build_model_animation_list(std::span<const std::byte> source);
 
+// Project-owned bank encoders: the G4TX texture bank and the static
+// model GX bank are portemon formats, so they live with the model
+// producer rather than the Nitro format layer.
+[[nodiscard]] Result<nitro::g3d::EncodedTextureBank>
+encode_texture_bank(std::string_view texture_name, std::optional<std::string_view> palette_name,
+                    const nitro::g3d::DecodedTexture& texture);
+[[nodiscard]] Result<std::vector<std::byte>>
+compile_static_model_bank(std::span<const nitro::g3d::ShapeReference> shapes,
+                          std::span<const nitro::g3d::EvaluatedDraw> draws,
+                          std::span<const nitro::g3d::MaterialRecord> materials,
+                          std::span<const std::optional<nitro::g3d::DecodedTexture>> textures,
+                          bool conform_terrain = false);
+
 [[nodiscard]] Result<StaticModelProjection> compile_static_model_projection(
     std::span<const std::byte> model_bytes, const nitro::g3d::TexturePack& texture_pack,
     std::string_view model_bank_directory, std::string_view model_bank_suffix,
@@ -124,7 +137,7 @@ compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
     const nitro::g3d::TexturePack& texture_pack, std::string_view geometry_directory,
     std::string_view texture_directory, std::string_view geometry_suffix,
     std::string_view texture_suffix, std::span<const LiteralValue> animations = {},
-    bool drop_unbindable_clips = false);
+    bool drop_unbindable_clips = false, const nitro::g3d::TexturePack* selector_pack = nullptr);
 
 [[nodiscard]] LiteralValue static_model_batch(const FieldCellBatch& batch);
 [[nodiscard]] LiteralValue static_model_material(const FieldCellMaterial& material, bool terrain);
@@ -146,7 +159,8 @@ compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
     const nitro::g3d::TexturePack& texture_pack, const nitro::g3d::PatternAnimation& animation,
     std::string_view clip_id, const AnimationClipSource& clip_source,
     std::string_view geometry_directory, std::string_view texture_directory,
-    std::string_view geometry_suffix, std::string_view texture_suffix);
+    std::string_view geometry_suffix, std::string_view texture_suffix,
+    const nitro::g3d::TexturePack* selector_pack = nullptr);
 [[nodiscard]] Result<LiteralValue>
 compile_srt_clip(const nitro::g3d::SrtAnimation& animation, std::string_view id,
                  const AnimationClipSource& source,

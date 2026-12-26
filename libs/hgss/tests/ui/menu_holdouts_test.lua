@@ -52,6 +52,10 @@ local function bagManifest()
       pocketTabs = { rects = tabs },
       itemSlots = { slots = slots },
       cancel = { rect = rect(192, 168, 64, 24) },
+      pageArrows = {
+        previous = { hitRect = rect(0, 168, 40, 24) },
+        next = { hitRect = rect(40, 168, 40, 24) },
+      },
       overlays = {
         descriptionFallback = { frame = rect(0, 144, 256, 48), textRect = rect(20, 144, 236, 48) },
         actionMenu = {
@@ -157,7 +161,11 @@ function T.bag_action_overlay_reuses_one_composition_for_two_action_sets()
       local target = MenuSurface.hitTest(plan, centerX, centerY)
       Assert.notNil(target)
       Assert.equal(target.action.kind, "bagAction")
-      Assert.equal(target.action.index, layoutHit.actionNode, "the composition agrees with BagLayout on the action node")
+      Assert.equal(
+        target.action.index,
+        layoutHit.actionNode,
+        "the composition agrees with BagLayout on the action node"
+      )
     end
   end
 
@@ -251,8 +259,7 @@ function T.bag_quantity_composition_matches_baglayout_under_changing_maxima()
   Assert.isNil(MenuSurface.hitTest(gatedPlan, 48, 144), "no sale +10 below a maximum of ten")
   Assert.notNil(MenuSurface.hitTest(gatedPlan, 80, 144), "the ungated sale +1 still hits")
 
-  local enabledPlan =
-    buildArrangement(sale.controls, sale.confirm.hitRect, sale.cancel.hitRect, true, 12, "sale:12")
+  local enabledPlan = buildArrangement(sale.controls, sale.confirm.hitRect, sale.cancel.hitRect, true, 12, "sale:12")
   assertAgreement(enabledPlan, sale.controls, { state = "sale_quantity", quantityMax = 12 }, "sale max 12")
 
   -- Confirm and cancel admit through the same composition in every state.

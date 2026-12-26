@@ -1227,6 +1227,10 @@ function BattlePresentationFlow.animationPlayback(packet, event, slotGeometry, o
       -- The picture change rides the admitted primary above; the
       -- operation itself owns no second root.
       pushOmit("omit:picture-owned-by-primary")
+    elseif operationKind == "disable-applied" then
+      -- The Disable animation rides the admitted primary above; the
+      -- operation itself owns no second root.
+      pushOmit("omit:disable-application-carries-no-root")
     elseif operationKind == "switch-ready" then
       local reason = applied.reason
       local departing = applied.departing

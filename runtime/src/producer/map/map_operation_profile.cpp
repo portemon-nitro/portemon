@@ -31,9 +31,7 @@ bool valid_field_cell_configuration(const FieldCellOperation& configuration) {
 }
 
 bool valid_map_configuration(const MapOperation& configuration) {
-    if (!valid_rom_file_path(configuration.area_data_path) ||
-        !valid_rom_file_path(configuration.light_profile_path) ||
-        configuration.map_catalog.empty() ||
+    if (!valid_rom_file_path(configuration.area_data_path) || configuration.map_catalog.empty() ||
         !valid_generated_file_path(configuration.map_directory.directory + "0" +
                                    configuration.map_directory.suffix) ||
         (configuration.map_directory.suffix.find('/') != std::string::npos) ||

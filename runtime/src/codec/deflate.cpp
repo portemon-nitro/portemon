@@ -123,59 +123,70 @@ Result<std::optional<std::vector<std::byte>>> try_deflate_smaller(std::span<cons
     }
 }
 
-Result<std::vector<std::byte>> inflate_exact(std::span<const std::byte> input,
-                                             std::size_t expected_size) {
+Result<std::monostate> inflate_into(std::span<const std::byte> input, std::span<std::byte> output) {
     InflateStream owner;
     if (!owner.initialize()) {
-        return Result<std::vector<std::byte>>::failure(
-            codec_error("could not initialize raw inflate"));
+        return Result<std::monostate>::failure(codec_error("could not initialize raw inflate"));
     }
     auto& stream = owner.get();
-    std::vector<std::byte> output;
-    std::array<std::byte, chunk_size> chunk{};
     std::size_t input_offset = 0;
-    try {
-        output.reserve(expected_size);
-        while (true) {
-            if (stream.avail_in == 0 && input_offset < input.size()) {
-                const std::size_t count =
-                    std::min(input.size() - input_offset,
-                             static_cast<std::size_t>(std::numeric_limits<uInt>::max()));
-                stream.next_in = zlib_input(input.subspan(input_offset, count));
-                stream.avail_in = static_cast<uInt>(count);
-                input_offset += count;
-            }
-            stream.next_out = zlib_buffer(chunk.data());
-            stream.avail_out = static_cast<uInt>(chunk.size());
-            const int status = inflate(&stream, Z_NO_FLUSH);
-            const std::size_t produced = chunk.size() - stream.avail_out;
-            if (produced > expected_size - output.size()) {
-                return Result<std::vector<std::byte>>::failure(
-                    codec_error("raw DEFLATE output exceeds its declared size"));
-            }
-            output.insert(output.end(), chunk.begin(),
-                          chunk.begin() +
-                              static_cast<std::vector<std::byte>::difference_type>(produced));
-            if (status == Z_STREAM_END) {
-                if (output.size() != expected_size ||
-                    input_offset - stream.avail_in != input.size()) {
-                    return Result<std::vector<std::byte>>::failure(
-                        codec_error("raw DEFLATE input or output length is invalid"));
-                }
-                return Result<std::vector<std::byte>>::success(std::move(output));
-            }
-            if (status != Z_OK ||
-                (produced == 0 && stream.avail_in == 0 && input_offset == input.size())) {
-                return Result<std::vector<std::byte>>::failure(
-                    codec_error("raw DEFLATE stream is truncated or invalid"));
-            }
+    std::size_t produced_total = 0;
+    std::array<std::byte, 1> scratch{}; // lets an empty output reach stream end
+    while (true) {
+        if (stream.avail_in == 0 && input_offset < input.size()) {
+            const std::size_t count =
+                std::min(input.size() - input_offset,
+                         static_cast<std::size_t>(std::numeric_limits<uInt>::max()));
+            stream.next_in = zlib_input(input.subspan(input_offset, count));
+            stream.avail_in = static_cast<uInt>(count);
+            input_offset += count;
         }
-    } catch (const std::bad_alloc&) {
-        return Result<std::vector<std::byte>>::failure(
-            Error{ErrorCode::allocation_failed, "could not allocate inflated bytes"});
-    } catch (const std::length_error&) {
-        return Result<std::vector<std::byte>>::failure(
-            Error{ErrorCode::allocation_failed, "could not allocate inflated bytes"});
+        const std::size_t room = output.size() - produced_total;
+        const std::size_t window =
+            room == 0 ? scratch.size()
+                      : std::min(room, static_cast<std::size_t>(std::numeric_limits<uInt>::max()));
+        stream.next_out = zlib_buffer(room == 0 ? scratch.data() : output.data() + produced_total);
+        stream.avail_out = static_cast<uInt>(window);
+        const int status = inflate(&stream, Z_NO_FLUSH);
+        const std::size_t produced = window - stream.avail_out;
+        if (room == 0 && produced > 0) {
+            return Result<std::monostate>::failure(
+                codec_error("raw DEFLATE output exceeds its declared size"));
+        }
+        produced_total += produced;
+        if (status == Z_STREAM_END) {
+            if (produced_total != output.size() || input_offset - stream.avail_in != input.size()) {
+                return Result<std::monostate>::failure(
+                    codec_error("raw DEFLATE input or output length is invalid"));
+            }
+            return Result<std::monostate>::success();
+        }
+        if (status != Z_OK ||
+            (produced == 0 && stream.avail_in == 0 && input_offset == input.size())) {
+            return Result<std::monostate>::failure(
+                codec_error("raw DEFLATE stream is truncated or invalid"));
+        }
+        if (produced == 0 && produced_total == output.size() && stream.avail_in == 0 &&
+            input_offset == input.size()) {
+            // Full output with the stream still open and no input
+            // left to reach its end from: truncated.
+            return Result<std::monostate>::failure(
+                codec_error("raw DEFLATE stream is truncated or invalid"));
+        }
     }
+}
+
+Result<std::vector<std::byte>> inflate_exact(std::span<const std::byte> input,
+                                             std::size_t expected_size) {
+    auto allocated =
+        allocate_or_error([&expected_size] { return std::vector<std::byte>(expected_size); },
+                          "could not allocate inflated bytes");
+    if (!allocated)
+        return Result<std::vector<std::byte>>::failure(allocated.error());
+    auto output = std::move(allocated).value();
+    auto inflated = inflate_into(input, std::span<std::byte>(output));
+    if (!inflated)
+        return Result<std::vector<std::byte>>::failure(inflated.error());
+    return Result<std::vector<std::byte>>::success(std::move(output));
 }
 } // namespace portemon::runtime::codec

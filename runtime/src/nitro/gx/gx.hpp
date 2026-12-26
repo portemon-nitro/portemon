@@ -52,6 +52,9 @@ decode_texture_pixels(std::uint8_t format, std::uint32_t width, std::uint32_t he
                       std::span<const std::byte> texels, std::span<const std::byte> palette,
                       bool color0_transparent);
 
+// Expands one BGR555 colour word to 8-bit channels.
+[[nodiscard]] std::array<std::uint8_t, 3> rgb555_to_rgb888(std::uint16_t word);
+
 [[nodiscard]] Result<Geometry> decode_display_list(std::span<const std::byte> source);
 [[nodiscard]] Result<std::vector<DynamicSegment>>
 decode_dynamic_display_list(std::span<const std::byte> source);

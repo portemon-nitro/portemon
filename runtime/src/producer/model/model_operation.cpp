@@ -590,10 +590,11 @@ Result<PreparedArtifact> execute_g3d_model(const G3dModelOperation& model_operat
             invalid("dynamic model carries an unexpected model count"));
     nitro::g3d::TexturePack pack{};
     auto texture_pack = nitro::g3d::decode_model_texture_pack(model_data);
-    if (texture_pack) {
-        pack = std::move(texture_pack).value();
-    } else if (texture_pack.error().code != ErrorCode::invalid_input) {
+    if (!texture_pack) {
         return Result<PreparedArtifact>::failure(texture_pack.error());
+    }
+    if (texture_pack.value()) {
+        pack = std::move(*texture_pack.value());
     }
     if (model_operation.static_model) {
         auto projection = model::compile_static_model_projection(
@@ -610,8 +611,7 @@ Result<PreparedArtifact> execute_g3d_model(const G3dModelOperation& model_operat
             model::static_model_descriptor(model_operation.key, projection.value(), false);
         for (auto& [path, bytes] : projection.value().model_banks) {
             auto logical = make_buffer(
-                std::string(static_cast<const char*>(static_cast<const void*>(bytes.data())),
-                            bytes.size()),
+                std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
                 context.accounting);
             if (!logical)
                 return Result<PreparedArtifact>::failure(logical.error());
@@ -809,10 +809,9 @@ Result<PreparedArtifact> execute_g3d_model(const G3dModelOperation& model_operat
     model_result.model_name = models.value().front().name;
     model_result.clip_sha1s = std::move(clip_sha1s);
     for (auto& [path, bytes] : projection.value().geometry_banks) {
-        auto logical = make_buffer(
-            std::string(static_cast<const char*>(static_cast<const void*>(bytes.data())),
-                        bytes.size()),
-            context.accounting);
+        auto logical =
+            make_buffer(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+                        context.accounting);
         if (!logical)
             return Result<PreparedArtifact>::failure(logical.error());
         auto blob = storage::StoredBlob::pack(std::move(logical).value(), context.accounting);
@@ -886,7 +885,10 @@ Result<PreparedArtifact> execute_pattern_model(const PatternModelOperation& patt
         auto decoded = nitro::g3d::decode_model_texture_pack(model_bytes.value()->bytes());
         if (!decoded)
             return Result<PreparedArtifact>::failure(decoded.error());
-        texture_pack = std::move(decoded).value();
+        if (!decoded.value())
+            return Result<PreparedArtifact>::failure(
+                Error{ErrorCode::invalid_input, "NSBMD_TEX0_SECTION_MISSING"});
+        texture_pack = std::move(*decoded.value());
     }
     nitro::g3d::TexturePack selector_pack;
     std::string selector_pack_sha1;
@@ -1016,7 +1018,8 @@ Result<PreparedArtifact> execute_pattern_model(const PatternModelOperation& patt
         model_bytes.value()->bytes(), pattern_operation.key, pattern_operation.member_id,
         texture_pack, animation, pattern_operation.clip_id, clip_source,
         pattern_operation.geometry_banks.directory, pattern_operation.texture_banks.directory,
-        pattern_operation.geometry_banks.suffix, pattern_operation.texture_banks.suffix);
+        pattern_operation.geometry_banks.suffix, pattern_operation.texture_banks.suffix,
+        pattern_operation.selector_pack ? &selector_pack : nullptr);
     if (!projection)
         return Result<PreparedArtifact>::failure(projection.error());
     PatternModelResult pattern_result;
@@ -1034,10 +1037,9 @@ Result<PreparedArtifact> execute_pattern_model(const PatternModelOperation& patt
     }
     std::vector<PreparedOutput> outputs;
     for (auto& [path, bytes] : projection.value().geometry_banks) {
-        auto logical = make_buffer(
-            std::string(static_cast<const char*>(static_cast<const void*>(bytes.data())),
-                        bytes.size()),
-            context.accounting);
+        auto logical =
+            make_buffer(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+                        context.accounting);
         if (!logical)
             return Result<PreparedArtifact>::failure(logical.error());
         auto blob = storage::StoredBlob::pack(std::move(logical).value(), context.accounting);
@@ -1114,13 +1116,36 @@ Result<PreparedArtifact> execute_building_model(const BuildingModelOperation& bu
             building_context.value().area.building_texture_pack_id);
     std::map<std::string, std::vector<std::byte>> geometry_banks;
     std::map<std::string, std::string> texture_banks;
+    // The area texture pack is read, hashed and decoded once for the
+    // whole area instead of once per building.
+    std::optional<model::BuildingTexturePack> shared_pack;
+    const bool embedded_only = archives.explicit_model && !archives.explicit_texture_pack;
+    if (!embedded_only) {
+        const std::string& pack_path =
+            archives.explicit_texture_pack.value_or(archives.building_textures);
+        const std::uint32_t pack_member_id = archives.explicit_texture_pack_member_id.value_or(
+            building_context.value().area.building_texture_pack_id);
+        auto member = rom::read_narc_member(context.source_owner, pack_path, pack_member_id,
+                                            context.accounting);
+        if (!member)
+            return Result<PreparedArtifact>::failure(member.error());
+        auto decoded = nitro::g3d::decode_btx0(member.value()->bytes());
+        if (!decoded)
+            return Result<PreparedArtifact>::failure(decoded.error());
+        model::BuildingTexturePack pack;
+        pack.sha1 = codec::sha1_hex(member.value()->bytes());
+        pack.buffer = member.value();
+        pack.pack = std::move(decoded).value();
+        shared_pack = std::move(pack);
+    }
     for (const BuildingModelSelection& selection : building_operation.selections) {
         auto compiled = model::compile_building_model(
             context.source_owner, archives, building_context.value().area,
             &building_context.value().land, selection.model_member_id, selection.descriptor_key,
             selection.require_loaded, building_operation.geometry_banks.directory,
             building_operation.geometry_banks.suffix, building_operation.texture_banks.directory,
-            building_operation.texture_banks.suffix, context.accounting);
+            building_operation.texture_banks.suffix, context.accounting, {},
+            shared_pack ? &*shared_pack : nullptr);
         if (!compiled)
             return Result<PreparedArtifact>::failure(compiled.error());
         for (auto& [path, bytes] : compiled.value().geometry_banks) {
@@ -1154,10 +1179,9 @@ Result<PreparedArtifact> execute_building_model(const BuildingModelOperation& bu
     }
     std::vector<PreparedOutput> outputs;
     for (auto& [path, bytes] : geometry_banks) {
-        auto logical = make_buffer(
-            std::string(static_cast<const char*>(static_cast<const void*>(bytes.data())),
-                        bytes.size()),
-            context.accounting);
+        auto logical =
+            make_buffer(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+                        context.accounting);
         if (!logical)
             return Result<PreparedArtifact>::failure(logical.error());
         auto blob = storage::StoredBlob::pack(std::move(logical).value(), context.accounting);

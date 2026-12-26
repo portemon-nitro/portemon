@@ -37,7 +37,7 @@ local StandardFade = require("libs.hgss.src.presentation.StandardFade")
 ---@field _tab string the active card identity
 ---@field _focus string the strip focus identity
 ---@field _entered boolean true while focus is inside the active card
----@field _transition { kind: string, fade: StandardFade }? the active open/switch fade
+---@field _transition { kind: string, fade: StandardFade, fromTab: string?, toTab: string? }? the active open/switch fade
 ---@field _result { kind: "close" }? the pending close, consumed once
 ---@field _openEasyChat (fun(request: table<string, unknown>): table<string, unknown>)? the injected word editor child factory
 ---@field _easyChat table<string, unknown>? the active word editor child over the retained map card
@@ -50,6 +50,7 @@ local StandardFade = require("libs.hgss.src.presentation.StandardFade")
 ---@field _rawPointerOwners table<string, string> pointers currently owned by a legacy sibling raw route
 ---@field _pendingSwitch { tab: string, child: table<string, unknown> }? candidate card awaiting its prepared generation
 ---@field _committed table<string, unknown>? published generation snapshot: view, plan, images, child status, identity
+---@field _previousCommitted table<string, unknown>? generation retired by the active switch, retained for its slide-out
 ---@field _cleanupError string? latest post-publication retirement diagnostic
 ---@field _candidateError string? latest discarded candidate diagnostic
 ---@field _disposed boolean
@@ -66,6 +67,18 @@ local KNOWN_TABS = {
 -- Keyboard walk order over source-available slots; the walk index is never
 -- the semantic card identity.
 local WALK_ORDER = { "configure", "radio", "map", "phone" }
+
+-- While focus is inside the radio card, held directions repeat every
+-- tick on all axes: the source reads heldKeys each frame and walks the
+-- tuner two pixels per axis per frame, diagonals included. The fresh
+-- press event moves the first step, so a one-tick repeat delay already
+-- reproduces that cadence. Every other shell state keeps the default
+-- input cadence.
+local RADIO_UI_PROFILE = {
+  repeatDelay = 1,
+  repeatInterval = 1,
+  allDirections = true,
+}
 
 -- Entering or switching cards answers with the application-change tone:
 -- the source plays GEARAPPLICHANGE on every A-press and strip tap that
@@ -116,10 +129,11 @@ local function isAvailable(state, tab)
   if tab ~= "map" and tab ~= "radio" then
     return false
   end
-  local bucket = state:capture()
-  assert(type(bucket) == "table", "card availability reads the companion bucket")
-  local cards = (bucket --[[@as table<string, unknown>]]).registeredCards
-  return type(cards) == "table" and (cards --[[@as table<string, boolean>]])[tab] == true
+  local readCards = state.readRegisteredCards
+  assert(type(readCards) == "function", "card availability reads the companion card set")
+  local cards = readCards(state)
+  assert(type(cards) == "table", "card availability reads the companion card set")
+  return (cards --[[@as table<string, boolean>]])[tab] == true
 end
 
 ---@param left unknown
@@ -282,6 +296,7 @@ function PokegearScreenState.new(opts)
     _focus = "phone",
     _entered = entered,
     _transition = nil,
+    _previousCommitted = nil,
     _result = nil,
     _closed = false,
     _ticks = 0,
@@ -422,6 +437,13 @@ function PokegearScreenState:_composeView(tab, focus, entered, childStatus, pref
     -- the clock, so strip corners, card cursors, and scroll arrows blink
     -- in step instead of sticking on their opening frame.
     ticks = self._ticks,
+    -- While a switch transition runs, candidates prepared mid-slide
+    -- still lease the departing radio plane they must keep drawable.
+    previousTab = self._transition ~= nil
+        and self._transition.kind == "switch"
+        and self._previousCommitted ~= nil
+        and self._previousCommitted.tab
+      or nil,
   }
 end
 
@@ -433,6 +455,11 @@ end
 ---@return string kind
 ---@return string? failure
 function PokegearScreenState:_prepareCandidate(measurement, view, childStatus, pendingSwitch)
+  if pendingSwitch ~= nil and self._committed ~= nil then
+    -- The switch candidate leases the departing radio plane so the
+    -- slide-out stays drawable on the committing generation.
+    view.previousTab = self._committed.tab
+  end
   local hostCandidate, adoptHost = self._session:prepare(measurement, view)
   local content = assert(hostCandidate.content, "the gear shell candidate plan carries its content")
   assert(type(content) == "table", "the gear shell candidate content must be a record")
@@ -612,6 +639,20 @@ function PokegearScreenState:_terminateAfterRetirementFailure(message, candidate
   error(final, 0)
 end
 
+-- Publishes the input profile for the committed generation: the radio
+-- tuner cadence only while focus is inside the radio card. The word
+-- editor owns the published profile while it is active.
+function PokegearScreenState:_publishUiProfile()
+  if self._easyPhase ~= nil then
+    return
+  end
+  if self._tab == "radio" and self._entered == true then
+    self.uiInput = RADIO_UI_PROFILE
+  else
+    self.uiInput = nil
+  end
+end
+
 ---@param measurement DisplayMeasurement
 ---@return boolean
 function PokegearScreenState:_invalidateCapturesOnGeometryChange(measurement)
@@ -685,6 +726,7 @@ function PokegearScreenState:_commitGeneration(candidate, pendingSwitch)
     self._pendingSwitch = nil
   end
   self._committed = newCommitted
+  self:_publishUiProfile()
   self._candidateError = nil
   local retirementFailure = nil
   if retire ~= nil then
@@ -694,9 +736,10 @@ function PokegearScreenState:_commitGeneration(candidate, pendingSwitch)
     self._cleanupError = tostring(retirementFailure)
   end
   if pendingSwitch ~= nil then
-    self:_beginTransition("switch")
-    self:_playSound(APPLY_SOUND)
+    self._previousCommitted = previous
+    self:_beginTransition("switch", previous ~= nil and previous.tab or nil, newTab)
   elseif previous == nil then
+    self._previousCommitted = nil
     self:_beginTransition("open")
   end
 end
@@ -798,8 +841,15 @@ function PokegearScreenState:_playSound(sequence)
 end
 
 ---@param kind string
-function PokegearScreenState:_beginTransition(kind)
-  self._transition = { kind = kind, fade = StandardFade.new({ direction = "out" }) }
+---@param fromTab string?
+---@param toTab string?
+function PokegearScreenState:_beginTransition(kind, fromTab, toTab)
+  self._transition = {
+    kind = kind,
+    fade = StandardFade.new({ direction = "out" }),
+    fromTab = fromTab,
+    toTab = toTab,
+  }
 end
 
 ---@param tab string
@@ -838,6 +888,9 @@ function PokegearScreenState:_selectTab(tab)
     tab = tab,
     child = child --[[@as table<string, unknown>]],
   }
+  -- The source plays the apply tone at the tap that accepts the switch,
+  -- not when the pending image preparation later commits it.
+  self:_playSound(APPLY_SOUND)
 end
 
 -- Takes the map card's pending word request after its tick and parks the
@@ -894,20 +947,22 @@ end
 function PokegearScreenState:_openWordEditor()
   local factory = assert(self._openEasyChat, "word edits open through the injected editor factory")
   local editorRequest = assert(self._pendingEditorRequest, "word edits open through their editor request")
-  local ok, child = pcall(factory, editorRequest)
+  local ok, failure = pcall(function()
+    local child = factory(editorRequest)
+    assert(type(child) == "table", "the editor factory returns its screen")
+    self._easyChat = child
+    for _, method in ipairs({ "updateFixed", "status", "takeResult", "dispose" }) do
+      assert(type(child[method]) == "function", "the editor screen needs " .. method)
+    end
+    self._easyPhase = "open"
+    self.uiInput = child.uiInput
+    -- Step the child once on open so a ready stub lease commits before the
+    -- next status read; a pending real lease simply stays preparing.
+    child:updateFixed({})
+  end)
   if not ok then
-    self:_failWordEdit(child)
+    self:_failWordEdit(failure)
   end
-  assert(type(child) == "table", "the editor factory returns its screen")
-  for _, method in ipairs({ "updateFixed", "status", "takeResult", "dispose" }) do
-    assert(type(child[method]) == "function", "the editor screen needs " .. method)
-  end
-  self._easyChat = child --[[@as table<string, unknown>]]
-  self._easyPhase = "open"
-  self.uiInput = child.uiInput
-  -- Step the child once on open so a ready stub lease commits before the
-  -- next status read; a pending real lease simply stays preparing.
-  child:updateFixed({})
 end
 
 ---@param self PokegearScreenState
@@ -921,8 +976,9 @@ function PokegearScreenState:_failWordEdit(cause)
   self._easyPhase = nil
   self._easyFade = nil
   self.uiInput = nil
+  local disposeOk, disposeErr = true, nil
   if child ~= nil then
-    child:dispose()
+    disposeOk, disposeErr = pcall(child.dispose, child)
   end
   if request ~= nil then
     local map = self._child
@@ -932,6 +988,9 @@ function PokegearScreenState:_failWordEdit(cause)
         result = { cancelled = true, inputMode = request.inputMode == "touch" and "touch" or "buttons" },
       })
     end
+  end
+  if not disposeOk and cause == nil then
+    error(disposeErr, 0)
   end
   error(cause, 0)
 end
@@ -959,7 +1018,7 @@ function PokegearScreenState:_settleWordEditor(result)
     map:acceptWordResult({ operationId = request.operationId, result = payload })
     settled = true
   end)
-  child:dispose()
+  local disposeOk, disposeErr = pcall(child.dispose, child)
   self._easyChat = nil
   self._easyRequest = nil
   self._pendingEditorRequest = nil
@@ -968,6 +1027,9 @@ function PokegearScreenState:_settleWordEditor(result)
   self.uiInput = nil
   if not ok then
     error(failure, 0)
+  end
+  if not disposeOk then
+    error(disposeErr, 0)
   end
   assert(settled, "word edits settle through the map card")
 end
@@ -992,7 +1054,8 @@ function PokegearScreenState:_close()
   self._result = { kind = "close" }
 end
 
----@return string[] the source-available cards in walk order
+---@return string[] the source-available cards in walk order, with the
+-- cancel cell as the terminal position (the source strip layout)
 function PokegearScreenState:_walkOrder()
   local order = {}
   for _, tab in ipairs(WALK_ORDER) do
@@ -1000,6 +1063,7 @@ function PokegearScreenState:_walkOrder()
       order[#order + 1] = tab
     end
   end
+  order[#order + 1] = "cancel"
   return order
 end
 
@@ -1128,13 +1192,27 @@ function PokegearScreenState:_routePointerEvent(event, view)
     if outcome ~= nil then
       self:_applyPointerOutcome(outcome)
     end
+    -- Strip-band touches (y 160..192 in shell logical space, the same
+    -- band the interface routes by slot) never enter the card; every
+    -- content touch leaves the switch zone silently (no apply tone),
+    -- exactly like the source touch handlers.
+    local inStrip = type(event.y) == "number" and event.y >= 160 and event.y < 192
     if self._interaction:captureActive() then
+      if not inStrip then
+        self._entered = true
+      end
       return
     end
     if outcome ~= nil then
+      if not inStrip then
+        self._entered = true
+      end
       return
     end
-    if view.entered == true and tab ~= "radio" then
+    if self._entered ~= true and not inStrip then
+      self._entered = true
+    end
+    if tab ~= "radio" then
       self._rawPointerOwners[pid] = tab
       if tab == "phone" and type(child) == "table" and child.busy == true and pidRaw ~= nil then
         self._callPointers[pidRaw] = true
@@ -1212,6 +1290,8 @@ function PokegearScreenState:_handleSemanticEvent(event, view)
       else
         self:_forwardToChild(event)
       end
+    elseif self._focus == "cancel" then
+      self:_close()
     elseif self._focus == self._tab then
       self._entered = true
       self:_playSound(APPLY_SOUND)
@@ -1249,7 +1329,9 @@ function PokegearScreenState:_executeMenuCommand(action, _, event)
   end
   local kind = action.kind --[[@as string]]
   if kind == "gearSelectTab" then
-    self:_selectTab(action.tab --[[@as string]])
+    if action.tab ~= self._tab or self._pendingSwitch ~= nil then
+      self:_selectTab(action.tab --[[@as string]])
+    end
   elseif kind == "gearDismiss" then
     if self._committed.view.dismissible == true then
       self:_close()
@@ -1263,7 +1345,11 @@ function PokegearScreenState:_executeMenuCommand(action, _, event)
     end
   elseif kind == "radioPreset" then
     if self:_radioInteractive() then
-      self._pendingChild[#self._pendingChild + 1] = { type = "confirm" }
+      if action.index ~= nil then
+        self._pendingChild[#self._pendingChild + 1] = { type = "radio_preset", index = action.index }
+      else
+        self._pendingChild[#self._pendingChild + 1] = { type = "confirm" }
+      end
     end
   elseif kind == "radioNudge" then
     if self:_radioInteractive() then
@@ -1355,6 +1441,7 @@ function PokegearScreenState:updateFixed(uiInput)
       transition:updateSourceFrame()
       if transition.completed then
         self._transition = nil
+        self._previousCommitted = nil
       end
     end
     self:_takeWordRequest()
@@ -1375,6 +1462,7 @@ function PokegearScreenState:updateFixed(uiInput)
     fade:updateSourceFrame()
     if fade.completed then
       self._transition = nil
+      self._previousCommitted = nil
     end
   end
   self:_takeWordRequest()
@@ -1403,7 +1491,16 @@ function PokegearScreenState:status()
       kind = self._transition.kind,
       coefficient = self._transition.fade.coefficient,
       completed = self._transition.fade.completed,
+      updates = self._transition.fade.updates,
+      fromTab = self._transition.fromTab,
+      toTab = self._transition.toTab,
     }
+  end
+  local previousPlan = nil
+  local previousTab = nil
+  if self._transition ~= nil and self._transition.kind == "switch" and self._previousCommitted ~= nil then
+    previousPlan = self._previousCommitted.plan
+    previousTab = self._previousCommitted.tab
   end
   local easy = nil
   if self._easyChat ~= nil then
@@ -1434,6 +1531,8 @@ function PokegearScreenState:status()
       colon = math.floor(self._ticks / 30) % 2,
     },
     transition = transition,
+    previousPlan = previousPlan,
+    previousTab = previousTab,
     child = childStatus,
     busy = busy,
     dismissible = dismissible,
@@ -1484,6 +1583,8 @@ function PokegearScreenState:dispose()
     return nil
   end
   self._disposed = true
+  self.uiInput = nil
+  self._previousCommitted = nil
   local firstFailure = nil
   local function track(failure)
     if failure ~= nil and firstFailure == nil then

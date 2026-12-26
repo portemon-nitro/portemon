@@ -444,6 +444,40 @@ function T.background_palette_scroll_darkens_then_shakes_the_battlefield()
   task:dispose()
 end
 
+-- In doubles the native ROLE_ALL collection shakes every live
+-- battler picture, partners included, not only attacker and defender.
+function T.background_palette_scroll_shakes_every_doubles_picture()
+  local scene = BattleScene.new()
+  scene:observe({
+    { combatant = 1, activation = 1, visible = true },
+    { combatant = 2, activation = 2, visible = true },
+    { combatant = 3, activation = 3, visible = true },
+    { combatant = 4, activation = 4, visible = true },
+  })
+  local context = occurrenceContext()
+  context.topology = {
+    attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 },
+    defender = { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 },
+    targets = { { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 } },
+  }
+  context.sourceBattlers = {
+    { combatant = 1, activation = 1, sideType = 2 },
+    { combatant = 2, activation = 2, sideType = 4 },
+    { combatant = 3, activation = 3, sideType = 3 },
+    { combatant = 4, activation = 4, sideType = 5 },
+  }
+  local task = spawn(scene, "battle-background-picture-palette-scroll", context)
+  step(task, 11)
+  for combatant = 1, 4 do
+    local state = assert(
+      scene:pictureState({ combatant = combatant, activation = combatant }),
+      "every collected doubles picture shakes"
+    )
+    Assert.equal(state.pictureXOffset, 12, "every collected picture takes the same first-phase offset")
+  end
+  task:dispose()
+end
+
 function T.background_palette_scroll_retires_after_eight_rounds_and_restores()
   local scene = sceneWithPair()
   local task = spawn(scene, "battle-background-picture-palette-scroll")

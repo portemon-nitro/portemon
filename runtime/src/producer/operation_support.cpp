@@ -2,6 +2,7 @@
 #include "runtime/src/producer/operation_support.hpp"
 
 #include "runtime/src/codec/hash.hpp"
+#include "runtime/src/producer/model/model.hpp"
 #include "runtime/src/producer/ui/raster.hpp"
 #include "runtime/src/rom/source.hpp"
 
@@ -47,6 +48,16 @@ bool valid_relative_path(std::string_view path) noexcept {
 }
 
 bool valid_rom_file_path(std::string_view path) noexcept { return valid_relative_path(path); }
+
+bool is_lower_hex(std::string_view value) noexcept {
+    return std::all_of(value.begin(), value.end(), [](char character) {
+        return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+    });
+}
+
+bool is_lower_hex(std::string_view value, std::size_t length) noexcept {
+    return value.size() == length && is_lower_hex(value);
+}
 
 const InputValue* field(const InputValue::Table& table, std::string_view name) {
     for (std::size_t index = 0; index < table.keys.size(); ++index) {
@@ -247,14 +258,17 @@ Result<RasterSourceInput> decode_raster_source(const InputValue& value) {
 }
 
 Result<RasterCrop> decode_raster_crop(const InputValue& value) {
-    if (!exact_fields(value, {"x", "y", "width", "height"}))
-        return Result<RasterCrop>::failure(invalid("raster crop fields are invalid"));
-    const auto& table = value.as_table();
+    TableReader reader(value, "raster crop");
     RasterCrop crop;
-    if (!input_u32(field(table, "x"), crop.x) || !input_u32(field(table, "y"), crop.y) ||
-        !input_u32(field(table, "width"), crop.width) || crop.width == 0U ||
-        !input_u32(field(table, "height"), crop.height) || crop.height == 0U)
-        return Result<RasterCrop>::failure(invalid("raster crop bounds are invalid"));
+    const bool shape_ok = reader.shape({"x", "y", "width", "height"});
+    const bool fields_ok = shape_ok && reader.u32("x", crop.x) && reader.u32("y", crop.y) &&
+                           reader.u32("width", crop.width) && reader.u32("height", crop.height);
+    if (fields_ok && crop.width == 0U)
+        reader.mark_invalid_field("width");
+    if (fields_ok && crop.width != 0U && crop.height == 0U)
+        reader.mark_invalid_field("height");
+    if (!fields_ok || crop.width == 0U || crop.height == 0U)
+        return Result<RasterCrop>::failure(reader.result().error());
     return Result<RasterCrop>::success(crop);
 }
 
@@ -345,17 +359,26 @@ bool decode_palette_copies(const InputValue& value, std::vector<PaletteBankCopy>
 }
 
 bool decode_palette_dim(const InputValue& value, PaletteDim& dim) {
-    if (!exact_fields(value, {"banks", "numerator", "divisor"}))
+    TableReader reader(value, "palette dim");
+    std::vector<const InputValue*> bank_values;
+    if (!reader.shape({"banks", "numerator", "divisor"}) || !reader.array("banks", bank_values) ||
+        !reader.u32("numerator", dim.numerator) || !reader.u32("divisor", dim.divisor))
         return false;
-    const auto& table = value.as_table();
-    if (!input_u32_array(field(table, "banks"), dim.banks) || dim.banks.empty() ||
-        dim.banks.size() > 64U ||
-        std::any_of(dim.banks.begin(), dim.banks.end(),
-                    [](std::uint32_t bank) { return bank > 255U; }) ||
-        !input_u32(field(table, "numerator"), dim.numerator) ||
-        !input_u32(field(table, "divisor"), dim.divisor) || dim.divisor == 0U ||
-        dim.numerator > dim.divisor)
+    dim.banks.clear();
+    for (const InputValue* bank_value : bank_values) {
+        std::uint32_t bank = 0;
+        if (!input_u32(bank_value, bank) || bank > 255U) {
+            reader.mark_invalid_field("banks");
+            return false;
+        }
+        dim.banks.push_back(bank);
+    }
+    if (dim.banks.empty() || dim.banks.size() > 64U || dim.divisor == 0U ||
+        dim.numerator > dim.divisor) {
+        reader.mark_invalid_field(dim.banks.empty() || dim.banks.size() > 64U ? "banks"
+                                                                              : "divisor");
         return false;
+    }
     std::vector<std::uint32_t> sorted = dim.banks;
     std::sort(sorted.begin(), sorted.end());
     return std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end();
@@ -380,15 +403,17 @@ bool decode_palette_recolor(const InputValue& value, PaletteBandRecolor& recolor
 }
 
 bool decode_raster_rgb(const InputValue& value, raster::Color& color) {
-    if (!exact_fields(value, {"r", "g", "b"}))
-        return false;
+    TableReader reader(value, "raster color");
     std::uint32_t r = 0;
     std::uint32_t g = 0;
     std::uint32_t b = 0;
-    if (!input_u32(field(value.as_table(), "r"), r) || r > 255U ||
-        !input_u32(field(value.as_table(), "g"), g) || g > 255U ||
-        !input_u32(field(value.as_table(), "b"), b) || b > 255U)
+    if (!reader.shape({"r", "g", "b"}) || !reader.u32("r", r) || !reader.u32("g", g) ||
+        !reader.u32("b", b))
         return false;
+    if (r > 255U || g > 255U || b > 255U) {
+        reader.mark_invalid_field(r > 255U ? "r" : g > 255U ? "g" : "b");
+        return false;
+    }
     color = raster::Color{static_cast<std::uint8_t>(r), static_cast<std::uint8_t>(g),
                           static_cast<std::uint8_t>(b)};
     return true;
@@ -471,16 +496,24 @@ bool decode_raster_stamp(const InputValue& value, RasterStamp& out) {
 }
 
 bool decode_raster_flatten(const InputValue& value, RasterFlatten& out) {
-    if (!exact_fields(value,
-                      {"insetLeft", "insetTop", "insetRight", "insetBottom", "sampleX", "sampleY"}))
+    TableReader reader(value, "raster flatten");
+    if (!reader.shape(
+            {"insetLeft", "insetTop", "insetRight", "insetBottom", "sampleX", "sampleY"}) ||
+        !reader.u32("insetLeft", out.inset_left) || !reader.u32("insetTop", out.inset_top) ||
+        !reader.u32("insetRight", out.inset_right) ||
+        !reader.u32("insetBottom", out.inset_bottom) || !reader.u32("sampleX", out.sample_x) ||
+        !reader.i32("sampleY", out.sample_y))
         return false;
-    const auto& table = value.as_table();
-    return input_u32(field(table, "insetLeft"), out.inset_left) && out.inset_left <= 4096U &&
-           input_u32(field(table, "insetTop"), out.inset_top) && out.inset_top <= 4096U &&
-           input_u32(field(table, "insetRight"), out.inset_right) && out.inset_right <= 4096U &&
-           input_u32(field(table, "insetBottom"), out.inset_bottom) && out.inset_bottom <= 4096U &&
-           input_u32(field(table, "sampleX"), out.sample_x) && out.sample_x < 4096U &&
-           input_i32(field(table, "sampleY"), out.sample_y);
+    const bool insets_ok = out.inset_left <= 4096U && out.inset_top <= 4096U &&
+                           out.inset_right <= 4096U && out.inset_bottom <= 4096U &&
+                           out.sample_x < 4096U;
+    if (!insets_ok)
+        reader.mark_invalid_field(out.inset_left > 4096U     ? "insetLeft"
+                                  : out.inset_top > 4096U    ? "insetTop"
+                                  : out.inset_right > 4096U  ? "insetRight"
+                                  : out.inset_bottom > 4096U ? "insetBottom"
+                                                             : "sampleX");
+    return insets_ok;
 }
 
 Result<RasterLayer> decode_raster_layer(const InputValue& value, bool placement_allowed) {
@@ -628,9 +661,9 @@ Result<RasterLayer> decode_raster_layer(const InputValue& value, bool placement_
                 placement_allowed
                     ? std::initializer_list<std::string_view>{"kind", "character", "palette",
                                                               "cell", "cellId", "paletteBank",
-                                                              "composition", "offset", "withOrigin",
-                                                              "crop", "key", "stamp", "flatten",
-                                                              "cropTo"}
+                                                              "composition", "blend", "offset",
+                                                              "withOrigin", "crop", "key", "stamp",
+                                                              "flatten", "cropTo"}
                     : std::initializer_list<std::string_view>{"kind", "character", "palette",
                                                               "cell", "cellId", "paletteBank",
                                                               "crop", "key", "stamp", "flatten",
@@ -716,6 +749,15 @@ Result<RasterLayer> decode_raster_layer(const InputValue& value, bool placement_
         }
         if (const InputValue* copies = field(table, "paletteCopies")) {
             if (!decode_palette_copies(*copies, animation.palette_copies))
+                return Result<RasterLayer>::failure(
+                    invalid("raster animation layer palette copies are invalid"));
+            // fromState copies read the state palette, so they are
+            // meaningless without one (previously only the raster
+            // profile validator rejected this combination).
+            const bool uses_state =
+                std::any_of(animation.palette_copies.begin(), animation.palette_copies.end(),
+                            [](const PaletteBankCopy& copy) { return copy.from_alternate; });
+            if (uses_state && !valid_raster_source(animation.state_palette))
                 return Result<RasterLayer>::failure(
                     invalid("raster animation layer palette copies are invalid"));
         }
@@ -936,6 +978,96 @@ bool input_string_array(const InputValue* value, std::vector<std::string>& outpu
     return true;
 }
 
+TableReader::TableReader(const InputValue& value, std::string_view context)
+    : value_(value), context_(context) {}
+
+void TableReader::fail_field(std::string_view name) noexcept {
+    if (failed_field_ == nullptr)
+        failed_field_ = &name;
+}
+
+bool TableReader::shape(std::initializer_list<std::string_view> names) {
+    shape_ok_ = exact_fields(value_, names);
+    return shape_ok_;
+}
+
+bool TableReader::optional_shape(std::initializer_list<std::string_view> allowed,
+                                 std::initializer_list<std::string_view> required) {
+    shape_ok_ = optional_fields(value_, allowed, required);
+    return shape_ok_;
+}
+
+const InputValue* TableReader::field(std::string_view name) const {
+    return value_.is_table() ? operation_detail::field(value_.as_table(), name) : nullptr;
+}
+
+bool TableReader::u32(std::string_view name, std::uint32_t& output) {
+    const bool ok = input_u32(field(name), output);
+    if (!ok)
+        fail_field(name);
+    return ok;
+}
+
+bool TableReader::i32(std::string_view name, std::int32_t& output) {
+    const bool ok = input_i32(field(name), output);
+    if (!ok)
+        fail_field(name);
+    return ok;
+}
+
+bool TableReader::boolean(std::string_view name, bool& output) {
+    const bool ok = input_boolean(field(name), output);
+    if (!ok)
+        fail_field(name);
+    return ok;
+}
+
+bool TableReader::string(std::string_view name, std::string& output) {
+    const bool ok = input_string(field(name), output);
+    if (!ok)
+        fail_field(name);
+    return ok;
+}
+
+bool TableReader::array(std::string_view name, std::vector<const InputValue*>& output) {
+    const bool ok = input_array(field(name), output);
+    if (!ok)
+        fail_field(name);
+    return ok;
+}
+
+void TableReader::mark_invalid_field(std::string_view name) { fail_field(name); }
+
+Result<std::monostate> TableReader::result() const {
+    if (failed_field_ != nullptr)
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::invalid_input, std::string(context_) + " field '" +
+                                                std::string(*failed_field_) + "' is invalid"});
+    if (!shape_ok_)
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::invalid_input, std::string(context_) + " fields are invalid"});
+    return Result<std::monostate>::success();
+}
+
+Result<const SourceInventory*> require_source_inventory(const OperationExecutionContext& context) {
+    const SourceInventory* inventory = nullptr;
+    for (const DependencyArtifact& dependency : context.dependency_artifacts) {
+        if (dependency.result == nullptr)
+            continue;
+        const auto* candidate = std::get_if<SourceInventory>(dependency.result.get());
+        if (candidate == nullptr)
+            continue;
+        if (inventory != nullptr)
+            return Result<const SourceInventory*>::failure(
+                invalid("ambiguous source-plan dependencies"));
+        inventory = candidate;
+    }
+    if (inventory == nullptr)
+        return Result<const SourceInventory*>::failure(
+            invalid("requires a source-plan dependency result"));
+    return Result<const SourceInventory*>::success(inventory);
+}
+
 bool input_source_path(const InputValue* value, std::string& output) {
     if (value == nullptr || !value->is_table() || !exact_fields(*value, {"kind", "path"}))
         return false;
@@ -1028,8 +1160,9 @@ bool valid_screen_edits(const std::vector<G2dScreenEdit>& edits) noexcept {
            std::all_of(edits.begin(), edits.end(), [](const G2dScreenEdit& edit) {
                return (!edit.tile || *edit.tile <= 1023U) &&
                       (!edit.palette || *edit.palette <= 15U) &&
-                      (!edit.source_index ||
-                       (!edit.tile && !edit.palette && !edit.flip_h && !edit.flip_v));
+                      (!edit.add_offset || *edit.add_offset <= 65535U) &&
+                      (!edit.source_index || (!edit.tile && !edit.palette && !edit.flip_h &&
+                                              !edit.flip_v && !edit.add_offset));
            });
 }
 
@@ -1218,9 +1351,10 @@ narc_member_view(const rom::SourceOwner& source, const std::string& path, std::u
     return Result<std::span<const std::byte>>::success(source_bytes.subspan(offset, member.size));
 }
 
-Result<std::vector<std::vector<std::byte>>> parse_narc_members(std::span<const std::byte> bytes) {
+Result<std::vector<std::span<const std::byte>>>
+parse_narc_member_spans(std::span<const std::byte> bytes) {
     const auto fail = [](const char* message) {
-        return Result<std::vector<std::vector<std::byte>>>::failure(invalid(message));
+        return Result<std::vector<std::span<const std::byte>>>::failure(invalid(message));
     };
     const auto has_magic = [&bytes](std::size_t offset, std::string_view magic) {
         return magic.size() <= bytes.size() - offset &&
@@ -1300,14 +1434,24 @@ Result<std::vector<std::vector<std::byte>>> parse_narc_members(std::span<const s
     }
     if (!have_btaf || !have_gmif)
         return fail("NARC required block is missing");
-    std::vector<std::vector<std::byte>> members;
+    std::vector<std::span<const std::byte>> members;
     members.reserve(ranges.size());
     for (const auto& [start, size] : ranges) {
         if (start > gmif_size || size > gmif_size - start)
             return fail("NARC member exceeds its image data block");
-        members.emplace_back(bytes.begin() + static_cast<std::ptrdiff_t>(gmif_data + start),
-                             bytes.begin() + static_cast<std::ptrdiff_t>(gmif_data + start + size));
+        members.push_back(bytes.subspan(gmif_data + start, size));
     }
+    return Result<std::vector<std::span<const std::byte>>>::success(std::move(members));
+}
+
+Result<std::vector<std::vector<std::byte>>> parse_narc_members(std::span<const std::byte> bytes) {
+    auto spans = parse_narc_member_spans(bytes);
+    if (!spans)
+        return Result<std::vector<std::vector<std::byte>>>::failure(spans.error());
+    std::vector<std::vector<std::byte>> members;
+    members.reserve(spans.value().size());
+    for (const std::span<const std::byte> member : spans.value())
+        members.emplace_back(member.begin(), member.end());
     return Result<std::vector<std::vector<std::byte>>>::success(std::move(members));
 }
 
@@ -1595,7 +1739,7 @@ Result<std::monostate> apply_pattern_selector_variants(
         auto decoded = nitro::g3d::decode_texture(selector_pack, texture_name, palette_name);
         if (!decoded)
             return Result<std::monostate>::failure(decoded.error());
-        auto encoded = nitro::g3d::encode_texture_bank(texture_name, palette_name, decoded.value());
+        auto encoded = model::encode_texture_bank(texture_name, palette_name, decoded.value());
         if (!encoded)
             return Result<std::monostate>::failure(encoded.error());
         std::string texture_path = texture_directory;

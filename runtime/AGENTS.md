@@ -6,7 +6,10 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
 - Keep Lua, LÖVE, and platform APIs under `src/bridge`; semantic modules use the closed
   `producer` values and do not include engine headers.
 - Native code owns Nintendo format mechanics and computation; Lua recipes own asset
-  composition, selections, manifests, and finalization. Do not add native app-family
+  composition, selections, manifests, and finalization. The C++ catalog operations
+  (mon, trainer, encounter, and Pokedex catalogs) are a deliberate exception: those
+  catalog artifacts are assembled natively, while Lua still owns composition,
+  selections, manifests, and finalization elsewhere. Do not add native app-family
   compilers or assemblers that encode product asset sets in C++.
 - Every byte allocation has one builder until sealing and one immutable shared owner after
   sealing. Every engine reference remains inside the bridge and is released after its users
@@ -21,7 +24,10 @@ C++ runtime, its direct Lua/LÖVE bridge, and native tests.
 - Format with pinned LLVM 20.1.8 (`scripts/runtime.sh format-all --check` for every owned
   file, `format-changed [--check]` for changed files and staged bytes). Keep warnings as
   errors, run clang-tidy against the actual compilation database, and use the Linux
-  ASan/UBSan profile for native changes.
+  ASan/UBSan profile for native changes. ThreadSanitizer
+  (`scripts/runtime.sh test --thread-sanitizers`) is a CI gate alongside ASan/UBSan for
+  the multithreaded producer, not an optional local extra; `scripts/runtime.sh fuzz
+  [SECONDS]` builds the libFuzzer targets and runs them briefly over their corpora.
 - Run `scripts/runtime.sh ensure`, `build --target <id>`, `check`, `test`, and
   `test --sanitizers` through the shared command owner; `key`, `asset-key`, and
   `producer-key` name the native key, contract digest, and producer receipt separately.

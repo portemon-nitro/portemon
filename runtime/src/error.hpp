@@ -1,7 +1,10 @@
 // Small value-based errors shared across the native runtime.
 #pragma once
 
+#include <execinfo.h>
+
 #include <cassert>
+#include <concepts>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +41,9 @@ namespace portemon::runtime {
     static constexpr char message[] = "portemon: Result accessed without a value\n";
     std::fputs(message, stderr);
     std::fflush(stderr);
+    void* frames[48];
+    const int count = backtrace(frames, 48);
+    backtrace_symbols_fd(frames, count, 2);
     std::abort();
 }
 
@@ -60,6 +66,7 @@ enum class ErrorCode : std::uint8_t {
     source_state,
     source_consumed,
     stale_permit,
+    not_found,
 };
 
 struct Error final {
@@ -78,6 +85,11 @@ template <typename T> class [[nodiscard]] Result final {
     Result(Failure failure) : value_(std::move(failure.error)) {}
 
     static Result success(T value) { return Result(std::move(value)); }
+    static Result success()
+        requires std::same_as<T, std::monostate>
+    {
+        return Result(std::monostate{});
+    }
     static Result failure(Error error) { return Result(std::move(error)); }
 
     [[nodiscard]] bool has_value() const noexcept { return std::holds_alternative<T>(value_); }
@@ -137,56 +149,9 @@ template <typename T> class [[nodiscard]] Result final {
     std::variant<T, Error> value_;
 };
 
-template <> class [[nodiscard]] Result<std::monostate> final {
-  public:
-    Result(Failure failure) : value_(std::move(failure.error)) {}
-
-    static Result success() { return Result(std::monostate{}); }
-    static Result failure(Error error) { return Result(std::move(error)); }
-
-    [[nodiscard]] bool has_value() const noexcept {
-        return std::holds_alternative<std::monostate>(value_);
-    }
-
-    [[nodiscard]] explicit operator bool() const noexcept { return has_value(); }
-
-    [[nodiscard]] std::monostate& value() & noexcept {
-        std::monostate* result = std::get_if<std::monostate>(&value_);
-        if (result == nullptr)
-            result_misuse_fatal();
-        return *result;
-    }
-
-    [[nodiscard]] const Error& error() const& noexcept {
-        const Error* result = std::get_if<Error>(&value_);
-        if (result == nullptr)
-            result_misuse_fatal();
-        return *result;
-    }
-
-    [[nodiscard]] Error&& error() && noexcept {
-        Error* result = std::get_if<Error>(&value_);
-        if (result == nullptr)
-            result_misuse_fatal();
-        return std::move(*result);
-    }
-
-  private:
-    explicit Result(std::monostate value) : value_(value) {}
-    explicit Result(Error error) : value_(std::move(error)) {}
-
-    std::variant<std::monostate, Error> value_;
-};
-
 namespace detail {
 
-template <class R> decltype(auto) try_unwrap(R&& result) {
-    if constexpr (requires { std::move(result).value(); }) {
-        return std::move(result).value();
-    } else {
-        return std::monostate{};
-    }
-}
+template <class R> decltype(auto) try_unwrap(R&& result) { return std::move(result).value(); }
 
 template <class T> struct allocate_result {
     using type = Result<T>;
@@ -199,13 +164,27 @@ template <> struct allocate_result<void> {
 } // namespace detail
 
 // Unwraps `expr` into `var`, forwarding its error unchanged from a
-// function returning any Result<U>. Use unique variable names per
-// scope; each evaluation declares temporaries named after `var`.
+// function returning any Result<U>. `expr` must be an rvalue: an
+// lvalue would be silently moved from, emptying the caller's result.
+// Use unique variable names per scope; each evaluation declares
+// temporaries named after `var`.
 #define PORTEMON_TRY(var, expr)                                                                    \
+    static_assert(                                                                                 \
+        !std::is_lvalue_reference_v<decltype((expr))>,                                             \
+        "PORTEMON_TRY requires an rvalue Result; pass std::move(...) for named results");          \
     auto&& portemon_try_result_##var = (expr);                                                     \
     if (!portemon_try_result_##var)                                                                \
         return ::portemon::runtime::Failure{std::move(portemon_try_result_##var).error()};         \
     auto var = ::portemon::runtime::detail::try_unwrap(std::move(portemon_try_result_##var))
+
+// Statement form for Result<std::monostate> checks: forwards the
+// error unchanged without declaring a named value.
+#define PORTEMON_RETURN_IF_ERROR(expr)                                                             \
+    do {                                                                                           \
+        auto&& portemon_return_result = (expr);                                                    \
+        if (!portemon_return_result)                                                               \
+            return ::portemon::runtime::Failure{std::move(portemon_return_result).error()};        \
+    } while (false)
 
 // The one shared helper for input-sized buffers: runs `allocate`,
 // which returns a value, and turns std::bad_alloc and

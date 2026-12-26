@@ -19,9 +19,7 @@ Result<ImmutableBuffer> compact(std::span<const std::byte> bytes,
     if (!created)
         return Result<ImmutableBuffer>::failure(created.error());
     auto builder = std::move(created).value();
-    auto appended = builder.append(bytes);
-    if (!appended)
-        return Result<ImmutableBuffer>::failure(appended.error());
+    PORTEMON_RETURN_IF_ERROR(builder.append(bytes));
     return std::move(builder).seal();
 }
 
@@ -37,16 +35,28 @@ Result<StoredBlob> StoredBlob::pack(ImmutableBuffer logical,
     auto compressed = codec::try_deflate_smaller(bytes, bytes.size());
     if (!compressed)
         return Result<StoredBlob>::failure(compressed.error());
+    const std::uint32_t logical_crc = codec::crc32(bytes);
     if (compressed.value()) {
         auto body = compact(*compressed.value(), std::move(accounting), category);
         if (!body)
             return Result<StoredBlob>::failure(body.error());
-        return Result<StoredBlob>::success(StoredBlob{std::move(body).value(),
-                                                      static_cast<std::uint64_t>(bytes.size()), 8,
-                                                      codec::crc32(bytes)});
+        StoredBlob blob;
+        blob.buffer = std::move(body).value();
+        blob.logical_size = static_cast<std::uint64_t>(bytes.size());
+        blob.method = 8;
+        blob.crc32 = logical_crc;
+        blob.packed_crc32 = codec::crc32(blob.buffer->bytes());
+        blob.packed_crc32_known = true;
+        return Result<StoredBlob>::success(std::move(blob));
     }
-    return Result<StoredBlob>::success(StoredBlob{
-        std::move(logical), static_cast<std::uint64_t>(bytes.size()), 0, codec::crc32(bytes)});
+    StoredBlob blob;
+    blob.buffer = std::move(logical);
+    blob.logical_size = static_cast<std::uint64_t>(bytes.size());
+    blob.method = 0;
+    blob.crc32 = logical_crc;
+    blob.packed_crc32 = logical_crc;
+    blob.packed_crc32_known = true;
+    return Result<StoredBlob>::success(std::move(blob));
 }
 
 Result<ImmutableBuffer> StoredBlob::materialize() const {
@@ -65,16 +75,20 @@ Result<ImmutableBuffer> StoredBlob::materialize() const {
         return Result<ImmutableBuffer>::failure(
             codec_error("unsupported asset compression method"));
     }
-    auto bytes = codec::inflate_exact(buffer->bytes(), static_cast<std::size_t>(logical_size));
-    if (!bytes)
-        return Result<ImmutableBuffer>::failure(bytes.error());
-    auto logical = compact(bytes.value());
-    if (!logical)
-        return Result<ImmutableBuffer>::failure(logical.error());
-    if (codec::crc32(logical.value()->bytes()) != crc32) {
+    const std::size_t size = static_cast<std::size_t>(logical_size);
+    auto created = BufferBuilder::create(size);
+    if (!created)
+        return Result<ImmutableBuffer>::failure(created.error());
+    auto builder = std::move(created).value();
+    PORTEMON_RETURN_IF_ERROR(builder.resize(size));
+    auto range = builder.writable_range(0, size);
+    if (!range)
+        return Result<ImmutableBuffer>::failure(range.error());
+    PORTEMON_RETURN_IF_ERROR(codec::inflate_into(buffer->bytes(), range.value()));
+    if (codec::crc32(range.value()) != crc32) {
         return Result<ImmutableBuffer>::failure(codec_error("asset CRC does not match"));
     }
-    return logical;
+    return std::move(builder).seal();
 }
 
 bool StoredBlob::logical_equivalent(const StoredBlob& other) const {

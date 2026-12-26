@@ -417,7 +417,8 @@ _runtime_gate_tidy_check() {
     rm -f -- "$db_files" "$expected_files" "$db_sorted" "$expected_sorted" "$missing"
     return 1
   fi
-  find "$repo/runtime/src" "$repo/runtime/tests" -type f -name '*.cpp' > "$expected_files" 2>/dev/null
+  find "$repo/runtime/src" "$repo/runtime/tests" -type f -name '*.cpp' \
+    ! -path "$repo/runtime/tests/fuzz/*" > "$expected_files" 2>/dev/null
   local file="" normalized=""
   local raw_db="$db_files" norm_db=""
   norm_db="$(mktemp "${TMPDIR:-/tmp}/portemon-runtime-db-norm.XXXXXX")" || { rm -f -- "$db_files" "$expected_files" "$db_sorted" "$expected_sorted" "$missing"; return 1; }
@@ -456,7 +457,8 @@ _runtime_gate_tidy_check() {
   rm -f -- "$db_sorted" "$expected_sorted" "$missing"
   local cpp_list=""
   cpp_list="$(mktemp "${TMPDIR:-/tmp}/portemon-runtime-tidy-list.XXXXXX")" || return 1
-  find "$repo/runtime/src" "$repo/runtime/tests" -type f -name '*.cpp' -print0 > "$cpp_list" 2>/dev/null || { rm -f -- "$cpp_list"; return 1; }
+  find "$repo/runtime/src" "$repo/runtime/tests" -type f -name '*.cpp' \
+    ! -path "$repo/runtime/tests/fuzz/*" -print0 > "$cpp_list" 2>/dev/null || { rm -f -- "$cpp_list"; return 1; }
   local status=0
   xargs -0 -P 4 -n 1 clang-tidy -p "$build_dir" < "$cpp_list" 1>&2 || status=$?
   rm -f -- "$cpp_list"
@@ -492,6 +494,48 @@ runtime_check() {
   build_dir="$(printf '%s\n' "$build_out" | tail -n 1)"
   _runtime_gate_tidy_check "$repo" "$build_dir" || return 1
   return 0
+}
+
+runtime_fuzz() {
+  local seconds="${1:-10}"
+  case "$seconds" in
+    ""|*[!0-9]*) printf 'usage: runtime fuzz [SECONDS]\n' >&2; return 2 ;;
+  esac
+  if [ "$seconds" -eq 0 ]; then
+    printf 'usage: runtime fuzz [SECONDS] (positive integer)\n' >&2
+    return 2
+  fi
+  if [ "$(uname -s)" != "Linux" ]; then
+    printf 'native fuzz targets require the Linux x86_64 host\n' >&2
+    return 1
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64) ;;
+    *) printf 'native fuzz targets require the Linux x86_64 host\n' >&2; return 1 ;;
+  esac
+  if ! command -v native_key >/dev/null 2>&1 || ! command -v runtime_build >/dev/null 2>&1; then
+    printf 'native fuzz helpers are unavailable\n' >&2
+    return 1
+  fi
+  local repo=""
+  repo="$(_runtime_gate_repo_root)"
+  local key="" asset=""
+  key="$(native_key "$repo")" || return 1
+  asset="$(asset_key "$repo")" || return 1
+  local build_out="" workspace=""
+  build_out="$(_LOCK_HELD_LIST=""; _BUILDER_LOCK_LIST=""; export PORTEMON_RUNTIME_FUZZ=ON; runtime_build linux-x86_64 host-tests-sanitized "$key" "$asset")" || return 1
+  workspace="$(printf '%s\n' "$build_out" | tail -n 1)"
+  local status=0 target="" exe=""
+  for target in lz nitro snapshot; do
+    exe="$(find "$workspace" -type f -name "portemon_runtime_fuzz_$target" 2>/dev/null | head -n 1)"
+    if [ -z "$exe" ]; then
+      printf 'fuzz target was not built: portemon_runtime_fuzz_%s\n' "$target" >&2
+      return 1
+    fi
+    ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" \
+      "$exe" -max_total_time="$seconds" "$repo/runtime/tests/fuzz/corpus/$target" || status=1
+  done
+  return $status
 }
 
 runtime_test() {

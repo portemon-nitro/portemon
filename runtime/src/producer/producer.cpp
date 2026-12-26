@@ -964,6 +964,14 @@ void fail_source_state(const std::shared_ptr<rom::SourceAdmissionState>& state, 
 
 } // namespace
 
+[[noreturn]] static void dispatch_fatal(const char* message) noexcept {
+    std::fputs("portemon: host completion dispatch failed: ", stderr);
+    std::fputs(message, stderr);
+    std::fputc('\n', stderr);
+    std::fflush(stderr);
+    std::abort();
+}
+
 struct HostIoCoordinator::Impl final {
     explicit Impl(std::shared_ptr<HostIo> host_value) : host(std::move(host_value)) {
         host->set_completion_notifier([this] {
@@ -1003,10 +1011,13 @@ struct HostIoCoordinator::Impl final {
                         dispatch(std::move(completion));
                     } catch (const std::bad_alloc&) {
                         allocation_fatal();
+                    } catch (const std::exception& error) {
+                        // A lost completion would strand its ticket
+                        // forever; dispatch failures are fatal here
+                        // rather than silently dropped.
+                        dispatch_fatal(error.what());
                     } catch (...) {
-                        // One completion must not lose the rest of
-                        // the batch; the owning session latches its
-                        // terminal error for the lost completion.
+                        dispatch_fatal("unknown exception");
                     }
                 }
             }

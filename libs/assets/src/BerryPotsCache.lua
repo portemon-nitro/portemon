@@ -316,8 +316,8 @@ function BerryPotsCache.validateManifest(manifest)
       return false, "berry pots background is malformed: " .. role
     end
     local record = visual --[[@as table<string, unknown>]]
-    if record.width ~= 256 or record.height ~= 192 then
-      return false, "berry pots background is not the native 256x192 pane: " .. role
+    if record.width ~= 256 or record.height ~= 192 or record.offsetX ~= 0 or record.offsetY ~= 0 then
+      return false, "berry pots background is not the native 256x192 pane at the origin: " .. role
     end
   end
 
@@ -343,6 +343,12 @@ function BerryPotsCache.validateManifest(manifest)
       or not isPositiveInteger(entry.yieldMultiplier)
     then
       return false, "berry pots growth record carries a non-positive or fractional field: " .. key
+    end
+    -- The premises of the save bounds (yield health 5 x multiplier
+    -- capped at 15; ripe timer interval x 6 capped at 8640 minutes)
+    -- are enforced where the growth facts enter, not at capture.
+    if entry.yieldMultiplier > 3 or entry.intervalMinutes > 1440 then
+      return false, "berry pots growth record exceeds the save bounds: " .. key
     end
   end
   if growthCount ~= BERRY_COUNT then
@@ -403,6 +409,10 @@ function BerryPotsCache.validateManifest(manifest)
   for index, tile in ipairs(tiles) do
     if not isVisual(tile) then
       return false, "berry pots list tile is malformed: " .. index
+    end
+    local record = tile --[[@as table<string, unknown>]]
+    if record.width ~= 8 or record.height ~= 8 or record.offsetX ~= 0 or record.offsetY ~= 0 then
+      return false, "berry pots list tile is not a native 8x8 tile at the origin: " .. index
     end
   end
 

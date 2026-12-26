@@ -834,9 +834,10 @@ DerivedAssetContract.bag = {
   -- v21 selects the hero models' native model/texture banks instead of
   -- expanded meshes and per-texture PNGs. v22 adds the two single-pocket
   -- tab strips and the one-pocket refusal template, so a stale
-  -- pre-change cache must fail readiness.
+  -- pre-change cache must fail readiness. v23 adds the prev/next page
+  -- arrow visuals and targets beside the page indicator.
   cacheFormat = "bag-cache-v4",
-  schema = "g4-bag-assets-v22",
+  schema = "g4-bag-assets-v23",
 }
 
 -- The Berry Pots family carries the planter application's own closure:
@@ -943,6 +944,11 @@ DerivedAssetContract.pokewalker = {
 -- role binding (radioAudio) mapping semantic playback roles to canonical
 -- audio sequence symbols; a stale family without it rebuilds.
 --
+-- cacheFormat v8/schema v9: the radio section carries its per-skin
+-- text palette banks (title from the MAIN member, window from the SUB
+-- member) the radio text windows print through; a stale family without
+-- them rebuilds.
+--
 -- cacheFormat v7/schema v8: the catalog carries the compact outbreak
 -- map bindings (outbreakMaps) and their supplied source selection order
 -- (outbreakOrder) the daily bulletin and field encounters select from; a
@@ -951,8 +957,8 @@ DerivedAssetContract.pokewalker = {
 -- cacheFormat v5: every contact carries its map's native section for the
 -- caller landmark.
 DerivedAssetContract.pokegear = {
-  cacheFormat = "pokegear-cache-v7",
-  schema = "g4-pokegear-assets-v8",
+  cacheFormat = "pokegear-cache-v8",
+  schema = "g4-pokegear-assets-v9",
 }
 
 -- The Pokedex family carries the semantic data catalog (species orders,
@@ -1081,7 +1087,7 @@ DerivedAssetContract.voltorbFlip = {
 -- from every other family.
 DerivedAssetContract.bugContestSwap = {
   cacheFormat = "g4-bug-contest-swap-cache-v1",
-  schema = "g4-bug-contest-swap-v2",
+  schema = "g4-bug-contest-swap-v3",
 }
 
 -- The summary class carries the source-independent native summary

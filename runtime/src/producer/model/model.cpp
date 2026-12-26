@@ -5,12 +5,18 @@
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/codec/reader.hpp"
+#include "runtime/src/producer/map/terrain_conformer.hpp"
+#include "runtime/src/producer/operation/schema_ids.hpp"
+#include "runtime/src/producer/operation_support.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace portemon::runtime::producer::model {
@@ -18,37 +24,24 @@ namespace {
 
 Error invalid(const char* context) { return Error{ErrorCode::invalid_input, context}; }
 
-LiteralValue string_value(std::string value) { return LiteralValue{std::move(value)}; }
-LiteralValue number_value(std::uint32_t value) { return LiteralValue{static_cast<double>(value)}; }
+// Shared literal builders from operation_support.
+using operation_detail::literal_array;
+using operation_detail::literal_boolean;
+using operation_detail::literal_number;
+using operation_detail::literal_record;
+using operation_detail::literal_string;
+
 LiteralValue signed_number_value(std::int16_t value) {
-    return LiteralValue{static_cast<double>(value)};
+    return literal_number(static_cast<std::int64_t>(value));
 }
-LiteralValue float_value(float value) { return LiteralValue{static_cast<double>(value)}; }
-LiteralValue boolean_value(bool value) { return LiteralValue{value}; }
-
-LiteralValue record(std::vector<std::pair<std::string, LiteralValue>> fields) {
-    auto table = std::make_shared<LiteralValue::Table>();
-    table->entries.reserve(fields.size());
-    for (auto& [key, value] : fields)
-        table->entries.push_back({LiteralKey{std::move(key)}, std::move(value)});
-    return LiteralValue{LiteralValue::TableOwner(std::move(table))};
-}
-
-LiteralValue array(std::vector<LiteralValue> values) {
-    auto table = std::make_shared<LiteralValue::Table>();
-    table->entries.reserve(values.size());
-    for (std::size_t index = 0; index < values.size(); ++index)
-        table->entries.push_back(
-            {LiteralKey{static_cast<std::int64_t>(index + 1)}, std::move(values[index])});
-    return LiteralValue{LiteralValue::TableOwner(std::move(table))};
-}
+LiteralValue float_value(float value) { return literal_number(static_cast<double>(value)); }
 
 LiteralValue names_array(std::span<const std::string> values) {
     std::vector<LiteralValue> names;
     names.reserve(values.size());
     for (const std::string& value : values)
-        names.push_back(string_value(value));
-    return array(std::move(names));
+        names.push_back(literal_string(value));
+    return literal_array(std::move(names));
 }
 
 LiteralValue float_array(std::span<const float> values) {
@@ -56,23 +49,258 @@ LiteralValue float_array(std::span<const float> values) {
     elements.reserve(values.size());
     for (const float value : values)
         elements.push_back(float_value(value));
-    return array(std::move(elements));
+    return literal_array(std::move(elements));
 }
 
 // Node SRT vectors cross the descriptor boundary as {x, y, z} records;
 // only rotation stays a positional array.
 LiteralValue float_xyz(std::span<const float> values) {
-    return record({{"x", float_value(values[0])},
-                   {"y", float_value(values[1])},
-                   {"z", float_value(values[2])}});
+    return literal_record({{"x", float_value(values[0])},
+                           {"y", float_value(values[1])},
+                           {"z", float_value(values[2])}});
+}
+
+// Typed view of one compiled animation clip crossing into the
+// dynamic projection. Pattern clips carry their texture/palette
+// name tables and per-target keys; material/joint clips carry their
+// track targets for bindability checks. Malformed pattern data is
+// an error here instead of a silently dropped variant later.
+struct CompiledClip final {
+    std::string kind;
+    std::string category;
+    bool roled = false;
+    std::vector<std::string> texture_names;
+    std::vector<std::string> palette_names;
+    struct PatternKey final {
+        std::size_t texture_index;
+        std::optional<std::size_t> palette_index;
+    };
+    struct PatternTarget final {
+        std::string name;
+        std::vector<PatternKey> keys;
+    };
+    std::vector<PatternTarget> pattern_targets;
+    std::vector<std::string> material_track_targets;
+    std::vector<double> joint_track_targets;
+};
+
+using PatternVariantSets =
+    std::map<std::string,
+             std::map<std::string, std::pair<std::string, std::optional<std::string>>>>;
+
+Result<CompiledClip> parse_compiled_clip(const LiteralValue& clip) {
+    using operation_detail::literal_field_value;
+    const auto entries_of = [](const LiteralValue* value) -> const std::vector<LiteralEntry>* {
+        if (value == nullptr)
+            return nullptr;
+        const auto* table = std::get_if<LiteralValue::TableOwner>(&value->value);
+        if (table == nullptr || !*table)
+            return nullptr;
+        return &(*table)->entries;
+    };
+    const auto string_of = [](const LiteralValue* value) -> std::optional<std::string> {
+        if (value == nullptr)
+            return std::nullopt;
+        const auto* text = std::get_if<std::string>(&value->value);
+        if (text == nullptr)
+            return std::nullopt;
+        return *text;
+    };
+    const auto number_of = [](const LiteralValue* value) -> std::optional<double> {
+        if (value == nullptr)
+            return std::nullopt;
+        const auto* number = std::get_if<double>(&value->value);
+        if (number == nullptr)
+            return std::nullopt;
+        return *number;
+    };
+    const auto name_list =
+        [&](const LiteralValue* value) -> std::optional<std::vector<std::string>> {
+        const auto* entries = entries_of(value);
+        if (entries == nullptr)
+            return std::nullopt;
+        std::vector<std::string> names;
+        names.reserve(entries->size());
+        for (const LiteralEntry& entry : *entries) {
+            const auto name = string_of(&entry.value);
+            if (!name)
+                return std::nullopt;
+            names.push_back(*name);
+        }
+        return names;
+    };
+    CompiledClip parsed{};
+    parsed.kind = string_of(literal_field_value(clip, "kind")).value_or("");
+    parsed.category = string_of(literal_field_value(clip, "category")).value_or("");
+    const auto* semantic_names = entries_of(literal_field_value(clip, "semanticNames"));
+    parsed.roled = (semantic_names != nullptr && !semantic_names->empty()) ||
+                   literal_field_value(clip, "timeBand") != nullptr;
+    if (const auto* tracks = entries_of(literal_field_value(clip, "tracks"))) {
+        for (const LiteralEntry& track : *tracks) {
+            const LiteralValue* target = literal_field_value(track.value, "target");
+            if (const auto name = string_of(target))
+                parsed.material_track_targets.push_back(*name);
+            else if (const auto number = number_of(target))
+                parsed.joint_track_targets.push_back(*number);
+        }
+    }
+    if (parsed.kind != "pattern")
+        return Result<CompiledClip>::success(std::move(parsed));
+    const LiteralValue* compiled = literal_field_value(clip, "compiled");
+    const auto texture_names = compiled == nullptr
+                                   ? std::nullopt
+                                   : name_list(literal_field_value(*compiled, "textureNames"));
+    if (!texture_names)
+        return Result<CompiledClip>::failure(invalid("dynamic pattern clip has no texture names"));
+    parsed.texture_names = *texture_names;
+    parsed.palette_names = name_list(literal_field_value(*compiled, "paletteNames"))
+                               .value_or(std::vector<std::string>{});
+    const auto* targets = entries_of(literal_field_value(*compiled, "targets"));
+    if (targets == nullptr)
+        return Result<CompiledClip>::failure(invalid("dynamic pattern clip has no targets"));
+    const auto integral_index = [](std::optional<double> value) -> std::optional<std::size_t> {
+        if (!value || *value < 0.0 || std::floor(*value) != *value ||
+            *value > static_cast<double>(std::numeric_limits<std::size_t>::max()))
+            return std::nullopt;
+        return static_cast<std::size_t>(*value);
+    };
+    for (const LiteralEntry& target_entry : *targets) {
+        const auto target_name = string_of(literal_field_value(target_entry.value, "name"));
+        const auto* keys = entries_of(literal_field_value(target_entry.value, "keys"));
+        if (!target_name || keys == nullptr)
+            return Result<CompiledClip>::failure(
+                invalid("dynamic pattern clip target is malformed"));
+        CompiledClip::PatternTarget target{*target_name, {}};
+        for (const LiteralEntry& key_entry : *keys) {
+            const auto tex_index =
+                integral_index(number_of(literal_field_value(key_entry.value, "texIdx")));
+            if (!tex_index || *tex_index >= parsed.texture_names.size())
+                return Result<CompiledClip>::failure(
+                    invalid("dynamic pattern clip texture index is out of range"));
+            std::optional<std::size_t> pltt_index;
+            if (const auto raw = number_of(literal_field_value(key_entry.value, "plttIdx"))) {
+                if (*raw == 255.0)
+                    pltt_index = std::nullopt;
+                else if (const auto index = integral_index(*raw);
+                         index && *index < parsed.palette_names.size())
+                    pltt_index = index;
+                else
+                    return Result<CompiledClip>::failure(
+                        invalid("dynamic pattern clip palette index is out of range"));
+            }
+            target.keys.push_back(CompiledClip::PatternKey{*tex_index, pltt_index});
+        }
+        parsed.pattern_targets.push_back(std::move(target));
+    }
+    return Result<CompiledClip>::success(std::move(parsed));
+}
+
+PatternVariantSets collect_pattern_variant_sets(std::span<const CompiledClip> clips,
+                                                const std::set<std::string>& material_names) {
+    PatternVariantSets variant_sets;
+    for (const CompiledClip& clip : clips) {
+        if (clip.kind != "pattern")
+            continue;
+        for (const CompiledClip::PatternTarget& target : clip.pattern_targets) {
+            if (material_names.count(target.name) == 0U)
+                continue;
+            for (const CompiledClip::PatternKey& key : target.keys) {
+                const std::string& tex_name = clip.texture_names[key.texture_index];
+                std::optional<std::string> pltt_name;
+                std::string variant_name = tex_name;
+                if (key.palette_index) {
+                    pltt_name = clip.palette_names[*key.palette_index];
+                    variant_name += "+" + *pltt_name;
+                }
+                variant_sets[target.name].emplace(variant_name, std::pair{tex_name, pltt_name});
+            }
+        }
+    }
+    return variant_sets;
+}
+
+// Resolves and encodes every variant of one material. The pack the
+// model is bound to (the area pack for buildings) wins; the model's
+// embedded pack is the next fallback, then the caller's selector
+// pack when one is bound. A variant present in none of them, or
+// failing to decode or encode, fails the whole projection.
+Result<std::monostate> append_pattern_variants(
+    const std::map<std::string, std::pair<std::string, std::optional<std::string>>>& variants,
+    const nitro::g3d::TexturePack& bound_pack,
+    const std::optional<nitro::g3d::TexturePack>& embedded_pack,
+    const nitro::g3d::TexturePack* selector_pack, std::string_view texture_directory,
+    std::string_view texture_suffix, std::map<std::string, std::string>& texture_banks,
+    std::vector<std::pair<std::string, LiteralValue>>& fields) {
+    using namespace nitro::g3d;
+    using operation_detail::literal_array;
+    using operation_detail::literal_boolean;
+    using operation_detail::literal_number;
+    using operation_detail::literal_record;
+    using operation_detail::literal_string;
+    std::vector<LiteralValue> variant_values;
+    variant_values.reserve(variants.size());
+    for (const auto& [variant_name, pair] : variants) {
+        const std::string& tex_name = pair.first;
+        const std::optional<std::string>& pltt_name = pair.second;
+        const auto find_record = [](const TexturePack& pack,
+                                    const std::string& name) -> const TextureRecord* {
+            for (const TextureRecord& candidate : pack.textures)
+                if (candidate.name == name)
+                    return &candidate;
+            return nullptr;
+        };
+        const TexturePack* pack = &bound_pack;
+        const TextureRecord* record_ptr = find_record(bound_pack, tex_name);
+        if (record_ptr == nullptr && embedded_pack) {
+            pack = &*embedded_pack;
+            record_ptr = find_record(*embedded_pack, tex_name);
+        }
+        if (record_ptr == nullptr && selector_pack != nullptr) {
+            pack = selector_pack;
+            record_ptr = find_record(*selector_pack, tex_name);
+        }
+        if (record_ptr == nullptr)
+            return Result<std::monostate>::failure(
+                invalid("dynamic pattern variant texture is absent from both packs"));
+        const std::optional<std::string_view> palette_arg =
+            pltt_name ? std::optional<std::string_view>{*pltt_name} : std::nullopt;
+        auto decoded = decode_texture(*pack, tex_name, palette_arg);
+        if (!decoded)
+            return Result<std::monostate>::failure(decoded.error());
+        auto encoded = encode_texture_bank(tex_name, palette_arg, decoded.value());
+        if (!encoded)
+            return Result<std::monostate>::failure(encoded.error());
+        const std::string path =
+            std::string(texture_directory) + encoded.value().key + std::string(texture_suffix);
+        const auto [bank_it, bank_inserted] = texture_banks.emplace(path, encoded.value().bytes);
+        if (!bank_inserted && bank_it->second != encoded.value().bytes)
+            return Result<std::monostate>::failure(invalid("dynamic texture bank path collision"));
+        std::vector<std::pair<std::string, LiteralValue>> texture_fields{
+            {"file", literal_string(path)}, {"textureName", literal_string(tex_name)}};
+        if (pltt_name)
+            texture_fields.emplace_back("paletteName", literal_string(*pltt_name));
+        variant_values.push_back(literal_record({
+            {"name", literal_string(variant_name)},
+            {"texture", literal_record(std::move(texture_fields))},
+            {"width", literal_number(record_ptr->width)},
+            {"height", literal_number(record_ptr->height)},
+            {"textureFormat", literal_number(record_ptr->format)},
+            {"alphaUsage",
+             literal_record({{"hasZero", literal_boolean(decoded.value().has_zero_alpha)},
+                             {"hasPartial", literal_boolean(decoded.value().has_partial_alpha)},
+                             {"hasOpaque", literal_boolean(decoded.value().has_opaque_alpha)}})},
+        }));
+    }
+    fields.emplace_back("variants", literal_array(std::move(variant_values)));
+    return Result<std::monostate>::success();
 }
 
 LiteralValue command_array(std::span<const std::uint8_t> values) {
     std::vector<LiteralValue> elements;
     elements.reserve(values.size());
     for (const std::uint8_t value : values)
-        elements.push_back(number_value(value));
-    return array(std::move(elements));
+        elements.push_back(literal_number(value));
+    return literal_array(std::move(elements));
 }
 
 } // namespace
@@ -156,19 +384,19 @@ Result<LiteralValue> compile_transform_program(std::span<const std::byte> model_
     node_values.reserve(nodes.value().size());
     for (const Node& node : nodes.value()) {
         std::vector<std::pair<std::string, LiteralValue>> fields{
-            {"index", number_value(node.index)},
-            {"name", string_value(node.name)},
-            {"flagsRaw", number_value(node.flags)},
-            {"matrixStackIndex", number_value(node.matrix_stack_index)},
+            {"index", literal_number(node.index)},
+            {"name", literal_string(node.name)},
+            {"flagsRaw", literal_number(node.flags)},
+            {"matrixStackIndex", literal_number(node.matrix_stack_index)},
             {"translation", float_xyz(node.translation)},
             {"rotation", float_array(node.rotation)},
             {"scale", float_xyz(node.scale)}};
         if (node.inverse_scale)
             fields.emplace_back("inverseScale", float_xyz(*node.inverse_scale));
-        fields.emplace_back("transZero", boolean_value((node.flags & 1U) != 0U));
-        fields.emplace_back("rotZero", boolean_value((node.flags & 2U) != 0U));
-        fields.emplace_back("scaleOne", boolean_value((node.flags & 4U) != 0U));
-        node_values.push_back(record(std::move(fields)));
+        fields.emplace_back("transZero", literal_boolean((node.flags & 1U) != 0U));
+        fields.emplace_back("rotZero", literal_boolean((node.flags & 2U) != 0U));
+        fields.emplace_back("scaleOne", literal_boolean((node.flags & 4U) != 0U));
+        node_values.push_back(literal_record(std::move(fields)));
     }
 
     constexpr std::array<std::string_view, 14> opcode_names{
@@ -182,13 +410,13 @@ Result<LiteralValue> compile_transform_program(std::span<const std::byte> model_
         const std::uint8_t command_byte =
             static_cast<std::uint8_t>(command.opcode | (command.option << 5U));
         std::vector<std::pair<std::string, LiteralValue>> fields{
-            {"opcode", number_value(command.opcode)},
-            {"command", number_value(command_byte)},
-            {"option", number_value(command.option)},
-            {"optionBits", number_value(static_cast<std::uint32_t>(command.option) << 5U)},
-            {"offset", number_value(static_cast<std::uint32_t>(
+            {"opcode", literal_number(command.opcode)},
+            {"command", literal_number(command_byte)},
+            {"option", literal_number(command.option)},
+            {"optionBits", literal_number(static_cast<std::uint32_t>(command.option) << 5U)},
+            {"offset", literal_number(static_cast<std::uint32_t>(
                            model.offset + header.value().sbc_offset + command.offset))},
-            {"name", string_value(std::string(opcode_names[command.opcode]))},
+            {"name", literal_string(std::string(opcode_names[command.opcode]))},
             {"args", command_array(command.arguments)}};
         const auto arg = [&command](std::size_t index) -> std::optional<std::uint8_t> {
             return index < command.arguments.size()
@@ -197,13 +425,13 @@ Result<LiteralValue> compile_transform_program(std::span<const std::byte> model_
         };
         const auto add_arg = [&fields, &arg](std::string name, std::size_t index) {
             if (const auto value = arg(index))
-                fields.emplace_back(std::move(name), number_value(*value));
+                fields.emplace_back(std::move(name), literal_number(*value));
         };
         switch (command.opcode) {
         case 0x02:
             add_arg("nodeIndex", 0);
             if (const auto visible = arg(1))
-                fields.emplace_back("visible", boolean_value((*visible & 1U) != 0U));
+                fields.emplace_back("visible", literal_boolean((*visible & 1U) != 0U));
             break;
         case 0x03:
             add_arg("matrixSlot", 0);
@@ -248,12 +476,12 @@ Result<LiteralValue> compile_transform_program(std::span<const std::byte> model_
             terms.reserve(term_count);
             for (std::size_t index = 0; index < term_count; ++index) {
                 const std::size_t arg_index = 2U + index * 3U;
-                terms.push_back(
-                    record({{"matrixSlot", number_value(command.arguments[arg_index])},
-                            {"nodeIndex", number_value(command.arguments[arg_index + 1U])},
-                            {"ratio", number_value(command.arguments[arg_index + 2U])}}));
+                terms.push_back(literal_record(
+                    {{"matrixSlot", literal_number(command.arguments[arg_index])},
+                     {"nodeIndex", literal_number(command.arguments[arg_index + 1U])},
+                     {"ratio", literal_number(command.arguments[arg_index + 2U])}}));
             }
-            fields.emplace_back("terms", array(std::move(terms)));
+            fields.emplace_back("terms", literal_array(std::move(terms)));
             break;
         }
         case 0x0a: {
@@ -266,39 +494,40 @@ Result<LiteralValue> compile_transform_program(std::span<const std::byte> model_
                        (static_cast<std::uint32_t>(command.arguments[offset + 2]) << 16U) |
                        (static_cast<std::uint32_t>(command.arguments[offset + 3]) << 24U);
             };
-            fields.emplace_back("displayListOffset", number_value(word(0)));
-            fields.emplace_back("displayListSize", number_value(word(4)));
+            fields.emplace_back("displayListOffset", literal_number(word(0)));
+            fields.emplace_back("displayListSize", literal_number(word(4)));
             break;
         }
         case 0x0b:
-            fields.emplace_back("inverse", boolean_value(command.option == 1U));
+            fields.emplace_back("inverse", literal_boolean(command.option == 1U));
             break;
         default:
             break;
         }
-        commands.push_back(record(std::move(fields)));
+        commands.push_back(literal_record(std::move(fields)));
     }
     std::vector<std::pair<std::string, LiteralValue>> program_fields{
-        {"name", string_value(model.name)},
-        {"scalingRule", number_value(info.scaling_rule)},
+        {"name", literal_string(model.name)},
+        {"scalingRule", literal_number(info.scaling_rule)},
         {"posScale", float_value(info.position_scale)},
         {"invPosScale", float_value(info.inverse_position_scale)},
         {"tileScale", LiteralValue{1.0 / 16.0}},
-        {"nodes", array(std::move(node_values))},
-        {"commands", array(std::move(commands))}};
+        {"nodes", literal_array(std::move(node_values))},
+        {"commands", literal_array(std::move(commands))}};
     if (!inverse_bind_matrices.empty()) {
         auto entries = std::make_shared<LiteralValue::Table>();
         entries->entries.reserve(inverse_bind_matrices.size());
         for (std::size_t index = 0; index < inverse_bind_matrices.size(); ++index) {
             const auto& matrices = inverse_bind_matrices[index];
-            entries->entries.push_back({LiteralKey{static_cast<std::int64_t>(index)},
-                                        record({{"invM", float_array(matrices.inverse_position)},
-                                                {"invN", float_array(matrices.inverse_normal)}})});
+            entries->entries.push_back(
+                {LiteralKey{static_cast<std::int64_t>(index)},
+                 literal_record({{"invM", float_array(matrices.inverse_position)},
+                                 {"invN", float_array(matrices.inverse_normal)}})});
         }
         program_fields.emplace_back("evpMatrices",
                                     LiteralValue{LiteralValue::TableOwner(std::move(entries))});
     }
-    return Result<LiteralValue>::success(record(std::move(program_fields)));
+    return Result<LiteralValue>::success(literal_record(std::move(program_fields)));
 }
 
 Result<std::vector<DynamicDrawBatch>>
@@ -571,12 +800,8 @@ compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
         const auto bank_draw_index = static_cast<std::uint32_t>(bank_draws.size());
         result.draw_indices.push_back(bank_draw_index);
         const auto& matrix = batch.billboard_matrix.value_or(identity_matrix);
-        bank_draws.push_back(EvaluatedDraw{batch.node_index,
-                                           batch.material_index,
-                                           bank_shape_index,
-                                           batch.material_reapplied,
-                                           matrix,
-                                           batch.billboard,
+        bank_draws.push_back(EvaluatedDraw{batch.node_index, batch.material_index, bank_shape_index,
+                                           batch.material_reapplied, matrix, batch.billboard,
                                            batch.base_transform});
     }
     auto bytes = compile_static_model_bank(bank_shapes, bank_draws, materials.value(),
@@ -592,7 +817,7 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
     const nitro::g3d::TexturePack& texture_pack, std::string_view geometry_directory,
     std::string_view texture_directory, std::string_view geometry_suffix,
     std::string_view texture_suffix, std::span<const LiteralValue> animations,
-    bool drop_unbindable_clips) {
+    bool drop_unbindable_clips, const nitro::g3d::TexturePack* selector_pack) {
     using namespace nitro::g3d;
     if (key.empty() || geometry_directory.empty() || texture_directory.empty() ||
         geometry_suffix.empty() || texture_suffix.empty())
@@ -625,28 +850,27 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
     auto transform_program = compile_transform_program(model_bytes);
     if (!transform_program)
         return Result<DynamicModelProjection>::failure(transform_program.error());
-    const auto literal_field = [](const LiteralValue& value,
-                                  std::string_view name) -> const LiteralValue* {
-        const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
-        if (table == nullptr || !*table)
-            return nullptr;
-        for (const LiteralEntry& entry : (*table)->entries) {
-            const auto* field_name = std::get_if<std::string>(&entry.key.value);
-            if (field_name != nullptr && *field_name == name)
-                return &entry.value;
-        }
-        return nullptr;
-    };
-    const LiteralValue* nodes = literal_field(transform_program.value(), "nodes");
+    const LiteralValue* nodes =
+        operation_detail::literal_field_value(transform_program.value(), "nodes");
     if (nodes == nullptr)
         return Result<DynamicModelProjection>::failure(
             invalid("dynamic transform program has no nodes"));
-    // Pattern variants resolve only against the model's embedded TEX0 pack
-    // (oracle DynamicModelCompiler): collect per-material variant pairs from
-    // pattern clips targeting model materials.
+    // Typed clip view: malformed pattern data (including out-of-range
+    // texture indices) fails here instead of dropping variants.
+    std::vector<CompiledClip> compiled_clips;
+    compiled_clips.reserve(animations.size());
+    for (const LiteralValue& clip : animations) {
+        auto parsed = parse_compiled_clip(clip);
+        if (!parsed)
+            return Result<DynamicModelProjection>::failure(parsed.error());
+        compiled_clips.push_back(std::move(parsed).value());
+    }
+    std::set<std::string> material_names;
+    for (const MaterialRecord& material : source_materials.value())
+        material_names.insert(material.name);
+    const PatternVariantSets variant_sets =
+        collect_pattern_variant_sets(compiled_clips, material_names);
     std::optional<TexturePack> embedded_pack;
-    std::map<std::string, std::map<std::string, std::pair<std::string, std::optional<std::string>>>>
-        variant_sets;
     {
         const auto tex0 =
             std::find_if(file.value().sections.begin(), file.value().sections.end(),
@@ -656,105 +880,15 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
             if (!decoded_pack)
                 return Result<DynamicModelProjection>::failure(decoded_pack.error());
             embedded_pack = std::move(decoded_pack).value();
-            const auto entries_of =
-                [](const LiteralValue* value) -> const std::vector<LiteralEntry>* {
-                if (value == nullptr)
-                    return nullptr;
-                const auto* table = std::get_if<LiteralValue::TableOwner>(&value->value);
-                if (table == nullptr || !*table)
-                    return nullptr;
-                return &(*table)->entries;
-            };
-            const auto string_of = [](const LiteralValue* value) -> std::optional<std::string> {
-                if (value == nullptr)
-                    return std::nullopt;
-                const auto* text = std::get_if<std::string>(&value->value);
-                if (text == nullptr)
-                    return std::nullopt;
-                return *text;
-            };
-            const auto number_of = [](const LiteralValue* value) -> std::optional<double> {
-                if (value == nullptr)
-                    return std::nullopt;
-                const auto* number = std::get_if<double>(&value->value);
-                if (number == nullptr)
-                    return std::nullopt;
-                return *number;
-            };
-            std::set<std::string> material_names;
-            for (const MaterialRecord& material : source_materials.value())
-                material_names.insert(material.name);
-            for (const LiteralValue& clip : animations) {
-                const auto kind = string_of(literal_field(clip, "kind"));
-                if (!kind || *kind != "pattern")
-                    continue;
-                const LiteralValue* compiled = literal_field(clip, "compiled");
-                if (compiled == nullptr)
-                    continue;
-                std::vector<std::string> texture_names, palette_names;
-                if (const auto* entries = entries_of(literal_field(*compiled, "textureNames"))) {
-                    for (const LiteralEntry& entry : *entries) {
-                        const auto* text = std::get_if<std::string>(&entry.value.value);
-                        texture_names.push_back(text != nullptr ? *text : std::string{});
-                    }
-                }
-                if (const auto* entries = entries_of(literal_field(*compiled, "paletteNames"))) {
-                    for (const LiteralEntry& entry : *entries) {
-                        const auto* text = std::get_if<std::string>(&entry.value.value);
-                        palette_names.push_back(text != nullptr ? *text : std::string{});
-                    }
-                }
-                const auto* targets = entries_of(literal_field(*compiled, "targets"));
-                if (targets == nullptr)
-                    continue;
-                for (const LiteralEntry& target_entry : *targets) {
-                    const auto target_name = string_of(literal_field(target_entry.value, "name"));
-                    if (!target_name || material_names.count(*target_name) == 0U)
-                        continue;
-                    const auto* keys = entries_of(literal_field(target_entry.value, "keys"));
-                    if (keys == nullptr)
-                        continue;
-                    for (const LiteralEntry& key_entry : *keys) {
-                        const auto tex_index = number_of(literal_field(key_entry.value, "texIdx"));
-                        const auto pltt_index =
-                            number_of(literal_field(key_entry.value, "plttIdx"));
-                        if (!tex_index || *tex_index < 0.0 ||
-                            static_cast<std::size_t>(*tex_index) >= texture_names.size())
-                            continue;
-                        const std::string& tex_name =
-                            texture_names[static_cast<std::size_t>(*tex_index)];
-                        std::optional<std::string> pltt_name;
-                        std::string variant_name = tex_name;
-                        if (pltt_index && *pltt_index >= 0.0 && *pltt_index != 255.0 &&
-                            static_cast<std::size_t>(*pltt_index) < palette_names.size()) {
-                            pltt_name = palette_names[static_cast<std::size_t>(*pltt_index)];
-                            variant_name += "+" + *pltt_name;
-                        }
-                        variant_sets[*target_name].emplace(variant_name,
-                                                           std::pair{tex_name, pltt_name});
-                    }
-                }
-            }
         }
     }
-    const auto literal_array = [](std::vector<LiteralValue> values) {
-        auto table = std::make_shared<LiteralValue::Table>();
-        table->entries.reserve(values.size());
-        for (std::size_t index = 0; index < values.size(); ++index)
-            table->entries.push_back(
-                {LiteralKey{static_cast<std::int64_t>(index + 1U)}, std::move(values[index])});
-        return LiteralValue{LiteralValue::TableOwner(std::move(table))};
+    const auto& literal_array = operation_detail::literal_array;
+    const auto& literal_object = operation_detail::literal_record;
+    const auto n = [](std::uint32_t value) { return operation_detail::literal_number(value); };
+    const auto b = [](bool value) { return operation_detail::literal_boolean(value); };
+    const auto s = [](std::string value) {
+        return operation_detail::literal_string(std::move(value));
     };
-    const auto literal_object = [](std::vector<std::pair<std::string, LiteralValue>> fields) {
-        auto table = std::make_shared<LiteralValue::Table>();
-        table->entries.reserve(fields.size());
-        for (auto& [name, value] : fields)
-            table->entries.push_back({LiteralKey{std::move(name)}, std::move(value)});
-        return LiteralValue{LiteralValue::TableOwner(std::move(table))};
-    };
-    const auto n = [](std::uint32_t value) { return LiteralValue{static_cast<double>(value)}; };
-    const auto b = [](bool value) { return LiteralValue{value}; };
-    const auto s = [](std::string value) { return LiteralValue{std::move(value)}; };
     DynamicModelProjection result{};
     std::vector<LiteralValue> material_values;
     material_values.reserve(dynamic_materials.value().size());
@@ -851,55 +985,12 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
                                                 {"hasPartial", b(decoded.has_partial_alpha)},
                                                 {"hasOpaque", b(decoded.has_opaque_alpha)}}));
         }
-        if (embedded_pack && variant_sets.contains(material.name)) {
-            std::vector<LiteralValue> variant_values;
-            for (const auto& [variant_name, pair] : variant_sets.at(material.name)) {
-                const std::string& tex_name = pair.first;
-                const std::optional<std::string>& pltt_name = pair.second;
-                std::vector<std::pair<std::string, LiteralValue>> variant_fields{
-                    {"name", s(variant_name)}};
-                const TextureRecord* record_ptr = nullptr;
-                for (const TextureRecord& candidate : embedded_pack->textures)
-                    if (candidate.name == tex_name) {
-                        record_ptr = &candidate;
-                        break;
-                    }
-                if (record_ptr != nullptr) {
-                    const std::optional<std::string_view> palette_arg =
-                        pltt_name ? std::optional<std::string_view>{*pltt_name} : std::nullopt;
-                    auto decoded = decode_texture(*embedded_pack, tex_name, palette_arg);
-                    if (decoded) {
-                        auto encoded = encode_texture_bank(tex_name, palette_arg, decoded.value());
-                        if (encoded) {
-                            const std::string path = std::string(texture_directory) +
-                                                     encoded.value().key +
-                                                     std::string(texture_suffix);
-                            const auto [bank_it, bank_inserted] =
-                                result.texture_banks.emplace(path, encoded.value().bytes);
-                            if (!bank_inserted && bank_it->second != encoded.value().bytes)
-                                return Result<DynamicModelProjection>::failure(
-                                    invalid("dynamic texture bank path collision"));
-                            std::vector<std::pair<std::string, LiteralValue>> texture_fields{
-                                {"file", s(path)}, {"textureName", s(tex_name)}};
-                            if (pltt_name)
-                                texture_fields.emplace_back("paletteName", s(*pltt_name));
-                            variant_fields.emplace_back("texture",
-                                                        literal_object(std::move(texture_fields)));
-                            variant_fields.emplace_back("width", n(record_ptr->width));
-                            variant_fields.emplace_back("height", n(record_ptr->height));
-                            variant_fields.emplace_back("textureFormat", n(record_ptr->format));
-                            variant_fields.emplace_back(
-                                "alphaUsage",
-                                literal_object(
-                                    {{"hasZero", b(decoded.value().has_zero_alpha)},
-                                     {"hasPartial", b(decoded.value().has_partial_alpha)},
-                                     {"hasOpaque", b(decoded.value().has_opaque_alpha)}}));
-                        }
-                    }
-                }
-                variant_values.push_back(literal_object(std::move(variant_fields)));
-            }
-            fields.emplace_back("variants", literal_array(std::move(variant_values)));
+        if (variant_sets.contains(material.name)) {
+            auto variants = append_pattern_variants(variant_sets.at(material.name), texture_pack,
+                                                    embedded_pack, selector_pack, texture_directory,
+                                                    texture_suffix, result.texture_banks, fields);
+            if (!variants)
+                return Result<DynamicModelProjection>::failure(variants.error());
         }
         material_values.push_back(literal_object(std::move(fields)));
     }
@@ -988,85 +1079,32 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
     if (!drop_unbindable_clips) {
         animation_values.assign(animations.begin(), animations.end());
     } else {
-        std::set<std::string> model_material_names;
-        for (const auto& material : source_materials.value())
-            model_material_names.insert(material.name);
         std::size_t node_count = 0;
         if (const auto* table = std::get_if<LiteralValue::TableOwner>(&nodes->value);
             table != nullptr && *table)
             node_count = (*table)->entries.size();
-        const auto field_of = [](const LiteralValue& value,
-                                 std::string_view name) -> const LiteralValue* {
-            const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
-            if (table == nullptr || !*table)
-                return nullptr;
-            for (const LiteralEntry& entry : (*table)->entries) {
-                const auto* field_name = std::get_if<std::string>(&entry.key.value);
-                if (field_name != nullptr && *field_name == name)
-                    return &entry.value;
-            }
-            return nullptr;
-        };
-        const auto entries_of = [](const LiteralValue* value) -> const std::vector<LiteralEntry>* {
-            if (value == nullptr)
-                return nullptr;
-            const auto* table = std::get_if<LiteralValue::TableOwner>(&value->value);
-            if (table == nullptr || !*table)
-                return nullptr;
-            return &(*table)->entries;
-        };
-        const auto string_of = [](const LiteralValue* value) -> std::optional<std::string> {
-            if (value == nullptr)
-                return std::nullopt;
-            const auto* text = std::get_if<std::string>(&value->value);
-            if (text == nullptr)
-                return std::nullopt;
-            return *text;
-        };
-        for (const LiteralValue& clip : animations) {
-            const auto* semantic_names = field_of(clip, "semanticNames");
-            const bool roled =
-                (semantic_names != nullptr && entries_of(semantic_names) != nullptr &&
-                 !entries_of(semantic_names)->empty()) ||
-                field_of(clip, "timeBand") != nullptr;
-            const auto kind = string_of(field_of(clip, "kind"));
-            const auto category = string_of(field_of(clip, "category"));
+        for (std::size_t index = 0; index < animations.size(); ++index) {
+            const CompiledClip& clip = compiled_clips[index];
             bool bindable = true;
-            if (!roled && kind != "pattern" && category == "material") {
-                bindable = false;
-                if (const auto* tracks = entries_of(field_of(clip, "tracks"))) {
-                    for (const LiteralEntry& track : *tracks) {
-                        const auto target = string_of(field_of(track.value, "target"));
-                        if (target && model_material_names.contains(*target)) {
-                            bindable = true;
-                            break;
-                        }
-                    }
-                }
-            } else if (!roled && kind != "pattern" && category == "joint") {
-                bindable = false;
-                if (const auto* tracks = entries_of(field_of(clip, "tracks"))) {
-                    for (const LiteralEntry& track : *tracks) {
-                        const auto* target_value = field_of(track.value, "target");
-                        const auto* number =
-                            target_value ? std::get_if<double>(&target_value->value) : nullptr;
-                        if (number != nullptr) {
-                            const double target = *number;
-                            if (target >= 0 && target == std::floor(target) &&
-                                target < static_cast<double>(node_count)) {
-                                bindable = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+            if (!clip.roled && clip.kind != "pattern" && clip.category == "material") {
+                bindable = std::any_of(clip.material_track_targets.begin(),
+                                       clip.material_track_targets.end(),
+                                       [&material_names](const std::string& target) {
+                                           return material_names.contains(target);
+                                       });
+            } else if (!clip.roled && clip.kind != "pattern" && clip.category == "joint") {
+                bindable = std::any_of(clip.joint_track_targets.begin(),
+                                       clip.joint_track_targets.end(), [node_count](double target) {
+                                           return target >= 0 && target == std::floor(target) &&
+                                                  target < static_cast<double>(node_count);
+                                       });
             }
             if (bindable)
-                animation_values.push_back(clip);
+                animation_values.push_back(animations[index]);
         }
     }
     result.descriptor = literal_object(
-        {{"schema", s("g4-model-v7")},
+        {{"schema", s(std::string(schema_ids::model_schema))},
          {"key", s(std::string(key))},
          {"memberId", n(member_id)},
          {"kind", s("nitro-dynamic")},
@@ -1338,6 +1376,13 @@ Result<StaticModelProjection> compile_static_model_projection(
         std::optional<std::vector<double>> base_transform;
         if (draw.base_transform) {
             base_transform.emplace(draw.base_transform->begin(), draw.base_transform->end());
+            // Billboard base transforms are authored in model units;
+            // the descriptor carries tiles, like the geometry.
+            if (draw.billboard) {
+                (*base_transform)[12] /= 16.0;
+                (*base_transform)[13] /= 16.0;
+                (*base_transform)[14] /= 16.0;
+            }
         }
         projection.batches.push_back(FieldCellBatch{
             FieldCellGeometryReference{bank_path, static_cast<std::uint32_t>(draw_index)},
@@ -1353,99 +1398,102 @@ Result<StaticModelProjection> compile_static_model_projection(
 
 LiteralValue static_model_batch(const FieldCellBatch& batch) {
     std::vector<std::pair<std::string, LiteralValue>> fields{
-        {"geometry", record({{"file", string_value(batch.geometry.file)},
-                             {"drawIndex", number_value(batch.geometry.draw_index)}})},
-        {"material", number_value(batch.material)},
-        {"node", number_value(batch.node)},
-        {"alphaClass", string_value(batch.alpha_class)},
-        {"cullMode", string_value(batch.cull_mode)},
-        {"polygonMode", string_value(batch.polygon_mode)},
-        {"polygonId", number_value(batch.polygon_id)},
-        {"translucentDepthWrite", boolean_value(batch.translucent_depth_write)},
-        {"depthEqual", boolean_value(batch.depth_equal)},
-        {"polygonAlpha", number_value(batch.polygon_alpha)},
-        {"lightMask", number_value(batch.light_mask)},
-        {"fogEnabled", boolean_value(batch.fog_enabled)},
-        {"farClipEnabled", boolean_value(batch.far_clip_enabled)},
-        {"oneDotEnabled", boolean_value(batch.one_dot_enabled)}};
+        {"geometry", literal_record({{"file", literal_string(batch.geometry.file)},
+                                     {"drawIndex", literal_number(batch.geometry.draw_index)}})},
+        {"material", literal_number(batch.material)},
+        {"node", literal_number(batch.node)},
+        {"alphaClass", literal_string(batch.alpha_class)},
+        {"cullMode", literal_string(batch.cull_mode)},
+        {"polygonMode", literal_string(batch.polygon_mode)},
+        {"polygonId", literal_number(batch.polygon_id)},
+        {"translucentDepthWrite", literal_boolean(batch.translucent_depth_write)},
+        {"depthEqual", literal_boolean(batch.depth_equal)},
+        {"polygonAlpha", literal_number(batch.polygon_alpha)},
+        {"lightMask", literal_number(batch.light_mask)},
+        {"fogEnabled", literal_boolean(batch.fog_enabled)},
+        {"farClipEnabled", literal_boolean(batch.far_clip_enabled)},
+        {"oneDotEnabled", literal_boolean(batch.one_dot_enabled)}};
     if (batch.transform_mode)
-        fields.emplace_back("transformMode", string_value(*batch.transform_mode));
+        fields.emplace_back("transformMode", literal_string(*batch.transform_mode));
     if (batch.base_transform) {
         std::vector<LiteralValue> values;
         values.reserve(batch.base_transform->size());
         for (double value : *batch.base_transform)
             values.push_back(LiteralValue{value});
-        fields.emplace_back("baseTransform", array(std::move(values)));
+        fields.emplace_back("baseTransform", literal_array(std::move(values)));
     }
-    return record(std::move(fields));
+    return literal_record(std::move(fields));
 }
 
 LiteralValue static_model_material(const FieldCellMaterial& material, bool terrain) {
     std::vector<std::pair<std::string, LiteralValue>> fields{
-        {"id", number_value(material.id)},
-        {"name", string_value(material.name)},
-        {"wrap",
-         record({{"x", string_value(material.wrap.x)}, {"y", string_value(material.wrap.y)}})},
-        {"flip",
-         record({{"x", boolean_value(material.flip.x)}, {"y", boolean_value(material.flip.y)}})},
-        {"diffuse", record({{"r", number_value(material.diffuse.r)},
-                            {"g", number_value(material.diffuse.g)},
-                            {"b", number_value(material.diffuse.b)},
-                            {"a", number_value(material.diffuse.a)}})}};
+        {"id", literal_number(material.id)},
+        {"name", literal_string(material.name)},
+        {"wrap", literal_record({{"x", literal_string(material.wrap.x)},
+                                 {"y", literal_string(material.wrap.y)}})},
+        {"flip", literal_record({{"x", literal_boolean(material.flip.x)},
+                                 {"y", literal_boolean(material.flip.y)}})},
+        {"diffuse", literal_record({{"r", literal_number(material.diffuse.r)},
+                                    {"g", literal_number(material.diffuse.g)},
+                                    {"b", literal_number(material.diffuse.b)},
+                                    {"a", literal_number(material.diffuse.a)}})}};
     if (material.colors) {
         const auto color_object = [](const std::array<std::uint8_t, 3>& color) {
-            return record({{"r", number_value(color[0])},
-                           {"g", number_value(color[1])},
-                           {"b", number_value(color[2])}});
+            return literal_record({{"r", literal_number(color[0])},
+                                   {"g", literal_number(color[1])},
+                                   {"b", literal_number(color[2])}});
         };
-        fields.emplace_back("colors", record({{"diffuse", color_object((*material.colors)[0])},
-                                              {"ambient", color_object((*material.colors)[1])},
-                                              {"specular", color_object((*material.colors)[2])},
-                                              {"emission", color_object((*material.colors)[3])}}));
+        fields.emplace_back("colors",
+                            literal_record({{"diffuse", color_object((*material.colors)[0])},
+                                            {"ambient", color_object((*material.colors)[1])},
+                                            {"specular", color_object((*material.colors)[2])},
+                                            {"emission", color_object((*material.colors)[3])}}));
     }
     // Terrain scene materials carry the texture-matrix fields; building and
     // field-effect static materials never gain them (oracle sceneMaterials).
     if (terrain) {
-        fields.emplace_back("texWidth", number_value(material.tex_width));
-        fields.emplace_back("texHeight", number_value(material.tex_height));
-        fields.emplace_back("texMtxMode", number_value(material.tex_mtx_mode));
+        fields.emplace_back("texWidth", literal_number(material.tex_width));
+        fields.emplace_back("texHeight", literal_number(material.tex_height));
+        fields.emplace_back("texMtxMode", literal_number(material.tex_mtx_mode));
     }
     if (material.texture) {
         if (const auto* path = std::get_if<std::string>(&*material.texture)) {
-            fields.emplace_back("texture", string_value(*path));
+            fields.emplace_back("texture", literal_string(*path));
         } else {
             const auto& texture = std::get<FieldCellTextureReference>(*material.texture);
             std::vector<std::pair<std::string, LiteralValue>> texture_fields{
-                {"file", string_value(texture.file)},
-                {"textureName", string_value(texture.texture_name)}};
+                {"file", literal_string(texture.file)},
+                {"textureName", literal_string(texture.texture_name)}};
             if (texture.palette_name)
-                texture_fields.emplace_back("paletteName", string_value(*texture.palette_name));
-            fields.emplace_back("texture", record(std::move(texture_fields)));
+                texture_fields.emplace_back("paletteName", literal_string(*texture.palette_name));
+            fields.emplace_back("texture", literal_record(std::move(texture_fields)));
         }
     }
     if (material.texture_format)
-        fields.emplace_back("textureFormat", number_value(*material.texture_format));
+        fields.emplace_back("textureFormat", literal_number(*material.texture_format));
     if (material.alpha_usage) {
         fields.emplace_back(
-            "alphaUsage", record({{"hasZero", boolean_value(material.alpha_usage->has_zero)},
-                                  {"hasPartial", boolean_value(material.alpha_usage->has_partial)},
-                                  {"hasOpaque", boolean_value(material.alpha_usage->has_opaque)}}));
+            "alphaUsage",
+            literal_record({{"hasZero", literal_boolean(material.alpha_usage->has_zero)},
+                            {"hasPartial", literal_boolean(material.alpha_usage->has_partial)},
+                            {"hasOpaque", literal_boolean(material.alpha_usage->has_opaque)}}));
     }
     if (material.srt) {
         const FieldCellSrt& srt = *material.srt;
         std::vector<std::pair<std::string, LiteralValue>> srt_fields{
-            {"transS", number_value(static_cast<std::uint32_t>(srt.trans_s))},
-            {"transT", number_value(static_cast<std::uint32_t>(srt.trans_t))},
-            {"scaleS", number_value(static_cast<std::uint32_t>(srt.scale_s))},
-            {"scaleT", number_value(static_cast<std::uint32_t>(srt.scale_t))},
-            {"transOne", boolean_value(srt.trans_one)},
-            {"rotOne", boolean_value(srt.rot_one)},
-            {"scaleOne", boolean_value(srt.scale_one)}};
+            {"transS", literal_number(static_cast<std::uint32_t>(srt.trans_s))},
+            {"transT", literal_number(static_cast<std::uint32_t>(srt.trans_t))},
+            {"scaleS", literal_number(static_cast<std::uint32_t>(srt.scale_s))},
+            {"scaleT", literal_number(static_cast<std::uint32_t>(srt.scale_t))},
+            {"transOne", literal_boolean(srt.trans_one)},
+            {"rotOne", literal_boolean(srt.rot_one)},
+            {"scaleOne", literal_boolean(srt.scale_one)}};
         if (srt.rot)
             srt_fields.emplace_back(
-                "rot", record({{"sin", number_value(static_cast<std::uint32_t>(srt.rot->sin))},
-                               {"cos", number_value(static_cast<std::uint32_t>(srt.rot->cos))}}));
-        fields.emplace_back("srt", record(std::move(srt_fields)));
+                "rot", literal_record(
+                           {{"sin", literal_number(static_cast<std::uint32_t>(srt.rot->sin))},
+                            {"cos", literal_number(static_cast<std::uint32_t>(srt.rot->cos))}}));
+        fields.emplace_back("srt", literal_record(std::move(srt_fields)));
     }
     if (material.texture_swap) {
         std::vector<LiteralValue> steps;
@@ -1453,25 +1501,26 @@ LiteralValue static_model_material(const FieldCellMaterial& material, bool terra
         for (const FieldCellTextureSwapStep& step : material.texture_swap->steps) {
             LiteralValue texture;
             if (const auto* path = std::get_if<std::string>(&step.texture)) {
-                texture = string_value(*path);
+                texture = literal_string(*path);
             } else {
                 const auto& reference = std::get<FieldCellTextureReference>(step.texture);
                 std::vector<std::pair<std::string, LiteralValue>> texture_fields{
-                    {"file", string_value(reference.file)},
-                    {"textureName", string_value(reference.texture_name)}};
+                    {"file", literal_string(reference.file)},
+                    {"textureName", literal_string(reference.texture_name)}};
                 if (reference.palette_name)
                     texture_fields.emplace_back("paletteName",
-                                                string_value(*reference.palette_name));
-                texture = record(std::move(texture_fields));
+                                                literal_string(*reference.palette_name));
+                texture = literal_record(std::move(texture_fields));
             }
-            steps.push_back(record({{"texture", std::move(texture)},
-                                    {"durationTicks", number_value(step.duration_ticks)}}));
+            steps.push_back(
+                literal_record({{"texture", std::move(texture)},
+                                {"durationTicks", literal_number(step.duration_ticks)}}));
         }
         fields.emplace_back("textureSwap",
-                            record({{"name", string_value(material.texture_swap->name)},
-                                    {"steps", array(std::move(steps))}}));
+                            literal_record({{"name", literal_string(material.texture_swap->name)},
+                                            {"steps", literal_array(std::move(steps))}}));
     }
-    return record(std::move(fields));
+    return literal_record(std::move(fields));
 }
 
 LiteralValue static_model_descriptor(std::string_view key, const StaticModelProjection& projection,
@@ -1484,11 +1533,11 @@ LiteralValue static_model_descriptor(std::string_view key, const StaticModelProj
     materials.reserve(projection.materials.size());
     for (const FieldCellMaterial& material : projection.materials)
         materials.push_back(static_model_material(material, terrain));
-    return record({{"schema", string_value("g4-model-v7")},
-                   {"key", string_value(std::string(key))},
-                   {"kind", string_value("static")},
-                   {"batches", array(std::move(batches))},
-                   {"materials", array(std::move(materials))}});
+    return literal_record({{"schema", literal_string(std::string(schema_ids::model_schema))},
+                           {"key", literal_string(std::string(key))},
+                           {"kind", literal_string("static")},
+                           {"batches", literal_array(std::move(batches))},
+                           {"materials", literal_array(std::move(materials))}});
 }
 
 Result<std::string> building_model_key(std::string_view area_type, std::uint32_t member_id,
@@ -1523,42 +1572,43 @@ LiteralValue compile_pattern_clip(const nitro::g3d::PatternAnimation& animation,
     tracks.reserve(animation.targets.size());
     targets.reserve(animation.targets.size());
     for (const nitro::g3d::PatternTarget& target : animation.targets) {
-        tracks.push_back(record(
-            {{"target", string_value(target.name)}, {"targetIndex", number_value(target.index)}}));
+        tracks.push_back(literal_record({{"target", literal_string(target.name)},
+                                         {"targetIndex", literal_number(target.index)}}));
         std::vector<LiteralValue> keys;
         keys.reserve(target.keys.size());
         for (const nitro::g3d::PatternKey& key : target.keys)
-            keys.push_back(record({{"frame", number_value(key.frame)},
-                                   {"texIdx", number_value(key.texture_index)},
-                                   {"plttIdx", number_value(key.palette_index)}}));
-        targets.push_back(record({{"index", number_value(target.index)},
-                                  {"name", string_value(target.name)},
-                                  {"rate", signed_number_value(target.rate)},
-                                  {"keys", array(std::move(keys))}}));
+            keys.push_back(literal_record({{"frame", literal_number(key.frame)},
+                                           {"texIdx", literal_number(key.texture_index)},
+                                           {"plttIdx", literal_number(key.palette_index)}}));
+        targets.push_back(literal_record({{"index", literal_number(target.index)},
+                                          {"name", literal_string(target.name)},
+                                          {"rate", signed_number_value(target.rate)},
+                                          {"keys", literal_array(std::move(keys))}}));
     }
     std::vector<LiteralValue> texture_names;
     texture_names.reserve(animation.texture_names.size());
     for (const std::string& name : animation.texture_names)
-        texture_names.push_back(string_value(name));
+        texture_names.push_back(literal_string(name));
     std::vector<LiteralValue> palette_names;
     palette_names.reserve(animation.palette_names.size());
     for (const std::string& name : animation.palette_names)
-        palette_names.push_back(string_value(name));
-    return record({{"id", string_value(std::string(id))},
-                   {"name", string_value(animation.name)},
-                   {"category", string_value("material")},
-                   {"kind", string_value("pattern")},
-                   {"frameCount", number_value(animation.frame_count)},
-                   {"tracks", array(std::move(tracks))},
-                   {"semanticNames", names_array(semantic_names)},
-                   {"source", record({{"type", string_value(source.type)},
-                                      {"format", string_value(source.format)},
-                                      {"archive", string_value(source.archive)},
-                                      {"memberId", number_value(source.member_id)},
-                                      {"sha1", string_value(source.sha1)}})},
-                   {"compiled", record({{"textureNames", array(std::move(texture_names))},
-                                        {"paletteNames", array(std::move(palette_names))},
-                                        {"targets", array(std::move(targets))}})}});
+        palette_names.push_back(literal_string(name));
+    return literal_record(
+        {{"id", literal_string(std::string(id))},
+         {"name", literal_string(animation.name)},
+         {"category", literal_string("material")},
+         {"kind", literal_string("pattern")},
+         {"frameCount", literal_number(animation.frame_count)},
+         {"tracks", literal_array(std::move(tracks))},
+         {"semanticNames", names_array(semantic_names)},
+         {"source", literal_record({{"type", literal_string(source.type)},
+                                    {"format", literal_string(source.format)},
+                                    {"archive", literal_string(source.archive)},
+                                    {"memberId", literal_number(source.member_id)},
+                                    {"sha1", literal_string(source.sha1)}})},
+         {"compiled", literal_record({{"textureNames", literal_array(std::move(texture_names))},
+                                      {"paletteNames", literal_array(std::move(palette_names))},
+                                      {"targets", literal_array(std::move(targets))}})}});
 }
 
 Result<DynamicModelProjection> compile_pattern_model_projection(
@@ -1566,12 +1616,13 @@ Result<DynamicModelProjection> compile_pattern_model_projection(
     const nitro::g3d::TexturePack& texture_pack, const nitro::g3d::PatternAnimation& animation,
     std::string_view clip_id, const AnimationClipSource& clip_source,
     std::string_view geometry_directory, std::string_view texture_directory,
-    std::string_view geometry_suffix, std::string_view texture_suffix) {
+    std::string_view geometry_suffix, std::string_view texture_suffix,
+    const nitro::g3d::TexturePack* selector_pack) {
     const LiteralValue clip = compile_pattern_clip(animation, clip_id, clip_source);
     const std::array<LiteralValue, 1> clips{clip};
     return compile_dynamic_model_projection(model_bytes, key, member_id, texture_pack,
                                             geometry_directory, texture_directory, geometry_suffix,
-                                            texture_suffix, clips);
+                                            texture_suffix, clips, false, selector_pack);
 }
 
 Result<LiteralValue> compile_srt_clip(const nitro::g3d::SrtAnimation& animation,
@@ -1580,8 +1631,8 @@ Result<LiteralValue> compile_srt_clip(const nitro::g3d::SrtAnimation& animation,
     const auto channel_value =
         [&animation](const nitro::g3d::SrtChannel& channel) -> Result<LiteralValue> {
         if (const auto* constant = std::get_if<std::uint32_t>(&channel))
-            return Result<LiteralValue>::success(
-                record({{"source", string_value("constant")}, {"value", number_value(*constant)}}));
+            return Result<LiteralValue>::success(literal_record(
+                {{"source", literal_string("constant")}, {"value", literal_number(*constant)}}));
         const auto& curve = std::get<nitro::g3d::SrtCurve>(channel);
         if (curve.limit != animation.frame_count)
             return Result<LiteralValue>::failure(
@@ -1590,11 +1641,12 @@ Result<LiteralValue> compile_srt_clip(const nitro::g3d::SrtAnimation& animation,
         keys.reserve(curve.keys.size());
         for (std::int64_t key : curve.keys)
             keys.push_back(LiteralValue{static_cast<double>(key)});
-        return Result<LiteralValue>::success(record({{"source", string_value("curve")},
-                                                     {"rate", number_value(curve.rate)},
-                                                     {"limit", number_value(curve.limit)},
-                                                     {"storage", string_value(curve.storage)},
-                                                     {"keys", array(std::move(keys))}}));
+        return Result<LiteralValue>::success(
+            literal_record({{"source", literal_string("curve")},
+                            {"rate", literal_number(curve.rate)},
+                            {"limit", literal_number(curve.limit)},
+                            {"storage", literal_string(curve.storage)},
+                            {"keys", literal_array(std::move(keys))}}));
     };
 
     std::vector<LiteralValue> tracks;
@@ -1602,8 +1654,8 @@ Result<LiteralValue> compile_srt_clip(const nitro::g3d::SrtAnimation& animation,
     tracks.reserve(animation.targets.size());
     targets.reserve(animation.targets.size());
     for (const nitro::g3d::SrtTarget& target : animation.targets) {
-        tracks.push_back(record(
-            {{"target", string_value(target.name)}, {"targetIndex", number_value(target.index)}}));
+        tracks.push_back(literal_record({{"target", literal_string(target.name)},
+                                         {"targetIndex", literal_number(target.index)}}));
         const std::array<const nitro::g3d::SrtChannel*, 5> channels{
             &target.trans_s, &target.trans_t, &target.rot, &target.scale_s, &target.scale_t};
         constexpr std::array<std::string_view, 5> names{"transS", "transT", "rot", "scaleS",
@@ -1616,24 +1668,25 @@ Result<LiteralValue> compile_srt_clip(const nitro::g3d::SrtAnimation& animation,
                 return Result<LiteralValue>::failure(projected.error());
             channel_fields.emplace_back(names[index], std::move(projected).value());
         }
-        targets.push_back(record({{"index", number_value(target.index)},
-                                  {"name", string_value(target.name)},
-                                  {"channels", record(std::move(channel_fields))}}));
+        targets.push_back(
+            literal_record({{"index", literal_number(target.index)},
+                            {"name", literal_string(target.name)},
+                            {"channels", literal_record(std::move(channel_fields))}}));
     }
-    return Result<LiteralValue>::success(
-        record({{"id", string_value(std::string(id))},
-                {"name", string_value(animation.name)},
-                {"category", string_value("material")},
-                {"kind", string_value("texsrt")},
-                {"frameCount", number_value(animation.frame_count)},
-                {"tracks", array(std::move(tracks))},
-                {"semanticNames", names_array(semantic_names)},
-                {"source", record({{"type", string_value(source.type)},
-                                   {"format", string_value(source.format)},
-                                   {"archive", string_value(source.archive)},
-                                   {"memberId", number_value(source.member_id)},
-                                   {"sha1", string_value(source.sha1)}})},
-                {"compiled", record({{"targets", array(std::move(targets))}})}}));
+    return Result<LiteralValue>::success(literal_record(
+        {{"id", literal_string(std::string(id))},
+         {"name", literal_string(animation.name)},
+         {"category", literal_string("material")},
+         {"kind", literal_string("texsrt")},
+         {"frameCount", literal_number(animation.frame_count)},
+         {"tracks", literal_array(std::move(tracks))},
+         {"semanticNames", names_array(semantic_names)},
+         {"source", literal_record({{"type", literal_string(source.type)},
+                                    {"format", literal_string(source.format)},
+                                    {"archive", literal_string(source.archive)},
+                                    {"memberId", literal_number(source.member_id)},
+                                    {"sha1", literal_string(source.sha1)}})},
+         {"compiled", literal_record({{"targets", literal_array(std::move(targets))}})}}));
 }
 
 Result<LiteralValue> compile_joint_clip(const nitro::g3d::JointAnimation& animation,
@@ -1645,15 +1698,17 @@ Result<LiteralValue> compile_joint_clip(const nitro::g3d::JointAnimation& animat
                                             bool rotation) -> Result<LiteralValue> {
         switch (channel.source) {
         case JointChannelSource::model:
-            return Result<LiteralValue>::success(record({{"source", string_value("model")}}));
+            return Result<LiteralValue>::success(
+                literal_record({{"source", literal_string("model")}}));
         case JointChannelSource::identity:
-            return Result<LiteralValue>::success(record({{"source", string_value("identity")}}));
+            return Result<LiteralValue>::success(
+                literal_record({{"source", literal_string("identity")}}));
         case JointChannelSource::constant: {
             std::vector<std::pair<std::string, LiteralValue>> fields{
-                {"source", string_value("constant")}, {"value", number_value(channel.value)}};
+                {"source", literal_string("constant")}, {"value", literal_number(channel.value)}};
             if (scale)
-                fields.emplace_back("inverse", number_value(channel.inverse));
-            return Result<LiteralValue>::success(record(std::move(fields)));
+                fields.emplace_back("inverse", literal_number(channel.inverse));
+            return Result<LiteralValue>::success(literal_record(std::move(fields)));
         }
         case JointChannelSource::curve: {
             if (!channel.curve || channel.curve->limit != animation.frame_count)
@@ -1670,14 +1725,14 @@ Result<LiteralValue> compile_joint_clip(const nitro::g3d::JointAnimation& animat
                 pair.reserve(key.size());
                 for (std::int64_t value : key)
                     pair.push_back(LiteralValue{static_cast<double>(value)});
-                keys.push_back(array(std::move(pair)));
+                keys.push_back(literal_array(std::move(pair)));
             }
-            return Result<LiteralValue>::success(
-                record({{"source", string_value("curve")},
-                        {"rate", number_value(channel.curve->rate)},
-                        {"limit", number_value(channel.curve->limit)},
-                        {"storage", string_value(rotation ? "fx16" : channel.curve->storage)},
-                        {"keys", array(std::move(keys))}}));
+            return Result<LiteralValue>::success(literal_record(
+                {{"source", literal_string("curve")},
+                 {"rate", literal_number(channel.curve->rate)},
+                 {"limit", literal_number(channel.curve->limit)},
+                 {"storage", literal_string(rotation ? "fx16" : channel.curve->storage)},
+                 {"keys", literal_array(std::move(keys))}}));
         }
         }
         return Result<LiteralValue>::failure(invalid("NSBCA channel source is unknown"));
@@ -1687,8 +1742,8 @@ Result<LiteralValue> compile_joint_clip(const nitro::g3d::JointAnimation& animat
     tracks.reserve(animation.targets.size());
     targets.reserve(animation.targets.size());
     for (const nitro::g3d::JointTarget& target : animation.targets) {
-        tracks.push_back(record({{"target", number_value(target.node_index)},
-                                 {"targetIndex", number_value(target.index)}}));
+        tracks.push_back(literal_record({{"target", literal_number(target.node_index)},
+                                         {"targetIndex", literal_number(target.index)}}));
         std::vector<std::pair<std::string, LiteralValue>> translation;
         std::vector<std::pair<std::string, LiteralValue>> scale;
         constexpr std::array<std::string_view, 3> axes{"x", "y", "z"};
@@ -1707,42 +1762,43 @@ Result<LiteralValue> compile_joint_clip(const nitro::g3d::JointAnimation& animat
         auto rotation = channel_value(target.rot, false, true);
         if (!rotation)
             return Result<LiteralValue>::failure(rotation.error());
-        targets.push_back(record({{"nodeIndex", number_value(target.node_index)},
-                                  {"channels", record({{"trans", record(std::move(translation))},
-                                                       {"rot", std::move(rotation).value()},
-                                                       {"scale", record(std::move(scale))}})}}));
+        targets.push_back(literal_record(
+            {{"nodeIndex", literal_number(target.node_index)},
+             {"channels", literal_record({{"trans", literal_record(std::move(translation))},
+                                          {"rot", std::move(rotation).value()},
+                                          {"scale", literal_record(std::move(scale))}})}}));
     }
     std::vector<LiteralValue> rot_data;
     rot_data.reserve(animation.rot_data.size());
     for (const auto& row : animation.rot_data)
-        rot_data.push_back(record({{"control", number_value(row.control)},
-                                   {"a", LiteralValue{static_cast<double>(row.a)}},
-                                   {"b", LiteralValue{static_cast<double>(row.b)}}}));
+        rot_data.push_back(literal_record({{"control", literal_number(row.control)},
+                                           {"a", LiteralValue{static_cast<double>(row.a)}},
+                                           {"b", LiteralValue{static_cast<double>(row.b)}}}));
     std::vector<LiteralValue> pivot_data;
     for (const auto& row : animation.pivot_data) {
         std::vector<LiteralValue> values;
         values.reserve(row.size());
         for (const std::int16_t value : row)
             values.push_back(signed_number_value(value));
-        pivot_data.push_back(array(std::move(values)));
+        pivot_data.push_back(literal_array(std::move(values)));
     }
-    return Result<LiteralValue>::success(
-        record({{"id", string_value(std::string(id))},
-                {"name", string_value(animation.name)},
-                {"category", string_value("joint")},
-                {"kind", string_value("trs")},
-                {"frameCount", number_value(animation.frame_count)},
-                {"tracks", array(std::move(tracks))},
-                {"semanticNames", names_array(semantic_names)},
-                {"source", record({{"type", string_value(source.type)},
-                                   {"format", string_value(source.format)},
-                                   {"archive", string_value(source.archive)},
-                                   {"memberId", number_value(source.member_id)},
-                                   {"sha1", string_value(source.sha1)}})},
-                {"compiled", record({{"anmFlags", number_value(animation.animation_flags)},
-                                     {"rotData", array(std::move(rot_data))},
-                                     {"pivotData", array(std::move(pivot_data))},
-                                     {"targets", array(std::move(targets))}})}}));
+    return Result<LiteralValue>::success(literal_record(
+        {{"id", literal_string(std::string(id))},
+         {"name", literal_string(animation.name)},
+         {"category", literal_string("joint")},
+         {"kind", literal_string("trs")},
+         {"frameCount", literal_number(animation.frame_count)},
+         {"tracks", literal_array(std::move(tracks))},
+         {"semanticNames", names_array(semantic_names)},
+         {"source", literal_record({{"type", literal_string(source.type)},
+                                    {"format", literal_string(source.format)},
+                                    {"archive", literal_string(source.archive)},
+                                    {"memberId", literal_number(source.member_id)},
+                                    {"sha1", literal_string(source.sha1)}})},
+         {"compiled", literal_record({{"anmFlags", literal_number(animation.animation_flags)},
+                                      {"rotData", literal_array(std::move(rot_data))},
+                                      {"pivotData", literal_array(std::move(pivot_data))},
+                                      {"targets", literal_array(std::move(targets))}})}}));
 }
 
 Result<LiteralValue> compile_material_clip(const nitro::g3d::MaterialAnimation& animation,
@@ -1755,16 +1811,16 @@ Result<LiteralValue> compile_material_clip(const nitro::g3d::MaterialAnimation& 
     targets.reserve(animation.targets.size());
     tracks.reserve(animation.targets.size());
     for (const nitro::g3d::MaterialTarget& target : animation.targets) {
-        tracks.push_back(record(
-            {{"target", string_value(target.name)}, {"targetIndex", number_value(target.index)}}));
+        tracks.push_back(literal_record({{"target", literal_string(target.name)},
+                                         {"targetIndex", literal_number(target.index)}}));
         std::vector<std::pair<std::string, LiteralValue>> channels;
         channels.reserve(names.size());
         for (std::size_t index = 0; index < names.size(); ++index) {
             const nitro::g3d::MaterialChannel& channel = target.channels[index];
             LiteralValue projected;
             if (channel.source == nitro::g3d::MaterialChannelSource::constant) {
-                projected = record(
-                    {{"source", string_value("constant")}, {"value", number_value(channel.value)}});
+                projected = literal_record({{"source", literal_string("constant")},
+                                            {"value", literal_number(channel.value)}});
             } else {
                 if (channel.value == 0)
                     return Result<LiteralValue>::failure(
@@ -1772,33 +1828,358 @@ Result<LiteralValue> compile_material_clip(const nitro::g3d::MaterialAnimation& 
                 std::vector<LiteralValue> keys;
                 keys.reserve(channel.keys.size());
                 for (std::uint16_t key : channel.keys)
-                    keys.push_back(number_value(key));
-                projected = record({{"source", string_value("curve")},
-                                    {"rate", number_value(channel.rate)},
-                                    {"limit", number_value(channel.limit)},
-                                    {"isAlpha", boolean_value(channel.alpha)},
-                                    {"keys", array(std::move(keys))}});
+                    keys.push_back(literal_number(key));
+                projected = literal_record({{"source", literal_string("curve")},
+                                            {"rate", literal_number(channel.rate)},
+                                            {"limit", literal_number(channel.limit)},
+                                            {"isAlpha", literal_boolean(channel.alpha)},
+                                            {"keys", literal_array(std::move(keys))}});
             }
             channels.emplace_back(names[index], std::move(projected));
         }
-        targets.push_back(record({{"index", number_value(target.index)},
-                                  {"name", string_value(target.name)},
-                                  {"channels", record(std::move(channels))}}));
+        targets.push_back(literal_record({{"index", literal_number(target.index)},
+                                          {"name", literal_string(target.name)},
+                                          {"channels", literal_record(std::move(channels))}}));
     }
-    return Result<LiteralValue>::success(
-        record({{"id", string_value(std::string(id))},
-                {"name", string_value(animation.name)},
-                {"category", string_value("material")},
-                {"kind", string_value("color")},
-                {"frameCount", number_value(animation.frame_count)},
-                {"tracks", array(std::move(tracks))},
-                {"semanticNames", names_array(semantic_names)},
-                {"source", record({{"type", string_value(source.type)},
-                                   {"format", string_value(source.format)},
-                                   {"archive", string_value(source.archive)},
-                                   {"memberId", number_value(source.member_id)},
-                                   {"sha1", string_value(source.sha1)}})},
-                {"compiled", record({{"targets", array(std::move(targets))}})}}));
+    return Result<LiteralValue>::success(literal_record(
+        {{"id", literal_string(std::string(id))},
+         {"name", literal_string(animation.name)},
+         {"category", literal_string("material")},
+         {"kind", literal_string("color")},
+         {"frameCount", literal_number(animation.frame_count)},
+         {"tracks", literal_array(std::move(tracks))},
+         {"semanticNames", names_array(semantic_names)},
+         {"source", literal_record({{"type", literal_string(source.type)},
+                                    {"format", literal_string(source.format)},
+                                    {"archive", literal_string(source.archive)},
+                                    {"memberId", literal_number(source.member_id)},
+                                    {"sha1", literal_string(source.sha1)}})},
+         {"compiled", literal_record({{"targets", literal_array(std::move(targets))}})}}));
+}
+
+// Project-owned bank encoders (moved from the Nitro layer):
+// texture banks and static-model GX banks are portemon formats,
+// not Nintendo formats.
+Result<nitro::g3d::EncodedTextureBank>
+encode_texture_bank(std::string_view texture_name, std::optional<std::string_view> palette_name,
+                    const nitro::g3d::DecodedTexture& texture) {
+    using namespace nitro::g3d;
+    if (texture_name.empty() || texture_name.size() > 0xffffU ||
+        texture_name.find('\0') != std::string_view::npos ||
+        (palette_name && (palette_name->empty() || palette_name->size() > 0xffffU ||
+                          palette_name->find('\0') != std::string_view::npos)) ||
+        texture.width == 0 || texture.height == 0 ||
+        texture.rgba.size() != static_cast<std::size_t>(texture.width) * texture.height * 4U)
+        return Result<EncodedTextureBank>::failure(
+            Error{ErrorCode::invalid_input, "NATIVE_TEXTURE_BANK_BAD_FIELD"});
+    const auto u16 = [](std::string& out, std::uint16_t value) {
+        out.push_back(static_cast<char>(value & 0xffU));
+        out.push_back(static_cast<char>(value >> 8U));
+    };
+    const auto u32 = [](std::string& out, std::uint32_t value) {
+        for (std::size_t index = 0; index < 4; ++index)
+            out.push_back(static_cast<char>((value >> (index * 8U)) & 0xffU));
+    };
+    const std::size_t pixels = static_cast<std::size_t>(texture.width) * texture.height;
+    std::unordered_map<std::uint32_t, std::uint8_t> palette_indices;
+    std::vector<std::array<std::byte, 4>> palette;
+    std::vector<std::byte> indices(pixels);
+    bool indexed = true;
+    for (std::size_t pixel = 0; pixel < pixels; ++pixel) {
+        const std::size_t offset = pixel * 4U;
+        const std::uint32_t word =
+            std::to_integer<std::uint8_t>(texture.rgba[offset]) |
+            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(texture.rgba[offset + 1U]))
+             << 8U) |
+            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(texture.rgba[offset + 2U]))
+             << 16U) |
+            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(texture.rgba[offset + 3U]))
+             << 24U);
+        auto found = palette_indices.find(word);
+        if (found == palette_indices.end()) {
+            if (palette.size() == 256U) {
+                indexed = false;
+                break;
+            }
+            const auto index = static_cast<std::uint8_t>(palette.size());
+            palette_indices.emplace(word, index);
+            palette.push_back({texture.rgba[offset], texture.rgba[offset + 1U],
+                               texture.rgba[offset + 2U], texture.rgba[offset + 3U]});
+            found = palette_indices.find(word);
+        }
+        indices[pixel] = static_cast<std::byte>(found->second);
+    }
+    std::string raster{"G4IM", 4};
+    u16(raster, 1);
+    u16(raster, indexed ? 1 : 2);
+    u32(raster, texture.width);
+    u32(raster, texture.height);
+    u32(raster, indexed ? static_cast<std::uint32_t>(palette.size()) : 0U);
+    const std::uint32_t payload_size =
+        indexed ? static_cast<std::uint32_t>(palette.size() * 4U + pixels)
+                : static_cast<std::uint32_t>(pixels * 4U);
+    u32(raster, payload_size);
+    if (indexed) {
+        for (const auto& color : palette)
+            for (const std::byte channel : color)
+                raster.push_back(static_cast<char>(std::to_integer<std::uint8_t>(channel)));
+        for (const std::byte index : indices)
+            raster.push_back(static_cast<char>(std::to_integer<std::uint8_t>(index)));
+    } else {
+        for (const std::byte channel : texture.rgba)
+            raster.push_back(static_cast<char>(std::to_integer<std::uint8_t>(channel)));
+    }
+    std::string bytes{"G4TX", 4};
+    u16(bytes, 2);
+    u16(bytes, 0);
+    u16(bytes, static_cast<std::uint16_t>(texture_name.size()));
+    u16(bytes, static_cast<std::uint16_t>(palette_name ? palette_name->size() : 0));
+    u32(bytes, static_cast<std::uint32_t>(raster.size()));
+    bytes.append(texture_name);
+    if (palette_name)
+        bytes.append(*palette_name);
+    bytes.append(raster);
+    std::string identity{"texdec-v4"};
+    identity.append(bytes);
+    const auto identity_bytes = std::as_bytes(std::span(identity.data(), identity.size()));
+    return Result<EncodedTextureBank>::success(
+        EncodedTextureBank{std::move(bytes), codec::sha1_hex(identity_bytes)});
+}
+
+Result<std::vector<std::byte>>
+compile_static_model_bank(std::span<const nitro::g3d::ShapeReference> shapes,
+                          std::span<const nitro::g3d::EvaluatedDraw> draws,
+                          std::span<const nitro::g3d::MaterialRecord> materials,
+                          std::span<const std::optional<nitro::g3d::DecodedTexture>> textures,
+                          bool conform_terrain) {
+    using namespace nitro::g3d;
+    struct BankDraw final {
+        std::vector<std::byte> vertices;
+        std::vector<std::byte> indices;
+        std::uint32_t vertex_count;
+        std::uint32_t index_count;
+        std::uint32_t index_width;
+        std::array<double, 9> bounds;
+        std::size_t vertex_offset;
+        std::size_t index_offset;
+    };
+    const auto fail = [](std::string code) {
+        return Result<std::vector<std::byte>>::failure(
+            Error{ErrorCode::invalid_input, std::move(code)});
+    };
+    const auto append_u16 = [](std::vector<std::byte>& output, std::uint16_t value) {
+        output.push_back(static_cast<std::byte>(value & 0xffU));
+        output.push_back(static_cast<std::byte>(value >> 8U));
+    };
+    const auto append_u32 = [](std::vector<std::byte>& output, std::uint32_t value) {
+        for (std::size_t index = 0; index < 4; ++index)
+            output.push_back(static_cast<std::byte>((value >> (index * 8U)) & 0xffU));
+    };
+    const auto append_u64 = [](std::vector<std::byte>& output, std::uint64_t value) {
+        for (std::size_t index = 0; index < 8; ++index)
+            output.push_back(static_cast<std::byte>((value >> (index * 8U)) & 0xffU));
+    };
+    const auto align4 = [](std::size_t value) { return (value + 3U) & ~std::size_t{3}; };
+    const auto rgb5 = [](std::uint16_t value) {
+        return static_cast<std::uint8_t>((static_cast<unsigned>(value) * 255U + 15U) / 31U);
+    };
+    struct ColorState final {
+        std::array<std::uint8_t, 4> color;
+        std::uint8_t source;
+    };
+    struct TransformedDraw final {
+        nitro::gx::Geometry geometry;
+        bool terrain_eligible;
+    };
+    std::optional<ColorState> carried_color;
+    std::vector<BankDraw> bank_draws;
+    bank_draws.reserve(draws.size());
+    std::vector<TransformedDraw> transformed_draws;
+    transformed_draws.reserve(draws.size());
+    for (const EvaluatedDraw& draw : draws) {
+        const auto shape =
+            std::find_if(shapes.begin(), shapes.end(), [&](const ShapeReference& candidate) {
+                return candidate.index == draw.shape_index;
+            });
+        if (shape == shapes.end())
+            return fail("NATIVE_GX_DRAW_SHAPE_NOT_FOUND");
+        const auto material =
+            std::find_if(materials.begin(), materials.end(), [&](const MaterialRecord& candidate) {
+                return candidate.index == draw.material_index;
+            });
+        if (material == materials.end())
+            return fail("NATIVE_GX_DRAW_MATERIAL_NOT_FOUND");
+        if (draw.material_reapplied) {
+            const std::uint16_t diffuse =
+                static_cast<std::uint16_t>(material->diffuse_ambient_raw & 0x7fffU);
+            if ((material->diffuse_ambient_raw & 0x8000U) != 0)
+                carried_color = ColorState{{rgb5(diffuse & 31U), rgb5((diffuse >> 5U) & 31U),
+                                            rgb5((diffuse >> 10U) & 31U), 255},
+                                           2};
+            else
+                carried_color.reset();
+        }
+        if (draw.material_index >= textures.size())
+            return fail("NATIVE_GX_TEXTURE_MATERIAL_INDEX_OUT_OF_RANGE");
+        const DecodedTexture* texture =
+            textures[draw.material_index] ? &*textures[draw.material_index] : nullptr;
+        if (texture && (texture->width == 0 || texture->height == 0))
+            return fail("NATIVE_GX_TEXTURE_DIMENSIONS_INVALID");
+        const std::size_t vertex_count = shape->geometry.vertices.size();
+        const std::size_t index_count = shape->geometry.indices.size();
+        if (vertex_count == 0 || index_count == 0 || index_count % 3U != 0 ||
+            vertex_count > std::numeric_limits<std::uint32_t>::max() ||
+            index_count > std::numeric_limits<std::uint32_t>::max())
+            return fail("NATIVE_GX_DRAW_GEOMETRY_INVALID");
+        nitro::gx::Geometry geometry;
+        geometry.vertices.reserve(vertex_count);
+        geometry.indices.assign(shape->geometry.indices.begin(), shape->geometry.indices.end());
+        for (const nitro::gx::Vertex& source_vertex : shape->geometry.vertices) {
+            ColorState state{source_vertex.color, source_vertex.color_source};
+            if (source_vertex.color_source_explicit)
+                carried_color = state;
+            else if (carried_color)
+                state = *carried_color;
+            else
+                return fail("NATIVE_GX_VERTEX_COLOR_SOURCE_UNRESOLVED");
+            const float x = (draw.matrix[0] * source_vertex.position[0] +
+                             draw.matrix[4] * source_vertex.position[1] +
+                             draw.matrix[8] * source_vertex.position[2] + draw.matrix[12]) /
+                            16.0F;
+            const float y = (draw.matrix[1] * source_vertex.position[0] +
+                             draw.matrix[5] * source_vertex.position[1] +
+                             draw.matrix[9] * source_vertex.position[2] + draw.matrix[13]) /
+                            16.0F;
+            const float z = (draw.matrix[2] * source_vertex.position[0] +
+                             draw.matrix[6] * source_vertex.position[1] +
+                             draw.matrix[10] * source_vertex.position[2] + draw.matrix[14]) /
+                            16.0F;
+            float nx = draw.matrix[0] * source_vertex.normal[0] +
+                       draw.matrix[4] * source_vertex.normal[1] +
+                       draw.matrix[8] * source_vertex.normal[2];
+            float ny = draw.matrix[1] * source_vertex.normal[0] +
+                       draw.matrix[5] * source_vertex.normal[1] +
+                       draw.matrix[9] * source_vertex.normal[2];
+            float nz = draw.matrix[2] * source_vertex.normal[0] +
+                       draw.matrix[6] * source_vertex.normal[1] +
+                       draw.matrix[10] * source_vertex.normal[2];
+            const float normal_length = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (normal_length > 0.0F) {
+                nx /= normal_length;
+                ny /= normal_length;
+                nz /= normal_length;
+            }
+            const float u = source_vertex.texture_coordinate[0] / (texture ? texture->width : 1.0F);
+            const float v =
+                source_vertex.texture_coordinate[1] / (texture ? texture->height : 1.0F);
+            geometry.vertices.push_back(nitro::gx::Vertex{
+                {x, y, z}, {u, v}, {nx, ny, nz}, state.color, state.source, true});
+        }
+        for (const std::uint32_t index : geometry.indices) {
+            if (index >= vertex_count)
+                return fail("NATIVE_GX_INDEX_OUT_OF_RANGE");
+        }
+        const std::uint32_t polygon_attr =
+            material->polygon_attribute_raw & material->polygon_attribute_mask;
+        const bool terrain_eligible = conform_terrain && ((polygon_attr >> 6U) & 3U) != 0U &&
+                                      ((polygon_attr >> 16U) & 31U) != 0U;
+        transformed_draws.push_back(TransformedDraw{std::move(geometry), terrain_eligible});
+    }
+    if (conform_terrain) {
+        std::vector<nitro::gx::Geometry*> eligible;
+        for (TransformedDraw& draw : transformed_draws)
+            if (draw.terrain_eligible)
+                eligible.push_back(&draw.geometry);
+        if (eligible.size() > 1) {
+            auto conformed =
+                ::portemon::runtime::producer::map::conform_terrain_boundaries(eligible);
+            if (!conformed)
+                return fail(conformed.error().context);
+        }
+    }
+    for (const TransformedDraw& draw : transformed_draws) {
+        const nitro::gx::Geometry& geometry = draw.geometry;
+        const std::size_t vertex_count = geometry.vertices.size();
+        BankDraw packed{
+            {},
+            {},
+            static_cast<std::uint32_t>(vertex_count),
+            static_cast<std::uint32_t>(geometry.indices.size()),
+            vertex_count <= 65535U ? 2U : 4U,
+            {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 0,
+             0, 0},
+            0,
+            0};
+        packed.vertices.reserve(vertex_count * 13U * 4U);
+        for (const nitro::gx::Vertex& vertex : geometry.vertices) {
+            const auto emit_float = [&packed, &append_u32](float value) {
+                append_u32(packed.vertices, std::bit_cast<std::uint32_t>(value));
+            };
+            for (const float value :
+                 {vertex.position[0], vertex.position[1], vertex.position[2],
+                  vertex.texture_coordinate[0], vertex.texture_coordinate[1], vertex.normal[0],
+                  vertex.normal[1], vertex.normal[2], static_cast<float>(vertex.color[0]) / 255.0F,
+                  static_cast<float>(vertex.color[1]) / 255.0F,
+                  static_cast<float>(vertex.color[2]) / 255.0F,
+                  static_cast<float>(vertex.color[3]) / 255.0F,
+                  static_cast<float>(vertex.color_source)})
+                emit_float(value);
+            packed.bounds[0] = std::min(packed.bounds[0], static_cast<double>(vertex.position[0]));
+            packed.bounds[1] = std::max(packed.bounds[1], static_cast<double>(vertex.position[0]));
+            packed.bounds[2] = std::min(packed.bounds[2], static_cast<double>(vertex.position[1]));
+            packed.bounds[3] = std::max(packed.bounds[3], static_cast<double>(vertex.position[1]));
+            packed.bounds[4] = std::min(packed.bounds[4], static_cast<double>(vertex.position[2]));
+            packed.bounds[5] = std::max(packed.bounds[5], static_cast<double>(vertex.position[2]));
+        }
+        for (const std::uint32_t index : geometry.indices) {
+            if (index >= vertex_count)
+                return fail("NATIVE_GX_INDEX_OUT_OF_RANGE");
+            if (packed.index_width == 2U)
+                append_u16(packed.indices, static_cast<std::uint16_t>(index));
+            else
+                append_u32(packed.indices, index);
+        }
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            packed.bounds[6U + axis] =
+                (packed.bounds[axis * 2U] + packed.bounds[axis * 2U + 1U]) / 2.0;
+        bank_draws.push_back(std::move(packed));
+    }
+    std::size_t cursor = align4(16U + bank_draws.size() * 92U);
+    for (BankDraw& draw : bank_draws) {
+        draw.vertex_offset = cursor;
+        cursor = align4(cursor + draw.vertices.size());
+        draw.index_offset = cursor;
+        cursor = align4(cursor + draw.indices.size());
+    }
+    if (cursor > std::numeric_limits<std::uint32_t>::max())
+        return fail("NATIVE_GX_BANK_TOO_LARGE");
+    std::vector<std::byte> output;
+    output.reserve(cursor);
+    output.insert(output.end(), {std::byte{'G'}, std::byte{'4'}, std::byte{'G'}, std::byte{'X'}});
+    append_u16(output, 3);
+    append_u16(output, 0);
+    append_u32(output, static_cast<std::uint32_t>(cursor));
+    append_u32(output, static_cast<std::uint32_t>(bank_draws.size()));
+    for (const BankDraw& draw : bank_draws) {
+        append_u32(output, draw.vertex_count);
+        append_u32(output, draw.index_count);
+        append_u32(output, draw.index_width);
+        append_u32(output, static_cast<std::uint32_t>(draw.vertex_offset));
+        append_u32(output, static_cast<std::uint32_t>(draw.index_offset));
+        for (const double bound : draw.bounds)
+            append_u64(output, std::bit_cast<std::uint64_t>(bound));
+    }
+    output.resize(align4(output.size()));
+    for (const BankDraw& draw : bank_draws) {
+        output.insert(output.end(), draw.vertices.begin(), draw.vertices.end());
+        output.resize(align4(output.size()));
+        output.insert(output.end(), draw.indices.begin(), draw.indices.end());
+        output.resize(align4(output.size()));
+    }
+    assert(output.size() == cursor);
+    return Result<std::vector<std::byte>>::success(std::move(output));
 }
 
 } // namespace portemon::runtime::producer::model

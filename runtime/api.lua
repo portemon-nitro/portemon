@@ -43,15 +43,16 @@
 
 ---@class PortemonRuntimeJobRef
 ---@field family string
----@field selector string
+---@field selector table<string, string|number|boolean|table>
 
 ---@class PortemonRuntimeRestore
 ---@field omit PortemonRuntimeJobRef[]
 
 ---@class PortemonRuntimeRequestJob
 ---@field family string
----@field selector string
+---@field selector table<string, string|number|boolean|table>
 ---@field depends PortemonRuntimeJobRef[]
+---@field finalize table|nil
 
 ---@class PortemonRuntimeRequestPlan
 ---@field roots PortemonRuntimeJobRef[]
@@ -116,7 +117,6 @@ local sourceTicket = {}
 ---@return PortemonRuntimeSourceStatus status
 function sourceTicket:status() end
 
----@return boolean cancelled
 function sourceTicket:cancel() end
 
 ---@param paths table<string, unknown> managed stage paths

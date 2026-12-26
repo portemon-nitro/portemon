@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <set>
 #include <string_view>
 #include <utility>
 
@@ -59,26 +58,28 @@ Result<LiteralValue> decode_plain(const InputValue& value, std::size_t depth) {
             invalid("asset contract definition table is malformed"));
     auto owner = std::make_shared<LiteralValue::Table>();
     owner->entries.reserve(input.values.size());
-    std::set<std::variant<std::string, std::int64_t>> keys;
     for (std::size_t index = 0; index < input.keys.size(); ++index) {
-        LiteralKey key{input.keys[index]};
-        if (!keys.insert(key.value).second)
-            return Result<LiteralValue>::failure(
-                invalid("asset contract definitions contain duplicate keys"));
         auto item = decode_plain(input.values[index], depth + 1);
         if (!item)
             return item;
-        owner->entries.push_back(LiteralEntry{std::move(key), std::move(item).value()});
+        owner->entries.push_back(
+            LiteralEntry{LiteralKey{input.keys[index]}, std::move(item).value()});
     }
     std::sort(owner->entries.begin(), owner->entries.end(),
               [](const auto& left, const auto& right) { return left.key.value < right.key.value; });
+    // After the sort, duplicate keys are adjacent.
+    if (std::adjacent_find(owner->entries.begin(), owner->entries.end(),
+                           [](const LiteralEntry& left, const LiteralEntry& right) {
+                               return left.key.value == right.key.value;
+                           }) != owner->entries.end())
+        return Result<LiteralValue>::failure(
+            invalid("asset contract definitions contain duplicate keys"));
     return Result<LiteralValue>::success(LiteralValue{LiteralValue::TableOwner(std::move(owner))});
 }
 } // namespace
 
-// Kept as the plain decoder under the existing name until the
-// operation decoder's owner switches its call site; the tagged
-// format is deleted, so both names accept plain tables only.
+// Plain-table admission under the public name; tagged wrappers are
+// not accepted.
 Result<LiteralValue> decode_plain_literal(const InputValue& value) {
     return decode_plain(value, 0);
 }

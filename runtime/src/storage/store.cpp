@@ -138,17 +138,8 @@ GenerationStore::prepare_commit(producer::PreparedArtifact artifact,
 
         if (basis_frozen) {
             prepared.replacement_ = std::make_shared<State>(*prepared.basis_);
-            ++clone_count_;
-            while (!prepared.entries_.empty()) {
-                auto node = prepared.entries_.extract(prepared.entries_.begin());
-                const auto inserted = prepared.replacement_->entries.insert(std::move(node));
-                assert(inserted.inserted);
-            }
-            while (!prepared.facts_.empty()) {
-                auto node = prepared.facts_.extract(prepared.facts_.begin());
-                const auto inserted = prepared.replacement_->facts.insert(std::move(node));
-                assert(inserted.inserted);
-            }
+            prepared.replacement_->entries.merge(prepared.entries_);
+            prepared.replacement_->facts.merge(prepared.facts_);
             ++prepared.replacement_->revision;
         }
 
@@ -163,42 +154,29 @@ GenerationStore::prepare_commit(producer::PreparedArtifact artifact,
     return Result<PreparedCommit>::success(std::move(prepared));
 }
 
-Result<std::monostate> GenerationStore::rebase_commit(PreparedCommit& prepared) const {
-    if (prepared.replacement_ != nullptr)
-        return Result<std::monostate>::success();
-    prepared.replacement_ = std::make_shared<State>(*prepared.basis_);
-    ++clone_count_;
-    while (!prepared.entries_.empty()) {
-        auto node = prepared.entries_.extract(prepared.entries_.begin());
-        const auto inserted = prepared.replacement_->entries.insert(std::move(node));
-        assert(inserted.inserted);
-    }
-    while (!prepared.facts_.empty()) {
-        auto node = prepared.facts_.extract(prepared.facts_.begin());
-        const auto inserted = prepared.replacement_->facts.insert(std::move(node));
-        assert(inserted.inserted);
-    }
-    ++prepared.replacement_->revision;
-    return Result<std::monostate>::success();
-}
-
 bool GenerationStore::publish_commit(PreparedCommit&& prepared) noexcept {
-    if (state_ != prepared.basis_ || state_frozen_ != prepared.basis_frozen_)
+    if (state_ != prepared.basis_)
         return false;
     if (prepared.replacement_ != nullptr) {
+        if (state_frozen_ != prepared.basis_frozen_)
+            return false;
         state_ = std::move(prepared.replacement_);
+    } else if (state_frozen_) {
+        // The basis froze after preparation: clone it (this race is
+        // the only publish-time clone) and apply the staged change
+        // to the clone so the frozen cut stays untouched.
+        try {
+            auto replacement = std::make_shared<State>(*state_);
+            replacement->entries.merge(prepared.entries_);
+            replacement->facts.merge(prepared.facts_);
+            ++replacement->revision;
+            state_ = std::move(replacement);
+        } catch (const std::bad_alloc&) {
+            allocation_fatal();
+        }
     } else {
-        assert(!state_frozen_);
-        while (!prepared.entries_.empty()) {
-            auto node = prepared.entries_.extract(prepared.entries_.begin());
-            const auto inserted = state_->entries.insert(std::move(node));
-            assert(inserted.inserted);
-        }
-        while (!prepared.facts_.empty()) {
-            auto node = prepared.facts_.extract(prepared.facts_.begin());
-            const auto inserted = state_->facts.insert(std::move(node));
-            assert(inserted.inserted);
-        }
+        state_->entries.merge(prepared.entries_);
+        state_->facts.merge(prepared.facts_);
         ++state_->revision;
     }
     state_frozen_ = false;
@@ -226,14 +204,14 @@ Result<CommitResult> GenerationStore::commit(producer::PreparedArtifact artifact
 }
 
 Result<bool> GenerationStore::omit(const std::vector<producer::JobRef>& jobs) {
-    auto target = std::make_shared<State>(*state_);
     std::set<producer::JobRef> omitted;
     for (const producer::JobRef& job : jobs) {
-        if (target->facts.contains(job))
+        if (state_->facts.contains(job))
             omitted.insert(job);
     }
     if (omitted.empty())
         return Result<bool>::success(false);
+    auto target = std::make_shared<State>(*state_);
     bool advanced = true;
     while (advanced) {
         advanced = false;
@@ -366,16 +344,17 @@ std::vector<std::string> StoreHandle::get_directory_items(const std::string& pat
         prefix.pop_back();
     if (!prefix.empty())
         prefix.push_back('/');
+    // Entries are sorted, so directory children are contiguous and
+    // already ordered: keep each first component once, in order.
     std::vector<std::string> items;
     for (const std::string& entry : GenerationStore::paths(*state, path)) {
         const std::string_view remainder(entry.data() + prefix.size(),
                                          entry.size() - prefix.size());
         const std::size_t slash = remainder.find('/');
         const std::string child(remainder.substr(0, slash));
-        if (std::find(items.begin(), items.end(), child) == items.end())
+        if (items.empty() || items.back() != child)
             items.push_back(child);
     }
-    std::sort(items.begin(), items.end());
     return items;
 }
 

@@ -141,7 +141,7 @@ function T.state_filters_other_game_saves_and_keeps_unattributable_recovery_card
   local back = assert(layout.global.actions["game-selection"], "the return action needs reachable geometry")
   Assert.equal(newGame.y, back.y, "global actions share one footer row at the compact height")
   Assert.equal(newGame.height, back.height, "global actions share one footer height")
-  Assert.equal(back.width, back.height, "Return is an icon-sized square")
+  Assert.equal(back.width, 48, "Return is wide enough for its glyph at the compact height")
   Assert.isTrue(back.x + back.width <= newGame.x, "Return sits left of New Game")
   Assert.isTrue(newGame.width > back.width, "New Game consumes the rest of the footer row")
   Assert.isTrue(
@@ -2831,7 +2831,7 @@ function T.successive_accepted_inputs_cue_again_and_dispose_releases_borrowed_au
   Assert.equal(#results, 2, "a disposed menu sends no further result")
 end
 
-function T.return_action_is_a_square_footer_button_left_of_new_game()
+function T.return_action_is_a_wide_footer_button_left_of_new_game()
   local cases = {
     { width = 320, height = 180 },
     { width = 256, height = 192 },
@@ -2856,7 +2856,7 @@ function T.return_action_is_a_square_footer_button_left_of_new_game()
     local label = case.width .. "x" .. case.height
     Assert.equal(newGame.y, back.y, "footer actions share a row at " .. label)
     Assert.equal(newGame.height, back.height, "footer actions share a height at " .. label)
-    Assert.equal(back.width, back.height, "Return is a square at " .. label)
+    Assert.equal(back.width, 48, "Return is 48 wide at " .. label)
     Assert.isTrue(back.x + back.width <= newGame.x, "Return sits left of New Game at " .. label)
     Assert.isTrue(newGame.width > back.width, "New Game consumes the remaining row at " .. label)
     Assert.isTrue(
@@ -3013,116 +3013,85 @@ function T.saves_are_ordered_by_modification_time_with_a_stable_undated_tail()
   Assert.equal(afterDelete.focusedId, "save-00000006", "deletion must focus the adjacent remaining card")
 end
 
-function T.return_icon_is_acquired_on_first_draw_and_released_once()
+function T.return_action_paints_the_flipped_pokegear_glyph_on_the_standard_card()
   local calls = {}
-  local graphics = FakeGraphics.new({ imageSizes = { { RETURN_ICON_SIZE, RETURN_ICON_SIZE } } })
+  local graphics = FakeGraphics.new()
   local renderer = MainMenuRenderer.new({
     text = recordingText(calls),
     graphics = graphics,
     versionId = "heartgold",
   })
-  Assert.equal(#graphics.images, 0, "menu construction must not acquire a GPU icon")
   local menu = state({ saveStore = {
     listMetadata = function()
       return {}
     end,
   } })
+
+  local function hasRect(firstRecord, x, y, width, height, color)
+    for index = firstRecord, #graphics.rectangles do
+      local rect = graphics.rectangles[index]
+      if
+        rect.mode == "fill"
+        and rect.x == x
+        and rect.y == y
+        and rect.w == width
+        and rect.h == height
+        and (color == nil or (rect.color[1] == color[1] and rect.color[2] == color[2] and rect.color[3] == color[3]))
+      then
+        return true
+      end
+    end
+    return false
+  end
+
+  local function hasRimIn(firstRecord, back)
+    for index = firstRecord, #graphics.rectangles do
+      local rect = graphics.rectangles[index]
+      if
+        rect.color[1] == 1
+        and math.abs(rect.color[2] - 58 / 255) < 0.01
+        and rect.x >= back.x
+        and rect.x < back.x + back.width
+        and rect.y >= back.y
+        and rect.y < back.y + back.height
+      then
+        return true
+      end
+    end
+    return false
+  end
+
   local current = menu:view()
   local back = assert(current.layout.global.actions["game-selection"])
-
+  Assert.equal(back.width, 48, "Return sits in the wide footer slot")
+  -- The flipped pokegear glyph is native 24x16, centered in the slot.
+  local ix = back.x + math.floor((back.width - 24) / 2)
+  local iy = back.y + math.floor((back.height - 16) / 2)
+  local black = { 0, 0, 0 }
   renderer:draw(current, current.presentation)
-  Assert.equal(#graphics.images, 1, "the icon is acquired lazily on the first actual draw")
-  local icon = assert(graphics.images[1])
-  Assert.deepEqual(
-    { icon:getDimensions() },
-    { RETURN_ICON_SIZE, RETURN_ICON_SIZE },
-    "the icon is a native 20x20 raster"
-  )
-  Assert.equal(#icon.filters, 1, "the icon sets one filter pair")
-  Assert.equal(icon.filters[1].min, "nearest", "the icon uses nearest minification")
-  Assert.equal(icon.filters[1].mag, "nearest", "the icon uses nearest magnification")
-  local iconDraw
-  for _, record in ipairs(graphics.draws) do
-    if record.image == icon then
-      iconDraw = record
-    end
-  end
-  iconDraw = assert(iconDraw, "the acquired icon must be drawn inside Return")
-  local drawX = iconDraw.x - (iconDraw.ox or 0) * (iconDraw.sx or 1)
-  local drawY = iconDraw.y - (iconDraw.oy or 0) * (iconDraw.sy or 1)
-  Assert.near(drawX, back.x + math.floor((back.width - RETURN_ICON_SIZE) / 2), 1, "the icon is centered in the square")
-  Assert.near(drawY, back.y + math.floor((back.height - RETURN_ICON_SIZE) / 2), 1, "the icon is centered in the square")
+  Assert.equal(#graphics.images, 0, "the back glyph is drawn chrome, never an acquired raster")
+  Assert.isTrue(hasRect(1, ix + 2, iy, 2, 3, black), "a tail bar sits at the corrected top-left")
+  Assert.isTrue(hasRect(1, ix + 21, iy + 3, 3, 10, black), "the vertical shaft sits on the right")
+  Assert.isTrue(hasRect(1, ix, iy + 14, 24, 1, black), "the bottom bar reaches the arrowhead tip")
+  Assert.isFalse(hasRimIn(1, back), "the unfocused Return card carries no selected rim")
+
+  menu:keypressed("left")
+  local focusedView = menu:view()
+  Assert.equal(focusedView.focus.actionId, "game-selection", "Left from New Game enters Return")
+  local focusedFrom = #graphics.rectangles + 1
+  renderer:draw(focusedView, focusedView.presentation)
+  Assert.isTrue(hasRimIn(focusedFrom, back), "the focused Return card paints the standard selected rim")
+  Assert.isTrue(hasRect(focusedFrom, ix + 21, iy + 3, 3, 10, black), "the glyph stays painted while focused")
+
   for _, call in ipairs(calls) do
     Assert.isFalse(
       call.text == "BACK TO GAME" or call.text == "SELECTION",
       "Return must be icon-only without its superseded label"
     )
   end
-  local seenNewGame = false
-  for _, call in ipairs(calls) do
-    if call.text == "NEW GAME" then
-      seenNewGame = true
-    end
-  end
-  Assert.isTrue(seenNewGame, "New Game keeps its generated-font label")
-
-  local drawsBefore = #graphics.draws
-  renderer:draw(current, current.presentation)
-  Assert.equal(#graphics.images, 1, "subsequent draws reuse the cached icon")
-  Assert.equal(#graphics.draws - drawsBefore, 1, "each draw reuses the single cached icon once")
 
   renderer:dispose()
   renderer:dispose()
-  Assert.equal(icon.releaseCount, 1, "dispose releases the owned icon exactly once")
-end
-
-function T.failed_icon_acquisition_has_no_cached_image()
-  local graphics = FakeGraphics.new({ imageSizes = { { RETURN_ICON_SIZE, RETURN_ICON_SIZE } }, failOnImageCall = 1 })
-  local renderer = MainMenuRenderer.new({
-    text = recordingText({}),
-    graphics = graphics,
-    versionId = "heartgold",
-  })
-  local menu = state({ saveStore = {
-    listMetadata = function()
-      return {}
-    end,
-  } })
-  local current = menu:view()
-  local ok, err = pcall(function()
-    renderer:draw(current, current.presentation)
-  end)
-  Assert.isFalse(ok, "a failed icon acquisition must propagate")
-  Assert.isTrue(
-    tostring(err):find("sign-out-left.png", 1, true) ~= nil,
-    "the acquisition diagnostic names the required icon"
-  )
-  Assert.equal(#graphics.images, 0, "a failed image must not be cached")
-  renderer:dispose()
-end
-
-function T.a_wrong_size_icon_is_released_and_not_cached()
-  local graphics = FakeGraphics.new({ imageSizes = { { 16, 16 } } })
-  local renderer = MainMenuRenderer.new({
-    text = recordingText({}),
-    graphics = graphics,
-    versionId = "heartgold",
-  })
-  local menu = state({ saveStore = {
-    listMetadata = function()
-      return {}
-    end,
-  } })
-  local current = menu:view()
-  local ok, err = pcall(function()
-    renderer:draw(current, current.presentation)
-  end)
-  Assert.isFalse(ok, "a wrongly sized icon must fail at paint")
-  Assert.isTrue(tostring(err):find("sign-out-left.png", 1, true) ~= nil, "the size diagnostic names the required icon")
-  Assert.equal(#graphics.images, 1, "the rejected icon was acquired once")
-  Assert.equal(graphics.images[1].releaseCount, 1, "the rejected icon must be released before the error")
-  renderer:dispose()
-  Assert.equal(graphics.images[1].releaseCount, 1, "the rejected icon must not be released again")
 end
 
 function T.state_publishes_the_pokewalker_global_action_only_when_reachable()

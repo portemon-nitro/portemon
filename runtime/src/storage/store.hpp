@@ -153,7 +153,10 @@ class GenerationStore final {
     [[nodiscard]] Result<PreparedCommit> prepare_commit(producer::PreparedArtifact artifact,
                                                         const std::shared_ptr<const State>& basis,
                                                         bool basis_frozen) const;
-    [[nodiscard]] Result<std::monostate> rebase_commit(PreparedCommit& prepared) const;
+    // Publishes a prepared commit. When the basis was frozen after
+    // preparation (a snapshot cut raced the unlocked preparation),
+    // the staged entries are applied to a fresh clone of the frozen
+    // state here instead of mutating the cut.
     [[nodiscard]] bool publish_commit(PreparedCommit&& prepared) noexcept;
     [[nodiscard]] std::shared_ptr<const State> state_owner() const noexcept;
     [[nodiscard]] std::shared_ptr<const State> working_owner() const noexcept;
@@ -179,9 +182,6 @@ class GenerationStore final {
     mutable std::shared_ptr<State> state_ = std::make_shared<State>();
     mutable std::shared_ptr<State> empty_state_ = std::make_shared<State>();
     mutable bool state_frozen_ = false;
-    // Whole-index clones performed for frozen bases; read by tests
-    // to prove transient lookups never force one.
-    mutable std::size_t clone_count_ = 0;
 };
 
 } // namespace portemon::runtime::storage

@@ -883,6 +883,7 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
       itemSlots = true,
       focus = true,
       pageIndicator = true,
+      pageArrows = true,
       cancel = true,
       text = true,
       selectionEntry = true,
@@ -902,6 +903,24 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
     Checks.checkRecord(pageIndicator, { rect = true, textAt = true }, schemaContext, "interactive.pageIndicator")
     checkRect(pageIndicator.rect, schemaContext, "interactive.pageIndicator.rect")
     checkPoint(pageIndicator.textAt, schemaContext, "interactive.pageIndicator.textAt")
+    local pageArrows = interactiveSection.pageArrows
+    Checks.checkRecord(pageArrows, { previous = true, next = true }, schemaContext, "interactive.pageArrows")
+    for _, arrowName in ipairs({ "previous", "next" }) do
+      local arrow = pageArrows[arrowName]
+      local arrowContext = "interactive.pageArrows." .. arrowName
+      Checks.checkRecord(arrow, { visual = true, center = true, hitRect = true }, schemaContext, arrowContext)
+      Checks.checkVisual(arrow.visual, schemaContext, arrowContext .. ".visual")
+      checkPoint(arrow.center, schemaContext, arrowContext .. ".center")
+      checkRect(arrow.hitRect, schemaContext, arrowContext .. ".hitRect")
+      if
+        arrow.center.x < arrow.hitRect.x
+        or arrow.center.x >= arrow.hitRect.x + arrow.hitRect.width
+        or arrow.center.y < arrow.hitRect.y
+        or arrow.center.y >= arrow.hitRect.y + arrow.hitRect.height
+      then
+        Checks.reject(arrowContext .. ".center must sit inside its hit rect", schemaContext)
+      end
+    end
     local cancel = interactiveSection.cancel
     Checks.checkRecord(cancel, { rect = true, textRect = true, labelRect = true }, schemaContext, "interactive.cancel")
     checkRect(cancel.rect, schemaContext, "interactive.cancel.rect")

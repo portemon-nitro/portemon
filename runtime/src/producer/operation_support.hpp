@@ -100,6 +100,53 @@ bool input_array(const InputValue* value, std::vector<const InputValue*>& output
 bool input_i32(const InputValue* value, std::int32_t& output);
 bool input_u32_array(const InputValue* value, std::vector<std::uint32_t>& output);
 bool input_string_array(const InputValue* value, std::vector<std::string>& output);
+// True when every character is a lowercase hex digit. The sized
+// overload additionally requires exactly `length` characters.
+bool is_lower_hex(std::string_view value) noexcept;
+bool is_lower_hex(std::string_view value, std::size_t length) noexcept;
+
+// Field-naming reader for one input table: shape checks and typed
+// field reads record the first failing field so decode errors name
+// the field instead of a generic context. Field names passed in
+// must outlive the reader (string literals at every call site).
+class TableReader final {
+  public:
+    TableReader(const InputValue& value, std::string_view context);
+
+    [[nodiscard]] bool shape(std::initializer_list<std::string_view> names);
+    [[nodiscard]] bool optional_shape(std::initializer_list<std::string_view> allowed,
+                                      std::initializer_list<std::string_view> required);
+    [[nodiscard]] const InputValue* field(std::string_view name) const;
+    [[nodiscard]] bool u32(std::string_view name, std::uint32_t& output);
+    [[nodiscard]] bool i32(std::string_view name, std::int32_t& output);
+    [[nodiscard]] bool boolean(std::string_view name, bool& output);
+    [[nodiscard]] bool string(std::string_view name, std::string& output);
+    [[nodiscard]] bool array(std::string_view name, std::vector<const InputValue*>& output);
+    // Record a range/bounds failure on an already-read field.
+    void mark_invalid_field(std::string_view name);
+    [[nodiscard]] bool failed() const noexcept { return failed_field_ != nullptr || !shape_ok_; }
+    [[nodiscard]] std::string_view failed_field() const noexcept {
+        return failed_field_ == nullptr ? std::string_view{} : *failed_field_;
+    }
+    [[nodiscard]] Result<std::monostate> result() const;
+
+  private:
+    void fail_field(std::string_view name) noexcept;
+
+    const InputValue& value_;
+    std::string_view context_;
+    bool shape_ok_ = true;
+    const std::string_view* failed_field_ = nullptr;
+};
+
+// The unique source-plan dependency result in an execution context.
+// The inventory is validated when the source-plan job is produced
+// and again when a snapshot restores it; dependents must not pay a
+// full revalidation per job (OPS-3), so this only resolves the one
+// dependency. The returned pointer borrows the context artifact.
+[[nodiscard]] Result<const SourceInventory*>
+require_source_inventory(const OperationExecutionContext& context);
+
 bool input_source_path(const InputValue* value, std::string& output);
 bool input_archive_source(const InputValue* value, ItemsArchiveSource& output);
 const MonCatalogKey* mon_key(const std::vector<MonCatalogKey>& keys, std::uint32_t native_id);
@@ -115,6 +162,11 @@ void hash_input_value(codec::Sha256& context, const InputValue& value);
 // must keep the SourceOwner alive while the span is in use.
 [[nodiscard]] Result<std::span<const std::byte>>
 narc_member_view(const rom::SourceOwner& source, const std::string& path, std::uint32_t member_id);
+// Zero-copy member views over one NARC archive buffer; the caller
+// keeps `bytes` alive. parse_narc_members below is the owning
+// wrapper retained for existing call sites.
+[[nodiscard]] Result<std::vector<std::span<const std::byte>>>
+parse_narc_member_spans(std::span<const std::byte> bytes);
 Result<std::vector<std::vector<std::byte>>> parse_narc_members(std::span<const std::byte> bytes);
 Result<std::monostate> validate_sdat_file_closure(std::span<const std::byte> bytes);
 LiteralValue literal_string(std::string value);

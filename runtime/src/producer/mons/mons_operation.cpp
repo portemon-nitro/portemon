@@ -288,6 +288,7 @@ Result<Operation> decode_mon_layout(const InputValue& sources, const InputValue&
             selection.selector.empty() ||
             !input_u32(field(row->as_table(), "naix"), selection.naix) ||
             !input_u32(field(row->as_table(), "palette"), selection.palette) ||
+            selection.palette > 15U ||
             (!operation.config.icons.empty() &&
              operation.config.icons.back().selector >= selection.selector))
             return Result<Operation>::failure(invalid("mon-layout icon selector order is invalid"));
@@ -648,10 +649,16 @@ Result<std::monostate> validate_mon_layout_result(const MonLayoutOperation&,
     if (valid) {
         for (const auto& plan : layout_result->page_plans) {
             if (plan.cell == 0U || plan.width % plan.cell != 0U || plan.height % plan.cell != 0U ||
-                plan.combos.empty() || plan.combos.size() > 16U ||
+                plan.width > 4096U || plan.height > 4096U || plan.combos.empty() ||
+                plan.combos.size() > 16U ||
                 static_cast<std::uint64_t>(plan.width / plan.cell) * (plan.height / plan.cell) <
                     2ULL * plan.combos.size())
                 valid = false;
+            if (valid && !plan.portraits) {
+                for (const auto& combo : plan.combos)
+                    if (combo.palette > 15U)
+                        valid = false;
+            }
         }
     }
     if (!valid)
@@ -1208,11 +1215,11 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
 
     std::vector<LiteralEntry> move_entries;
     move_entries.reserve(config.moves.size());
-    for (const MonCatalogKey& move_key : config.moves) {
-        if (move_key.native_id >= moves.size())
-            return Result<PreparedArtifact>::failure(
-                invalid("mon move member is outside its archive"));
-        const model::MoveRecord& move = moves[move_key.native_id];
+    for (std::size_t move_index = 0; move_index < config.moves.size(); ++move_index) {
+        const MonCatalogKey& move_key = config.moves[move_index];
+        // moves[] is decoded in config order above; index by position,
+        // not by native id, so gaps in native ids stay aligned.
+        const model::MoveRecord& move = moves[move_index];
         auto category = required_key(config.damage_categories, move.category,
                                      "mon move references an unknown damage category");
         auto type = required_key(config.types, move.type, "mon move references an unknown type");
@@ -1723,23 +1730,29 @@ struct MonPortraitComboPixels final {
     std::string palettes;
 };
 
-Result<std::array<raster::Image, 2>>
-decode_mon_icon_frames(const rom::SourceOwner& source_owner, const std::string& archive_path,
-                       std::uint32_t naix, std::uint32_t palette,
-                       std::shared_ptr<storage::ByteAccounting> accounting) {
+Result<nitro::g2d::NclrPalette>
+decode_mon_icon_palette(const rom::SourceOwner& source_owner, const std::string& archive_path,
+                        std::shared_ptr<storage::ByteAccounting> accounting) {
     auto palette_member = rom::read_narc_member(source_owner, archive_path, 0U, accounting);
-    auto character_member = rom::read_narc_member(source_owner, archive_path, naix, accounting);
     if (!palette_member)
-        return Result<std::array<raster::Image, 2>>::failure(palette_member.error());
-    if (!character_member)
-        return Result<std::array<raster::Image, 2>>::failure(character_member.error());
+        return Result<nitro::g2d::NclrPalette>::failure(palette_member.error());
     auto decoded_palette = nitro::g2d::decode_nclr(palette_member.value()->bytes());
-    auto character = nitro::g2d::decode_ncgr(character_member.value()->bytes());
     if (!decoded_palette)
-        return Result<std::array<raster::Image, 2>>::failure(decoded_palette.error());
+        return Result<nitro::g2d::NclrPalette>::failure(decoded_palette.error());
     if (decoded_palette.value().depth != 3U || decoded_palette.value().colors.size() != 256U)
-        return Result<std::array<raster::Image, 2>>::failure(
+        return Result<nitro::g2d::NclrPalette>::failure(
             invalid("mon icon palette is not one 256-color bank"));
+    return decoded_palette;
+}
+
+Result<std::array<raster::Image, 2>>
+decode_mon_icon_frames_with_palette(const nitro::g2d::NclrPalette& decoded_palette,
+                                    std::span<const std::byte> character_bytes,
+                                    std::uint32_t palette) {
+    if (palette > 15U)
+        return Result<std::array<raster::Image, 2>>::failure(
+            invalid("mon icon palette index is out of range"));
+    auto character = nitro::g2d::decode_ncgr(character_bytes);
     if (!character)
         return Result<std::array<raster::Image, 2>>::failure(character.error());
     if (character.value().depth != 3U || character.value().tiles.size() != 32U * 32U)
@@ -1761,7 +1774,7 @@ decode_mon_icon_frames(const rom::SourceOwner& source_owner, const std::string& 
                 const std::uint32_t color_index = (x % 2U) == 0U ? packed & 0x0fU : packed >> 4U;
                 if (color_index == 0U)
                     continue;
-                const auto& color = decoded_palette.value().colors[palette * 16U + color_index];
+                const auto& color = decoded_palette.colors[palette * 16U + color_index];
                 const std::size_t dest = (y * 32U + x) * 4U;
                 image.pixels[dest] = static_cast<std::uint8_t>(color.r);
                 image.pixels[dest + 1U] = static_cast<std::uint8_t>(color.g);
@@ -1771,6 +1784,20 @@ decode_mon_icon_frames(const rom::SourceOwner& source_owner, const std::string& 
         }
     }
     return Result<std::array<raster::Image, 2>>::success(std::move(frames));
+}
+
+Result<std::array<raster::Image, 2>>
+decode_mon_icon_frames(const rom::SourceOwner& source_owner, const std::string& archive_path,
+                       std::uint32_t naix, std::uint32_t palette,
+                       std::shared_ptr<storage::ByteAccounting> accounting) {
+    auto decoded_palette = decode_mon_icon_palette(source_owner, archive_path, accounting);
+    if (!decoded_palette)
+        return Result<std::array<raster::Image, 2>>::failure(decoded_palette.error());
+    auto character_member = rom::read_narc_member(source_owner, archive_path, naix, accounting);
+    if (!character_member)
+        return Result<std::array<raster::Image, 2>>::failure(character_member.error());
+    return decode_mon_icon_frames_with_palette(decoded_palette.value(),
+                                               character_member.value()->bytes(), palette);
 }
 
 Result<MonPortraitComboPixels>
@@ -2015,7 +2042,8 @@ Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_
     if (plan == layout->page_plans.end() ||
         std::find(page_ids.begin(), page_ids.end(), selected->page_id) == page_ids.end() ||
         plan->combos.empty() || plan->combos.size() > 16U || plan->cell == 0U ||
-        plan->width % plan->cell != 0U || plan->height % plan->cell != 0U ||
+        plan->width > 4096U || plan->height > 4096U || plan->width % plan->cell != 0U ||
+        plan->height % plan->cell != 0U ||
         static_cast<std::uint64_t>(plan->width / plan->cell) * (plan->height / plan->cell) <
             2ULL * plan->combos.size())
         return Result<PreparedArtifact>::failure(
@@ -2043,6 +2071,15 @@ Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_
         }
         return true;
     };
+    // Icon pages decode the shared 256-color palette once, not per combo.
+    std::optional<nitro::g2d::NclrPalette> icon_palette;
+    if (!pack_operation.portraits) {
+        auto decoded = decode_mon_icon_palette(context.source_owner,
+                                               pack_operation.archive_paths[0], context.accounting);
+        if (!decoded)
+            return Result<PreparedArtifact>::failure(decoded.error());
+        icon_palette = std::move(decoded).value();
+    }
     for (std::size_t slot = 0; slot < plan->combos.size(); ++slot) {
         const auto& combo = plan->combos[slot];
         if (pack_operation.portraits) {
@@ -2072,9 +2109,13 @@ Result<PreparedArtifact> execute_mon_page_pack(const MonPagePackOperation& pack_
                     invalid("mon page-pack palette is malformed"));
             palettes.append(decoded.value().palettes);
         } else {
-            auto frames =
-                decode_mon_icon_frames(context.source_owner, pack_operation.archive_paths[0],
-                                       combo.naix, combo.palette, context.accounting);
+            auto character_member =
+                rom::read_narc_member(context.source_owner, pack_operation.archive_paths[0],
+                                      combo.naix, context.accounting);
+            if (!character_member)
+                return Result<PreparedArtifact>::failure(character_member.error());
+            auto frames = decode_mon_icon_frames_with_palette(
+                *icon_palette, character_member.value()->bytes(), combo.palette);
             if (!frames)
                 return Result<PreparedArtifact>::failure(frames.error());
             for (std::size_t frame = 0; frame < 2U; ++frame)

@@ -1,8 +1,9 @@
 -- Thrown balls keep the exact native catch arithmetic: each ball reads only
 -- its own source facts at exact thresholds, the integer odds stages floor in
 -- source order, shake checks consume one labeled draw per check until the
--- first failure, and guaranteed throws spend no draws. Later-generation
--- shortcuts such as critical captures or experience on catch do not exist.
+-- first failure, Park throws spend no draws, and Master throws spend their
+-- checks before the forced catch. Later-generation shortcuts such as
+-- critical captures or experience on catch do not exist.
 
 local Assert = require("tests.support.Assert")
 local SessionFixture = require("libs.battle.tests.session_fixture")
@@ -150,16 +151,35 @@ function T.ultra_ball_doubles_the_odds()
   Assert.equal(outcome.calc.odds, 30, "the ultra multiplier doubles the odds")
 end
 
--- Master and Park throws land without consulting odds or the stream, even
--- against a nearly uncatchable target.
-function T.master_and_park_throws_land_without_odds_or_draws()
-  for _, ball in ipairs({ "MASTER_BALL", "PARK_BALL" }) do
-    local outcome = calculate(ball, targetFacts({ catchRate = 3 }), wildEnv(), { 65535 })
-    Assert.isTrue(outcome.calc.success, ball .. " always succeeds")
-    Assert.equal(outcome.calc.shakes, 3, ball .. " reports full shakes")
-    Assert.equal(outcome.used, 0, ball .. " spends no draw")
-    Assert.isNil(outcome.calc.threshold, ball .. " computes no shake threshold")
-  end
+-- Park throws land without consulting odds or the stream, even against a
+-- nearly uncatchable target (the Pal Park early return).
+function T.park_throws_land_without_odds_or_draws()
+  local outcome = calculate("PARK_BALL", targetFacts({ catchRate = 3 }), wildEnv(), { 65535 })
+  Assert.isTrue(outcome.calc.success, "the Park throw always succeeds")
+  Assert.equal(outcome.calc.shakes, 3, "the Park throw reports full shakes")
+  Assert.equal(outcome.used, 0, "the Park throw spends no draw")
+  Assert.isNil(outcome.calc.threshold, "the Park throw computes no shake threshold")
+end
+
+-- Master throws run the ordinary shake checks at plain odds and then force
+-- the catch (battle_command.c: the shake loop runs before the Master Ball
+-- override): a hostile first draw still lands after exactly one draw, a
+-- kind tape spends all four checks, and odds already at the guarantee
+-- spend none.
+function T.master_throws_spend_shake_draws_then_force_the_catch()
+  local hostile = calculate("MASTER_BALL", targetFacts({ catchRate = 3 }), wildEnv(), { 65535 })
+  Assert.equal(hostile.calc.odds, 1, "the Master throw stages plain odds")
+  Assert.equal(hostile.calc.threshold, 16643, "the Master throw stages the shake threshold")
+  Assert.isTrue(hostile.calc.success, "the Master throw forces the catch after the failed check")
+  Assert.equal(hostile.calc.shakes, 3, "the forced catch reports full shakes")
+  Assert.equal(hostile.used, 1, "the failed first check spends exactly one draw")
+  local kind = calculate("MASTER_BALL", targetFacts({ catchRate = 3 }), wildEnv(), { 0, 0, 0, 0 })
+  Assert.isTrue(kind.calc.success, "the kind tape lands the Master catch")
+  Assert.equal(kind.used, 4, "a passing Master tape spends all four checks")
+  local certain =
+    calculate("MASTER_BALL", targetFacts({ catchRate = 255, hp = 1, status = "sleep" }), wildEnv(), { 65535 })
+  Assert.isTrue(certain.calc.success, "certain odds land the Master catch")
+  Assert.equal(certain.used, 0, "certain odds spend no shake draw")
 end
 
 -- Full odds guarantee the catch with no shake math: the doubled Ultra odds

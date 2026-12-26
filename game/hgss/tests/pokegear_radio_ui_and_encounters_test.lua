@@ -23,6 +23,7 @@ local RadioProgram = require("game.hgss.src.pokegear.RadioProgram")
 local RadioShellFixture = require("tests.support.PokegearRadioShellFixture")
 local RadioWorldContext = require("game.hgss.src.pokegear.RadioWorldContext")
 local Fixture = require("tests.support.PokegearBroadcastFixture")
+local RadioMenuSurface = require("game.hgss.src.pokegear.RadioMenuSurface")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local T = {
@@ -119,6 +120,9 @@ local function freshProgram(seed)
     end,
     dex = Fixture.newDexReader(false),
     bag = Fixture.newBagReader({}),
+    badges = Fixture.newBadgeReader(0),
+    talkMaps = Fixture.newTalkMaps(),
+    region = "johto",
   })
   local civil = Fixture.newCivilCell({ year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
   local audio = Fixture.newAudioStandIn()
@@ -130,6 +134,7 @@ local function freshProgram(seed)
     random = random,
     audio = audio,
     messages = messages,
+    glyphAdvance = Fixture.glyphAdvance,
   })
   return program, audio, messages, state, record
 end
@@ -159,6 +164,11 @@ local function openController(seed, map, flags, effect)
     flags = flags,
     effect = effect,
   })
+  -- A committed card receives its first fixed ticks at entry: the
+  -- entry fade runs six ticks before Radio_Start opens the station.
+  for _ = 1, 6 do
+    controller:updateFixed({})
+  end
   return { controller = controller, program = program, audio = audio, state = state }
 end
 
@@ -338,7 +348,7 @@ function T.tests.tuning_selects_source_channels_and_resolves_exact_circular_boun
   dragTo(rocket, 166, 92)
   checkSelection(rocket, 6, 1, 166, 92)
   dragTo(rocket, 180, 92)
-  checkSelection(rocket, 255, 0, 180, 92)
+  checkSelection(rocket, 6, 1, 166, 92)
   local mahogany = openController(15, mapFacts({ key = "mahogany", mahogany = true }), worldFlags())
   dragTo(mahogany, 128, 92)
   checkSelection(mahogany, 7, 2, 128, 92)
@@ -379,28 +389,28 @@ function T.tests.tuning_selects_source_channels_and_resolves_exact_circular_boun
   hold(walk, "right", 1)
   checkSelection(walk, 3, 1, 130, 128)
   hold(walk, "right", 40)
-  checkSelection(walk, 255, 0, 165, 128)
+  checkSelection(walk, 255, 0, 164, 128)
   hold(walk, "up", 28)
-  checkSelection(walk, 1, 1, 165, 72)
+  checkSelection(walk, 1, 1, 164, 72)
   hold(walk, "right", 10)
-  checkSelection(walk, 255, 0, 175, 72)
+  checkSelection(walk, 255, 0, 174, 72)
   hold(walk, "right", 1)
-  checkSelection(walk, 255, 0, 175, 72)
+  checkSelection(walk, 255, 0, 174, 72)
   hold(walk, "down", 14)
-  checkSelection(walk, 255, 0, 175, 100)
+  checkSelection(walk, 255, 0, 174, 100)
   hold(walk, "right", 4)
-  checkSelection(walk, 255, 0, 179, 100)
+  checkSelection(walk, 255, 0, 178, 100)
   hold(walk, "right", 1)
-  checkSelection(walk, 255, 0, 179, 100)
+  checkSelection(walk, 255, 0, 178, 100)
   hold(walk, "down", 1)
-  checkSelection(walk, 255, 0, 179, 102)
+  checkSelection(walk, 255, 0, 178, 102)
 
   -- Semantic pad drags follow only inside the tuning circle; aim outside
   -- the rim is rejected and keeps the cursor.
   local touch = openController(20, mapFacts(), worldFlags())
   touch.controller:updateFixed({ { type = "radio_tune_begin", x = 200, y = 100 } })
   touch.controller:updateFixed({ { type = "radio_tune_end", x = 200, y = 100 } })
-  checkSelection(touch, 255, 0, 128, 128)
+  checkSelection(touch, 3, 1, 128, 128)
   dragTo(touch, 135, 128)
   checkSelection(touch, 3, 1, 135, 128)
   touch.controller:updateFixed({ { type = "radio_tune_begin", x = 135, y = 128 } })
@@ -408,25 +418,27 @@ function T.tests.tuning_selects_source_channels_and_resolves_exact_circular_boun
   touch.controller:updateFixed({ { type = "radio_tune_end", x = 200, y = 100 } })
   checkSelection(touch, 3, 1, 135, 128)
 
-  -- Station lifecycle on a fresh tuner. The remembered cursor is not a
-  -- playing station: nothing starts before input, and idle ticks tune
-  -- nothing. A same-station signal change keeps the show and its audio
-  -- while a changed station reopens, leaving every station closes the
-  -- show with a stopped latch, cancel reports no close, and unloading
-  -- persists the cursor.
+  -- Station lifecycle on a fresh tuner. Entry resolves the remembered
+  -- cursor like the source Radio_Start: the fresh-save center sits in
+  -- station 3's weak circle, so the scheduled drama opens at once and
+  -- idle ticks never retune it. A same-station signal change keeps the
+  -- show and its audio while a changed station reopens, leaving every
+  -- station closes the show with a stopped latch, cancel reports no
+  -- close, and unloading persists the cursor.
   local live = openController(21, mapFacts(), worldFlags())
   local station, signal, cursor = selectionOf(live)
-  Assert.equal(station, 255, "the remembered cursor starts tuned to no station")
-  Assert.equal(signal, 0, "the remembered cursor starts with no signal")
+  Assert.equal(station, 3, "the remembered cursor opens its station on entry")
+  Assert.equal(signal, 1, "the remembered cursor reads weak reception")
   Assert.deepEqual({ x = cursor.x, y = cursor.y }, { x = 128, y = 128 }, "a fresh save remembers the dial center")
-  Assert.isNil(live.program:status().show, "no show runs before input")
-  Assert.equal(live.audio:playCallCount(), 0, "no audio starts before input")
+  Assert.equal(live.program:status().show, "radio.serial-drama", "entry opens the scheduled show")
+  Assert.isTrue(live.audio:playCallCount() >= 1, "entry starts the show audio")
+  local playsAtEntry = live.audio:playCallCount()
   for _ = 1, 5 do
     live.controller:updateFixed({})
   end
   station = selectionOf(live)
-  Assert.equal(station, 255, "idle ticks tune nothing")
-  Assert.equal(live.audio:playCallCount(), 0, "idle ticks start no audio")
+  Assert.equal(station, 3, "idle ticks retune nothing")
+  Assert.equal(live.audio:playCallCount(), playsAtEntry, "idle ticks start no audio")
 
   live.controller:updateFixed({ { type = "confirm" } })
   checkSelection(live, 0, 2, 112, 76)
@@ -488,9 +500,9 @@ function T.tests.radio_card_plays_its_source_tones()
   Assert.equal(#effects, walked, "walking the dial plays no card tone")
   local cursor = live.controller:status().cursor
   live.controller:updateFixed({ { type = "radio_tune_begin", x = cursor.x, y = cursor.y } })
-  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARCURSOR", "touching the tuner plays the cursor tone")
+  Assert.equal(#effects, walked, "grabbing the tuner plays no tone")
   live.controller:updateFixed({ { type = "radio_tune_end", x = cursor.x, y = cursor.y } })
-  Assert.equal(#effects, walked + 1, "releasing the drag plays nothing further")
+  Assert.equal(#effects, walked, "releasing the drag plays nothing further")
   live.controller:dispose()
 end
 
@@ -571,12 +583,16 @@ end
 local function enterRadio(shell, label)
   for _ = 1, 30 do
     if shell:status().entered then
-      return
+      break
     end
     shell:updateFixed({ { type = "confirm" } })
     shell:updateFixed({})
   end
   Assert.isTrue(shell:status().entered, label .. " confirm enters the focused card")
+  -- The station opens only after the six-tick entry fade.
+  for _ = 1, 6 do
+    shell:updateFixed({})
+  end
 end
 
 ---@param status table
@@ -613,15 +629,16 @@ end
 ---@return number moveX
 ---@return number moveY
 local function dragPoints(status, placement)
+  -- Only a press within eight pixels of the cursor grabs it (the
+  -- source touch-new shape), so drags start on the cursor itself.
+  local cursor = assert(status.child.cursor, "the radio card publishes its cursor")
+  local startX, startY = hostPoint(placement, cursor.x, cursor.y)
   local target = findDragTarget(status)
   if target ~= nil then
     local rect = assert(target.hitRect or target.dropRect, "the tuned drag control carries admitted geometry")
-    local startX, startY = hostPoint(placement, rect.x + rect.width / 2, rect.y + rect.height / 2)
     local endX, endY = hostPoint(placement, rect.x + rect.width * 0.2, rect.y + rect.height * 0.8)
     return startX, startY, endX, endY
   end
-  local cursor = assert(status.child.cursor, "the radio card publishes its cursor")
-  local startX, startY = hostPoint(placement, cursor.x, cursor.y)
   local endX, endY = hostPoint(placement, 152, 76)
   return startX, startY, endX, endY
 end
@@ -631,6 +648,22 @@ local function assertLegalCursor(cursor)
   Assert.isTrue(cursor.x % 1 == 0 and cursor.y % 1 == 0, "the tuner cursor stays integral")
   local dx, dy = cursor.x - 128, cursor.y - 92
   Assert.isTrue(dx * dx + dy * dy <= 52 * 52, "the tuner cursor stays inside the dial rim")
+end
+
+function T.tests.radio_card_publishes_the_held_key_tuner_profile_only_while_entered()
+  local _, _, shell = openRadioShell(RadioShellFixture.displayFacts(400, 150))
+  Assert.isNil(shell.uiInput, "the strip keeps the default input cadence")
+  enterRadio(shell, "profile host")
+  local profile = assert(shell.uiInput, "the entered radio card publishes its tuner profile")
+  Assert.equal(profile.repeatDelay, 1, "held directions repeat from the next tick")
+  Assert.equal(profile.repeatInterval, 1, "held directions repeat every tick like heldKeys")
+  Assert.isTrue(profile.allDirections == true, "diagonal held directions arrive together")
+  shell:updateFixed({ { type = "cancel" } })
+  for _ = 1, 10 do
+    shell:updateFixed({})
+  end
+  Assert.isFalse(shell:status().entered, "cancel returns focus to the strip")
+  Assert.isNil(shell.uiInput, "leaving the card restores the default cadence")
 end
 
 function T.tests.fractional_host_drag_keeps_integral_cursor_and_crossing_strip_never_selects_tab()
@@ -728,7 +761,7 @@ function T.tests.keyboard_preset_back_and_saved_cursor_round_trip()
   local box, pool, shell = openRadioShell(RadioShellFixture.displayFacts(512, 192))
   enterRadio(shell, "keyboard radio")
   local entered = shell:status()
-  Assert.equal(entered.child.station, 255, "entering the card performs no duplicate preset command")
+  Assert.equal(entered.child.station, 0, "entering the card opens the saved station without a preset command")
   shell:updateFixed({ { type = "confirm" } })
   local tuned = shell:status()
   Assert.equal(tuned.child.station, 0, "controller confirm selects the next preset")
@@ -748,6 +781,11 @@ function T.tests.keyboard_preset_back_and_saved_cursor_round_trip()
 
   tapSource(shell, 32, 176, "strip:matched")
   Assert.equal(shell:status().tab, "configure", "a matched strip tap switches to setup")
+  local depart = shell:status()
+  Assert.equal(depart.transition.toTab, "configure", "the switch transition names its destination")
+  Assert.equal(depart.transition.fromTab, "radio", "the switch transition names the departing radio card")
+  Assert.equal(depart.previousTab, "radio", "the departing radio generation stays retained for the slide")
+  Assert.notNil(depart.previousPlan, "the departing radio plan stays drawable during the slide")
   tapSource(shell, 80, 176, "strip:matched")
   Assert.equal(shell:status().tab, "radio", "a matched strip tap returns to radio")
   local finalCursor = assert(shell:status().child.cursor, "returning to radio restores the saved cursor")
@@ -778,9 +816,16 @@ function T.tests.keyboard_preset_back_and_saved_cursor_round_trip()
     end
     reopened:updateFixed({})
   end
+  reopened:updateFixed({})
+  for _ = 1, 20 do
+    if reopened:status().child.station == 1 then
+      break
+    end
+    reopened:updateFixed({})
+  end
   local reopenedCursor = assert(reopened:status().child.cursor, "reopening restores the tuner cursor")
   Assert.deepEqual(reopenedCursor, persisted, "reopening restores the saved integral cursor")
-  Assert.equal(reopened:status().child.station, 255, "reopening starts untuned until input")
+  Assert.equal(reopened:status().child.station, 1, "reopening restores the saved station")
   reopened:dispose()
   pool:dispose()
 end
@@ -812,6 +857,191 @@ function T.tests.unregistered_radio_stays_unavailable_in_the_production_shell()
   Assert.isNil(findDragTarget(shell:status()), "an unregistered radio publishes no tuner controls")
   shell:dispose()
   pool:dispose()
+end
+
+-- The second radio plane sits behind the main plane: retail loads the
+-- main screen at the front priority and the second screen behind it,
+-- both full-screen with transparent index-0 pixels, so the admitted
+-- plan draws the second image first with no clip and the main image
+-- over it.
+function T.tests.radio_planes_composite_second_behind_main_without_a_clip()
+  local function visual(image, width, height)
+    return { image = image, width = width, height = height }
+  end
+  local plan = RadioMenuSurface.build({
+    tab = "radio",
+    busy = true,
+    locked = false,
+    cards = { radio = true },
+    child = {
+      cursor = { x = 128, y = 92 },
+      station = 0,
+      signal = 0,
+      busy = true,
+      locked = false,
+    },
+  }, {
+    visuals = {
+      main = visual("assets/generated/pokegear/radio-main-skin-0.g4im", 256, 304),
+      second = visual("assets/generated/pokegear/radio-second-skin-0.g4im", 256, 192),
+      upper = visual("assets/generated/pokegear/radio-upper-skin-0.g4im", 256, 192),
+      sprites = {
+        radio = {
+          [1] = {
+            frames = {
+              {
+                image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im",
+                width = 16,
+                height = 16,
+                anchorX = -8,
+                anchorY = -8,
+                duration = 1,
+              },
+            },
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+          },
+        },
+      },
+    },
+  })
+  local ops = {}
+  local sink = {
+    clip = function(_, draw)
+      draw()
+    end,
+    fill = function(op)
+      ops[#ops + 1] = op
+    end,
+    image = function(op)
+      ops[#ops + 1] = op
+    end,
+    text = function(op)
+      ops[#ops + 1] = op
+    end,
+    custom = function(op)
+      ops[#ops + 1] = op
+    end,
+  }
+  MenuSurface.emitTrusted(plan, "radioControls", sink)
+  local images = {}
+  for _, op in ipairs(ops) do
+    if op.kind == "image" then
+      images[#images + 1] = op
+    end
+  end
+  Assert.isTrue(#images >= 3, "the radio controls plan carries both background planes and the cursor")
+  Assert.equal(
+    images[1].visual.image,
+    "assets/generated/pokegear/radio-second-skin-0.g4im",
+    "the second plane draws first"
+  )
+  Assert.isNil(images[1].clip, "the second plane carries no clip")
+  Assert.equal(
+    images[2].visual.image,
+    "assets/generated/pokegear/radio-sprite-radio-1-1.g4im",
+    "the cursor OBJ composites between the second and main planes"
+  )
+  Assert.equal(
+    images[3].visual.image,
+    "assets/generated/pokegear/radio-main-skin-0.g4im",
+    "the main plane draws over the cursor"
+  )
+end
+
+function T.tests.radio_preset_faces_sample_the_fixed_strip_columns()
+  local function visual(image, width, height)
+    return { image = image, width = width, height = height }
+  end
+  local plan = RadioMenuSurface.build({
+    tab = "radio",
+    busy = true,
+    locked = false,
+    cards = { radio = true },
+    child = {
+      cursor = { x = 128, y = 92 },
+      station = 0,
+      signal = 0,
+      busy = true,
+      locked = false,
+      presetSelected = 1,
+    },
+  }, {
+    visuals = {
+      main = visual("assets/generated/pokegear/radio-main-skin-0.g4im", 256, 304),
+      second = visual("assets/generated/pokegear/radio-second-skin-0.g4im", 256, 192),
+      upper = visual("assets/generated/pokegear/radio-upper-skin-0.g4im", 256, 192),
+      sprites = {
+        radio = {
+          [1] = {
+            frames = {
+              {
+                image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im",
+                width = 16,
+                height = 16,
+                anchorX = -8,
+                anchorY = -8,
+                duration = 1,
+              },
+            },
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+          },
+        },
+      },
+    },
+  })
+  local faces = {}
+  local sink = {
+    clip = function(_, draw)
+      draw()
+    end,
+    fill = function() end,
+    image = function(op)
+      if op.clip ~= nil and op.visual.image == "assets/generated/pokegear/radio-main-skin-0.g4im" then
+        faces[#faces + 1] = op
+      end
+    end,
+    text = function() end,
+    custom = function() end,
+  }
+  MenuSurface.emitTrusted(plan, "radioControls", sink)
+  Assert.equal(#faces, 4, "every preset button paints its clipped face")
+  Assert.equal(faces[1].visual.offsetX, 0, "the top-left off face samples the strip origin")
+  Assert.equal(faces[2].visual.offsetX, -32, "the selected top-right face samples the on column")
+  Assert.equal(faces[3].visual.offsetX, 0, "the bottom-left off face samples the strip origin")
+  Assert.equal(faces[4].visual.offsetX, 0, "the bottom-right off face samples the strip origin")
+  for _, face in ipairs(faces) do
+    Assert.equal(face.clip.height, 32, "faces clip to the full copied 4x4 tiles, not the 28px hitbox")
+    Assert.equal(face.visual.offsetY, -192, "faces sample the button strip row")
+  end
+end
+
+function T.tests.radio_cursor_requires_a_resolved_sprite_frame()
+  local function visual(image, width, height)
+    return { image = image, width = width, height = height }
+  end
+  Assert.throws(function()
+    RadioMenuSurface.build({
+      tab = "radio",
+      busy = true,
+      locked = false,
+      cards = { radio = true },
+      child = {
+        cursor = { x = 128, y = 92 },
+        station = 0,
+        signal = 0,
+        busy = true,
+        locked = false,
+      },
+    }, {
+      visuals = {
+        main = visual("assets/generated/pokegear/radio-main-skin-0.g4im", 256, 304),
+        second = visual("assets/generated/pokegear/radio-second-skin-0.g4im", 256, 192),
+        upper = visual("assets/generated/pokegear/radio-upper-skin-0.g4im", 256, 192),
+      },
+    })
+  end, "a missing cursor sprite frame is a loud failure, never an invented marker")
 end
 
 return T

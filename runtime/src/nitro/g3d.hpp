@@ -306,14 +306,6 @@ struct EncodedTextureBank final {
     std::string key;
 };
 
-struct SbcDraw final {
-    std::uint8_t node_index;
-    std::uint8_t material_index;
-    std::uint8_t shape_index;
-    bool material_reapplied;
-    bool inverse_position_scale;
-};
-
 struct SbcCommand final {
     std::uint8_t opcode;
     std::uint8_t option;
@@ -322,7 +314,6 @@ struct SbcCommand final {
 };
 
 struct Sbc final {
-    std::vector<SbcDraw> draws;
     std::vector<SbcCommand> commands;
     std::array<std::uint32_t, 32> opcode_counts{};
 };
@@ -365,19 +356,15 @@ decode_model_material_associations(const ModelReference& model, std::uint32_t ma
                                    bool texture);
 [[nodiscard]] Result<TexturePack> decode_tex0(std::span<const std::byte> source);
 [[nodiscard]] Result<TexturePack> decode_btx0(std::span<const std::byte> source);
-[[nodiscard]] Result<TexturePack> decode_model_texture_pack(std::span<const std::byte> source);
+// Absent TEX0 yields an empty optional; a present but malformed TEX0
+// is an error, so callers can distinguish the two cases.
+[[nodiscard]] Result<std::optional<TexturePack>>
+decode_model_texture_pack(std::span<const std::byte> source);
 [[nodiscard]] Result<DecodedTexture> decode_texture(const TexturePack& pack,
                                                     std::string_view texture_name,
                                                     std::optional<std::string_view> palette_name);
 [[nodiscard]] Result<std::vector<std::optional<DecodedTexture>>>
 decode_material_textures(std::span<const MaterialRecord> materials, const TexturePack& pack);
-[[nodiscard]] Result<EncodedTextureBank>
-encode_texture_bank(std::string_view texture_name, std::optional<std::string_view> palette_name,
-                    const DecodedTexture& texture);
-[[nodiscard]] Result<std::vector<std::byte>> compile_static_model_bank(
-    std::span<const ShapeReference> shapes, std::span<const EvaluatedDraw> draws,
-    std::span<const MaterialRecord> materials,
-    std::span<const std::optional<DecodedTexture>> textures, bool conform_terrain = false);
 [[nodiscard]] Result<Sbc> decode_sbc(std::span<const std::byte> source);
 [[nodiscard]] Result<Sbc> decode_model_sbc(const ModelReference& model, std::uint32_t sbc_offset,
                                            std::uint32_t material_offset);

@@ -1,6 +1,7 @@
 // Checked SSEQ sequence lowering used by the native audio-bank producer:
-// reachable-command analysis and semantic instruction lowering mirroring the
-// Lua Sseq decoder, SequenceReachability, and SequenceLowering owners.
+// reachable-command analysis and semantic instruction lowering. Only
+// reachable commands decode; branch targets resolve to instruction
+// indices and unreachable bytes never fail the build.
 #pragma once
 
 #include "runtime/src/error.hpp"

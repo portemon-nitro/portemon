@@ -92,16 +92,22 @@ local function isInteger(value)
   return type(value) == "number" and value % 1 == 0
 end
 
+-- The compiled contest records carry exactly the canonical producer
+-- fields (species, lvlmin, lvlmax, rate, score for slots; species,
+-- score, randmod, national, day for opponents). Aliases and plausible
+-- defaults are refused: the producer always emits the full shape.
+local SLOT_FIELDS = { species = true, lvlmin = true, lvlmax = true, rate = true, score = true }
+local OPPONENT_FIELDS = { species = true, score = true, randmod = true, national = true, day = true }
+
 ---@param record table<string, unknown>
----@param names string[]
----@return unknown
-local function fieldOf(record, names)
-  for _, name in ipairs(names) do
-    if record[name] ~= nil then
-      return record[name]
+---@param allowed table<string, boolean>
+---@param what string
+local function requireExactFields(record, allowed, what)
+  for key in pairs(record) do
+    if allowed[key] ~= true then
+      fail("BUG_CONTEST_INVALID", what .. " carries an unknown field " .. tostring(key), {})
     end
   end
-  return nil
 end
 
 ---@param slot unknown
@@ -112,11 +118,12 @@ local function normalizeSlot(slot, what)
     fail("BUG_CONTEST_INVALID", what .. " must be a record", {})
   end
   assert(type(slot) == "table", "contest slots read as records")
-  local species = fieldOf(slot, { "species", "speciesKey" })
-  local minLevel = fieldOf(slot, { "lvlmin", "minLevel", "levelMin", "min" })
-  local maxLevel = fieldOf(slot, { "lvlmax", "maxLevel", "levelMax", "max" })
-  local rate = fieldOf(slot, { "rate", "cumulativeRate", "weight" })
-  local score = fieldOf(slot, { "score", "baseScore" })
+  requireExactFields(slot, SLOT_FIELDS, what)
+  local species = slot.species
+  local minLevel = slot.lvlmin
+  local maxLevel = slot.lvlmax
+  local rate = slot.rate
+  local score = slot.score
   if
     type(species) ~= "string"
     or species == ""
@@ -124,6 +131,7 @@ local function normalizeSlot(slot, what)
     or not isInteger(maxLevel)
     or minLevel < 0
     or minLevel > 255
+    or maxLevel < 1
     or maxLevel < minLevel
     or maxLevel > 255
     or not isInteger(rate)
@@ -137,22 +145,11 @@ local function normalizeSlot(slot, what)
   end
   assert(type(species) == "string" and type(minLevel) == "number" and type(maxLevel) == "number")
   assert(type(rate) == "number" and type(score) == "number")
-  local form = slot.form
-  if form == nil then
-    form = 0
-  end
-  if not isInteger(form) or form < 0 then
-    fail("BUG_CONTEST_INVALID", what .. " carries an invalid form", {})
-  end
   return {
     species = species,
-    form = form,
-    minLevel = minLevel,
     lvlmin = minLevel,
-    maxLevel = maxLevel,
     lvlmax = maxLevel,
     rate = rate,
-    weight = rate,
     score = score,
   }
 end
@@ -165,25 +162,26 @@ local function normalizeOpponent(record, what)
     fail("BUG_CONTEST_INVALID", what .. " must be a record", {})
   end
   assert(type(record) == "table", "contest opponents read as records")
-  local species = fieldOf(record, { "species", "speciesKey" })
-  local score = fieldOf(record, { "score", "baseScore" })
-  local randmod = fieldOf(record, { "randmod", "randMod", "scoreModulus" })
-  local national = fieldOf(record, { "national", "requiresNationalDex", "nationalDex", "hasNationalDex" })
-  local day = fieldOf(record, { "day", "weekday", "dayOfWeek" })
-  if day == nil then
-    day = 7
-  end
-  if national == nil then
-    national = false
-  end
+  requireExactFields(record, OPPONENT_FIELDS, what)
+  local species = record.species
+  local score = record.score
+  local randmod = record.randmod
+  local national = record.national
+  local day = record.day
+  -- The source contestant score is an unsigned word drawn inside
+  -- score +/- randmod; a base below the modulus would wrap it, so the
+  -- compiled facts must keep score >= randmod >= 1.
   if
     type(species) ~= "string"
     or species == ""
     or not isInteger(score)
     or score < 0
+    or score > 65535
     or not isInteger(randmod)
-    or randmod < 0
-    or (national ~= true and national ~= false and national ~= 0 and national ~= 1)
+    or randmod < 1
+    or randmod > 65535
+    or score < randmod
+    or (national ~= true and national ~= false)
     or not isInteger(day)
     or day < 0
     or day > 7
@@ -196,7 +194,7 @@ local function normalizeOpponent(record, what)
     species = species,
     score = score,
     randmod = randmod,
-    national = national == true or national == 1,
+    national = national == true,
     day = day,
   }
 end
@@ -208,7 +206,7 @@ local function normalizeSets(data)
     fail("BUG_CONTEST_INVALID", "contest encounters require the compiled encounter table", {})
   end
   assert(type(data) == "table", "contest encounters read their compiled table")
-  local sets = data.sets or data.encounterSets or data
+  local sets = data.sets
   if type(sets) ~= "table" then
     fail("BUG_CONTEST_INVALID", "contest encounters require their source sets", {})
   end
@@ -236,7 +234,7 @@ local function normalizeOpponents(data)
     fail("BUG_CONTEST_INVALID", "contest opponents require the compiled opponent table", {})
   end
   assert(type(data) == "table", "contest opponents read their compiled table")
-  local opponents = data.opponents or data
+  local opponents = data.opponents
   if type(opponents) ~= "table" then
     fail("BUG_CONTEST_INVALID", "contest opponents require their source lists", {})
   end
@@ -269,6 +267,7 @@ function BugContest.new(args)
     "partyAprijuice",
     "partyRevision",
     "boxRevision",
+    "boxHasSpace",
     "preparePcChanges",
     "preparePartyBatch",
     "derive",
@@ -492,6 +491,13 @@ function BugContest:begin(expectedPartyRevision, expectedBoxRevision)
   if leadSlot == nil then
     fail("BUG_CONTEST_INVALID", "contest registration requires an able lead", {})
   end
+  -- A full party needs storage for the kept catch at finish; the
+  -- native reception script gates registration on PC space, and the
+  -- session refuses here before any draw instead of stranding a
+  -- judged contest at finish.
+  if count >= 6 and mons:boxHasSpace() ~= true then
+    fail("BUG_CONTEST_INVALID", "contest registration requires storage for a kept catch", {})
+  end
   assert(type(leadSlot) == "number")
   local contestants = {}
   local seen = {}
@@ -571,6 +577,16 @@ function BugContest:advanceMinutes(minutes)
     fail("BUG_CONTEST_INVALID", "contest time advances only inside a live session", { state = self._state })
   end
   self._elapsedMinutes = self._elapsedMinutes + minutes
+  if self._state == "ended" then
+    -- Already terminal for another reason: the preserved reason
+    -- stands and the answer stays ended, never continue.
+    return {
+      kind = "ended",
+      reason = self._endReason or "time",
+      sportBalls = self._sportBalls,
+      timeLeft = self:timeLeft(),
+    }
+  end
   if self._elapsedMinutes >= TIME_LIMIT_MINUTES then
     if self._state == "active" then
       self._state = "ended"
@@ -642,6 +658,20 @@ function BugContest:applyBattleReceipt(receipt)
     fail("BUG_CONTEST_INVALID", "battle receipts carry the admitted sport-ball counter", {})
   end
   local newBalls = remaining --[[@as integer]]
+  -- Battle receipts answer in the executor's result vocabulary; an
+  -- unknown word (or none) refuses before the launch is consumed or
+  -- any ball is spent, exactly like the other receipt guards.
+  local receiptResult = receipt.result
+  if
+    receiptResult ~= "win"
+    and receiptResult ~= "capture"
+    and receiptResult ~= "flee"
+    and receiptResult ~= "fled"
+    and receiptResult ~= "loss"
+    and receiptResult ~= "draw"
+  then
+    fail("BUG_CONTEST_INVALID", "battle receipts carry a known battle result", { result = receiptResult })
+  end
   self._consumed[launchKey] = true
   self._sportBalls = newBalls
   if caught ~= nil then
@@ -727,7 +757,9 @@ function BugContest:_playerScore()
     end
   end
   if slot == nil then
-    return 0
+    -- The native judge asserts on a species outside the contest set;
+    -- a held catch there is corruption, never a zero score.
+    fail("BUG_CONTEST_INVALID", "the held catch is outside the contest encounter set", { species = held.species })
   end
   assert(type(slot) == "table")
   local derived = self._mons:derive(held)
@@ -920,36 +952,7 @@ function BugContest:finish(expectedPartyRevision, expectedBoxRevision)
     fail("BUG_CONTEST_INVALID", "the candidate choice resolves before finishing", {})
   end
   local roster, rows = self:_restoredRoster()
-  local boxUpdates = {}
-  local placedInBox = false
-  if self._held ~= nil then
-    if #roster < 6 then
-      roster[#roster + 1] = copyValue(self._held)
-      rows[#rows + 1] = copyValue(ZERO_ROW)
-    else
-      local boxCount = self._mons:boxCount()
-      local activeBox = self._mons:activeBox()
-      local freeBox, freeSlot = nil, nil
-      for offset = 0, boxCount - 1 do
-        local box = (activeBox + offset) % boxCount
-        for slot = 0, Boxes.SLOTS_PER_BOX - 1 do
-          if self._mons:boxMon(box, slot) == nil then
-            freeBox, freeSlot = box, slot
-            break
-          end
-        end
-        if freeBox ~= nil then
-          break
-        end
-      end
-      if freeBox == nil then
-        fail("BUG_CONTEST_INVALID", "finishing requires storage for the kept catch", {})
-      end
-      assert(type(freeBox) == "number" and type(freeSlot) == "number")
-      boxUpdates[1] = { box = freeBox, slot = freeSlot, mon = copyValue(self._held) }
-      placedInBox = true
-    end
-  end
+  local boxUpdates, placedInBox = self:_placeHeldCatch(roster, rows)
   local preparation, reason = self._mons:preparePcChanges({
     partyRevision = expectedPartyRevision,
     boxRevision = expectedBoxRevision,
@@ -974,18 +977,60 @@ function BugContest:finish(expectedPartyRevision, expectedBoxRevision)
   }
 end
 
--- Cancels the session with the backed-up roster and the used lead state,
--- granting no candidate and no judging.
+-- Places the held catch into the restored roster copies: appended to
+-- a party with room, else into the first empty box slot scanning from
+-- the active box with wrap. Fails while custody is retained when no
+-- storage exists. Returns the box updates and the placed-in-box flag.
+---@param roster table<string, unknown>[]
+---@param rows table<string, integer>[]
+---@return table<string, unknown>[] boxUpdates, boolean placedInBox
+function BugContest:_placeHeldCatch(roster, rows)
+  if self._held == nil then
+    return {}, false
+  end
+  if #roster < 6 then
+    roster[#roster + 1] = copyValue(self._held)
+    rows[#rows + 1] = copyValue(ZERO_ROW)
+    return {}, false
+  end
+  local boxCount = self._mons:boxCount()
+  local activeBox = self._mons:activeBox()
+  local freeBox, freeSlot = nil, nil
+  for offset = 0, boxCount - 1 do
+    local box = (activeBox + offset) % boxCount
+    for slot = 0, Boxes.SLOTS_PER_BOX - 1 do
+      if self._mons:boxMon(box, slot) == nil then
+        freeBox, freeSlot = box, slot
+        break
+      end
+    end
+    if freeBox ~= nil then
+      break
+    end
+  end
+  if freeBox == nil then
+    fail("BUG_CONTEST_INVALID", "finishing requires storage for the kept catch", {})
+  end
+  assert(type(freeBox) == "number" and type(freeSlot) == "number")
+  return { { box = freeBox, slot = freeSlot, mon = copyValue(self._held) } }, true
+end
+
+-- Cancels the session with the backed-up roster and the used lead
+-- state, granting the held catch exactly like the native contest
+-- deletion (BugContest_Delete restores the party and retrieves the
+-- caught mon) but running no judging. A pending candidate is not yet
+-- kept, so only the previously held catch is granted.
 ---@return table<string, unknown>
 function BugContest:cancel()
   if self._state == "idle" or self._state == "finished" or self._state == "cancelled" then
     fail("BUG_CONTEST_INVALID", "only a live contest cancels", { state = self._state })
   end
   local roster, rows = self:_restoredRoster()
+  local boxUpdates, placedInBox = self:_placeHeldCatch(roster, rows)
   local preparation, reason = self._mons:preparePcChanges({
     partyRevision = self._mons:partyRevision(),
     boxRevision = self._mons:boxRevision(),
-  }, { party = roster, partyAprijuice = rows, boxUpdates = {} })
+  }, { party = roster, partyAprijuice = rows, boxUpdates = boxUpdates })
   if preparation == nil then
     fail("BUG_CONTEST_STALE", "contest cancellation lost its roster revision: " .. tostring(reason), {})
   end
@@ -996,7 +1041,7 @@ function BugContest:cancel()
   self._originalRows = nil
   self._held = nil
   self._pending = nil
-  return { kind = "cancelled", committed = true }
+  return { kind = "cancelled", committed = true, placedInBox = placedInBox }
 end
 
 return BugContest

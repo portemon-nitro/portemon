@@ -43,6 +43,13 @@ struct CartridgeVersion final {
 class VerifiedSource final {
   public:
     explicit VerifiedSource(storage::ImmutableBuffer bytes);
+    // The one indexed construction path: builds the source and its
+    // FAT/FNT/overlay index together, or fails without exposing a
+    // half-indexed source. The public constructor plus
+    // index_verified_source remain for existing session callers.
+    [[nodiscard]] static Result<std::shared_ptr<VerifiedSource>>
+    create_indexed(storage::ImmutableBuffer bytes, std::string sha1,
+                   std::optional<CartridgeVersion> version = std::nullopt);
     [[nodiscard]] const storage::ImmutableBuffer& bytes() const noexcept;
     [[nodiscard]] const std::string& sha1() const noexcept;
 

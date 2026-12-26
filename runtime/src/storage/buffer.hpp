@@ -83,15 +83,6 @@ class BufferAllocation final {
 
 using ImmutableBuffer = std::shared_ptr<const BufferAllocation>;
 
-// The one recoverable allocation path for input-sized buffers:
-// sizes bounded by ROM, snapshot, or recipe bytes. Allocation
-// failure here returns a failed Result; every other allocation in
-// the runtime is bookkeeping and its failure ends the process, so
-// no other code catches std::bad_alloc for rollback. (Interim home
-// until the shared error-header helper lands.)
-[[nodiscard]] portemon::runtime::Result<std::vector<std::byte>>
-allocate_input_bytes(std::size_t size, const char* context);
-
 class BufferBuilder final {
   public:
     ~BufferBuilder() = default;

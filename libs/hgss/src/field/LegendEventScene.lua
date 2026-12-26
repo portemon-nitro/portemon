@@ -778,6 +778,7 @@ function LegendEventScene:_stepHallOfFame(active)
     return "wait"
   end
   assert(state == "end", "the Hall of Fame effect is a closed state set")
+  self._active = nil
   return "complete"
 end
 

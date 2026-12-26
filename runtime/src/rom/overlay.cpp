@@ -1,6 +1,8 @@
 // Checked Nintendo DS backwards-LZ overlay normalization.
 #include "runtime/src/rom/overlay.hpp"
 
+#include "runtime/src/codec/endian.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -11,10 +13,7 @@ namespace portemon::runtime::rom {
 namespace {
 
 std::uint32_t read_u32(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return static_cast<std::uint32_t>(std::to_integer<unsigned>(bytes[offset])) |
-           (static_cast<std::uint32_t>(std::to_integer<unsigned>(bytes[offset + 1])) << 8U) |
-           (static_cast<std::uint32_t>(std::to_integer<unsigned>(bytes[offset + 2])) << 16U) |
-           (static_cast<std::uint32_t>(std::to_integer<unsigned>(bytes[offset + 3])) << 24U);
+    return codec::load_le_u32(bytes, offset);
 }
 
 Result<std::vector<std::byte>> malformed(const char* context) {
@@ -40,70 +39,55 @@ Result<std::vector<std::byte>> decode_backwards_overlay(std::span<const std::byt
         return malformed("decompressed overlay size does not match its RAM size");
 
     const std::size_t raw_prefix_length = packed.size() - packed_length;
-    try {
-        std::vector<std::byte> output(output_length);
-        std::copy(packed.begin(), packed.begin() + static_cast<std::ptrdiff_t>(raw_prefix_length),
-                  output.begin());
-        std::size_t source_offset = packed.size() - header_length - 1;
-        std::size_t output_offset = output_length - 1;
-        bool output_complete = false;
-        bool source_exhausted = false;
-        while (source_offset >= raw_prefix_length && !source_exhausted && !output_complete) {
-            const unsigned flags = std::to_integer<unsigned>(packed[source_offset]);
-            if (source_offset == raw_prefix_length)
-                source_exhausted = true;
-            else
-                --source_offset;
-            unsigned mask = 0x80U;
-            while (mask != 0 && !output_complete) {
-                if ((flags & mask) != 0) {
-                    if (source_exhausted || source_offset < raw_prefix_length + 1)
-                        return malformed("truncated backwards-LZ match");
-                    const unsigned first = std::to_integer<unsigned>(packed[source_offset]);
-                    const unsigned second = std::to_integer<unsigned>(packed[source_offset - 1]);
-                    if (source_offset <= raw_prefix_length + 1)
-                        source_exhausted = true;
-                    else
-                        source_offset -= 2;
-                    const std::size_t length = (first >> 4U) + 3U;
-                    const std::size_t displacement = ((first & 0x0fU) << 8U) + second + 3U;
-                    for (std::size_t index = 0; index < length; ++index) {
-                        if (displacement > output_length - 1 - output_offset)
-                            return malformed("backwards-LZ match is out of bounds");
-                        const std::size_t copy_offset = output_offset + displacement;
-                        if (copy_offset >= output_length ||
-                            (copy_offset >= raw_prefix_length && copy_offset <= output_offset))
-                            return malformed("backwards-LZ match is out of bounds");
-                        output[output_offset] = output[copy_offset];
-                        if (output_offset == raw_prefix_length) {
-                            output_complete = true;
-                            break;
-                        }
-                        --output_offset;
-                    }
-                } else {
-                    if (source_exhausted || source_offset < raw_prefix_length)
-                        return malformed("truncated backwards-LZ literal");
-                    output[output_offset] = packed[source_offset];
-                    if (source_offset == raw_prefix_length)
-                        source_exhausted = true;
-                    else
-                        --source_offset;
-                    if (output_offset == raw_prefix_length)
-                        output_complete = true;
-                    else
-                        --output_offset;
+    auto allocated =
+        allocate_or_error([&output_length] { return std::vector<std::byte>(output_length); },
+                          "could not allocate decompressed overlay");
+    if (!allocated)
+        return Result<std::vector<std::byte>>::failure(allocated.error());
+    auto output = std::move(allocated).value();
+    std::copy(packed.begin(), packed.begin() + static_cast<std::ptrdiff_t>(raw_prefix_length),
+              output.begin());
+    // One-past indices: source_end/output_end are exclusive ends, so
+    // `header_length == packed_length == packed.size()` leaves
+    // source_end == raw_prefix_length and the loop never runs instead
+    // of wrapping to SIZE_MAX.
+    std::size_t source_end = packed.size() - header_length;
+    std::size_t output_end = output_length;
+    while (source_end > raw_prefix_length && output_end > raw_prefix_length) {
+        const unsigned flags = std::to_integer<unsigned>(packed[source_end - 1]);
+        --source_end;
+        unsigned mask = 0x80U;
+        while (mask != 0 && output_end > raw_prefix_length) {
+            if ((flags & mask) != 0) {
+                if (source_end - raw_prefix_length < 2)
+                    return malformed("truncated backwards-LZ match");
+                const unsigned first = std::to_integer<unsigned>(packed[source_end - 1]);
+                const unsigned second = std::to_integer<unsigned>(packed[source_end - 2]);
+                source_end -= 2;
+                const std::size_t length = (first >> 4U) + 3U;
+                const std::size_t displacement = ((first & 0x0fU) << 8U) + second + 3U;
+                for (std::size_t index = 0; index < length; ++index) {
+                    const std::size_t written = output_length - output_end;
+                    if (displacement > written)
+                        return malformed("backwards-LZ match is out of bounds");
+                    output[output_end - 1] = output[output_end - 1 + displacement];
+                    --output_end;
+                    if (output_end == raw_prefix_length)
+                        break;
                 }
-                mask >>= 1U;
+            } else {
+                if (source_end == raw_prefix_length)
+                    return malformed("truncated backwards-LZ literal");
+                output[output_end - 1] = packed[source_end - 1];
+                --source_end;
+                --output_end;
             }
+            mask >>= 1U;
         }
-        if (!output_complete)
-            return malformed("backwards-LZ stream ended before the output was complete");
-        return Result<std::vector<std::byte>>::success(std::move(output));
-    } catch (const std::bad_alloc&) {
-        return Result<std::vector<std::byte>>::failure(
-            Error{ErrorCode::allocation_failed, "could not allocate decompressed overlay"});
     }
+    if (output_end != raw_prefix_length)
+        return malformed("backwards-LZ stream ended before the output was complete");
+    return Result<std::vector<std::byte>>::success(std::move(output));
 }
 
 Result<std::vector<OverlayTableEntry>> parse_overlay_table(std::span<const std::byte> bytes,
@@ -115,7 +99,7 @@ Result<std::vector<OverlayTableEntry>> parse_overlay_table(std::span<const std::
     std::set<std::uint32_t> file_ids;
     std::vector<OverlayTableEntry> entries;
     try {
-        entries.reserve(bytes.size() / 32);
+        entries.reserve(std::min(bytes.size() / 32, std::size_t{1024}));
         for (std::size_t offset = 0; offset < bytes.size(); offset += 32) {
             const std::uint32_t overlay_id = read_u32(bytes, offset);
             const std::uint32_t file_id = read_u32(bytes, offset + 24);
@@ -133,6 +117,9 @@ Result<std::vector<OverlayTableEntry>> parse_overlay_table(std::span<const std::
                                   file_id, flags, flags & 0x00ffffffU, ((flags >> 24U) & 1U) != 0});
         }
     } catch (const std::bad_alloc&) {
+        return Result<std::vector<OverlayTableEntry>>::failure(
+            Error{ErrorCode::allocation_failed, "could not allocate NDS overlay table"});
+    } catch (const std::length_error&) {
         return Result<std::vector<OverlayTableEntry>>::failure(
             Error{ErrorCode::allocation_failed, "could not allocate NDS overlay table"});
     }

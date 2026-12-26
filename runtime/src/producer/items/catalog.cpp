@@ -5,6 +5,7 @@
 #include "runtime/src/codec/reader.hpp"
 #include "runtime/src/nitro/g2d.hpp"
 #include "runtime/src/producer/operation/schema_ids.hpp"
+#include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/ui/messages.hpp"
 
 #include <algorithm>
@@ -20,32 +21,12 @@ Error invalid(std::string context) { return Error{ErrorCode::invalid_input, std:
 
 using FieldList = std::vector<std::pair<std::string, LiteralValue>>;
 
-LiteralValue literal_string(std::string value) { return LiteralValue{std::move(value)}; }
-
-LiteralValue literal_number(std::uint32_t value) {
-    return LiteralValue{static_cast<double>(value)};
-}
-
-LiteralValue literal_number(std::int32_t value) { return LiteralValue{static_cast<double>(value)}; }
-
-LiteralValue literal_boolean(bool value) { return LiteralValue{value}; }
-
-LiteralValue literal_array(std::vector<LiteralValue> values) {
-    auto table = std::make_shared<LiteralValue::Table>();
-    table->entries.reserve(values.size());
-    for (std::size_t index = 0; index < values.size(); ++index)
-        table->entries.push_back(LiteralEntry{LiteralKey{static_cast<std::int64_t>(index + 1)},
-                                              std::move(values[index])});
-    return LiteralValue{LiteralValue::TableOwner(std::move(table))};
-}
-
-LiteralValue literal_record(FieldList fields) {
-    auto table = std::make_shared<LiteralValue::Table>();
-    table->entries.reserve(fields.size());
-    for (auto& [key, value] : fields)
-        table->entries.push_back(LiteralEntry{LiteralKey{std::move(key)}, std::move(value)});
-    return LiteralValue{LiteralValue::TableOwner(std::move(table))};
-}
+// Shared literal builders from operation_support.
+using operation_detail::literal_array;
+using operation_detail::literal_boolean;
+using operation_detail::literal_number;
+using operation_detail::literal_record;
+using operation_detail::literal_string;
 
 struct DecodedParty final {
     bool slp_heal = false;
@@ -716,7 +697,7 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
 Result<LiteralValue> assemble_provenance(const ItemsOperation& operation,
                                          std::string_view rom_sha1) {
     return Result<LiteralValue>::success(literal_record(
-        {{"schema", literal_string("g4-item-provenance-v1")},
+        {{"schema", literal_string(std::string(schema_ids::item_provenance_schema))},
          {"source", literal_record({{"repo", literal_string(operation.provenance_repo)}})},
          {"rom", literal_record({{"version", literal_string(operation.version_id)},
                                  {"sha1", literal_string(std::string(rom_sha1))}})}}));
@@ -907,7 +888,7 @@ Result<ItemIconsResult> assemble_icons(const ItemsOperation& operation,
     for (const std::string& selector : operation.icon_representatives)
         representative_values.push_back(literal_string(selector));
     LiteralValue manifest =
-        literal_record({{"schema", literal_string("g4-item-icons-v1")},
+        literal_record({{"schema", literal_string(std::string(schema_ids::item_icons_schema))},
                         {"atlas", literal_string(operation.icons.path)},
                         {"entries", literal_record(std::move(entries))},
                         {"representative", literal_array(std::move(representative_values))}});

@@ -38,6 +38,14 @@ std::uint8_t rgb5(std::uint32_t value) {
     return static_cast<std::uint8_t>(std::floor(static_cast<double>(value) * 255.0 / 31.0 + 0.5));
 }
 
+} // namespace
+
+std::array<std::uint8_t, 3> rgb555_to_rgb888(std::uint16_t word) {
+    return {rgb5(word & 0x1fU), rgb5((word >> 5U) & 0x1fU), rgb5((word >> 10U) & 0x1fU)};
+}
+
+namespace {
+
 std::int32_t signed16(std::uint32_t value) {
     const std::int32_t component = static_cast<std::int32_t>(value & 0xffffU);
     return component >= 0x8000 ? component - 0x10000 : component;
@@ -178,9 +186,8 @@ Result<Geometry> decode_display_list(std::span<const std::byte> source) {
                 primitive_vertices.clear();
                 inside_primitive = true;
             } else if (opcode == 0x20) {
-                const std::uint32_t packed = words[0];
-                color = {rgb5(packed & 0x1fU), rgb5((packed >> 5U) & 0x1fU),
-                         rgb5((packed >> 10U) & 0x1fU)};
+                const auto rgb = rgb555_to_rgb888(static_cast<std::uint16_t>(words[0]));
+                color = {rgb[0], rgb[1], rgb[2]};
                 color_source = 0;
                 color_source_explicit = true;
             } else if (opcode == 0x21) {
@@ -193,9 +200,11 @@ Result<Geometry> decode_display_list(std::span<const std::byte> source) {
                 texture_coordinate = {static_cast<float>(signed16(words[0])) / 16.0F,
                                       static_cast<float>(signed16(words[0] >> 16U)) / 16.0F};
             } else if (opcode == 0x10) {
-                if (words[0] > 3U)
-                    return malformed("GX_INVALID_MATRIX_MODE");
-                matrix_mode = static_cast<std::uint8_t>(words[0]);
+                // The slot/projection state an explicit mode selects is
+                // owned by the surrounding SBC stream, which this static
+                // decoder does not receive; fail instead of guessing.
+                return malformed("GX_STATIC_MATRIX_MODE_UNSUPPORTED at offset " +
+                                 std::to_string(position));
             } else if (opcode == 0x11) {
                 if (matrix_stack.size() >= 31U)
                     return malformed("GX_MATRIX_STACK_OVERFLOW");
@@ -212,16 +221,8 @@ Result<Geometry> decode_display_list(std::span<const std::byte> source) {
                 const std::uint8_t slot = static_cast<std::uint8_t>(words[0] & 0x1fU);
                 matrix_slots[slot] = position_matrix;
             } else if (opcode == 0x14) {
-                const std::uint8_t slot = static_cast<std::uint8_t>(words[0] & 0x1fU);
-                position_matrix = matrix_slots[slot].value_or(identity_matrix());
-                vector_matrix = position_matrix;
-                vector_matrix[3] = 0;
-                vector_matrix[7] = 0;
-                vector_matrix[11] = 0;
-                vector_matrix[12] = 0;
-                vector_matrix[13] = 0;
-                vector_matrix[14] = 0;
-                vector_matrix[15] = 1;
+                return malformed("GX_STATIC_RESTORE_UNSUPPORTED at offset " +
+                                 std::to_string(position));
             } else if (opcode == 0x15) {
                 if (matrix_mode == 0 || matrix_mode == 1)
                     position_matrix = identity_matrix();
@@ -272,8 +273,7 @@ Result<Geometry> decode_display_list(std::span<const std::byte> source) {
                 if (!inside_primitive)
                     return malformed("GX_VERTEX_OUTSIDE_PRIMITIVE");
                 // Partial vertex commands reuse the persistent position
-                // components, exactly as the hardware (and the retired
-                // decoder) does.
+                // components, exactly as the hardware does.
                 if (opcode == 0x23) {
                     current_position = {fx12(static_cast<std::uint16_t>(words[0])),
                                         fx12(static_cast<std::uint16_t>(words[0] >> 16U)),
@@ -820,8 +820,7 @@ Result<DecodedTexturePixels> decode_texture_pixels(std::uint8_t format, std::uin
             static_cast<std::uint16_t>(static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(
                                            palette[static_cast<std::size_t>(index) * 2U + 1U]))
                                        << 8U);
-        palette_colors.push_back(
-            {rgb5(word & 31U), rgb5((word >> 5U) & 31U), rgb5((word >> 10U) & 31U)});
+        palette_colors.push_back(rgb555_to_rgb888(word));
     }
     DecodedTexturePixels decoded{width, height, {}, false, false, false};
     decoded.rgba.resize(static_cast<std::size_t>(pixel_count) * 4U);
@@ -834,7 +833,8 @@ Result<DecodedTexturePixels> decode_texture_pixels(std::uint8_t format, std::uin
                 static_cast<std::uint16_t>(
                     static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(texels[at + 1U]))
                     << 8U);
-            rgba = {rgb5(word & 31U), rgb5((word >> 5U) & 31U), rgb5((word >> 10U) & 31U),
+            const auto rgb = rgb555_to_rgb888(word);
+            rgba = {rgb[0], rgb[1], rgb[2],
                     static_cast<std::uint8_t>((word & 0x8000U) != 0U ? 255U : 0U)};
         } else {
             std::uint32_t index = 0;

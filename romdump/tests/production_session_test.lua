@@ -956,4 +956,126 @@ function T.settled_roots_drop_metadata_until_explicit_observation()
   )
 end
 
+-- A planning error in one asset's expansion fails only that asset: the
+-- coordinator records the cause on its root and keeps admitting other
+-- demand instead of propagating the Lua error out of update().
+function T.planning_failure_fails_only_its_own_root_and_admission_continues()
+  local coordinator, session = fakeCoordinator({
+    requestImpl = function(family, selector)
+      if family == "boomfam" then
+        error("boomfam expansion exploded", 0)
+      end
+      local ref = { family = family, selector = selector or {} }
+      return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
+    end,
+  })
+  local bad = coordinator:request("boomfam", {}, "required")
+  local good = coordinator:request("okfam", {}, "required")
+  coordinator:update(1000, false)
+  local observation = coordinator:observe(bad)
+  Assert.equal(observation.state, "failed", "the asset whose planning raised settles failed with its cause")
+  Assert.isTrue(
+    failureText(observation):find("boomfam expansion exploded", 1, true) ~= nil,
+    "the planning cause reaches the observer: " .. failureText(observation)
+  )
+  Assert.isTrue(good.admitted or #session.submitted > 0, "admission of other assets continues past the failure")
+end
+
+-- A root the native store already holds committed adopts its result into
+-- the plan on the admission path, so dependents gated on that adoption
+-- expand instead of waiting forever for a settlement that never comes.
+function T.committed_prerequisite_is_adopted_before_its_dependent_expands()
+  local coordinator, session, plan = fakeCoordinator({
+    requestImpl = function(family, selector)
+      local ref = { family = family, selector = selector or {} }
+      if family == "consumerfam" then
+        local prerequisite = { family = "restoredfam", selector = {} }
+        if not plan:hasAdoptedResult(prerequisite) then
+          return nil, { prerequisite }
+        end
+        return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
+      end
+      return { roots = { ref }, jobs = { { family = family, selector = selector or {}, depends = {} } } }
+    end,
+  })
+  function session:committed(ref)
+    return ref.family == "restoredfam"
+  end
+  session.lookupState = "ready"
+  session.lookupMetadata = nil
+  local handle = coordinator:request("consumerfam", {}, "required")
+  coordinator:update(1000, false)
+  coordinator:update(1000.3, false)
+  coordinator:update(1000.6, false)
+  Assert.isTrue(
+    plan:hasAdoptedResult({ family = "restoredfam", selector = {} }),
+    "the committed prerequisite result is adopted into the plan"
+  )
+  Assert.isTrue(
+    handle.admitted or #session.submitted > 0,
+    "the dependent expands once its committed prerequisite is adopted"
+  )
+end
+
+-- Every failed root stays individually observable with its cause, so a
+-- builder can list all failures instead of stopping at the first.
+function T.failed_roots_lists_every_failure_with_its_cause()
+  local coordinator, session = fakeCoordinator()
+  session.failedFamilies = { failone = true, failtwo = true }
+  coordinator:request("failone", { n = 1 }, "required")
+  coordinator:request("failtwo", { n = 2 }, "required")
+  coordinator:update(1000, false)
+  coordinator:update(1001, false)
+  Assert.notNil(coordinator.failedRoots, "the coordinator enumerates its failed roots")
+  local failures = coordinator:failedRoots()
+  Assert.equal(#failures, 2, "both failed roots are listed, not just the first")
+  local causes = {}
+  for _, failure in ipairs(failures) do
+    causes[failure.family] = failureText(failure)
+  end
+  Assert.isTrue(
+    (causes.failone or ""):find("prerequisite boom", 1, true) ~= nil,
+    "the first failure carries its own cause"
+  )
+  Assert.isTrue(
+    (causes.failtwo or ""):find("prerequisite boom", 1, true) ~= nil,
+    "the second failure carries its own cause"
+  )
+end
+
+-- A failed snapshot write retries with growing delay up to a bound,
+-- latches its error once, and stops instead of re-flushing every update
+-- or losing the failure silently.
+function T.failed_snapshot_flush_retries_with_backoff_up_to_a_bound()
+  local coordinator, session = fakeCoordinator()
+  coordinator._mode = "interactive"
+  local flushCalls = 0
+  local snapshot = { state = "failed", revision = 1, error = { code = "SNAPSHOT_WRITE_FAILED", message = "disk full" } }
+  function session:snapshotStatus()
+    return snapshot
+  end
+  function session:flush()
+    flushCalls = flushCalls + 1
+    return nil
+  end
+  coordinator:update(1000, false)
+  coordinator:update(1000.1, false)
+  coordinator:update(1001, false)
+  Assert.isTrue(flushCalls <= 1, "a failed flush is not retried on every update")
+  for step = 1, 40 do
+    coordinator:update(1001 + step * 10, false)
+  end
+  Assert.isTrue(flushCalls >= 2, "the failed flush was retried")
+  Assert.isTrue(flushCalls <= 6, "flush retries stop at their bound")
+  Assert.notNil(coordinator.flushFailure, "the coordinator exposes the latched flush failure")
+  Assert.isTrue(
+    failureText(coordinator:flushFailure()):find("disk full", 1, true) ~= nil,
+    "the flush error is reported once with its cause"
+  )
+  local settled = flushCalls
+  coordinator:update(2000, false)
+  coordinator:update(3000, false)
+  Assert.equal(flushCalls, settled, "no flush attempts happen after the retry bound")
+end
+
 return { tests = T }

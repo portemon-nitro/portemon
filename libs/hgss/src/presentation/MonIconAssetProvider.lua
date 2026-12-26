@@ -26,12 +26,7 @@ local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 ---@class MonIconDecodedSource
 ---@field frames MonIconDecodedFrame[]
 
----@class MonIconSamplingHandle
----@field image table<string, unknown> adopted page image behind the selector
----@field palette table<string, unknown>? exact RGBA palette for indexed pages
----@field kind string? payload representation of the page image
----@field width integer? adopted page width in pixels
----@field height integer? adopted page height in pixels
+---@class MonIconSamplingHandle: ImageSamplingHandle
 ---@field draw fun(self: MonIconSamplingHandle, graphics: love.graphics, x: number, y: number, ...: unknown) palette-exact sampler draw shared with pool leases
 ---@field drawQuad fun(self: MonIconSamplingHandle, graphics: love.graphics, quad: love.Quad, x: number, y: number, ...: unknown) palette-exact viewport draw shared with pool leases
 

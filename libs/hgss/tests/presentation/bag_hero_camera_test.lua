@@ -48,7 +48,7 @@ end
 
 local function manifest(overrides)
   local record = {
-    schema = "g4-bag-assets-v22",
+    schema = "g4-bag-assets-v23",
     logicalSize = { width = 256, height = 192 },
     hero = {
       background = {

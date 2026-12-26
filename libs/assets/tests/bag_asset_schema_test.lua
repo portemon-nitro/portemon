@@ -304,7 +304,7 @@ local function semanticText()
       segments = {
         { kind = "text", value = "It contained\n" },
         { kind = "move" },
-        { kind = "text", value = ".\nTeach " },
+        { kind = "text", value = ".\rTeach " },
         { kind = "move" },
         { kind = "text", value = "\nto a Pokémon?" },
       },
@@ -412,6 +412,18 @@ local function validManifest()
         },
       },
       pageIndicator = { rect = rect(80, 168, 56, 16), textAt = { x = 0, y = 0 } },
+      pageArrows = {
+        previous = {
+          visual = { image = "bag/page-arrow-previous", width = 16, height = 16 },
+          center = { x = 24, y = 176 },
+          hitRect = { x = 0, y = 168, width = 40, height = 24 },
+        },
+        next = {
+          visual = { image = "bag/page-arrow-next", width = 16, height = 16 },
+          center = { x = 64, y = 176 },
+          hitRect = { x = 40, y = 168, width = 40, height = 24 },
+        },
+      },
       cancel = { rect = rect(192, 168, 64, 24), textRect = rect(192, 168, 56, 16) },
       text = semanticText(),
       overlays = {
@@ -1056,9 +1068,9 @@ end
 -- The strip contract is the current focus-manifest shape above.
 
 function T.pocket_strips_and_edge_colors_validate_as_the_current_contract()
-  Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v22")
-  Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v22")
-  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v22")
+  Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v23")
+  Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v23")
+  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v23")
   Assert.equal(BagCache.FORMAT, "bag-cache-v4")
   local manifest = validStripManifest()
   Assert.isTrue(BagAssetSchema.isValidManifest(manifest), "the pocket-strip manifest must pass the schema")
@@ -1176,9 +1188,9 @@ end
 -- refusal template for ineligible selections, so a manifest without
 -- either required field is stale and must fail the bumped contract.
 function T.single_pocket_strips_and_refusal_template_are_required()
-  Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v22", "the Bag schema bumps exactly one version")
-  Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v22", "the contract schema matches the validator")
-  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v22", "the cache reader matches the validator")
+  Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v23", "the Bag schema bumps exactly one version")
+  Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v23", "the contract schema matches the validator")
+  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v23", "the cache reader matches the validator")
   Assert.equal(DerivedAssetContract.bag.cacheFormat, "bag-cache-v4", "the Bag cache format bumps exactly one version")
   Assert.equal(BagCache.FORMAT, "bag-cache-v4", "the cache format identity matches the contract")
 

@@ -42,6 +42,77 @@ LiteralValue light_record(std::vector<std::pair<std::string, LiteralValue>> fiel
 
 } // namespace
 
+std::uint8_t light_profile_for(const AreaData& area) {
+    return area.light_type_raw == 0 ? 1 : area.light_type_raw == 2 ? 3 : 0;
+}
+
+std::string_view light_profile_path_for(std::uint8_t profile) {
+    static constexpr std::array<std::string_view, 5> paths{
+        "data/area00light.txt", "data/area01light.txt", "data/area02light.txt",
+        "data/dun20_01light.txt", "data/dun20_02light.txt"};
+    return paths[profile < paths.size() ? profile : 0];
+}
+
+std::array<double, 16> building_transform(const BuildingPlacement& placement) {
+    using Matrix = std::array<double, 16>;
+    const auto multiply = [](const Matrix& left, const Matrix& right) {
+        Matrix out{};
+        for (std::size_t column = 0; column < 4; ++column)
+            for (std::size_t row = 0; row < 4; ++row)
+                for (std::size_t inner = 0; inner < 4; ++inner)
+                    out[column * 4 + row] += left[inner * 4 + row] * right[column * 4 + inner];
+        return out;
+    };
+    const auto identity = [] {
+        Matrix result{};
+        result[0] = result[5] = result[10] = result[15] = 1.0;
+        return result;
+    };
+    const auto rotation_x = [&] {
+        Matrix result = identity();
+        const double cosine = std::cos(placement.rotation[0]);
+        const double sine = std::sin(placement.rotation[0]);
+        result[5] = cosine;
+        result[9] = -sine;
+        result[6] = sine;
+        result[10] = cosine;
+        return result;
+    };
+    const auto rotation_y = [&] {
+        Matrix result = identity();
+        const double cosine = std::cos(placement.rotation[1]);
+        const double sine = std::sin(placement.rotation[1]);
+        result[0] = cosine;
+        result[8] = sine;
+        result[2] = -sine;
+        result[10] = cosine;
+        return result;
+    };
+    const auto rotation_z = [&] {
+        Matrix result = identity();
+        const double cosine = std::cos(placement.rotation[2]);
+        const double sine = std::sin(placement.rotation[2]);
+        result[0] = cosine;
+        result[4] = -sine;
+        result[1] = sine;
+        result[5] = cosine;
+        return result;
+    };
+    Matrix translation = identity();
+    translation[12] = placement.position[0];
+    translation[13] = placement.position[1];
+    translation[14] = placement.position[2];
+    Matrix scale = identity();
+    scale[0] = placement.scale[0];
+    scale[5] = placement.scale[1];
+    scale[10] = placement.scale[2];
+    Matrix transform = multiply(translation, rotation_z());
+    transform = multiply(transform, rotation_y());
+    transform = multiply(transform, rotation_x());
+    transform = multiply(transform, scale);
+    return transform;
+}
+
 Result<LiteralValue> parse_light_profile_text(std::span<const std::byte> bytes) {
     std::string text(static_cast<const char*>(static_cast<const void*>(bytes.data())),
                      bytes.size());

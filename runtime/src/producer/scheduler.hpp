@@ -42,7 +42,6 @@ class Scheduler final {
     Scheduler(Scheduler&&) noexcept = default;
     Scheduler& operator=(Scheduler&&) noexcept = default;
     ~Scheduler() = default;
-    void swap(Scheduler& other) noexcept;
 
     [[nodiscard]] Result<std::monostate> enqueue(std::vector<ScheduledJob> jobs);
     [[nodiscard]] Result<std::monostate> promote(const std::vector<JobRef>& roots, Urgency urgency);

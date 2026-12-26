@@ -29,8 +29,8 @@ struct CompiledParticles final {
 // Compile one SPL member into normalized emitter records plus staged
 // texture art. `texture_path` names the output path of a staged texture
 // image by texture id; `emitter_count` is the required retail emitter
-// count. The returned literal values carry the exact generated-record
-// shape the staged compiler produces.
+// count. Texture records carry id, dimensions, image path, sampler and
+// alpha usage.
 [[nodiscard]] Result<CompiledParticles>
 compile(std::span<const std::byte> member, std::uint32_t emitter_count,
         const std::function<std::string(std::uint32_t)>& texture_path);

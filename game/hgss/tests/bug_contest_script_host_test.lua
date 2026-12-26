@@ -99,7 +99,12 @@ function T.actions_dispatch_into_the_runtime_admission_boundary()
   local host = Host.new(runtime)
   host:action(0, 2)
   host:action(1, 0)
-  Assert.deepEqual(calls, { { "begin", 2 }, { "finish" } }, "actions reach the runtime boundary once each")
+  host:action(2, 6)
+  Assert.deepEqual(
+    calls,
+    { { "begin", 2 }, { "finish" }, { "finish" } },
+    "every nonzero action reaches the finish boundary, exactly like the native else"
+  )
 end
 
 function T.registration_queries_read_the_live_session_contestants()
@@ -127,8 +132,7 @@ function T.judging_maps_the_session_result_to_native_identities()
   local judged = host:judge()
   Assert.equal(judged.placement, 1, "judging reports the native placement")
   Assert.equal(judged.prize, 9042, "judging reports the prize native item identity")
-  Assert.isTrue(type(judged.species) == "number", "judging reports the held species native identity")
-  Assert.isTrue(judged.species ~= 9042, "the species identity is not the prize identity")
+  Assert.equal(judged.species, 9005, "judging reports the held species native identity")
 end
 
 function T.judging_without_a_catch_reports_species_zero()
@@ -152,7 +156,7 @@ function T.winner_buffers_format_npc_and_player_records_from_judged_winners()
   local npc = host:winner(0)
   Assert.equal(npc[0], "MSG246:81", "the opponent name reads its contest bank message by identity")
   Assert.equal(npc[1], "SPECIES_EEVEE", "the opponent species buffers through the mon catalog")
-  Assert.notNil(npc[2], "the opponent trainer class buffers")
+  Assert.equal(npc[2], "MSG730:20", "the opponent trainer class reads its contest-bank message by mapped class")
   Assert.equal(npc[3], "42 ", "the opponent score fills the three-wide left-aligned field")
 
   local player = host:winner(1)
@@ -179,6 +183,21 @@ function T.nickname_buffer_reports_only_a_held_catch_and_the_original_party_full
   local notFull = Host.new(fakeRuntime(session)):nicknameBuffer()
   Assert.equal(notFull.text, "BUGGY", "the held nickname still buffers")
   Assert.isFalse(notFull.fullParty, "a reduced original party reports not full")
+end
+
+-- Without a session owner the registration and nickname queries refuse
+-- loudly like the native unconditional dereference; only time-left
+-- keeps its native floor default.
+function T.queries_without_an_owner_refuse_instead_of_answering_plausibly()
+  local Host = requireHost()
+  local host = Host.new(fakeRuntime(nil))
+  Assert.throws(function()
+    return host:isRegistered(3)
+  end, "registration without an owner refuses")
+  Assert.throws(function()
+    return host:nicknameBuffer()
+  end, "the nickname buffer without an owner refuses")
+  Assert.equal(host:timeLeft(), 1, "time left keeps the native no-owner floor")
 end
 
 return { tests = T }

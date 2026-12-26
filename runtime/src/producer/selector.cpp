@@ -42,6 +42,30 @@ bool selector_exact_fields(const InputValue& value,
     return true;
 }
 
+// One validator per key kind, shared by the encoder and decoder so
+// the two directions cannot drift (BRIDGE-3). Prefixes themselves
+// are persisted snapshot identity and stay byte-identical.
+bool valid_scene_key(std::string_view key) noexcept {
+    if (key.empty() || key.size() > 128U || key.find(':') != std::string_view::npos)
+        return false;
+    const std::size_t first = key.find('/');
+    if (first == std::string_view::npos || first == 0U)
+        return false;
+    const std::size_t second = key.find('/', first + 1U);
+    if (second == std::string_view::npos || second == first + 1U || second + 1U >= key.size())
+        return false;
+    return key.find('/', second + 1U) == std::string_view::npos;
+}
+
+bool valid_upper_key(std::string_view key) noexcept {
+    if (key.empty() || key.size() > 64U || key.front() < 'A' || key.front() > 'Z')
+        return false;
+    return std::all_of(key.begin(), key.end(), [](char character) {
+        return (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9') ||
+               character == '_';
+    });
+}
+
 bool append_canonical_selector(std::string& output, const InputValue& value, std::size_t depth) {
     if (depth > 16U)
         return false;
@@ -247,37 +271,23 @@ Result<std::string> encode_selector(const std::string& family, const InputValue&
             if (side == nullptr || class_key == nullptr || !side->is_string() ||
                 !class_key->is_string() ||
                 (side->as_string() != "front" && side->as_string() != "back") ||
-                class_key->as_string().empty() || class_key->as_string().size() > 64U ||
-                class_key->as_string().front() < 'A' || class_key->as_string().front() > 'Z' ||
-                !std::all_of(class_key->as_string().begin(), class_key->as_string().end(),
-                             [](char character) {
-                                 return (character >= 'A' && character <= 'Z') ||
-                                        (character >= '0' && character <= '9') || character == '_';
-                             }))
+                !valid_upper_key(class_key->as_string()))
                 return Result<std::string>::failure(
                     Error{ErrorCode::invalid_input, "trainer picture selector is invalid"});
             selector_key =
                 "battle-trainer-picture:" + side->as_string() + ":" + class_key->as_string();
         } else if (family == "battle-ball" && selector_exact_fields(selector, {"itemKey"})) {
             const auto* item_key = selector_field(selector, "itemKey");
-            if (item_key == nullptr || !item_key->is_string() || item_key->as_string().empty() ||
-                item_key->as_string().size() > 64U || item_key->as_string().front() < 'A' ||
-                item_key->as_string().front() > 'Z' ||
-                !std::all_of(item_key->as_string().begin(), item_key->as_string().end(),
-                             [](char character) {
-                                 return (character >= 'A' && character <= 'Z') ||
-                                        (character >= '0' && character <= '9') || character == '_';
-                             }))
+            if (item_key == nullptr || !item_key->is_string() ||
+                !valid_upper_key(item_key->as_string()))
                 return Result<std::string>::failure(
                     Error{ErrorCode::invalid_input, "ball selector is invalid"});
             selector_key = "battle-ball:" + item_key->as_string();
         } else if ((family == "battle-scene" || family == "battle-scene.program") &&
                    selector_exact_fields(selector, {"sceneKey"})) {
             const auto* scene_key = selector_field(selector, "sceneKey");
-            if (scene_key == nullptr || !scene_key->is_string() || scene_key->as_string().empty() ||
-                scene_key->as_string().size() > 128U ||
-                scene_key->as_string().find(':') != std::string::npos ||
-                scene_key->as_string().find('/') == std::string::npos)
+            if (scene_key == nullptr || !scene_key->is_string() ||
+                !valid_scene_key(scene_key->as_string()))
                 return Result<std::string>::failure(
                     Error{ErrorCode::invalid_input, "battle scene selector is invalid"});
             selector_key = std::string(family) + ":" + scene_key->as_string();
@@ -428,6 +438,10 @@ Result<InputValue> parse_framed_value(std::string_view text, std::size_t& pos, u
         }
         if (pos >= text.size() || text[pos++] != '}')
             return failure();
+        for (std::size_t index = 0; index < keys.size(); ++index)
+            for (std::size_t other = index + 1U; other < keys.size(); ++other)
+                if (keys[index] == keys[other])
+                    return failure();
         return InputValue::table(std::move(keys), std::move(values));
     }
     return failure();
@@ -435,7 +449,9 @@ Result<InputValue> parse_framed_value(std::string_view text, std::size_t& pos, u
 
 } // namespace
 
-Result<InputValue> decode_selector(std::string_view canonical) {
+namespace {
+
+Result<InputValue> decode_selector_unchecked(std::string_view canonical) {
     if (canonical.empty())
         return InputValue::table({}, {});
     if (canonical.starts_with("generic:t{")) {
@@ -617,15 +633,7 @@ Result<InputValue> decode_selector(std::string_view canonical) {
     }
     if (canonical.starts_with("battle-ball:")) {
         const std::string_view item_key = canonical.substr(12);
-        const auto valid_key = [](std::string_view key) {
-            if (key.empty() || key.size() > 64U || key.front() < 'A' || key.front() > 'Z')
-                return false;
-            return std::all_of(key.begin(), key.end(), [](char character) {
-                return (character >= 'A' && character <= 'Z') ||
-                       (character >= '0' && character <= '9') || character == '_';
-            });
-        };
-        if (!valid_key(item_key))
+        if (!valid_upper_key(item_key))
             return Result<InputValue>::failure(
                 Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
         std::vector<InputValue> values;
@@ -634,13 +642,7 @@ Result<InputValue> decode_selector(std::string_view canonical) {
     }
     if (canonical.starts_with("battle-scene.program:") || canonical.starts_with("battle-scene:")) {
         const std::string_view key = canonical.substr(canonical.find(':') + 1U);
-        const std::size_t first = key.find('/');
-        const std::size_t second =
-            first == std::string_view::npos ? first : key.find('/', first + 1U);
-        if (first == std::string_view::npos || first == 0U || second == std::string_view::npos ||
-            second == first + 1U || second + 1U >= key.size() ||
-            key.find('/', second + 1U) != std::string_view::npos || key.size() > 128U ||
-            key.find(':') != std::string_view::npos)
+        if (!valid_scene_key(key))
             return Result<InputValue>::failure(
                 Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
         std::vector<InputValue> values;
@@ -680,15 +682,7 @@ Result<InputValue> decode_selector(std::string_view canonical) {
                 Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
         const std::string_view side = rest.substr(0, separator);
         const std::string_view class_key = rest.substr(separator + 1);
-        const auto valid_key = [](std::string_view key) {
-            if (key.empty() || key.size() > 64U || key.front() < 'A' || key.front() > 'Z')
-                return false;
-            return std::all_of(key.begin(), key.end(), [](char character) {
-                return (character >= 'A' && character <= 'Z') ||
-                       (character >= '0' && character <= '9') || character == '_';
-            });
-        };
-        if ((side != "front" && side != "back") || !valid_key(class_key))
+        if ((side != "front" && side != "back") || !valid_upper_key(class_key))
             return Result<InputValue>::failure(
                 Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
         std::vector<InputValue> values;
@@ -735,6 +729,23 @@ Result<InputValue> decode_selector(std::string_view canonical) {
     return InputValue::table(
         {InputKey{std::string("matrixMemberId")}, InputKey{std::string("index")}},
         std::move(values));
+}
+
+} // namespace
+
+Result<InputValue> decode_selector(std::string_view canonical) {
+    auto decoded = decode_selector_unchecked(canonical);
+    if (!decoded)
+        return decoded;
+    // Canonical text only: re-encoding the decoded selector must
+    // reproduce the input byte for byte. The family is the legacy
+    // prefix itself (or "generic"), which the encoder accepts.
+    const std::string_view family = canonical.substr(0U, canonical.find(':'));
+    auto encoded = encode_selector(std::string(family), decoded.value());
+    if (!encoded || encoded.value() != canonical)
+        return Result<InputValue>::failure(
+            Error{ErrorCode::invalid_input, "job selector identity is not canonical"});
+    return decoded;
 }
 
 } // namespace portemon::runtime::producer

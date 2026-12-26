@@ -1316,26 +1316,26 @@ local function collectPictureSubmissions(assets, view, players, enemies, singles
       local sourceActivation = picture.battlerActivation
       if type(sourceActivation) == "table" then
         local source = battlerPictures[activationKey(sourceActivation)]
-        if source == nil then
-          error(
-            "battler sprite copy names battler "
-              .. activationKey(sourceActivation)
-              .. " whose picture the scene does not present",
-            0
-          )
+        -- A copy outlives its source's live visibility by design, and
+        -- a source that has since left the presented set altogether
+        -- (fainted and replaced while its occurrence still settles)
+        -- submits no copy, exactly like a draw-flag-cleared slot:
+        -- the slot stays alive for its owner to release, but there
+        -- is no presented picture left to copy from.
+        if source ~= nil then
+          local copy = battlerCopyPicture(assets, picture, source, scratch)
+          if type(effect.priority) == "number" then
+            copy.priority = effect.priority
+          end
+          copy.drawPriority = numberOr(effect.drawPriority, Compose.COPY_DRAW_PRIORITY)
+          copy.creationOrder = #copies + 1
+          -- A slot palette blend rewrites the copy's own OBJ palette.
+          if type(effect.paletteFade) == "table" then
+            copy.paletteFade = effect.paletteFade
+          end
+          copy.mosaic = effect.mosaic == true
+          copies[#copies + 1] = copy
         end
-        local copy = battlerCopyPicture(assets, picture, source, scratch)
-        if type(effect.priority) == "number" then
-          copy.priority = effect.priority
-        end
-        copy.drawPriority = numberOr(effect.drawPriority, Compose.COPY_DRAW_PRIORITY)
-        copy.creationOrder = #copies + 1
-        -- A slot palette blend rewrites the copy's own OBJ palette.
-        if type(effect.paletteFade) == "table" then
-          copy.paletteFade = effect.paletteFade
-        end
-        copy.mosaic = effect.mosaic == true
-        copies[#copies + 1] = copy
       else
         pictures[#pictures + 1] = effectPicture(assets, picture, scratch)
       end
@@ -2834,13 +2834,17 @@ local function drawKeypadCursor(graphics, assets, view, layout, regions)
   if view.cursorVisible ~= true or type(view.selection) ~= "string" then
     return
   end
-  -- The Shift, use-next, and capture-nickname prompts track Yes/No while the source
-  -- two-option planes name their confirm/back cells: resolve the answer
-  -- onto its cell.
+  -- The Shift, use-next, learn-confirm, and capture-nickname prompts track
+  -- Yes/No while the source two-option planes name their confirm/back
+  -- cells: resolve the answer onto its cell.
   local wanted = view.selection
   if
-    (view.mode == "shift" or view.mode == "use-next" or (view.mode == "outcome" and view.completionQuestion == true))
-    and type(wanted) == "string"
+    (
+      view.mode == "shift"
+      or view.mode == "use-next"
+      or view.mode == "confirm"
+      or (view.mode == "outcome" and view.completionQuestion == true)
+    ) and type(wanted) == "string"
   then
     wanted = wanted == "yes" and "confirm" or wanted == "no" and "back" or wanted
   end
@@ -3454,7 +3458,7 @@ local function drawDoublesDetail(graphics, text, assets, sections, view, players
           drawBarTiles(graphics, assets, art, anchor, cell.objs, componentBase, patches, flash)
         end
         local caught = nil
-        if view.battleKind == "wild" and battler.side == 2 then
+        if (view.battleKind == "wild" or view.battleKind == "bug-contest") and battler.side == 2 then
           caught = battler.caught
         end
         local iconPatches =
@@ -3564,7 +3568,7 @@ local function drawSingleHud(graphics, text, assets, view, battler, artKey, anch
   -- patches below, so they ride the same staged component base.
   drawBarTiles(graphics, assets, artKey, anchor, objects, componentBase, healthPatches, flash)
   local caught = nil
-  if not playerBox and view.battleKind == "wild" then
+  if not playerBox and (view.battleKind == "wild" or view.battleKind == "bug-contest") then
     caught = battler.caught
   end
   drawBarTiles(
@@ -4533,7 +4537,11 @@ local function paintGauges(graphics, playerArt, enemyArt, view)
   end
   if playerArt ~= nil then
     local playerFamily = assert(families.player, "the battle view carries the player gauge family")
-    for index = 0, 5 do
+    -- BattleInput_EnableBallGauge enables one gauge sprite in a
+    -- bug-contest battle (maxGauge 1) and six otherwise; the hidden
+    -- contest slots never paint their absent cells.
+    local playerSlots = view.battleKind == "bug-contest" and 1 or 6
+    for index = 0, playerSlots - 1 do
       local status = ownBalls[index + 1]
       if type(status) ~= "number" or status % 1 ~= 0 or status < 0 or status > 3 then
         status = 0
@@ -5993,32 +6001,37 @@ local function drawInteraction(resources, view, content, placement)
   local objects = {}
   if inputMode then
     local function drawOverlay()
-      local acting = BattleViewRoster.actingName(view)
-      if acting ~= nil then
-        drawRoleText(text, "menu", fitLabel(text, acting, 44, "menu"), 128, 8)
-      end
       drawControls(resources, menuView, layout, regions)
       -- The contest command surface carries its frozen held facts at
       -- the source anchors (BattleInput_CreateMainMenuObject for the
-      -- bug-contest type): the retained icon at (120, 8), gender and
-      -- level text at y 16, and the remaining-balls text at (224, 16).
-      -- Without a held catch only the ball counter paints.
+      -- bug-contest type): the retained icon sprite centered at
+      -- (120, 8), gender and level text at y 16, and the
+      -- remaining-balls text at (224, 16). The texts print in source
+      -- font 0 at palette bank 3 (male 12/13, female 14/15, level and
+      -- balls 9/8, background 0), exactly like the source
+      -- BattleInput_CreateTextObject calls. Without a held catch only
+      -- the ball counter paints.
       if view.battleKind == "bug-contest" and layout == "command" then
         local held = view.contestHeld --[[@as table<string, unknown>?]]
         if type(held) == "table" then
           local icon = assets:drawable("battle:icon:" .. tostring(held.iconKey) .. ":frame:1")
           if icon ~= nil then
-            drawArtwork(graphics, icon, nil, 120, 8)
+            -- BattleInput_SetBugContestPokemonIcon centers the
+            -- 32-pixel icon sprite on (120, 8): the cell pivot sits
+            -- sixteen pixels inside its top-left.
+            drawArtwork(graphics, icon, nil, 104, -8)
           end
           if type(view.contestGenderText) == "string" and view.contestGenderText ~= "" then
-            drawRoleText(text, "menu", view.contestGenderText, 136, 16)
+            local genderPalette = held.gender == "female" and sourcePalette(view, "menu", 3, 14, 15, 0)
+              or sourcePalette(view, "menu", 3, 12, 13, 0)
+            drawRoleText(text, "hud", view.contestGenderText, 136, 16, genderPalette)
           end
           if type(view.contestLevelText) == "string" and view.contestLevelText ~= "" then
-            drawRoleText(text, "menu", view.contestLevelText, 144, 16)
+            drawRoleText(text, "hud", view.contestLevelText, 144, 16, sourcePalette(view, "menu", 3, 9, 8, 0))
           end
         end
         if type(view.contestRemainingText) == "string" and view.contestRemainingText ~= "" then
-          drawRoleText(text, "menu", view.contestRemainingText, 224, 16)
+          drawRoleText(text, "hud", view.contestRemainingText, 224, 16, sourcePalette(view, "menu", 3, 9, 8, 0))
         end
         -- The bug net and sport ball ride the same source surface
         -- (BattleInput_CreateBugContestGraphics): each staged frame

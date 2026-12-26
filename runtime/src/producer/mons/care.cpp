@@ -2,6 +2,8 @@
 #include "runtime/src/producer/mons/care.hpp"
 
 #include "runtime/src/codec/reader.hpp"
+#include "runtime/src/producer/operation/schema_ids.hpp"
+#include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/ui/messages.hpp"
 
 #include <algorithm>
@@ -15,28 +17,11 @@ Error invalid(std::string context) { return Error{ErrorCode::invalid_input, std:
 
 using FieldList = std::vector<std::pair<std::string, LiteralValue>>;
 
-LiteralValue literal_string(std::string value) { return LiteralValue{std::move(value)}; }
-
-LiteralValue literal_number(std::uint32_t value) {
-    return LiteralValue{static_cast<double>(value)};
-}
-
-LiteralValue literal_array(std::vector<LiteralValue> values) {
-    auto table = std::make_shared<LiteralValue::Table>();
-    table->entries.reserve(values.size());
-    for (std::size_t index = 0; index < values.size(); ++index)
-        table->entries.push_back(LiteralEntry{LiteralKey{static_cast<std::int64_t>(index + 1)},
-                                              std::move(values[index])});
-    return LiteralValue{LiteralValue::TableOwner(std::move(table))};
-}
-
-LiteralValue literal_record(FieldList fields) {
-    auto table = std::make_shared<LiteralValue::Table>();
-    table->entries.reserve(fields.size());
-    for (auto& [key, value] : fields)
-        table->entries.push_back(LiteralEntry{LiteralKey{std::move(key)}, std::move(value)});
-    return LiteralValue{LiteralValue::TableOwner(std::move(table))};
-}
+// Shared literal builders from operation_support.
+using operation_detail::literal_array;
+using operation_detail::literal_number;
+using operation_detail::literal_record;
+using operation_detail::literal_string;
 
 bool is_blank(const std::string& text) {
     for (char character : text) {
@@ -377,7 +362,7 @@ Result<LiteralValue> assemble_catalog(const PokemonCareOperation& operation,
     }
 
     return Result<LiteralValue>::success(literal_record(
-        {{"schema", literal_string("g4-pokemon-care-catalog-v2")},
+        {{"schema", literal_string(std::string(schema_ids::pokemon_care_catalog_schema))},
          {"eggSpecies", literal_record(std::move(egg_species_entries))},
          {"eggMoves", literal_record(std::move(egg_move_entries))},
          {"incense", literal_array(std::move(incense))},

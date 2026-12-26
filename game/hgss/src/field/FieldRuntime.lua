@@ -947,11 +947,11 @@ local function composePhysicalMap(logicalMap, coverage)
   return runtimeMap
 end
 
----@param localClock LocalClock
+---@param fieldNow fun(): { month: integer, day: integer } the frozen field-clock reader
 ---@return table<string, unknown>
-local function defaultWeatherClock(localClock)
+local function defaultWeatherClock(fieldNow)
   local function today()
-    local now = localClock:nowLocal()
+    local now = fieldNow()
     return { month = now.month, day = now.day }
   end
   local function hasPenalty()
@@ -2564,6 +2564,9 @@ function FieldRuntime:_composeFieldServices(boot)
   -- The League ending's transaction owner composes before the script platform:
   -- the platform forwards it as the injected service behind 163.
   self:_composeGameClear()
+  local function frozenNow()
+    return self:fieldCivilTime()
+  end
   local scriptComposition = require("game.hgss.src.field.FieldScriptComposition").compose(self, {
     cacheFs = boot.cacheFs,
     layoutMessage = boot.layoutMessage,
@@ -2588,7 +2591,10 @@ function FieldRuntime:_composeFieldServices(boot)
     followingMon = self.followingMon,
     followerInteractionCatalog = self.followerInteractionCatalog,
     followerReactionTicks = self.followerReactionTicks,
-    clock = self.localClock,
+    -- Scripts and the follower interaction read the frozen field clock
+    -- (Field_GetTimeOfDay/Hour in the source), never the live host clock
+    -- this runtime keeps for lighting, encounters, and the calendar pump.
+    clock = { nowLocal = frozenNow },
     followerTransition = self.followingMonTransition,
     starterBalls = self.starterBalls,
     battle = self._battleHost,
@@ -3224,7 +3230,10 @@ function FieldRuntime.new(game, options)
   self.saveCoordinator = FieldSaveCoordinator.new(self)
   self.worldSwapCoordinator = FieldWorldSwapCoordinator.new(self)
   self.menuComposer = FieldMenuCompositionCoordinator.new(self)
-  self.weatherClock = self.weatherClock or defaultWeatherClock(self.localClock)
+  local function frozenFieldNow()
+    return self:fieldCivilTime()
+  end
+  self.weatherClock = self.weatherClock or defaultWeatherClock(frozenFieldNow)
   self:_load(options)
   return self
 end
@@ -3487,6 +3496,7 @@ function FieldRuntime:update(dt)
       self.actors:syncEventStateChanges(true)
     end
     self:_reconcileSafariVisitFlag()
+    self:_reconcileBugContestFlag()
     if self:_stepTitleReturn() then
       return
     end
@@ -3830,6 +3840,13 @@ function FieldRuntime:_pumpIncomingClock()
   if session.applicationHost:isActive() then
     return
   end
+  -- A session-owned scripted call (or map/fly open) suspends the field
+  -- clock the same way the browse gear does: the source runs its ring
+  -- and time tasks only outside the pokegear overlay.
+  local pokegearApplications = self.pokegearApplications
+  if pokegearApplications ~= nil and pokegearApplications:isActive() then
+    return
+  end
   local scripts = self.scripts
   local scheduler = scripts ~= nil and scripts.scheduler or nil
   if scheduler ~= nil then
@@ -3859,6 +3876,56 @@ function FieldRuntime:_pumpIncomingClock()
     self:_detectBaobaCalls()
     self:_advanceContestClock(report.minuteAdvance)
   end
+  -- The Shaymin form reset closes the source minute handlers
+  -- (Party_TryResetShaymin in HandleMinutesPassed): unlike the ring
+  -- cooldown above, the first discarded report still resets, because
+  -- the source guard lives inside the ring manager only.
+  if report.minuteAdvance ~= nil and report.minuteAdvance > 0 and report.backward ~= true then
+    self:_resetSkyShayminAtBoundary(sample, report.minuteAdvance)
+  end
+end
+
+-- Resets every Sky-form Shaymin in the party to Land form when a form
+-- boundary (20:00 or 04:00) fell inside the elapsed whole minutes
+-- before this live sample, exactly like Party_TryResetShaymin: the
+-- minutes since the boundary compare against the elapsed window, with
+-- the night boundary minute itself counting as crossed. A gated or
+-- suspended span (device sleep) therefore catches up on the first
+-- ungated observation, and a same-window repeat is a no-op once no Sky
+-- Shaymin remains.
+---@param sample LocalCivilTime the live civil sample this update took
+---@param minutes integer positive elapsed whole minutes
+function FieldRuntime:_resetSkyShayminAtBoundary(sample, minutes)
+  local hour = sample.hour
+  local boundaryMinute
+  if hour >= 20 or hour < 4 then
+    local nightHour = hour < 4 and hour + 24 or hour
+    boundaryMinute = sample.minute + 60 * (nightHour - 20)
+    if boundaryMinute >= minutes + 1 then
+      return
+    end
+  else
+    boundaryMinute = sample.minute + 60 * (hour - 4)
+    if boundaryMinute >= minutes then
+      return
+    end
+  end
+  local mons = assert(self.monService, "the Shaymin reset needs the party service")
+  local updates = {}
+  for slot0 = 0, mons:partyCount() - 1 do
+    local mon = mons:partyMon(slot0)
+    if mon.species == "SHAYMIN" and mon.form == 1 then
+      updates[#updates + 1] = { slot = slot0, mon = mons:ordinaryFormMon(mon) }
+    end
+  end
+  if #updates == 0 then
+    return
+  end
+  local preparation, reason = mons:preparePartyChanges(mons:partyRevision(), updates)
+  if preparation == nil then
+    error("the Shaymin form reset party staging went stale: " .. tostring(reason), 0)
+  end
+  preparation.publish()
 end
 
 -- Forwards one positive whole-minute report to the live contest
@@ -3884,14 +3951,13 @@ function FieldRuntime:_advanceContestClock(minutes)
       assert(self.scripts ~= nil and self.scripts.scheduler or nil, "contest time-up requires the script scheduler")
     local composed = scheduler:resolveComposition("common.bug_contest_time_up")
     assert(composed ~= nil, "the contest time-up script resolves")
-    if scheduler:foregroundEnvironmentId() ~= nil then
-      -- A foreground environment still owns the field: defer the
-      -- mandatory time-up through the existing deferred-close slot
-      -- instead of running a competing script.
-      assert(self._pendingSafariExitScript == nil, "a deferred exit continuation is already owned")
-      self._pendingSafariExitScript = composed
-      return
-    end
+    -- The sole caller pumps the clock only while no foreground
+    -- environment owns the field, so the time-up dispatch is never
+    -- deferred; a foreground owner here would be a composition bug.
+    assert(
+      scheduler:foregroundEnvironmentId() == nil,
+      "contest time-up claims only with no foreground environment owning the field"
+    )
     scheduler:createForeground(composed, nil, self.session ~= nil and self.session.tick or 0)
   end
 end
@@ -3921,25 +3987,17 @@ end
 
 -- Whether hunting itself is currently permitted: the live context
 -- plus the session's own canHunt gate (active phase, no pending
--- choice, sport balls remaining). An optional map narrows the
--- context to the contest map when the map carries facts.
----@param map table<string, unknown>? current map record
+-- choice, sport balls remaining). The native step check selects the
+-- contest generation from the live flag alone on whatever map the
+-- player stands on, so no map narrows the hunt.
 ---@return boolean
-function FieldRuntime:_liveContestHunt(map)
+function FieldRuntime:_liveContestHunt()
   if not self:_contestHuntContext() then
     return false
   end
   local contest = self.bugContest --[[@as table<string, unknown>]]
   if type(contest.canHunt) ~= "function" or contest:canHunt() ~= true then
     return false
-  end
-  if type(map) == "table" then
-    local symbol = map.mapSymbol
-    local mapId = map.mapId
-    if symbol == nil and mapId == nil then
-      return true
-    end
-    return symbol == "MAP_NATIONAL_PARK_BUG_CATCHING_CONTEST" or mapId == 487
   end
   return true
 end
@@ -4055,6 +4113,37 @@ function FieldRuntime:_reconcileSafariVisitFlag()
   end
 end
 
+-- Reconciles the native live-contest flag with session custody
+-- after each fixed tick. The flag is raised by script only while a
+-- session owns the field (registration publishes the session before
+-- the script raises it, and finish clears both), so a standing flag
+-- with no session is stale save state -- the native park map-init
+-- script clears it only on some weekdays, long after a finish-window
+-- save would otherwise keep phone and menu gating split forever.
+function FieldRuntime:_reconcileBugContestFlag()
+  if self.bugContest ~= nil then
+    return
+  end
+  local events = self.eventState
+  local flagId = FieldScriptSymbols.flagsByName.FLAG_UNK_996
+  if
+    type(events) ~= "table"
+    or type(events.isFlagSet) ~= "function"
+    or type(events.clearFlag) ~= "function"
+    or flagId == nil
+  then
+    return
+  end
+  if events:isFlagSet(flagId) then
+    events:clearFlag(flagId)
+    local activeFlagId = FieldScriptSymbols.flagsByName.FLAG_BUG_CONTEST_ACTIVE
+    if activeFlagId ~= nil and type(events.clearFlag) == "function" then
+      events:clearFlag(activeFlagId)
+    end
+    self._contestTimeoutClaimed = nil
+  end
+end
+
 -- Ends the live safari visit through its owner and routes the
 -- deferred-aging result: an eligible flush on exit publishes its
 -- changed-area list (empty when nothing moved) through the same
@@ -4156,6 +4245,15 @@ function FieldRuntime:finishBugContest()
   local result = contest:finish(mons:partyRevision(), mons:boxRevision())
   self.bugContest = nil
   self._contestTimeoutClaimed = nil
+  -- The live flag belongs to the hunt custody that just closed; the
+  -- judging script clears its own script-active flag around this
+  -- boundary, and no later script line raises the live flag again.
+  if self.eventState ~= nil and type(self.eventState.clearFlag) == "function" then
+    local flagId = FieldScriptSymbols.flagsByName.FLAG_UNK_996
+    if flagId ~= nil then
+      self.eventState:clearFlag(flagId)
+    end
+  end
   self:_raiseBillPcFullCall()
   return result
 end
@@ -4837,8 +4935,9 @@ function FieldRuntime:fieldShortcuts()
   local registeredItems = {}
   -- Inside a live contest hunt the registered quick items hide from
   -- the closed menu (the source layout carries none); the bag
-  -- registration itself stays untouched.
-  if not self:_liveContestHunt() then
+  -- registration itself stays untouched. The native layout is
+  -- flag-selected, so custody (not huntability) hides them.
+  if not self:_contestHuntContext() then
     for slot, itemKey in ipairs(self.bagService:registeredItems()) do
       registeredItems[slot] = catalog:item(itemKey).icon
     end
@@ -5485,15 +5584,17 @@ function FieldRuntime:_composePokegear(loadedGame, cacheFs)
   )
   local refs = { catalog = manifest.catalog }
   local bucket = loadedGame ~= nil and loadedGame.pokegear or nil
+  -- Both draw streams seed from the RTC at every boot and are never
+  -- persisted, exactly like the source InitializeMainRNG: a restored
+  -- game resumes its companion state but draws fresh streams.
+  local seed = self:_pokegearRtcSeed()
   if bucket ~= nil then
-    assert(type(bucket) == "table" and type(bucket.random) == "table", "saved companion state carries its draw seeds")
+    assert(type(bucket) == "table", "saved companion state carries its companion record")
     self.pokegearState = PokegearState.restore(bucket, refs)
-    self.pokegearRandom = PokegearRandom.restore(bucket.random)
   else
-    local seed = self:_pokegearSeed()
     self.pokegearState = PokegearState.new({ seed = seed }, refs)
-    self.pokegearRandom = PokegearRandom.new(seed)
   end
+  self.pokegearRandom = PokegearRandom.new(seed)
   local contacts = assert(manifest.catalog.contacts, "companion composition reads its compiled contacts")
   local momKey = nil
   for _, entry in
@@ -5799,8 +5900,9 @@ local function phoneGreetingRefs(catalog, provider, profile, fontDef, runtime)
   ---@param _ table<string, unknown>
   ---@param contactKey string
   ---@param scriptId integer native script index
+  ---@param entryOffset integer? generic2 entry offset inside the definition run
   ---@return table<string, unknown> formatted message text
-  local function resolveLine(_, contactKey, scriptId)
+  local function resolveLine(_, contactKey, scriptId, entryOffset)
     local contact = assert(contactsByKey[contactKey], "phone dialogue resolves a catalog contact")
     local definitions = catalog.callDefinitions
     assert(type(definitions) == "table", "phone dialogue reads the compiled native script table")
@@ -5816,7 +5918,7 @@ local function phoneGreetingRefs(catalog, provider, profile, fontDef, runtime)
       )
       error({ code = failure.code, message = failure.message, context = failure.context, domain = "phone" })
     end
-    return resolve(message.bank, message.entry, contactKey)
+    return resolve(message.bank, message.entry + (entryOffset or 0), contactKey)
   end
   messages.resolveLine = resolveLine
   -- The source time-of-day greeting behind static calls: bank 640
@@ -6125,22 +6227,23 @@ function FieldRuntime:_pokegearTriggerContact(slot)
   return contact
 end
 
--- The companion seed boundary: the validated trainer identity when the
--- profile carries one, otherwise a deterministic hash of the save id.
--- Never host time, so the same game always resumes the same streams.
+-- The companion seed: the source RngSeedFromRTC packing of the
+-- current civil moment plus the boot frame counter (gf_rtc.h):
+--   year + month*0x100*day*0x10000 + hour*0x10000
+--     + (minute + second) * 0x1000000 + vblankCounter   (mod 2^32)
+-- with the year since 2000. The host frame counter stands in for
+-- gSystem.vblankCounter; os.clock is the process elapsed time.
 ---@return integer
-function FieldRuntime:_pokegearSeed()
-  local profile = self.playerData ~= nil and self.playerData.profile or nil
-  local trainerId = type(profile) == "table" and profile.trainerId or nil
-  if type(trainerId) == "number" and trainerId % 1 == 0 and trainerId >= 0 then
-    return math.floor(trainerId % 4294967296)
-  end
-  local saveId = type(self.saveId) == "string" and self.saveId or ""
-  local hash = 0
-  for index = 1, #saveId do
-    hash = (hash * 31 + saveId:byte(index)) % 4294967296
-  end
-  return hash
+function FieldRuntime:_pokegearRtcSeed()
+  local clock = assert(self.localClock, "companion seeding reads the host clock")
+  local sample = clock:nowLocal()
+  local vblank = math.floor(os.clock() * 60) % 4294967296
+  local seed = (sample.year - 2000)
+    + sample.month * 0x100 * sample.day * 0x10000
+    + sample.hour * 0x10000
+    + (sample.minute + sample.second) * 0x1000000
+    + vblank
+  return math.floor(seed % 4294967296)
 end
 
 -- Attaches the presentation port used by field-owned battles.
@@ -6261,6 +6364,24 @@ function FieldRuntime:_buildBattleScenarioFragment(request)
           staged[key] = value
         end
         staged.mon = grown
+        -- The Repeat Ball reads the wild species' Pokedex caught flag,
+        -- exactly like a prepared encounter launch. Compositions without
+        -- the dex owner (headless tools) stamp no flag, like the battle
+        -- runtime's own dex tolerance.
+        local dex = self.dexKnowledge
+        if dex ~= nil then
+          local species = grown.species --[[@as string]]
+          local environment = {}
+          if type(payload.environment) == "table" then
+            for key, value in
+              pairs(payload.environment --[[@as table<string, unknown>]])
+            do
+              environment[key] = value
+            end
+          end
+          environment.caughtSpecies = dex:isCaught(species) and { [species] = true } or {}
+          staged.environment = environment
+        end
         payload = staged
       end
     end
@@ -7403,14 +7524,15 @@ function FieldRuntime:attemptEncounter(context)
     end
     assert(admitted.mapId == context.mapId)
     -- The launch environment carries the encounter facts the conditional
-    -- balls read: the time of day (the Dusk Ball) and a hooked encounter
-    -- (the Lure Ball).
+    -- balls read: the frozen battle time of day (the Dusk Ball, behind
+    -- the retail BattleSetup capture) and a hooked encounter (the Lure
+    -- Ball). Slot selection keeps the live encounter band above.
     if type(context.environment) == "table" then
       local environment = {}
       for key, value in pairs(context.environment) do
         environment[key] = value
       end
-      environment.timeOfDay = context.timeOfDay
+      environment.timeOfDay = self:battleTimeOfDay()
       environment.fished = context.method == "fish" or context.movement == "fish"
       admitted.environment = environment
     end
@@ -7516,10 +7638,13 @@ end
 
 -- Builds the immutable daily outbreak choices once over the compiled
 -- catalog, the live world ids, the encounter catalog's factual replacement
--- options, and the supplied source order. A compiled binding or order
--- entry that no longer matches the world catalog is corrupt generated data
--- and fails loudly instead of yielding an unrelated map; missing owners
--- before normal composition simply expose no event.
+-- options, and the supplied source order. Every order entry keeps its
+-- source index (see the selection in currentOutbreak); an entry whose
+-- factual methods admit nothing simply projects no event on its days.
+-- A compiled binding or order entry that no longer matches the world
+-- catalog is corrupt generated data and fails loudly instead of yielding
+-- an unrelated map; missing owners before normal composition simply
+-- expose no event.
 ---@return table<integer, table<string, unknown>>? choices
 function FieldRuntime:_ensureOutbreakOptions()
   if self._outbreakOptions ~= nil then
@@ -7686,26 +7811,32 @@ function FieldRuntime:_ensureOutbreakOptions()
         end
       end
     end
-    if #selectedMethods > 0 then
-      options[#options + 1] = {
-        mapId = binding.mapId,
-        mapSymbol = binding.mapSymbol,
-        memberId = binding.memberId,
-        sectionEntry = binding.sectionEntry,
-        methods = selectedMethods,
-      }
-    end
+    -- Every source-order entry keeps its index even when no replacement
+    -- admits it: the daily seed indexes the full source table first
+    -- (swarm.c::GetSwarmInfoFromRand), and only then does the selected
+    -- entry's factual method list decide whether an event projects.
+    options[#options + 1] = {
+      mapId = binding.mapId,
+      mapSymbol = binding.mapSymbol,
+      memberId = binding.memberId,
+      sectionEntry = binding.sectionEntry,
+      methods = selectedMethods,
+    }
   end
   self._outbreakOptions = options
   return options
 end
 
 -- The one authoritative daily outbreak projection: nil while the field
--- owner is inactive or no eligible event exists, otherwise a detached
--- selection over the shared saved outbreak seed from the current game's
--- actual eligible replacements. No random source is drawn and no map data
--- is loaded per step.
----@return { seed: integer, mapId: integer, mapSymbol: string, sectionEntry: integer, memberId: integer, methods: table<integer, { method: string, species: string }> }?
+-- owner is inactive or the seed-selected entry projects no eligible
+-- method, otherwise a detached selection indexing the full source
+-- order by the shared saved outbreak seed (the stored daily rand;
+-- swarm.c indexes its fixed table by rand % count before reading the
+-- selected map). The returned species is that entry's resolved method
+-- species -- the one name every consumer (field encounters and the
+-- talk announcement alike) voices or admits. No random source is
+-- drawn and no map data is loaded per step.
+---@return { seed: integer, mapId: integer, mapSymbol: string, sectionEntry: integer, memberId: integer, species: string, methods: table<integer, { method: string, species: string }> }?
 function FieldRuntime:currentOutbreak()
   local roamers = self.roamerState
   if type(roamers) ~= "table" or type(roamers.isSwarmActive) ~= "function" then
@@ -7729,6 +7860,9 @@ function FieldRuntime:currentOutbreak()
     return nil
   end
   local selected = options[(seed % #options) + 1]
+  if #selected.methods == 0 then
+    return nil
+  end
   local methods = {}
   for index, method in ipairs(selected.methods) do
     methods[index] = { method = method.method, species = method.species }
@@ -7739,8 +7873,54 @@ function FieldRuntime:currentOutbreak()
     mapSymbol = selected.mapSymbol,
     sectionEntry = selected.sectionEntry,
     memberId = selected.memberId,
+    species = methods[1].species,
     methods = methods,
   }
+end
+
+-- The talk broadcast's candidate maps for one region
+-- (pokemon_talk.c sampling): every compiled talk map in the region
+-- contributes its landmark section and factual species list from the
+-- encounter catalog, split by the live dex caught facts. Routes 47
+-- and 48 join only when the caller allows them behind their flypoint.
+-- A map whose factual species list is empty cannot be sampled (the
+-- source draws modulo its count), so it contributes no candidate;
+-- compiled catalogs name none -- the rom-layer broadcast conformance
+-- suite proves every compiled talk map yields at least one species.
+---@param regionName string "johto" or "kanto"
+---@param includeRoutes4748 boolean
+---@return table<integer, { section: integer, species: table<integer, string>, uncaught: table<integer, string> }>
+function FieldRuntime:radioTalkMaps(regionName, includeRoutes4748)
+  assert(regionName == "johto" or regionName == "kanto", "talk candidates name a native region")
+  local catalog = self.pokegearCatalog
+  local encounters = self._encounterCatalog
+  local dex = self.dexKnowledge
+  assert(type(catalog) == "table" and type(catalog.talkMaps) == "table", "the pokegear catalog carries talk maps")
+  assert(
+    type(encounters) == "table" and type(encounters.talkSpecies) == "function",
+    "the encounter catalog answers talk species"
+  )
+  assert(type(dex) == "table" and type(dex.isCaught) == "function", "the dex knowledge answers caught facts")
+  local wanted = regionName:upper()
+  local out = {}
+  for _, entry in ipairs(catalog.talkMaps) do
+    if entry.region == wanted then
+      local gated = entry.mapSymbol == "MAP_ROUTE_47" or entry.mapSymbol == "MAP_ROUTE_48"
+      if not gated or includeRoutes4748 == true then
+        local species = encounters:talkSpecies(entry.memberId, self.versionId)
+        if #species > 0 then
+          local uncaught = {}
+          for _, key in ipairs(species) do
+            if dex:isCaught(key) ~= true then
+              uncaught[#uncaught + 1] = key
+            end
+          end
+          out[#out + 1] = { section = entry.sectionEntry, species = species, uncaught = uncaught }
+        end
+      end
+    end
+  end
+  return out
 end
 
 -- Whether one field method admits the swarm: the outbreak-active flag
@@ -8054,7 +8234,7 @@ function FieldRuntime:_consumeCommittedStep()
   -- safari visit is the exception: its slots come from the visit's
   -- active area, never from a map encounter bank.
   local safariActive = self.safariZone ~= nil and self.safariZone:isActive()
-  local contestHunt = not safariActive and self:_liveContestHunt(map)
+  local contestHunt = not safariActive and self:_liveContestHunt()
   if memberId == 255 and not safariActive and not contestHunt then
     self._encounters:noteStep()
     return
@@ -8112,9 +8292,15 @@ function FieldRuntime:_consumeCommittedStep()
     -- source slots under the contest method; ordinary land, swarm,
     -- radio, and roamer facts never reach a contest roll.
     local contest = self.bugContest --[[@as table<string, unknown>]]
-    modifiers.radio = "none"
+    -- The march/lullaby rate effect still stages on contest steps
+    -- (the native movement-rate roll reads the live music); only the
+    -- species replacements never reach contest slots, and swarm
+    -- species updates likewise do not apply.
     modifiers.swarm = false
-    modifiers.bugContest = { slots = contest:encounterSlots() }
+    modifiers.bugContest = {
+      slots = contest:encounterSlots(),
+      tileMethod = method == "surf" and "surf" or "grass",
+    }
     attemptMethod = "bug_contest"
   end
   local result = self:attemptEncounter({
@@ -8307,7 +8493,7 @@ function FieldRuntime:attemptSweetScentEncounter(honey)
     })
   end
   if self:_contestHuntContext() then
-    if not self:_liveContestHunt(session.currentMap) then
+    if not self:_liveContestHunt() then
       return nil
     end
     local contest = self.bugContest --[[@as table<string, unknown>]]
@@ -8315,7 +8501,10 @@ function FieldRuntime:attemptSweetScentEncounter(honey)
       sweetScent = true,
       radio = "none",
       swarm = false,
-      bugContest = { slots = contest:encounterSlots() },
+      bugContest = {
+        slots = contest:encounterSlots(),
+        tileMethod = method == "surf" and "surf" or "grass",
+      },
     })
   end
   local swarmMethod = method == "surf" and "surf" or "land"
@@ -8465,15 +8654,61 @@ function FieldRuntime:_roamerBattleSpec(roamerKey)
   }
 end
 
+-- The frozen field civil time: the persisted PokegearCalendar
+-- checkpoint, copied, or the live sample while no checkpoint exists
+-- yet (the retail SysInfo RTC initialization copies the live RTC,
+-- and the first field observation commits the same sample). This is
+-- the clock behind Field_GetTimeOfDay/Hour/Day/Month in the source:
+-- it advances only through the gated field observation, so after a
+-- device sleep/wake jump it keeps the pre-sleep time until that
+-- observation runs, exactly like the retail checkpoint. Live readers
+-- (lighting, banded props, wild encounter slots, berry pots, phone
+-- call facts) keep sampling the host clock directly.
+---@return LocalCivilTime
+function FieldRuntime:fieldCivilTime()
+  local state = self.pokegearState
+  if type(state) == "table" and type(state.readCalendar) == "function" then
+    local ok, calendar = pcall(function()
+      return state:readCalendar()
+    end)
+    if ok and type(calendar) == "table" and type(calendar.checkpoint) == "table" then
+      local checkpoint = calendar.checkpoint
+      return {
+        year = checkpoint.year,
+        month = checkpoint.month,
+        day = checkpoint.day,
+        hour = checkpoint.hour,
+        minute = checkpoint.minute,
+        second = checkpoint.second,
+      }
+    end
+  end
+  return self.localClock:nowLocal()
+end
+
 -- The encounter time of day behind step attempts and evolution gating:
 -- the encounter tables carry morning, day, and night slots, so the
 -- source band folds evening into day beside morning and day. Noon
 -- acceptance clocks read day. The result is one of the strings morning,
 -- day, or night. Battle composition reads this public operation frozen
--- at launch; it never polls the live clock after return.
+-- at launch; it never polls the live clock after return. Battle
+-- composition instead reads battleTimeOfDay, the frozen field band.
 ---@return string
 function FieldRuntime:encounterTimeOfDay()
   return self:_encounterTimeOfDay()
+end
+
+---@param hour number
+---@return string
+local function encounterBandForHour(hour)
+  local hourInt = math.floor(hour)
+  if hourInt >= 4 and hourInt < 10 then
+    return "morning"
+  end
+  if hourInt >= 20 or hourInt < 4 then
+    return "night"
+  end
+  return "day"
 end
 
 -- The encounter time of day behind step attempts: the encounter tables
@@ -8491,14 +8726,23 @@ function FieldRuntime:_encounterTimeOfDay()
       hour = now.hour
     end
   end
-  local hourInt = math.floor(hour)
-  if hourInt >= 4 and hourInt < 10 then
-    return "morning"
+  return encounterBandForHour(hour)
+end
+
+-- The frozen battle-launch time of day (the retail BattleSetup capture
+-- from Field_GetTimeOfDay): the encounter band folded from the frozen
+-- field hour, sampled once at launch by its consumers and never
+-- re-polled. Noon is the unreadable-clock default, as for encounters.
+---@return string
+function FieldRuntime:battleTimeOfDay()
+  local hour = 12
+  local okClock, now = pcall(function()
+    return self:fieldCivilTime()
+  end)
+  if okClock and type(now) == "table" and type(now.hour) == "number" then
+    hour = now.hour
   end
-  if hourInt >= 20 or hourInt < 4 then
-    return "night"
-  end
-  return "day"
+  return encounterBandForHour(hour)
 end
 
 ---@param map table<string, unknown>?
@@ -8926,7 +9170,7 @@ function FieldRuntime:useKeyItem(itemKey, registered)
   end
   -- The registered quick-use button refuses outright inside a live
   -- contest hunt, exactly like the native registered-use entry.
-  if registered == true and self:_liveContestHunt() then
+  if registered == true and self:_contestHuntContext() then
     return false
   end
   local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")

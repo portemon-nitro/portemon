@@ -1,6 +1,5 @@
-// Request/profile decoding moved out of the Lua binding: these
-// functions consume only InputValue trees (operation_support field
-// helpers) and never touch a lua_State.
+// Request/profile decoding over InputValue trees (operation_support
+// field helpers); this layer never touches a lua_State.
 #include "runtime/src/producer/request_decode.hpp"
 
 #include "runtime/src/codec/value.hpp"
@@ -28,7 +27,8 @@ Result<std::string> request_string_field(const InputValue& value, std::string_vi
     const auto* item = request_field(value, name);
     if (item == nullptr || !item->is_string())
         return Result<std::string>::failure(
-            Error{ErrorCode::invalid_input, "profile string field is missing or invalid"});
+            Error{ErrorCode::invalid_input,
+                  "profile string field '" + std::string(name) + "' is missing or invalid"});
     return Result<std::string>::success(item->as_string());
 }
 
@@ -38,7 +38,8 @@ Result<std::uint64_t> request_integer_field(const InputValue& value, std::string
         std::trunc(item->as_number()) != item->as_number() ||
         item->as_number() >= 18446744073709551616.0) {
         return Result<std::uint64_t>::failure(
-            Error{ErrorCode::invalid_input, "profile integer field is missing or invalid"});
+            Error{ErrorCode::invalid_input,
+                  "profile integer field '" + std::string(name) + "' is missing or invalid"});
     }
     return Result<std::uint64_t>::success(static_cast<std::uint64_t>(item->as_number()));
 }
@@ -60,6 +61,22 @@ bool plain_data_shape(const InputValue& value) {
             return false;
     }
     return true;
+}
+
+} // namespace
+
+namespace {
+
+// One dense-sequence reader for every request list: the shared
+// input_array does the ordering/gap check; the context names the
+// field in the error.
+Result<std::vector<const InputValue*>> request_sequence(const InputValue& value,
+                                                        std::string_view context) {
+    std::vector<const InputValue*> items;
+    if (!value.is_table() || !operation_detail::input_array(&value, items))
+        return Result<std::vector<const InputValue*>>::failure(
+            Error{ErrorCode::invalid_input, std::string(context) + " must be a dense sequence"});
+    return Result<std::vector<const InputValue*>>::success(std::move(items));
 }
 
 } // namespace
@@ -95,25 +112,12 @@ Result<Profile> decode_profile(const InputValue& value,
     if (!literal)
         return Result<Profile>::failure(literal.error());
 
-    std::vector<std::pair<std::int64_t, const InputValue*>> family_values;
-    const auto& family_table = families->as_table();
-    family_values.reserve(family_table.keys.size());
-    for (std::size_t index = 0; index < family_table.keys.size(); ++index) {
-        const auto* array_index = std::get_if<std::int64_t>(&family_table.keys[index]);
-        if (array_index == nullptr || *array_index <= 0)
-            return Result<Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile families must be a sequence"});
-        family_values.emplace_back(*array_index, &family_table.values[index]);
-    }
-    std::sort(family_values.begin(), family_values.end(),
-              [](const auto& left, const auto& right) { return left.first < right.first; });
+    auto family_values = request_sequence(*families, "profile families");
+    if (!family_values)
+        return Result<Profile>::failure(family_values.error());
     std::vector<Family> decoded_families;
-    decoded_families.reserve(family_values.size());
-    for (std::size_t index = 0; index < family_values.size(); ++index) {
-        const auto& [array_index, family] = family_values[index];
-        if (array_index != static_cast<std::int64_t>(index + 1))
-            return Result<Profile>::failure(
-                Error{ErrorCode::invalid_input, "profile families contain a sequence gap"});
+    decoded_families.reserve(family_values.value().size());
+    for (const InputValue* family : family_values.value()) {
         if (!request_exact_fields(
                 *family, {"name", "operation", "sources", "parameters", "outputs", "size"}))
             return Result<Profile>::failure(
@@ -177,7 +181,8 @@ Result<Profile> decode_profile(const InputValue& value,
                                                    *outputs);
         }
         if (!decoded)
-            return Result<Profile>::failure(decoded.error());
+            return Result<Profile>::failure(Error{
+                decoded.error().code, operation_name.value() + ": " + decoded.error().context});
         JobSize size = JobSize::normal;
         if (size_name.value() == "heavy")
             size = JobSize::heavy;
@@ -213,28 +218,13 @@ Result<JobRef> decode_job_ref(const InputValue& value) {
 }
 
 Result<std::vector<JobRef>> decode_job_refs(const InputValue& value) {
-    if (!value.is_table())
-        return Result<std::vector<JobRef>>::failure(
-            Error{ErrorCode::invalid_input, "job reference list must be a sequence"});
-    const auto& table = value.as_table();
-    std::vector<std::pair<std::int64_t, const InputValue*>> ordered;
-    ordered.reserve(table.keys.size());
-    for (std::size_t index = 0; index < table.keys.size(); ++index) {
-        const auto* position = std::get_if<std::int64_t>(&table.keys[index]);
-        if (position == nullptr || *position <= 0)
-            return Result<std::vector<JobRef>>::failure(
-                Error{ErrorCode::invalid_input, "job reference list must be a sequence"});
-        ordered.emplace_back(*position, &table.values[index]);
-    }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const auto& left, const auto& right) { return left.first < right.first; });
+    auto items = request_sequence(value, "job reference list");
+    if (!items)
+        return Result<std::vector<JobRef>>::failure(items.error());
     std::vector<JobRef> result;
-    result.reserve(ordered.size());
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-        if (ordered[index].first != static_cast<std::int64_t>(index + 1))
-            return Result<std::vector<JobRef>>::failure(
-                Error{ErrorCode::invalid_input, "job reference list contains a sequence gap"});
-        auto ref = decode_job_ref(*ordered[index].second);
+    result.reserve(items.value().size());
+    for (const InputValue* item : items.value()) {
+        auto ref = decode_job_ref(*item);
         if (!ref)
             return Result<std::vector<JobRef>>::failure(ref.error());
         result.push_back(std::move(ref).value());
@@ -261,28 +251,7 @@ Result<BundleFinalize> decode_finalize(const InputValue& value) {
         return Result<BundleFinalize>::failure(
             Error{ErrorCode::invalid_input, "finalize payload has unknown or missing fields"});
     const auto sequence = [](const InputValue& table_value) {
-        using Ordered = std::vector<std::pair<std::int64_t, const InputValue*>>;
-        Ordered ordered;
-        if (!table_value.is_table())
-            return Result<Ordered>::failure(
-                Error{ErrorCode::invalid_input, "finalize sequence is invalid"});
-        const auto& table = table_value.as_table();
-        ordered.reserve(table.keys.size());
-        for (std::size_t index = 0; index < table.keys.size(); ++index) {
-            const auto* position = std::get_if<std::int64_t>(&table.keys[index]);
-            if (position == nullptr || *position <= 0)
-                return Result<Ordered>::failure(
-                    Error{ErrorCode::invalid_input, "finalize sequence must be dense"});
-            ordered.emplace_back(*position, &table.values[index]);
-        }
-        std::sort(ordered.begin(), ordered.end(),
-                  [](const auto& left, const auto& right) { return left.first < right.first; });
-        for (std::size_t index = 0; index < ordered.size(); ++index) {
-            if (ordered[index].first != static_cast<std::int64_t>(index + 1))
-                return Result<Ordered>::failure(
-                    Error{ErrorCode::invalid_input, "finalize sequence must be dense"});
-        }
-        return Result<Ordered>::success(std::move(ordered));
+        return request_sequence(table_value, "finalize sequence");
     };
     const auto* records_value = request_field(value, "records");
     const auto* references_value = request_field(value, "references");
@@ -293,7 +262,7 @@ Result<BundleFinalize> decode_finalize(const InputValue& value) {
     if (!records)
         return Result<BundleFinalize>::failure(records.error());
     BundleFinalize finalize;
-    for (const auto& [_, record_value] : records.value()) {
+    for (const InputValue* record_value : records.value()) {
         if (!request_exact_fields(*record_value, {"role", "kind", "value"}))
             return Result<BundleFinalize>::failure(
                 Error{ErrorCode::invalid_input, "finalize record fields are invalid"});
@@ -340,7 +309,7 @@ Result<BundleFinalize> decode_finalize(const InputValue& value) {
     auto references = sequence(*references_value);
     if (!references)
         return Result<BundleFinalize>::failure(references.error());
-    for (const auto& [_, reference_value] : references.value()) {
+    for (const InputValue* reference_value : references.value()) {
         if (!reference_value->is_string())
             return Result<BundleFinalize>::failure(
                 Error{ErrorCode::invalid_input, "finalize reference is invalid"});
@@ -363,24 +332,12 @@ Result<RequestPlan> decode_request_plan(const InputValue& value) {
         return Result<RequestPlan>::failure(decoded_roots.error());
     RequestPlan plan;
     plan.roots = std::move(decoded_roots).value();
-    const auto& table = jobs->as_table();
-    std::vector<std::pair<std::int64_t, const InputValue*>> ordered;
-    ordered.reserve(table.keys.size());
-    for (std::size_t index = 0; index < table.keys.size(); ++index) {
-        const auto* position = std::get_if<std::int64_t>(&table.keys[index]);
-        if (position == nullptr || *position <= 0)
-            return Result<RequestPlan>::failure(
-                Error{ErrorCode::invalid_input, "request jobs must be a sequence"});
-        ordered.emplace_back(*position, &table.values[index]);
-    }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const auto& left, const auto& right) { return left.first < right.first; });
-    plan.jobs.reserve(ordered.size());
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-        if (ordered[index].first != static_cast<std::int64_t>(index + 1))
-            return Result<RequestPlan>::failure(
-                Error{ErrorCode::invalid_input, "request jobs contain a sequence gap"});
-        const auto& definition = *ordered[index].second;
+    auto ordered = request_sequence(*jobs, "request jobs");
+    if (!ordered)
+        return Result<RequestPlan>::failure(ordered.error());
+    plan.jobs.reserve(ordered.value().size());
+    for (const InputValue* definition_value : ordered.value()) {
+        const auto& definition = *definition_value;
         const bool definition_fields =
             request_exact_fields(definition, {"family", "selector", "depends"}) ||
             request_exact_fields(definition, {"family", "selector", "depends", "finalize"});
@@ -396,13 +353,11 @@ Result<RequestPlan> decode_request_plan(const InputValue& value) {
         auto encoded_selector = encode_selector(family.value(), *selector);
         if (!encoded_selector)
             return Result<RequestPlan>::failure(encoded_selector.error());
-        Result<JobRef> ref =
-            Result<JobRef>::success(JobRef{std::move(family).value(), std::move(encoded_selector).value()});
         auto decoded_depends = decode_job_refs(*depends);
         if (!decoded_depends)
             return Result<RequestPlan>::failure(decoded_depends.error());
         JobDefinition job_definition;
-        job_definition.ref = std::move(ref).value();
+        job_definition.ref = JobRef{std::move(family).value(), std::move(encoded_selector).value()};
         job_definition.depends = std::move(decoded_depends).value();
         if (const auto* finalize_value = request_field(definition, "finalize");
             finalize_value != nullptr) {
@@ -428,30 +383,18 @@ Result<ScopePlan> decode_scope_plan(const InputValue& value) {
     auto complete_roots = decode_job_refs(*complete);
     if (!complete_roots)
         return Result<ScopePlan>::failure(complete_roots.error());
-    std::vector<std::pair<std::int64_t, const InputValue*>> ordered;
-    const auto& table = milestones->as_table();
-    ordered.reserve(table.keys.size());
-    for (std::size_t index = 0; index < table.keys.size(); ++index) {
-        const auto* position = std::get_if<std::int64_t>(&table.keys[index]);
-        if (position == nullptr || *position <= 0)
-            return Result<ScopePlan>::failure(
-                Error{ErrorCode::invalid_input, "milestones must be a sequence"});
-        ordered.emplace_back(*position, &table.values[index]);
-    }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const auto& left, const auto& right) { return left.first < right.first; });
+    auto ordered = request_sequence(*milestones, "scope milestones");
+    if (!ordered)
+        return Result<ScopePlan>::failure(ordered.error());
     ScopePlan result;
     result.complete = std::move(complete_roots).value();
-    result.milestones.reserve(ordered.size());
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-        if (ordered[index].first != static_cast<std::int64_t>(index + 1))
-            return Result<ScopePlan>::failure(
-                Error{ErrorCode::invalid_input, "milestones contain a sequence gap"});
-        if (!request_exact_fields(*ordered[index].second, {"name", "roots"}))
+    result.milestones.reserve(ordered.value().size());
+    for (const InputValue* milestone : ordered.value()) {
+        if (!request_exact_fields(*milestone, {"name", "roots"}))
             return Result<ScopePlan>::failure(
                 Error{ErrorCode::invalid_input, "scope milestone has unknown or missing fields"});
-        auto name = request_string_field(*ordered[index].second, "name");
-        const auto* roots = request_field(*ordered[index].second, "roots");
+        auto name = request_string_field(*milestone, "name");
+        const auto* roots = request_field(*milestone, "roots");
         if (!name || roots == nullptr)
             return Result<ScopePlan>::failure(
                 Error{ErrorCode::invalid_input, "scope milestone is incomplete"});

@@ -713,6 +713,10 @@ local function bagManifest()
       pocketTabs = { rects = tabs },
       itemSlots = { slots = slots },
       cancel = { rect = { x = 192, y = 168, width = 64, height = 24 } },
+      pageArrows = {
+        previous = { hitRect = { x = 0, y = 168, width = 40, height = 24 } },
+        next = { hitRect = { x = 40, y = 168, width = 40, height = 24 } },
+      },
       overlays = {
         descriptionFallback = {
           frame = { x = 0, y = 144, width = 256, height = 48 },
@@ -1069,10 +1073,7 @@ function T.tests.preparation_leaves_the_published_plan_and_held_capture_untouche
   local published = session:resolve(measurement, view)
   local held = session:mapInput({ { type = "pointer_down", pointerId = "touch:1", x = 10, y = 10 } }, view)
   Assert.equal(#held, 1, "the down captures its pane before preparation")
-  Assert.isTrue(
-    type(session.prepare) == "function",
-    "the session must offer candidate preparation before adoption"
-  )
+  Assert.isTrue(type(session.prepare) == "function", "the session must offer candidate preparation before adoption")
   gate.offset = 64
   local candidate, adopt = session:prepare(measurement, view)
   Assert.isTrue(type(adopt) == "function", "preparation returns a synchronous adoption closure")
@@ -1116,10 +1117,7 @@ function T.tests.a_prepared_adoption_is_single_use_and_rejects_stale_and_dispose
   local view = {}
   local measurement = stubMeasurement(256, 192)
   session:resolve(measurement, view)
-  Assert.isTrue(
-    type(session.prepare) == "function",
-    "the session must offer candidate preparation before adoption"
-  )
+  Assert.isTrue(type(session.prepare) == "function", "the session must offer candidate preparation before adoption")
   local candidate, adopt = session:prepare(measurement, view)
   Assert.isTrue(adopt() == candidate, "the first adoption installs its candidate")
   Assert.throws(function()

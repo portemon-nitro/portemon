@@ -597,10 +597,35 @@ runtime_probe() {
 
 _LOCK_HELD_LIST=""
 
+_runtime_lock_owned_here() {
+  local lockdir="$1" owner_pid=""
+  if [ ! -f "$lockdir/owner" ]; then
+    return 0
+  fi
+  owner_pid="$(awk -F '\t' '$1 == "pid" { print $2; exit }' "$lockdir/owner" 2>/dev/null)"
+  case "$owner_pid" in
+    ""|*[!0-9]*) return 0 ;;
+  esac
+  [ "$owner_pid" = "${BASHPID:-$$}" ]
+}
+
 _runtime_lock_acquire() {
   local lockdir="$1" timeout="$2"
   local waited=0
   while ! mkdir -- "$lockdir" 2>/dev/null; do
+    local owner_pid=""
+    if [ -f "$lockdir/owner" ]; then
+      owner_pid="$(awk -F '\t' '$1 == "pid" { print $2; exit }' "$lockdir/owner" 2>/dev/null)"
+    fi
+    case "$owner_pid" in
+      ""|*[!0-9]*) ;;
+      *)
+        if ! kill -0 "$owner_pid" 2>/dev/null; then
+          rm -rf -- "$lockdir"
+          continue
+        fi
+        ;;
+    esac
     if [ "$waited" -ge "$timeout" ]; then
       printf 'timed out waiting for runtime lock %s; if no runtime command is running, remove that lock directory and retry\n' "$lockdir" >&2
       return 1
@@ -608,13 +633,16 @@ _runtime_lock_acquire() {
     sleep 1
     waited=$((waited + 1))
   done
-  printf 'pid\t%s\n' "$$" > "$lockdir/owner" 2>/dev/null
+  printf 'pid\t%s\n' "${BASHPID:-$$}" > "$lockdir/owner" 2>/dev/null
   _LOCK_HELD_LIST="$_LOCK_HELD_LIST|$lockdir|"
   return 0
 }
 
 _runtime_lock_release() {
   local lockdir="$1"
+  if ! _runtime_lock_owned_here "$lockdir"; then
+    return 0
+  fi
   case "$_LOCK_HELD_LIST" in
     *"|$lockdir|"*)
       rm -rf -- "$lockdir"
@@ -641,7 +669,12 @@ _runtime_release_all_locks() {
     [ -n "$remaining" ] || break
     local one="${remaining%%|*}"
     remaining="${remaining#*|}"
-    rm -rf -- "$one"
+    # A command-substitution subshell inherits this list but not
+    # ownership: its BASHPID differs from the owner's, so inherited
+    # locks survive its exit trap.
+    if _runtime_lock_owned_here "$one"; then
+      rm -rf -- "$one"
+    fi
   done
   _LOCK_HELD_LIST=""
 }
@@ -730,7 +763,7 @@ _runtime_source_build() {
     return 1
   fi
   local staged_output="" staged=""
-  staged_output="$(runtime_build "$target" "release" "$key" "$asset")"
+  staged_output="$(_LOCK_HELD_LIST=""; _BUILDER_LOCK_LIST=""; runtime_build "$target" "release" "$key" "$asset")"
   status=$?
   if [ "$status" -ne 0 ]; then
     printf 'runtime source build failed for target %s\n' "$target" >&2
@@ -1262,6 +1295,12 @@ _runtime_main() {
       else
         runtime_test
       fi
+      return $?
+      ;;
+    fuzz)
+      if ! command -v runtime_fuzz >/dev/null 2>&1; then printf 'native fuzz helper is unavailable: scripts/lib/runtime-gates.sh\n' >&2; return 2; fi
+      if [ $# -gt 1 ]; then _runtime_usage_error "usage: fuzz [SECONDS]"; return 2; fi
+      runtime_fuzz "$@"
       return $?
       ;;
     *)

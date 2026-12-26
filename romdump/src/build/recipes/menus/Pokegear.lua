@@ -165,6 +165,7 @@ local function pokegearPaletteSpecs()
   end
   local phonePath = PokegearSources.archives.phone.path
   local mapPath = PokegearSources.archives.map.path
+  local radioPath = PokegearSources.archives.radio.path
   for _, skin in ipairs(PokegearSources.skins) do
     local suffix = "-skin" .. skin
     local phoneFg = PokegearSources.phoneForeground(skin)
@@ -176,6 +177,18 @@ local function pokegearPaletteSpecs()
       phonePath,
       phoneUpper.palette,
       PokegearSources.phoneWindowPaletteBank
+    )
+    add(
+      "pokegear.palette-radio-text-title" .. suffix,
+      radioPath,
+      PokegearSources.radioMain(skin).palette,
+      PokegearSources.radioTitlePaletteBank
+    )
+    add(
+      "pokegear.palette-radio-text-window" .. suffix,
+      radioPath,
+      PokegearSources.radioUpper(skin).palette,
+      PokegearSources.radioWindowPaletteBank
     )
     local textMembers = PokegearSources.mapTextMembers(skin)
     add("pokegear.palette-map-text-upper" .. suffix, mapPath, textMembers.upper, PokegearSources.mapTextBanks.upper)
@@ -390,6 +403,20 @@ local function pokegearFamilies(version)
       "phone-sprite-dim-" .. setName,
       selection,
       PokegearSources.dimPolicy.spriteDimBanks
+    )
+  end
+
+  for _, setName in ipairs(PokegearSources.radioSpriteOrder) do
+    local selection = PokegearSources.radioSprites[setName]
+    animationBankFamily(
+      "pokegear.animation-radio-sprite-" .. setName,
+      "radio",
+      selection.char,
+      PokegearSources.radioSpritePalette,
+      selection.cell,
+      selection.anim,
+      "radio-sprite-" .. setName,
+      selection
     )
   end
 
@@ -818,6 +845,47 @@ local function buildPokegearFinalize(results, romSha1, versionId)
     end)
     return maps
   end)()
+  -- Talk candidate maps: every header with a wild encounter member
+  -- outside the filter list, in map-id order. Routes 47/48 keep
+  -- their entries; the runtime gates them on their flypoint fact
+  -- like the source.
+  local talkMaps = (function()
+    local talkFiltered = {
+      ["MAP_MOUNT_MOON_SQUARE"] = true,
+      ["MAP_MOUNT_MOON_SQUARE_CLEFAIRY_EVENT"] = true,
+      ["MAP_NATIONAL_PARK_BUG_CATCHING_CONTEST"] = true,
+      ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL"] = true,
+      ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT"] = true,
+      ["MAP_RUINS_OF_ALPH_HALL_ENTRANCE_SINJOH_EVENT"] = true,
+      ["MAP_RUINS_OF_ALPH_UNDERGROUND_HALL_SINJOH_EVENT_2"] = true,
+      ["MAP_ICE_PATH_B1F"] = true,
+      ["MAP_ICE_PATH_B2F"] = true,
+      ["MAP_ICE_PATH_B3F"] = true,
+      ["MAP_WHIRL_ISLANDS_B1F"] = true,
+      ["MAP_WHIRL_ISLANDS_B2F"] = true,
+      ["MAP_TOHJO_FALLS_HIDDEN_ROOM"] = true,
+      ["MAP_SAFARI_ZONE_ENTRANCE_EXTERIOR"] = true,
+    }
+    local MapReference = require("romdump.src.build.recipes.support.MapCatalog")
+    local maps = {}
+    for record in MapReference.all() do
+      local memberId =
+        assert(record.wildEncounterMemberId, "map header " .. tostring(record.id) .. " names its encounter member")
+      if memberId >= 0 and memberId < 255 and talkFiltered[record.symbol] ~= true then
+        maps[#maps + 1] = {
+          mapId = record.id,
+          mapSymbol = record.symbol,
+          region = assert(record.region, "map header " .. tostring(record.id) .. " names its region"),
+          sectionEntry = assert(
+            record.mapSectionNativeId,
+            "map header " .. tostring(record.id) .. " names its section"
+          ),
+          memberId = memberId,
+        }
+      end
+    end
+    return maps
+  end)()
   local outbreakOrder = (function()
     local bySymbol = {}
     for _, binding in ipairs(outbreakMaps) do
@@ -869,6 +937,7 @@ local function buildPokegearFinalize(results, romSha1, versionId)
     radioEffects = {},
     outbreakMaps = outbreakMaps,
     outbreakOrder = outbreakOrder,
+    talkMaps = talkMaps,
     radioAudio = radioAudio,
     landmarkLabels = {
       bank = labels.landmarkBank,
@@ -913,6 +982,15 @@ local function buildPokegearFinalize(results, romSha1, versionId)
       out[setName] = animationFrames(resultOf("pokegear.animation-" .. prefix .. "-" .. setName).sequences)
     end
     return out
+  end
+
+  local radioTextPalette = {}
+  for _, skin in ipairs(PokegearSources.skins) do
+    local suffix = "-skin" .. skin
+    radioTextPalette[skin] = {
+      title = palettesByLeaf["pokegear.palette-radio-text-title" .. suffix],
+      window = palettesByLeaf["pokegear.palette-radio-text-window" .. suffix],
+    }
   end
 
   local shellForeground = keyedVisuals("shell-foreground")
@@ -1011,6 +1089,8 @@ local function buildPokegearFinalize(results, romSha1, versionId)
       main = keyedVisuals("radio-main"),
       second = keyedVisuals("radio-second"),
       upper = keyedVisuals("radio-upper"),
+      sprites = spriteSets("radio-sprite", PokegearSources.radioSpriteOrder),
+      textPalette = radioTextPalette,
     },
     catalog = catalog,
     text = {},
@@ -1080,6 +1160,14 @@ local function buildPokegearFinalize(results, romSha1, versionId)
       "phone",
       PokegearSources.phoneSprites[setName],
       PokegearSources.phoneSpritePalette
+    )
+  end
+  for _, setName in ipairs(PokegearSources.radioSpriteOrder) do
+    spriteSelection(
+      "radio.sprites." .. setName,
+      "radio",
+      PokegearSources.radioSprites[setName],
+      PokegearSources.radioSpritePalette
     )
   end
 

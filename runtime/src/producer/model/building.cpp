@@ -6,6 +6,7 @@
 #include "runtime/src/codec/reader.hpp"
 
 #include "runtime/src/nitro/g3d.hpp"
+#include "runtime/src/producer/operation_support.hpp"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -13,39 +14,13 @@
 namespace portemon::runtime::producer::model {
 namespace {
 
+// Shared literal helpers from operation_support.
 const LiteralValue* literal_field(const LiteralValue& value, std::string_view name) {
-    const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
-    if (table == nullptr || !*table)
-        return nullptr;
-    for (const LiteralEntry& entry : (*table)->entries) {
-        const auto* key = std::get_if<std::string>(&entry.key.value);
-        if (key != nullptr && *key == name)
-            return &entry.value;
-    }
-    return nullptr;
+    return operation_detail::literal_field_value(value, name);
 }
-
-// Sets (or appends) one record field, preserving entry order otherwise.
 LiteralValue literal_with_field(const LiteralValue& value, std::string name,
                                 LiteralValue replacement) {
-    const auto* table = std::get_if<LiteralValue::TableOwner>(&value.value);
-    if (table == nullptr || !*table)
-        return value;
-    auto result = std::make_shared<LiteralValue::Table>();
-    result->entries.reserve((*table)->entries.size() + 1U);
-    bool replaced = false;
-    for (const LiteralEntry& entry : (*table)->entries) {
-        const auto* key = std::get_if<std::string>(&entry.key.value);
-        if (key != nullptr && *key == name) {
-            result->entries.push_back({LiteralKey{name}, replacement});
-            replaced = true;
-        } else {
-            result->entries.push_back(entry);
-        }
-    }
-    if (!replaced)
-        result->entries.push_back({LiteralKey{std::move(name)}, std::move(replacement)});
-    return LiteralValue{LiteralValue::TableOwner(std::move(result))};
+    return operation_detail::literal_replace_field(value, std::move(name), std::move(replacement));
 }
 
 // Identity is hashed over the descriptor in its map-bank path form: the
@@ -90,6 +65,36 @@ LiteralValue identity_path_form(const LiteralValue& value, std::string_view role
 }
 
 } // namespace
+
+std::optional<std::string_view> building_clip_role(std::string_view clip_name) {
+    struct RolePattern final {
+        std::string_view pattern;
+        std::string_view role;
+    };
+    constexpr std::array<RolePattern, 16> role_patterns{{
+        {"door_mop", "door.open"},
+        {"door_mcl", "door.close"},
+        {"door_op", "door.open"},
+        {"door_cl", "door.close"},
+        {"ele_door1_op", "door.open"},
+        {"ele_door1_cl", "door.close"},
+        {"kn_door2_op", "door.open"},
+        {"kn_door2_cl", "door.close"},
+        {"poke_c_op", "door.open"},
+        {"poke_c_cl", "door.close"},
+        {"psentry_d_op", "door.open"},
+        {"psentry_d_cl", "door.close"},
+        {"pc04_op", "door.open"},
+        {"pc04_cl", "door.close"},
+        {"stair_pc_u01u", "escalator"},
+        {"stair_pc_u01d", "escalator"},
+    }};
+    for (const RolePattern& pattern : role_patterns) {
+        if (clip_name.size() >= pattern.pattern.size() && clip_name.ends_with(pattern.pattern))
+            return pattern.role;
+    }
+    return std::nullopt;
+}
 
 Result<BuildingMapContext>
 resolve_building_map(const rom::SourceOwner& source, const BuildingArchives& archives,
@@ -137,7 +142,8 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
                        std::string_view geometry_directory, std::string_view geometry_suffix,
                        std::string_view texture_directory, std::string_view texture_suffix,
                        const std::shared_ptr<storage::ByteAccounting>& accounting,
-                       std::span<const BuildingExtraClipBinding> extra_bindings) {
+                       std::span<const BuildingExtraClipBinding> extra_bindings,
+                       const BuildingTexturePack* area_texture_pack) {
     const char* const invalid_message = "building model inputs are invalid";
     if (area.area_type_raw != 0U && area.area_type_raw != 1U)
         return Result<BuiltBuildingModelCore>::failure(
@@ -196,7 +202,9 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
     const bool embedded_only = archives.explicit_model && !archives.explicit_texture_pack;
     std::optional<storage::ImmutableBuffer> texture_member;
     std::string texture_pack_sha1;
-    if (!embedded_only) {
+    if (!embedded_only && area_texture_pack != nullptr && model_member_id != 0U) {
+        texture_pack_sha1 = area_texture_pack->sha1;
+    } else if (!embedded_only) {
         const std::string& pack_path =
             archives.explicit_texture_pack.value_or(archives.building_textures);
         const std::uint32_t pack_member_id =
@@ -212,26 +220,27 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
     // Standalone preview models carry their embedded pack in the model
     // member instead: when a material texture is absent from the area
     // pack but present in the embedded pack, it is authoritative.
-    auto textures = (embedded_only || model_member_id == 0U)
-                        ? nitro::g3d::decode_model_texture_pack(model_member.value()->bytes())
-                        : nitro::g3d::decode_btx0(texture_member.value()->bytes());
+    Result<nitro::g3d::TexturePack> textures = [&]() -> Result<nitro::g3d::TexturePack> {
+        if (embedded_only || model_member_id == 0U) {
+            auto pack = nitro::g3d::decode_model_texture_pack(model_member.value()->bytes());
+            if (!pack)
+                return Result<nitro::g3d::TexturePack>::failure(pack.error());
+            if (!pack.value())
+                return Result<nitro::g3d::TexturePack>::failure(
+                    Error{ErrorCode::invalid_input, "NSBMD_TEX0_SECTION_MISSING"});
+            return Result<nitro::g3d::TexturePack>::success(std::move(*pack.value()));
+        }
+        if (area_texture_pack != nullptr)
+            return Result<nitro::g3d::TexturePack>::success(area_texture_pack->pack);
+        return nitro::g3d::decode_btx0(texture_member.value()->bytes());
+    }();
     if (!textures)
         return Result<BuiltBuildingModelCore>::failure(textures.error());
     if (!embedded_only && model_member_id != 0U) {
         auto embedded = nitro::g3d::decode_model_texture_pack(model_member.value()->bytes());
-        if (!embedded) {
-            // Absent embedded pack is fine; a present but malformed TEX0
-            // section must fail instead of silently using the area pack.
-            auto probe = nitro::g3d::decode_file(model_member.value()->bytes(), "BMD0");
-            const bool has_tex0 =
-                probe && std::any_of(probe.value().sections.begin(), probe.value().sections.end(),
-                                     [](const nitro::g3d::Section& section) {
-                                         return section.magic == "TEX0";
-                                     });
-            if (has_tex0)
-                return Result<BuiltBuildingModelCore>::failure(embedded.error());
-        }
-        if (embedded) {
+        if (!embedded)
+            return Result<BuiltBuildingModelCore>::failure(embedded.error());
+        if (embedded.value()) {
             auto file = nitro::g3d::decode_file(model_member.value()->bytes(), "BMD0");
             auto models =
                 file ? nitro::g3d::decode_mdl0_models(file.value())
@@ -259,7 +268,8 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
                         }
                     }
                     if (missing_from_area)
-                        textures = std::move(embedded);
+                        textures =
+                            Result<nitro::g3d::TexturePack>::success(std::move(*embedded.value()));
                 }
             }
         }
@@ -268,13 +278,6 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
     BuiltBuildingModelCore result;
     result.model_sha1 = codec::sha1_hex(model_member.value()->bytes());
     result.anim_list_sha1 = codec::sha1_hex(animation_member.value()->bytes());
-    result.resource_ids = anim_resource_ids;
-    // anim-list marker is the leading u16 (0xffff = no animation).
-    {
-        const codec::Reader list_reader(animation_member.value()->bytes());
-        const auto marker = list_reader.u16le(0);
-        result.anim_list_marker = marker ? marker.value() : 0U;
-    }
     result.source_hashes.push_back({model_member_id, result.model_sha1});
     result.source_hashes.push_back({model_member_id, result.anim_list_sha1});
     if (land != nullptr) {
@@ -390,38 +393,13 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
                     Error{ErrorCode::invalid_input, invalid_message});
             result.clip_frame_counts.push_back(
                 BuildingClipFrameCount{*name_text, static_cast<std::uint32_t>(*frames_number)});
-            {
-                // Semantic clip roles by source name suffix (oracle
-                // MapPropAnimCompiler.roleFor): door/escalator clips
-                // carry their runtime role names so door resolution
-                // never guesses from names at runtime.
-                struct RolePattern final {
-                    std::string_view pattern;
-                    std::string_view role;
-                };
-                constexpr std::array<RolePattern, 8> role_patterns{{
-                    {"door_mop", "door.open"},
-                    {"door_mcl", "door.close"},
-                    {"door_op", "door.open"},
-                    {"door_cl", "door.close"},
-                    {"pc04_op", "door.open"},
-                    {"pc04_cl", "door.close"},
-                    {"stair_pc_u01u", "escalator"},
-                    {"stair_pc_u01d", "escalator"},
-                }};
-                for (const RolePattern& pattern : role_patterns) {
-                    if (name_text->size() >= pattern.pattern.size() &&
-                        name_text->ends_with(pattern.pattern)) {
-                        if (pattern.role == "door.open" || pattern.role == "door.close")
-                            has_door_clips = true;
-                        auto names = std::make_shared<LiteralValue::Table>();
-                        names->entries.push_back(
-                            {LiteralKey{1U}, LiteralValue{std::string(pattern.role)}});
-                        clip = literal_with_field(clip, "semanticNames",
-                                                  LiteralValue{LiteralValue::TableOwner{names}});
-                        break;
-                    }
-                }
+            if (const auto role = building_clip_role(*name_text)) {
+                if (*role == "door.open" || *role == "door.close")
+                    has_door_clips = true;
+                auto names = std::make_shared<LiteralValue::Table>();
+                names->entries.push_back({LiteralKey{1U}, LiteralValue{std::string(*role)}});
+                clip = literal_with_field(clip, "semanticNames",
+                                          LiteralValue{LiteralValue::TableOwner{names}});
             }
             if (ordinary_policy)
                 clip = literal_with_field(clip, "ambientLoop", LiteralValue{true});
@@ -452,10 +430,10 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
                                                    LiteralValue{binding->id_prefix + *id_text});
                 continue;
             }
-            auto source_compiled =
-                compile_building_model(source, archives, area, nullptr, binding->source_member_id,
-                                       std::nullopt, false, geometry_directory, geometry_suffix,
-                                       texture_directory, texture_suffix, accounting, {});
+            auto source_compiled = compile_building_model(
+                source, archives, area, nullptr, binding->source_member_id, std::nullopt, false,
+                geometry_directory, geometry_suffix, texture_directory, texture_suffix, accounting,
+                {}, area_texture_pack);
             if (!source_compiled)
                 return Result<BuiltBuildingModelCore>::failure(source_compiled.error());
             const LiteralValue* animations =

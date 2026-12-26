@@ -168,19 +168,26 @@ end
 ---@param seed table<string, unknown> exchange request carrying its draw stream
 ---@return integer
 local function drawForcedArrival(seed)
-  local candidates = {}
-  if type(seed.reserves) == "table" then
-    for _, combatant in ipairs(seed.reserves) do
-      if
-        isPositiveInt(combatant)
-        and not contains(seed.fainted, combatant)
-        and not contains(seed.reserved, combatant)
-      then
-        candidates[#candidates + 1] = combatant
-      end
+  -- Native whirlwind draw: pick a raw party slot and redraw while the
+  -- slot is the departing (or partner) index or holds no living mon.
+  local slots = seed.partySlots
+  assert(type(slots) == "table" and #slots > 0, "forced replacement names its party slots")
+  local excluded = {}
+  if type(seed.excludedSlots) == "table" then
+    for _, index in
+      ipairs(seed.excludedSlots --[[@as integer[] ]])
+    do
+      excluded[index] = true
     end
   end
-  if #candidates == 0 then
+  local anyPickable = false
+  for index, entry in ipairs(slots) do
+    if entry.valid == true and not excluded[index] then
+      anyPickable = true
+      break
+    end
+  end
+  if not anyPickable then
     error(BattleErrors.input("forced replacement has no eligible reserve", {}))
   end
   local stream = seed.stream
@@ -188,9 +195,16 @@ local function drawForcedArrival(seed)
     type(stream) == "table" and type(stream.nextU16) == "function",
     "forced replacement draws from the battle stream"
   )
-  local roll = stream:nextU16("switch:forced", { reason = "forced", position = seed.position })
-  assert(type(roll) == "number", "forced replacement draws an integer roll")
-  return candidates[(roll % #candidates) + 1]
+  while true do
+    local roll = stream:nextU16("switch:forced", { reason = "forced", position = seed.position })
+    assert(type(roll) == "number", "forced replacement draws an integer roll")
+    local index = (roll % #slots) + 1
+    local entry = slots[index]
+    if entry.valid == true and not excluded[index] then
+      assert(isPositiveInt(entry.combatant), "forced party slots name their combatants")
+      return entry.combatant --[[@as integer]]
+    end
+  end
 end
 
 ---@param frame SwitchFrameState

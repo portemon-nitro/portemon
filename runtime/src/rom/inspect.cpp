@@ -137,18 +137,6 @@ Result<NsbmdProjection> project_nsbmd(std::span<const std::byte> bytes) {
     return Result<NsbmdProjection>::success(NsbmdProjection{std::move(structure), summary});
 }
 
-bool plausible_lz10(std::span<const std::byte> bytes) noexcept {
-    return bytes.size() >= 5U && (codec::read_zip_u32(bytes, 1U) & 0xffffffU) > 0U;
-}
-
-bool plausible_lz11(std::span<const std::byte> bytes) noexcept {
-    if (bytes.size() < 4U)
-        return false;
-    const std::uint32_t short_size = (codec::read_zip_u32(bytes, 1U) & 0xffffffU);
-    if (short_size > 0U)
-        return bytes.size() >= 5U;
-    return bytes.size() >= 9U && codec::read_zip_u32(bytes, 4U) > 0U;
-}
 } // namespace
 
 Result<SourceInspectionResult> inspect_source(const SourceOwner& source,
@@ -333,7 +321,8 @@ Result<SourceInspectionResult> inspect_source(const SourceOwner& source,
     std::optional<std::string> decoded_sha1;
     std::optional<std::string> decode_error;
     std::string status = "unknown";
-    if (!raw_bytes.empty() && raw_bytes.front() == std::byte{0x10} && plausible_lz10(raw_bytes)) {
+    const codec::LzKind compression_kind = codec::lz_kind(raw_bytes);
+    if (compression_kind == codec::LzKind::lz10) {
         auto decoded = codec::decode_lz10(raw_bytes);
         if (decoded) {
             auto builder = storage::BufferBuilder::create(decoded.value().size(), accounting,
@@ -355,8 +344,7 @@ Result<SourceInspectionResult> inspect_source(const SourceOwner& source,
             compression_candidate = "lz10";
             decode_error = decoded.error().context;
         }
-    } else if (!raw_bytes.empty() && raw_bytes.front() == std::byte{0x11} &&
-               plausible_lz11(raw_bytes)) {
+    } else if (compression_kind == codec::LzKind::lz11) {
         compression = "lz11";
         status = "compression-unsupported";
     }

@@ -352,7 +352,17 @@ function PhoneCall:begin(args)
     error("a phone call id opens once", 0)
   end
   local record = findContact(self._catalog, args.contact)
-  if registeredContacts(self._state)[args.contact] ~= true then
+  -- Registration gates only menu-originated outgoing calls (the
+  -- contact list itself only shows registered contacts); incoming
+  -- triggers and scripted calls dial unregistered contacts exactly
+  -- like the source PhoneCall_InitContext, which checks only bounds
+  -- and map signal.
+  if
+    args.direction == "outgoing"
+    and args.isScriptedCall == nil
+    and args.callScriptID == nil
+    and registeredContacts(self._state)[args.contact] ~= true
+  then
     unacquiredContact(args.contact)
   end
   local greeting = frozenGreeting(self._messages)
@@ -421,11 +431,18 @@ function PhoneCall:begin(args)
     result = nil,
     hangupDone = false,
   }
-  -- A rematch kind always takes the trainer invitation path; every
-  -- other kind follows the contact's generated family.
+  -- A rematch kind takes the trainer invitation path, except gym and
+  -- kenji contacts whose handlers the source selects by contact type
+  -- even for in-window rematch calls; every other kind follows the
+  -- contact's generated family.
   local owner, family = "trainer", "trainer"
   if args.kind ~= "rematch" then
     owner, family = resolveFamily(record)
+  else
+    local resolvedOwner, resolvedFamily = resolveFamily(record)
+    if resolvedFamily == "gym" or resolvedFamily == "kenji" then
+      owner, family = resolvedOwner, resolvedFamily
+    end
   end
   session.owner = owner
   session.family = family
@@ -569,7 +586,7 @@ function PhoneCall:_rollPercentChance(chance)
   if combined < 0 then
     combined = combined + 4294967296
   end
-  local folded = bit.bxor(combined % 65536, math.floor(combined / 256)) % 100
+  local folded = bit.bxor(combined % 65536, math.floor(combined / 256) % 65536) % 100
   return folded <= chance
 end
 
@@ -811,8 +828,13 @@ function PhoneCall:_resolveGenericHeaders(session, rows)
   for _, row in ipairs(rows) do
     local gate = row[1]
     if gate == PhoneCall.GENERIC_GATE.NONE or gate == PhoneCall.GENERIC_GATE.NIL then
-      session.scriptId = 0
-      session.scriptType = 0
+      -- The source scan breaks at the terminator but returns the last
+      -- examined row (script 0 only when the terminator leads).
+      session.scriptId = lastID
+      session.scriptType = lastType
+      if lastType == 1 then
+        self:_drawGenericSpecies(session)
+      end
       return
     end
     lastType, lastID = row[3], row[4]
@@ -839,6 +861,10 @@ end
 ---@param session table<string, unknown>
 ---@param record table<string, unknown>
 local function selectNativeScript(self, session, record)
+  if session.scriptSelected == true then
+    return
+  end
+  session.scriptSelected = true
   local facts = session.facts --[[@as table<string, unknown>]]
   local world = session.world --[[@as table<string, unknown>]]
   local readFacts = world.nativeSelectorFacts
@@ -988,7 +1014,7 @@ local function selectNativeScript(self, session, record)
       -- script prints the safari arrangement dynamically. Numbered
       -- trigger scripts resolve statically with the selector side
       -- effects; anything outside 142..146 falls back to 154.
-      if type(facts.predefinedScript) ~= "number" then
+      if type(facts.predefinedScript) ~= "number" or facts.predefinedScript == 0 then
         session.dynamicBaobaArrangement = true
       elseif facts.predefinedScript >= 142 and facts.predefinedScript <= 146 then
         local applyTrigger = world.applyBaobaTrigger
@@ -1061,17 +1087,24 @@ local function selectNativeScript(self, session, record)
         end
         session.scriptId = 172 + roll
       end
-    elseif facts.storyEvent == true then
+    elseif facts.storyEvent == true and type(facts.predefinedScript) == "number" then
       session.scriptId = facts.predefinedScript
-    elseif facts.acknowledged ~= true then
-      session.scriptId = 169
-    elseif (facts.badges or 0) >= 16 then
-      session.scriptId = 171
     else
-      session.scriptId = 170
+      local applyProgress = world.applyIrwinProgress
+      assert(type(applyProgress) == "function", "irwin selection reads the progress chain through the world")
+      local progress = applyProgress(world)
+      if progress ~= nil then
+        session.scriptId = progress
+      elseif facts.plainBadge ~= true then
+        session.scriptId = 169
+      elseif (facts.badges or 0) >= 16 then
+        session.scriptId = 171
+      else
+        session.scriptId = 170
+      end
     end
   elseif session.family == "gym" or session.family == "rematch" then
-    if nativeFacts.localMap and record.phoneScriptIfLocal ~= nil then
+    if session.direction ~= "incoming" and nativeFacts.localMap and record.phoneScriptIfLocal ~= nil then
       -- A same-map gym call skips the script table and prints the
       -- caller's bank entry one directly, with no side effect.
       session.localBankEntry = 1
@@ -1766,7 +1799,11 @@ end
 local function resolveNativeDialogue(self, messages, session)
   selectNativeScript(self, session, session.record --[[@as table<string, unknown>]])
   if session.dynamicMother == true then
-    local entry = MotherPhoneProgram.introEntry(session.facts --[[@as table<string, unknown>]])
+    local facts = session.facts --[[@as table<string, unknown>]]
+    -- Scripted calls jump straight to the prompt, skipping the intro
+    -- (phone_scripts_mother.c case 0 -> case 2).
+    local entry = facts.scriptedCall == 2 and MotherPhoneProgram.promptEntry(facts)
+      or MotherPhoneProgram.introEntry(facts)
     return resolveMotherEntry(messages, session, entry)
   end
   if session.dynamicBill == true then
@@ -1827,7 +1864,25 @@ local function resolveNativeDialogue(self, messages, session)
   end
   assert(type(scriptId) == "number", "the selected caller carries its native script identity")
   assert(type(resolveLine) == "function", "phone dialogue resolves through the field message provider")
-  return resolveLine(messages, session.contact, scriptId)
+  local entryOffset = nil
+  if session.scriptType == 2 then
+    -- Generic2: one bounded draw offsets the entry inside the
+    -- definition's message run (ungendered base + draw, gendered
+    -- pairs at twice the draw, female shifted one further).
+    local definitions = (self._catalog --[[@as table<string, unknown>]]).callDefinitions
+    local definition = type(definitions) == "table" and definitions[scriptId] or nil
+    assert(type(definition) == "table", "generic2 dialogue reads its compiled definition")
+    local draw = self:_drawBounded(11, "generic2-entry")
+    local maleEntry = definition.male.entry
+    local femaleEntry = definition.female.entry
+    if maleEntry == femaleEntry then
+      entryOffset = draw
+    else
+      local gender = (session.facts --[[@as table<string, unknown>]]).playerGender
+      entryOffset = (gender == "female" or gender == 1) and (draw * 2 + 1) or (draw * 2)
+    end
+  end
+  return resolveLine(messages, session.contact, scriptId, entryOffset)
 end
 
 ---@param session table<string, unknown>
@@ -2204,6 +2259,19 @@ function PhoneCall:step(handle, input)
         self:_selectProgramAtGreeting(session)
         self:_openProgramSession(session)
       end
+      -- Static script side effects (word staging included) run before
+      -- any dialogue resolves, mirroring the source case-0 order: the
+      -- word pick must be staged before its entry formats. Selection
+      -- itself stages trigger side effects (Baoba), so it shares this
+      -- failure boundary with the dialogue resolution below.
+      local sideOk, sideFault = pcall(function()
+        selectNativeScript(self, session, session.record --[[@as table<string, unknown>]])
+        self:_applyStaticSideEffect(session)
+      end)
+      if not sideOk then
+        self:_failCall(session, sideFault)
+        return
+      end
       local ok, formatted = pcall(resolveNativeDialogue, self, self._messages, session)
       if not ok then
         self:_failCall(session, formatted)
@@ -2238,19 +2306,6 @@ function PhoneCall:step(handle, input)
       session.lines = pages
       session.textRevealed, session.textTick = 0, 0
       assert(#session.lines > 0, "phone scripts produce at least one printable text page")
-      -- Static script side effects (rematch/item/flag/word) run once at
-      -- greeting, before the text prints, mirroring
-      -- PhoneCall_ApplyGenericNPCcallSideEffect. Dynamic Mother has no
-      -- scriptId; its savings flag runs in the program stage.
-      if session.dynamicMother ~= true then
-        local sideOk, sideFault = pcall(function()
-          self:_applyStaticSideEffect(session)
-        end)
-        if not sideOk then
-          self:_failCall(session, sideFault)
-          return
-        end
-      end
       session.stage = "message"
       enterStage(session)
       return
@@ -2626,10 +2681,13 @@ function PhoneCall:_applyStaticSideEffect(session)
       end
       resolved = balls[draw + 1]
     end
+    -- Bag catalog keys are bare item keys; the compiled source table
+    -- carries ITEM_-prefixed names, stripped once at staging.
+    local bareItem = resolved:gsub("^ITEM_", "")
     local state = self._state --[[@as table<string, unknown>]]
     local setReward = state.setContactReward
     if type(setReward) == "function" then
-      setReward(state, contact, { item = resolved, quantity = 1 })
+      setReward(state, contact, { item = bareItem, quantity = 1 })
     else
       local world = self._world --[[@as table<string, unknown>]]
       local gifts = world.contactGifts
@@ -2637,7 +2695,7 @@ function PhoneCall:_applyStaticSideEffect(session)
         gifts = {}
         world.contactGifts = gifts
       end
-      (gifts --[[@as table<string, unknown>]])[contact] = { item = resolved, quantity = 1 }
+      (gifts --[[@as table<string, unknown>]])[contact] = { item = bareItem, quantity = 1 }
     end
     return
   end

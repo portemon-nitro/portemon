@@ -1,8 +1,8 @@
 -- Radio tuner edges, shared music effects, opportunity-rate staging, save
 -- migration, and runtime queries: exact rim resolution order on every
 -- channel table, diagonal key motion with X-before-Y rim gating, presets
--- through the fixed center table on short tables, mid-session story and
--- signal changes without new input, same-station static without audio
+-- through the fixed center table on short tables, story changes leaving
+-- the open card's frozen table untouched, same-station static without audio
 -- restarts, the closed sequence-to-effect mapping including paused and
 -- finished playback, native-ordered rate arithmetic with method gates, and
 -- legacy music migration that preserves every other fact. Coordinates,
@@ -14,6 +14,7 @@ local Assert = require("tests.support.Assert")
 local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
 local BroadcastFixture = require("tests.support.PokegearBroadcastFixture")
 local Music = require("game.hgss.src.pokegear.radio.Music")
+local Episodes = require("game.hgss.src.pokegear.radio.Episodes")
 local Special = require("game.hgss.src.pokegear.radio.Special")
 
 local T = {
@@ -161,6 +162,9 @@ local function freshProgram(seed)
     end,
     dex = BroadcastFixture.newDexReader(false),
     bag = BroadcastFixture.newBagReader({}),
+    badges = BroadcastFixture.newBadgeReader(0),
+    talkMaps = BroadcastFixture.newTalkMaps(),
+    region = "johto",
   })
   local civil = BroadcastFixture.newCivilCell({ year = 2024, month = 1, day = 8, hour = 10, minute = 0, second = 0 })
   local audio = BroadcastFixture.newAudioStandIn()
@@ -172,6 +176,7 @@ local function freshProgram(seed)
     random = random,
     audio = audio,
     messages = messages,
+    glyphAdvance = BroadcastFixture.glyphAdvance,
   })
   return program, audio, state, record
 end
@@ -214,6 +219,10 @@ local function openController(seed, map, flags)
     map = map,
     flags = flags,
   })
+  -- Entry runs the six-tick fade before Radio_Start opens the station.
+  for _ = 1, 6 do
+    controller:updateFixed({})
+  end
   return { controller = controller, program = program, audio = audio, state = state }
 end
 
@@ -281,6 +290,7 @@ function T.tests.gameboy_card_tracks_replay_their_counterpart_effects()
   )
   Assert.equal(Effects.fromSequence("radio.music.card.21"), "march", "the twenty-first card replays march")
   Assert.equal(Effects.fromSequence("radio.music.card.22"), "lullaby", "the twenty-second card replays lullaby")
+  Assert.equal(Effects.fromSequence("radio.music.card.23"), "pokeflute", "the twenty-third card replays the pokeflute")
   for _, card in ipairs({ "radio.music.card.01", "radio.music.card.03", "radio.music.card.25" }) do
     Assert.equal(Effects.fromSequence(card), "none", card .. " carries no gameplay effect")
   end
@@ -291,7 +301,7 @@ function T.tests.unknown_and_missing_latches_read_as_no_effect()
     "game.hgss.src.pokegear.PokegearRadioEffects",
     "live broadcast music has no shared sequence-to-effect mapping yet: silence has no answer"
   )
-  Assert.equal(Effects.fromSequence(Music.JINGLE_SEQUENCE), "none", "the tune-in jingle plays no effect")
+  Assert.equal(Effects.fromSequence(Episodes.JINGLE_SEQUENCE), "none", "the outro jingle plays no effect")
   Assert.equal(Effects.fromSequence(nil), "none", "an absent latch plays no effect")
   Assert.equal(Effects.fromSequence("radio.music.unknown-track"), "none", "an unknown latch plays no effect")
   Assert.equal(Effects.fromSequence(42), "none", "a numeric latch outside the semantic vocabulary plays no effect")
@@ -313,7 +323,7 @@ function T.tests.paused_and_finished_playback_keeps_the_latched_effect()
   audio:complete()
   Assert.isFalse(audio:radioIsPlaying(), "a finished handle goes silent")
   Assert.equal(Effects.fromSequence(audio:currentRadioSequence()), "march", "a finished latch keeps its effect")
-  audio:playRadio(Music.JINGLE_SEQUENCE)
+  audio:playRadio(Episodes.JINGLE_SEQUENCE)
   Assert.equal(Effects.fromSequence(audio:currentRadioSequence()), "none", "the jingle latch reads no effect")
   audio:stopRadio()
   Assert.isNil(audio:currentRadioSequence(), "stopping clears the audio latch")
@@ -567,7 +577,7 @@ function T.tests.presets_snap_through_the_fixed_table_on_short_tables()
   checkSelection(alph, 255, 0, 152, 76)
 end
 
-function T.tests.story_and_signal_changes_recompute_without_new_input()
+function T.tests.story_changes_do_not_retune_while_the_card_is_open()
   requireFeature(
     "game.hgss.src.pokegear.RadioController",
     "radio tuning has no input owner yet: mid-session changes recompute nothing"
@@ -580,14 +590,25 @@ function T.tests.story_and_signal_changes_recompute_without_new_input()
     box.controller:updateFixed({})
   end
   Assert.equal(box.program:status().show, "radio.talk", "the talk show runs before the story change")
+  -- The channel table is fixed for the whole session: flipping the story
+  -- facts mid-session retunes nothing, with or without new input.
   flags.rocketTakeover = true
-  box.controller:updateFixed({})
-  checkSelection(box, 6, 2, 152, 76)
-  flags.rocketTakeover = false
-  box.controller:updateFixed({})
+  for _ = 1, 10 do
+    box.controller:updateFixed({})
+  end
   checkSelection(box, 1, 2, 152, 76)
-  -- Losing reception mid-session tears down without new input: a map that
-  -- forbids radio tunes nothing and latches nothing from a fresh open.
+  Assert.equal(box.program:status().show, "radio.talk", "the frozen table keeps the running show")
+  box.controller:updateFixed({ { type = "navigate", direction = "left" } })
+  checkSelection(box, 1, 2, 150, 76)
+  Assert.equal(box.program:status().show, "radio.talk", "input still retunes only inside the frozen table")
+  -- A fresh open captures the new story facts: the same remembered center
+  -- cursor now lands on the takeover table's single station.
+  local reopened = openController(40, mapFacts(), flags)
+  reopened.controller:updateFixed({})
+  checkSelection(reopened, 6, 2, 128, 128)
+  Assert.equal(reopened.program:status().show, "radio.rocket", "reopening applies the table captured at load")
+  -- A map that forbids radio tunes nothing and latches nothing from a
+  -- fresh open.
   local silent = openController(38, mapFacts({ allowsRadio = false }), worldFlags())
   dragTo(silent, 152, 76)
   checkSelection(silent, 255, 0, 152, 76)
@@ -1003,7 +1024,7 @@ function T.tests.admitted_radio_identity_drives_the_actual_field_effect()
   Assert.equal(controller:currentRadioSequence(), marchId, "resuming keeps the numeric latch")
   Assert.equal(currentEffect(), "march", "resuming keeps the admitted march effect")
 
-  local canonicalJingle = binding[Music.JINGLE_SEQUENCE]
+  local canonicalJingle = binding["radio.talk.jingle"]
   local jingleId =
     assert(index.sequenceBySymbol[canonicalJingle], "the jingle role names an indexed canonical sequence")
   Assert.isTrue(controller:playRadio(canonicalJingle), "the finite jingle is admitted")

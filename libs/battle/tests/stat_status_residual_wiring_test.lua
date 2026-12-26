@@ -67,26 +67,177 @@ local function scenarioMoveFacts(seeds)
     QUICK_ATTACK = catalog:move("QUICK_ATTACK"),
     TOXIC = catalog:move("TOXIC"),
     GROWL = catalog:move("GROWL"),
-    AGILITY = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 901, effect = 0 },
-    FAKE_OUT = { power = 40, accuracy = 100, category = "physical", moveType = "normal", priority = 1, nativeId = 902, effect = 0 },
-    SUCKER_PUNCH = { power = 70, accuracy = 100, category = "physical", moveType = "dark", priority = 1, nativeId = 903, effect = 0 },
-    PURSUIT = { power = 40, accuracy = 100, effectChance = 0, category = "physical", moveType = "dark", priority = 0, nativeId = 904, effect = 0 },
+    AGILITY = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 901,
+      effect = 0,
+    },
+    FAKE_OUT = {
+      power = 40,
+      accuracy = 100,
+      category = "physical",
+      moveType = "normal",
+      priority = 1,
+      nativeId = 902,
+      effect = 0,
+    },
+    SUCKER_PUNCH = {
+      power = 70,
+      accuracy = 100,
+      category = "physical",
+      moveType = "dark",
+      priority = 1,
+      nativeId = 903,
+      effect = 0,
+    },
+    PURSUIT = {
+      power = 40,
+      accuracy = 100,
+      effectChance = 0,
+      category = "physical",
+      moveType = "dark",
+      priority = 0,
+      nativeId = 904,
+      effect = 0,
+    },
     -- Fixture U-turn runs below its retail 70 power so pivot
     -- choreography cannot one-shot its 29-health target.
-    U_TURN = { power = 40, accuracy = 100, category = "physical", moveType = "bug", priority = 0, contact = true, nativeId = 905, effect = 0 },
-    BATON_PASS = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 906, effect = 0 },
-    ROAR = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = -6, nativeId = 907, effect = 0 },
-    WHIRLWIND = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = -6, nativeId = 908, effect = 0 },
-    SUBSTITUTE = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 909, effect = 0 },
-    PROTECT = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 4, range = 16, nativeId = 910, effect = 0 },
-    DETECT = { power = 0, accuracy = 0, category = "other", moveType = "fighting", priority = 4, range = 16, nativeId = 911, effect = 0 },
-    ENDURE = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 3, range = 16, nativeId = 912, effect = 0 },
-    DESTINY_BOND = { power = 0, accuracy = 0, category = "other", moveType = "ghost", priority = 1, range = 16, nativeId = 913, effect = 0 },
-    GRUDGE = { power = 0, accuracy = 0, category = "other", moveType = "ghost", priority = 1, range = 16, nativeId = 914, effect = 0 },
-    FLY = { power = 90, accuracy = 95, category = "physical", moveType = "flying", priority = 0, nativeId = 915, effect = 0 },
-    DIG = { power = 80, accuracy = 100, category = "physical", moveType = "ground", priority = 0, nativeId = 916, effect = 0 },
-    DIVE = { power = 80, accuracy = 100, category = "physical", moveType = "water", priority = 0, nativeId = 917, effect = 0 },
-    BOUNCE = { power = 85, accuracy = 85, category = "physical", moveType = "flying", priority = 0, nativeId = 918, effect = 0 },
+    U_TURN = {
+      power = 40,
+      accuracy = 100,
+      category = "physical",
+      moveType = "bug",
+      priority = 0,
+      contact = true,
+      nativeId = 905,
+      effect = 0,
+    },
+    BATON_PASS = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 906,
+      effect = 0,
+    },
+    ROAR = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = -6,
+      nativeId = 907,
+      effect = 0,
+    },
+    WHIRLWIND = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = -6,
+      nativeId = 908,
+      effect = 0,
+    },
+    SUBSTITUTE = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 909,
+      effect = 0,
+    },
+    PROTECT = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 4,
+      range = 16,
+      nativeId = 910,
+      effect = 0,
+    },
+    DETECT = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "fighting",
+      priority = 4,
+      range = 16,
+      nativeId = 911,
+      effect = 0,
+    },
+    ENDURE = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "normal",
+      priority = 3,
+      range = 16,
+      nativeId = 912,
+      effect = 0,
+    },
+    DESTINY_BOND = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "ghost",
+      priority = 1,
+      range = 16,
+      nativeId = 913,
+      effect = 0,
+    },
+    GRUDGE = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "ghost",
+      priority = 1,
+      range = 16,
+      nativeId = 914,
+      effect = 0,
+    },
+    FLY = {
+      power = 90,
+      accuracy = 95,
+      category = "physical",
+      moveType = "flying",
+      priority = 0,
+      nativeId = 915,
+      effect = 0,
+    },
+    DIG = {
+      power = 80,
+      accuracy = 100,
+      category = "physical",
+      moveType = "ground",
+      priority = 0,
+      nativeId = 916,
+      effect = 0,
+    },
+    DIVE = {
+      power = 80,
+      accuracy = 100,
+      category = "physical",
+      moveType = "water",
+      priority = 0,
+      nativeId = 917,
+      effect = 0,
+    },
+    BOUNCE = {
+      power = 85,
+      accuracy = 85,
+      category = "physical",
+      moveType = "flying",
+      priority = 0,
+      nativeId = 918,
+      effect = 0,
+    },
     SHADOW_FORCE = {
       power = 120,
       accuracy = 100,
@@ -95,54 +246,232 @@ local function scenarioMoveFacts(seeds)
       priority = 0,
       flags = { protectable = false, flinchEligible = false },
     },
-    SKY_UPPERCUT = { power = 85, accuracy = 90, category = "physical", moveType = "fighting", priority = 0, nativeId = 919, effect = 0 },
-    SOLAR_BEAM = { power = 120, accuracy = 100, category = "special", moveType = "grass", priority = 0, nativeId = 920, effect = 0 },
-    AQUA_RING = { power = 0, accuracy = 0, category = "other", moveType = "water", priority = 0, nativeId = 921, effect = 0 },
-    SUPER_FANG = { power = 1, accuracy = 100, category = "physical", moveType = "normal", priority = 0, nativeId = 922, effect = 0 },
-    WILL_O_WISP = { power = 0, accuracy = 100, category = "other", moveType = "fire", priority = 0, nativeId = 923, effect = 0 },
-    CHARGE = { power = 0, accuracy = 0, category = "other", moveType = "electric", priority = 0, nativeId = 924, effect = 0 },
+    SKY_UPPERCUT = {
+      power = 85,
+      accuracy = 90,
+      category = "physical",
+      moveType = "fighting",
+      priority = 0,
+      nativeId = 919,
+      effect = 0,
+    },
+    SOLAR_BEAM = {
+      power = 120,
+      accuracy = 100,
+      category = "special",
+      moveType = "grass",
+      priority = 0,
+      nativeId = 920,
+      effect = 0,
+    },
+    AQUA_RING = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "water",
+      priority = 0,
+      nativeId = 921,
+      effect = 0,
+    },
+    SUPER_FANG = {
+      power = 1,
+      accuracy = 100,
+      category = "physical",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 922,
+      effect = 0,
+    },
+    WILL_O_WISP = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "fire",
+      priority = 0,
+      nativeId = 923,
+      effect = 0,
+    },
+    CHARGE = {
+      power = 0,
+      accuracy = 0,
+      category = "other",
+      moveType = "electric",
+      priority = 0,
+      nativeId = 924,
+      effect = 0,
+    },
     THUNDERBOLT = {
       power = 30,
       accuracy = 100,
       effectChance = 10,
       category = "special",
       moveType = "electric",
-      priority = 0, nativeId = 925, effect = 0 },
-    ROLLOUT = { power = 30, accuracy = 90, effectChance = 0, category = "physical", moveType = "rock", priority = 0, nativeId = 926, effect = 0 },
-    ICE_BALL = { power = 30, accuracy = 90, effectChance = 0, category = "physical", moveType = "ice", priority = 0, nativeId = 927, effect = 0 },
-    FURY_CUTTER = { power = 10, accuracy = 95, effectChance = 0, category = "physical", moveType = "bug", priority = 0, nativeId = 928, effect = 0 },
-    OUTRAGE = { power = 30, accuracy = 100, effectChance = 0, category = "physical", moveType = "dragon", priority = 0, nativeId = 929, effect = 0 },
+      priority = 0,
+      nativeId = 925,
+      effect = 0,
+    },
+    ROLLOUT = {
+      power = 30,
+      accuracy = 90,
+      effectChance = 0,
+      category = "physical",
+      moveType = "rock",
+      priority = 0,
+      nativeId = 926,
+      effect = 0,
+    },
+    ICE_BALL = {
+      power = 30,
+      accuracy = 90,
+      effectChance = 0,
+      category = "physical",
+      moveType = "ice",
+      priority = 0,
+      nativeId = 927,
+      effect = 0,
+    },
+    FURY_CUTTER = {
+      power = 10,
+      accuracy = 95,
+      effectChance = 0,
+      category = "physical",
+      moveType = "bug",
+      priority = 0,
+      nativeId = 928,
+      effect = 0,
+    },
+    OUTRAGE = {
+      power = 30,
+      accuracy = 100,
+      effectChance = 0,
+      category = "physical",
+      moveType = "dragon",
+      priority = 0,
+      nativeId = 929,
+      effect = 0,
+    },
     FUTURE_SIGHT = {
       power = 80,
       accuracy = 100,
       effectChance = 0,
       category = "special",
       moveType = "psychic",
-      priority = 0, nativeId = 930, effect = 0 },
+      priority = 0,
+      nativeId = 930,
+      effect = 0,
+    },
     DOOM_DESIRE = {
       power = 120,
       accuracy = 100,
       effectChance = 0,
       category = "special",
       moveType = "steel",
-      priority = 0, nativeId = 931, effect = 0 },
-    RAGE = { power = 20, accuracy = 100, effectChance = 0, category = "physical", moveType = "normal", priority = 0, nativeId = 932, effect = 0 },
+      priority = 0,
+      nativeId = 931,
+      effect = 0,
+    },
+    RAGE = {
+      power = 20,
+      accuracy = 100,
+      effectChance = 0,
+      category = "physical",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 932,
+      effect = 0,
+    },
     HYPER_BEAM = {
       power = 40,
       accuracy = 90,
       effectChance = 0,
       category = "special",
       moveType = "normal",
-      priority = 0, nativeId = 933, effect = 0 },
-    UPROAR = { power = 30, accuracy = 100, effectChance = 0, category = "special", moveType = "normal", priority = 1, nativeId = 934, effect = 0 },
-    REFLECT = { power = 0, accuracy = 100, category = "other", moveType = "psychic", priority = 0, nativeId = 935, effect = 0 },
-    SPORE = { power = 0, accuracy = 100, category = "other", moveType = "grass", priority = 0, nativeId = 936, effect = 0 },
-    POISON_POWDER = { power = 0, accuracy = 100, category = "other", moveType = "poison", priority = 0, nativeId = 937, effect = 0 },
-    SPLASH = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 938, effect = 0 },
-    SWORDS_DANCE = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 939, effect = 0 },
-    LEECH_SEED = { power = 0, accuracy = 100, category = "other", moveType = "grass", priority = 0, nativeId = 940, effect = 0 },
-    ROOST = { power = 0, accuracy = 100, category = "other", moveType = "flying", priority = 0, nativeId = 941, effect = 0 },
-    YAWN = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 942, effect = 0 },
+      priority = 0,
+      nativeId = 933,
+      effect = 0,
+    },
+    UPROAR = {
+      power = 30,
+      accuracy = 100,
+      effectChance = 0,
+      category = "special",
+      moveType = "normal",
+      priority = 1,
+      nativeId = 934,
+      effect = 0,
+    },
+    REFLECT = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "psychic",
+      priority = 0,
+      nativeId = 935,
+      effect = 0,
+    },
+    SPORE = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "grass",
+      priority = 0,
+      nativeId = 936,
+      effect = 0,
+    },
+    POISON_POWDER = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "poison",
+      priority = 0,
+      nativeId = 937,
+      effect = 0,
+    },
+    SPLASH = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 938,
+      effect = 0,
+    },
+    SWORDS_DANCE = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 939,
+      effect = 0,
+    },
+    LEECH_SEED = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "grass",
+      priority = 0,
+      nativeId = 940,
+      effect = 0,
+    },
+    ROOST = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "flying",
+      priority = 0,
+      nativeId = 941,
+      effect = 0,
+    },
+    YAWN = {
+      power = 0,
+      accuracy = 100,
+      category = "other",
+      moveType = "normal",
+      priority = 0,
+      nativeId = 942,
+      effect = 0,
+    },
   }
   facts.TACKLE.accuracy = 100
   facts.QUICK_ATTACK.accuracy = 100
@@ -521,7 +850,9 @@ function T.yawn_sleeps_at_the_end_of_the_following_turn()
   local drowsy = recordsWithKey(session:capture(), "yawn")
   Assert.equal(#drowsy, 1, "the target carries drowsiness after the Yawn turn")
   Assert.equal(drowsy[1].state.turns, 1, "the first turn-end decrements the two-turn counter")
-  Assert.equal(findEvent(yawnEvents, "yawn", function(_) return true end) ~= nil, true, "the Yawn line is emitted")
+  Assert.equal(findEvent(yawnEvents, "yawn", function(_)
+    return true
+  end) ~= nil, true, "the Yawn line is emitted")
 
   local _, followingEvents = playTurn(
     session,
@@ -1525,7 +1856,8 @@ end
 local function commitPivot(session, frame, reserve)
   Assert.equal(#frame.request.requests, 1, "the pivot prompts its one user")
   local request = frame.request.requests[1]
-  local ok, err = session:submit(SessionFixture.replyFor(request, { SessionFixture.switchChoice(request.actors[1], reserve) }))
+  local ok, err =
+    session:submit(SessionFixture.replyFor(request, { SessionFixture.switchChoice(request.actors[1], reserve) }))
   Assert.isTrue(ok, "the pivot replacement is accepted")
   Assert.isNil(err, "the accepted pivot has no input error")
   return collectTurn(session)
@@ -3597,7 +3929,8 @@ local function probeScenario(moveType)
   local alpha = eeveeCombatant(1, 11, { moveSlot("WATER_GUN", 25), moveSlot("SPLASH", 40) })
   local beta = eeveeCombatant(2, 31, { moveSlot("SPLASH", 40) })
   local setup = duelScenario({ alpha, beta }, {}, {})
-  setup.moveFacts.WATER_GUN = { power = 40, accuracy = 100, category = "special", moveType = moveType, priority = 0, nativeId = 942, effect = 0 }
+  setup.moveFacts.WATER_GUN =
+    { power = 40, accuracy = 100, category = "special", moveType = moveType, priority = 0, nativeId = 942, effect = 0 }
   return setup
 end
 
@@ -3690,7 +4023,8 @@ function T.suppressing_ability_neutralizes_rain_without_clearing_it()
   local beta = eeveeCombatant(2, 31, { moveSlot("SPLASH", 40) })
   beta.mon.ability = "CLOUD_NINE"
   local setup = duelScenario({ alpha, beta }, {}, {})
-  setup.moveFacts.WATER_GUN = { power = 40, accuracy = 100, category = "special", moveType = "fire", priority = 0, nativeId = 943, effect = 0 }
+  setup.moveFacts.WATER_GUN =
+    { power = 40, accuracy = 100, category = "special", moveType = "fire", priority = 0, nativeId = 943, effect = 0 }
   local contracts = SessionFixture.sessionContracts()
   local seeded = contracts.Battle.newSession(setup, content)
   local rainy = restoreWithEffects(seeded, content, {
@@ -4085,6 +4419,98 @@ function T.innate_answers_keep_their_relative_positions()
     "the spent holding is visible to later phases"
   )
   rooted:dispose()
+end
+
+-- The mid-turn consumable sweep heals before the holder's own action:
+-- a berry spent by the AfterMoveEffects sweep carries a checkpoint at
+-- the healed health, so presentation drains to the healed value
+-- instead of snapping at reconcile.
+function T.mid_turn_berry_checkpoint_observes_the_spent_health()
+  local contracts = SessionFixture.sessionContracts()
+  local content = nativeContent()
+  local function makeDuel(holder, holderStartHp)
+    local alpha = movesetCombatant(1, 11, { moveSlot("TACKLE", 35), moveSlot("SPLASH", 40) })
+    local beta = movesetCombatant(2, 31, { moveSlot("TACKLE", 35), moveSlot("SPLASH", 40) })
+    local byId = { [1] = alpha, [2] = beta }
+    byId[holder].mon.heldItem = "SITRUS_BERRY"
+    byId[holder].mon.condition.currentHp = holderStartHp
+    return contracts.Battle.newSession(duelScenario({ alpha, beta }, {}, {}), content)
+  end
+  local function bothTackle()
+    return strikeAnswer({
+      alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
+      beta = { slot = 0, target = SessionFixture.positionTarget(1) },
+    })
+  end
+  -- Probe with full health and no holdings: measure each tackle and
+  -- learn which lead acts first, so the berry holder is the slower one
+  -- and spends its berry between the tackle and its own action.
+  local function probeScenario()
+    local alpha = movesetCombatant(1, 11, { moveSlot("TACKLE", 35), moveSlot("SPLASH", 40) })
+    local beta = movesetCombatant(2, 31, { moveSlot("TACKLE", 35), moveSlot("SPLASH", 40) })
+    return duelScenario({ alpha, beta }, {}, {})
+  end
+  local function fullDuel()
+    return contracts.Battle.newSession(probeScenario(), content)
+  end
+  local probeCeilings = ceilingsOf(probeScenario)
+  local probeSession = fullDuel()
+  local _, probeEvents = playTurn(probeSession, bothTackle())
+  local damageTaken = {}
+  local holder = nil
+  for _, event in ipairs(probeEvents) do
+    local payload = event.payload
+    if event.kind == "struck" and type(payload) == "table" and type(payload.target) == "number" then
+      damageTaken[payload.target] = payload.damage
+      if holder == nil then
+        holder = payload.target --[[@as integer]]
+      end
+    end
+  end
+  probeSession:dispose()
+  Assert.notNil(holder, "the probe turn's first strike names the slower lead")
+  local attacker = holder == 1 and 2 or 1
+  local damage = damageTaken[holder]
+  Assert.isTrue(type(damage) == "number" and damage > 0, "the probe tackle lands")
+  local ceiling = probeCeilings[holder]
+  -- Half plus one: the holder enters above the berry threshold (no
+  -- entry spend), and the probe tackle drops it below half.
+  local startHp = math.floor(ceiling / 2) + 1
+  Assert.isTrue(damage >= 2 and damage < startHp, "the probe tackle drops the holder below half without fainting it")
+  local session = makeDuel(holder, startHp)
+  local plans = {}
+  plans[attacker == 1 and "alpha" or "beta"] = { slot = 0, target = SessionFixture.positionTarget(holder) }
+  plans[holder == 1 and "alpha" or "beta"] = { slot = 1, target = SessionFixture.positionTarget(attacker) }
+  local _, events = playTurn(session, strikeAnswer(plans))
+  local heal = nil
+  local healAt = nil
+  for index, event in ipairs(events) do
+    if event.kind == "healed" and residualKey(event) == "SITRUS_BERRY" and residualWho(event) == holder then
+      heal, healAt = event, index
+    end
+  end
+  local holderActsAt = nil
+  for index, event in ipairs(events) do
+    if event.kind == "move-used" and event.cause.key == "SPLASH" and holderActsAt == nil then
+      holderActsAt = index
+    end
+  end
+  Assert.notNil(heal, "the tackle drops the holder onto its berry")
+  Assert.notNil(holderActsAt, "the holder still takes its own action")
+  Assert.isTrue(healAt < holderActsAt, "the berry answers mid-turn, before the holder acts")
+  local snapshot = session:capture()
+  Assert.equal(
+    (heal.observation --[[@as table<string, unknown>]]).hp[holder],
+    combatantOf(snapshot, holder).hp,
+    "the heal checkpoint observes the spent berry health"
+  )
+  Assert.isTrue(combatantOf(snapshot, holder).hp > startHp - damage, "the berry restores health")
+  Assert.equal(
+    (combatantOf(snapshot, holder).mon --[[@as table<string, unknown>]]).heldItem,
+    "NONE",
+    "the spent berry leaves the holder"
+  )
+  session:dispose()
 end
 
 -- The toxic count advances exactly once per completed pass: three

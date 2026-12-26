@@ -10,17 +10,6 @@ Error invalid(const char* context) { return Error{ErrorCode::invalid_input, cont
 
 } // namespace
 
-void Scheduler::swap(Scheduler& other) noexcept {
-    jobs_.swap(other.jobs_);
-    dependents_.swap(other.dependents_);
-    required_.swap(other.required_);
-    near_.swap(other.near_);
-    sweep_.swap(other.sweep_);
-    std::swap(queued_count_, other.queued_count_);
-    std::swap(running_count_, other.running_count_);
-    std::swap(stopped_, other.stopped_);
-}
-
 Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
     if (stopped_) {
         return Result<std::monostate>::failure(Error{ErrorCode::closed, "scheduler is shut down"});
@@ -75,18 +64,27 @@ Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
         const Urgency urgency = job.urgency;
         const JobSize size = job.size;
         std::size_t pending_deps = 0;
+        bool dependency_failed = false;
         for (const JobRef& dependency : job.definition.depends) {
             const auto dep = jobs_.find(dependency);
-            if (dep == jobs_.end() || dep->second.state != State::succeeded)
+            if (dep != jobs_.end() && dep->second.state == State::failed)
+                dependency_failed = true;
+            else if (dep == jobs_.end() || dep->second.state != State::succeeded)
                 ++pending_deps;
         }
-        Record record{std::move(job), State::queued, pending_deps};
+        // A dependency that already failed can never succeed: settle
+        // failed at once instead of queueing behind it forever.
+        Record record{std::move(job), dependency_failed ? State::failed : State::queued,
+                      pending_deps};
         for (const JobRef& dependency : record.job.definition.depends)
             dependents_[dependency].push_back(ref);
+        const bool ready = record.state == State::queued;
         jobs_.emplace(ref, std::move(record));
-        ++queued_count_;
-        if (pending_deps == 0)
-            push_ready(ref, urgency, size);
+        if (ready) {
+            ++queued_count_;
+            if (pending_deps == 0)
+                push_ready(ref, urgency, size);
+        }
     }
     return Result<std::monostate>::success();
 }

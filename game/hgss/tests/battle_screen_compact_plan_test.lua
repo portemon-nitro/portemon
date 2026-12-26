@@ -1285,10 +1285,12 @@ function T.two_option_dock_keeps_explicit_question_line_breaks()
   Assert.equal(ink["SWITCH LINE"], 1, "the dock paints the second staged question line")
 end
 
--- Multi-actor decisions name the acting battler at each dock's acting
--- origin so staged choices are never mistaken for the previous entry's;
--- a single-actor decision names nobody there.
-function T.multi_actor_docks_name_the_acting_battler()
+-- No dock names the acting battler: the retail fight menu carries no
+-- actor-name label on the input screen (battle_input.c
+-- BattleInput_CreateMainMenuObject creates only the command/move/
+-- target texts), so multi-actor decisions name nobody there at any
+-- actor count; the top-screen prompt owns the acting name.
+function T.multi_actor_docks_name_no_acting_battler()
   local origins = {
     command = { x = 12, y = 146 },
     moves = { x = 16, y = 112 },
@@ -1321,7 +1323,7 @@ function T.multi_actor_docks_name_the_acting_battler()
         end
       end
       local tag = " (" .. mode .. ", " .. total .. " actors)"
-      Assert.equal(named, total > 1, "the dock names the acting battler only in multi-actor decisions" .. tag)
+      Assert.isFalse(named, "no dock names the acting battler" .. tag)
     end
   end
 end

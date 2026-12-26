@@ -155,7 +155,9 @@ Result<Operation> decode_g2d_screen(const InputValue& sources, const InputValue&
     FileOutput output;
     if (!frames_output && !renders_output) {
         const InputValue* binding = field(outputs.as_table(), "image");
-        const InputValue* kind = binding != nullptr ? field(binding->as_table(), "kind") : nullptr;
+        const InputValue* kind = binding != nullptr && binding->is_table()
+                                     ? field(binding->as_table(), "kind")
+                                     : nullptr;
         if (binding != nullptr && kind != nullptr && kind->is_string() &&
             kind->as_string() == "sha1_file") {
             if (!exact_fields(*binding, {"kind", "directory", "suffix"}))
@@ -508,9 +510,6 @@ Result<Operation> decode_g2d_screen(const InputValue& sources, const InputValue&
         if (!input_u32(entry_value, entry_bytes) || (entry_bytes != 1U && entry_bytes != 2U))
             return Result<Operation>::failure(invalid("G2D screen entry width is invalid"));
     }
-    if (entry_bytes == 1U && (!edits.empty() || region.has_value()))
-        return Result<Operation>::failure(
-            invalid("G2D affine screen entries cannot carry edits or a region"));
     // Hardware screen blocks are the default layout: a 512-pixel-wide
     // two-byte-entry screen stores entries as consecutive 32x32-tile
     // blocks. `layout = "linear"` is the opt-out for screens retail
@@ -571,6 +570,9 @@ Result<Operation> decode_g2d_screen(const InputValue& sources, const InputValue&
             return Result<Operation>::failure(invalid("G2D screen region is invalid"));
         region = parsed;
     }
+    if (entry_bytes == 1U && (!edits.empty() || region.has_value()))
+        return Result<Operation>::failure(
+            invalid("G2D affine screen entries cannot carry edits or a region"));
     if ((source_index_palette_base || source_index_output) &&
         (!source_index_palette_base || !source_index_output || frames_mode || compose ||
          gradient_reduce || sha1_output || pixels_output || indices_output || mask_entry))
@@ -713,7 +715,9 @@ Result<Operation> decode_g2d_cell(const InputValue& sources, const InputValue& p
     FileOutput cell_output;
     {
         const InputValue* binding = field(outputs.as_table(), "image");
-        const InputValue* kind = binding != nullptr ? field(binding->as_table(), "kind") : nullptr;
+        const InputValue* kind = binding != nullptr && binding->is_table()
+                                     ? field(binding->as_table(), "kind")
+                                     : nullptr;
         if (binding != nullptr && kind != nullptr && kind->is_string() &&
             kind->as_string() == "sha1_file") {
             if (!exact_fields(*binding, {"kind", "directory", "suffix"}))
@@ -946,7 +950,8 @@ Result<Operation> decode_g2d_tiles(const InputValue& sources, const InputValue& 
             !read_field("textureOriginByteOffset", shadow.texture_origin_byte_offset) ||
             shadow.texture_width == 0U || shadow.texture_width > 1024U ||
             shadow.texture_height == 0U || shadow.texture_height > 1024U ||
-            shadow.texture_row_bytes * 2U != shadow.texture_width ||
+            shadow.texture_width % 2U != 0U ||
+            shadow.texture_row_bytes != shadow.texture_width / 2U ||
             shadow.source_row_bytes == 0U || shadow.source_row_bytes > 4096U ||
             shadow.source_rows == 0U || shadow.source_rows > 1024U ||
             shadow.copied_row_bytes == 0U || shadow.copied_row_bytes > shadow.source_row_bytes ||
@@ -981,7 +986,8 @@ Result<Operation> decode_g2d_tiles(const InputValue& sources, const InputValue& 
         operation.shadow_unscan = std::move(shadow);
     }
     if (const InputValue* backdrop_value = field(parameter_table, "backdrop")) {
-        if (operation.all_tiles || operation.shadow_unscan || operation.source_index_output ||
+        if (operation.all_tiles || operation.shadow_unscan || source_index_output ||
+            field(parameter_table, "sourceIndex") != nullptr ||
             !input_boolean(backdrop_value, operation.backdrop))
             return Result<Operation>::failure(invalid("G2D tiles backdrop is invalid"));
     }
@@ -2679,7 +2685,7 @@ parse_resdat_archive_members(std::span<const std::byte> bytes) {
         const auto block_magic = reader.ascii(cursor, 4);
         const auto block_size = reader.u32le(cursor + 4U);
         if (!block_magic || !block_size || block_size.value() < 8U ||
-            cursor + block_size.value() > bytes.size())
+            block_size.value() > bytes.size() - cursor)
             return Result<std::vector<std::vector<std::byte>>>::failure(
                 invalid("resdat archive blocks are truncated"));
         if (block_magic.value() == "BTAF")
@@ -2701,8 +2707,8 @@ parse_resdat_archive_members(std::span<const std::byte> bytes) {
     for (std::uint32_t index = 0; index < member_count.value(); ++index) {
         const auto start = reader.u32le(btaf_offset + 12U + static_cast<std::size_t>(index) * 8U);
         const auto finish = reader.u32le(btaf_offset + 16U + static_cast<std::size_t>(index) * 8U);
-        if (!start || !finish || finish.value() < start.value() ||
-            payload + finish.value() > bytes.size())
+        if (!start || !finish || finish.value() < start.value() || payload > bytes.size() ||
+            finish.value() > bytes.size() - payload)
             return Result<std::vector<std::vector<std::byte>>>::failure(
                 invalid("resdat archive member is out of range"));
         const std::span<const std::byte> raw =
@@ -2794,7 +2800,7 @@ Result<PreparedArtifact> execute_g2d_cell(const G2dCellOperation& cell_operation
             cell_operation.palette_override,
             recolor_override
                 ? std::optional<g2d::PaletteRemap>{g2d::PaletteRemap{
-                      {}, {}, std::span<const g2d::PaletteEntryOverride>{&*recolor_override, 1U}}}
+                      {}, {}, std::vector<g2d::PaletteEntryOverride>{*recolor_override}}}
                 : std::nullopt);
         if (!sprite)
             return Result<PreparedArtifact>::failure(sprite.error());
@@ -3346,14 +3352,12 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
         return Result<PreparedArtifact>::failure(sequences.error());
     std::optional<g2d::PaletteRemap> dim_remap;
     if (animation_operation.palette_dim) {
-        dim_remap = g2d::PaletteRemap{
-            {},
-            {},
-            {},
-            std::span<const std::uint32_t>{animation_operation.palette_dim->banks.data(),
-                                           animation_operation.palette_dim->banks.size()},
-            animation_operation.palette_dim->numerator,
-            animation_operation.palette_dim->divisor};
+        dim_remap = g2d::PaletteRemap{{},
+                                      {},
+                                      {},
+                                      animation_operation.palette_dim->banks,
+                                      animation_operation.palette_dim->numerator,
+                                      animation_operation.palette_dim->divisor};
     }
     if (animation_operation.all_sequences) {
         std::vector<PreparedOutput> outputs;
@@ -4908,18 +4912,18 @@ Result<PreparedArtifact> execute_g2d_screen_frames(OperationExecutionContext con
                                                 load.dest_color, load.from_alternate});
     std::optional<g2d::PaletteRemap> remap;
     if (!copy_storage.empty() || !load_storage.empty() || resolved.palette_dim) {
-        remap = g2d::PaletteRemap{
-            copy_storage,
-            resolved.palette_overlay ? resolved.palette_overlay->bytes()
-                                     : std::span<const std::byte>{},
-            {},
-            resolved.palette_dim
-                ? std::span<const std::uint32_t>{resolved.palette_dim->banks.data(),
-                                                 resolved.palette_dim->banks.size()}
-                : std::span<const std::uint32_t>{},
-            resolved.palette_dim ? resolved.palette_dim->numerator : 0U,
-            resolved.palette_dim ? resolved.palette_dim->divisor : 0U,
-            load_storage};
+        remap = g2d::PaletteRemap{copy_storage,
+                                  {},
+                                  {},
+                                  resolved.palette_dim ? resolved.palette_dim->banks
+                                                       : std::vector<std::uint32_t>{},
+                                  resolved.palette_dim ? resolved.palette_dim->numerator : 0U,
+                                  resolved.palette_dim ? resolved.palette_dim->divisor : 0U,
+                                  load_storage};
+        if (resolved.palette_overlay) {
+            const auto overlay_bytes = resolved.palette_overlay->bytes();
+            remap->alternate.assign(overlay_bytes.begin(), overlay_bytes.end());
+        }
     }
     std::vector<storage::ImmutableBuffer> logicals;
     std::vector<raster::Image> images;
@@ -5055,7 +5059,7 @@ Result<PreparedArtifact> execute_g2d_tile_grid_screen(OperationExecutionContext 
             resolved.columns, resolved.rows, resolved.palette_bank, context.accounting,
             recolor_override
                 ? std::optional<g2d::PaletteRemap>{g2d::PaletteRemap{
-                      {}, {}, std::span<const g2d::PaletteEntryOverride>{&*recolor_override, 1U}}}
+                      {}, {}, std::vector<g2d::PaletteEntryOverride>{*recolor_override}}}
                 : std::nullopt);
         if (!generated)
             return Result<PreparedArtifact>::failure(generated.error());
@@ -5154,18 +5158,18 @@ Result<PreparedArtifact> execute_g2d_tile_grid_screen(OperationExecutionContext 
                                                     load.dest_color, load.from_alternate});
         std::optional<g2d::PaletteRemap> remap;
         if (!copy_storage.empty() || !load_storage.empty() || resolved.palette_dim) {
-            remap = g2d::PaletteRemap{
-                copy_storage,
-                resolved.palette_overlay ? resolved.palette_overlay->bytes()
-                                         : std::span<const std::byte>{},
-                {},
-                resolved.palette_dim
-                    ? std::span<const std::uint32_t>{resolved.palette_dim->banks.data(),
-                                                     resolved.palette_dim->banks.size()}
-                    : std::span<const std::uint32_t>{},
-                resolved.palette_dim ? resolved.palette_dim->numerator : 0U,
-                resolved.palette_dim ? resolved.palette_dim->divisor : 0U,
-                load_storage};
+            remap = g2d::PaletteRemap{copy_storage,
+                                      {},
+                                      {},
+                                      resolved.palette_dim ? resolved.palette_dim->banks
+                                                           : std::vector<std::uint32_t>{},
+                                      resolved.palette_dim ? resolved.palette_dim->numerator : 0U,
+                                      resolved.palette_dim ? resolved.palette_dim->divisor : 0U,
+                                      load_storage};
+            if (resolved.palette_overlay) {
+                const auto overlay_bytes = resolved.palette_overlay->bytes();
+                remap->alternate.assign(overlay_bytes.begin(), overlay_bytes.end());
+            }
         }
         auto generated =
             g2d::render_screen(resolved.character->bytes(), resolved.palette->bytes(),
@@ -5553,14 +5557,11 @@ static Result<PreparedArtifact> execute_g2d_screen_renders(OperationExecutionCon
         }
         std::optional<g2d::PaletteRemap> remap;
         if (!copy_storage.empty() || !load_storage.empty() || !entry_storage.empty()) {
-            remap = g2d::PaletteRemap{copy_storage,
-                                      render_overlay ? render_overlay->bytes()
-                                                     : std::span<const std::byte>{},
-                                      entry_storage,
-                                      {},
-                                      0U,
-                                      0U,
-                                      load_storage};
+            remap = g2d::PaletteRemap{copy_storage, {}, entry_storage, {}, 0U, 0U, load_storage};
+            if (render_overlay) {
+                const auto overlay_bytes = render_overlay->bytes();
+                remap->alternate.assign(overlay_bytes.begin(), overlay_bytes.end());
+            }
         }
         auto generated = g2d::render_screen(character.value()->bytes(), palette.value()->bytes(),
                                             screen_bytes->bytes(), resolved.transparent_zero,

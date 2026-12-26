@@ -151,11 +151,11 @@ bool valid_script_member_configuration(const ScriptMemberOperation& configuratio
                     [](const ScriptEventKey& key) { return !key.variable.empty(); });
     return catalog_valid && needs_valid && banks_valid && ribbons_valid && event_keys_valid &&
            valid_rom_file_path(configuration.scripts_path) &&
-           configuration.bundle.directory == "data/generated/script/generations/" &&
+           configuration.bundle.directory == script_generations_directory &&
            configuration.bundle.suffix == ".lua";
 }
 bool valid_script_summary_configuration(const ScriptSummaryOperation& configuration) {
-    return configuration.index.path == "data/generated/script/active/index.lua" &&
-           configuration.coverage.path == "data/generated/script/active/coverage.md";
+    return configuration.index.path == script_index_path &&
+           configuration.coverage.path == script_coverage_path;
 }
 } // namespace portemon::runtime::producer::operation_detail

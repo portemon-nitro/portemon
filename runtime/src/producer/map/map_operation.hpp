@@ -1,9 +1,24 @@
 // Map and field-cell operation arm declarations.
 #pragma once
 
+#include "runtime/src/nitro/g3d.hpp"
 #include "runtime/src/producer/operation_support.hpp"
 
+#include <vector>
+
 namespace portemon::runtime::producer::operation_detail {
+
+// One texture-swap pack: replacement texels ahead of the base pack bytes,
+// with the base palette range/data shifted into the combined source.
+struct TextureSwapPack final {
+    nitro::g3d::TexturePack pack;
+    std::vector<std::byte> source_bytes;
+};
+
+[[nodiscard]] TextureSwapPack
+synthetic_texture_swap_pack(const nitro::g3d::TexturePack& replacement_pack,
+                            const nitro::g3d::TexturePack& base_pack,
+                            const nitro::g3d::PaletteRecord& base_palette);
 
 [[nodiscard]] Result<Operation> decode_field_cell_index(const InputValue& sources,
                                                         const InputValue& parameters,

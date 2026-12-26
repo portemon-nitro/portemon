@@ -186,6 +186,18 @@ function T.integer_text_value_renders_the_variable_value()
   Assert.equal(text, "42")
 end
 
+-- A literal integer text value (ScrCmd_BufferInteger with an immediate
+-- operand, as the Daily Drawing prize announcement buffers its prize tier)
+-- renders its own digits instead of faulting as unresolvable.
+function T.literal_integer_text_value_renders_its_digits()
+  local h = host({})
+  h:openMessage({})
+  h:startPrint("msg.hgss.0542.00000", { [0] = { text = "integer", value = 3 } })
+  local hostObject = h --[[@as { _controller: { request: { message: { text: string } }|nil } }]]
+  local text = hostObject._controller.request.message.text
+  Assert.equal(text, "3", "a literal buffered integer prints its digits")
+end
+
 -- BufferIntEx's integer text value keeps the source fixed width and padding
 -- mode: leading zeros fill the width on the left, right alignment fills it
 -- with spaces, and the default/no-padding form keeps the number's own digits.

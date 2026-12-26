@@ -549,7 +549,11 @@ function T.picture_selected_pair_transition_slides_the_picture_across()
   Assert.equal(parked.pictureYOffset, 0, "the first leg holds the presented row")
   Assert.equal(parked.shadowAdjustY, true, "the leg start requests a shadow Y adjust")
   step(task, 14)
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, 270, "the first leg reaches one pixel short of the near edge column 335")
+  Assert.equal(
+    scene:pictureState(ATTACKER).pictureXOffset,
+    270,
+    "the first leg reaches one pixel short of the near edge column 335"
+  )
   step(task, 1)
   Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, 270, "the exhausted frame holds the near-edge pose")
   task:stepSourceTick({ tick = 1 })
@@ -558,7 +562,11 @@ function T.picture_selected_pair_transition_slides_the_picture_across()
   Assert.equal(crossing.pictureYOffset, -64, "the crossing leg sits on the opposite battler's row")
   Assert.equal(crossing.shadowAdjustY, true, "the crossing leg requests a shadow Y adjust")
   step(task, 14)
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, -145, "the crossing leg lands one pixel past the far edge column -80")
+  Assert.equal(
+    scene:pictureState(ATTACKER).pictureXOffset,
+    -145,
+    "the crossing leg lands one pixel past the far edge column -80"
+  )
   step(task, 1)
   Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, -145, "the exhausted frame holds the crossing pose")
   task:stepSourceTick({ tick = 1 })
@@ -598,6 +606,42 @@ function T.picture_selected_pair_transition_mirrors_the_enemy_attacker()
   local pose = scene:pictureState(DEFENDER)
   Assert.equal(pose.pictureXOffset, -117, "an enemy attacker crosses the other way from the far edge")
   Assert.equal(pose.pictureYOffset, 64, "and onto the player row below")
+end
+
+-- The defender-pair set slides the defender's partner picture in
+-- doubles (native ROLE_DEFENDER_PARTNER), never the diagonal
+-- defender the occurrence targets.
+function T.picture_selected_pair_transition_slides_the_defender_partner_in_doubles()
+  local scene = BattleScene.new()
+  scene:observe({
+    { combatant = 1, activation = 1, visible = true },
+    { combatant = 2, activation = 2, visible = true },
+    { combatant = 3, activation = 3, visible = true },
+    { combatant = 4, activation = 4, visible = true },
+  })
+  local context = occurrenceContext()
+  context.topology = {
+    attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 },
+    defender = { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 },
+    targets = { { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 } },
+  }
+  context.sourceBattlers = {
+    { combatant = 1, activation = 1, sideType = 2 },
+    { combatant = 2, activation = 2, sideType = 4 },
+    { combatant = 3, activation = 3, sideType = 3 },
+    { combatant = 4, activation = 4, sideType = 5 },
+  }
+  local task = spawn(
+    scene,
+    "pokemon-picture-selected-pair-transition",
+    { pictureSets = { "opposing-battler-pair-when-enabled" } },
+    context
+  )
+  step(task, 17)
+  Assert.notNil(scene:pictureState({ combatant = 3, activation = 3 }), "the defender's partner picture slides")
+  Assert.isNil(scene:pictureState({ combatant = 4, activation = 4 }), "the diagonal defender stays parked")
+  Assert.isNil(scene:pictureState({ combatant = 1, activation = 1 }), "the attacker stays parked")
+  task:dispose()
 end
 
 function T.picture_selected_pair_transition_clears_its_shadow_adjust_before_retiring()
@@ -673,7 +717,11 @@ function T.grow_flash_red_grows_flashes_and_settles()
   Assert.equal(flashing.paletteFade.intensity, 0, "the flash opens at zero")
   step(task, 10)
   Assert.equal(scene:pictureState(ATTACKER).paletteFade.intensity, 10, "the flash reaches its red peak")
-  Assert.equal(tickUntilComplete(task, 200), 63, "three flash cycles, the settle leg, and the reset retire on the native tick")
+  Assert.equal(
+    tickUntilComplete(task, 200),
+    63,
+    "three flash cycles, the settle leg, and the reset retire on the native tick"
+  )
   local settled = scene:pictureState(ATTACKER)
   Assert.notNil(settled, "the reset pose persists like the native picture attributes")
   Assert.equal(settled.affineWidth, 256, "the reset restores the authored scale")

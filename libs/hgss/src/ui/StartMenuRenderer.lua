@@ -124,6 +124,7 @@ function StartMenuRenderer.new(opts)
       confirmHop = assert(startMenu.confirmHop, "the field-UI manifest must carry the confirm hop record"),
       runningShoes = assert(startMenu.runningShoes, "the field-UI manifest must carry the Running Shoes toggle"),
       registeredItems = assert(startMenu.registeredItems, "the field-UI manifest must carry the registered-item tabs"),
+      bugContest = startMenu.bugContest,
       phoneNotification = startMenu.phoneNotification,
       pokegearIcon = type(actionIcons) == "table" and actionIcons["vanilla.pokegear"] or nil,
       selectionCursor = selectionCursor,
@@ -592,6 +593,58 @@ function StartMenuRenderer:_drawRegisteredItems(iconKeys, itemIcons)
   end
 end
 
+-- Draws one caller-resolved label centered in its generated window
+-- through the label palette, like the action labels above it.
+---@param text string
+---@param window { x: integer, y: integer, width: integer, height: integer }
+function StartMenuRenderer:_drawCenteredWindowLabel(text, window)
+  local textRenderer = assert(self._text, "the bug-contest presentation requires the shared text collaborator")
+  local width = textRenderer:textWidth(text)
+  textRenderer:drawTextWithPalette(
+    text,
+    window.x + (window.width - width) / 2,
+    window.y,
+    assert(self._labelPalette, "the bug-contest presentation requires the resolved label palette")
+  )
+end
+
+-- The retail bug-contest touchscreen info: the Sport Ball icon at its
+-- generated anchor with the count label centered in its window, and,
+-- once a catch is held, the caught mon icon at its repositioned anchor
+-- with its level label. The mon icon draws only while its page is
+-- prepared; preparation is demanded at menu composition and lands
+-- without blocking the menu.
+---@param facts { ballIconKey: string, countLabel: string, heldIconKey?: string, levelLabel?: string }
+---@param itemIcons ItemIconAssetProvider
+---@param monIcons MonIconAssetProvider?
+function StartMenuRenderer:_drawBugContestInfo(facts, itemIcons, monIcons)
+  local section = assert(self.menu.bugContest, "the bug-contest info requires its generated manifest section")
+  local lg = assert(self._graphics)
+  local ballAnchor = assert(section.ballAnchor, "the bug-contest ball anchor requires its generated record")
+  local ballQuad = itemIcons:quadFor(facts.ballIconKey)
+  local ballHandle = itemIcons:handle()
+  if ballHandle ~= nil then
+    ImageSampling.draw(lg, ballHandle, ballQuad, ballAnchor.x, ballAnchor.y)
+  else
+    lg.draw(itemIcons:image(), ballQuad, ballAnchor.x, ballAnchor.y)
+  end
+  self:_drawCenteredWindowLabel(facts.countLabel, assert(section.countWindow))
+  if facts.heldIconKey ~= nil then
+    local icons = assert(monIcons, "the held contest catch requires the mon icon atlas")
+    if icons:isPrepared(facts.heldIconKey) then
+      local monAnchor = assert(section.monAnchor, "the contest mon anchor requires its generated record")
+      local quad = icons:quadFor(facts.heldIconKey, 1)
+      local handle = icons:handleFor(facts.heldIconKey)
+      if handle ~= nil then
+        ImageSampling.draw(lg, handle, quad, monAnchor.x, monAnchor.y)
+      else
+        lg.draw(icons:image(facts.heldIconKey), quad, monAnchor.x, monAnchor.y)
+      end
+    end
+    self:_drawCenteredWindowLabel(assert(facts.levelLabel), assert(section.levelWindow))
+  end
+end
+
 -- Rejects a malformed registered-item presentation before anything draws.
 ---@param iconKeys unknown
 ---@param itemIcons unknown
@@ -657,16 +710,20 @@ function StartMenuRenderer:drawShortcuts(presentation, placement, itemIcons)
   lg.pop()
 end
 
---- The Running Shoes focus cursor: the animated Apricorn Box hand (sequence 3)
--- parked against the button's top edge, nudged right of center like the
--- retail Box nudges its cursor +4 right of the selected apricorn. Sequence 3
--- is the only looping idle cursor; 0 is a 64x32 button bar and 4/5 are
--- single-frame transition poses. The G2D cell offsets are DS sprite-origin
--- relative and meaningless against a button rect, so placement uses image
--- bounds only: centered plus a small right nudge, image bottom overlapping
--- the button top so the hand touches its target instead of floating high.
+--- The shortcut focus cursor: the animated Apricorn Box hand (sequence 3)
+-- parked against the focused target's top edge, nudged right of center like
+-- the retail Box nudges its cursor +4 right of the selected apricorn.
+-- Sequence 3 is the only looping idle cursor; 0 is a 64x32 button bar and
+-- 4/5 are single-frame transition poses. The G2D cell offsets are DS
+-- sprite-origin relative and meaningless against a button rect, so
+-- placement uses image bounds only: centered plus a small right nudge,
+-- image bottom overlapping the target top so the hand touches its target
+-- instead of floating high.
 ---@param animationTick integer? the fixed-tick cursor clock; defaults to the opening frame
-function StartMenuRenderer:_drawRunningShoesFocus(animationTick)
+---@param targetLeft number the focused target button's left edge
+---@param targetTop number the focused target button's top edge
+---@param targetWidth number the focused target button's width
+function StartMenuRenderer:_drawShortcutFocus(animationTick, targetLeft, targetTop, targetWidth)
   local cursor = self._selectionCursor
   if cursor == nil then
     return
@@ -697,16 +754,8 @@ function StartMenuRenderer:_drawRunningShoesFocus(animationTick)
     elapsed = elapsed - candidate.durationTicks
   end
   frame = assert(frame or frames[#frames], "a cursor state needs frames")
-  local shoes = assert(self.menu.runningShoes, "the Running Shoes presentation requires its record")
-  local button = assert(shoes.button, "the Running Shoes toggle requires its button record")
-  local anchor = assert(button.anchor, "the Running Shoes button requires its anchor")
-  local off = assert(button.off, "the Running Shoes button requires its off visual")
-  local rect = assert(off.rect, "the Running Shoes button requires its frame rect")
-  local offset = off.offset or { x = 0, y = 0 }
-  local buttonLeft = anchor.x + (offset.x or 0)
-  local buttonTop = anchor.y + (offset.y or 0)
-  local cursorX = buttonLeft + (rect.width - frame.width) / 2 + 8
-  local cursorY = buttonTop - frame.height + 12
+  local cursorX = targetLeft + (targetWidth - frame.width) / 2 + 8
+  local cursorY = targetTop - frame.height + 12
   local lg = assert(self._graphics)
   lg.setColor(1, 1, 1, 1)
   local image = assert(self._imageByAsset[frame.image], "a cursor frame image must be acquired")
@@ -760,10 +809,11 @@ end
 -- canvas, shader, scissor, blend, depth, wireframe, cull, and color
 -- afterwards so the HUD and host overlays draw normally.
 
----@param presentation { selectedPosition: integer, trainerGender?: string, actions?: table[], runningShoes?: { locked: boolean, focused: boolean }, focusShake?: { position: integer, axis: string, age: integer }, confirmHop?: { position: integer, age: integer }, notification?: table<string, unknown>, animationTick?: integer, registeredItems?: string[] }?
+---@param presentation { selectedPosition: integer, trainerGender?: string, actions?: table[], runningShoes?: { locked: boolean }, shortcutFocus?: { kind: string, slot: integer? }, focusShake?: { position: integer, axis: string, age: integer }, confirmHop?: { position: integer, age: integer }, notification?: table<string, unknown>, animationTick?: integer, registeredItems?: string[], bugContest?: { ballIconKey: string, countLabel: string, heldIconKey?: string, levelLabel?: string } }?
 ---@param placement LayoutGeometry.Placement the resolved content placement (frame, origin, scale, clip)
 ---@param itemIcons ItemIconAssetProvider? the borrowed item icon atlas, required with registered items
-function StartMenuRenderer:draw(presentation, placement, itemIcons)
+---@param monIcons MonIconAssetProvider? the borrowed mon icon atlas, required with a held contest catch
+function StartMenuRenderer:draw(presentation, placement, itemIcons, monIcons)
   if not presentation or not self._subImage then
     return
   end
@@ -782,7 +832,7 @@ function StartMenuRenderer:draw(presentation, placement, itemIcons)
   end
   lg.push("all")
   LogicalSurface.draw(lg, placement, function()
-    self:_drawSurface(presentation, itemIcons)
+    self:_drawSurface(presentation, itemIcons, monIcons)
   end)
   lg.pop()
 end
@@ -791,9 +841,10 @@ end
 -- draw draws nothing), then the SUB chrome at the canonical origin plus
 -- per-action icons and labels. The manifest rects are canonical, so
 -- nothing is scaled twice.
----@param presentation { selectedPosition: integer, trainerGender?: string, actions?: table[], runningShoes?: { locked: boolean, focused: boolean }, focusShake?: { position: integer, axis: string, age: integer }, confirmHop?: { position: integer, age: integer }, notification?: table<string, unknown>|nil, animationTick?: integer, registeredItems?: string[] }
+---@param presentation { selectedPosition: integer, trainerGender?: string, actions?: table[], runningShoes?: { locked: boolean }, shortcutFocus?: { kind: string, slot: integer? }, focusShake?: { position: integer, axis: string, age: integer }, confirmHop?: { position: integer, age: integer }, notification?: table<string, unknown>|nil, animationTick?: integer, registeredItems?: string[], bugContest?: { ballIconKey: string, countLabel: string, heldIconKey?: string, levelLabel?: string } }
 ---@param itemIcons ItemIconAssetProvider?
-function StartMenuRenderer:_drawSurface(presentation, itemIcons)
+---@param monIcons MonIconAssetProvider? the borrowed mon icon atlas, required with a held contest catch
+function StartMenuRenderer:_drawSurface(presentation, itemIcons, monIcons)
   local lg = assert(self._graphics)
   lg.setColor(1, 1, 1, 1)
   assert(
@@ -830,28 +881,35 @@ function StartMenuRenderer:_drawSurface(presentation, itemIcons)
   end
   local shoes = presentation.runningShoes
   if shoes ~= nil then
+    assert(type(shoes.locked) == "boolean", "Running Shoes presentation needs its lock")
+  end
+  local shortcutFocus = presentation.shortcutFocus
+  if shortcutFocus ~= nil then
     assert(
-      type(shoes.locked) == "boolean" and type(shoes.focused) == "boolean",
-      "Running Shoes presentation needs lock and focus"
+      shortcutFocus.kind == "running_shoes" or shortcutFocus.kind == "registered_item",
+      "the shortcut focus names its target kind"
     )
-    assert(
-      self.menu.runningShoes.hitRect ~= nil,
-      "the Running Shoes focus outline requires its generated hit rectangle"
-    )
-    if presentation.animationTick ~= nil then
+    if shortcutFocus.kind == "registered_item" then
       assert(
-        type(presentation.animationTick) == "number"
-          and presentation.animationTick % 1 == 0
-          and presentation.animationTick >= 0,
-        "the Running Shoes cursor tick must be a non-negative integer"
+        type(shortcutFocus.slot) == "number" and shortcutFocus.slot % 1 == 0 and shortcutFocus.slot >= 1,
+        "a focused registered tab names its slot"
       )
+      local tabs = assert(self.menu.registeredItems, "the registered tabs require their generated record")
+      assert(tabs[shortcutFocus.slot] ~= nil, "the focused registered tab is outside the generated tabs")
+      assert(
+        type(presentation.registeredItems) == "table" and presentation.registeredItems[shortcutFocus.slot] ~= nil,
+        "a focused registered tab draws its registered item"
+      )
+    else
+      assert(shoes ~= nil, "a focused Running Shoes toggle draws its toggle")
     end
-  elseif presentation.animationTick ~= nil then
+  end
+  if presentation.animationTick ~= nil then
     assert(
       type(presentation.animationTick) == "number"
         and presentation.animationTick % 1 == 0
         and presentation.animationTick >= 0,
-      "the Running Shoes cursor tick must be a non-negative integer"
+      "the shortcut cursor tick must be a non-negative integer"
     )
   end
   -- The retired cursor record is ignored when a stale presentation still
@@ -872,6 +930,43 @@ function StartMenuRenderer:_drawSurface(presentation, itemIcons)
     )
   end
   checkRegisteredItems(presentation.registeredItems, itemIcons)
+  -- The bug-contest info facts reject before drawing, like every other
+  -- presentation-dependent fault: a held catch pairs its icon key with
+  -- its level label and requires the mon icon atlas.
+  local bugContest = presentation.bugContest
+  if bugContest ~= nil then
+    local section = assert(self.menu.bugContest, "the bug-contest info requires its generated manifest section")
+    assert(type(section) == "table", "the bug-contest manifest section must be a table")
+    assert(
+      type(bugContest.ballIconKey) == "string" and bugContest.ballIconKey ~= "",
+      "the bug-contest presentation requires its ball icon key"
+    )
+    assert(
+      type(bugContest.countLabel) == "string" and bugContest.countLabel ~= "",
+      "the bug-contest presentation requires its count label"
+    )
+    assert(
+      type(itemIcons) == "table" and type(itemIcons.quadFor) == "function",
+      "the bug-contest ball draws through the borrowed item icon atlas"
+    )
+    if bugContest.heldIconKey ~= nil or bugContest.levelLabel ~= nil then
+      assert(
+        type(bugContest.heldIconKey) == "string"
+          and bugContest.heldIconKey ~= ""
+          and type(bugContest.levelLabel) == "string"
+          and bugContest.levelLabel ~= "",
+        "a held contest catch pairs its icon key with its level label"
+      )
+      assert(
+        type(monIcons) == "table"
+          and type(monIcons.isPrepared) == "function"
+          and type(monIcons.quadFor) == "function"
+          and type(monIcons.handleFor) == "function"
+          and type(monIcons.image) == "function",
+        "the held contest catch draws through the borrowed mon icon atlas"
+      )
+    end
+  end
   local confirmHop = presentation.confirmHop
   if confirmHop ~= nil then
     assert(
@@ -885,7 +980,7 @@ function StartMenuRenderer:_drawSurface(presentation, itemIcons)
   end
   ---@type integer?
   local selectedPosition = presentation.selectedPosition
-  if shoes ~= nil and shoes.focused then
+  if shortcutFocus ~= nil then
     selectedPosition = nil
   end
   self:_drawAtlas(self._subAsset, assert(self._subImage), assert(self._subQuad), 0, 0)
@@ -895,14 +990,38 @@ function StartMenuRenderer:_drawSurface(presentation, itemIcons)
       self:_drawActionLabel(action)
     end
   end
+  if bugContest ~= nil then
+    self:_drawBugContestInfo(bugContest, assert(itemIcons), monIcons)
+  end
   if shoes ~= nil then
     self:_drawRunningShoes(shoes.locked)
-    if shoes.focused then
-      self:_drawRunningShoesFocus(presentation.animationTick or 0)
-    end
   end
   if presentation.registeredItems ~= nil then
     self:_drawRegisteredItems(presentation.registeredItems, assert(itemIcons))
+  end
+  -- The focus cursor draws last so it rides above the shortcut target it
+  -- marks, registered tabs included.
+  if shortcutFocus ~= nil then
+    local targetLeft, targetTop, targetWidth
+    if shortcutFocus.kind == "running_shoes" then
+      local button = assert(self.menu.runningShoes.button, "the Running Shoes toggle requires its button record")
+      local off = assert(button.off, "the Running Shoes button requires its off visual")
+      local rect = assert(off.rect, "the Running Shoes button requires its frame rect")
+      local offset = assert(off.offset, "the Running Shoes button requires its visual offset")
+      local anchor = assert(button.anchor, "the Running Shoes button requires its anchor")
+      targetLeft, targetTop, targetWidth = anchor.x + offset.x, anchor.y + offset.y, rect.width
+    else
+      local tab = assert(
+        self.menu.registeredItems[assert(shortcutFocus.slot)],
+        "the focused registered tab requires its generated record"
+      )
+      local visual = assert(tab.button.visual, "a registered tab requires its button visual")
+      local rect = assert(visual.rect, "a registered tab button requires its frame rect")
+      local offset = assert(visual.offset, "a registered tab button requires its visual offset")
+      local anchor = assert(tab.button.anchor, "a registered tab requires its button anchor")
+      targetLeft, targetTop, targetWidth = anchor.x + offset.x, anchor.y + offset.y, rect.width
+    end
+    self:_drawShortcutFocus(presentation.animationTick or 0, targetLeft, targetTop, targetWidth)
   end
 end
 
@@ -955,6 +1074,7 @@ end
 ---@field runningShoes table<string, unknown> the generated Running Shoes toggle record (button and indicator visuals)
 ---@field registeredItems { button: { anchor: { x: integer, y: integer }, visual: table<string, unknown> }, iconAnchor: { x: integer, y: integer } }[] the generated registered-item tabs in slot order
 ---@field phoneNotification table<string, unknown>? the compiled incoming-call projection, when the class carries it
+---@field bugContest { ballAnchor: { x: integer, y: integer }, monAnchor: { x: integer, y: integer }, countWindow: FieldDialogueTheme.Rect, levelWindow: FieldDialogueTheme.Rect }? the generated bug-contest info section, when the class carries it
 ---@field pokegearIcon integer? the retail icon index behind the Pokegear action
 ---@field selectionCursor table<string, unknown>? the borrowed Apricorn Box cursor states animating above the button
 

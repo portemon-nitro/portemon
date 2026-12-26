@@ -172,10 +172,9 @@ end
 ---@param npcId integer contestant identity
 ---@return boolean registered true when the identity was drawn
 function BugContestScriptHost:isRegistered(npcId)
-  local contest = self:_contest()
-  if contest == nil then
-    return false
-  end
+  -- The native command dereferences the contest owner unconditionally;
+  -- only time-left carries a sanctioned no-owner default.
+  local contest = assert(self:_contest(), "contest registration queries require the contest session owner")
   assert(type(contest) == "table")
   for _, entry in ipairs(contest:contestants()) do
     if entry.id == npcId then
@@ -268,10 +267,7 @@ end
 -- text and never reports a full party.
 ---@return { text: string?, fullParty: boolean } nickname buffer record
 function BugContestScriptHost:nicknameBuffer()
-  local contest = self:_contest()
-  if contest == nil then
-    return { fullParty = false }
-  end
+  local contest = assert(self:_contest(), "contest nickname buffers require the contest session owner")
   local held = contest:heldMon()
   if held == nil then
     return { fullParty = false }

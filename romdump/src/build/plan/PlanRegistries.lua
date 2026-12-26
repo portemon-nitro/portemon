@@ -2,7 +2,6 @@
 -- leaf/prerequisite reference builders over the shared FAMILIES registry.
 
 local ApricornBoxSources = require("romdump.src.config.ApricornBoxSources")
-local BagSources = require("romdump.src.config.BagSources")
 local PcSources = require("romdump.src.config.PcSources")
 local PokegearSources = require("romdump.src.config.PokegearSources")
 local FieldEntrySources = require("romdump.src.config.FieldEntrySources")
@@ -1372,41 +1371,14 @@ local function evolutionLeafRefs(plan)
   return refs
 end
 
--- Every scene a battle can start in: the background's own terrain, any
--- terrain the player can stand on, and night only where the sky shows.
-local STANDING_TERRAINS = { "ice", "grass", "sand", "snow", "great_marsh", "cave", "water" }
-local BACKGROUND_TERRAINS = {
-  general = "plain",
-  ocean = "water",
-  city = "building",
-  forest = "grass",
-  building_1 = "building",
-  building_2 = "building",
-  building_3 = "building",
-  cave_1 = "cave",
-  cave_2 = "cave",
-  cave_3 = "cave",
-}
-
+-- Every scene a battle can start in lives behind the one shared
+-- enumeration in the battle presentation cache owner, which the field
+-- battle selection also reads: background default terrain, standing
+-- terrains, and outdoor time bands are defined exactly once there.
 ---@return string[]
 local function battleSceneKeys()
-  local BattlePresentationSources = require("romdump.src.config.BattlePresentationSources")
-  local keys = {}
-  for index, background in ipairs(BattlePresentationSources.BACKGROUNDS) do
-    local terrains = { BACKGROUND_TERRAINS[background] or background }
-    for _, terrain in ipairs(STANDING_TERRAINS) do
-      if terrain ~= terrains[1] then
-        terrains[#terrains + 1] = terrain
-      end
-    end
-    local outdoor = index <= BattlePresentationSources.OUTDOOR_BACKGROUNDS
-    for _, terrain in ipairs(terrains) do
-      for _, time in ipairs(outdoor and BattlePresentationSources.TIMES or { "day" }) do
-        keys[#keys + 1] = BattlePresentationSources.sceneKey(background, terrain, time)
-      end
-    end
-  end
-  return keys
+  local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
+  return BattlePresentationCache.battleSceneKeys()
 end
 
 local COMPLETE_STATIC = {
@@ -1696,64 +1668,11 @@ end
 -- (sizes, visuals, clip timing, message words, source hashes, hero
 -- descriptors) the emit.bundle root finalizer consumes. Every leaf
 -- publishes a consumed projection, so every leaf is a required result.
-local BAG_LEAF_NAMES = {}
-for _, spec in ipairs(BagSources.screenRoles) do
-  if spec.upper then
-    BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag." .. spec.role
-  end
-end
-for _, state in ipairs(BagSources.hero.states) do
-  local pocket = state.pocket
-  BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.overlay-sale-" .. pocket
-  BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.overlay-action-" .. pocket
-  BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.overlay-quantity-" .. pocket
-  for count = 0, 4 do
-    BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.move-" .. pocket .. "-" .. count
-  end
-  BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.move-marker-" .. pocket .. "-low"
-  BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.move-marker-" .. pocket .. "-high"
-  BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.browse-base-" .. pocket
-  for row = 0, 2 do
-    BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.browse-row-" .. pocket .. "-" .. row
-  end
-  BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.tabs-" .. pocket
-  if pocket == "items" or pocket == "berries" then
-    BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = "bag.tabs-single-" .. pocket
-  end
-end
-for _, name in ipairs({
-  "bag.sprite-action-face",
-  "bag.sprite-quantity-confirm",
-  "bag.sprite-quantity-cancel",
-  "bag.sprite-focus-tabs",
-  "bag.sprite-focus-items",
-  "bag.sprite-focus-cancel",
-  "bag.sprite-focus-actions",
-  "bag.sprite-action-face-selected",
-  "bag.sprite-cancel-face-selected-base",
-  "bag.sprite-cancel-face-selected",
-  "bag.sprite-quantity-confirm-selected",
-  "bag.sprite-quantity-cancel-selected",
-  "bag.sprite-move-cursor-original",
-  "bag.sprite-move-cursor-candidate",
-  "bag.sprite-quantity-increment-normal",
-  "bag.sprite-quantity-increment-pressed",
-  "bag.sprite-quantity-decrement-normal",
-  "bag.sprite-quantity-decrement-pressed",
-  "bag.clip-selection-entry",
-  "bag.clip-move-unchanged",
-  "bag.clip-move-changed",
-  "bag.animation-metadata",
-  "bag.registration-slot-1",
-  "bag.registration-slot-2",
-  "bag.messages",
-  "bag.messages-40",
-  "bag.source-facts",
-  "bag.hero-male",
-  "bag.hero-female",
-}) do
-  BAG_LEAF_NAMES[#BAG_LEAF_NAMES + 1] = name
-end
+-- Derived from the bag recipe's own declared families: the plan can
+-- never again hand-list a leaf the recipe needs but the plan forgets
+-- (bag.messages-40) or omit one the recipe declares.
+local BAG_LEAF_NAMES =
+  require("romdump.src.build.recipes.menus.Bag").leafNames(require("romdump.src.source.GameVersion").VERSIONS.heartgold)
 local BAG_REQUIRED_NAMES = BAG_LEAF_NAMES
 for _, bagLeafName in ipairs(BAG_LEAF_NAMES) do
   FAMILIES[bagLeafName] = true
@@ -1976,6 +1895,8 @@ for _, skin in ipairs(PokegearSources.skins) do
   pokegearLeaf("pokegear.palette-phone-window-skin" .. skin, true)
   pokegearLeaf("pokegear.palette-map-text-upper-skin" .. skin, true)
   pokegearLeaf("pokegear.palette-map-text-lower-skin" .. skin, true)
+  pokegearLeaf("pokegear.palette-radio-text-title-skin" .. skin, true)
+  pokegearLeaf("pokegear.palette-radio-text-window-skin" .. skin, true)
 end
 pokegearLeaf("pokegear.palette-fly-text-upper", true)
 pokegearLeaf("pokegear.palette-fly-text-lower", true)
@@ -1991,6 +1912,9 @@ end
 for _, setName in ipairs(PokegearSources.phoneSpriteOrder) do
   pokegearLeaf("pokegear.animation-phone-sprite-" .. setName, true)
   pokegearLeaf("pokegear.animation-phone-sprite-dim-" .. setName, true)
+end
+for _, setName in ipairs(PokegearSources.radioSpriteOrder) do
+  pokegearLeaf("pokegear.animation-radio-sprite-" .. setName, true)
 end
 pokegearLeaf("pokegear.animation-shell-cursor-flat", true)
 for _, skin in ipairs(PokegearSources.skins) do

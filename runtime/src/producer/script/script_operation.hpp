@@ -3,7 +3,16 @@
 
 #include "runtime/src/producer/operation_support.hpp"
 
+#include <string_view>
+
 namespace portemon::runtime::producer::operation_detail {
+
+// Generated script output paths: the single spelling shared by decoding,
+// validation, summary emission, and profile checks.
+inline constexpr std::string_view script_generations_directory =
+    "data/generated/script/generations/";
+inline constexpr std::string_view script_index_path = "data/generated/script/active/index.lua";
+inline constexpr std::string_view script_coverage_path = "data/generated/script/active/coverage.md";
 
 [[nodiscard]] Result<Operation> decode_source_plan(const InputValue& sources,
                                                    const InputValue& parameters,

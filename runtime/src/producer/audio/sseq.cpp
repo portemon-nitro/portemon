@@ -1,8 +1,7 @@
-// Reachability analysis and semantic lowering for NNS SSEQ command streams,
-// only
-// reachable commands decode, branch targets resolve to instruction indices,
-// the FE track mask allocates open-track destinations, and unreachable bytes
-// never fail the build.
+// Reachability analysis and semantic lowering for NNS SSEQ command streams:
+// only reachable commands decode, branch targets resolve to instruction
+// indices, the FE track mask allocates open-track destinations, and
+// unreachable bytes never fail the build.
 #include "runtime/src/producer/audio/sseq.hpp"
 
 #include <algorithm>
@@ -611,8 +610,9 @@ Result<SseqProgram> lower_sseq(std::span<const std::byte> bytes) {
         const std::size_t absolute = analysis.data_offset + command.target.value_or(0U);
         const auto found = index_of.find(absolute);
         if (found == index_of.end())
-            return invalid_value<std::uint32_t>(
-                "SSEQ branch target is not an instruction boundary");
+            return invalid_value<std::uint32_t>("SSEQ branch target at offset " +
+                                                std::to_string(absolute) +
+                                                " is not an instruction boundary");
         return Result<std::uint32_t>::success(found->second);
     };
 
@@ -641,7 +641,8 @@ Result<SseqProgram> lower_sseq(std::span<const std::byte> bytes) {
         } else if (is_reserved_nop(opcode)) {
             op = "nop";
         } else {
-            return invalid("SSEQ uses an unsupported command");
+            return invalid("SSEQ uses an unsupported command at offset " + std::to_string(offset) +
+                           " (opcode " + std::to_string(opcode) + ")");
         }
         const bool target_executable = analysis.branch_targets.contains(offset);
         if (op == "note") {

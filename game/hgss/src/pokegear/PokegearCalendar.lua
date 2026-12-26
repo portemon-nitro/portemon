@@ -50,29 +50,6 @@ local function daysFromCivil(moment)
   return era * 146097 + dayOfEra - 719468
 end
 
--- Inverse of the day serial above, for advancing the checkpoint while
--- preserving a discarded sub-minute remainder.
----@param serial integer
----@return table<string, integer> { year: integer, month: integer, day: integer }
-local function civilFromSerial(serial)
-  local shifted = serial + 719468
-  local era = math.floor((shifted >= 0 and shifted or shifted - 146096) / 146097)
-  local dayOfEra = shifted - era * 146097
-  local yearOfEra = math.floor(
-    (dayOfEra - math.floor(dayOfEra / 1460) + math.floor(dayOfEra / 36524) - math.floor(dayOfEra / 146096)) / 365
-  )
-  local year = yearOfEra + era * 400
-  local dayOfYear = dayOfEra - (365 * yearOfEra + math.floor(yearOfEra / 4) - math.floor(yearOfEra / 100))
-  local monthPrime = math.floor((5 * dayOfYear + 2) / 153)
-  local day = dayOfYear - math.floor((153 * monthPrime + 2) / 5) + 1
-  local month = monthPrime + 3
-  if monthPrime >= 10 then
-    month = monthPrime - 9
-    year = year + 1
-  end
-  return { year = year, month = month, day = day }
-end
-
 ---@param sample table<string, integer>
 local function checkSample(sample)
   assert(type(sample) == "table", "calendar observations need a validated civil sample")
@@ -102,22 +79,6 @@ end
 ---@return integer seconds since the serial epoch
 local function epochSeconds(moment)
   return daysFromCivil(moment) * SECONDS_PER_DAY + moment.hour * 3600 + moment.minute * 60 + moment.second
-end
-
----@param total integer
----@return table<string, integer> civil moment
-local function momentFromEpoch(total)
-  local days = math.floor(total / SECONDS_PER_DAY)
-  local clock = total - days * SECONDS_PER_DAY
-  local date = civilFromSerial(days)
-  return {
-    year = date.year,
-    month = date.month,
-    day = date.day,
-    hour = math.floor(clock / 3600),
-    minute = math.floor((clock % 3600) / 60),
-    second = clock % 60,
-  }
 end
 
 -- Binds the adapter to its companion state owner, which persists the
@@ -152,9 +113,10 @@ function PokegearCalendar.weekday(sample)
 end
 
 -- Observes one field sample and reports whole elapsed minutes, whole
--- elapsed days, and backward movement. The checkpoint advances only by
--- completed whole minutes so a discarded remainder carries into the next
--- observation; backward samples rebase the checkpoint and add nothing.
+-- elapsed days, and backward movement. When minutes advance the
+-- checkpoint resets to the current sample (the sub-minute remainder is
+-- discarded, as in the source); backward samples rebase the checkpoint
+-- and add nothing.
 -- Each elapsed day steps the shared daily seed once through the source
 -- recurrence and the outbreak seed follows the selected group. The caller
 -- owns cooldown and backlog policy from the reported counts.
@@ -227,7 +189,17 @@ function PokegearCalendar:observeField(sample)
   end
   local nextCheckpoint = checkpoint
   if wholeMinutes > 0 then
-    nextCheckpoint = momentFromEpoch(epochSeconds(checkpoint) + wholeMinutes * 60)
+    -- The source stores the current sample as the new checkpoint
+    -- whenever minutes advance, discarding the sub-minute remainder
+    -- (field_time_events.c CheckTimeAdvance).
+    nextCheckpoint = {
+      year = sample.year,
+      month = sample.month,
+      day = sample.day,
+      hour = sample.hour,
+      minute = sample.minute,
+      second = sample.second,
+    }
   end
   assert(type(nextCheckpoint) == "table", "calendar observations carry the checkpoint forward")
   assert(type(state.commitCalendar) == "function", "calendar observations commit checkpoint advances")

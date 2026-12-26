@@ -552,10 +552,51 @@ local function shellContent(assets, skin, view)
       main = menuVisual(mainVisual, "main"),
       second = menuVisual(secondVisual, "second"),
       upper = menuVisual(upperVisual, "upper"),
+      sprites = radio.sprites,
     }
+    -- The radio text roles resolve against the compiled per-skin
+    -- palette banks: the title window prints from the MAIN bank, the
+    -- host and script windows from the SUB bank, all in colors
+    -- (1,2,0). Presented composition requires them; fixture shapes
+    -- without a palette keep the renderer's plain-text fallback.
+    local radioPaletteRecord = type(radio.textPalette) == "table" and radio.textPalette[skin] or nil
+    if strict then
+      assert(
+        type(radioPaletteRecord) == "table"
+          and type(radioPaletteRecord.title) == "table"
+          and type(radioPaletteRecord.window) == "table",
+        "the radio text windows need their compiled palette banks"
+      )
+    end
+    if type(radioPaletteRecord) == "table" then
+      content.radioTextPalettes = {
+        radioTitle = radioPaletteRecord.title,
+        radioHost = radioPaletteRecord.window,
+        radioBody = radioPaletteRecord.window,
+      }
+    end
     appendImagePath(paths, seen, radioVisuals.main.image)
     appendImagePath(paths, seen, radioVisuals.second.image)
     appendImagePath(paths, seen, radioVisuals.upper.image)
+    if type(radio.sprites) == "table" then
+      local group = radio.sprites.radio
+      if type(group) == "table" then
+        for sequence = 1, 5 do
+          local clip = group[sequence]
+          if type(clip) == "table" then
+            appendFrames((clip --[[@as table<string, unknown>]]).frames, paths, seen)
+          end
+        end
+      end
+    end
+  elseif view.previousTab == "radio" then
+    -- Switching away from the radio slides its retained information
+    -- plane out under the new card; lease that one plane so the
+    -- departing layer stays drawable for the transition.
+    local radio = assets.radio
+    assert(type(radio) == "table", "the companion render needs its radio visuals")
+    local upperVisual = activeVisual(radio.upper, skin, "radio upper")
+    appendImagePath(paths, seen, upperVisual.image)
   end
 
   if (tab == "map" or tab == "phone") and type(child) == "table" then
@@ -743,7 +784,9 @@ local function mapControlsInput(event, view, plan)
       if event.y >= STRIP_TOP and event.y < STRIP_BOTTOM then
         return slotTabAt(slots, event.x, event.y) ~= nil and event or nil
       end
-      return nil
+      -- Content touches pass through: the shell leaves its switch zone
+      -- silently and the card receives the touch, like the source.
+      return event
     end
     if event.y >= STRIP_TOP and event.y < STRIP_BOTTOM then
       return slotTabAt(slots, event.x, event.y) ~= nil and event or nil

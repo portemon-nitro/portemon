@@ -49,6 +49,7 @@ struct PlacedLayer final {
     std::uint32_t blend_divisor = 0;
 };
 
+[[nodiscard]] Result<Image> make_image(std::uint32_t width, std::uint32_t height);
 [[nodiscard]] Result<Image> decode_g4im(std::span<const std::byte> bytes);
 [[nodiscard]] Result<std::string> encode_g4im(const Image& image);
 [[nodiscard]] Result<Image> crop(const Image& image, const Rect& rect);

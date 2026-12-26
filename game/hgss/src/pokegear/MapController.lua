@@ -28,17 +28,18 @@ local MarkingMode = require("game.hgss.src.pokegear.map.MarkingMode")
 ---@field _transition table<string, unknown>? the running mode transition
 ---@field _touch { held: boolean, x: number, y: number }
 ---@field _markingsPressed boolean
+---@field _markingsEntryMode string? modality the marking editor was entered with
+---@field _rematch table<integer, boolean> rematch and gift facts sampled per map
+---@field _panelMapId integer? map id behind the cached panel snapshot
 ---@field _wordOutbox table<string, unknown>?
 ---@field _wordPending table<string, unknown>?
 ---@field _operations integer
 ---@field _unlock integer
----@field _rematch table<integer, boolean> rematch and gift facts sampled per map
 ---@field _phoneProjection fun(location: string): table<integer, table<string, unknown>>
 ---@field _effect fun(sequence: string)? source UI sound effect boundary
 ---@field _touchNew boolean
 ---@field _patches table<integer, table<string, integer>>
 ---@field _roamers table<integer, table<string, unknown>>
----@field _ticks integer
 ---@field _disposed boolean
 local MapController = {}
 MapController.__index = MapController
@@ -134,12 +135,12 @@ function MapController.new(opts)
     _mode = "map",
     _touch = { held = false, x = 0, y = 0 },
     _markingsPressed = false,
+    _rematch = {},
+    _panelMapId = nil,
     _effect = opts.effect,
     _operations = 0,
-    _ticks = 0,
     _disposed = false,
     _unlock = unlock,
-    _rematch = {},
   }, MapController)
   local preferences = opts.state:readPreferences()
   assert(type(preferences) == "table", "the region map reads its saved preferences")
@@ -276,10 +277,11 @@ local function playEffect(self, sequence)
   end
 end
 
-function MapController:_beginMarking()
+function MapController:_beginMarking(inputMode)
   if not self:_mayMark() or self._world:busy() then
     return
   end
+  self._markingsEntryMode = inputMode
   self._markingsPressed = true
   self._session = self._world:snapshot()
   self._transition = { kind = "enter", t = 0 }
@@ -330,7 +332,7 @@ function MapController:_touchDown()
   end
   if inRect(MARKINGS_RECT, touch.x, touch.y) then
     world:placeCursor()
-    self:_beginMarking()
+    self:_beginMarking("touch")
   elseif inRect(ZOOM_RECT, touch.x, touch.y) then
     world:placeCursor()
     self:_toggleZoom()
@@ -351,12 +353,14 @@ local function transitionFrame(transition)
   local t = transition.t --[[@as integer]]
   local kind = transition.kind
   if kind == "arrive" then
+    -- The arrival fade runs nine ticks (the source fadeStep pace)
+    -- concurrently with the four-step panel scroll.
     return {
       content = "map",
-      fade = 0,
+      fade = clamp(1 - t / 9, 0, 1),
       top = clamp(TOP_OFFSET - TOP_STEP * t, 0, TOP_OFFSET),
       bottom = 0,
-      done = t >= PANEL_STEPS,
+      done = t >= 9,
     }
   elseif kind == "enter" then
     if t <= 1 + FADE_TICKS then
@@ -423,9 +427,15 @@ function MapController:_advanceTransition()
     self._marking = MarkingMode.new({
       marking = self:_savedMarking(self._selection.mapSymbol --[[@as string]]),
       wordSlot = transition.wordSlot,
+      inputMode = self._markingsEntryMode,
       effect = self._effect,
     })
     self._mode = "marking"
+  end
+  if transition.kind == "enter" and transition.yPlayed ~= true and frame.fade == 0 and frame.content == "marking" then
+    -- The entrance Y tone answers when the six-tick fade-in completes
+    -- (the source animate case 3), not at the content flip.
+    transition.yPlayed = true
     playEffect(self, YBUTTON_SOUND)
   elseif transition.kind == "exit" and frame.content == "map" and self._mode == "marking" then
     self._mode = "map"
@@ -535,7 +545,6 @@ end
 function MapController:updateFixed(events)
   assert(not self._disposed, "a disposed region map steps nothing")
   assert(type(events) == "table", "the region map input must be an event list")
-  self._ticks = self._ticks + 1
   if self._transition ~= nil then
     self:_advanceTransition()
     return
@@ -543,7 +552,6 @@ function MapController:updateFixed(events)
   if self._wordPending ~= nil then
     -- The shell owns the pending edit over the retained card: the map
     -- stays parked while the child owns display.
-    self._ticks = self._ticks + 1
     return
   end
   if self._mode == "marking" then
@@ -583,7 +591,7 @@ function MapController:updateFixed(events)
     self:_toggleZoom()
   end
   if confirm then
-    self:_beginMarking()
+    self:_beginMarking("buttons")
     if self._transition ~= nil then
       return
     end
@@ -679,10 +687,20 @@ end
 function MapController:_panel()
   local world = self._world
   local selection = self._selection
+  -- The open map is a refresh snapshot: the battle icon samples once
+  -- per selection and freezes with the panel, refreshing only when
+  -- the selection itself changes (the source reprints on selection
+  -- updates, never under repeated reads or unrelated writes).
+  if selection ~= nil and self._panelMapId ~= selection.mapId then
+    self._rematch[selection.mapId] = nil
+    self._panelMapId = selection.mapId
+  end
+  local battleIcon = selection ~= nil and self:_hasRematchOrGift(selection.mapId) or false
   local key = table.concat({
     selection ~= nil and selection.mapSymbol or "-",
     MapLocations.regionName(world.cell.x, world.cell.y),
     tostring(self._state:revision()),
+    battleIcon and "1" or "0",
   }, "|")
   if self._panelCache ~= nil and self._panelCache.key == key then
     return self._panelCache.panel
@@ -699,7 +717,7 @@ function MapController:_panel()
     panel.flavor = messages.flavor(selection.flavorEntry)
     panel.previewFrame = selection.previewBlock ~= 0
     panel.previewBlock = selection.previewBlock ~= 0 and selection.previewBlock - 1 or 0
-    panel.battleIcon = self:_hasRematchOrGift(selection.mapId)
+    panel.battleIcon = battleIcon
     local saved = self:_savedMarking(selection.mapSymbol)
     if saved ~= nil then
       for index = 1, 4 do

@@ -8,6 +8,7 @@
 
 local Errors = require("libs.errors.src.Errors")
 local ScriptErrors = require("libs.script.src.errors")
+local KurtConversions = require("game.hgss.src.apricorn.KurtConversions")
 
 ---@class ServicePhonePrograms
 local ServicePhonePrograms = {}
@@ -333,19 +334,6 @@ ServicePhonePrograms.FRIEND_REGION_CONDITIONS = {
   1,
 }
 
--- The source apricorn-to-ball identity behind Kurt's status line:
--- sApricornBallItems order (red, yellow, blue, green, pink, white,
--- black) keyed by the project apricorn catalog keys.
-ServicePhonePrograms.KURT_APRICORN_BALLS = {
-  RED_APRICORN = "LEVEL_BALL",
-  YELLOW_APRICORN = "MOON_BALL",
-  BLUE_APRICORN = "LURE_BALL",
-  GREEN_APRICORN = "FRIEND_BALL",
-  PINK_APRICORN = "LOVE_BALL",
-  WHITE_APRICORN = "FAST_BALL",
-  BLACK_APRICORN = "HEAVY_BALL",
-}
-
 -- Resolves the dynamic Buena incoming intro bank entry: the gendered
 -- time-of-day pair 3/5/7 (male) or 4/6/8 (female). An unknown gender
 -- defaults to the male entry, mirroring the local friend branch.
@@ -484,15 +472,14 @@ function ServicePhonePrograms.kurtStatusEntry(quantity, making)
   return 3
 end
 
--- Resolves the dynamic Kurt ball item behind the status line:
--- sApricornBallItems order through the handed apricorn identity. An
--- unknown apricorn fails loudly instead of inventing a ball.
+-- Resolves the dynamic Kurt ball item behind the status line through
+-- the canonical Apricorn-to-Ball conversion. An unknown apricorn fails
+-- loudly instead of inventing a ball.
 ---@param apricorn string project apricorn catalog key
 ---@return string project item catalog key for the ball
 function ServicePhonePrograms.kurtBallItem(apricorn)
-  local ball = ServicePhonePrograms.KURT_APRICORN_BALLS[apricorn]
-  assert(type(ball) == "string" and ball ~= "", "kurt orders name a known apricorn, got " .. tostring(apricorn))
-  return ball
+  assert(type(apricorn) == "string" and apricorn ~= "", "kurt orders name a known apricorn, got " .. tostring(apricorn))
+  return KurtConversions.ballItemKey(apricorn)
 end
 
 -- Reads and validates the Kurt apricorn owner behind the status line:

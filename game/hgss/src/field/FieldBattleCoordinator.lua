@@ -35,23 +35,27 @@ local function fieldRuntime(self)
   return assert(self.runtime, "field battle coordinator is disposed")
 end
 
--- Samples the evolution world facts the field owns: the encounter clock
--- band the gameplay already uses, with morning folded into day for the
--- source morning/day check, plus the standing map identity. Battles
--- freeze one sample at composition; out-of-battle item evolutions sample
--- at use. Without a readable field clock the context stays absent and no
--- evolution stages.
+-- Samples the evolution world facts the field owns: the frozen battle
+-- clock band (the retail BattleSetup capture from Field_GetTimeOfDay),
+-- with morning folded into day for the source morning/day check, plus
+-- the standing map identity. Battles freeze one sample at composition;
+-- out-of-battle item evolutions sample at use. Without a readable field
+-- clock the context stays absent and no evolution stages.
 ---@param runtime FieldRuntime?
 ---@return table<string, unknown>? evolution world facts
 function FieldBattleCoordinator.evolutionWorld(runtime)
   if type(runtime) ~= "table" then
     return nil
   end
-  if type(runtime.encounterTimeOfDay) ~= "function" then
+  local readBand = runtime.battleTimeOfDay
+  if type(readBand) ~= "function" then
+    readBand = runtime.encounterTimeOfDay
+  end
+  if type(readBand) ~= "function" then
     return nil
   end
   local okClock, band = pcall(function()
-    return runtime:encounterTimeOfDay()
+    return readBand(runtime)
   end)
   if not okClock or type(band) ~= "string" or band == "" then
     return nil
@@ -95,6 +99,23 @@ local function releaseScriptedTransfer(self, launch)
   end
   self.battleRuntime = nil
   self._battleLaunch = nil
+end
+
+-- The continuing battle return restores the field overlay before its
+-- receipt publishes, so the map init lifecycles the return owes settle
+-- ahead of publication: a scripted static encounter's on-load (before
+-- the suspended script can clear its engaging flag) and any on-resume
+-- the map binds (before the suspended script resumes against the actors
+-- it swaps in). Sessions without the init seam (unit fakes) and returns
+-- that owe neither settle at once.
+---@param self FieldBattleCoordinator
+---@return boolean settled
+local function battleReturnInitSettled(self)
+  local session = fieldRuntime(self).session
+  if session == nil or type(session.advanceBattleReturnInit) ~= "function" then
+    return true
+  end
+  return session:advanceBattleReturnInit() == true
 end
 
 -- The two authored trainer-battle selectors a launch payload may carry
@@ -476,6 +497,10 @@ function FieldBattleCoordinator:updateBattle()
       self:reconcileBattleGate()
       return
     end
+    if not battleReturnInitSettled(self) then
+      self:reconcileBattleGate()
+      return
+    end
     launch.phase = "complete"
     launch.committed = true
     self:_consumeSpecialDecision(launch)
@@ -706,6 +731,9 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     if not fieldRuntime(self):destinationWorldPresentable() then
       return
     end
+    if not battleReturnInitSettled(self) then
+      return
+    end
     fieldRuntime(self):acknowledgeDestinationPresentation()
     self:_resumeBattleAudio(launch, true)
     launch.phase = "revealing"
@@ -748,11 +776,17 @@ end
 function FieldBattleCoordinator:_stageContestJudgingWarp(_)
   local runtime = fieldRuntime(self)
   local travel = assert(runtime.fieldTravel, "the contest judging warp requires the travel owner")
+  -- The retail judging destination (field_misc_events.c
+  -- BugContest_WarpToJudging) names field tile (46, 50); the saved
+  -- dynamic-warp record carries the destination map's local tile, so
+  -- the destination origin converts between the two domains.
+  local loader = assert(runtime.mapLoader, "the contest judging warp requires the map loader")
+  local placement = loader:mapPlacement("MAP_NATIONAL_PARK")
   travel:setDynamicWarp({
     map = "MAP_NATIONAL_PARK",
     warpId = -1,
-    fieldX = 46,
-    fieldZ = 50,
+    fieldX = 46 - placement.originX,
+    fieldZ = 50 - placement.originZ,
     direction = "north",
   })
   local session = assert(runtime.session, "the contest judging warp requires the field session")
@@ -971,6 +1005,15 @@ function FieldBattleCoordinator:completeContestChoice(launchId, result)
     self:_stageContestJudgingWarp(launch)
     launch.phase = "contest_warp"
   else
+    -- The choice held the field absent under cover while the follower
+    -- stayed frozen mid-trail; returning to the hunt field resets its
+    -- movement (retail FollowMonResetMovement) so no stale trail
+    -- obligation resumes against the restored field.
+    local runtime = fieldRuntime(self)
+    local followingMon = runtime.followingMon
+    if type(followingMon) == "table" and type(followingMon.resetMovement) == "function" then
+      followingMon:resetMovement()
+    end
     if overworld ~= nil and overworld:phase() == "absent" then
       overworld:requestRestore()
     end
@@ -1201,11 +1244,16 @@ function FieldBattleCoordinator:launchBattle(spec)
     return self:launchPresentedBattle(launchId, request, nil)
   end
   assert(self._battlePresentationWithdrawn ~= true, "presented launches require their factory binding")
+  -- The headless launch captures the same launch environment a presented
+  -- admission freezes, before the field changes, so the scenario overlay
+  -- stamps the standing terrain for the conditional balls either way.
+  local environment = self:_fieldBattleEnvironment()
   fieldRuntime(self).overworld:requestLeave()
   self._battleLaunch = {
     launchId = launchId,
     phase = "leaving",
     request = request,
+    environment = environment,
     contest = launchIsContest(request),
     sourceHealOnLoss = sourceHealOnLoss(request),
     sourceFollowSlot = sourceFollowSlot(request),
@@ -1618,6 +1666,17 @@ function FieldBattleCoordinator:_captureTransitionContext(request, environment)
     if species == nil and type(mon) == "table" then
       species = mon.species
     end
+    -- Scripted static encounters author the native numeric species
+    -- identity: resolve it through the mon catalog exactly like
+    -- scenario materialization, so selection reads the living species.
+    -- An unresolvable identity stays unresolved (the explicit fallback
+    -- below) instead of fabricating a name.
+    if type(species) == "number" then
+      local catalog = fieldRuntime(self).monCatalog
+      if type(catalog) == "table" and type(catalog.speciesKeyByNativeId) == "function" then
+        species = catalog:speciesKeyByNativeId(species)
+      end
+    end
     context.wildSpecies = species
     local fallback = payload.wildSetupFallback
     if fallback == nil then
@@ -1678,7 +1737,16 @@ end
 local function sampledBattleClock(self)
   local hour = 12
   local runtime = self.runtime
-  if type(runtime) == "table" and runtime.localClock ~= nil then
+  -- The battle scene clock is the frozen BattleSetup capture, never the
+  -- live host hour wild slot selection reads.
+  if type(runtime) == "table" and type(runtime.fieldCivilTime) == "function" then
+    local okClock, now = pcall(function()
+      return runtime:fieldCivilTime()
+    end)
+    if okClock and type(now) == "table" and type(now.hour) == "number" then
+      hour = now.hour
+    end
+  elseif type(runtime) == "table" and runtime.localClock ~= nil then
     local clock = runtime.localClock
     local okClock, now = pcall(function()
       return clock:nowLocal()

@@ -180,6 +180,54 @@ struct LoweringState final {
     [[nodiscard]] std::size_t next_index() const { return instructions.size() + 1; }
 };
 
+// One staged battle-background set: the resolver selection validated
+// against the four screen slots, reused by every opcode that loads a
+// background by id.
+[[nodiscard]] Result<Literal> background_resource_keys(LoweringState& state,
+                                                       const std::string& label, std::int64_t start,
+                                                       std::uint32_t background_id,
+                                                       std::int64_t error_offset) {
+    Resolution resolved = state.resolver("battle-background", {background_id});
+    if (!resolved.resolved)
+        return Result<Literal>::failure(decode_error(
+            start, "handler " + label + " requires unresolved battle background resource",
+            error_offset));
+    if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
+        std::string("battle-background-screen-selection"))
+        return Result<Literal>::failure(
+            decode_error(start, "source resolver returned an unknown battle background selection",
+                         error_offset));
+    return check_source_result(error_offset, resolved.value,
+                               {"character", "palette", "screenDefault", "screenAlternate"}, {});
+}
+
+// Opcodes 51/52 load a particle system into a battler slot; opcode 52
+// additionally carries one skipped word before the member word.
+[[nodiscard]] Result<Fields> particle_resource_fields(LoweringState& state, const std::string& role,
+                                                      std::int64_t start,
+                                                      std::int64_t operands_offset,
+                                                      const std::vector<std::uint32_t>& operands,
+                                                      std::int64_t end_offset) {
+    Resolution resolved = state.resolver(role, operands);
+    if (!resolved.resolved)
+        return Result<Fields>::failure(
+            decode_error(start, "particle source is unresolved: " + resolved.reason, end_offset));
+    auto resource_keys = check_source_result(operands_offset, resolved.value, {"particle"}, {});
+    if (!resource_keys)
+        return Result<Fields>::failure(resource_keys.error());
+    const auto resource = lit_string(lit_get(resource_keys.value(), "particle"));
+    if (!resource)
+        return Result<Fields>::failure(
+            decode_error(start, "unresolved particle resource selector", end_offset));
+    if (!operands.empty() && operands.front() > 15U)
+        return Result<Fields>::failure(decode_error(
+            start, "particle creation names a system outside the 16 slots", operands_offset + 4));
+    return Result<Fields>::success({{"op", str("create-battler-effect")},
+                                    {"systemIndex", num(operands.empty() ? 0U : operands.front())},
+                                    {"resource", str(*resource)},
+                                    {"taskKind", str("battle-particle-system")}});
+}
+
 [[nodiscard]] Result<Literal> decode_particle_operands(LoweringState& state, std::int64_t start,
                                                        std::uint32_t opcode,
                                                        const std::string& label,
@@ -600,7 +648,7 @@ Result<LoweredProgram> lower_stream(const Literal& sources, const std::string& k
             auto pan = word_at(*offset);
             if (!pan)
                 return Result<LoweredProgram>::failure(pan.error());
-            fields = {{"op", str("stop-positioned-sound")},
+            fields = {{"op", str("set-effect-pan")},
                       {"values", literal_array({num_signed(signed8_of(pan.value()))})}};
             offset = *offset + 4;
         } else if (opcode == 24U || opcode == 35U || opcode == 36U) {
@@ -673,42 +721,23 @@ Result<LoweredProgram> lower_stream(const Literal& sources, const std::string& k
         } else if (opcode == 50U) {
             fields = {{"op", str("wait-for-battler-effects")},
                       {"cursorRule", str("advance-when-effects-finish")}};
-        } else if (opcode == 51U) {
-            auto battler = word_at(*offset);
-            auto member = word_at(*offset + 4);
-            if (!battler || !member)
-                return Result<LoweredProgram>::failure(
-                    invalid("particle resource operands are truncated"));
-            Resolution resolved =
-                resolver("battler-particle-resource", {battler.value(), member.value()});
-            if (!resolved.resolved)
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "particle source is unresolved: " + resolved.reason, *offset + 8));
-            auto resource_keys = check_source_result(*offset, resolved.value, {"particle"}, {});
-            if (!resource_keys)
-                return Result<LoweredProgram>::failure(resource_keys.error());
-            const auto resource = lit_string(lit_get(resource_keys.value(), "particle"));
-            if (!resource)
-                return Result<LoweredProgram>::failure(
-                    decode_error(start, "unresolved particle resource selector", *offset + 8));
-            if (battler.value() > 15U)
-                return Result<LoweredProgram>::failure(decode_error(
-                    start, "particle creation names a system outside the 16 slots", *offset + 4));
-            fields = {{"op", str("create-battler-effect")},
-                      {"systemIndex", num(battler.value())},
-                      {"resource", str(*resource)},
-                      {"taskKind", str("battle-particle-system")}};
-            offset = *offset + 8;
-        } else if (opcode == 52U) {
-            auto first = word_at(*offset);
-            auto second = word_at(*offset + 8);
-            if (!first || !second)
-                return Result<LoweredProgram>::failure(
-                    invalid("parameterized effect operands are truncated"));
-            fields = {{"op", str("create-parameterized-battler-effect")},
-                      {"taskKind", str("battler-effect-continuation")},
-                      {"values", words_array({first.value(), second.value()})}};
-            offset = *offset + 12;
+        } else if (opcode == 51U || opcode == 52U) {
+            std::vector<std::uint32_t> operands;
+            const std::int64_t word_count = opcode == 51U ? 2 : 3;
+            for (std::int64_t index = 0; index < word_count; ++index) {
+                auto operand = word_at(*offset + index * 4);
+                if (!operand)
+                    return Result<LoweredProgram>::failure(
+                        invalid("particle resource operands are truncated"));
+                operands.push_back(operand.value());
+            }
+            auto created = particle_resource_fields(
+                state, opcode == 51U ? "battler-particle-resource" : "battler-particle-resource-ex",
+                start, *offset, operands, *offset + word_count * 4);
+            if (!created)
+                return Result<LoweredProgram>::failure(created.error());
+            fields = created.value();
+            offset = *offset + word_count * 4;
         } else if (opcode == 82U) {
             auto mode_word = word_at(*offset);
             auto first = word_at(*offset + 4);
@@ -750,20 +779,8 @@ Result<LoweredProgram> lower_stream(const Literal& sources, const std::string& k
                        literal_array({num(first.value()), num(packed_task.value() / 65536U),
                                       num_signed(signed16_of(packed_update.value() / 65536U))})}};
             {
-                Resolution resolved = resolver("battle-background", {first.value()});
-                if (!resolved.resolved)
-                    return Result<LoweredProgram>::failure(decode_error(
-                        start,
-                        "handler " + *label + " requires unresolved battle background resource",
-                        *offset + 12));
-                if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
-                    std::string("battle-background-screen-selection"))
-                    return Result<LoweredProgram>::failure(decode_error(
-                        start, "source resolver returned an unknown battle background selection",
-                        *offset + 12));
-                auto resource_keys = check_source_result(
-                    *offset + 12, resolved.value,
-                    {"character", "palette", "screenDefault", "screenAlternate"}, {});
+                auto resource_keys =
+                    background_resource_keys(state, *label, start, first.value(), *offset + 12);
                 if (!resource_keys)
                     return Result<LoweredProgram>::failure(resource_keys.error());
                 fields.emplace_back("resourceKeys", resource_keys.value());
@@ -857,20 +874,8 @@ Result<LoweredProgram> lower_stream(const Literal& sources, const std::string& k
                       {"taskKind", str(task_kind)},
                       {"values", words_array({action.value(), packed.value() / 65536U})}};
             if (task_kind == "battle-background-resource-load") {
-                Resolution resolved = resolver("battle-background", {action.value()});
-                if (!resolved.resolved)
-                    return Result<LoweredProgram>::failure(decode_error(
-                        start,
-                        "handler " + *label + " requires unresolved battle background resource",
-                        *offset + 8));
-                if (lit_string(lit_get(resolved.value, "runtimeSelection")) !=
-                    std::string("battle-background-screen-selection"))
-                    return Result<LoweredProgram>::failure(decode_error(
-                        start, "source resolver returned an unknown battle background selection",
-                        *offset + 8));
-                auto resource_keys = check_source_result(
-                    *offset + 8, resolved.value,
-                    {"character", "palette", "screenDefault", "screenAlternate"}, {});
+                auto resource_keys =
+                    background_resource_keys(state, *label, start, action.value(), *offset + 8);
                 if (!resource_keys)
                     return Result<LoweredProgram>::failure(resource_keys.error());
                 fields.emplace_back("resourceKeys", resource_keys.value());
@@ -910,17 +915,35 @@ Result<LoweredProgram> lower_stream(const Literal& sources, const std::string& k
             fields = {{"op", str("advance-loop-slot")},
                       {"cursorRule", str("rewind-to-active-loop-body-until-count")}};
         } else if (opcode == 34U) {
-            auto first = word_at(*offset);
-            auto second = word_at(*offset + 4);
-            auto third = word_at(*offset + 8);
-            if (!first || !second || !third)
-                return Result<LoweredProgram>::failure(
-                    invalid("schedule-battle-task operands are truncated"));
-            fields = {
-                {"op", str("schedule-battle-task")},
-                {"taskKind", str(resolve_task_kind(state.effect_sources, 0).value_or(""))},
-                {"taskInputRule", str("helper-equals-one-then-side-class-equals-three-else-first")},
-                {"values", words_array({first.value(), second.value(), third.value()})}};
+            // SwitchBackgroundBySide selects among three staged
+            // backgrounds at runtime (defender side, opposing side,
+            // contest); every set stages so the selection never goes
+            // unstaged.
+            std::vector<std::uint32_t> background_ids;
+            for (std::int64_t index = 0; index < 3; ++index) {
+                auto background_id = word_at(*offset + index * 4);
+                if (!background_id)
+                    return Result<LoweredProgram>::failure(
+                        invalid("visual task operands are truncated"));
+                background_ids.push_back(background_id.value());
+            }
+            fields = {{"op", str("start-visual-task")},
+                      {"taskKind", str("battle-background-resource-load")},
+                      {"values", words_array(background_ids)}};
+            std::vector<std::pair<std::string, Literal>> sets;
+            for (const auto& [side, background_id] :
+                 std::array<std::pair<const char*, std::uint32_t>, 3>{
+                     {{"player", background_ids[0]},
+                      {"enemy", background_ids[1]},
+                      {"contest", background_ids[2]}}}) {
+                auto resource_keys =
+                    background_resource_keys(state, *label, start, background_id, *offset + 12);
+                if (!resource_keys)
+                    return Result<LoweredProgram>::failure(resource_keys.error());
+                sets.emplace_back(side, resource_keys.value());
+            }
+            fields.emplace_back("backgroundResourceSets", literal_record(std::move(sets)));
+            fields.emplace_back("runtimeSelection", str("battle-background-screen-selection"));
             offset = *offset + 12;
         } else if (opcode == 70U) {
             static constexpr std::array<const char*, 6> conditions{"clear", "rain", "sand",

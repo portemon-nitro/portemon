@@ -55,6 +55,18 @@ local function manifest()
       pocketTabs = { rects = tabs },
       itemSlots = { slots = slots },
       pageIndicator = { rect = { x = 80, y = 168, width = 56, height = 16 }, textAt = { x = 0, y = 0 } },
+      pageArrows = {
+        previous = {
+          visual = { image = "bag/page-arrow-previous", width = 16, height = 16 },
+          center = { x = 24, y = 176 },
+          hitRect = { x = 0, y = 168, width = 40, height = 24 },
+        },
+        next = {
+          visual = { image = "bag/page-arrow-next", width = 16, height = 16 },
+          center = { x = 64, y = 176 },
+          hitRect = { x = 40, y = 168, width = 40, height = 24 },
+        },
+      },
       cancel = {
         rect = { x = 192, y = 168, width = 64, height = 24 },
         textRect = { x = 192, y = 168, width = 56, height = 16 },
@@ -965,7 +977,9 @@ function T.pointer_only_move_selects_a_target_then_confirms_once()
     order[#order + 1] = slot.item
   end
   Assert.deepEqual(order, { "POTION", "ITEM_1" }, "steering the target preserves the pocket order")
-  tapButton(control, layout, layoutManifest, 3)
+  -- The page arrows own their retail rects inside the confirm zone; the
+  -- remaining strip of the zone still confirms the move by pointer.
+  tap(control, layout, 84, 176)
   settleMoveClip(control)
   view = control:status()
   Assert.equal(view.state, "browsing", "the explicit confirm commits by pointer alone")

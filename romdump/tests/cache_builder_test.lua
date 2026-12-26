@@ -56,10 +56,7 @@ local function flushedSnapshot(dataHome)
   file:close()
   local generationId = bytes:match("(g:[0-9a-f]+)")
   Assert.notNil(generationId, "the flushed snapshot carries its native generation identity")
-  local eocdStart = assert(
-    bytes:match(".*()PK\005\006"),
-    "the flushed snapshot carries a ZIP end record"
-  )
+  local eocdStart = assert(bytes:match(".*()PK\005\006"), "the flushed snapshot carries a ZIP end record")
   local members = bytes:byte(eocdStart + 10) + bytes:byte(eocdStart + 11) * 256
   return generationId, members - 2
 end
@@ -108,6 +105,34 @@ function T.warm_repeat_prepare_compiles_nothing_and_keeps_the_generation()
     local repeatedGenerationId, entries = flushedSnapshot(dataHome)
     Assert.equal(repeatedGenerationId, generationId, "the warm repeat keeps the same generation identity")
     Assert.equal(entries, 0, "the warm repeat compiled no new work")
+  end)
+  os.execute("rm -rf -- " .. shellQuote(dataHome))
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- A source-less complete prepare lists every failed job with its own
+-- cause in one run instead of stopping at the first failure: both
+-- discovery roots fail on the missing source and both are named.
+function T.complete_prepare_lists_every_failed_job_with_its_cause()
+  local dataHome = privateRoot()
+  local ok, err = pcall(function()
+    local command = "env XDG_DATA_HOME="
+      .. shellQuote(dataHome)
+      .. " "
+      .. LOVE_RUNNER
+      .. " romdump/ --prepare-cache --dev --version heartgold --require complete --keep-going"
+    local output, exitStatus = run(command)
+    Assert.isTrue(exitStatus ~= 0, "a source-less complete prepare must not claim readiness: " .. output)
+    Assert.isTrue(
+      output:find("source-plan", 1, true) ~= nil,
+      "the failure report names the source-plan job: " .. output
+    )
+    Assert.isTrue(
+      output:find("mon-layout", 1, true) ~= nil,
+      "the failure report names the mon-layout job in the same run: " .. output
+    )
   end)
   os.execute("rm -rf -- " .. shellQuote(dataHome))
   if not ok then

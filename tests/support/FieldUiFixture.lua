@@ -923,6 +923,15 @@ function FieldUiFixture.addStartMenuIconContract(manifest)
     ["vanilla.save"] = 5,
     ["vanilla.options"] = 6,
   }
+  -- The retail bug-contest touchscreen info geometry (ball sprite at
+  -- (100,104), count window tile (14,14), level window tile (12,21),
+  -- caught-mon sprite repositioned to (104,136)), in pixels.
+  startMenu.bugContest = {
+    ballAnchor = { x = 100, y = 104 },
+    countWindow = { x = 112, y = 112, width = 48, height = 16 },
+    levelWindow = { x = 96, y = 168, width = 48, height = 16 },
+    monAnchor = { x = 104, y = 136 },
+  }
   startMenu.interactive = FieldUiFixture.startMenuInteractive()
   startMenu.runningShoes = FieldUiFixture.startMenuRunningShoes()
   startMenu.registeredItems = FieldUiFixture.startMenuRegisteredItems()

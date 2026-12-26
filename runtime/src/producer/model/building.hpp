@@ -82,10 +82,21 @@ struct BuiltBuildingModelCore final {
     std::vector<BuildingClipFrameCount> clip_frame_counts;
     std::string model_sha1;
     std::string anim_list_sha1;
-    std::vector<std::uint32_t> resource_ids;
-    std::uint16_t anim_list_marker = 0;
     std::optional<StaticModelProjection> static_projection;
     std::vector<std::int64_t> placement_indices;
+};
+
+// Semantic runtime role for a building clip by source name suffix
+// (door open/close, escalator), or nothing for unroled clips.
+[[nodiscard]] std::optional<std::string_view> building_clip_role(std::string_view clip_name);
+
+// Area texture pack decoded once per area and shared by every
+// building compile in that area. The buffer owns the bytes the
+// pack's spans borrow from.
+struct BuildingTexturePack final {
+    storage::ImmutableBuffer buffer;
+    nitro::g3d::TexturePack pack;
+    std::string sha1;
 };
 
 // Compiles one build model (static when its anim list carries no
@@ -100,6 +111,7 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
                        std::string_view geometry_directory, std::string_view geometry_suffix,
                        std::string_view texture_directory, std::string_view texture_suffix,
                        const std::shared_ptr<storage::ByteAccounting>& accounting,
-                       std::span<const BuildingExtraClipBinding> extra_bindings = {});
+                       std::span<const BuildingExtraClipBinding> extra_bindings = {},
+                       const BuildingTexturePack* area_texture_pack = nullptr);
 
 } // namespace portemon::runtime::producer::model

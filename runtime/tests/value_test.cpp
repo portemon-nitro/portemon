@@ -74,6 +74,30 @@ void value_tests() {
         }
     }
 
+    // Duplicate keys stay rejected after decoding drops its key set
+    // (BRIDGE-7): adjacent comparison after the canonical sort must
+    // still find them, for string and integer keys alike.
+    auto dup_string_first = InputValue::number(1);
+    auto dup_string_second = InputValue::number(2);
+    std::vector<InputValue> dup_string_values;
+    dup_string_values.push_back(std::move(dup_string_first).value());
+    dup_string_values.push_back(std::move(dup_string_second).value());
+    auto duplicate_strings =
+        InputValue::table({std::string("a"), std::string("a")}, std::move(dup_string_values));
+    PORTEMON_CHECK(duplicate_strings);
+    if (duplicate_strings)
+        PORTEMON_CHECK(!producer::decode_plain_literal(duplicate_strings.value()));
+    auto dup_int_first = InputValue::number(1);
+    auto dup_int_second = InputValue::number(2);
+    std::vector<InputValue> dup_int_values;
+    dup_int_values.push_back(std::move(dup_int_first).value());
+    dup_int_values.push_back(std::move(dup_int_second).value());
+    auto duplicate_integers =
+        InputValue::table({std::int64_t{1}, std::int64_t{1}}, std::move(dup_int_values));
+    PORTEMON_CHECK(duplicate_integers);
+    if (duplicate_integers)
+        PORTEMON_CHECK(!producer::decode_plain_literal(duplicate_integers.value()));
+
     auto empty = InputValue::table({}, {});
     PORTEMON_CHECK(empty);
     if (empty) {

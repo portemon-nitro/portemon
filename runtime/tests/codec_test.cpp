@@ -169,6 +169,35 @@ void lz10_decodes_literals_and_rejects_truncated_backreferences() {
     PORTEMON_CHECK(!codec::decode_lz10(truncated_backref));
 }
 
+void lz11_extended_match_expands_beyond_the_old_ratio_bound() {
+    // One literal plus a maximum-shape extended match: 32 KiB of 'A' from a
+    // 10-byte stream (about 3277:1, far past the retired 256:1 bound).
+    const std::array<std::byte, 10> stream{
+        std::byte{0x11}, std::byte{0x00}, std::byte{0x80}, std::byte{0x00}, std::byte{0x40},
+        std::byte{'A'},  std::byte{0x17}, std::byte{0xee}, std::byte{0xe0}, std::byte{0x00}};
+    const auto decoded = codec::decode_lz11(stream);
+    PORTEMON_CHECK(decoded);
+    if (decoded) {
+        PORTEMON_CHECK(decoded.value().size() == 32768U);
+        PORTEMON_CHECK(std::all_of(decoded.value().begin(), decoded.value().end(),
+                                   [](std::byte value) { return value == std::byte{'A'}; }));
+    }
+}
+
+void lua_number_text_is_stable() {
+    const auto text_of = [](double number) {
+        return codec::encode_lua_data(producer::LiteralValue{number});
+    };
+    const auto plain = text_of(1.5);
+    PORTEMON_CHECK(plain && plain.value() == "return 1.5\n");
+    const auto precise = text_of(0.1);
+    PORTEMON_CHECK(precise && precise.value() == "return 0.10000000000000001\n");
+    const auto large = text_of(1e17);
+    PORTEMON_CHECK(large && large.value() == "return 1e+17\n");
+    const auto negative_zero = text_of(-0.0);
+    PORTEMON_CHECK(negative_zero && negative_zero.value() == "return -0\n");
+}
+
 } // namespace
 
 void codec_tests() {
@@ -179,5 +208,7 @@ void codec_tests() {
     zip32_records_use_little_endian_fields();
     checked_reader_uses_borrowed_little_endian_ranges();
     lz10_decodes_literals_and_rejects_truncated_backreferences();
+    lz11_extended_match_expands_beyond_the_old_ratio_bound();
+    lua_number_text_is_stable();
 }
 } // namespace portemon::runtime::tests

@@ -124,6 +124,10 @@ Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::
     const std::uint32_t focus_count = parameters.focus_frame_count;
     const std::uint32_t focus_frame_width = parameters.focus_frame_width;
     const std::uint32_t focus_frame_height = parameters.focus_frame_height;
+    if (focus_frame_width > 4096U || focus_frame_height > 4096U || focus_count > 4096U ||
+        parameters.focus_palette_slots.size() > 4096U)
+        return Result<FontProjection>::failure(
+            invalid("field-font focus-indicator geometry is out of range"));
     const std::uint64_t tiles_per_frame =
         static_cast<std::uint64_t>(focus_frame_width / 8U) * (focus_frame_height / 8U);
     const std::uint32_t color_variant_count = parameters.color_variant_count;
@@ -147,9 +151,9 @@ Result<FontProjection> compile_font(std::uint32_t font_id, std::span<const std::
     const std::uint64_t atlas_bytes =
         static_cast<std::uint64_t>(atlas_width) * atlas_height_wide * 4U;
     const std::uint64_t mask_bytes = static_cast<std::uint64_t>(atlas_width) * base_height * 4U;
-    const std::uint64_t focus_width =
-        focus_frame_width * static_cast<std::uint32_t>(focus_palette_slots.size());
-    const std::uint64_t focus_height = focus_frame_height * focus_count;
+    const std::uint64_t focus_width = static_cast<std::uint64_t>(focus_frame_width) *
+                                      static_cast<std::uint64_t>(focus_palette_slots.size());
+    const std::uint64_t focus_height = static_cast<std::uint64_t>(focus_frame_height) * focus_count;
     const std::uint64_t focus_bytes = focus_width * focus_height * 4U;
     constexpr std::uint64_t maximum_image_bytes = 64U * 1024U * 1024U;
     if (atlas_bytes > maximum_image_bytes || mask_bytes > maximum_image_bytes ||

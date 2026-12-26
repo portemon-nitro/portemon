@@ -723,7 +723,7 @@ Result<PreparedArtifact> execute_items(const ItemsOperation& items_operation,
                                    std::string(context.source_owner->sha1()) + ":" +
                                    dependency_hash;
         auto index_bytes = codec::encode_lua_data(literal_record(
-            {{"schema", literal_string("g4-item-index-v1")},
+            {{"schema", literal_string(std::string(schema_ids::item_index_schema))},
              {"version", literal_record({{"id", literal_string(items_operation.version_id)},
                                          {"language", literal_string(items_operation.language)}})},
              {"catalogHash", literal_string(catalog_hash)},

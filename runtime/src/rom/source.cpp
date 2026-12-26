@@ -1,6 +1,7 @@
 #include "runtime/src/rom/source.hpp"
 
 #include "runtime/src/codec/deflate.hpp"
+#include "runtime/src/codec/endian.hpp"
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lz.hpp"
 #include "runtime/src/codec/zip.hpp"
@@ -30,15 +31,11 @@ bool fits(std::span<const std::byte> bytes, std::uint64_t offset, std::uint64_t 
 }
 
 std::uint16_t read_u16(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return static_cast<std::uint16_t>(std::to_integer<unsigned>(bytes[offset])) |
-           static_cast<std::uint16_t>(std::to_integer<unsigned>(bytes[offset + 1]) << 8U);
+    return codec::load_le_u16(bytes, offset);
 }
 
 std::uint32_t read_u32(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return static_cast<std::uint32_t>(std::to_integer<unsigned>(bytes[offset])) |
-           (static_cast<std::uint32_t>(std::to_integer<unsigned>(bytes[offset + 1])) << 8U) |
-           (static_cast<std::uint32_t>(std::to_integer<unsigned>(bytes[offset + 2])) << 16U) |
-           (static_cast<std::uint32_t>(std::to_integer<unsigned>(bytes[offset + 3])) << 24U);
+    return codec::load_le_u32(bytes, offset);
 }
 
 Result<std::array<std::byte, 4096>> decode_static_banner(std::span<const std::byte> source) {
@@ -106,7 +103,7 @@ Result<std::map<std::string, std::uint32_t>> parse_file_names(std::span<const st
         std::uint16_t parent;
     };
     std::vector<Directory> directories;
-    directories.reserve(directory_count);
+    directories.reserve(std::min<std::size_t>(directory_count, 1024));
     const std::size_t table_size = static_cast<std::size_t>(directory_count) * 8;
     for (std::size_t index = 0; index < directory_count; ++index) {
         const std::size_t record = index * 8;
@@ -184,23 +181,7 @@ Result<std::map<std::string, std::uint32_t>> parse_file_names(std::span<const st
     return Result<std::map<std::string, std::uint32_t>>::success(std::move(files));
 }
 
-bool safe_zip_member(std::string_view name) {
-    if (name.empty() || name.front() == '/' || name.find('\\') != std::string_view::npos ||
-        name.find('\0') != std::string_view::npos)
-        return false;
-    std::size_t start = 0;
-    while (start < name.size()) {
-        const std::size_t end = name.find('/', start);
-        const std::string_view part(name.data() + start,
-                                    (end == std::string_view::npos ? name.size() : end) - start);
-        if (part.empty() || part == "." || part == "..")
-            return false;
-        if (end == std::string_view::npos)
-            break;
-        start = end + 1;
-    }
-    return true;
-}
+bool safe_zip_member(std::string_view name) { return codec::is_confined_relative_path(name); }
 
 Result<std::span<const std::byte>> zip_member_body(std::span<const std::byte> bytes,
                                                    const codec::ZipDirectoryEntry& entry) {
@@ -252,42 +233,21 @@ extract_zip_member(std::span<const std::byte> bytes, const codec::ZipDirectoryEn
             return ResultType::failure(appended.error());
         return std::move(builder).value().seal();
     }
-    auto logical = [&]() -> Result<std::vector<std::byte>> {
-        try {
-            return codec::inflate_exact(packed, entry.logical_size);
-        } catch (const std::length_error&) {
-            return Result<std::vector<std::byte>>::failure(
-                Error{ErrorCode::allocation_failed, "source ZIP member is too large to inflate"});
-        }
-    }();
-    if (!logical)
-        return ResultType::failure(logical.error());
-    if (codec::crc32(logical.value()) != entry.crc32)
+    // Inflate straight into the builder's storage: the member is
+    // held once, not as a builder plus an intermediate vector.
+    auto& builder_ref = builder.value();
+    if (auto resized = builder_ref.resize(entry.logical_size); !resized)
+        return ResultType::failure(resized.error());
+    auto range = builder_ref.writable_range(0, entry.logical_size);
+    if (!range)
+        return ResultType::failure(range.error());
+    if (auto inflated = codec::inflate_into(packed, range.value()); !inflated)
+        return ResultType::failure(inflated.error());
+    if (codec::crc32(range.value()) != entry.crc32)
         return invalid("source ZIP member CRC-32 does not match");
-    if (auto appended = builder.value().append(logical.value()); !appended)
-        return ResultType::failure(appended.error());
-    return std::move(builder).value().seal();
+    return std::move(builder_ref).seal();
 }
 
-Result<std::vector<std::string>> zip_nds_candidates(std::span<const std::byte> bytes) {
-    auto entries = codec::read_zip_directory(bytes, "source");
-    if (!entries)
-        return Result<std::vector<std::string>>::failure(entries.error());
-    std::vector<std::string> candidates;
-    for (const codec::ZipDirectoryEntry& entry : entries.value().entries) {
-        const std::string& name = entry.name;
-        if (safe_zip_member(name) && name.size() >= 4) {
-            const std::size_t suffix = name.size() - 4;
-            if (std::tolower(static_cast<unsigned char>(name[suffix])) == '.' &&
-                std::tolower(static_cast<unsigned char>(name[suffix + 1])) == 'n' &&
-                std::tolower(static_cast<unsigned char>(name[suffix + 2])) == 'd' &&
-                std::tolower(static_cast<unsigned char>(name[suffix + 3])) == 's')
-                candidates.push_back(name);
-        }
-    }
-    std::sort(candidates.begin(), candidates.end());
-    return Result<std::vector<std::string>>::success(std::move(candidates));
-}
 } // namespace
 
 VerifiedSource::VerifiedSource(storage::ImmutableBuffer bytes)
@@ -376,7 +336,7 @@ Result<std::monostate> index_verified_source(const std::shared_ptr<VerifiedSourc
             Error{ErrorCode::codec, "NDS section table is malformed"});
     const std::size_t file_count = fat_size / 8;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> fat;
-    fat.reserve(file_count);
+    fat.reserve(std::min(file_count, std::size_t{1024}));
     for (std::size_t file_id = 0; file_id < file_count; ++file_id) {
         const std::size_t record = static_cast<std::size_t>(fat_offset) + file_id * 8;
         const std::uint32_t start = read_u32(source, record);
@@ -405,10 +365,24 @@ Result<std::monostate> index_verified_source(const std::shared_ptr<VerifiedSourc
     return Result<std::monostate>::success();
 }
 
-Result<VerifiedCartridge> verify_cartridge(const storage::ImmutableBuffer& bytes,
-                                           const std::vector<CartridgeVersion>& catalog,
-                                           const std::string& expected_version_id,
-                                           std::string display_name) {
+Result<std::shared_ptr<VerifiedSource>>
+VerifiedSource::create_indexed(storage::ImmutableBuffer bytes, std::string sha1,
+                               std::optional<CartridgeVersion> version) {
+    auto owner = std::shared_ptr<VerifiedSource>(
+        new VerifiedSource(std::move(bytes), std::move(sha1), std::move(version)));
+    if (auto indexed = index_verified_source(owner); !indexed)
+        return Result<std::shared_ptr<VerifiedSource>>::failure(indexed.error());
+    return Result<std::shared_ptr<VerifiedSource>>::success(std::move(owner));
+}
+
+namespace {
+// Selection already hashed these bytes to match the catalog entry;
+// this skips the second SHA-1 pass verify_cartridge would repeat.
+Result<VerifiedCartridge> verify_cartridge_with_digest(const storage::ImmutableBuffer& bytes,
+                                                       const std::vector<CartridgeVersion>& catalog,
+                                                       const std::string& expected_version_id,
+                                                       std::string display_name,
+                                                       const std::string& digest) {
     if (bytes == nullptr || display_name.empty() || expected_version_id.empty())
         return malformed_cartridge("source admission input is incomplete");
     const auto version = std::find_if(catalog.begin(), catalog.end(), [&](const auto& item) {
@@ -428,16 +402,14 @@ Result<VerifiedCartridge> verify_cartridge(const storage::ImmutableBuffer& bytes
     if (std::string_view(as_chars(source.data() + 0x0c), 4) != version->game_code)
         return Result<VerifiedCartridge>::failure(
             Error{ErrorCode::source_mismatch, "NDS game code does not match its catalog entry"});
-    const std::string digest = codec::sha1_hex(source);
     if (digest != version->sha1)
         return Result<VerifiedCartridge>::failure(
             Error{ErrorCode::source_mismatch, "NDS SHA-1 does not match its catalog entry"});
 
-    auto indexed_owner =
-        std::shared_ptr<VerifiedSource>(new VerifiedSource(bytes, digest, *version));
-    if (auto indexed = index_verified_source(indexed_owner); !indexed)
+    auto indexed = VerifiedSource::create_indexed(bytes, digest, *version);
+    if (!indexed)
         return Result<VerifiedCartridge>::failure(indexed.error());
-    SourceOwner owner = std::move(indexed_owner);
+    SourceOwner owner = std::move(indexed).value();
     SourceDescriptor descriptor{version->id,
                                 digest,
                                 "nds",
@@ -454,6 +426,17 @@ Result<VerifiedCartridge> verify_cartridge(const storage::ImmutableBuffer& bytes
         banner_error = std::move(banner).error();
     return Result<VerifiedCartridge>::success(VerifiedCartridge{
         std::move(owner), std::move(descriptor), banner_bytes, std::move(banner_error)});
+}
+} // namespace
+
+Result<VerifiedCartridge> verify_cartridge(const storage::ImmutableBuffer& bytes,
+                                           const std::vector<CartridgeVersion>& catalog,
+                                           const std::string& expected_version_id,
+                                           std::string display_name) {
+    if (bytes == nullptr)
+        return malformed_cartridge("source admission input is incomplete");
+    return verify_cartridge_with_digest(bytes, catalog, expected_version_id,
+                                        std::move(display_name), codec::sha1_hex(bytes->bytes()));
 }
 
 Result<VerifiedCartridge>
@@ -495,34 +478,42 @@ verify_cartridge_selection(const storage::ImmutableBuffer& bytes,
             Error{ErrorCode::invalid_input, "expected source edition is absent from the catalog"});
 
     if (format == "nds") {
-        if (!expected_version_id) {
-            const std::string digest = codec::sha1_hex(bytes->bytes());
-            const auto matched =
-                std::find_if(catalog.begin(), catalog.end(),
-                             [&](const auto& item) { return item.sha1 == digest; });
-            if (matched == catalog.end())
-                return Result<VerifiedCartridge>::failure(
-                    Error{ErrorCode::source_mismatch, "NDS SHA-1 is not in the source catalog"});
-            expected_version_id = matched->id;
-        }
-        return verify_cartridge(bytes, catalog, *expected_version_id, std::move(display_name));
+        const std::string digest = codec::sha1_hex(bytes->bytes());
+        const auto matched = std::find_if(catalog.begin(), catalog.end(), [&](const auto& item) {
+            return item.sha1 == digest && (!expected_version_id || item.id == *expected_version_id);
+        });
+        if (matched == catalog.end())
+            return Result<VerifiedCartridge>::failure(
+                Error{ErrorCode::source_mismatch, "NDS SHA-1 is not in the source catalog"});
+        return verify_cartridge_with_digest(bytes, catalog, matched->id, std::move(display_name),
+                                            digest);
     }
 
+    // One directory parse serves both candidate listing and member
+    // extraction; zip_nds_candidates parsed it a second time.
+    auto entries = codec::read_zip_directory(bytes->bytes(), "source");
+    if (!entries)
+        return Result<VerifiedCartridge>::failure(entries.error());
     std::vector<std::string> zip_candidates;
     if (zip_entry) {
         zip_candidates.push_back(*zip_entry);
     } else {
-        auto listed = zip_nds_candidates(bytes->bytes());
-        if (!listed)
-            return Result<VerifiedCartridge>::failure(listed.error());
-        zip_candidates = std::move(listed).value();
+        for (const codec::ZipDirectoryEntry& entry : entries.value().entries) {
+            const std::string& name = entry.name;
+            if (safe_zip_member(name) && name.size() >= 4) {
+                const std::size_t suffix = name.size() - 4;
+                if (std::tolower(static_cast<unsigned char>(name[suffix])) == '.' &&
+                    std::tolower(static_cast<unsigned char>(name[suffix + 1])) == 'n' &&
+                    std::tolower(static_cast<unsigned char>(name[suffix + 2])) == 'd' &&
+                    std::tolower(static_cast<unsigned char>(name[suffix + 3])) == 's')
+                    zip_candidates.push_back(name);
+            }
+        }
+        std::sort(zip_candidates.begin(), zip_candidates.end());
         if (zip_candidates.empty())
             return Result<VerifiedCartridge>::failure(
                 Error{ErrorCode::codec, "source ZIP contains no safe NDS member"});
     }
-    auto entries = codec::read_zip_directory(bytes->bytes(), "source");
-    if (!entries)
-        return Result<VerifiedCartridge>::failure(entries.error());
     for (const std::string& candidate : zip_candidates) {
         const codec::ZipDirectoryEntry* entry = nullptr;
         for (const codec::ZipDirectoryEntry& listed_entry : entries.value().entries) {
@@ -553,8 +544,8 @@ verify_cartridge_selection(const storage::ImmutableBuffer& bytes,
             });
         if (matched == catalog.end())
             continue;
-        auto verified = verify_cartridge(std::move(member).value(), catalog, matched->id,
-                                         std::move(display_name));
+        auto verified = verify_cartridge_with_digest(std::move(member).value(), catalog,
+                                                     matched->id, std::move(display_name), digest);
         if (!verified)
             return verified;
         verified.value().descriptor.kind = "zip";
@@ -772,7 +763,7 @@ Result<std::shared_ptr<const NarcDirectory>> inspect_narc(const SourceOwner& sou
             if (count > (block_size - 12) / 8)
                 return fail("NARC file allocation records exceed their block");
             std::vector<NarcMember> parsed;
-            parsed.reserve(count);
+            parsed.reserve(std::min(count, std::size_t{1024}));
             for (std::size_t member_id = 0; member_id < count; ++member_id) {
                 const std::size_t record = offset + 12 + member_id * 8;
                 const std::uint32_t start = read_u32(narc, record);

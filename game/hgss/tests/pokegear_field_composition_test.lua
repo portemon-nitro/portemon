@@ -517,6 +517,25 @@ function T.tests.card_registration_follows_source_bit_semantics()
   Assert.deepEqual(friends.state:capture().registeredCards, { phone = true }, "the base card clears both optional bits")
 end
 
+function T.tests.map_unlock_level_commits_and_ignores_source_invalid_tiers()
+  local friends = companion()
+  local bundle = composeGear(friends)
+  local run = handlerRun(scriptServices(bundle, friends))
+  Assert.equal(friends.state:readPreferences().mapUnlockLevel, 0, "the unlock tier starts at the source default")
+  Assert.equal(
+    Runtime.executeNode({ op = "pokegear_set_map_unlock_level", level = 2 }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "a valid tier commits same-tick"
+  )
+  Assert.equal(friends.state:readPreferences().mapUnlockLevel, 2, "the Kanto tier persists")
+  Assert.equal(
+    Runtime.executeNode({ op = "pokegear_set_map_unlock_level", level = 5 }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "the source setter ignores tiers at or above three"
+  )
+  Assert.equal(friends.state:readPreferences().mapUnlockLevel, 2, "an ignored tier never reaches the saved state")
+end
+
 function T.tests.repeated_registration_never_duplicates_or_resorts()
   local friends = companion()
   local bundle = composeGear(friends)
@@ -1104,17 +1123,25 @@ end
 ---@param region string the map header's native region
 ---@param setFlags integer[]
 ---@return table
-local function radioRuntime(mapSymbol, region, setFlags)
+local function radioRuntime(mapSymbol, region, setFlags, takeoverScene)
   local set = {}
   for _, id in ipairs(setFlags) do
     set[id] = true
   end
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local takeoverVariable = FieldScriptSymbols.variablesByName.VAR_SCENE_ROCKET_TAKEOVER
   return {
     session = { currentMap = { mapSymbol = mapSymbol, fieldData = { region = region } } },
     scripts = {
       worldState = {
         isFlagSet = function(_, id)
           return set[id] == true
+        end,
+        getVar = function(_, id)
+          if id == takeoverVariable then
+            return takeoverScene or 0
+          end
+          return 0
         end,
       },
     },
@@ -1150,14 +1177,13 @@ function T.tests.radio_facts_resolve_region_and_story_flags_from_the_map_header(
   local cleared = PokegearComposition.radioFacts(
     radioRuntime("MAP_VIOLET_POKECENTER_1F", "JOHTO", {
       flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED,
-      flagsByName.FLAG_ROCKET_TAKEOVER_ACTIVE,
-    }),
+    }, 3),
     receptionCatalog()
   )
   Assert.equal(cleared.map.region, "johto", "an interior resolves its own header region")
   Assert.isFalse(cleared.flags.powerRestored, "an unset power flag reads clear")
   Assert.isTrue(cleared.flags.hideoutCleared, "the cleared hideout reads its field flag")
-  Assert.isTrue(cleared.flags.rocketTakeover, "the active takeover reads its field flag")
+  Assert.isTrue(cleared.flags.rocketTakeover, "the active takeover reads its scene variable")
   local route = PokegearComposition.radioFacts(radioRuntime("MAP_ROUTE_28", "KANTO", {}), receptionCatalog())
   Assert.equal(route.map.region, "kanto", "a Kanto route outside the region-map catalog still reads Kanto")
 end
@@ -1209,8 +1235,8 @@ function T.tests.radio_facts_resolve_reception_sets()
   Assert.equal(forbidden.map.key, "MAP_UNION", "the forbidden map names itself")
   Assert.isFalse(forbidden.map.allowsRadio, "the forbidden set closes the radio permission")
   Assert.equal(RadioReception.forContext(forbidden.map, forbidden.flags), "none", "a forbidden map tunes nothing")
-  local alph = PokegearComposition.radioFacts(radioRuntime("MAP_RUINS_OF_ALPH_UNDERGROUND_HALL", "JOHTO", {}),
-    receptionCatalog())
+  local alph =
+    PokegearComposition.radioFacts(radioRuntime("MAP_RUINS_OF_ALPH_UNDERGROUND_HALL", "JOHTO", {}), receptionCatalog())
   Assert.isTrue(alph.map.allowsRadio, "a special map keeps its permission")
   Assert.isTrue(alph.map.alph, "the Alph set marks its member")
   Assert.isFalse(alph.map.mahogany, "the Alph member is not a Mahogany member")
@@ -1436,7 +1462,8 @@ function T.tests.radio_facts_reach_every_reception_table_in_production_resolutio
     },
     {
       map = "MAP_MAHOGANY",
-      flags = { flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED, flagsByName.FLAG_ROCKET_TAKEOVER_ACTIVE },
+      flags = { flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED },
+      takeoverScene = 3,
       key = "rocket",
       why = "a cleared-hideout takeover tunes its table",
     },
@@ -1444,7 +1471,10 @@ function T.tests.radio_facts_reach_every_reception_table_in_production_resolutio
   }
   local seen = {}
   for _, case in ipairs(cases) do
-    local facts = PokegearComposition.radioFacts(radioRuntime(case.map, regions[case.map] or "JOHTO", case.flags), catalog)
+    local facts = PokegearComposition.radioFacts(
+      radioRuntime(case.map, regions[case.map] or "JOHTO", case.flags, case.takeoverScene),
+      catalog
+    )
     Assert.equal(RadioReception.forContext(facts.map, facts.flags), case.key, case.why .. " (" .. case.map .. ")")
     seen[case.key] = true
   end

@@ -22,6 +22,8 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
@@ -540,7 +542,7 @@ struct HiddenItem final {
 
 // ARM9 hidden-item table: backwards-LZ normalization when the decoded image
 // grows, then the anchored 231-row table with the known HGSS source records.
-Result<std::map<std::uint32_t, HiddenItem>> load_hidden_items(const rom::SourceOwner& source) {
+Result<std::map<std::uint32_t, HiddenItem>> decode_hidden_items(const rom::SourceOwner& source) {
     const std::span<const std::byte> rom = source->bytes()->bytes();
     if (rom.size() < 0x30U)
         return Result<std::map<std::uint32_t, HiddenItem>>::failure(
@@ -625,6 +627,39 @@ Result<std::map<std::uint32_t, HiddenItem>> load_hidden_items(const rom::SourceO
     return Result<std::map<std::uint32_t, HiddenItem>>::success(std::move(by_index));
 }
 
+// The ARM9 scan runs once per verified source: later maps reuse the table
+// instead of re-decompressing and re-scanning the whole ARM9 image.
+Result<std::map<std::uint32_t, HiddenItem>> load_hidden_items(const rom::SourceOwner& source) {
+    struct CacheEntry final {
+        std::weak_ptr<const rom::VerifiedSource> owner;
+        std::shared_ptr<const std::map<std::uint32_t, HiddenItem>> table;
+    };
+    static std::mutex cache_mutex;
+    static std::map<const rom::VerifiedSource*, CacheEntry> cache;
+    const rom::VerifiedSource* key = source.get();
+    {
+        std::lock_guard lock(cache_mutex);
+        for (auto it = cache.begin(); it != cache.end();) {
+            if (it->second.owner.expired())
+                it = cache.erase(it);
+            else
+                ++it;
+        }
+        const auto found = cache.find(key);
+        if (found != cache.end() && found->second.owner.lock().get() == key)
+            return Result<std::map<std::uint32_t, HiddenItem>>::success(*found->second.table);
+    }
+    auto decoded = decode_hidden_items(source);
+    if (!decoded)
+        return decoded;
+    auto table = std::make_shared<const std::map<std::uint32_t, HiddenItem>>(decoded.value());
+    {
+        std::lock_guard lock(cache_mutex);
+        cache[key] = CacheEntry{std::weak_ptr<const rom::VerifiedSource>(source), table};
+    }
+    return Result<std::map<std::uint32_t, HiddenItem>>::success(*table);
+}
+
 struct MatrixChoice final {
     bool resolved;
     std::string reason;
@@ -634,44 +669,10 @@ struct MatrixChoice final {
 MatrixChoice analyze_matrix(const map::MapMatrix& matrix, std::uint32_t map_id) {
     if (map_id == 0U)
         return MatrixChoice{false, "default_header_filler", 0U};
-    std::vector<const map::MatrixCell*> matching;
-    for (const map::MatrixCell& cell : matrix.cells) {
-        if (cell.map_header_id == map_id)
-            matching.push_back(&cell);
-    }
-    if (matching.empty())
+    auto selected = map::select_representative_cell(matrix, map_id);
+    if (!selected)
         return MatrixChoice{false, "no_matching_cell", 0U};
-    // Placeholder cells (land member 0xFFFF) are filled by a runtime
-    // substitution (the safari-zone slots), so they cannot represent
-    // the map when a real cell carrying the same header exists (oracle
-    // MapCellSelector.choose).
-    std::vector<const map::MatrixCell*> usable;
-    for (const map::MatrixCell* cell : matching)
-        if (cell->land_data_member_id != 0xffffU)
-            usable.push_back(cell);
-    const std::vector<const map::MatrixCell*>& pool = usable.empty() ? matching : usable;
-    if (pool.size() == 1U)
-        return MatrixChoice{true, "", pool.front()->land_data_member_id};
-    double center_x = 0;
-    double center_z = 0;
-    for (const map::MatrixCell* cell : pool) {
-        center_x += cell->x;
-        center_z += cell->z;
-    }
-    center_x /= static_cast<double>(pool.size());
-    center_z /= static_cast<double>(pool.size());
-    const map::MatrixCell* chosen = pool.front();
-    double chosen_distance = -1;
-    for (const map::MatrixCell* cell : pool) {
-        const double dx = static_cast<double>(cell->x) - center_x;
-        const double dz = static_cast<double>(cell->z) - center_z;
-        const double distance = dx * dx + dz * dz;
-        if (chosen_distance < 0 || distance < chosen_distance) {
-            chosen = cell;
-            chosen_distance = distance;
-        }
-    }
-    return MatrixChoice{true, "", chosen->land_data_member_id};
+    return MatrixChoice{true, "", selected.value().land_data_member_id};
 }
 
 LiteralValue fog_literal(const FogPreset& preset) {
@@ -1039,13 +1040,9 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     auto area = map::decode_area_data(area_member.value()->bytes());
     if (!area)
         return Result<PreparedArtifact>::failure(area.error());
-    static constexpr std::array<std::string_view, 5> light_paths{
-        "data/area00light.txt", "data/area01light.txt", "data/area02light.txt",
-        "data/dun20_01light.txt", "data/dun20_02light.txt"};
-    const std::uint8_t light_profile = area.value().light_type_raw == 0   ? 1
-                                       : area.value().light_type_raw == 2 ? 3
-                                                                          : 0;
-    auto light_bytes = rom::read_file(source, std::string(light_paths[light_profile]), accounting);
+    const std::uint8_t light_profile = map::light_profile_for(area.value());
+    auto light_bytes =
+        rom::read_file(source, std::string(map::light_profile_path_for(light_profile)), accounting);
     if (!light_bytes)
         return Result<PreparedArtifact>::failure(light_bytes.error());
     const std::string light_source_sha1 = codec::sha1_hex(light_bytes.value()->bytes());
@@ -1058,7 +1055,8 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     std::optional<LiteralValue> second_dungeon_records;
     std::string second_light_source_sha1;
     if (area.value().light_type_raw == 2) {
-        auto second_bytes = rom::read_file(source, std::string(light_paths[4]), accounting);
+        auto second_bytes =
+            rom::read_file(source, std::string(map::light_profile_path_for(4)), accounting);
         if (!second_bytes)
             return Result<PreparedArtifact>::failure(second_bytes.error());
         second_light_source_sha1 = codec::sha1_hex(second_bytes.value()->bytes());
@@ -1362,12 +1360,13 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     dependency_entries.emplace_back("areaDataMemberId",
                                     data_number(profile_map->area_data_member_id));
     dependency_entries.emplace_back("areaDataMemberSha1", data_string(area_member_sha1));
-    dependency_entries.emplace_back("fieldLightSourcePath",
-                                    data_string(std::string(light_paths[light_profile])));
+    dependency_entries.emplace_back(
+        "fieldLightSourcePath",
+        data_string(std::string(map::light_profile_path_for(light_profile))));
     dependency_entries.emplace_back("fieldLightSourceSha1", data_string(light_source_sha1));
     if (area.value().light_type_raw == 2) {
         dependency_entries.emplace_back("secondDungeonFieldLightSourcePath",
-                                        data_string(std::string(light_paths[4])));
+                                        data_string(std::string(map::light_profile_path_for(4))));
         dependency_entries.emplace_back("secondDungeonFieldLightSourceSha1",
                                         data_string(second_light_source_sha1));
     }

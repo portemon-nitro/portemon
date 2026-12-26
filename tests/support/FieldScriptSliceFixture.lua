@@ -106,7 +106,7 @@ local function stubActors()
 end
 
 local SLICE_OPS =
-  "set_spawn, set_special_spawn, field_move, game_score_event, battle, money ops, battle point ops, points window, set_var, dynamic warp, floor window, field clock, and yield_tick"
+  "set_spawn, set_special_spawn, field_move, game_score_event, battle, money ops, battle point ops, battle tower milestone ops, points window, set_var, dynamic warp, floor window, field clock, and yield_tick"
 
 ---@param id string
 ---@param steps table[]
@@ -187,6 +187,12 @@ function FieldScriptSliceFixture.sliceChunk(id, steps)
         step.action,
         FieldScriptSliceFixture.operandLiteral(step.amount)
       )
+    elseif step.op == "battle_tower_milestone_read" or step.op == "battle_tower_milestone_claim" then
+      lines[#lines + 1] = string.format(
+        '    { op = %q, result = { value = "var", id = "%s" } },',
+        step.op,
+        step.result
+      )
     elseif step.op == "battle_points_check" then
       lines[#lines + 1] = string.format(
         '    { op = "battle_points_check", amount = %s, result = { value = "var", id = "%s" } },',
@@ -232,6 +238,7 @@ end
 ---@field fieldMoves table|nil
 ---@field battle table|nil
 ---@field gameStats table|nil
+---@field battleTowerMilestone table|nil
 ---@field clock table|nil
 ---@field mapLoader table|nil
 ---@field sourceMap table|nil
@@ -281,6 +288,7 @@ function FieldScriptSliceFixture.compose(services, id, steps)
     battle = services.battle,
     gameStats = services.gameStats,
     battlePoints = services.battlePoints,
+    battleTowerMilestone = services.battleTowerMilestone,
     monNaming = services.monNaming,
   } --[[@as FieldScriptsOptions]])
 end

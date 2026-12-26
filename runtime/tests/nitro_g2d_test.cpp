@@ -294,6 +294,76 @@ void nanr_projects_sequence_modes_and_rejects_invalid_loop() {
     PORTEMON_CHECK(!nitro::g2d::decode_nanr(nanr_member(0U, 2U, 0U)));
 }
 
+void ncer_rejects_aliased_object_lists_past_the_total_cap() {
+    // Every cell aliases one shared 800-object list; the per-cell bounds
+    // hold, so only a running total across cells can reject this file.
+    constexpr std::size_t cell_count = 800;
+    constexpr std::size_t object_count = 800;
+    constexpr std::size_t table_offset = 0x20;
+    constexpr std::size_t attributes_offset = table_offset + cell_count * 8U;
+    constexpr std::size_t chunk_size = attributes_offset + object_count * 6U;
+    std::vector<std::byte> bytes(16U + 8U + chunk_size);
+    put_magic(bytes, 0, "RECN");
+    put_u16(bytes, 4, 0xfeffU);
+    put_u16(bytes, 6, 0x0100U);
+    put_u32(bytes, 8, static_cast<std::uint32_t>(bytes.size()));
+    put_u16(bytes, 12, 16U);
+    put_u16(bytes, 14, 1U);
+    put_magic(bytes, 16, "KBEC");
+    put_u32(bytes, 20, static_cast<std::uint32_t>(8U + chunk_size));
+    const std::size_t payload = 24U;
+    put_u16(bytes, payload, static_cast<std::uint16_t>(cell_count));
+    put_u16(bytes, payload + 2U, 0U);
+    put_u32(bytes, payload + 4U, static_cast<std::uint32_t>(table_offset));
+    for (std::size_t cell = 0; cell < cell_count; ++cell) {
+        const std::size_t entry = payload + table_offset + cell * 8U;
+        put_u16(bytes, entry, static_cast<std::uint16_t>(object_count));
+        put_u32(bytes, entry + 4U, 0U);
+    }
+    PORTEMON_CHECK(!nitro::g2d::decode_ncer(bytes));
+}
+
+void nanr_rejects_aliased_frame_tables_past_the_total_cap() {
+    // Every animation aliases the same 100-frame table; only a running
+    // total across animations can reject this file.
+    constexpr std::size_t animation_count = 3000;
+    constexpr std::size_t frame_count = 100;
+    constexpr std::size_t animations_offset = 0x18;
+    constexpr std::size_t frames_offset = animations_offset + animation_count * 16U;
+    constexpr std::size_t data_offset = frames_offset + frame_count * 8U;
+    constexpr std::size_t chunk_size = data_offset + frame_count * 2U;
+    std::vector<std::byte> bytes(16U + 8U + chunk_size);
+    put_magic(bytes, 0, "RNAN");
+    put_u16(bytes, 4, 0xfeffU);
+    put_u16(bytes, 6, 0x0100U);
+    put_u32(bytes, 8, static_cast<std::uint32_t>(bytes.size()));
+    put_u16(bytes, 12, 16U);
+    put_u16(bytes, 14, 1U);
+    put_magic(bytes, 16, "KNBA");
+    put_u32(bytes, 20, static_cast<std::uint32_t>(8U + chunk_size));
+    const std::size_t payload = 24U;
+    put_u16(bytes, payload, static_cast<std::uint16_t>(animation_count));
+    put_u16(bytes, payload + 2U, static_cast<std::uint16_t>(frame_count));
+    put_u32(bytes, payload + 4U, static_cast<std::uint32_t>(animations_offset));
+    put_u32(bytes, payload + 8U, static_cast<std::uint32_t>(frames_offset));
+    put_u32(bytes, payload + 12U, static_cast<std::uint32_t>(data_offset));
+    for (std::size_t frame = 0; frame < frame_count; ++frame) {
+        put_u32(bytes, payload + frames_offset + frame * 8U,
+                static_cast<std::uint32_t>(frame * 2U));
+        put_u16(bytes, payload + frames_offset + frame * 8U + 4U, 1U);
+        put_u16(bytes, payload + data_offset + frame * 2U, 0U);
+    }
+    for (std::size_t animation = 0; animation < animation_count; ++animation) {
+        const std::size_t sequence = payload + animations_offset + animation * 16U;
+        put_u16(bytes, sequence, static_cast<std::uint16_t>(frame_count));
+        put_u16(bytes, sequence + 2U, 0U);
+        put_u32(bytes, sequence + 4U, 0x00010000U);
+        put_u32(bytes, sequence + 8U, 1U);
+        put_u32(bytes, sequence + 12U, 0U);
+    }
+    PORTEMON_CHECK(!nitro::g2d::decode_nanr(bytes));
+}
+
 } // namespace
 
 void nitro_g2d_tests() {
@@ -306,5 +376,7 @@ void nitro_g2d_tests() {
     ncer_projects_the_resource_catalog_shared_icon_cells();
     ncer_rejects_reserved_shape_and_truncated_object_table();
     nanr_projects_sequence_modes_and_rejects_invalid_loop();
+    ncer_rejects_aliased_object_lists_past_the_total_cap();
+    nanr_rejects_aliased_frame_tables_past_the_total_cap();
 }
 } // namespace portemon::runtime::tests

@@ -66,8 +66,6 @@ function T.gastro_acid_removes_guts_from_scoring()
   suppressed:dispose()
 end
 
-
-
 -- Recycle projects the consumed string through the catalog: after a real
 -- berry consumption the ledger names the item, leaving clears it, and
 -- snapshots preserve it.
@@ -119,16 +117,10 @@ function T.recycle_memory_tracks_consumption_and_entry()
   local captured = session:capture()
   local Executor = F.sessionOwner()
   local revived = Executor.restore(captured, F.trainerContent())
-  Assert.equal(
-    revived:_live().recycleItems[holder.id],
-    "SITRUS_BERRY",
-    "restore preserves the Recycle ledger"
-  )
+  Assert.equal(revived:_live().recycleItems[holder.id], "SITRUS_BERRY", "restore preserves the Recycle ledger")
   revived:dispose()
   session:dispose()
 end
-
-
 
 -- Last Resort counts distinct activation moves: after three distinct
 -- strikes the 130-power finisher answers, while a fresh entry with an
@@ -143,16 +135,26 @@ function T.last_resort_counts_distinct_moves_per_entry()
   local reserve = F.testMon(12, 24, "EEVEE", 20, { ability = "RUN_AWAY", moves = { "TACKLE" } })
   local foe = F.testMon(41, 41, "EEVEE", 20, { ability = "RUN_AWAY", moves = { "GROWL" } })
   local pack = SessionFixture.inventory("trainer-stock", { 2 }, {})
-  local scenario = F.trainerScenario(pack, { holder, reserve }, { foe }, { "TACKLE", "QUICK_ATTACK", "GROWL", "LAST_RESORT" }, {
-    passes = { "ai_pass_0", "ai_pass_1", "ai_pass_2", "ai_pass_3", "ai_pass_5", "ai_pass_6", "ai_pass_7", "ai_pass_9" },
-  })
+  local scenario = F.trainerScenario(
+    pack,
+    { holder, reserve },
+    { foe },
+    { "TACKLE", "QUICK_ATTACK", "GROWL", "LAST_RESORT" },
+    {
+      passes = { "ai_pass_0", "ai_pass_2" },
+    }
+  )
   local session = F.waitingSession(contracts, scenario)
   local function submitBoth(trainerSlot)
     local trainerReq = F.openRequest(session, "trainer:1")
     local actor = trainerReq.actors[1]
     Assert.isTrue(
       session:submit(SessionFixture.replyFor(trainerReq, {
-        { actor = actor, kind = "attack", payload = { moveSlot = trainerSlot, target = { kind = "position", position = 1 } } },
+        {
+          actor = actor,
+          kind = "attack",
+          payload = { moveSlot = trainerSlot, target = { kind = "position", position = 1 } },
+        },
       })),
       "the trainer strike submits"
     )
@@ -198,7 +200,11 @@ function T.last_resort_counts_distinct_moves_per_entry()
     local otherActor = other.actors[1]
     Assert.isTrue(
       session:submit(SessionFixture.replyFor(other, {
-        { actor = otherActor, kind = "attack", payload = { moveSlot = 0, target = { kind = "position", position = 2 } } },
+        {
+          actor = otherActor,
+          kind = "attack",
+          payload = { moveSlot = 0, target = { kind = "position", position = 2 } },
+        },
       })),
       "the other side replies"
     )

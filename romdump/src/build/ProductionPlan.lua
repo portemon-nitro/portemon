@@ -2560,6 +2560,35 @@ function Plan:scopes()
       end
     end
   end
+  local milestones = {
+    { name = "bootstrap", roots = { self:reference("field-font") } },
+    { name = "startup-loader", roots = { self:reference("startup-loader") } },
+    { name = "startup-title", roots = { self:reference("startup-title"), self:reference("field-font") } },
+    { name = "startup-audio", roots = startupAudio },
+    { name = "new-game-intro", roots = intro },
+    { name = "field-planning", roots = planning },
+    { name = "field-runtime", roots = runtime },
+    { name = "first-play", roots = firstPlay },
+  }
+  -- A complete cache boots offline after it seals, so every root a
+  -- milestone can wait for (other than the first-play composite,
+  -- whose roots are field-demand compositions) must itself be in
+  -- the complete scope.
+  local completeSeen = {}
+  for _, ref in ipairs(complete) do
+    completeSeen[refKey(ref)] = true
+  end
+  for _, milestone in ipairs(milestones) do
+    if milestone.name ~= "first-play" then
+      for _, ref in ipairs(milestone.roots) do
+        local key = refKey(ref)
+        if not completeSeen[key] then
+          completeSeen[key] = true
+          complete[#complete + 1] = ref
+        end
+      end
+    end
+  end
   -- The sweep cursor initializes once: adoption never rewinds it, or a
   -- complete build would restart its thousands of roots on every adopt.
   if self.sweep == nil then
@@ -2567,16 +2596,7 @@ function Plan:scopes()
     self.sweepIndex = 1
   end
   return {
-    milestones = {
-      { name = "bootstrap", roots = { self:reference("field-font") } },
-      { name = "startup-loader", roots = { self:reference("startup-loader") } },
-      { name = "startup-title", roots = { self:reference("startup-title"), self:reference("field-font") } },
-      { name = "startup-audio", roots = startupAudio },
-      { name = "new-game-intro", roots = intro },
-      { name = "field-planning", roots = planning },
-      { name = "field-runtime", roots = runtime },
-      { name = "first-play", roots = firstPlay },
-    },
+    milestones = milestones,
     complete = complete,
   }
 end

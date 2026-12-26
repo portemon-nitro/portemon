@@ -7,6 +7,7 @@
 -- no love globals, the host graphics namespace arrives through resources.
 
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
+local MenuPainter = require("libs.hgss.src.ui.MenuPainter")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local PokegearAtlas = require("libs.hgss.src.presentation.PokegearAtlas")
 local PokegearConfigureRenderer = require("libs.hgss.src.presentation.PokegearConfigureRenderer")
@@ -212,85 +213,81 @@ local function drawStrip(graphics, images, content, view)
 end
 
 -- Draws one admitted radio paint layer from the shared menu surface plan
--- using the borrowed prepared image map: supplied planes paint through
--- the existing pooled-lease adapter, text through the shared field text
--- renderer, and fills through the host graphics primitive. Ops stay
--- read-only and no resource is requested or allocated.
+-- through the shared MenuPainter dispatch: supplied planes paint through
+-- the existing pooled-lease adapter, fills through the painter's host
+-- primitive, and text through the field text renderer in the palette
+-- bank its role resolves to (the source windows all print in colors
+-- (1,2,0) of their bank). Ops stay read-only and no resource is
+-- requested or allocated.
 ---@param graphics love.graphics
 ---@param images table<string, unknown>
 ---@param textRenderer table<string, unknown>?
+---@param palettes table<string, table<integer, table<string, number>>>? role to sixteen-color bank
 ---@param surface MenuSurface.Plan
 ---@param layer string
-local function drawRadioLayer(graphics, images, textRenderer, surface, layer)
-  local function clipped(op, draw)
-    if op.clip ~= nil then
-      LogicalSurface.clip(graphics, op.clip, draw)
-    else
-      draw()
-    end
-  end
-  local function drawImage(op)
-    local visual = assert(op.visual, "radio image operations carry their prepared visual")
+local function drawRadioLayer(graphics, images, textRenderer, palettes, surface, layer)
+  local function drawImage(visual, anchor)
     local lease = images[visual.image]
     assert(lease ~= nil, "the radio render needs its prepared image " .. tostring(visual.image))
-    local anchor = assert(op.anchor, "radio image operations carry their anchor")
     graphics.setColor(1, 1, 1, 1)
     lease:draw(graphics, anchor.x + visual.offsetX, anchor.y + visual.offsetY)
   end
-  local function drawFill(op)
-    local rect = assert(op.rect, "radio fill operations carry their rectangle")
-    local color = assert(op.color, "radio fill operations carry their color")
-    graphics.setColor(color.r, color.g, color.b, color.a)
-    graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
-  end
-  local function drawText(op)
+  local function drawText(value, role, placement)
+    assert(type(value) == "string", "radio text values are readable strings")
     if textRenderer == nil then
       return
     end
-    local value = op.value
-    assert(type(value) == "string", "radio text values are readable strings")
-    local placement = assert(op.placement, "radio text operations carry their placement")
-    local x, y
+    local measured = 0
+    if type(textRenderer.textWidth) == "function" then
+      measured = textRenderer:textWidth(value)
+    end
+    local snap = placement.alignment == "center" and math.floor or nil
+    local x = MenuSurface.alignedTextX(placement, measured, snap)
+    local y
     if placement.mode == "box" then
       local box = assert(placement.box, "box text placement carries its box")
-      x = box.x + box.textX
       y = box.y + box.textY
     else
-      local at = assert(placement.at, "point text placement carries its anchor")
-      x = at.x
-      y = at.y
+      y = assert(placement.at, "point text placement carries its anchor").y
     end
-    if placement.alignment == "center" or placement.alignment == "right" then
-      if type(textRenderer.textWidth) == "function" then
-        local measured = textRenderer:textWidth(value)
-        x = MenuSurface.alignedTextX(placement, measured, math.floor)
-      end
-    end
-    if type(textRenderer.drawText) == "function" then
+    local bank = palettes ~= nil and palettes[role] or nil
+    if bank ~= nil and type(textRenderer.drawTextWithPalette) == "function" then
+      local background = assert(bank[1], "the radio text palette carries its background color")
+      textRenderer:drawTextWithPalette(value, x, y, {
+        foreground = assert(bank[2], "the radio text palette carries its foreground color"),
+        shadow = assert(bank[3], "the radio text palette carries its shadow color"),
+        background = { r = background.r, g = background.g, b = background.b, a = 0 },
+      })
+    elseif type(textRenderer.drawText) == "function" then
       graphics.setColor(1, 1, 1, 1)
       textRenderer:drawText(value, x, y)
     end
   end
-  local function drawImageOp(op)
-    clipped(op, function()
-      drawImage(op)
-    end)
+  local function drawClip(rect, draw)
+    LogicalSurface.clip(graphics, rect, draw)
   end
-  local function drawFillOp(op)
-    clipped(op, function()
-      drawFill(op)
-    end)
+  local painter = MenuPainter.new(graphics, {
+    image = drawImage,
+    text = drawText,
+    clip = drawClip,
+  })
+  -- Per-layer emit keeps the two panes separate; the painter's clip
+  -- adapter scopes every clipped op exactly as MenuSurface.draw does.
+  local sink = {}
+  for _, kind in ipairs({ "image", "fill", "text" }) do
+    local fn = assert(painter[kind], "the radio painter carries its " .. kind .. " operation")
+    local function drawClipped(op)
+      if op.clip ~= nil then
+        local function drawOp()
+          fn(op)
+        end
+        painter.clip(op.clip, drawOp)
+      else
+        fn(op)
+      end
+    end
+    sink[kind] = drawClipped
   end
-  local function drawTextOp(op)
-    clipped(op, function()
-      drawText(op)
-    end)
-  end
-  local sink = {
-    image = drawImageOp,
-    fill = drawFillOp,
-    text = drawTextOp,
-  }
   MenuSurface.emitTrusted(surface, layer, sink)
   graphics.setColor(1, 1, 1, 1)
 end
@@ -314,14 +311,29 @@ local function drawChild(graphics, images, text, nameText, content, view)
       text,
       content,
       child.view --[[@as table<string, unknown>]],
-      view.unlockedSkins --[[@as table<integer, integer>]],
+      child.view.unlockedSkins --[[@as table<integer, integer>]],
       view
     )
     return
   end
   if tab == "radio" then
     local surface = assert(content.menuSurface, "the radio render needs its admitted menu surface")
-    drawRadioLayer(graphics, images, text, surface --[[@as MenuSurface.Plan]], "radioControls")
+    -- The radio planes are transparent across the globe interior and
+    -- margins; retail shows the MAIN backdrop there, whose entry 0 is
+    -- the radio palette's black first color (Radio_LoadPalettes loads
+    -- it at MAIN_BG entry 0). Painting it explicitly keeps the globe
+    -- interior black instead of the host window clear color.
+    graphics.setColor(0, 0, 0, 1)
+    graphics.rectangle("fill", 0, 0, 256, 192)
+    graphics.setColor(1, 1, 1, 1)
+    drawRadioLayer(
+      graphics,
+      images,
+      text,
+      content.radioTextPalettes --[[@as table<string, table<integer, table<string, number>>>?]],
+      surface --[[@as MenuSurface.Plan]],
+      "radioControls"
+    )
     return
   end
   local presentation = child ~= nil and type(child) == "table" and child.presentation or nil
@@ -338,6 +350,34 @@ local function drawChild(graphics, images, text, nameText, content, view)
     )
     return
   end
+end
+
+-- The radio app-switch slide (Radio_BeginScriptWindowSlide): during
+-- a card switch to or from the radio, the sub-screen layers travel
+-- 80px inside the y112..192 window band over the switch fade, the
+-- arriving card rising from below and the departing radio sinking
+-- away. The shell switch fade runs six ticks, so the slide follows
+-- its update count. Returns the signed band offset and whether the
+-- departing radio layer is the one sliding.
+---@param view table<string, unknown>
+---@return integer? dy, boolean depart
+local function radioSlide(view)
+  local transition = view.transition
+  if type(transition) ~= "table" or transition.kind ~= "switch" then
+    return nil, false
+  end
+  local updates = transition.updates
+  if type(updates) ~= "number" then
+    return nil, false
+  end
+  local steps = math.min(updates, 6)
+  if transition.toTab == "radio" then
+    return -80 + math.floor(80 * steps / 6), false
+  end
+  if transition.fromTab == "radio" then
+    return math.floor(80 * steps / 6), true
+  end
+  return nil, false
 end
 
 -- Draws the published plan with borrowed collaborators: information carries
@@ -370,12 +410,50 @@ function PokegearRenderer.draw(resources, view, plan)
     LogicalSurface.draw(graphics, placement --[[@as LayoutGeometry.Placement]], function()
       drawPrepared(graphics, images --[[@as table<string, unknown>]], content.shellInformation, "shell information")
       local child = view.child
-      if view.tab == "radio" then
+      local slideDy, slideDepart = radioSlide(view)
+      if slideDy ~= nil then
+        -- Inside the slide window band the sub layers (shell
+        -- information, radio upper, host/script windows) travel by
+        -- the slide offset; above the band the shell information
+        -- stays put, and the clock sprites never slide.
+        LogicalSurface.pushClip(graphics, 0, 112, 256, 80)
+        graphics.translate(0, slideDy)
+        drawPrepared(graphics, images --[[@as table<string, unknown>]], content.shellInformation, "shell information")
+        if slideDepart then
+          local previousPlan = view.previousPlan
+          if type(previousPlan) == "table" and type(previousPlan.content) == "table" then
+            local previousContent = previousPlan.content --[[@as table<string, unknown>]]
+            local surface = previousContent.menuSurface
+            if type(surface) == "table" then
+              drawRadioLayer(
+                graphics,
+                images --[[@as table<string, unknown>]],
+                text,
+                previousContent.radioTextPalettes --[[@as table<string, table<integer, table<string, number>>>?]],
+                surface --[[@as MenuSurface.Plan]],
+                "radioInformation"
+              )
+            end
+          end
+        elseif view.tab == "radio" then
+          local surface = assert(content.menuSurface, "the radio render needs its admitted menu surface")
+          drawRadioLayer(
+            graphics,
+            images --[[@as table<string, unknown>]],
+            text,
+            content.radioTextPalettes --[[@as table<string, table<integer, table<string, number>>>?]],
+            surface --[[@as MenuSurface.Plan]],
+            "radioInformation"
+          )
+        end
+        graphics.pop()
+      elseif view.tab == "radio" then
         local surface = assert(content.menuSurface, "the radio render needs its admitted menu surface")
         drawRadioLayer(
           graphics,
           images --[[@as table<string, unknown>]],
           text,
+          content.radioTextPalettes --[[@as table<string, table<integer, table<string, number>>>?]],
           surface --[[@as MenuSurface.Plan]],
           "radioInformation"
         )

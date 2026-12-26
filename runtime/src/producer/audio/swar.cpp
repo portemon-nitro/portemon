@@ -1,4 +1,4 @@
-// Bounded SWAR member and PCM16LE decoding, following the current Lua Swar/Swav owners.
+// Bounded SWAR member and PCM16LE decoding for SWAV members.
 #include "runtime/src/producer/audio/swar.hpp"
 
 #include <algorithm>
@@ -64,7 +64,7 @@ Result<SwarSample> decode_swar_sample(std::span<const std::byte> bytes, std::uin
     if (!read_u32(bytes, 0x38U, count) || count > (bytes.size() - 0x3cU) / 4U)
         return invalid("SWAR member offset table is out of bounds");
     if (member_id >= count)
-        return invalid("SWAR member ID is outside the archive");
+        return invalid("SWAR member ID " + std::to_string(member_id) + " is outside the archive");
 
     std::uint32_t offset32 = 0;
     if (!read_u32(bytes, 0x3cU + static_cast<std::size_t>(member_id) * 4U, offset32))
@@ -85,13 +85,12 @@ Result<SwarSample> decode_swar_sample(std::span<const std::byte> bytes, std::uin
     const auto member = bytes.subspan(offset, next - offset);
     std::uint8_t format = 0;
     std::uint8_t loop_flag = 0;
-    std::uint16_t sample_rate = 0;
     std::uint16_t timer = 0;
     std::uint16_t loop_offset = 0;
     std::uint32_t length = 0;
     if (!read_u8(member, 0U, format) || !read_u8(member, 1U, loop_flag) ||
-        !read_u16(member, 2U, sample_rate) || !read_u16(member, 4U, timer) ||
-        !read_u16(member, 6U, loop_offset) || !read_u32(member, 8U, length))
+        !read_u16(member, 4U, timer) || !read_u16(member, 6U, loop_offset) ||
+        !read_u32(member, 8U, length))
         return invalid("SWAV member parameter header is truncated");
     if (format > 2U)
         return invalid("SWAV sample format is unsupported");
@@ -124,7 +123,7 @@ Result<SwarSample> decode_swar_sample(std::span<const std::byte> bytes, std::uin
     if (loop_begin >= frames)
         return invalid("SWAV loop window is outside the sample");
 
-    SwarSample result{sample_rate, timer, frames, loop_enabled, loop_begin, frames, {}};
+    SwarSample result{timer, frames, loop_enabled, loop_begin, frames, {}};
     result.pcm16le.reserve(static_cast<std::size_t>(frames) * 2U);
     if (format == 0U) {
         for (std::size_t index = 0; index < frames; ++index) {

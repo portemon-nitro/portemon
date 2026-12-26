@@ -423,7 +423,8 @@ bool valid_g2d_tiles_configuration(const G2dTilesOperation& configuration) {
                valid_rom_file_path(configuration.output.path) && regions_valid &&
                shadow.texture_width > 0U && shadow.texture_width <= 1024U &&
                shadow.texture_height > 0U && shadow.texture_height <= 1024U &&
-               shadow.texture_row_bytes * 2U == shadow.texture_width &&
+               shadow.texture_width % 2U == 0U &&
+               shadow.texture_row_bytes == shadow.texture_width / 2U &&
                shadow.source_row_bytes > 0U && shadow.source_row_bytes <= 4096U &&
                shadow.source_rows > 0U && shadow.source_rows <= 1024U &&
                shadow.copied_row_bytes > 0U && shadow.copied_row_bytes <= shadow.source_row_bytes &&

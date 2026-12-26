@@ -226,7 +226,7 @@ local function profile(runtime, sha1, map, includeScripts)
       }, {}, "normal"),
       family("field-cell", "hgss.field_cell", cellSources, { mapCatalog = { mapRecord } }, cellOutputs),
       family("map", "hgss.map", {
-        areaData = source("area_data.narc"), lightProfile = source("data/area01light.txt"),
+        areaData = source("area_data.narc"),
       }, { mapCatalog = { mapRecord }, fogPresets = fogPresets() }, {
         mapDirectory = { kind = "id", directory = "data/generated/maps/", suffix = "", minDigits = 4 },
       }),
@@ -753,7 +753,7 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
   for _, candidate in ipairs(profileData.families) do
     if candidate.name == "map" then mapFamily = candidate end
   end
-  Assert.keySet(assert(mapFamily).sources, "areaData,lightProfile",
+  Assert.keySet(assert(mapFamily).sources, "areaData",
     "map receives only its own source reads")
   local transferred = admitSource(producer, romBytes, sha1, meta)
   session:offerSource(transferred)

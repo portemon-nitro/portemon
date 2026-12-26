@@ -7,6 +7,7 @@
 local Assert = require("tests.support.Assert")
 local RadioAudioFixture = require("tests.support.RadioAudioFixture")
 local Music = require("game.hgss.src.pokegear.radio.Music")
+local Episodes = require("game.hgss.src.pokegear.radio.Episodes")
 local Special = require("game.hgss.src.pokegear.radio.Special")
 
 local T = {}
@@ -99,12 +100,12 @@ function T.shared_canonical_references_require_identical_effect_and_capability()
   )
 
   local conflictingCapability = RadioAudioFixture.binding()
-  conflictingCapability[Music.JINGLE_SEQUENCE] = conflictingCapability[Special.UNOWN_SEQUENCE]
+  conflictingCapability[Episodes.JINGLE_SEQUENCE] = conflictingCapability[Special.UNOWN_SEQUENCE]
   local capabilityErr = Assert.throws(function()
     RadioAudioBindings.new(conflictingCapability)
   end, "roles with different finite/continuing capability must not share a canonical sequence")
   Assert.isTrue(
-    tostring(capabilityErr):find(Music.JINGLE_SEQUENCE, 1, true) ~= nil
+    tostring(capabilityErr):find(Episodes.JINGLE_SEQUENCE, 1, true) ~= nil
       and tostring(capabilityErr):find(Special.UNOWN_SEQUENCE, 1, true) ~= nil,
     "the capability conflict names both roles: " .. tostring(capabilityErr)
   )

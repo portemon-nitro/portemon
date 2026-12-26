@@ -313,7 +313,10 @@ std::optional<g2d::PaletteRemap> make_palette_remap(const std::vector<PaletteBan
     for (const PaletteBankCopy& copy : copies)
         storage.push_back(
             g2d::PaletteBankCopy{copy.dest_bank, copy.source_bank, copy.from_alternate});
-    return g2d::PaletteRemap{storage, alternate, {}};
+    g2d::PaletteRemap remap{};
+    remap.copies = storage;
+    remap.alternate.assign(alternate.begin(), alternate.end());
+    return remap;
 }
 Result<RasterRenderedImage>
 render_raster_layer(const RasterLayer& layer, const std::vector<DependencyArtifact>& dependencies,

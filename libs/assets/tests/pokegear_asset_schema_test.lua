@@ -12,6 +12,20 @@ local function visualRef(path)
   return { image = path, width = 64, height = 64, anchorX = 0, anchorY = 0 }
 end
 
+-- Per-skin radio text palette banks (title and window, sixteen colors
+-- each): the schema requires them on every validating manifest.
+local function radioTextPalette()
+  local bank = {}
+  for index = 1, 16 do
+    bank[index] = { r = index, g = index, b = index }
+  end
+  local palettes = {}
+  for skin = 0, 5 do
+    palettes[skin] = { title = bank, window = bank }
+  end
+  return palettes
+end
+
 -- The required phone call-dim roles beside the panel stub: the schema
 -- under test rejects any manifest without them.
 local function phoneDimSection()
@@ -56,14 +70,94 @@ end
 
 local function customManifest()
   return {
-    schema = "g4-pokegear-assets-v8",
+    schema = "g4-pokegear-assets-v9",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
+    configure = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/configure-foreground-skin-0.g4im") },
+      patch = { [0] = visualRef("assets/generated/pokegear/configure-patch-skin-0.g4im") },
+      sprites = {
+        configure = {
+          [1] = {
+            frames = {
+              {
+                image = "assets/generated/pokegear/configure-sprite-1-1.g4im",
+                width = 16,
+                height = 16,
+                anchorX = -8,
+                anchorY = -8,
+                duration = 1,
+              },
+            },
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+          },
+        },
+      },
+    },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
+    map = {
+      foreground = { [0] = visualRef("assets/generated/pokegear/map-foreground-skin-0.g4im") },
+      world = { [0] = visualRef("assets/generated/pokegear/map-world-skin-0.g4im") },
+      markingPanel = { [0] = visualRef("assets/generated/pokegear/map-marking-panel-skin-0.g4im") },
+      markingBackdrop = { [0] = visualRef("assets/generated/pokegear/map-marking-backdrop-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/map-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/map-previews-skin-0.g4im") },
+      sprites = {
+        markers = {
+          [1] = {
+            frames = {
+              {
+                image = "assets/generated/pokegear/map-sprite-markers-1-1.g4im",
+                width = 16,
+                height = 16,
+                anchorX = -8,
+                anchorY = -8,
+                duration = 1,
+              },
+            },
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+          },
+        },
+      },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+      wordPalette = { { r = 0, g = 0, b = 0 } },
+    },
+    fly = {
+      world = { [0] = visualRef("assets/generated/pokegear/fly-world-skin-0.g4im") },
+      foreground = { [0] = visualRef("assets/generated/pokegear/fly-foreground-skin-0.g4im") },
+      top = { [0] = visualRef("assets/generated/pokegear/fly-top-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/fly-upper-skin-0.g4im") },
+      previews = { [0] = visualRef("assets/generated/pokegear/fly-previews-skin-0.g4im") },
+      menuTiles = { [0] = visualRef("assets/generated/pokegear/fly-menu-tiles-skin-0.g4im") },
+      menuPalette = { { r = 0, g = 0, b = 0 } },
+      textPalette = { [0] = { { r = 0, g = 0, b = 0 } } },
+    },
+    radio = {
+      main = { [0] = visualRef("assets/generated/pokegear/radio-main-skin-0.g4im") },
+      second = { [0] = visualRef("assets/generated/pokegear/radio-second-skin-0.g4im") },
+      upper = { [0] = visualRef("assets/generated/pokegear/radio-upper-skin-0.g4im") },
+      sprites = {
+        radio = {
+          [1] = {
+            frames = {
+              {
+                image = "assets/generated/pokegear/radio-sprite-radio-1-1.g4im",
+                width = 16,
+                height = 16,
+                anchorX = -8,
+                anchorY = -8,
+                duration = 1,
+              },
+            },
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+          },
+        },
+      },
+      textPalette = radioTextPalette(),
+    },
     catalog = {
       contacts = {
         { key = "custom.elm", sortWeight = 10 },
@@ -85,6 +179,7 @@ local function customManifest()
       radioAudio = {},
       outbreakMaps = {},
       outbreakOrder = {},
+      talkMaps = {},
       regionMap = PokegearRegionMapFixture.build(),
     },
     text = {},
@@ -96,7 +191,7 @@ function T.valid_custom_records_validate_without_source_identities()
   local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
   local record, err = PokegearAssetSchema.validate(customManifest())
   Assert.notNil(record, "valid custom records must validate: " .. tostring(err and err.message or err))
-  Assert.equal(record.schema, "g4-pokegear-assets-v8", "validation preserves the schema identity")
+  Assert.equal(record.schema, "g4-pokegear-assets-v9", "validation preserves the schema identity")
 end
 
 function T.phone_dim_roles_are_required()
@@ -109,6 +204,36 @@ function T.phone_dim_roles_are_required()
   local manifest = customManifest()
   manifest.phone.listPaletteDim[0] = nil
   Assert.isNil(PokegearAssetSchema.validate(manifest), "a manifest missing a dim skin must not validate")
+end
+
+function T.runtime_draw_roles_are_required_per_section()
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local required = {
+    map = {
+      "foreground",
+      "world",
+      "markingPanel",
+      "markingBackdrop",
+      "upper",
+      "previews",
+      "sprites",
+      "textPalette",
+      "wordPalette",
+    },
+    fly = { "world", "foreground", "top", "upper", "previews", "menuTiles", "menuPalette", "textPalette" },
+    configure = { "foreground", "patch", "sprites" },
+    radio = { "main", "second", "upper", "sprites", "textPalette" },
+  }
+  for section, roles in pairs(required) do
+    for _, role in ipairs(roles) do
+      local manifest = customManifest()
+      manifest[section][role] = nil
+      Assert.isNil(
+        PokegearAssetSchema.validate(manifest),
+        "a manifest without " .. section .. "." .. role .. " must not validate"
+      )
+    end
+  end
 end
 
 function T.region_map_is_required_and_strict()

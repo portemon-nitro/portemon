@@ -546,6 +546,14 @@ Schema.OPERATIONS = {
       card = { type = "enum:pokegear_card", required = true },
     },
   },
+  -- Companion map unlock tier: commits the saved mapUnlockLevel in the
+  -- same tick. Source tiers are 0..2; levels at or above three are
+  -- ignored like the source setter.
+  pokegear_set_map_unlock_level = {
+    fields = {
+      level = { type = "integer", required = true },
+    },
+  },
   -- Companion trigger switch: sets or clears one durable phone trigger
   -- in the same tick. The trigger names a source trigger slot; active
   -- commits the pending call, inactive clears it. A set may hurry the
@@ -927,9 +935,10 @@ Schema.OPERATIONS = {
       messageSource = { type = "serializable", required = true },
       initialCursor = { type = "integer", required = true },
       cancellable = { type = "boolean", required = true },
-      -- The source B-cancel result as the engine stores it: the unsigned
-      -- halfword behind the source -2 sentinel; consumed only when the
-      -- menu actually cancels.
+      -- The multichoice family's source B-cancel result: the unsigned
+      -- halfword behind the source -2 sentinel, consumed only when the
+      -- menu actually cancels. The list family carries no value here;
+      -- B selects its last row and the menu host resolves that row's value.
       cancelValue = { type = "scalar_or_value" },
       result = { type = "value", required = true },
     },
@@ -1032,6 +1041,12 @@ Schema.OPERATIONS = {
     },
   },
   get_player_facing = { fields = { result = { type = "value", required = true } } },
+  get_object_facing = {
+    fields = {
+      actor = { type = "actor", required = true },
+      result = { type = "value", required = true },
+    },
+  },
   apply_movement = {
     fields = {
       actor = { type = "actor", required = true },
@@ -1201,6 +1216,19 @@ Schema.OPERATIONS = {
   battle_points_check = {
     fields = {
       amount = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  -- The Battle Tower record milestone (ScrCmd_BattleTowerGetRecordMilestone /
+  -- ScrCmd_BattleTowerClaimRecordMilestone): each writes its tier answer to
+  -- one result variable; claiming records the tier on the frontier owner.
+  battle_tower_milestone_read = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  battle_tower_milestone_claim = {
+    fields = {
       result = { type = "writable_value", required = true },
     },
   },
@@ -3259,6 +3287,11 @@ Schema.CONSTRUCTORS = {
         notes = "spec={card}; card is phone, map, or radio. Phone clears the optional bits; map and radio set theirs.",
       },
       {
+        signature = "S.pokegearSetMapUnlockLevel(spec)",
+        canonical = "op=pokegear_set_map_unlock_level",
+        notes = "spec={level}; level is the source map unlock tier 0..2. Levels at or above three are ignored like the source setter.",
+      },
+      {
         signature = "S.pokegearSetTrigger(spec)",
         canonical = "op=pokegear_set_trigger",
         notes = "spec={trigger,active,ringSoon?}; trigger names a source slot, active switches it, ringSoon hurries the call like the source. Clearing never replays.",
@@ -3471,6 +3504,11 @@ Schema.CONSTRUCTORS = {
         notes = "spec={actor,x,z} result refs.",
       },
       { signature = "S.getPlayerFacing(spec)", canonical = "op=get_player_facing", notes = "spec={result}." },
+      {
+        signature = "S.getObjectFacing(spec)",
+        canonical = "op=get_object_facing",
+        notes = "spec={actor,result} result ref.",
+      },
     },
   },
   {

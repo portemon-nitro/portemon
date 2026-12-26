@@ -506,6 +506,11 @@ void host_bridge_tests() {
         }
     }
 
+    // The traversal target exists (in the save root, one level above
+    // the test root), so only the confinement guard can refuse it;
+    // assert the specific invalid-input code, not just failure.
+    const auto outside_path = root.parent_path() / "outside.bin";
+    PORTEMON_CHECK(write_text(outside_path, "outside"));
     const auto traversal_token = host->next_token();
     auto traversal_token_submitted = host->submit(
         traversal_token, producer::ReadOwned{producer::SessionEpoch{4}, "../outside.bin"});
@@ -515,7 +520,31 @@ void host_bridge_tests() {
     PORTEMON_CHECK(traversal.has_value());
     if (const auto* typed = require_completion<producer::ReadOwnedCompletion>(traversal)) {
         PORTEMON_CHECK(!typed->result);
+        if (!typed->result)
+            PORTEMON_CHECK(typed->result.error().code == ErrorCode::invalid_input);
     }
+    std::filesystem::remove(outside_path, file_error);
+
+    // A missing owned file is distinct from an unreadable one: not
+    // found, so the session can treat it as "no snapshot yet".
+    const auto missing_token = host->next_token();
+    auto missing_token_submitted =
+        host->submit(missing_token, producer::ReadOwned{producer::SessionEpoch{4},
+                                                        "runtime-host-tests/missing.bin"});
+    PORTEMON_CHECK(missing_token_submitted);
+    auto missing = missing_token_submitted ? completions.wait(*host, missing_token) : std::nullopt;
+    PORTEMON_CHECK(missing.has_value());
+    if (const auto* typed = require_completion<producer::ReadOwnedCompletion>(missing)) {
+        PORTEMON_CHECK(!typed->result);
+        if (!typed->result)
+            PORTEMON_CHECK(typed->result.error().code == ErrorCode::not_found);
+    }
+
+    // Cancelling a token that was never submitted (nor queued or
+    // active) is ignored: the token can still be submitted below
+    // (after probe.bin exists) and run to success.
+    const auto late_cancel_token = host->next_token();
+    host->cancel(late_cancel_token);
 
 #if !defined(_WIN32)
     const auto outside = root / "outside.bin";
@@ -540,6 +569,16 @@ void host_bridge_tests() {
 
     const auto probe = root / "probe.bin";
     PORTEMON_CHECK(write_text(probe, "probe"));
+    auto late_cancel_submitted =
+        host->submit(late_cancel_token, producer::ReadOwned{producer::SessionEpoch{4},
+                                                            "runtime-host-tests/probe.bin"});
+    PORTEMON_CHECK(late_cancel_submitted);
+    auto late_cancel =
+        late_cancel_submitted ? completions.wait(*host, late_cancel_token) : std::nullopt;
+    PORTEMON_CHECK(late_cancel.has_value());
+    if (const auto* typed = require_completion<producer::ReadOwnedCompletion>(late_cancel)) {
+        PORTEMON_CHECK(typed->result);
+    }
     auto stream_data = buffer_from(std::string(512U * 1024U, 'w'));
     auto signal = std::make_shared<StreamSignal>();
     signal->hold_second_chunk();
@@ -668,6 +707,9 @@ void host_bridge_tests() {
         PORTEMON_CHECK(typed->result);
     }
     permit.revoke();
+    // The stage file exists, so only the revoked permit can refuse
+    // the rotation; the cancelled code proves which guard fired.
+    PORTEMON_CHECK(write_text(root / "missing.stage", "staged"));
     const auto rejected_token = host->next_token();
     auto rejected_token_submitted = host->submit(
         rejected_token,
@@ -680,6 +722,8 @@ void host_bridge_tests() {
     PORTEMON_CHECK(rejected.has_value());
     if (const auto* typed = require_completion<producer::RotateOwnedCompletion>(rejected)) {
         PORTEMON_CHECK(!typed->result);
+        if (!typed->result)
+            PORTEMON_CHECK(typed->result.error().code == ErrorCode::cancelled);
     }
 
     auto close_signal = std::make_shared<StreamSignal>();

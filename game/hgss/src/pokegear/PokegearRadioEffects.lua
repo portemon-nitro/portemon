@@ -19,6 +19,7 @@ local EFFECTS = {
   [Music.SINNOH_SEQUENCE] = "sinnoh",
   ["radio.music.card.21"] = "march",
   ["radio.music.card.22"] = "lullaby",
+  ["radio.music.card.23"] = "pokeflute",
   [Special.FLUTE_SEQUENCE] = "pokeflute",
   [Special.UNOWN_SEQUENCE] = "unown",
 }

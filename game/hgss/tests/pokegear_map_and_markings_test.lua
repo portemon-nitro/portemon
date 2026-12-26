@@ -192,9 +192,8 @@ function T.tests.marking_mode_runs_its_timeline_and_edits_persist_exactly_once()
   Assert.equal(view(box.controller).bottomSlide, 0, "the slide ends fully shown")
   Assert.isTrue(box.controller:status().stripHidden, "marking mode hides the tab strip")
   Assert.equal(box.state:revision(), revision, "entering markings commits nothing")
-  -- A first key press after touching only reveals the cursor; keys then walk
-  -- the graph: A on the empty icon slot opens the pool, A again places icon 1.
-  box.controller:updateFixed({ { type = "navigate", direction = "right" } })
+  -- Keys walk the graph immediately (buttons entry): A on the empty
+  -- icon slot opens the pool, A again places icon 1.
   box.controller:updateFixed({ { type = "confirm" } })
   box.controller:updateFixed({ { type = "confirm" } })
   local marking = box.state:capture().markings.MAP_A
@@ -258,8 +257,7 @@ function T.tests.a_word_edit_round_trips_through_the_typed_request()
       break
     end
   end
-  -- Reveal the cursor, move to word slot one, and ask for a word.
-  box.controller:updateFixed({ { type = "navigate", direction = "right" } })
+  -- Move to word slot one and ask for a word.
   box.controller:updateFixed({ { type = "navigate", direction = "right" } })
   box.controller:updateFixed({ { type = "confirm" } })
   local request = box.controller:takeWordRequest()
@@ -289,7 +287,6 @@ end
 local function openWordSlot(box)
   box.controller:updateFixed({ { type = "confirm" } })
   settle(box.controller)
-  box.controller:updateFixed({ { type = "navigate", direction = "right" } })
   box.controller:updateFixed({ { type = "navigate", direction = "right" } })
   box.controller:updateFixed({ { type = "confirm" } })
 end
@@ -380,7 +377,9 @@ function T.tests.arriving_from_another_card_slides_the_panel_in()
   Assert.equal(view(box.controller).topSlide, 128, "the panel starts below the screen")
   tick(box.controller, 4)
   Assert.equal(view(box.controller).topSlide, 0, "four ticks bring it fully in")
-  Assert.isFalse(box.controller:status().busy, "the arrival transition ends")
+  Assert.isTrue(box.controller:status().busy, "the nine-tick arrival fade still runs")
+  tick(box.controller, 5)
+  Assert.isFalse(box.controller:status().busy, "the arrival transition ends with its fade")
 end
 
 function T.tests.map_card_plays_its_source_tones()
@@ -414,12 +413,8 @@ function T.tests.map_card_plays_its_source_tones()
   -- B leaves the editor with the cancel tone; the exit transition answers
   -- with the Y-button tone on its first tick, and the return settles
   -- silently afterwards.
-  -- The editor opens in touch mode, so the first key only reveals the cursor.
   box.controller:updateFixed({ { type = "cancel" } })
-  Assert.equal(view(box.controller).mode, "marking", "the first key only reveals the cursor")
-  local revealed = #effects
-  box.controller:updateFixed({ { type = "cancel" } })
-  Assert.equal(#effects, revealed + 1, "leaving markings answers exactly once")
+  Assert.equal(#effects, 5, "leaving markings answers exactly once")
   Assert.equal(effects[#effects], "SEQ_SE_GS_GEARCANCEL", "leaving markings plays the cancel tone")
   box.controller:updateFixed({})
   settle(box.controller)
@@ -441,19 +436,20 @@ function T.tests.marking_edits_play_their_source_tones()
     effect = play,
   })
   mode:updateFixed({ { type = "navigate", direction = "down" } })
-  Assert.equal(#effects, 0, "revealing the key cursor plays nothing")
+  Assert.equal(#effects, 1, "revealing the key cursor answers exactly once")
+  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARCURSOR", "revealing the key cursor plays the cursor tone")
   mode:updateFixed({ { type = "navigate", direction = "down" } })
   Assert.equal(effects[#effects], "SEQ_SE_GS_GEARCURSOR", "key motion plays the cursor tone")
   mode:updateFixed({ { type = "confirm" } })
-  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARSEALGRAB", "grabbing the seal pool plays the grab tone")
+  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARDECIDE", "grabbing the seal pool plays the decide tone")
   mode:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(effects[#effects], "SEQ_SE_GS_GEARCURSOR", "pool motion plays the cursor tone")
   mode:updateFixed({ { type = "confirm" } })
-  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARSEALHAMERU", "stamping the seal plays the stamp tone")
+  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARDECIDE", "stamping the seal plays the decide tone")
   mode:updateFixed({ { type = "cancel" } })
   Assert.equal(effects[#effects], "SEQ_SE_GS_GEARCANCEL", "cancelling the pool plays the cancel tone")
   mode:updateFixed({ { type = "confirm" } })
-  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARSEALGRAB", "grabbing a set seal plays the grab tone")
+  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARDECIDE", "grabbing a set seal plays the decide tone")
   mode:updateFixed({ { type = "confirm" } })
   Assert.equal(effects[#effects], "SEQ_SE_GS_GEARGOMIBAKO", "trashing the seal plays the trash tone")
   local before = #effects
@@ -512,9 +508,8 @@ function T.tests.requesting_a_word_plays_the_decide_tone()
   Assert.equal(effects[#effects], "SEQ_SE_GS_GEARDECIDE", "opening markings plays the decide tone")
   settle(box.controller)
   Assert.equal(view(box.controller).mode, "marking", "the entrance settles in marking mode")
-  -- The editor opens in touch mode: reveal, step to the first word slot,
-  -- and confirm the empty slot.
-  box.controller:updateFixed({ { type = "navigate", direction = "down" } })
+  -- The editor opens on buttons: step to the first word slot and
+  -- confirm the empty slot.
   box.controller:updateFixed({ { type = "navigate", direction = "right" } })
   local before = #effects
   box.controller:updateFixed({ { type = "confirm" } })

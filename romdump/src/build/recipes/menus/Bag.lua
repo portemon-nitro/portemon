@@ -381,6 +381,8 @@ local function bagFamilies(version)
   spriteFamily("bag.sprite-quantity-increment-pressed", states.quantity.increment.pressed, "quantity-increment-pressed")
   spriteFamily("bag.sprite-quantity-decrement-normal", states.quantity.decrement.normal, "quantity-decrement-normal")
   spriteFamily("bag.sprite-quantity-decrement-pressed", states.quantity.decrement.pressed, "quantity-decrement-pressed")
+  spriteFamily("bag.sprite-page-arrow-previous", states.pageArrows.previous, "page-arrow-previous-frame-1")
+  spriteFamily("bag.sprite-page-arrow-next", states.pageArrows.next, "page-arrow-next-frame-1")
   local function clipFamily(name, selector, stem)
     add({
       name = name,
@@ -964,6 +966,18 @@ local function buildBagFinalize(results, romSha1)
         },
       },
       pageIndicator = geometry.pageIndicator,
+      pageArrows = {
+        previous = {
+          visual = spriteVisual("bag.sprite-page-arrow-previous", "page-arrow-previous-frame-1"),
+          center = geometry.pageArrows.previous.center,
+          hitRect = geometry.pageArrows.previous.hitRect,
+        },
+        next = {
+          visual = spriteVisual("bag.sprite-page-arrow-next", "page-arrow-next-frame-1"),
+          center = geometry.pageArrows.next.center,
+          hitRect = geometry.pageArrows.next.hitRect,
+        },
+      },
       cancel = geometry.cancel,
       text = text,
       sale = {
@@ -1134,7 +1148,24 @@ local function buildBagFinalize(results, romSha1)
   }
 end
 
+-- The leaf inventory the plan must request is exactly the families this
+-- recipe declares, so the two can never drift apart again.
+---@param version table<string, unknown> game version record
+---@return string[] declared leaf family names in declaration order
+local function bagLeafNames(version)
+  local names = {}
+  for _, family in ipairs(bagFamilies(version)) do
+    -- The emit.bundle root family "bag" finalizes these leaves; it is
+    -- not its own leaf (the plan prerequisites would self-reference).
+    if family.name ~= "bag" then
+      names[#names + 1] = family.name
+    end
+  end
+  return names
+end
+
 return {
   families = bagFamilies,
+  leafNames = bagLeafNames,
   buildBagFinalize = buildBagFinalize,
 }

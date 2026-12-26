@@ -86,6 +86,10 @@ end
 local function confirmFly(selector)
   selector:updateFixed({ { type = "confirm" } })
   selector:updateFixed({ { type = "confirm" } })
+  -- The chosen entry blinks for eight ticks before the choice returns.
+  for _ = 1, 8 do
+    selector:updateFixed({})
+  end
 end
 
 -- The real field-move runtime with a permissive eligibility stub and a
@@ -259,13 +263,8 @@ function T.tests.fly_selection_uses_the_source_row_identity_when_display_map_mat
   )
   local record, err = PokegearAssetSchema.validate(fixtureWithAlternateFlypointIdentity())
   Assert.notNil(record, "the alternate semantic identity remains a valid catalog: " .. tostring(err and err.message))
-  local selector = openSelector(
-    FlyMapController,
-    assert(record),
-    "fly-special-1",
-    secondContext(),
-    { "test.fly.frontier" }
-  )
+  local selector =
+    openSelector(FlyMapController, assert(record), "fly-special-1", secondContext(), { "test.fly.frontier" })
   confirmFly(selector)
   local destination = assert(selector:takeResult(), "a visited special flypoint resolves")
   Assert.equal(destination.flypointKey, "test.fly.frontier", "the source row key survives selector confirmation")
@@ -723,6 +722,14 @@ function T.tests.fly_task_routes_its_choice_through_the_companion_host()
   local confirmed =
     FieldMoveTask.poll(state, choiceTaskContext(runtime, host, { { type = "confirm" }, { type = "confirm" } }, 7))
   Assert.isFalse(confirmed.complete, "a confirmed choice continues into travel")
+  -- The chosen entry blinks for eight ticks before the host consumes it.
+  local settled = confirmed
+  for _ = 1, 12 do
+    settled = FieldMoveTask.poll(state, choiceTaskContext(runtime, host, {}, 7))
+    if not host:isActive() then
+      break
+    end
+  end
   Assert.isFalse(host:isActive(), "the consumed choice closes its selector exactly once")
   world.done = true
   local outcome = nil
@@ -875,7 +882,11 @@ function T.tests.taps_outside_the_fly_menu_keep_it_open()
   Assert.equal(selector:status().view.prompt, "Fly to Landmark 41?", "the open menu keeps naming the destination")
   selector:updateFixed({ { type = "navigate", direction = "down" } })
   selector:updateFixed({ { type = "confirm" } })
-  Assert.isNil(selector:status().view.menu, "Quit closes the menu")
+  Assert.notNil(selector:status().view.menu, "the chosen entry blinks before Quit returns")
+  for _ = 1, 8 do
+    selector:updateFixed({})
+  end
+  Assert.isNil(selector:status().view.menu, "Quit closes the menu after its blink")
   Assert.isNil(selector:takeResult(), "Quit settles no destination")
   Assert.equal(selector:status().view.prompt, "Choose your destination.", "quitting restores the neutral prompt")
   selector:dispose()
@@ -896,7 +907,7 @@ function T.tests.fly_card_plays_its_source_tones()
   local selector = openSelector(FlyMapController, record, "fly-op-sound", nil, nil, play)
   selector:updateFixed({ { type = "confirm" } })
   Assert.notNil(selector:status().view.menu, "A on a destination opens the menu")
-  Assert.equal(effects[#effects], "SEQ_SE_GS_GEARDECIDE", "opening the menu plays the decide tone")
+  Assert.equal(effects[#effects], "SEQ_SE_DP_SELECT", "opening the menu plays the select tone")
   selector:dispose()
   -- Each gate check runs on the tick right after the move starts: any
   -- further tick settles the two-tick tween, so each uses its own selector.
@@ -1176,10 +1187,7 @@ function T.tests.host_maps_host_pointer_taps_into_selector_space()
     },
   })
   Assert.isNil(host:result(second), "an information-pane tap settles nothing")
-  Assert.isNil(
-    host:status().view.menu,
-    "an information-pane tap opens no destination menu"
-  )
+  Assert.isNil(host:status().view.menu, "an information-pane tap opens no destination menu")
   host:close(second)
   host:dispose()
 end

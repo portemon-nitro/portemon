@@ -826,12 +826,14 @@ Result<Operation> decode_field_font(const InputValue& sources, const InputValue&
                    operation.atlas_glyphs_per_row) ||
         operation.atlas_glyphs_per_row == 0U || operation.atlas_glyphs_per_row > 0x1000U ||
         !input_u32(field(parameters.as_table(), "focusFrameWidth"), operation.focus_frame_width) ||
-        operation.focus_frame_width == 0U || operation.focus_frame_width % 8U != 0U ||
+        operation.focus_frame_width == 0U || operation.focus_frame_width > 4096U ||
+        operation.focus_frame_width % 8U != 0U ||
         !input_u32(field(parameters.as_table(), "focusFrameHeight"),
                    operation.focus_frame_height) ||
-        operation.focus_frame_height == 0U || operation.focus_frame_height % 8U != 0U ||
+        operation.focus_frame_height == 0U || operation.focus_frame_height > 4096U ||
+        operation.focus_frame_height % 8U != 0U ||
         !input_u32(field(parameters.as_table(), "focusFrameCount"), operation.focus_frame_count) ||
-        operation.focus_frame_count == 0U ||
+        operation.focus_frame_count == 0U || operation.focus_frame_count > 4096U ||
         !input_u32(field(parameters.as_table(), "colorVariantCount"),
                    operation.color_variant_count) ||
         operation.color_variant_count == 0U ||
@@ -931,8 +933,9 @@ Result<Operation> decode_message_bank(const InputValue& sources, const InputValu
             FieldMessageControlName{static_cast<std::uint16_t>(code), std::move(name_value)});
     }
     const InputValue* bank_binding = field(outputs.as_table(), "bank");
-    const InputValue* kind =
-        bank_binding == nullptr ? nullptr : field(bank_binding->as_table(), "kind");
+    const InputValue* kind = bank_binding == nullptr || !bank_binding->is_table()
+                                 ? nullptr
+                                 : field(bank_binding->as_table(), "kind");
     if (kind == nullptr || !kind->is_string())
         return Result<Operation>::failure(invalid("message-bank output binding is invalid"));
     if (kind->as_string() == "file") {

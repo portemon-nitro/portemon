@@ -165,7 +165,8 @@ std::vector<std::byte> build_index(const SnapshotCut& cut, const std::vector<Sto
         writer.varint(entry.blob.method);
         writer.varint(entry.blob.buffer->size());
         writer.varint(entry.blob.crc32);
-        writer.varint(checksum(entry.blob.buffer->bytes()));
+        writer.varint(entry.blob.packed_crc32_known ? entry.blob.packed_crc32
+                                                    : checksum(entry.blob.buffer->bytes()));
     }
     writer.varint(facts.size());
     for (std::size_t index = 0; index < facts.size(); ++index) {
@@ -408,6 +409,21 @@ Result<std::map<std::string, ZipMemberInfo>> read_zip_members(std::span<const st
 }
 } // namespace
 
+Result<std::shared_ptr<SnapshotCursor>>
+SnapshotCursor::create(SnapshotCut cut, std::shared_ptr<ByteAccounting> accounting) {
+    using ResultType = Result<std::shared_ptr<SnapshotCursor>>;
+    try {
+        return ResultType::success(std::make_shared<SnapshotCursor>(std::move(cut), accounting));
+    } catch (const std::bad_alloc&) {
+        allocation_fatal();
+    } catch (const std::exception& error) {
+        return ResultType::failure(Error{ErrorCode::overflow, error.what()});
+    } catch (...) {
+        return ResultType::failure(
+            Error{ErrorCode::overflow, "snapshot cursor preparation failed"});
+    }
+}
+
 SnapshotCursor::SnapshotCursor(SnapshotCut cut, std::shared_ptr<ByteAccounting> accounting)
     : cut_(std::move(cut)), accounting_(std::move(accounting)) {
     if (cut_.store_owner != nullptr) {
@@ -488,9 +504,9 @@ bool SnapshotCursor::charge_extra(std::size_t capacity) noexcept {
 
 bool SnapshotCursor::charge_stream_capacity() noexcept {
     std::size_t capacity = 0;
+    // results_ was already charged by its builder; counting it here
+    // again would overstate snapshot_extra while saving.
     return add_capacity(capacity, index_.capacity(), sizeof(std::byte)) &&
-           add_capacity(capacity, results_ != nullptr ? results_->capacity() : 0,
-                        sizeof(std::byte)) &&
            add_capacity(capacity, central_directory_.capacity(), sizeof(std::byte)) &&
            add_capacity(capacity, local_offsets_.capacity(), sizeof(std::uint32_t)) &&
            charge_extra(capacity);
@@ -724,11 +740,9 @@ Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
 
         GenerationStore::State state;
         state.revision = data.revision;
-        std::set<std::string> seen_paths;
+        // Duplicate paths are excluded by the strict-sorted check
+        // after this loop, which runs before the state is used.
         for (const IndexFile& file : data.files) {
-            if (!seen_paths.insert(file.path).second)
-                return Result<HydratedCandidate>::failure(
-                    malformed("snapshot entries are repeated"));
             const auto member = members.find(file.path);
             if (member == members.end() || member->second.method != file.method ||
                 member->second.logical_size != file.logical_size ||
@@ -750,10 +764,13 @@ Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
             auto sealed = std::move(builder).seal();
             if (!sealed)
                 return Result<HydratedCandidate>::failure(sealed.error());
-            auto body = Result<ImmutableBuffer>::success(std::move(sealed).value());
-            StoredBlob blob{std::move(body).value(), file.logical_size,
-                            static_cast<std::uint32_t>(file.method),
-                            static_cast<std::uint32_t>(file.crc32)};
+            StoredBlob blob;
+            blob.buffer = std::move(sealed).value();
+            blob.logical_size = file.logical_size;
+            blob.method = static_cast<std::uint32_t>(file.method);
+            blob.crc32 = static_cast<std::uint32_t>(file.crc32);
+            blob.packed_crc32 = static_cast<std::uint32_t>(file.packed_crc32);
+            blob.packed_crc32_known = true;
             state.entries.emplace(file.path, StoreEntry{file.path, std::move(blob)});
         }
         // Entries must be sorted by path, as the writer emits them.
@@ -763,6 +780,8 @@ Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
         if (!sorted)
             return Result<HydratedCandidate>::failure(malformed("snapshot entries are not sorted"));
 
+        // Strict canonical order also proves job identities unique;
+        // known_jobs collects them for the first-play scope check.
         std::set<producer::JobRef> known_jobs;
         std::set<std::string> referenced_paths;
         std::optional<producer::JobRef> previous_job;
@@ -771,9 +790,7 @@ Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
                 return Result<HydratedCandidate>::failure(
                     malformed("snapshot artifacts are not canonically ordered"));
             previous_job = job.job;
-            if (!known_jobs.insert(job.job).second)
-                return Result<HydratedCandidate>::failure(
-                    malformed("snapshot artifact identity is repeated"));
+            known_jobs.insert(job.job);
         }
         for (const IndexJob& job : data.jobs) {
             std::vector<producer::JobRef> dependencies;

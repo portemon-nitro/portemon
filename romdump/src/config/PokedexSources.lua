@@ -4641,6 +4641,24 @@ local function areaMarkerSubjects()
   return { marker = choices }
 end
 
+-- Deep-copies one subject choice map so pages sharing a subject never
+-- fuse their priority mutations: SUBJECT_PRIORITY stamps entry.priority
+-- in place, so shared table references let whichever page iterates first
+-- win (grid 3 vs entry pages 0 for the shared arrows).
+---@param choices table<string, table<string, unknown>> source choice map
+---@return table<string, table<string, unknown>> independent copy
+local function copySubjectChoices(choices)
+  local copy = {}
+  for choice, entry in pairs(choices) do
+    local entryCopy = {}
+    for key, value in pairs(entry) do
+      entryCopy[key] = value
+    end
+    copy[choice] = entryCopy
+  end
+  return copy
+end
+
 local areaSubjects = {
   ["tab-cursor"] = {
     active = { cells = 13, anims = 14, seq = 4, pane = "controls" },
@@ -4654,8 +4672,8 @@ local areaSubjects = {
   ["time-cursor"] = {
     active = { cells = 13, anims = 14, seq = 28, pane = "controls" },
   },
-  ["arrow-up"] = gridSubjects["arrow-up"],
-  ["arrow-down"] = gridSubjects["arrow-down"],
+  ["arrow-up"] = copySubjectChoices(gridSubjects["arrow-up"]),
+  ["arrow-down"] = copySubjectChoices(gridSubjects["arrow-down"]),
   scrollbar = smallScrollbarSubjects().scrollbar,
   marker = areaMarkerSubjects().marker,
 }
@@ -4696,8 +4714,8 @@ local formsSubjects = {
   ["tab-cursor"] = {
     active = { cells = 13, anims = 14, seq = 4, pane = "controls" },
   },
-  ["arrow-up"] = gridSubjects["arrow-up"],
-  ["arrow-down"] = gridSubjects["arrow-down"],
+  ["arrow-up"] = copySubjectChoices(gridSubjects["arrow-up"]),
+  ["arrow-down"] = copySubjectChoices(gridSubjects["arrow-down"]),
   scrollbar = smallScrollbarSubjects().scrollbar,
   ["compare-frame"] = {
     tl = { cells = 13, anims = 14, seq = 65, pane = "controls" },
@@ -4825,24 +4843,6 @@ gridSubjects["lang-flag"] = languageFlagSubjects("information")
 gridSubjects["lang-current"] = languageCurrentSubjects()
 local resultTypes = typeIconSubjects()
 local registrationTypes = typeIconSubjects()
-
--- Deep-copies one subject choice map so grid/results sharing never fuses
--- their priority mutations: SUBJECT_PRIORITY stamps entry.priority in
--- place, so shared table references let whichever page iterates first
--- win (grid 3 vs results 2 for caught-mark/lang-flag/placeholder).
----@param choices table<string, table<string, unknown>> source choice map
----@return table<string, table<string, unknown>> independent copy
-local function copySubjectChoices(choices)
-  local copy = {}
-  for choice, entry in pairs(choices) do
-    local entryCopy = {}
-    for key, value in pairs(entry) do
-      entryCopy[key] = value
-    end
-    copy[choice] = entryCopy
-  end
-  return copy
-end
 
 PokedexSources.nativeSpriteSubjects = {
   grid = gridSubjects,

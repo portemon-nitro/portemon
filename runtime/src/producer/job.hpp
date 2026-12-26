@@ -6,6 +6,7 @@
 #include "runtime/src/rom/source.hpp"
 #include "runtime/src/storage/blob.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -123,11 +124,13 @@ class JobExecutor final {
     JobExecutor& operator=(JobExecutor&&) = delete;
     ~JobExecutor();
 
-    // A full queue answers out_of_range without consuming the
-    // arguments' ownership beyond this call's by-value parameters:
-    // the caller retries admission later (for example on the next
-    // completion) instead of failing the job. queue_capacity_ bounds
-    // submissions per executor, shared by every session.
+    // Job admission is bounded by the owning session (it admits at
+    // most worker_count_ jobs at a time), so the executor queue for
+    // jobs is unbounded: a submission is never refused for space.
+    // queue_capacity_ still bounds the single-producer source tasks.
+    // `cancelled`, when given, is checked before the job starts;
+    // a retired session sets it and queued work settles cancelled
+    // instead of running.
     [[nodiscard]] Result<std::monostate>
     submit(JobRef job, std::shared_ptr<const Operation> operation, std::vector<JobRef> depends,
            rom::SourceOwner source, std::vector<DependencyArtifact> dependency_artifacts,
@@ -135,7 +138,8 @@ class JobExecutor final {
            OperationSelector selector = {},
            std::shared_ptr<const std::string> producer_fingerprint = {},
            std::shared_ptr<const std::string> version_id = {},
-           std::optional<BundleFinalize> finalize = {});
+           std::optional<BundleFinalize> finalize = {},
+           std::shared_ptr<const std::atomic<bool>> cancelled = nullptr);
     [[nodiscard]] Result<std::monostate> submit_source_admission(
         std::shared_ptr<rom::SourceAdmissionState> state, storage::ImmutableBuffer bytes,
         std::vector<rom::CartridgeVersion> catalog, std::optional<std::string> expected_version_id,
@@ -165,6 +169,7 @@ class JobExecutor final {
         std::shared_ptr<const std::string> version_id;
         std::optional<BundleFinalize> finalize;
         Completion completion;
+        std::shared_ptr<const std::atomic<bool>> cancelled;
     };
     struct SourceAdmissionTask final {
         std::shared_ptr<rom::SourceAdmissionState> state;

@@ -1,5 +1,6 @@
 // Checked move battle-fact normalization for the closed hgss.battle_data operation.
 #include "runtime/src/producer/battle/data.hpp"
+#include "runtime/src/producer/operation/schema_ids.hpp"
 
 #include "runtime/src/codec/reader.hpp"
 #include "runtime/src/producer/model/catalog.hpp"
@@ -182,7 +183,7 @@ Result<LiteralValue> assemble_catalog(const BattleDataOperation& operation,
     std::sort(move_entries.begin(), move_entries.end(),
               [](const auto& left, const auto& right) { return left.first < right.first; });
     return Result<LiteralValue>::success(
-        literal_record({{"schema", literal_string("g4-battle-data-v5")},
+        literal_record({{"schema", literal_string(std::string(schema_ids::battle_data_schema))},
                         {"version", literal_record({{"id", literal_string(operation.version_id)}})},
                         {"moves", literal_record(std::move(move_entries))}}));
 }
