@@ -203,7 +203,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field incomingCalls FieldSession.IncomingCalls? ambient incoming-call collaborator; absent sessions offer no phone opportunity
 ---@field private fieldCallHandle table<string, unknown>? private foreground call handle this field session steps and releases
 ---@field childResumePending boolean
----@field _battleReturnLoadActive boolean
+---@field _battleReturnInitStage "load"|"resume"|nil lifecycle a battle return is still settling, when present
 ---@field battleActive boolean whether an application battle owns player input
 ---@field foregroundHold boolean whether a presented battle holds field gameplay advancement
 ---@field _committedStepSerial integer monotonic identity behind unclaimed completed steps
@@ -662,7 +662,7 @@ function FieldSession.new(options)
       autoAcknowledgePresentation = options.autoAcknowledgePresentation == true,
     }),
     childResumePending = false,
-    _battleReturnLoadActive = false,
+    _battleReturnInitStage = nil,
     -- A map entry that lands the player on a terrain tile (tall grass)
     -- owes the standing tile's overlay: committed steps emit it, but the
     -- entry itself completes without one. The flag arms on every entry
@@ -848,32 +848,52 @@ end
 
 -- Retail battle return restores the field overlay before the suspended
 -- script resumes (src/encounter.c Task_RestoreOverworld into
--- FieldMap_Init), so INIT_SCRIPT_ON_LOAD runs as the field reopens.
--- Scripted static encounters depend on that ordering: they set
--- FLAG_ENGAGING_STATIC_POKEMON before their WildBattle and their on-load
--- script turns it into the static's hide flag and hides the actor; if the
--- resumed script cleared the engaging flag first, the hide would never
--- happen. The load is owed only while that flag stands, and polling starts
--- it exactly once. Returns true when settled (or nothing is owed).
+-- FieldMap_Init), so INIT_SCRIPT_ON_LOAD and then INIT_SCRIPT_ON_RESUME
+-- run as the field reopens. Scripted static encounters depend on the
+-- load ordering: they set FLAG_ENGAGING_STATIC_POKEMON before their
+-- WildBattle and their on-load script turns it into the static's hide
+-- flag and hides the actor; if the resumed script cleared the engaging
+-- flag first, the hide would never happen. The load is therefore owed
+-- only while that flag stands. The resume is owed whenever the map binds
+-- one: maps whose on-resume swaps a battled trainer for its post-battle
+-- stand-in (armed by a sentinel variable set before the TrainerBattle)
+-- resume their script against that stand-in, so the continuation must
+-- not run first. Polling starts each owed lifecycle exactly once, in
+-- order. Returns true when settled (or nothing is owed).
 ---@return boolean settled
-function FieldSession:advanceBattleReturnLoad()
-  if self._battleReturnLoadActive then
-    if self.initController:isLifecycleSettled() then
-      self._battleReturnLoadActive = false
+function FieldSession:advanceBattleReturnInit()
+  local controller = self.initController
+  if controller == nil then
+    return true
+  end
+  local stage = self._battleReturnInitStage
+  if stage ~= nil then
+    if not controller:isLifecycleSettled() then
+      return false
+    end
+    self._battleReturnInitStage = nil
+    if stage == "resume" then
       return true
     end
+    -- The load settled: only the resume may still be owed by this return.
+    if controller:hasLifecycle("on_resume") then
+      assert(controller:startLifecycle("on_resume", self.tick + 1))
+      self._battleReturnInitStage = "resume"
+      return false
+    end
+    return true
+  end
+  if controller:hasLifecycle("on_load") and self.eventState:isFlagSet(ENGAGING_STATIC_POKEMON_FLAG) then
+    assert(controller:startLifecycle("on_load", self.tick + 1))
+    self._battleReturnInitStage = "load"
     return false
   end
-  local controller = self.initController
-  if controller == nil or not controller:hasLifecycle("on_load") then
-    return true
+  if controller:hasLifecycle("on_resume") then
+    assert(controller:startLifecycle("on_resume", self.tick + 1))
+    self._battleReturnInitStage = "resume"
+    return false
   end
-  if not self.eventState:isFlagSet(ENGAGING_STATIC_POKEMON_FLAG) then
-    return true
-  end
-  assert(controller:startLifecycle("on_load", self.tick + 1))
-  self._battleReturnLoadActive = true
-  return false
+  return true
 end
 
 -- Drops one buffered closed-HUD menu edge without opening: focus loss,

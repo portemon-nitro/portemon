@@ -1378,21 +1378,105 @@ function T.battle_return_load_runs_once_only_while_engaging_a_static()
       end,
     },
   }))
-  Assert.isTrue(s:advanceBattleReturnLoad(), "an ordinary battle return owes no load")
+  Assert.isTrue(s:advanceBattleReturnInit(), "an ordinary battle return owes no load")
   Assert.deepEqual(starts, {}, "no load starts while no static is engaging")
   engaging = true
   s.tick = 41
-  Assert.isFalse(s:advanceBattleReturnLoad(), "the return waits for its load lifecycle")
+  Assert.isFalse(s:advanceBattleReturnInit(), "the return waits for its load lifecycle")
   Assert.deepEqual(starts, { { lifecycle = "on_load", tick = 42 } }, "the load starts once at the next tick")
-  Assert.isFalse(s:advanceBattleReturnLoad(), "polling while unsettled does not restart the load")
+  Assert.isFalse(s:advanceBattleReturnInit(), "polling while unsettled does not restart the load")
   Assert.equal(#starts, 1)
   settled = true
-  Assert.isTrue(s:advanceBattleReturnLoad(), "the return settles once the load completes")
+  Assert.isTrue(s:advanceBattleReturnInit(), "the return settles once the load completes")
   engaging = false -- the load script itself clears the engaging flag
-  Assert.isTrue(s:advanceBattleReturnLoad(), "the cleared flag owes nothing on later polls")
+  Assert.isTrue(s:advanceBattleReturnInit(), "the cleared flag owes nothing on later polls")
   Assert.equal(#starts, 1)
   engaging = true
-  Assert.isFalse(s:advanceBattleReturnLoad(), "a later static battle return owes its load again")
+  Assert.isFalse(s:advanceBattleReturnInit(), "a later static battle return owes its load again")
+  Assert.equal(#starts, 2)
+end
+
+-- Retail FieldMap_Init runs its on-resume script on every return to the
+-- field, before the suspended script resumes: a map whose on-resume swaps
+-- a battled trainer for its post-battle stand-in depends on that ordering,
+-- so the battle return owes the resume lifecycle even with no static
+-- encounter engaging, and only settles once it completes.
+function T.battle_return_runs_on_resume_once_before_settling()
+  local settled = true
+  local starts = {}
+  local s = FieldSession.new(baseOptions({
+    eventState = {
+      getVar = function() end,
+      setFlag = function() end,
+      clearTempFieldEventData = function() end,
+      isFlagSet = function()
+        return false
+      end,
+    },
+    initController = {
+      hasLifecycle = function(_, lifecycle)
+        return lifecycle == "on_resume"
+      end,
+      startLifecycle = function(_, lifecycle, tick)
+        starts[#starts + 1] = { lifecycle = lifecycle, tick = tick }
+        settled = false
+        return true
+      end,
+      isLifecycleSettled = function()
+        return settled
+      end,
+    },
+  }))
+  s.tick = 41
+  Assert.isFalse(s:advanceBattleReturnInit(), "the return waits for its resume lifecycle")
+  Assert.deepEqual(starts, { { lifecycle = "on_resume", tick = 42 } }, "the resume starts once at the next tick")
+  Assert.isFalse(s:advanceBattleReturnInit(), "polling while unsettled does not restart the resume")
+  Assert.equal(#starts, 1)
+  settled = true
+  Assert.isTrue(s:advanceBattleReturnInit(), "the return settles once the resume completes")
+  Assert.isFalse(s:advanceBattleReturnInit(), "a later battle return owes its resume again")
+  Assert.deepEqual(starts[2], { lifecycle = "on_resume", tick = 42 }, "the second return runs the resume again")
+end
+
+-- When a static encounter's load is owed, the resume still runs after it:
+-- the load settles first (and clears the engaging flag), then the resume
+-- starts, and the return settles only once the resume completes.
+function T.battle_return_runs_resume_after_the_engaging_load()
+  local engaging = true
+  local settled = true
+  local starts = {}
+  local s = FieldSession.new(baseOptions({
+    eventState = {
+      getVar = function() end,
+      setFlag = function() end,
+      clearTempFieldEventData = function() end,
+      isFlagSet = function()
+        return engaging
+      end,
+    },
+    initController = {
+      hasLifecycle = function()
+        return true
+      end,
+      startLifecycle = function(_, lifecycle, tick)
+        starts[#starts + 1] = { lifecycle = lifecycle, tick = tick }
+        settled = false
+        return true
+      end,
+      isLifecycleSettled = function()
+        return settled
+      end,
+    },
+  }))
+  s.tick = 41
+  Assert.isFalse(s:advanceBattleReturnInit(), "the return waits for its load lifecycle")
+  Assert.deepEqual(starts, { { lifecycle = "on_load", tick = 42 } }, "the load runs first")
+  settled = true
+  engaging = false -- the load script itself clears the engaging flag
+  Assert.isFalse(s:advanceBattleReturnInit(), "the return then waits for its resume lifecycle")
+  Assert.deepEqual(starts[2], { lifecycle = "on_resume", tick = 42 }, "the resume runs after the load")
+  settled = true
+  Assert.isTrue(s:advanceBattleReturnInit(), "the return settles once the resume completes")
   Assert.equal(#starts, 2)
 end
 

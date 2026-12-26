@@ -102,18 +102,20 @@ local function releaseScriptedTransfer(self, launch)
 end
 
 -- The continuing battle return restores the field overlay before its
--- receipt publishes, so a map on-load lifecycle owed by a scripted static
--- encounter settles ahead of publication: the suspended script must not
--- resume and clear its engaging flag first. Sessions without the load
--- seam (unit fakes) and returns that owe no load settle at once.
+-- receipt publishes, so the map init lifecycles the return owes settle
+-- ahead of publication: a scripted static encounter's on-load (before
+-- the suspended script can clear its engaging flag) and any on-resume
+-- the map binds (before the suspended script resumes against the actors
+-- it swaps in). Sessions without the init seam (unit fakes) and returns
+-- that owe neither settle at once.
 ---@param self FieldBattleCoordinator
 ---@return boolean settled
-local function battleReturnLoadSettled(self)
+local function battleReturnInitSettled(self)
   local session = fieldRuntime(self).session
-  if session == nil or type(session.advanceBattleReturnLoad) ~= "function" then
+  if session == nil or type(session.advanceBattleReturnInit) ~= "function" then
     return true
   end
-  return session:advanceBattleReturnLoad() == true
+  return session:advanceBattleReturnInit() == true
 end
 
 -- The two authored trainer-battle selectors a launch payload may carry
@@ -495,7 +497,7 @@ function FieldBattleCoordinator:updateBattle()
       self:reconcileBattleGate()
       return
     end
-    if not battleReturnLoadSettled(self) then
+    if not battleReturnInitSettled(self) then
       self:reconcileBattleGate()
       return
     end
@@ -729,7 +731,7 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     if not fieldRuntime(self):destinationWorldPresentable() then
       return
     end
-    if not battleReturnLoadSettled(self) then
+    if not battleReturnInitSettled(self) then
       return
     end
     fieldRuntime(self):acknowledgeDestinationPresentation()
