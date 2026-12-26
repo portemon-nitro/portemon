@@ -538,6 +538,7 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
     "lance_departure",
     "violet_gym_car",
     "azalea_gym_spinarak",
+    "ecruteak_gym_candle",
     "blackthorn_gym_platform_wide",
     "blackthorn_gym_platform_narrow",
     "rocket_trap_electric",
@@ -727,7 +728,7 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
       if kind == "arceus_cinematic" then
         return validArceusDefinition()
       end
-      if kind == "violet_gym_car" or kind == "azalea_gym_spinarak" then
+      if kind == "violet_gym_car" or kind == "azalea_gym_spinarak" or kind == "ecruteak_gym_candle" then
         return validMechanismPropDefinition(kind)
       end
       if kind:match("^blackthorn_gym_platform_") ~= nil then
@@ -1329,6 +1330,11 @@ local function surfCache(surfDefinition, mutateIndex)
         definition = "azalea_gym_spinarak",
         path = FieldEffectAssetCache.definitionPath("azalea_gym_spinarak"),
       },
+      ecruteak_gym_candle = {
+        kind = "animated_model",
+        definition = "ecruteak_gym_candle",
+        path = FieldEffectAssetCache.definitionPath("ecruteak_gym_candle"),
+      },
       blackthorn_gym_platform_wide = {
         kind = "model",
         definition = "blackthorn_gym_platform_wide",
@@ -1521,7 +1527,7 @@ local function surfCache(surfDefinition, mutateIndex)
           fanfare = "SEQ_ME_ASA",
         }
       end
-      if kind == "violet_gym_car" or kind == "azalea_gym_spinarak" then
+      if kind == "violet_gym_car" or kind == "azalea_gym_spinarak" or kind == "ecruteak_gym_candle" then
         return validMechanismPropDefinition(kind)
       end
       if kind:match("^blackthorn_gym_platform_") ~= nil then

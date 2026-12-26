@@ -1390,6 +1390,11 @@ function Compiler.compile(romFs, hashLua)
         definition = "azalea_gym_spinarak",
         path = FieldEffectAssetCache.definitionPath("azalea_gym_spinarak"),
       },
+      ecruteak_gym_candle = {
+        kind = "animated_model",
+        definition = "ecruteak_gym_candle",
+        path = FieldEffectAssetCache.definitionPath("ecruteak_gym_candle"),
+      },
       blackthorn_gym_platform_wide = {
         kind = "model",
         definition = "blackthorn_gym_platform_wide",

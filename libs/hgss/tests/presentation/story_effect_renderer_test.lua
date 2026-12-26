@@ -250,7 +250,11 @@ T.tests["the candle props follow the source scale and cull state"] = function()
     for index = 1, 4 do
       handles[index] = renderer:newCandle(index)
     end
-    Assert.equal(#harness.plays, 0, "a candle never starts an animation the source does not start")
+    Assert.equal(#harness.plays, 4, "each claimed candle starts its ambient light loop")
+    for _, play in ipairs(harness.plays) do
+      Assert.equal(play.name, "g04_light")
+      Assert.equal(play.loopMode, "loop", "the source ambient loop runs until the model is released")
+    end
     Assert.throws(function()
       renderer:newCandle(5)
     end, "the source loads exactly four candles")

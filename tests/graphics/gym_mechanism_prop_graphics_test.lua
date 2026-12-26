@@ -1,5 +1,5 @@
 -- Graphics regression for the gym mechanisms' runtime-loaded source props. The
--- test loads the canonical generated car, Spinarak and platform definitions
+-- test loads the canonical generated car, Spinarak, candle and platform definitions
 -- through the production GPU pool and story-effect adapter, then draws them over
 -- a bright target: the models render, and their published world transform
 -- decides where on screen they land.
@@ -79,6 +79,7 @@ local function canonicalAssets(context)
   local index = assert(cache:loadLua(FieldEffectAssetCache.indexPath()))
   local car = assert(index.effects.violet_gym_car, "field-effect index is missing the car")
   local spider = assert(index.effects.azalea_gym_spinarak, "field-effect index is missing the Spinarak")
+  local candle = assert(index.effects.ecruteak_gym_candle, "field-effect index is missing the Ecruteak candle")
   local wide = assert(index.effects.blackthorn_gym_platform_wide, "field-effect index is missing the wide platform")
   local narrow =
     assert(index.effects.blackthorn_gym_platform_narrow, "field-effect index is missing the narrow platform")
@@ -86,6 +87,7 @@ local function canonicalAssets(context)
     {
       car = assert(cache:loadLua(car.path)),
       spider = assert(cache:loadLua(spider.path)),
+      candle = assert(cache:loadLua(candle.path)),
       platform = {
         wide = assert(cache:loadLua(wide.path)),
         narrow = assert(cache:loadLua(narrow.path)),
@@ -185,6 +187,23 @@ function T.the_car_and_spider_models_render_at_their_published_transform(scope, 
     movedDrawn.centroidX > platformDrawn.centroidX,
     "a platform placed three tiles east draws further right"
   )
+
+  local candleProp = renderer:newCandle(1)
+  scope:own({
+    release = function()
+      candleProp:dispose()
+    end,
+  })
+  local candleItems = renderer:drawItems({
+    candles = { { index = 1, x = 0, y = 0, z = 0, scale = 1, rotationDegrees = 0 } },
+  })
+  local candleDrawn = drawSnapshot(fieldRenderer, camera, candleItems, canvas)
+  Assert.isTrue(candleDrawn.changed > 0, "the canonical Ecruteak candle spot must darken visible pixels")
+  local culledItems = renderer:drawItems({
+    candles = { { index = 1, x = 0, y = 0, z = 0, scale = 1, culled = true, rotationDegrees = 0 } },
+  })
+  local culledDrawn = drawSnapshot(fieldRenderer, camera, culledItems, canvas)
+  Assert.equal(culledDrawn.changed, 0, "an extinguished candle spot draws nothing")
 
   local spiderItems = renderer:drawItems({
     spiders = {

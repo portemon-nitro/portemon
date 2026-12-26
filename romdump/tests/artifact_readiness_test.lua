@@ -1236,7 +1236,7 @@ local function publishEffectFamily(cache)
   -- The mechanism props the source loads by build model over its own
   -- transform instead of placing them: the gym props travel with their one
   -- source clip, and the Blackthorn platforms as plain static models.
-  for _, kind in ipairs({ "violet_gym_car", "azalea_gym_spinarak" }) do
+  for _, kind in ipairs({ "violet_gym_car", "azalea_gym_spinarak", "ecruteak_gym_candle" }) do
     bundle.index.effects[kind] = {
       path = EffectCache.definitionPath(kind),
       definition = kind,
@@ -1261,7 +1261,7 @@ local function publishEffectFamily(cache)
   end
   -- The gym mechanism props the field drives: three animated build models with
   -- their source joint clip, and the Blackthorn platforms' plain static models.
-  for _, prop in ipairs({ "violet_gym_car", "azalea_gym_spinarak" }) do
+  for _, prop in ipairs({ "violet_gym_car", "azalea_gym_spinarak", "ecruteak_gym_candle" }) do
     bundle.index.effects[prop] = {
       path = EffectCache.definitionPath(prop),
       definition = prop,
