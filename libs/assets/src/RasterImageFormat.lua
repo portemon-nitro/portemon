@@ -4,7 +4,6 @@
 -- framing and validation: the host supplies hashing when a pixel identity is
 -- requested, and no PNG or Nintendo source decoding belongs here.
 
-local ffi = require("ffi")
 local BinaryReader = require("libs.codec.src.BinaryReader")
 local Errors = require("libs.errors.src.Errors")
 
@@ -66,8 +65,8 @@ local function sourceBytes(value)
     return value
   end
   if type(value) == "table" or type(value) == "userdata" then
-    if type(value.getSize) == "function" and type(value.getFFIPointer) == "function" then
-      return ffi.string(value:getFFIPointer(), value:getSize())
+    if type(value.getString) == "function" then
+      return value:getString()
     end
     if type(value.toString) == "function" then
       return value:toString()
@@ -98,41 +97,31 @@ function RasterImageFormat.encode(width, height, rgba)
       { expected = count * 4, actual = #input }
     )
   end
-  assert(ffi.abi("le"), "canonical raster encoding requires a little-endian host")
-  local words = ffi.cast("const uint32_t *", input)
+  local function wordAt(index)
+    local base = index * 4 + 1
+    local b1, b2, b3, b4 = input:byte(base, base + 3)
+    return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+  end
   local seen, order = {}, {}
   local distinct = 0
   for index = 0, count - 1 do
-    local word = words[index]
+    local word = wordAt(index)
     if seen[word] == nil then
       if distinct == MAX_COLORS then
-        local payload = ffi.new("uint8_t[?]", count * 4)
-        ffi.copy(payload, input, count * 4)
-        return MAGIC
-          .. u16(VERSION)
-          .. u16(RGBA)
-          .. u32(width)
-          .. u32(height)
-          .. u32(0)
-          .. u32(count * 4)
-          .. ffi.string(payload, count * 4)
+        return MAGIC .. u16(VERSION) .. u16(RGBA) .. u32(width) .. u32(height) .. u32(0) .. u32(count * 4) .. input
       end
       seen[word] = distinct
       distinct = distinct + 1
       order[distinct] = word
     end
   end
-  local indices = ffi.new("uint8_t[?]", count)
-  local palette = ffi.new("uint8_t[?]", distinct * 4)
+  local indices = {}
   for index = 0, count - 1 do
-    indices[index] = seen[words[index]]
+    indices[index + 1] = string.char(seen[wordAt(index)])
   end
+  local palette = {}
   for slot = 0, distinct - 1 do
-    local word = order[slot + 1]
-    palette[slot * 4] = word % 256
-    palette[slot * 4 + 1] = math.floor(word / 256) % 256
-    palette[slot * 4 + 2] = math.floor(word / 65536) % 256
-    palette[slot * 4 + 3] = math.floor(word / 16777216) % 256
+    palette[slot + 1] = u32(order[slot + 1])
   end
   return MAGIC
     .. u16(VERSION)
@@ -141,8 +130,8 @@ function RasterImageFormat.encode(width, height, rgba)
     .. u32(height)
     .. u32(distinct)
     .. u32(distinct * 4 + count)
-    .. ffi.string(palette, distinct * 4)
-    .. ffi.string(indices, count)
+    .. table.concat(palette)
+    .. table.concat(indices)
 end
 
 local function hashBytes(source, hash)
@@ -212,15 +201,10 @@ local function parse(reader, span, source, hash)
   local palette = paletteLength > 0 and span(HEADER_SIZE, paletteLength) or nil
   local indices = span(HEADER_SIZE + paletteLength, indexLength)
   if mode == INDEXED then
-    local bytes
-    if type(indices) == "string" then
-      bytes = ffi.cast("const uint8_t *", indices)
-    else
-      bytes = ffi.cast("const uint8_t *", indices:pointer())
-    end
+    local indexOffset = HEADER_SIZE + paletteLength
     local next = 0
     for index = 0, count - 1 do
-      local slot = bytes[index]
+      local slot = reader:u8(indexOffset + index)
       if slot >= colors or slot > next then
         fail("G4IM_NONCANONICAL", "indexed raster is not in canonical first-seen order", { pixel = index, slot = slot })
       end

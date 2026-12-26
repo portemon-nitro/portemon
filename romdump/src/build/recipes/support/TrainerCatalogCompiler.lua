@@ -21,14 +21,14 @@ local BattleDataSchema = require("libs.assets.src.battle.BattleDataSchema")
 local FieldMessageBank = require("romdump.src.build.recipes.support.FieldMessageBank")
 local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
 local charmap = require("romdump.src.catalog.hgss.charmap")
-local GameVersion = require("romdump.src.source.GameVersion")
+local GameVersions = require("romdump.src.config.GameVersions")
 local Hashing = require("romdump.src.build.Hashing")
 
 ---@class TrainerCatalogCompiler
 local TrainerCatalogCompiler = {}
 
 local SOURCES = BattleSources.trainerSources
--- Edition support is owned once by GameVersion.VERSIONS; there is no
+-- Edition support is owned once by the GameVersions catalog; there is no
 -- compiler-local supported-version table.
 
 ---@param trainerIndex integer producer-side trainer index
@@ -340,7 +340,7 @@ end
 ---@return table<string, unknown>|nil, Errors.Error|nil
 function TrainerCatalogCompiler.compile(nativeInput)
   local versionId = nativeInput.versionId
-  if GameVersion.VERSIONS[versionId] == nil then
+  if GameVersions.VERSIONS[versionId] == nil then
     return nil,
       Errors.new("TRAINER_VERSION_UNSUPPORTED", "trainer data has no source contract for " .. tostring(versionId), {
         versionId = versionId,
@@ -494,7 +494,7 @@ end
 function TrainerCatalogCompiler.compileFromDump(romFs, opts)
   opts = opts or {}
   local versionId = opts.versionId or romFs:version()
-  if GameVersion.VERSIONS[versionId] == nil then
+  if GameVersions.VERSIONS[versionId] == nil then
     return nil,
       Errors.new("TRAINER_VERSION_UNSUPPORTED", "trainer data has no source contract for " .. tostring(versionId), {
         versionId = versionId,

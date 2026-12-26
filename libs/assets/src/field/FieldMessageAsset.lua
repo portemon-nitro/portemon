@@ -7,7 +7,6 @@
 -- explicit unsigned little-endian fields. Pure module: a rooted BinaryView owns
 -- the bytes, no love dependency, and no source/ROM interpretation.
 
-local ffi = require("ffi")
 local BinaryView = require("libs.codec.src.BinaryView")
 local Contract = require("libs.assets.src.DerivedAssetContract")
 local Errors = require("libs.errors.src.Errors")
@@ -134,16 +133,21 @@ local function sameWords(actual, expected)
   return true
 end
 
-local function writeU16LE(ptr, offset, value)
-  ptr[offset] = value % 256
-  ptr[offset + 1] = math.floor(value / 256)
+---@param value integer
+---@return string
+local function u16le(value)
+  return string.char(value % 256, math.floor(value / 256) % 256)
 end
 
-local function writeU32LE(ptr, offset, value)
-  ptr[offset] = value % 256
-  ptr[offset + 1] = math.floor(value / 256) % 256
-  ptr[offset + 2] = math.floor(value / 65536) % 256
-  ptr[offset + 3] = math.floor(value / 16777216)
+---@param value integer
+---@return string
+local function u32le(value)
+  return string.char(
+    value % 256,
+    math.floor(value / 256) % 256,
+    math.floor(value / 65536) % 256,
+    math.floor(value / 16777216) % 256
+  )
 end
 
 -- Emits the words of one normalized token through `emit`. The same function
@@ -389,62 +393,59 @@ function FieldMessageAsset.encodedSize(bank)
 end
 
 ---@param bank FieldMessageAsset.Bank
----@param outPtr ffi.cdata*
----@param outLength integer
----@return integer
-function FieldMessageAsset.encodeInto(bank, outPtr, outLength)
+---@return string bytes
+function FieldMessageAsset.encode(bank)
   local layout = plan(bank)
-  assert(outPtr ~= nil, "compact message encoding requires an output pointer")
-  assert(
-    isFiniteInteger(outLength) and outLength == layout.totalBytes,
-    "compact message encoding requires exactly " .. layout.totalBytes .. " output bytes"
-  )
-  local out = ffi.cast("uint8_t *", outPtr)
-
-  out[0], out[1], out[2], out[3] = string.byte(MAGIC, 1, 4)
-  writeU16LE(out, 4, FieldMessageAsset.BINARY_VERSION)
-  writeU16LE(out, 6, HEADER_BYTES)
-  writeU32LE(out, 8, layout.bankId)
-  writeU32LE(out, 12, layout.messageCount)
-  writeU32LE(out, 16, layout.glyphCount)
-  writeU32LE(out, 20, HEADER_BYTES)
-  writeU32LE(out, 24, layout.glyphTableOffset)
-  writeU32LE(out, 28, layout.glyphTextOffset)
-  writeU32LE(out, 32, layout.streamOffset)
-  writeU32LE(out, 36, layout.totalBytes)
+  local parts = {}
+  parts[#parts + 1] = MAGIC
+    .. u16le(FieldMessageAsset.BINARY_VERSION)
+    .. u16le(HEADER_BYTES)
+    .. u32le(layout.bankId)
+    .. u32le(layout.messageCount)
+    .. u32le(layout.glyphCount)
+    .. u32le(HEADER_BYTES)
+    .. u32le(layout.glyphTableOffset)
+    .. u32le(layout.glyphTextOffset)
+    .. u32le(layout.streamOffset)
+    .. u32le(layout.totalBytes)
 
   local wordOffset = 0
   for messageId = 0, layout.messageCount - 1 do
-    writeU32LE(out, HEADER_BYTES + INDEX_ENTRY_BYTES * messageId, wordOffset)
+    parts[#parts + 1] = u32le(wordOffset)
     wordOffset = wordOffset + layout.words[messageId + 1]
   end
-  writeU32LE(out, HEADER_BYTES + INDEX_ENTRY_BYTES * layout.messageCount, wordOffset)
+  parts[#parts + 1] = u32le(wordOffset)
 
   local textOffset = 0
-  for position, code in ipairs(layout.codes) do
+  local texts = {}
+  for _, code in ipairs(layout.codes) do
     local text = layout.texts[code]
-    local entry = layout.glyphTableOffset + GLYPH_ENTRY_BYTES * (position - 1)
-    writeU16LE(out, entry, code)
-    writeU16LE(out, entry + 2, #text)
-    writeU32LE(out, entry + 4, textOffset)
-    ffi.copy(out + layout.glyphTextOffset + textOffset, text, #text)
+    parts[#parts + 1] = u16le(code) .. u16le(#text) .. u32le(textOffset)
+    texts[#texts + 1] = text
     textOffset = textOffset + #text
   end
+  for _, text in ipairs(texts) do
+    parts[#parts + 1] = text
+  end
+  -- The word stream starts on an even offset; the pad byte is zero.
+  local padBytes = layout.streamOffset - (layout.glyphTextOffset + textOffset)
+  for _ = 1, padBytes do
+    parts[#parts + 1] = "\0"
+  end
 
-  local position = layout.streamOffset
   for messageId = 0, layout.messageCount - 1 do
     local message = assert(bank.messages[messageId], "message " .. messageId .. " is missing")
     local store = { bankId = layout.bankId, messageId = messageId, tokenIndex = 0, glyphs = {} }
     for index, token in ipairs(message.tokens) do
       store.tokenIndex = index
       encodeToken(token, store, function(word)
-        writeU16LE(out, position, word)
-        position = position + 2
+        parts[#parts + 1] = u16le(word)
       end)
     end
   end
-  assert(position == layout.totalBytes, "compact message encoding wrote " .. position .. " bytes")
-  return position
+  local encoded = table.concat(parts)
+  assert(#encoded == layout.totalBytes, "compact message encoding wrote " .. #encoded .. " bytes")
+  return encoded
 end
 
 ---@param data string|BinaryDataLike|BinaryView
@@ -457,7 +458,7 @@ local function toBinaryView(data)
     return data --[[@as BinaryView]]
   end
   if type(data) == "table" or type(data) == "userdata" then
-    if type(data.getFFIPointer) == "function" and type(data.getSize) == "function" then
+    if type(data.getString) == "function" and type(data.getSize) == "function" then
       return BinaryView.fromData(data --[[@as BinaryDataLike]], "message bank")
     end
   end

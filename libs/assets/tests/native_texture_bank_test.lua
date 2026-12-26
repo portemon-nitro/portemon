@@ -46,9 +46,9 @@ function T.view_borrows_only_the_wrapped_raster_payload()
   Assert.equal(bank.textureName, expected.textureName, "borrowed pair keeps its selector")
   Assert.equal(bank.raster.indexData:toString(), string.char(0, 1), "borrowed indices are exact")
   Assert.equal(bank.raster.paletteData:toString(), RED .. BLUE, "borrowed palette is exact")
-  local whole = ffi.cast("const char *", source:getFFIPointer())
   for _, span in ipairs({ bank.raster.indexData, bank.raster.paletteData }) do
-    local offset = ffi.cast("const char *", span:pointer()) - whole
+    Assert.equal(span:bytes(), source:getString(), "borrowed span roots the source bytes")
+    local offset = span:baseOffset()
     Assert.isTrue(offset >= 16 and offset + span:length() <= source:getSize(), "raster span stays inside the envelope")
   end
 end

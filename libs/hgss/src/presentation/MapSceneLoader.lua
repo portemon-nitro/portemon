@@ -117,6 +117,8 @@ local WAIT = {}
 ---@field _transfer ResidentAssetCacheLease? lease taken but not yet returned after its upload
 ---@field _decoded ResidentAssetCache? borrowed decoded CPU owner the taken leases return through
 ---@field _stashed table<integer, ResidentAssetCacheLease>?
+---@field _partialCollision CollisionGrid? grid the suspended build borrowed, owned by this task until the runtime transfers
+---@field _partialCollisionLease AssetPreparationQueueSourceLease? collision source lease borrowed before its grid exists; the grid owns it afterwards
 ---@field _finishing boolean
 ---@field advance fun(self: MapSceneLoader.BuildTask, maxWorkUnits: integer): integer
 ---@field isReady fun(self: MapSceneLoader.BuildTask): boolean
@@ -1166,11 +1168,17 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   local acquireSource =
     assert(opts.acquireSource, "presented scene collision requires the selected runtime's source acquirer")
   local collisionLease = acquireSource(collisionReference)
+  -- The checkpoint below suspends before the grid exists, so the task owns
+  -- the raw lease from here until the grid takes it over: a release or
+  -- failure while suspended must return the borrowed source interest
+  -- instead of dropping it in coroutine locals.
+  task._partialCollisionLease = collisionLease
   local collisionView, collisionErr = CollisionGridAsset.open(collisionLease.value, {
     mapId = scene.mapId,
     path = collisionPath,
   })
   if collisionView == nil then
+    task._partialCollisionLease = nil
     collisionLease:release()
     assert(nil, collisionErr and collisionErr.message or "malformed collision asset")
   end
@@ -1180,6 +1188,8 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     worldOriginZ = scene.matrix.worldOriginZ,
     sourceLease = collisionLease,
   })
+  task._partialCollisionLease = nil
+  task._partialCollision = collision
 
   -- The door tiles of this scene: every DOOR-kind (behavior 105) tile of
   -- the permission cell, as local indices. Door ownership is precomputed
@@ -1553,10 +1563,25 @@ local BuildTask = {}
 BuildTask.__index = BuildTask
 
 ---@param task MapSceneLoader.BuildTask
+local function disposePartialCollision(task)
+  local collision = task._partialCollision
+  task._partialCollision = nil
+  if collision ~= nil then
+    collision:dispose()
+  end
+  local lease = task._partialCollisionLease
+  task._partialCollisionLease = nil
+  if lease ~= nil then
+    lease:release()
+  end
+end
+
+---@param task MapSceneLoader.BuildTask
 ---@param err unknown
 local function failTask(task, err)
   if task.state == "active" then
     task.state = "failed"
+    disposePartialCollision(task)
     task:returnPreparedLeases()
     local token = task._outstanding
     task._outstanding = nil
@@ -1616,6 +1641,8 @@ function BuildTask:takeResult()
   assert(self.state == "ready", "build task result is not ready")
   local result = assert(self.result)
   self.result = nil
+  self._partialCollision = nil
+  self._partialCollisionLease = nil
   self.state = "transferred"
   return result
 end
@@ -1700,6 +1727,7 @@ function BuildTask:release()
     self.poolReleased = true
     self.pool:release()
   end
+  disposePartialCollision(self)
 end
 
 local function validateScene(scene)
@@ -1738,6 +1766,8 @@ function MapSceneLoader.begin(cacheFs, scene, opts)
     _outstanding = nil,
     _transfer = nil,
     _stashed = nil,
+    _partialCollision = nil,
+    _partialCollisionLease = nil,
     _finishing = false,
     advance = BuildTask.advance,
     isReady = BuildTask.isReady,

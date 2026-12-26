@@ -1877,7 +1877,9 @@ std::vector<double> building_transform(const map::BuildingPlacement& placement) 
     translation[13] = placement.position[1];
     translation[14] = placement.position[2];
     Matrix scale = identity();
-    std::copy(placement.scale.begin(), placement.scale.end(), scale.begin());
+    scale[0] = placement.scale[0];
+    scale[5] = placement.scale[1];
+    scale[10] = placement.scale[2];
     Matrix transform = multiply(translation, rotation_z());
     transform = multiply(transform, rotation_y());
     transform = multiply(transform, rotation_x());
@@ -2161,8 +2163,10 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
                                     replacement_source.end());
                     combined.insert(combined.end(), base_source.begin(), base_source.end());
                     synthetic.source = combined;
-                    synthetic.palette_data_offset += replacement_source.size();
-                    synthetic.palette_data_end += replacement_source.size();
+                    synthetic.palette_data_offset =
+                        base_pack.palette_data_offset + replacement_source.size();
+                    synthetic.palette_data_end =
+                        base_pack.palette_data_end + replacement_source.size();
                     nitro::g3d::PaletteRecord shifted = *base_palette;
                     shifted.data_absolute += replacement_source.size();
                     synthetic.palettes = {shifted};

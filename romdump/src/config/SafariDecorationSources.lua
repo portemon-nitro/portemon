@@ -151,6 +151,36 @@ SafariDecorationSources.animationArchive = {
   symbol = "NARC_a_1_0_6",
 }
 
+-- One build-model identity per placed-object native id, in native id
+-- order; the female variant exists only where the source layout is
+-- gendered. `buildModels` below maps these same keys to archive members.
+SafariDecorationSources.objects = {
+  { modelKey = "saf_go01" },
+  { modelKey = "saf_go02" },
+  { modelKey = "saf_go03" },
+  { modelKey = "saf_to01" },
+  { modelKey = "saf_to02" },
+  { modelKey = "saf_to03" },
+  { modelKey = "saf_ro01" },
+  { modelKey = "saf_ro02" },
+  { modelKey = "saf_ro03" },
+  { modelKey = "saf_wo01" },
+  { modelKey = "saf_wo02" },
+  { modelKey = "saf_wo03" },
+  { modelKey = "saf_eo01" },
+  { modelKey = "saf_eo02" },
+  { modelKey = "saf_eo03" },
+  { modelKey = "saf_eo04" },
+  { modelKey = "saf_eo05" },
+  { modelKey = "saf_eo06" },
+  { modelKey = "saf_eo07m", femaleModelKey = "saf_eo07f" },
+  { modelKey = "saf_eo08m", femaleModelKey = "saf_eo08f" },
+  { modelKey = "saf_eo09" },
+  { modelKey = "saf_eo10" },
+  { modelKey = "saf_eo11" },
+  { modelKey = "saf_eo12" },
+}
+
 SafariDecorationSources.buildModels = {
   saf_go01 = 189,
   saf_go02 = 190,

@@ -195,8 +195,11 @@ function T.binding_rejects_unknown_fields_without_replacing_selection()
     )
   end)
   Assert.isTrue(
-    not ok and type(bindingError) == "string"
-      and bindingError:match("external path binding has unknown or missing fields") ~= nil,
+    not ok
+      and type(bindingError) == "table"
+      and bindingError.code == "INVALID_INPUT"
+      and type(bindingError.message) == "string"
+      and bindingError.message:match("external path binding has unknown or missing fields") ~= nil,
     "source binding decoding rejects the unknown field on an otherwise valid external binding"
   )
 

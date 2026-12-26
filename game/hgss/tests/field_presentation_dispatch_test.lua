@@ -590,6 +590,35 @@ local function compositionRuntime()
       runtime.mailPreparation = nil
     end
   end
+  -- The remaining late-bound acquisition seams follow the same shape:
+  -- one live acquire callback with an identity, removed only by its own
+  -- identity. No dispatch assertion observes their calls; presented
+  -- construction requires each binding to exist.
+  local lateAcquiringBindings = {
+    { "bindSafariAreaCustomizerPreparation", "unbindSafariAreaCustomizerPreparation" },
+    { "bindSafariDecorationPreparation", "unbindSafariDecorationPreparation" },
+    { "bindVoltorbFlipPreparation", "unbindVoltorbFlipPreparation" },
+    { "bindAlphInscriptionPreparation", "unbindAlphInscriptionPreparation" },
+    { "bindPhotoCapturePreparation", "unbindPhotoCapturePreparation" },
+    { "bindAlphPuzzlePreparation", "unbindAlphPuzzlePreparation" },
+    { "bindUnownReportPreparation", "unbindUnownReportPreparation" },
+    { "bindBerryPotsPreparation", "unbindBerryPotsPreparation" },
+  }
+  for _, names in ipairs(lateAcquiringBindings) do
+    local bindName, unbindName = names[1], names[2]
+    local state = { current = nil }
+    runtime[bindName] = function(_, acquire)
+      assert(type(acquire) == "function", bindName .. " requires its acquire function")
+      assert(state.current == nil, "one " .. bindName .. " binding owns the presented lifetime")
+      state.current = { id = acquire, acquire = acquire }
+      return acquire
+    end
+    runtime[unbindName] = function(_, binding)
+      if state.current ~= nil and state.current.id == binding then
+        state.current = nil
+      end
+    end
+  end
   runtime.easyChatCatalog = {
     template = function()
       return nil
@@ -2550,12 +2579,16 @@ local function hostForTransitionChild(child)
     createHallOfFame = function()
       error("Hall of Fame is unused", 0)
     end,
+    createPokewalker = function()
+      error("pokewalker unused", 0)
+    end,
   })
 end
 
 local function transitionResources(renderer, icons)
   return {
     storageRenderer = renderer,
+    fieldRenderer = {},
     icons = icons,
     windowRenderer = {
       drawWindow = function() end,
@@ -2574,6 +2607,7 @@ local function transitionPreparation(icons, renderer)
   return setmetatable({
     monIconProvider = icons,
     itemIconProvider = {},
+    renderer = {},
     storageRenderer = renderer,
     mailboxRenderer = {},
     photoAlbumRenderer = {},

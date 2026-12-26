@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,7 +25,7 @@ class GenerationStore;
 
 // One job result kept as its packed block inside an owner buffer
 // (a share of results.bin for restored facts, its own buffer for
-// freshly committed ones). Decoding happens on first use.
+// freshly committed ones). Every read decodes it again.
 struct EncodedResultBlock final {
     ImmutableBuffer owner;
     std::uint64_t offset = 0;
@@ -43,7 +42,7 @@ struct ArtifactFact final {
     std::vector<std::string> paths;
 
     ArtifactFact() = default;
-    // Encodes the result into its packed block and keeps it decoded.
+    // Encodes the result into its packed block.
     // Throws std::runtime_error when the result cannot be encoded;
     // the store commit path encodes through a Result instead.
     ArtifactFact(producer::JobRef job_ref, std::vector<producer::JobRef> dependencies,
@@ -52,15 +51,12 @@ struct ArtifactFact final {
                                                std::vector<producer::JobRef> dependencies,
                                                std::vector<std::string> output_paths,
                                                EncodedResultBlock block);
-    [[nodiscard]] static ArtifactFact
-    committed(producer::JobRef job_ref, std::vector<producer::JobRef> dependencies,
-              std::vector<std::string> output_paths, EncodedResultBlock block,
-              std::shared_ptr<const producer::OperationResult> decoded);
-    // Decodes the packed block on first use and keeps the result.
-    // An undecodable block fails here, naming this fact's job.
+    // Decodes the packed block for the caller, who owns the result. A
+    // decoded tree is many times larger than its block, so the store
+    // never keeps one. An undecodable block fails here, naming this
+    // fact's job.
     [[nodiscard]] Result<std::shared_ptr<const producer::OperationResult>> result() const;
-    // Transient decode for restore validation; does not populate
-    // the first-use cache.
+    // The same decode by value, with the plain codec error.
     [[nodiscard]] Result<producer::OperationResult> decode_result() const;
     [[nodiscard]] bool has_encoded_result() const noexcept { return has_block_; }
     [[nodiscard]] bool has_metadata() const noexcept { return block_.type_index != 0; }
@@ -68,14 +64,8 @@ struct ArtifactFact final {
     [[nodiscard]] const EncodedResultBlock& encoded_block() const noexcept { return block_; }
 
   private:
-    struct DecodeState final {
-        std::once_flag decoded_once;
-        std::shared_ptr<const producer::OperationResult> decoded;
-        std::optional<Error> decode_error;
-    };
     EncodedResultBlock block_;
     bool has_block_ = false;
-    mutable std::shared_ptr<DecodeState> decode_state_ = std::make_shared<DecodeState>();
 };
 
 struct StoreEntry final {

@@ -1,31 +1,17 @@
--- Single source of truth for supported ROM identity: accepted SHA-1, game code,
--- display name, and expected size. Full SHA-1 is authoritative; size and game
+-- Active-version selection over the supported ROM identity catalog
+-- (romdump.src.config.GameVersions): accepted SHA-1, game code, display
+-- name, and expected size. Full SHA-1 is authoritative; size and game
 -- code are friendly sanity checks only. Cache/save namespaces are structural
 -- (the version id as a path component) and owned by the storage package. Pure
 -- domain module.
 
+local GameVersions = require("romdump.src.config.GameVersions")
+
 local GameVersion = {}
 
-GameVersion.VERSIONS = {
-  heartgold = {
-    id = "heartgold",
-    label = "HeartGold",
-    displayName = "Pokemon HeartGold",
-    sha1 = "4fcded0e2713dc03929845de631d0932ea2b5a37",
-    gameCode = "IPKE",
-    expectedSize = 134217728,
-  },
-  soulsilver = {
-    id = "soulsilver",
-    label = "SoulSilver",
-    displayName = "Pokemon SoulSilver",
-    sha1 = "f8dc38ea20c17541a43b58c5e6d18c1732c7e582",
-    gameCode = "IPGE",
-    expectedSize = 134217728,
-  },
-}
+GameVersion.VERSIONS = GameVersions.VERSIONS
 
-GameVersion.ORDER = { "heartgold", "soulsilver" }
+GameVersion.ORDER = GameVersions.ORDER
 
 local current = nil
 

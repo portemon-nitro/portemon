@@ -204,11 +204,9 @@ function SafariDecoration.buildSafariDecorationFinalize(results, romSha1)
       target = { x = entry.target.x, y = entry.target.y, z = entry.target.z },
     }
   end
-  local SafariZoneCompiler = require("romdump.src.digest.encounters.SafariZoneCompiler")
-  local catalog = SafariZoneCompiler.objectData()
   local objects = {}
   for objectId = 0, 23 do
-    local record = assert(catalog[objectId], "every object publishes its model identity")
+    local record = assert(SafariDecorationSources.objects[objectId + 1], "every object publishes its model identity")
     objects[objectId + 1] = {
       objectId = objectId,
       modelKey = record.modelKey,

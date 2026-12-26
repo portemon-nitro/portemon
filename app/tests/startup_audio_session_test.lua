@@ -87,6 +87,49 @@ function T.tests.title_events_use_the_existing_sound_and_bounded_source_clock()
   Assert.equal(sink.releases, 1, "the borrowed composition sink is released exactly once")
 end
 
+-- A session-built composition is session-owned: disposing the session runs
+-- the composition's own teardown (which stops every voice, returns their
+-- sample acquisitions, and only then releases the provider), never a
+-- sink-only release that would leave sounding voices lent on the shared
+-- decoded owner past selection retirement.
+function T.tests.session_dispose_runs_the_owned_composition_teardown_once()
+  local GameAudio = require("game.hgss.src.audio.GameAudio")
+  local savedCompose = GameAudio.compose
+  local disposeCalls = 0
+  local sound = {}
+  function sound:playMusic(_) return true end
+  function sound:play(_) end
+  function sound:playCry(_, _) end
+  function sound:fadeMusicOut(_) end
+  function sound:stopMusic() end
+  function sound:updateSoundFrame() end
+  GameAudio.compose = function(_)
+    return {
+      sound = sound,
+      sink = nil,
+      dispose = function(_)
+        disposeCalls = disposeCalls + 1
+      end,
+    }
+  end
+  local ok, failure = pcall(function()
+    local session = StartupAudioSession.new({
+      versionId = "heartgold",
+      cacheFs = {},
+      assetRuntime = { preparationQueue = {} },
+    })
+    session:beginTitle()
+    session:dispose()
+    Assert.equal(disposeCalls, 1, "the owned composition teardown runs on session disposal")
+    session:dispose()
+    Assert.equal(disposeCalls, 1, "the owned composition teardown runs exactly once")
+  end)
+  GameAudio.compose = savedCompose
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 function T.tests.sound_frames_follow_the_retail_display_cadence_not_thirty_hertz()
   local audio, events = composition()
   local session = StartupAudioSession.new({ versionId = "heartgold", audioComposition = audio })

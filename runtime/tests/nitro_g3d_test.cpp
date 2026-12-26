@@ -671,8 +671,12 @@ std::vector<std::byte> mdl0_nodemix_fixture() {
                                                 128,  0x03, 0, 0x04, 0, 0x05, 0,   0x01};
     for (std::size_t index = 0; index < commands.size(); ++index)
         bytes[model_base + 108U + index] = static_cast<std::byte>(commands[index]);
-    const std::array<std::uint32_t, 21> words{0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000, 0, 0, 0,
-                                              0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000};
+    // Rigid bind pose: the inverse normal matrix is the linear part of the
+    // inverse position matrix, while the inverse position translation is
+    // nonzero (the inverse normal matrix carries no translation).
+    const std::array<std::uint32_t, 21> words{0x1000, 0,      0,      0,      0x1000, 0, 0, 0,
+                                              0x1000, 0x2000, 0x3000, 0x4000, 0x1000, 0, 0, 0,
+                                              0x1000, 0,      0,      0,      0x1000};
     for (std::size_t index = 0; index < words.size(); ++index)
         put_u32(bytes, model_base + 338U + index * 4U, words[index]);
     return bytes;
@@ -1170,8 +1174,22 @@ void sbc_nodemix_blends_evpmatrices_into_the_destination_slot() {
     PORTEMON_CHECK(draws.value()[0].matrix[0] == 1.0F);
     PORTEMON_CHECK(draws.value()[0].matrix[5] == 1.0F);
     PORTEMON_CHECK(draws.value()[0].matrix[10] == 1.0F);
+    PORTEMON_CHECK(draws.value()[0].matrix[12] == 2.0F);
+    PORTEMON_CHECK(draws.value()[0].matrix[13] == 3.0F);
+    PORTEMON_CHECK(draws.value()[0].matrix[14] == 4.0F);
     PORTEMON_CHECK(
         !nitro::g3d::evaluate_static_draws(header.value().info, sbc.value(), nodes.value()));
+
+    // A bind pose whose inverse normal linear part differs from the inverse
+    // position linear part is non-rigid: the blended normal sum would not
+    // follow from the position sum, so evaluation must reject it.
+    auto nonrigid_evp = evp.value();
+    nonrigid_evp[0].inverse_normal[0] = 2.0F;
+    const auto rejected = nitro::g3d::evaluate_static_draws(header.value().info, sbc.value(),
+                                                            nodes.value(), nonrigid_evp);
+    PORTEMON_CHECK(!rejected);
+    if (!rejected)
+        PORTEMON_CHECK(rejected.error().context == "NSBMD_SBC_NODEMIX_NONRIGID_BIND_POSE");
 }
 
 std::vector<std::byte> btx0_fixture() {

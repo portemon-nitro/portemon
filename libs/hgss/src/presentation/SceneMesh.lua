@@ -181,7 +181,8 @@ end
 local function packUploadBuffers(header, vertexData, indexData, context)
   local vertexCount, indexCount, indexWidth = header.vertexCount, header.indexCount, header.indexWidth
   local components = layoutComponents()
-  local source = header.reader:view(0, header.length, "g4mesh vertices"):pointer()
+  local span = header.reader:view(0, header.length, "g4mesh vertices")
+  local source = ffi.cast("const uint8_t *", span:bytes()) + span:baseOffset()
   local floats = ffi.cast("float *", vertexData:getFFIPointer())
   local r = header.reader
   local minx, miny, minz = math.huge, math.huge, math.huge
@@ -329,7 +330,7 @@ end
 
 local function copySpan(span)
   local out = love.data.newByteData(span:length())
-  ffi.copy(out:getFFIPointer(), span:pointer(), span:length())
+  ffi.copy(out:getFFIPointer(), ffi.cast("const uint8_t *", span:bytes()) + span:baseOffset(), span:length())
   return out
 end
 

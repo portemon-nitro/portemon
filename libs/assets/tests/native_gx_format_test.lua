@@ -113,13 +113,13 @@ function T.view_borrows_vertex_and_index_spans_from_source_bytes()
   local source = assert(love.data.newByteData(Format.encode({ draws = { packet } })))
   local bank = assert(Format.view(source))
   local actual = bank.draws[1]
-  Assert.equal(type(actual.vertexData.pointer), "function", "vertices are a bounded borrowed span")
-  Assert.equal(type(actual.indexData.pointer), "function", "indices are a bounded borrowed span")
+  Assert.equal(type(actual.vertexData.bytes), "function", "vertices are a bounded borrowed span")
+  Assert.equal(type(actual.indexData.bytes), "function", "indices are a bounded borrowed span")
   Assert.equal(actual.vertexData:toString(), packet.vertexData, "borrowed vertices are exact")
   Assert.equal(actual.indexData:toString(), packet.indexData, "borrowed indices are exact")
-  local whole = ffi.cast("const char *", source:getFFIPointer())
   for _, span in ipairs({ actual.vertexData, actual.indexData }) do
-    local offset = ffi.cast("const char *", span:pointer()) - whole
+    Assert.equal(span:bytes(), source:getString(), "borrowed span roots the source bytes")
+    local offset = span:baseOffset()
     Assert.isTrue(offset >= 0 and offset + span:length() <= source:getSize(), "borrowed span stays inside source Data")
   end
 end

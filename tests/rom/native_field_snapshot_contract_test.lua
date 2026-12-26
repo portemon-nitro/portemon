@@ -123,6 +123,18 @@ local function family(name, operation, sources, parameters, outputs, size)
     outputs = outputs, size = size or "jumbo" }
 end
 
+-- The map operation admits exactly the recipe-owned 14-entry fog preset
+-- table indexed by weather id; the fixture maps ride the disabled entry.
+local function fogPresets()
+  local presets = {}
+  for index = 1, 14 do
+    presets[index] = {
+      enabled = false, slope = 0, offset = 0, color = 0, alpha = 0, flashTable = false,
+    }
+  end
+  return presets
+end
+
 local function profile(runtime, sha1, map, includeScripts)
   local mapRecord = mapCatalogRecord(map)
   local source = function(path) return { kind = "rom_file", path = path } end
@@ -215,7 +227,7 @@ local function profile(runtime, sha1, map, includeScripts)
       family("field-cell", "hgss.field_cell", cellSources, { mapCatalog = { mapRecord } }, cellOutputs),
       family("map", "hgss.map", {
         areaData = source("area_data.narc"), lightProfile = source("data/area01light.txt"),
-      }, { mapCatalog = { mapRecord } }, {
+      }, { mapCatalog = { mapRecord }, fogPresets = fogPresets() }, {
         mapDirectory = { kind = "id", directory = "data/generated/maps/", suffix = "", minDigits = 4 },
       }),
       family("field-cell-index", "hgss.field_cell_index", { mapMatrices = source("map_matrices.narc") },
@@ -402,7 +414,15 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
   -- This is the pre-implementation red: the real session must accept the closed
   -- field operation profile before it can publish or restore the typed result.
   local selected, session = pcall(producer.select, producer, profileData, nil, "interactive")
-  Assert.isTrue(selected, "native FieldCell and Map operation descriptors are accepted: " .. tostring(session))
+  Assert.isTrue(
+    selected,
+    "native FieldCell and Map operation descriptors are accepted: "
+      .. tostring(session)
+      .. " code="
+      .. tostring(type(session) == "table" and session.code)
+      .. " message="
+      .. tostring(type(session) == "table" and session.message)
+  )
   local source = admitSource(producer, romBytes, sha1, meta)
   session:offerSource(source)
   awaitActive(session)

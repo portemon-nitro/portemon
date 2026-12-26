@@ -141,13 +141,12 @@ function T.native_view_borrows_payloads_and_rejects_malformed_or_noncanonical_da
   local source = assert(love.data.newByteData(encoded))
   local view = assert(Format.view(source))
   Assert.equal(expand(view), red .. blue .. red .. blue, "borrowed raster expands exactly")
-  local ffi = require("ffi")
-  local whole = ffi.cast("const char *", source:getFFIPointer())
   for _, span in ipairs({ view.indexData, view.paletteData }) do
-    Assert.equal(type(span.pointer), "function", "raster payload is a bounded borrowed span")
-    local offset = ffi.cast("const char *", span:pointer()) - whole
+    Assert.equal(type(span.bytes), "function", "raster payload is a bounded borrowed span")
+    Assert.equal(span:bytes(), encoded, "borrowed payload roots the canonical bytes")
+    local offset = span:baseOffset()
     Assert.isTrue(
-      offset >= 24 and offset + span:length() <= source:getSize(),
+      offset >= 24 and offset + span:length() <= #encoded,
       "borrowed payload stays inside canonical bytes"
     )
   end

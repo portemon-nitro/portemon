@@ -1638,6 +1638,54 @@ void lookup_during_hydration_returns_not_ready() {
     PORTEMON_CHECK(owner.shutdown());
 }
 
+// The execution policy is recorded session state, not a readiness-gated
+// verb: the application syncs it every frame from boot (against a still-
+// hydrating session on every warm reopen), so setting it during hydration
+// must succeed and take effect for admissions after hydration completes.
+void set_loading_during_hydration_records_the_policy() {
+    auto host = std::make_shared<HeldRequestHostIo>();
+    host->hold_owned_reads(true);
+    producer::Producer owner(host);
+    producer::Profile profile;
+    profile.version_id = "set-loading-hydration";
+    profile.rom_sha1 = std::string(40, 'a');
+    profile.lua_digest = "d" + std::string(64, '1');
+    profile.asset_contract =
+        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+    profile.families.push_back(producer::Family{
+        "fixture.bytes",
+        producer::EmitBytes{source_bytes(), producer::FileOutput{"data/generated/lookup.bin"}},
+        producer::JobSize::normal});
+
+    auto selected = owner.select(std::move(profile), std::nullopt, producer::Mode::interactive,
+                                 producer::Restore{});
+    PORTEMON_CHECK(selected);
+    if (!selected) {
+        PORTEMON_CHECK(owner.shutdown());
+        return;
+    }
+    const auto session = std::move(selected).value();
+    const auto read = host->wait_for_request<producer::ReadOwned>(1);
+    PORTEMON_CHECK(read.has_value());
+    if (!read) {
+        PORTEMON_CHECK(owner.shutdown());
+        return;
+    }
+
+    PORTEMON_CHECK(session->set_loading(true));
+    PORTEMON_CHECK(session->set_loading(false));
+    PORTEMON_CHECK(session->set_loading(true));
+    host->complete_read_owned(read->first, read->second.owner,
+                              Result<storage::ImmutableBuffer>::failure(
+                                  Error{ErrorCode::io, "synthetic snapshot is missing"}));
+    await_hydrated(*session);
+    PORTEMON_CHECK(session->set_loading(true));
+    PORTEMON_CHECK(session->retire());
+    const auto rejected = session->set_loading(true);
+    PORTEMON_CHECK(!rejected && rejected.error().code == ErrorCode::closed);
+    PORTEMON_CHECK(owner.shutdown());
+}
+
 void source_cancellation_keeps_admission_until_the_read_lease_closes() {
     auto host = std::make_shared<HeldOpenReadHostIo>();
     producer::Producer owner(host);
@@ -3097,6 +3145,7 @@ void producer_session_tests() {
     mon_page_pack_restore_tests();
     mon_portrait_pack_restore_tests();
     lookup_during_hydration_returns_not_ready();
+    set_loading_during_hydration_records_the_policy();
     source_permit_waits_for_retired_physical_users();
     retired_settlement_outlives_public_handles_tests();
     early_open_completion_retirement_tests();

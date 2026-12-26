@@ -32,10 +32,9 @@ end
 ---@return love.Data
 function FieldMessageFixture.encode(bank)
   local size = FieldMessageAsset.encodedSize(bank)
-  local data = love.data.newByteData(size)
-  local written = FieldMessageAsset.encodeInto(bank, data:getFFIPointer(), size)
-  assert(written == size, "compact encoding wrote " .. tostring(written) .. " of " .. tostring(size) .. " bytes")
-  return data
+  local encoded = FieldMessageAsset.encode(bank)
+  assert(#encoded == size, "compact encoding wrote " .. tostring(#encoded) .. " of " .. tostring(size) .. " bytes")
+  return love.data.newByteData(encoded)
 end
 
 -- Writes one bank to the cache at its current logical path, exactly as the

@@ -140,8 +140,8 @@ end
 
 local function validateVertices(reader, vertexOffset, vertexCount, drawIndex)
   assert(ffi.abi("le"), "G4GX validation requires a little-endian host")
-  local pointer = reader:view(vertexOffset, vertexCount * VERTEX_STRIDE, "prepared draw vertices"):pointer()
-  local floats = ffi.cast("const float *", pointer)
+  local span = reader:view(vertexOffset, vertexCount * VERTEX_STRIDE, "prepared draw vertices")
+  local floats = ffi.cast("const float *", ffi.cast("const uint8_t *", span:bytes()) + span:baseOffset())
   for vertexIndex = 0, vertexCount - 1 do
     local base = vertexIndex * VERTEX_COMPONENTS
     for component = 0, VERTEX_COMPONENTS - 1 do
@@ -306,7 +306,8 @@ local function validatePayload(
   if indexCount % 3 ~= 0 then
     fail("NATIVE_GX_BAD_LENGTH", "prepared draw index count is not triangular", { indexCount = indexCount })
   end
-  local pointer = reader:view(indexOffset, indexLength, "prepared draw indices"):pointer()
+  local span = reader:view(indexOffset, indexLength, "prepared draw indices")
+  local pointer = ffi.cast("const uint8_t *", span:bytes()) + span:baseOffset()
   if indexWidth == 2 then
     local indices = ffi.cast("const uint16_t *", pointer)
     for index = 0, indexCount - 1 do

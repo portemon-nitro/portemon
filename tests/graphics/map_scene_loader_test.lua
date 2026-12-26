@@ -766,6 +766,44 @@ function T.terminal_preparation_failure_cancels_the_outstanding_ticket()
   Assert.equal(#queue.cancelCalls, 1, "releasing the failed task cancels nothing twice")
 end
 
+-- Releasing a staged build that is suspended after its collision source
+-- was borrowed returns that borrowed interest exactly once: the partial
+-- build owns the grid until the runtime transfers, so abandoning the
+-- coroutine must not leave the source lent on the shared decoded owner.
+function T.releasing_a_suspended_build_returns_its_collision_source()
+  local cache, geomPath, texPath = cacheFs()
+  local s = scene({ material(0, texPath, { x = "clamp", y = "clamp" }) })
+  s.mapBatches = { batch(geomPath, 0) }
+  local leases = {}
+  local function acquireSource(reference)
+    local lease = { value = assert(reference).data, releases = 0 }
+    function lease:release()
+      self.releases = self.releases + 1
+      self.value = nil
+    end
+    leases[#leases + 1] = lease
+    return lease
+  end
+  local queue = fakeAssetPreparationQueue(cache, { pendingPolls = 0 })
+  local images = SharedImagePoolFake.new()
+  local task = beginScene(
+    cache,
+    s,
+    { acquireSource = acquireSource, assetPreparation = queue, decoded = queue.decoded, imageAssets = images }
+  )
+  local guard = 0
+  while #leases == 0 and not task:isReady() and guard < 500 do
+    task:advance(1)
+    guard = guard + 1
+  end
+  Assert.equal(#leases, 1, "the suspended build borrowed its collision source")
+  Assert.isFalse(task:isReady(), "the build is still staged when released")
+  task:release()
+  Assert.equal(leases[1].releases, 1, "releasing the suspended build returns the collision source exactly once")
+  task:release()
+  Assert.equal(leases[1].releases, 1, "a repeated release returns nothing further")
+end
+
 -- Resolve the physical image a draw material renders from, whether the
 -- material carries the image directly or wraps a borrowed lease record.
 local function materialImage(material)

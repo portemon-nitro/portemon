@@ -95,7 +95,8 @@ local function hashRange(reader, offset, length)
   assert(love and love.data and love.data.hash, "raster identity requires the host SHA-256 implementation")
   if love.data.newByteData then
     local copy = love.data.newByteData(length)
-    ffi.copy(copy:getFFIPointer(), reader:view(offset, length):pointer(), length)
+    local span = reader:view(offset, length)
+    ffi.copy(copy:getFFIPointer(), ffi.cast("const uint8_t *", span:bytes()) + span:baseOffset(), length)
     local ok, digest = pcall(love.data.hash, "sha256", copy)
     copy:release()
     if not ok then

@@ -417,7 +417,7 @@ function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, palett
   )
   for position, entry in ipairs(paletteResult.entries) do
     assert(
-      entry.bank == math.floor((position - 1) / 16) and entry.index == (position - 1) % 16,
+      entry.bank == math.floor((position - 1) / 16) and entry.index == position - 1,
       "trainer picture palette entries are out of order at " .. position
     )
     local function channel(value)

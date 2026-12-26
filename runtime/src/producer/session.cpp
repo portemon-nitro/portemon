@@ -1090,6 +1090,9 @@ Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
             if (store_.lookup(ref) != nullptr || definitions_.contains(ref))
                 continue;
             JobDefinition scheduler_definition = definition;
+            // The scheduler only orders jobs and never drops finished
+            // ones, so it must not share ownership of the payload.
+            scheduler_definition.finalize.reset();
             scheduler_definition.depends.erase(std::remove_if(scheduler_definition.depends.begin(),
                                                               scheduler_definition.depends.end(),
                                                               [this](const JobRef& dependency) {
@@ -1499,6 +1502,10 @@ void Session::complete_job(JobRef job, Result<PreparedArtifact> result) {
                 update_ticket_states(lock);
                 return;
             }
+            // The committed fact holds the definition digest, which is all
+            // a repeated request is compared with.
+            if (const auto definition = definitions_.find(job); definition != definitions_.end())
+                definition->second.finalize.reset();
             if (scope_tracker_ready_) {
                 const auto groups = scope_root_groups_.find(job);
                 if (groups != scope_root_groups_.end()) {
@@ -1993,17 +2000,21 @@ void Session::launch_source_check() noexcept {
 
 Result<std::monostate> Session::set_loading(bool loading) {
     std::unique_lock control_lock(control_mutex_);
+    bool hydrating = false;
     {
         std::lock_guard lock(mutex_);
         if (retired_)
             return Result<std::monostate>::failure(Error{ErrorCode::closed, "session is retired"});
-        if (hydration_pending_)
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::invalid_input, "session snapshot hydration is pending"});
+        // The policy is recorded state consumed by later admissions, so it
+        // is accepted while snapshot hydration is pending (the application
+        // syncs it from boot, before hydration settles on a warm reopen);
+        // only the job pump waits for hydration to finish.
+        hydrating = hydration_pending_;
         loading_ = loading;
     }
     control_lock.unlock();
-    schedule_jobs();
+    if (!hydrating)
+        schedule_jobs();
     return Result<std::monostate>::success();
 }
 

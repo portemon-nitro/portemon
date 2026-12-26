@@ -3679,12 +3679,13 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
     // so the mask render's alpha channel is exactly the window test on
     // the absolute palette slot (duplicate colors in other slots
     // never leak through).
+    std::vector<g2d::PaletteEntryOverride> mask_window_entries;
     std::optional<g2d::PaletteRemap> mask_window_remap;
     if (animation_operation.mask_slot_count != 0U) {
         auto decoded_palette = g2d::decode_palette_colors(palette.value()->bytes());
         if (!decoded_palette)
             return Result<PreparedArtifact>::failure(decoded_palette.error());
-        std::vector<g2d::PaletteEntryOverride> entries;
+        auto& entries = mask_window_entries;
         entries.reserve(decoded_palette.value().colors.size());
         for (std::size_t entry = 0; entry < decoded_palette.value().colors.size(); ++entry) {
             const bool inside =
@@ -3696,8 +3697,8 @@ Result<PreparedArtifact> execute_g2d_animation(const G2dAnimationOperation& anim
                                                  : g2d::PaletteColor{0U, 0U, 0U, 0U}});
         }
         g2d::PaletteRemap remap{};
-        remap.entries = std::move(entries);
-        mask_window_remap = std::move(remap);
+        remap.entries = mask_window_entries;
+        mask_window_remap = remap;
     }
     std::vector<g2d::PaletteEntryOverride> marker_entries;
     if (animation_operation.mask_entry) {

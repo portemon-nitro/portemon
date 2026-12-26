@@ -45,21 +45,23 @@ local function prepareBootstrap(dataHome)
   return run(command)
 end
 
--- The flushed snapshot in the private root: its manifest is stored
--- uncompressed, so the generation identity and the entry records are
--- readable from the raw archive bytes.
+-- The flushed snapshot in the private root: its binary index is stored
+-- uncompressed, so the generation identity is readable from the raw
+-- archive bytes, and the entry census is the ZIP member count minus the
+-- index and results members.
 local function flushedSnapshot(dataHome)
   local path = dataHome .. "/love/portemon/heartgold/cache.zip"
   local file = assert(io.open(path, "rb"), "the targeted prepare flushed no snapshot at " .. path)
   local bytes = file:read("*a")
   file:close()
-  local generationId = bytes:match('"generationId":"(g:[0-9a-f]+)"')
+  local generationId = bytes:match("(g:[0-9a-f]+)")
   Assert.notNil(generationId, "the flushed snapshot carries its native generation identity")
-  local entries = 0
-  for _ in bytes:gmatch('"localHeaderOffset"') do
-    entries = entries + 1
-  end
-  return generationId, entries
+  local eocdStart = assert(
+    bytes:match(".*()PK\005\006"),
+    "the flushed snapshot carries a ZIP end record"
+  )
+  local members = bytes:byte(eocdStart + 10) + bytes:byte(eocdStart + 11) * 256
+  return generationId, members - 2
 end
 
 local function assertSourceLessFailure(output, exitStatus)

@@ -6,6 +6,7 @@ local SourceTick = require("libs.hgss.src.field.SourceTick")
 ---@class StartupAudioComposition
 ---@field sound table<string, function>
 ---@field sink table<string, function>|nil
+---@field dispose (fun(self: StartupAudioComposition))?
 
 ---@class StartupAudioSession
 ---@field versionId string
@@ -20,6 +21,7 @@ local SourceTick = require("libs.hgss.src.field.SourceTick")
 ---@field fadeStarted boolean
 ---@field disposed boolean
 ---@field diagnostic string|nil
+---@field private _ownedComposition StartupAudioComposition? composition this session built and therefore owns, nil for a borrowed one
 ---@field private _openingVoiceAccepted boolean|nil
 local StartupAudioSession = {}
 StartupAudioSession.__index = StartupAudioSession
@@ -38,6 +40,7 @@ function StartupAudioSession.new(options)
   local cacheFs = options.cacheFs
   local titleRecord = options.titleRecord
   local composition = options.audioComposition
+  local ownsComposition = composition == nil
   assert(
     titleRecord == nil or (type(titleRecord) == "table" and type(titleRecord.crySpeciesId) == "number"),
     "startup title audio needs its normalized cry species"
@@ -81,6 +84,7 @@ function StartupAudioSession.new(options)
     fadeStarted = false,
     disposed = false,
     diagnostic = nil,
+    _ownedComposition = ownsComposition and composition or nil,
   }, StartupAudioSession)
 end
 
@@ -233,6 +237,17 @@ function StartupAudioSession:dispose()
     return
   end
   self.disposed = true
+  local owned = self._ownedComposition
+  self._ownedComposition = nil
+  if owned ~= nil and type(owned.dispose) == "function" then
+    -- The owned composition teardown is the only disposal that stops every
+    -- voice, returns each voice's sample acquisition to the shared decoded
+    -- owner, and releases the audio provider; a sink-only release would
+    -- leave those source interests lent past selection retirement.
+    self.sound, self.sink = nil, nil
+    pcall(owned.dispose, owned)
+    return
+  end
   local sound, sink = self.sound, self.sink
   self.sound, self.sink = nil, nil
   if sound ~= nil then

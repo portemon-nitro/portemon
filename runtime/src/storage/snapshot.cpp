@@ -522,8 +522,17 @@ Result<producer::StreamChunk> SnapshotCursor::next(std::size_t maximum_bytes) {
     if (maximum_bytes == 0)
         return Result<producer::StreamChunk>::failure(
             Error{ErrorCode::invalid_input, "snapshot chunk size must be positive"});
-    if (pending_ != nullptr)
-        return owned_chunk({}, maximum_bytes);
+    if (pending_ != nullptr) {
+        // An empty pending buffer is a spent stage, never a chunk: the host
+        // writer rejects empty non-end spans, so drop it and let the stage
+        // loop advance instead of returning it.
+        if (pending_->bytes().empty()) {
+            pending_.reset();
+            pending_offset_ = 0;
+        } else {
+            return owned_chunk({}, maximum_bytes);
+        }
+    }
     const std::size_t members = sorted_entries_.size() + 2;
     if (members > 65534 || index_.size() > std::numeric_limits<std::uint32_t>::max() ||
         (results_ != nullptr && results_->size() > std::numeric_limits<std::uint32_t>::max()))
@@ -569,6 +578,10 @@ Result<producer::StreamChunk> SnapshotCursor::next(std::size_t maximum_bytes) {
             return owned_chunk(std::move(header), maximum_bytes);
         }
         if (stage_ == Stage::index_body) {
+            if (index_.empty()) {
+                stage_ = Stage::results_header;
+                continue;
+            }
             auto created = immutable(std::span<const std::byte>(index_), accounting_);
             if (!created)
                 return Result<producer::StreamChunk>::failure(created.error());
@@ -586,6 +599,8 @@ Result<producer::StreamChunk> SnapshotCursor::next(std::size_t maximum_bytes) {
             archive_offset_ += length;
             if (body_offset_ == bytes.size())
                 stage_ = sorted_entries_.empty() ? Stage::central_directory : Stage::entry_header;
+            if (bytes.empty())
+                continue;
             return Result<producer::StreamChunk>::success(
                 producer::StreamChunk{owner, span, false});
         }
@@ -602,6 +617,8 @@ Result<producer::StreamChunk> SnapshotCursor::next(std::size_t maximum_bytes) {
                 stage_ = member_index_ == sorted_entries_.size() ? Stage::central_directory
                                                                  : Stage::entry_header;
             }
+            if (bytes.empty())
+                continue;
             return Result<producer::StreamChunk>::success(
                 producer::StreamChunk{owner, span, false});
         }

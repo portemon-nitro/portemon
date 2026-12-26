@@ -1629,6 +1629,10 @@ evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Nod
             blended[15] = 1.0F;
             constexpr std::array<std::size_t, 12> affine_cells{0, 1, 2,  4,  5,  6,
                                                                8, 9, 10, 12, 13, 14};
+            // Rigidity compares only the 3x3 linear part: the inverse normal
+            // matrix is a direction matrix and carries no translation, so
+            // the translation cells (12, 13, 14) must not enter the drift.
+            constexpr std::array<std::size_t, 9> linear_cells{0, 1, 2, 4, 5, 6, 8, 9, 10};
             for (std::size_t index = 0; index < term_count; ++index) {
                 const std::size_t arg_offset = 2U + index * 3U;
                 const std::uint8_t slot = command.arguments[arg_offset];
@@ -1640,7 +1644,7 @@ evaluate_static_draws(const ModelInfo& info, const Sbc& sbc, std::span<const Nod
                 if (joint >= inverse_bind_matrices.size())
                     return Result<std::vector<EvaluatedDraw>>::failure(
                         Error{ErrorCode::invalid_input, "NSBMD_SBC_NODEMIX_JOINT_NOT_FOUND"});
-                for (const std::size_t cell : affine_cells) {
+                for (const std::size_t cell : linear_cells) {
                     const float drift = inverse_bind_matrices[joint].inverse_normal[cell] -
                                         inverse_bind_matrices[joint].inverse_position[cell];
                     if (drift > 1.0F / 4096.0F || drift < -1.0F / 4096.0F)

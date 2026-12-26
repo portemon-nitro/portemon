@@ -1178,11 +1178,9 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
       inMilestone[ref.family] = true
     end
   end
-  for _, ref in ipairs(scopes.complete) do
-    inMilestone[ref.family] = true
-  end
   for _, ref in ipairs(demandBattle) do
-    Assert.isFalse(inMilestone[ref.family], ref.family .. " stays demand-only")
+    Assert.isFalse(inMilestone[ref.family], ref.family .. " never delays a loading milestone")
+    Assert.isTrue(complete[ref.family .. ":" .. planRefKey(ref)], ref.family .. " belongs to the complete cache")
     if ref.family == "battle-trainer-picture" then
       -- Two-phase root: phase one surfaces the selected picture's leaves;
       -- the adopted-results phase-two roots are proven by the battle

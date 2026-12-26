@@ -557,22 +557,14 @@ function T.encoder_rejects_unencodable_input()
     assertStructuredError(FieldMessageAsset.MESSAGE_ASSET_INVALID, function()
       return FieldMessageAsset.encodedSize(case.bank)
     end, "encoding must reject " .. case.label)
-    local output = love.data.newByteData(64)
     assertStructuredError(FieldMessageAsset.MESSAGE_ASSET_INVALID, function()
-      return FieldMessageAsset.encodeInto(case.bank, output:getFFIPointer(), 64)
+      return FieldMessageAsset.encode(case.bank)
     end, "writing must reject " .. case.label)
   end
 
   local valid = FieldMessageFixture.bank(BANK_ID, { { fixtures.eos() } })
   local size = FieldMessageAsset.encodedSize(valid)
-  local data = love.data.newByteData(size)
-  Assert.throws(function()
-    FieldMessageAsset.encodeInto(valid, data:getFFIPointer(), size + 1)
-  end, "a capacity other than the declared size is a programming fault")
-  Assert.throws(function()
-    FieldMessageAsset.encodeInto(valid, nil, size)
-  end, "a nil output pointer is a programming fault")
-  Assert.equal(FieldMessageAsset.encodeInto(valid, data:getFFIPointer(), size), size)
+  Assert.equal(#FieldMessageAsset.encode(valid), size)
 end
 
 return { tests = T }

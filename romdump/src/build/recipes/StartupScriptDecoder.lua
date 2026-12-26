@@ -12,7 +12,6 @@ local RawIr = require("romdump.src.build.recipes.support.RawIr")
 local CommandCatalog = require("romdump.src.build.recipes.support.CommandCatalog")
 local MovementCommands = require("romdump.src.catalog.hgss.movement_commands")
 local BinaryView = require("libs.codec.src.BinaryView")
-local ffi = require("ffi")
 
 local ScriptBinaryDecoder = {}
 
@@ -229,8 +228,7 @@ end
 local function newDecodeState(bytes, member, entries)
   bytes = asView(bytes)
   local length = bytes:length()
-  local scriptStarts = ffi.new("int32_t[?]", length)
-  ffi.fill(scriptStarts, assert(ffi.sizeof(scriptStarts)), 0xff)
+  local scriptStarts = {}
   for index, entry in ipairs(entries) do
     if entry.label < length then
       scriptStarts[entry.label] = index - 1
@@ -241,10 +239,10 @@ local function newDecodeState(bytes, member, entries)
     member = member,
     entries = entries,
     scriptStarts = scriptStarts,
-    justified = ffi.new("uint8_t[?]", length),
-    movementRegistered = ffi.new("uint8_t[?]", length),
-    movementSpanEnd = ffi.new("uint32_t[?]", length),
-    operandValues = ffi.new("uint32_t[?]", CommandCatalog.MAX_OPERANDS),
+    justified = {},
+    movementRegistered = {},
+    movementSpanEnd = {},
+    operandValues = {},
     registeredCount = 0,
     justifiedCount = 0,
     movements = {},
@@ -255,8 +253,8 @@ end
 
 local function registerMovement(state, offset)
   local length = state.bytes:length()
-  if offset >= 0 and offset + 1 <= length and state.movementRegistered[offset] == 0 then
-    state.movementRegistered[offset] = 1
+  if offset >= 0 and offset + 1 <= length and state.movementRegistered[offset] == nil then
+    state.movementRegistered[offset] = true
     state.registeredCount = state.registeredCount + 1
     return true
   end
@@ -309,7 +307,7 @@ local function skipTerminatedRegion(state, cursor)
   -- stop at a small fixed window the way movement-shape recovery does.
   local length = state.bytes:length()
   for lookahead = 1, length - cursor - 1 do
-    if state.justified[cursor + lookahead] ~= 0 then
+    if state.justified[cursor + lookahead] then
       return cursor + lookahead, true
     end
   end
@@ -492,8 +490,8 @@ local function decodeKnownInstruction(state, script, cursor, opcode, widths)
       raw = raw - 0x100000000
     end
     local target = cursor + size + raw
-    if target >= 0 and target < state.bytes:length() and state.justified[target] == 0 then
-      state.justified[target] = 1
+    if target >= 0 and target < state.bytes:length() and not state.justified[target] then
+      state.justified[target] = true
       state.justifiedCount = state.justifiedCount + 1
     end
   end
@@ -552,7 +550,7 @@ local function decodeCursor(state, script, cursor, terminated, tailRun, terminat
   if block ~= nil then
     return cursor + block.size, terminated, false, terminatedBy
   end
-  if state.movementRegistered[cursor] ~= 0 then
+  if state.movementRegistered[cursor] then
     if state.materialize then
       local movement = decodeMovement(state.bytes, cursor, true)
       if movement ~= nil then
@@ -561,7 +559,7 @@ local function decodeCursor(state, script, cursor, terminated, tailRun, terminat
       end
     else
       local movementEnd = state.movementSpanEnd[cursor]
-      if movementEnd > cursor then
+      if movementEnd ~= nil and movementEnd > cursor then
         return movementEnd, terminated, false, terminatedBy
       end
     end
@@ -572,7 +570,7 @@ local function decodeCursor(state, script, cursor, terminated, tailRun, terminat
     return spanning, terminated, false, terminatedBy
   end
 
-  if terminated and not tailRun and state.justified[cursor] == 0 then
+  if terminated and not tailRun and not state.justified[cursor] then
     if terminatedBy == 21 then
       local endCursor = decodeAbuttingEnd(state, script, cursor)
       if endCursor ~= nil then
@@ -586,7 +584,7 @@ local function decodeCursor(state, script, cursor, terminated, tailRun, terminat
     return nextCursor, terminated, nextTailRun, terminatedBy
   end
 
-  if terminated and not tailRun and state.justified[cursor] ~= 0 then
+  if terminated and not tailRun and state.justified[cursor] then
     tailRun = true
   end
   local nextCursor, terminator, resetsTail = decodeInstruction(state, script, cursor)

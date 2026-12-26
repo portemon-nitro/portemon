@@ -1,6 +1,9 @@
--- Immutable, bounded byte views backed by a rooted string or Data object.
+-- Immutable, bounded byte views backed by a rooted string. Data objects
+-- are materialized to their rooted string form at construction; slices
+-- share the root string and carry only their base offset, so a view's
+-- bytes can never outlive their backing. Hosts that need a raw pointer
+-- for a bulk copy cast `bytes()` themselves and add `baseOffset()`.
 
-local ffi = require("ffi")
 local Errors = require("libs.errors.src.Errors")
 
 local BinaryView = {}
@@ -14,34 +17,18 @@ local function finiteInteger(value)
     and value == math.floor(value)
 end
 
----@param owner string|BinaryDataLike|userdata
----@param pointer string|ffi.cdata*
----@param length integer
----@param label string?
----@return BinaryView
-local function pointerView(owner, pointer, length, label)
-  assert(owner ~= nil, "binary view requires a backing owner")
-  assert(finiteInteger(length) and length >= 0, "binary view length must be a non-negative integer")
-  local view = setmetatable({
-    _owner = owner,
-    _ptr = ffi.cast("const uint8_t *", pointer),
-    _length = length,
-    _label = label or "binary",
-  }, BinaryView) ---@type BinaryView
-  return view
-end
-
 ---@class BinaryDataLike
----@field getFFIPointer fun(self: BinaryDataLike): ffi.cdata*
+---@field getString fun(self: BinaryDataLike): string
 ---@field getSize fun(self: BinaryDataLike): number
 
 ---@class BinaryView
----@field private _owner string|BinaryDataLike
----@field private _ptr ffi.cdata*
+---@field private _bytes string
+---@field private _offset integer
 ---@field private _length integer
 ---@field private _label string
 ---@field assertRange fun(self: BinaryView, offset: integer, length: integer, fieldName: string): boolean
----@field pointer fun(self: BinaryView): ffi.cdata*
+---@field bytes fun(self: BinaryView): string
+---@field baseOffset fun(self: BinaryView): integer
 ---@field length fun(self: BinaryView): integer
 ---@field slice fun(self: BinaryView, offset: integer, length: integer, label: string?): BinaryView
 ---@field u8 fun(self: BinaryView, offset: integer): integer
@@ -58,7 +45,12 @@ end
 ---@return BinaryView
 function BinaryView.fromString(bytes, label)
   assert(type(bytes) == "string", "BinaryView.fromString requires a string")
-  return pointerView(bytes, bytes, #bytes, label)
+  return setmetatable({
+    _bytes = bytes,
+    _offset = 0,
+    _length = #bytes,
+    _label = label or "binary",
+  }, BinaryView) ---@type BinaryView
 end
 
 ---@param data BinaryDataLike|love.Data|userdata
@@ -66,15 +58,20 @@ end
 ---@return BinaryView
 function BinaryView.fromData(data, label)
   assert(type(data) == "table" or type(data) == "userdata", "BinaryView.fromData requires a Data object")
-  assert(type(data.getFFIPointer) == "function", "BinaryView.fromData requires getFFIPointer")
+  assert(type(data.getString) == "function", "BinaryView.fromData requires getString")
   assert(type(data.getSize) == "function", "BinaryView.fromData requires getSize")
   ---@cast data BinaryDataLike
   local size = data:getSize()
   assert(finiteInteger(size) and size >= 0, "Data size must be a non-negative integer")
+  local bytes = data:getString()
+  assert(type(bytes) == "string" and #bytes == size, "Data bytes must match the reported size")
   ---@cast size integer
-  local pointer = data:getFFIPointer()
-  assert(pointer ~= nil, "Data returned a nil FFI pointer")
-  return pointerView(data, pointer, size, label)
+  return setmetatable({
+    _bytes = bytes,
+    _offset = 0,
+    _length = size,
+    _label = label or "binary",
+  }, BinaryView) ---@type BinaryView
 end
 
 ---@param offset integer
@@ -116,9 +113,17 @@ function BinaryView:length()
   return self._length
 end
 
----@return ffi.cdata*
-function BinaryView:pointer()
-  return self._ptr
+-- The rooted backing string this view slices into. The root stays alive
+-- as long as any view into it lives; hosts cast it for bulk copies.
+---@return string
+function BinaryView:bytes()
+  return self._bytes
+end
+
+-- This view's first byte index within `bytes()`.
+---@return integer
+function BinaryView:baseOffset()
+  return self._offset
 end
 
 ---@param offset integer
@@ -127,31 +132,31 @@ end
 ---@return BinaryView
 function BinaryView:slice(offset, length, label)
   self:assertRange(offset, length, "slice")
-  local view = setmetatable({
-    _owner = self._owner,
-    _ptr = self._ptr + offset,
+  return setmetatable({
+    _bytes = self._bytes,
+    _offset = self._offset + offset,
     _length = length,
     _label = label or self._label,
   }, BinaryView) ---@type BinaryView
-  return view
 end
 
 function BinaryView:u8(offset)
   self:assertRange(offset, 1, "u8")
-  local p = self._ptr + offset
-  return tonumber(p[0])
+  return self._bytes:byte(self._offset + offset + 1) --[[@as integer]]
 end
 
 function BinaryView:u16le(offset)
   self:assertRange(offset, 2, "u16le")
-  local p = self._ptr + offset
-  return tonumber(p[0]) + tonumber(p[1]) * 0x100
+  local first = self._bytes:byte(self._offset + offset + 1)
+  local second = self._bytes:byte(self._offset + offset + 2)
+  return first + second * 0x100
 end
 
 function BinaryView:u32le(offset)
   self:assertRange(offset, 4, "u32le")
-  local p = self._ptr + offset
-  return tonumber(p[0]) + tonumber(p[1]) * 0x100 + tonumber(p[2]) * 0x10000 + tonumber(p[3]) * 0x1000000
+  local base = self._offset + offset + 1
+  local b1, b2, b3, b4 = self._bytes:byte(base, base + 3)
+  return b1 + b2 * 0x100 + b3 * 0x10000 + b4 * 0x1000000
 end
 
 function BinaryView:i8(offset)
@@ -184,26 +189,21 @@ function BinaryView:toString(offset, length)
   if length == 0 then
     return ""
   end
-  return ffi.string(self._ptr + offset, length)
+  local first = self._offset + offset + 1
+  return self._bytes:sub(first, first + length - 1)
 end
 
 function BinaryView:ascii(offset, length, trimNul)
   self:assertRange(offset, length, "ascii")
+  local text = self:toString(offset, length)
   if not trimNul then
-    return self:toString(offset, length)
+    return text
   end
-  local p = self._ptr + offset
-  local contentLength = length
-  for i = 0, length - 1 do
-    if p[i] == 0 then
-      contentLength = i
-      break
-    end
+  local terminator = text:find("\0", 1, true)
+  if terminator ~= nil then
+    return text:sub(1, terminator - 1)
   end
-  if contentLength == 0 then
-    return ""
-  end
-  return ffi.string(p, contentLength)
+  return text
 end
 
 return BinaryView

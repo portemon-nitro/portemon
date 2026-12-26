@@ -289,10 +289,15 @@ local GOVERNED_TARGET_PREFIXES = { "libs.", "app.", "game.", "romdump." }
 
 -- The app startup audio owner composes the concrete game audio mixer directly:
 -- the forwarding HgssGame audio factory was deleted by design, so this audio
--- seam is the sanctioned composition point, not a layering exception.
+-- seam is the sanctioned composition point, not a layering exception. The
+-- standalone Pokewalker route is likewise an app-owned composition point over
+-- the companion screen, its offline session, and its walker state predicates.
 local APP_HGSS_IMPORTS = {
   ["game.hgss.src.HgssGame"] = true,
   ["game.hgss.src.audio.GameAudio"] = true,
+  ["game.hgss.src.pokewalker.PokewalkerComposition"] = true,
+  ["game.hgss.src.pokewalker.PokewalkerSession"] = true,
+  ["game.hgss.src.pokewalker.PokewalkerState"] = true,
 }
 local APP_ROMDUMP_IMPORTS = {
   ["romdump.src.source.GameVersion"] = true,

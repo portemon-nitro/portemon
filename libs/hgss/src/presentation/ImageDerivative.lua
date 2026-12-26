@@ -13,7 +13,7 @@ local function pointer(span)
   if type(span) == "string" then
     return ffi.cast("const uint8_t *", span)
   end
-  return span:pointer()
+  return ffi.cast("const uint8_t *", span:bytes()) + span:baseOffset()
 end
 
 local function copyBytes(span)

@@ -86,7 +86,7 @@ Result<std::vector<std::byte>> decode_lz11(std::span<const std::byte> input) {
         source += 4U;
     }
     const std::size_t remaining = input.size() - source;
-    if (output_size > remaining * 256U + 16U)
+    if (output_size > static_cast<std::uint64_t>(remaining) * 16384U + 16U)
         return Result<std::vector<std::byte>>::failure(
             lz_error("LZ11 declared output size exceeds the encodable bound"));
     std::vector<std::byte> output(output_size);

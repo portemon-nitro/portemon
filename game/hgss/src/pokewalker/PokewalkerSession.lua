@@ -15,6 +15,14 @@ local Boxes = require("libs.mons.src.Boxes")
 local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
 local PokedexKnowledge = require("libs.hgss.src.mons.PokedexKnowledge")
+local FieldFontLoader = require("libs.hgss.src.ui.FieldFontLoader")
+local ItemCache = require("libs.assets.src.ItemCache")
+local ItemCatalog = require("libs.items.src.ItemCatalog")
+local MonCache = require("libs.assets.src.MonCache")
+local MonCatalog = require("libs.mons.src.MonCatalog")
+local PokedexCache = require("libs.assets.src.PokedexCache")
+local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
+local ScriptSave = require("libs.script.src.ScriptSave")
 local PokewalkerEncounter = require("game.hgss.src.pokewalker.PokewalkerEncounter")
 local PokewalkerState = require("game.hgss.src.pokewalker.PokewalkerState")
 
@@ -883,6 +891,69 @@ function PokewalkerSession:_receiptDateProvider()
     end
   end
   return nil
+end
+
+-- The offline session context for one version's generated view: the mon
+-- and item catalogs, the optional Dex receipt facts, and the receipt
+-- date provider `openOffline` stages its private owners from. The Dex
+-- catalog is a receipt dependency only: its absence leaves dexRefs unset
+-- so a catch receipt diagnoses not-ready while recovery still opens.
+---@param cacheFs table<string, unknown>
+---@return table<string, unknown> the offline session context for one version
+function PokewalkerSession.offlineContext(cacheFs)
+  local monRoot = MonCache.loadCatalog(cacheFs)
+  local itemCatalog = ItemCatalog.new(ItemCache.loadCatalog(cacheFs))
+  local catalog = MonCatalog.new(monRoot, itemCatalog)
+  local speciesRefs = {}
+  for key in pairs(assert(monRoot.species, "the mon root carries its species")) do
+    speciesRefs[key] = true
+  end
+  local dexRefs = nil
+  local pokedexOk, pokedexCatalog = pcall(PokedexCache.loadCatalog, cacheFs)
+  if pokedexOk and type(pokedexCatalog) == "table" then
+    dexRefs = {
+      species = speciesRefs,
+      monCatalog = catalog,
+      pokedexCatalog = pokedexCatalog,
+      nativeLanguage = monRoot.version.language,
+    }
+  end
+  local function dateProvider()
+    local now = os.date("*t")
+    assert(type(now) == "table", "the host clock provides the receipt date")
+    return { year = now.year, month = now.month, day = now.day }
+  end
+  return {
+    versionId = type(cacheFs.versionId) == "string" and cacheFs.versionId or nil,
+    language = monRoot.version.language,
+    charmap = FieldFontLoader.load(cacheFs).charmap,
+    monCatalog = catalog,
+    itemCatalog = itemCatalog,
+    dexRefs = dexRefs,
+    dateProvider = dateProvider,
+  }
+end
+
+-- The walker course catalog for one generated view, or nil while it is
+-- not staged: callers retry on their own cadence and adopt the result
+-- through the session/screen owners when it lands.
+---@param cacheFs table<string, unknown>
+---@return table<string, unknown>? catalog
+function PokewalkerSession.loadWalkerCatalog(cacheFs)
+  local ok, catalog = pcall(PokewalkerCache.loadCatalog, cacheFs)
+  if ok and type(catalog) == "table" then
+    return catalog --[[@as table<string, unknown>]]
+  end
+  return nil
+end
+
+-- Whether a saved script bucket is at a stable point for the offline
+-- session to assume: the same quiescence predicate offline opening
+-- enforces, exposed for save enumeration.
+---@param bucket unknown
+---@return boolean
+function PokewalkerSession.isSaveQuiescent(bucket)
+  return ScriptSave.isQuiescent(bucket)
 end
 
 ---@param opts PokewalkerOfflineOptions

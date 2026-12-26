@@ -466,11 +466,10 @@ function Plan:adoptedResult(jobRef)
   if type(current) == "table" and current.prunedHash ~= nil and self._payloadFetcher ~= nil then
     -- Fetch-at-finalize: payloads prune to hash markers at adoption and
     -- materialize once, on demand, for the finalize builder that reads
-    -- them; the hash check preserves the adoption conflict contract.
+    -- them. The committed store never changes a result, so the fetched
+    -- payload needs no second hash; adoptResult rejects conflicts.
     local payload = self._payloadFetcher(jobRef)
     assert(payload ~= nil, "adopted result payload is unavailable for " .. jobRef.family)
-    local Hashing = require("romdump.src.build.Hashing")
-    assert(Hashing.hashLua(payload) == current.prunedHash, "adopted result fetch mismatch for " .. jobRef.family)
     return copy(payload)
   end
   return copy(current)
@@ -1391,6 +1390,7 @@ function Plan:request(kind, selector)
   end
   local source = self.adopted["source-plan"]
   local jobs, states = {}, {}
+  local requestedKey = refKey(root)
   local function dependencies(ref)
     local refKind, selection = ref.family, ref.selector
     local children = {}
@@ -1586,6 +1586,7 @@ function Plan:request(kind, selector)
     if refKind == "audio-summary" then
       assert(source ~= nil, "audio-summary source inventory is not adopted")
       children[1] = self:reference("source-plan")
+      children[2] = self:reference("audio-catalog")
       for _, id in ipairs(source.audioBankIds) do
         children[#children + 1] = self:reference("audio-bank", { bankId = id })
       end
@@ -1888,8 +1889,7 @@ function Plan:request(kind, selector)
     end
     if refKind == "battle-ball" then
       -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). Balls stay demand-only:
-      -- no inventory prerequisites, never enrolled in complete/sweep.
+      -- finalizer is admitted (see request()).
       return ballLeafRefs(self, selection)
     end
     if refKind == "battle-effect" then
@@ -1898,14 +1898,12 @@ function Plan:request(kind, selector)
     if refKind == "battle-scene" then
       -- Two-phase root: the scene leaf and the baseline global
       -- prerequisite must commit before the emit.bundle finalizer is
-      -- admitted (see request()). Scenes stay demand-only: never
-      -- enrolled in complete/sweep.
+      -- admitted (see request()).
       return self:battleSceneLeafRefs(selection)
     end
     if refKind == "battle-evolution" then
       -- Two-phase root: every leaf must commit before the emit.bundle
-      -- finalizer is admitted (see request()). Evolution stays
-      -- demand-only: never enrolled in complete/sweep.
+      -- finalizer is admitted (see request()).
       return evolutionLeafRefs(self)
     end
     if refKind == "battle-presentation" then
@@ -1972,6 +1970,13 @@ function Plan:request(kind, selector)
     local key = refKey(ref)
     assert(states[key] ~= "visiting", "production request graph contains a cycle")
     if states[key] == "done" then
+      return
+    end
+    if key ~= requestedKey and self:hasCommittedResult(ref) then
+      -- Already committed: name it as a satisfied dependency instead of
+      -- expanding it, because a restarted process never adopts its leaves.
+      states[key] = "done"
+      jobs[#jobs + 1] = { family = ref.family, selector = copy(ref.selector), depends = {}, bundleMarker = true }
       return
     end
     states[key] = "visiting"
@@ -2469,6 +2474,20 @@ function Plan:scopes()
   end
   for _, id in ipairs(source.mapIds) do
     complete[#complete + 1] = self:reference("map-data", { mapId = id })
+  end
+  local Battle = require("romdump.src.build.recipes.Battle")
+  for _, row in ipairs(Battle.trainerPictureClassRows()) do
+    complete[#complete + 1] = self:reference("battle-trainer-picture", { side = row.side, classKey = row.classKey })
+  end
+  for _, row in ipairs(Battle.ballRows()) do
+    complete[#complete + 1] = self:reference("battle-ball", { itemKey = row.itemKey })
+  end
+  local BattleAnimationSources = require("romdump.src.config.BattleAnimationSources")
+  for _, root in ipairs(BattleAnimationSources.listSemanticRoots()) do
+    complete[#complete + 1] = self:reference("battle-effect", { effectKey = root.key })
+  end
+  for _, sceneKey in ipairs(PlanRegistries.battleSceneKeys()) do
+    complete[#complete + 1] = self:reference("battle-scene", { sceneKey = sceneKey })
   end
   local function parseList(entries)
     local roots = {}

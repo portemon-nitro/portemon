@@ -5077,6 +5077,8 @@ compile_script_member_single(const SourceInventory& inventory,
                                                   return known.offset == instruction.offset;
                                               }))
                 instructions.push_back(std::move(instruction));
+            if (command == 21U && bytes.size() - cursor >= 2U && u16(bytes, cursor) == 2U)
+                continue;
             // A block ends at End, RestartCurrentScript, GoTo or Return;
             // bytes past those opcodes are justified only as branch targets.
             if (command == 2U || command == 21U || command == 22U || command == 27U) {
@@ -5134,9 +5136,18 @@ compile_script_member_single(const SourceInventory& inventory,
         }
     }
 
+    std::sort(
+        instructions.begin(), instructions.end(),
+        [](const ScriptInstruction& a, const ScriptInstruction& b) { return a.offset < b.offset; });
+    const std::size_t entry_index = static_cast<std::size_t>(
+        std::find_if(instructions.begin(), instructions.end(),
+                     [&](const ScriptInstruction& i) { return i.offset == source_offset; }) -
+        instructions.begin());
     constexpr std::string_view hex_digits = "0123456789ABCDEF";
     std::map<std::uint32_t, std::string> labels;
     std::vector<std::uint32_t> label_targets;
+    if (entry_index != 0U)
+        label_targets.push_back(static_cast<std::uint32_t>(source_offset));
     for (const ScriptInstruction& instruction : instructions) {
         if (instruction.branch_target)
             label_targets.push_back(*instruction.branch_target);
@@ -5168,8 +5179,8 @@ compile_script_member_single(const SourceInventory& inventory,
     for (std::size_t index = 0; index < instructions.size(); ++index)
         index_by_offset[instructions[index].offset] = index;
     std::vector<bool> reachable(instructions.size(), false);
-    std::vector<std::size_t> pending{0};
-    reachable.front() = true;
+    std::vector<std::size_t> pending{entry_index};
+    reachable[entry_index] = true;
     const auto reachable_target =
         [&](const ScriptInstruction& candidate) -> std::optional<std::size_t> {
         if (!candidate.cfg_target || *candidate.cfg_target < 0 ||
@@ -8930,6 +8941,9 @@ compile_script_member_single(const SourceInventory& inventory,
     register_lowering("ScrCmd_UpdateSavingsBox", lower_update_savings_box);
     register_lowering("ScrCmd_PopMomGift", lower_pop_mom_gift);
 
+    if (entry_index != 0U)
+        bundle += "        { op = \"goto\", target = \"" +
+                  labels.at(static_cast<std::uint32_t>(source_offset)) + "\" },\n";
     for (std::size_t instruction_index = 0; instruction_index < instructions.size();
          ++instruction_index) {
         const ScriptInstruction& instruction = instructions[instruction_index];

@@ -8,7 +8,6 @@
 -- the save is story-eligible or already has a companion away — the same
 -- predicates the session itself enforces.
 
-local FieldFontLoader = require("libs.hgss.src.ui.FieldFontLoader")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
@@ -17,20 +16,13 @@ local MenuSurface = require("libs.ui.src.MenuSurface")
 local PixelScale = require("libs.ui.src.PixelScale")
 local ScrollViewport = require("libs.ui.src.ScrollViewport")
 local HgssInputBindings = require("libs.hgss.src.ui.HgssInputBindings")
-local ItemCache = require("libs.assets.src.ItemCache")
-local ItemCatalog = require("libs.items.src.ItemCatalog")
 local GameVersion = require("romdump.src.source.GameVersion")
-local MonCache = require("libs.assets.src.MonCache")
-local MonCatalog = require("libs.mons.src.MonCatalog")
-local PokedexCache = require("libs.assets.src.PokedexCache")
-local PokewalkerCache = require("libs.assets.src.PokewalkerCache")
 local PokewalkerComposition = require("game.hgss.src.pokewalker.PokewalkerComposition")
 local PokewalkerSession = require("game.hgss.src.pokewalker.PokewalkerSession")
 local PokewalkerState = require("game.hgss.src.pokewalker.PokewalkerState")
 local ProductMenuSkin = require("app.src.ui.ProductMenuSkin")
 local SaveCardPainter = require("app.src.ui.SaveCardPainter")
 local ScrollMarks = require("app.src.ui.ScrollMarks")
-local ScriptSave = require("libs.script.src.ScriptSave")
 
 ---@class PokewalkerModeSaveEntry
 ---@field saveId string
@@ -118,45 +110,6 @@ local ScriptSave = require("libs.script.src.ScriptSave")
 local PokewalkerMode = {}
 PokewalkerMode.__index = PokewalkerMode
 
----@param cacheFs table<string, unknown>
----@return table<string, unknown> the offline session context for one version
-local function contextFor(cacheFs)
-  local monRoot = MonCache.loadCatalog(cacheFs)
-  local itemCatalog = ItemCatalog.new(ItemCache.loadCatalog(cacheFs))
-  local catalog = MonCatalog.new(monRoot, itemCatalog)
-  local speciesRefs = {}
-  for key in pairs(assert(monRoot.species, "the mon root carries its species")) do
-    speciesRefs[key] = true
-  end
-  -- The generated Dex catalog is a receipt dependency only: its absence
-  -- leaves dexRefs unset so a catch receipt diagnoses not-ready while
-  -- recovery without rewards still opens.
-  local dexRefs = nil
-  local pokedexOk, pokedexCatalog = pcall(PokedexCache.loadCatalog, cacheFs)
-  if pokedexOk and type(pokedexCatalog) == "table" then
-    dexRefs = {
-      species = speciesRefs,
-      monCatalog = catalog,
-      pokedexCatalog = pokedexCatalog,
-      nativeLanguage = monRoot.version.language,
-    }
-  end
-  local dateProvider = function()
-    local now = os.date("*t")
-    assert(type(now) == "table", "the host clock provides the receipt date")
-    return { year = now.year, month = now.month, day = now.day }
-  end
-  return {
-    versionId = type(cacheFs.versionId) == "string" and cacheFs.versionId or nil,
-    language = monRoot.version.language,
-    charmap = FieldFontLoader.load(cacheFs).charmap,
-    monCatalog = catalog,
-    itemCatalog = itemCatalog,
-    dexRefs = dexRefs,
-    dateProvider = dateProvider,
-  }
-end
-
 -- One fixed tick of companion feedback/animation time, matching the
 -- field's fixed-step cadence the screen's tick counters assume.
 local FIXED_STEP_SECONDS = 1 / 60
@@ -218,7 +171,7 @@ function PokewalkerMode:_enumerate()
               item.companionForm = type(away.mon.form) == "number" and away.mon.form or nil
               item.companionSteps = type(away.steps) == "number" and away.steps or nil
             end
-            if not ScriptSave.isQuiescent(shaped.scripts) then
+            if not PokewalkerSession.isSaveQuiescent(shaped.scripts) then
               item.error = "Save at a stable point before using the companion"
             elseif not (PokewalkerState.storyEligible(shaped) or item.active) then
               item.error = "Not yet eligible for the companion"
@@ -331,8 +284,8 @@ function PokewalkerMode:_openEntry(entry)
   end
   local courses = {}
   local coursesReady = false
-  local catalogOk, catalog = pcall(PokewalkerCache.loadCatalog, cacheFs)
-  if catalogOk and type(catalog) == "table" and type(catalog.courses) == "table" then
+  local catalog = PokewalkerSession.loadWalkerCatalog(cacheFs)
+  if catalog ~= nil and type(catalog.courses) == "table" then
     courses = catalog.courses
     coursesReady = true
   elseif not entry.active then
@@ -348,7 +301,7 @@ function PokewalkerMode:_openEntry(entry)
     return PokewalkerSession.openOffline({
       store = self._store --[[@as PokewalkerSaveStore]],
       saveId = entry.saveId,
-      context = contextFor(cacheFs),
+      context = PokewalkerSession.offlineContext(cacheFs),
       stepSource = assert(self._stepSource, "the standalone route requires the step source"),
       courses = courses,
       coursesReady = coursesReady,
@@ -647,8 +600,8 @@ function PokewalkerMode:update(dt)
       if self._courseRetrySeconds >= 1 then
         self._courseRetrySeconds = 0
         if not self._coursesReady then
-          local catalogOk, catalog = pcall(PokewalkerCache.loadCatalog, self._cacheFs)
-          if catalogOk and type(catalog) == "table" and type(catalog.courses) == "table" then
+          local catalog = PokewalkerSession.loadWalkerCatalog(self._cacheFs)
+          if catalog ~= nil and type(catalog.courses) == "table" then
             if type(session.setCourses) == "function" then
               local _ = session:setCourses(catalog.courses)
             end

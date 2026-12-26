@@ -370,6 +370,7 @@ function ProductionSession:_admitRoot(ref, urgency, budget, seen)
     return "pending"
   end
   if self:_committed(ref) then
+    self:_adopt(ref)
     state.done = true
     self:_deactivateRoot(state)
     return "submitted"

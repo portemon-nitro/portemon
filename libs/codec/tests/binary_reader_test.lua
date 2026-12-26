@@ -156,11 +156,14 @@ function T.reader_preserves_binary_semantics_for_string_view_and_data_backing()
   Assert.deepEqual(observations(fixture), observations(data))
 end
 
-function T.binary_view_exposes_its_pointer_through_the_public_contract()
-  local view = BinaryView.fromString("ABC", "pointer")
-  local pointer = view:pointer()
-  Assert.equal(tonumber(pointer[0]), string.byte("A"))
-  Assert.equal(tonumber(pointer[2]), string.byte("C"))
+function T.binary_view_exposes_its_root_bytes_and_base_offset_through_the_public_contract()
+  local view = BinaryView.fromString("ABC", "rooted")
+  Assert.equal(view:bytes(), "ABC")
+  Assert.equal(view:baseOffset(), 0)
+  local slice = view:slice(1, 2)
+  Assert.equal(slice:bytes(), "ABC")
+  Assert.equal(slice:baseOffset(), 1)
+  Assert.equal(slice:toString(), "BC")
 end
 
 function T.rejects_invalid_view_ranges_with_structured_errors()

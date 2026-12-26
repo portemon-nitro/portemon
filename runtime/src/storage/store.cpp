@@ -131,10 +131,9 @@ GenerationStore::prepare_commit(producer::PreparedArtifact artifact,
         auto encoded = snapshot_detail::encode_result_block(artifact.result);
         if (!encoded)
             return Result<PreparedCommit>::failure(encoded.error());
-        auto fact = std::make_shared<const ArtifactFact>(ArtifactFact::committed(
-            std::move(artifact.job), std::move(artifact.depends), std::move(paths),
-            std::move(encoded).value(),
-            std::make_shared<const producer::OperationResult>(artifact.result)));
+        auto fact = std::make_shared<const ArtifactFact>(
+            ArtifactFact::restored(std::move(artifact.job), std::move(artifact.depends),
+                                   std::move(paths), std::move(encoded).value()));
         prepared.facts_.emplace(fact->job, std::move(fact));
 
         if (basis_frozen) {
@@ -428,9 +427,6 @@ ArtifactFact::ArtifactFact(producer::JobRef job_ref, std::vector<producer::JobRe
         throw std::runtime_error(encoded.error().context);
     block_ = std::move(encoded).value();
     has_block_ = true;
-    if (decode_state_ == nullptr)
-        decode_state_ = std::make_shared<DecodeState>();
-    decode_state_->decoded = std::make_shared<const producer::OperationResult>(std::move(result));
 }
 
 ArtifactFact ArtifactFact::restored(producer::JobRef job_ref,
@@ -446,22 +442,7 @@ ArtifactFact ArtifactFact::restored(producer::JobRef job_ref,
     return fact;
 }
 
-ArtifactFact ArtifactFact::committed(producer::JobRef job_ref,
-                                     std::vector<producer::JobRef> dependencies,
-                                     std::vector<std::string> output_paths,
-                                     EncodedResultBlock block,
-                                     std::shared_ptr<const producer::OperationResult> decoded) {
-    ArtifactFact fact = restored(std::move(job_ref), std::move(dependencies),
-                                 std::move(output_paths), std::move(block));
-    if (fact.decode_state_ == nullptr)
-        fact.decode_state_ = std::make_shared<DecodeState>();
-    fact.decode_state_->decoded = std::move(decoded);
-    return fact;
-}
-
 Result<producer::OperationResult> ArtifactFact::decode_result() const {
-    if (decode_state_ != nullptr && decode_state_->decoded != nullptr)
-        return Result<producer::OperationResult>::success(*decode_state_->decoded);
     if (!has_block_)
         return Result<producer::OperationResult>::failure(
             Error{ErrorCode::codec, "snapshot result block is missing"});
@@ -469,31 +450,14 @@ Result<producer::OperationResult> ArtifactFact::decode_result() const {
 }
 
 Result<std::shared_ptr<const producer::OperationResult>> ArtifactFact::result() const {
-    if (decode_state_ == nullptr)
-        decode_state_ = std::make_shared<DecodeState>();
-    std::call_once(decode_state_->decoded_once, [this] {
-        if (decode_state_->decoded != nullptr)
-            return;
-        if (!has_block_) {
-            decode_state_->decode_error =
-                Error{ErrorCode::codec, "snapshot result block is missing"};
-            return;
-        }
-        auto decoded = snapshot_detail::decode_result_block(block_);
-        if (!decoded) {
-            decode_state_->decode_error = decoded.error();
-            return;
-        }
-        decode_state_->decoded =
-            std::make_shared<const producer::OperationResult>(std::move(decoded).value());
-    });
-    if (decode_state_->decode_error.has_value())
-        return Result<std::shared_ptr<const producer::OperationResult>>::failure(
-            Error{decode_state_->decode_error->code, "snapshot result for job " + job.family + ":" +
-                                                         job.selector + " is " +
-                                                         decode_state_->decode_error->context});
-    return Result<std::shared_ptr<const producer::OperationResult>>::success(
-        decode_state_->decoded);
+    using ResultType = Result<std::shared_ptr<const producer::OperationResult>>;
+    auto decoded = decode_result();
+    if (!decoded)
+        return ResultType::failure(
+            Error{decoded.error().code, "snapshot result for job " + job.family + ":" +
+                                            job.selector + " is " + decoded.error().context});
+    return ResultType::success(
+        std::make_shared<const producer::OperationResult>(std::move(decoded).value()));
 }
 
 } // namespace portemon::runtime::storage

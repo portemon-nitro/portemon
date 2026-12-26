@@ -1372,6 +1372,43 @@ local function evolutionLeafRefs(plan)
   return refs
 end
 
+-- Every scene a battle can start in: the background's own terrain, any
+-- terrain the player can stand on, and night only where the sky shows.
+local STANDING_TERRAINS = { "ice", "grass", "sand", "snow", "great_marsh", "cave", "water" }
+local BACKGROUND_TERRAINS = {
+  general = "plain",
+  ocean = "water",
+  city = "building",
+  forest = "grass",
+  building_1 = "building",
+  building_2 = "building",
+  building_3 = "building",
+  cave_1 = "cave",
+  cave_2 = "cave",
+  cave_3 = "cave",
+}
+
+---@return string[]
+local function battleSceneKeys()
+  local BattlePresentationSources = require("romdump.src.config.BattlePresentationSources")
+  local keys = {}
+  for index, background in ipairs(BattlePresentationSources.BACKGROUNDS) do
+    local terrains = { BACKGROUND_TERRAINS[background] or background }
+    for _, terrain in ipairs(STANDING_TERRAINS) do
+      if terrain ~= terrains[1] then
+        terrains[#terrains + 1] = terrain
+      end
+    end
+    local outdoor = index <= BattlePresentationSources.OUTDOOR_BACKGROUNDS
+    for _, terrain in ipairs(terrains) do
+      for _, time in ipairs(outdoor and BattlePresentationSources.TIMES or { "day" }) do
+        keys[#keys + 1] = BattlePresentationSources.sceneKey(background, terrain, time)
+      end
+    end
+  end
+  return keys
+end
+
 local COMPLETE_STATIC = {
   "world-catalog",
   "field-cell-index",
@@ -1470,6 +1507,19 @@ local COMPLETE_STATIC = {
   "opening-scene:5",
   "safari-area-customizer",
   "safari-decoration",
+  "safari-object-models",
+  "voltorb-flip",
+  "berry-pots",
+  "alph-inscription",
+  "alph-puzzle",
+  "unown-report",
+  "bug-contest-swap",
+  "pokewalker",
+  "battle-data",
+  "trainers",
+  "encounters",
+  "battle-presentation",
+  "battle-evolution",
   "message-summary",
   "audio-summary",
   "script-summary",
@@ -1697,6 +1747,7 @@ for _, name in ipairs({
   "bag.registration-slot-1",
   "bag.registration-slot-2",
   "bag.messages",
+  "bag.messages-40",
   "bag.source-facts",
   "bag.hero-male",
   "bag.hero-female",
@@ -2321,6 +2372,7 @@ return {
   battleEffectLeafRefs = battleEffectLeafRefs,
   battleGlobalLeafRefs = battleGlobalLeafRefs,
   COMPLETE_STATIC = COMPLETE_STATIC,
+  battleSceneKeys = battleSceneKeys,
   FIELD_RUNTIME = FIELD_RUNTIME,
   easyChatPrerequisiteRefs = easyChatPrerequisiteRefs,
   martPrerequisiteRefs = martPrerequisiteRefs,
