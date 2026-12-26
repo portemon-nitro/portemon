@@ -315,6 +315,9 @@ local function withAppHarness(opts, ready, fn)
       if key == "dev" then
         return false
       end
+      if key == "play" then
+        return nil
+      end
       return unownedOption
     end,
   })
@@ -1638,6 +1641,32 @@ function T.boot_existing_with_no_ready_version_shows_empty_selection()
     end)
   end)
 end
+function T.a_requested_game_boots_even_when_the_other_one_was_saved_last()
+  withAppHarness({ dev = false, play = "heartgold" }, function(versionId)
+    return versionId == "heartgold" or versionId == "soulsilver"
+  end, function()
+    withPublishedSaves(FakeCache.new(), function()
+      local Store = require("libs.hgss.src.save.GameSaveStore")
+      local store = Store.new(require("libs.storage.src.SaveFs").global())
+      store:publishFirst(publishedSave(store:reserve(), "soulsilver"))
+      App._bootExisting()
+      Assert.equal(App.selectedVersionId, "heartgold", "the requested game needs no save to be chosen")
+    end)
+  end)
+end
+
+function T.a_requested_game_without_its_rom_opens_the_selection()
+  withAppHarness({ dev = false, play = "heartgold" }, function(versionId)
+    return versionId == "soulsilver"
+  end, function()
+    withPublishedSaves(FakeCache.new(), function()
+      App._bootExisting()
+      Assert.isNil(App.selectedVersionId, "the other game never starts in its place")
+      Assert.equal(getmetatable(App.state).__index, GameSelectState)
+    end)
+  end)
+end
+
 function T.boot_uses_the_newest_published_payload_time_without_loading_a_save()
   withAppHarness({ dev = false }, function(versionId)
     return versionId == "heartgold" or versionId == "soulsilver"

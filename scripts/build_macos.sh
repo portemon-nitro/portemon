@@ -285,8 +285,15 @@ PY
   )
 done
 
-ditto -c -k --sequesterRsrc --keepParent "$bundle" "$temporary_output"
+# The archive root holds the signed app and, outside it, the launcher manifest.
+# macOS has its own: the shared one describes a setup the app doesn't support.
+release_root="$stage/release"
+mkdir "$release_root"
+mv "$bundle" "$release_root/"
+cp "$repo/scripts/packaging/macos/recomplauncher.json" "$release_root/recomplauncher.json"
+ditto -c -k --sequesterRsrc "$release_root" "$temporary_output"
 
 unzip -p "$temporary_output" "Portemon Nitro.app/Contents/Resources/game.love" | cmp - "$love_payload"
+unzip -p "$temporary_output" recomplauncher.json | cmp - "$repo/scripts/packaging/macos/recomplauncher.json"
 python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary_output" "$output"
 echo "build_macos: wrote $output (payload $payload_sha)"

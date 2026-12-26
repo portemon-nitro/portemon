@@ -57,6 +57,25 @@ function T.remaining_product_options_parse()
   Assert.isTrue(parses({ "--dev" }).dev)
 end
 
+function T.play_names_one_supported_game()
+  local opts = parses({ "--play=soulsilver" })
+  Assert.equal(opts.play, "soulsilver")
+  Assert.keySet(opts, "dev,play,test")
+  Assert.isTrue(contains(rejects({ "--play=platinum" }), "unknown game 'platinum'"))
+  Assert.isTrue(contains(rejects({ "--play=" }), "--play="))
+  Assert.isTrue(contains(rejects({ "--play" }), "--play"))
+end
+
+function T.prepare_takes_each_rom_as_one_argument()
+  Assert.deepEqual(parses({ "--prepare" }).prepare, {})
+  Assert.deepEqual(parses({ "--prepare", "--heartgold=C:\\My ROMs\\a=b.nds", "--soulsilver=/roms/s.zip" }).prepare, {
+    heartgold = "C:\\My ROMs\\a=b.nds",
+    soulsilver = "/roms/s.zip",
+  })
+  Assert.isTrue(contains(rejects({ "--heartgold=a.nds" }), "--prepare"))
+  Assert.isTrue(contains(rejects({ "--prepare", "a.nds" }), "a.nds"))
+end
+
 function T.usage_advertises_the_app_root()
   local usage = loadOptions().USAGE
   Assert.isTrue(usage:find("love app/", 1, true) ~= nil, "usage must name the app root")

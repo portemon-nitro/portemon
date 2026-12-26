@@ -2,6 +2,8 @@
 
 [![Join us on Discord](https://img.shields.io/badge/Join%20us%20on-Discord-5865F2?logo=discord&logoColor=white)](https://discord.gg/dGf5K6kcwZ)
 
+<a href="https://recomplauncher.com/game/portemon"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 Portémon Nitro is an unofficial way to play your Pokémon HeartGold/SoulSilver
 copy on PC, mobile, and potentially many other devices. It's a port of the game
 engine build with LÖVE that reads your ROM directly, then uses it to run the game.

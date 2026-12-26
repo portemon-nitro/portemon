@@ -1,0 +1,12 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "portemon-nitro/portemon",
+  "start": {
+    "program": ["Portemon Nitro.app"]
+  },
+  "games": [
+    { "id": "heartgold", "name": "Pokémon HeartGold", "console": "ds", "args": ["--play=heartgold"] },
+    { "id": "soulsilver", "name": "Pokémon SoulSilver", "console": "ds", "args": ["--play=soulsilver"] }
+  ]
+}
