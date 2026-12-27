@@ -841,6 +841,8 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
       cancelFace = true,
       quantityConfirm = true,
       quantityCancel = true,
+      pagePrevious = true,
+      pageNext = true,
     }, schemaContext, "interactive.feedback")
     Checks.checkInteger(
       feedback.totalTicks,
@@ -854,6 +856,8 @@ function InteractiveValidation.validate(interactiveData, constantsForValidation)
     checkFeedbackVisuals(feedback.cancelFace, schemaContext, "interactive.feedback.cancelFace")
     checkFeedbackVisuals(feedback.quantityConfirm, schemaContext, "interactive.feedback.quantityConfirm")
     checkFeedbackVisuals(feedback.quantityCancel, schemaContext, "interactive.feedback.quantityCancel")
+    checkFeedbackVisuals(feedback.pagePrevious, schemaContext, "interactive.feedback.pagePrevious")
+    checkFeedbackVisuals(feedback.pageNext, schemaContext, "interactive.feedback.pageNext")
   end
 
   -- Move commit clips: one one-shot sequence per reorder kind reusing the

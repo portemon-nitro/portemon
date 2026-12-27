@@ -393,6 +393,129 @@ function T.tests.word_message_references_evaluate_to_detached_payloads()
   Assert.deepEqual(payload.words, { 41, NULL_WORD }, "evaluation keeps both word identities")
   world:setVar("VAR_UNK_407C", 7)
   Assert.deepEqual(payload.words, { 41, NULL_WORD }, "the evaluated payload ignores later variable writes")
+  local plain = RuntimeValues.evaluateMessage({ bank = 4, number = 2, words = { 41, NULL_WORD } }, run)
+  Assert.deepEqual(
+    plain,
+    { message = "easy_chat", bank = 4, number = 2, words = { 41, NULL_WORD } },
+    "a plain sentence descriptor evaluates as an easy_chat message"
+  )
+  local raw = RuntimeValues.evaluateMessage({ bank = 723, number = 5 }, run)
+  Assert.deepEqual(
+    raw,
+    { message = "external", bank = 723, id = 5 },
+    "a plain bank and number evaluates as an external message"
+  )
+end
+
+-- Builds a greeting task over the fake host with a terminal result the
+-- host keeps readable until close, plus a screen double whose fade
+-- lease contract mirrors production (a dropped fade-in yields no lease
+-- and clearing a missing lease faults).
+---@param terminal table
+---@param fadeLease integer?
+---@return table ctx, table state, table record, table hostState, table world
+local function greetingContext(terminal, fadeLease)
+  local Task = requireTask()
+  local Dsl = require("libs.script.src.Dsl")
+  local service, record = stubService({ mode = 2 })
+  local node = compileStep(Dsl.easyChatGreeting({ result = Dsl.var("VAR_UNK_407C") }))
+  local ctx, hostState, _, world = contextWithHost(nil)
+  ctx.services.easyChatService = service
+  local host = ctx.services.easyChatScriptHost
+  function host:result(handle)
+    Assert.equal(handle, hostState.active, "the greeting host reads only its live child")
+    return terminal
+  end
+  local screen = { cleared = {} }
+  function screen:startFade(_)
+    return fadeLease
+  end
+  function screen:fadeDone()
+    return true
+  end
+  function screen:clearIfCurrent(lease)
+    Assert.isTrue(type(lease) == "number", "clearing a fade requires the live lease")
+    screen.cleared[#screen.cleared + 1] = lease
+  end
+  ctx.services.screen = screen
+  local state = Task.create({ node = node }, ctx)
+  return ctx, state, record, hostState, world, screen
+end
+
+-- A greeting whose internal fade-in was dropped (no live lease)
+-- still publishes its accepted result instead of faulting on cleanup.
+function T.tests.greeting_without_a_fade_lease_still_publishes()
+  requireTask()
+  local Task = requireTask()
+  local ctx, state, record, _, world = greetingContext({ cancelled = false, changed = true }, nil)
+  Assert.isFalse(Task.poll(state, ctx).complete, "the greeting opens first")
+  Assert.isFalse(Task.poll(state, ctx).complete, "the greeting restores before fading")
+  Assert.isFalse(Task.poll(state, ctx).complete, "the greeting fades after restoring")
+  Assert.isTrue(Task.poll(state, ctx).complete, "the greeting completes after its fade")
+  Assert.equal(world:getVar("VAR_UNK_407C"), 1, "the accepted greeting writes a result of one")
+  Assert.equal(record.greetings, 1, "the accepted greeting commits exactly once")
+end
+
+-- The greeting publishes before the host closes: a disposal failure
+-- surfaces without discarding the accepted sentence or its result.
+function T.tests.greeting_publishes_before_a_failing_close()
+  requireTask()
+  local Task = requireTask()
+  local ctx, state, record, hostState, world = greetingContext({ cancelled = false, changed = true }, 3)
+  local host = ctx.services.easyChatScriptHost
+  function host:close(_)
+    hostState.closes = hostState.closes + 1
+    hostState.active = nil
+    return "disposal failed"
+  end
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  local ok = pcall(Task.poll, state, ctx)
+  Assert.isFalse(ok, "a failing close surfaces to the task owner")
+  Assert.equal(world:getVar("VAR_UNK_407C"), 1, "the accepted greeting result survives the close failure")
+  Assert.equal(record.greetings, 1, "the accepted greeting commits before the close failure")
+end
+
+-- Cancelling during the greeting fade window keeps the already
+-- accepted sentence: the terminal result is cached before cleanup.
+function T.tests.greeting_cancel_during_fade_keeps_the_accepted_sentence()
+  requireTask()
+  local Task = requireTask()
+  local ctx, state, record, _, world = greetingContext({ cancelled = false, changed = true }, 3)
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  Task.poll(state, ctx)
+  Task.cancel(state, "warp", ctx)
+  Assert.equal(world:getVar("VAR_UNK_407C"), 1, "an accepted greeting keeps its result through cancellation")
+  Assert.equal(record.greetings, 1, "an accepted greeting commits through cancellation")
+end
+
+-- A tower edit never writes a second word output: a word2 variable on
+-- a single-word node keeps its launch value on accepted change.
+function T.tests.tower_edit_never_writes_a_second_word()
+  local Task = requireTask()
+  local Dsl = require("libs.script.src.Dsl")
+  local service, _ = stubService({ mode = 2 })
+  local node = compileStep(Dsl.easyChatEdit({
+    kind = 2,
+    result = Dsl.var("VAR_UNK_407C"),
+    word1 = Dsl.var("VAR_UNK_407D"),
+    word2 = Dsl.var("VAR_UNK_407F"),
+  }))
+  local ctx, _, _, world = contextWithHost({
+    mode = 2,
+    message = { bank = 0, number = 0, words = { 41, NULL_WORD } },
+    cancelled = false,
+    changed = true,
+  })
+  ctx.services.easyChatService = service
+  world:setVar("VAR_UNK_407F", NULL_WORD)
+  local state = Task.create({ node = node }, ctx)
+  Task.poll(state, ctx)
+  Assert.isTrue(Task.poll(state, ctx).complete, "the tower edit completes")
+  Assert.equal(world:getVar("VAR_UNK_407D"), 41, "the tower edit publishes its first word")
+  Assert.equal(world:getVar("VAR_UNK_407F"), NULL_WORD, "the tower edit leaves the second word output untouched")
 end
 
 return T

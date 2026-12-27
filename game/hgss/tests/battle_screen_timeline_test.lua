@@ -4545,6 +4545,77 @@ function T.doubles_recipient_flashes_without_a_gauge_fill()
   Assert.equal(sounds.countEffect("SEQ_SE_DP_EXPMAX"), 1, "the doubles flash plays its full-bar sound")
 end
 
+-- Announcement-ahead grouping keys action-less events (faint, exp) by
+-- their global sequence in their own namespace: on the opening turn
+-- the faint's small sequence numerically equals a later action's
+-- per-turn ordinal, and sharing one key space would merge the faint
+-- into that earlier action's block, playing the knockout before the
+-- hit that caused it and delaying its experience behind later hits.
+function T.opening_turn_faint_and_experience_follow_the_knockout_hit()
+  local sounds = sink()
+  local timeline = BattleTimeline.new({
+    sound = function(cue)
+      sounds.sound(cue)
+    end,
+    textSpeed = "fastest",
+  })
+  local function doubles(view)
+    local partner = copy(view.own[1])
+    partner.combatant = 2
+    partner.participant = 2
+    partner.name = "PARTNER"
+    view.own[2] = partner
+    local second = copy(view.foes[1])
+    second.combatant = 4
+    second.participant = 4
+    view.foes[2] = second
+    return view
+  end
+  timeline:reset(doubles(openingView()))
+  local after = doubles(openingView())
+  after.foes[1].hp = 0
+  after.own[1].experience = 8090
+  local function sequenced(record, sequence, actionId)
+    record.sequence = sequence
+    record.actionId = actionId
+    return record
+  end
+  local events = {
+    sequenced(
+      event("struck", { user = 4, target = 2, damage = 5 }, { [1] = 52, [2] = 47, [3] = 57, [4] = 57 }),
+      1,
+      2
+    ),
+    sequenced(
+      event("struck", { user = 3, target = 1, damage = 5 }, { [1] = 47, [2] = 47, [3] = 57, [4] = 57 }),
+      2,
+      4
+    ),
+    sequenced(
+      event("struck", { user = 1, target = 3, damage = 57 }, { [1] = 47, [2] = 47, [3] = 0, [4] = 57 }),
+      3,
+      1
+    ),
+    sequenced(event("faint", { combatant = 3 }, { [1] = 47, [2] = 47, [4] = 57 }), 4, nil),
+    sequenced(event("exp", experiencePayload(1, false), { [1] = 47, [2] = 47, [4] = 57 }), 5, nil),
+  }
+  timeline:present(packet(1, events, after))
+  local entries = transcript(timeline, sounds, 3000)
+  local function messageIndex(fragment)
+    for index, entry in ipairs(entries) do
+      if entry:find(fragment, 1, true) ~= nil then
+        return index
+      end
+    end
+    return nil
+  end
+  local hit = assert(messageIndex("LEAD used Tackle!"), "the knockout hit is announced")
+  local faint = assert(messageIndex("fainted!"), "the knockout is announced")
+  local gained = assert(messageIndex("gained 90 Exp. Points!"), "the experience is announced")
+  Assert.isTrue(hit < faint, "the knockout hit plays before the faint it caused")
+  Assert.isTrue(faint < gained, "the experience follows the faint it rewards")
+end
+
 -- STATE_GET_EXP_START declares a wild victory from the live foe health
 -- at that recipient's turn: an earlier knockout's reward in the same
 -- turn keeps the battle music while the partner foe still stands.

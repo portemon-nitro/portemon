@@ -219,7 +219,10 @@ function EasyChatScreenState:_stepEditor(events)
   local measurement = self:_measureDisplay()
   local status = self:status()
   self._session:resolve(measurement, status)
-  local mapped = self._session:mapInput(events, status)
+  -- The source gates input for the whole five-frame entry fade: edges
+  -- arriving during the fade are dropped before mapping, never queued.
+  local entryGated = self._entryTick < 5
+  local mapped = entryGated and {} or self._session:mapInput(events, status)
   if self._entryTick < 7 then
     self._entryTick = self._entryTick + 1
   end

@@ -50,6 +50,9 @@ local function parseWord(word)
   if type(word) ~= "string" then
     return nil
   end
+  if word ~= "0" and word:match("^[1-9]%d*$") == nil then
+    return nil
+  end
   local id = tonumber(word)
   if id == nil or id % 1 ~= 0 or id < 0 or id > 0xFFFF then
     return nil

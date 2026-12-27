@@ -1916,14 +1916,14 @@ function FollowingMonController:rejoin(_)
   self._actors:hide(partnerId)
 end
 
--- Release-next-to-player behind the retail ROM's script command: with an active follower permitted
--- on the current map, copy the partner onto the player tile facing south
--- and leave its visibility alone -- the opcode carries no hide or show, so
--- a visible partner stays visible and a hidden one stays hidden. Unlike
--- arrival rejoin, no hide-until-step latch is armed here; the trail-step
--- observation owns only genuine arrivals. Otherwise a no-op. The
--- release-ball pending flag has no presentation owner (arrivals skip it
--- the same way), so only placement is modeled.
+-- Release-next-to-player behind the retail ROM's script command 606
+-- (ScrCmd_FollowMonReleaseNextToPlayer): with an active follower permitted
+-- on the current map, copy the partner onto the player tile facing south,
+-- hide it until its next step, and arm the release-ball pending latch --
+-- the same move-to-player + hide-until-step + release-pending triple the
+-- retail command sets around FollowMon_MoveToPlayer. The placement is
+-- therefore never seen: the partner boards its ball on the player tile
+-- and is released by the transition on the first trail step after.
 ---@param self FollowingMonController
 ---@return boolean acted
 function FollowingMonController:releaseNextToPlayer()
@@ -1935,6 +1935,12 @@ function FollowingMonController:releaseNextToPlayer()
     return false
   end
   self:repositionRelativeToPlayer(9, 1)
+  if self:isVisible() then
+    self:hideUntilNextStep()
+    if self._transition ~= nil then
+      self._hopReleasePending = true
+    end
+  end
   return true
 end
 

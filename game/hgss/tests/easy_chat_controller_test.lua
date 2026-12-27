@@ -2011,4 +2011,301 @@ function T.tests.accepted_confirmation_preserves_its_composition_through_exit()
   Assert.equal(panels.chrome.messageWindow, "full", "the exit frame keeps the confirmation window")
 end
 
+-- The category grid consumes repeatedKeys like the word list: holding
+-- Down auto-repeats at eight ticks, then every four.
+function T.tests.category_grid_auto_repeats_held_directions()
+  local catalog = realCatalog()
+  local sample = { active = true }
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, function()
+    return sample
+  end)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories")
+  local startGroup = view(controller).browser.group
+  sample = { active = true, pressedDirection = "down" }
+  send(controller, {})
+  local pressedGroup = view(controller).browser.group
+  Assert.isTrue(pressedGroup ~= startGroup, "a fresh press moves the category cursor")
+  sample = { active = true, heldDirection = "down" }
+  for _ = 1, 7 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).browser.group, pressedGroup, "the category cursor holds through the delay")
+  send(controller, {})
+  Assert.isTrue(view(controller).browser.group ~= pressedGroup, "the category cursor repeats on the eighth update")
+end
+
+-- A direction held through a gated transition is adopted when the
+-- destination level lands: the repeat cadence resumes without a
+-- release and repress.
+function T.tests.direction_held_through_a_transition_resumes_repeating()
+  local catalog = largeCatalog(14)
+  local sample = { active = true }
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, function()
+    return sample
+  end)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories")
+  send(controller, { { type = "confirm" } })
+  sample = { active = true, heldDirection = "down" }
+  waitLevel(controller, "list")
+  local landedRow = view(controller).list.row
+  local landedTop = view(controller).list.topRow
+  for _ = 1, 12 do
+    send(controller, {})
+  end
+  local moved = view(controller).list
+  Assert.isTrue(
+    moved.row ~= landedRow or moved.topRow ~= landedTop,
+    "the held direction resumes repeating after landing in the list"
+  )
+end
+
+-- In the word list a due repeated direction wins over a simultaneous
+-- confirm edge: the cursor moves and the word is not chosen.
+function T.tests.list_direction_beats_a_simultaneous_confirm()
+  local catalog = largeCatalog(14)
+  local sample = { active = true }
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, function()
+    return sample
+  end)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "list")
+  sample = { active = true, pressedDirection = "down" }
+  send(controller, {})
+  local pressedRow = view(controller).list.row
+  sample = { active = true, heldDirection = "down" }
+  for _ = 1, 7 do
+    send(controller, {})
+  end
+  send(controller, { { type = "confirm" } })
+  Assert.equal(view(controller).level, "list", "the due direction moves instead of choosing the word")
+  Assert.isTrue(view(controller).list.row ~= pressedRow, "the cursor advanced on the repeat tick")
+end
+
+-- Composition key priority is B, then A, then START, then directions:
+-- START never pre-empts a simultaneous confirm or direction.
+function T.tests.start_yields_to_confirm_and_directions_in_composition()
+  local catalog = realCatalog()
+  local sample = { active = true }
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, function()
+    return sample
+  end)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  sample = { active = true, pressedDirection = "down" }
+  send(controller, { { type = "button", button = "start" } })
+  Assert.equal(view(controller).menuFocus, "confirm", "START arms Finish without the simultaneous direction")
+  sample = nil
+  send(controller, { { type = "navigate", direction = "up" } })
+  Assert.equal(view(controller).menuFocus, "edit", "setup returns focus to Edit")
+  send(controller, { { type = "button", button = "start" }, { type = "confirm" } })
+  waitLevel(controller, "categories")
+  Assert.equal(view(controller).level, "categories", "confirm activates Edit ahead of START")
+end
+
+-- Holding the touch page arrow keeps paging on each scroll completion
+-- until the touch releases.
+function T.tests.held_touch_page_arrow_pages_repeatedly()
+  local catalog = largeCatalog(30)
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "touch",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  tapWordSlot(controller)
+  waitLevel(controller, "categories")
+  tap(controller, 48, 64)
+  waitLevel(controller, "list", 30)
+  tap(controller, 240, 130)
+  local firstTop = nil
+  local pagedTwice = false
+  for _ = 1, 90 do
+    send(controller, {})
+    if view(controller).level == "list" then
+      local top = view(controller).list.topRow
+      if firstTop == nil and top > 0 then
+        firstTop = top
+      elseif firstTop ~= nil and top > firstTop then
+        pagedTwice = true
+        break
+      end
+    end
+  end
+  send(controller, { { type = "touch", phase = "up", x = 240, y = 130, pane = "controls" } })
+  Assert.isTrue(pagedTwice, "holding the page arrow pages again after the first scroll completes")
+end
+
+-- Left/Right on the QUIT row toggles the retained column exactly like
+-- the source word page: from QUIT, Left then Up lands on the other
+-- column of the same row.
+function T.tests.left_on_the_quit_row_toggles_the_retained_column()
+  local catalog = largeCatalog(14)
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "list")
+  for _ = 1, 24 do
+    if view(controller).list.quit then
+      break
+    end
+    send(controller, { { type = "navigate", direction = "down" } })
+  end
+  Assert.isTrue(view(controller).list.quit, "setup reaches the QUIT row")
+  local quitCol = view(controller).list.col
+  local quitRow = view(controller).list.row
+  local quitTop = view(controller).list.topRow
+  send(controller, { { type = "navigate", direction = "left" } })
+  Assert.equal(view(controller).list.col, 1 - quitCol, "Left toggles the column on the QUIT row")
+  send(controller, { { type = "navigate", direction = "up" } })
+  local restored = view(controller).list
+  Assert.isFalse(restored.quit, "Up leaves the QUIT row")
+  Assert.equal(
+    restored.topRow * 2 + restored.row * 2 + restored.col,
+    quitTop * 2 + quitRow * 2 + (1 - quitCol),
+    "the restored cursor sits in the toggled column"
+  )
+end
+
+-- Opening the browser, entering a word list, and raising either
+-- prompt each play the source SELECT sound exactly once.
+function T.tests.browser_list_and_prompt_entries_play_select()
+  local catalog = realCatalog()
+  local controller, effects = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  local function selects()
+    local count = 0
+    for _, sequence in ipairs(effects) do
+      if sequence == "SEQ_SE_DP_SELECT" then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  local before = selects()
+  send(controller, { { type = "confirm" } })
+  Assert.equal(selects(), before + 1, "entering the browser plays SELECT once")
+  waitLevel(controller, "categories")
+  before = selects()
+  send(controller, { { type = "confirm" } })
+  Assert.equal(selects(), before + 1, "entering the word list plays SELECT once")
+  waitLevel(controller, "list")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "composition", 60)
+  focusConfirm(controller)
+  before = selects()
+  send(controller, { { type = "confirm" } })
+  Assert.equal(selects(), before + 1, "raising the answer prompt plays SELECT once")
+  Assert.equal(view(controller).level, "prompt", "the confirmation reaches its prompt")
+end
+
+-- Slider hit edges are inclusive like the source: a tap exactly ten
+-- pixels right of the thumb grabs, and dragging to the exact right
+-- edge keeps the capture at the last template.
+function T.tests.slider_edges_are_inclusive()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 2,
+    message = { bank = 0, number = 1, words = { 42, 7 } },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "touch",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  local thumbX = thumbXFor(view(controller).template)
+  send(controller, { { type = "touch", phase = "down", x = thumbX + 10, y = 64, pane = "controls" } })
+  send(controller, { { type = "touch", phase = "move", x = 236, y = 64, pane = "controls" } })
+  Assert.deepEqual(view(controller).template, { bank = 4, number = 19 }, "the exact right edge clamps to the last template")
+  send(controller, { { type = "touch", phase = "move", x = 237, y = 64, pane = "controls" } })
+  send(controller, { { type = "touch", phase = "move", x = 100, y = 64, pane = "controls" } })
+  Assert.deepEqual(view(controller).template, { bank = 4, number = 19 }, "past the right edge the capture releases")
+  send(controller, { { type = "touch", phase = "up", x = 100, y = 64, pane = "controls" } })
+end
+
+-- Mode-2 change identity reads the raw draft: accepting an unchanged
+-- forced confirmation reports not-changed even when the saved phrase
+-- carries a word in a slot the template does not use.
+function T.tests.unchanged_sentence_acceptance_reports_not_changed()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 2,
+    message = { bank = 0, number = 0, words = { 42, 7 } },
+    promptId = 0,
+    alwaysConfirm = true,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(view(controller).menuFocus, "confirm", "setup arms Finish")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "prompt", 20)
+  send(controller, { { type = "confirm" } })
+  local result = takeResult(controller)
+  Assert.isFalse(result.changed, "an unchanged acceptance reports not-changed")
+  Assert.deepEqual(result.message.words, { 42, NULL_WORD }, "the accepted payload still normalizes unused fields")
+end
+
 return T

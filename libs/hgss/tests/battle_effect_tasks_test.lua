@@ -2362,6 +2362,9 @@ function T.sliding_background_installs_bg2_tiles_blends_and_scrolls_offscreen()
   task:stepSourceTick({ tick = 1 })
   Assert.isTrue(scene:hasStripeLayer(), "the sliding plane installs on the transition plane")
   Assert.equal(scene._stripe.scrollY, 64, "the plane scrolls from its authored Y plus 84")
+  local planeRaster = scene._stripe.rasterizer:render()
+  Assert.equal(planeRaster.width, 512, "the sliding plane spans the full BG2 width")
+  Assert.equal(planeRaster.height, 512, "the sliding plane spans the full BG2 height, cleared below the screen file")
   local blend = scene:animationFrame().main.compositor.blend
   Assert.equal(blend.eva, 2, "the blend-in steps the first coefficient")
   Assert.equal(blend.evb, 29, "the background weight steps down with it")
@@ -2375,6 +2378,63 @@ function T.sliding_background_installs_bg2_tiles_blends_and_scrolls_offscreen()
   Assert.deepEqual({ scene:scroll().x, scene:scroll().y }, { 0, 0 }, "the battlefield viewport never moves")
   Assert.equal(#journal.acquired, 3, "character, palette, and the selected screen stage")
   Assert.equal(#journal.released, #journal.acquired, "completion releases every staged lease once")
+  task:dispose()
+end
+
+function T.sprite_slide_in_contest_flips_dx_and_starts_from_the_native_blend()
+  -- Selector 45 (SlidingBg2): in a contest the horizontal step flips
+  -- sign, and the blend-in walk starts from EVB 16 rather than 31.
+  local scene = sceneWithEffectBackground()
+  local journal = { acquired = {}, released = {} }
+  local keys = {
+    character = "sliding/character",
+    palette = "sliding/palette",
+    screenDefault = "sliding/screen-default",
+    screenBattlerClassFour = "sliding/screen-flipped",
+    screenContextFlag = "sliding/screen-contest",
+  }
+  local screen = { width = 8, height = 8, entries = { { tile = 0, flipH = false, flipV = false, palette = 9 } } }
+  local payloads = {
+    [keys.character] = { depth = 3, tiles = string.char(0x10) .. string.rep("\0", 31) },
+    [keys.palette] = { colors = { { r = 0, g = 180, b = 0 } } },
+    [keys.screenDefault] = screen,
+    [keys.screenBattlerClassFour] = screen,
+    [keys.screenContextFlag] = screen,
+  }
+  local resources = {}
+  function resources.resolve(key)
+    journal.acquired[#journal.acquired + 1] = key
+    return { key = key, data = assert(payloads[key], "sprite slide role stages " .. tostring(key)) }
+  end
+  function resources.release(lease)
+    journal.released[#journal.released + 1] = lease
+    return true
+  end
+  local context = occurrenceContext()
+  context.contestMode = 1
+  local task = assert(BattleEffectTasks.create("battle-background-sprite-slide-transition", {
+    callback = "battle-background-sprite-slide-transition",
+    taskContext = "battle-display",
+    parameters = {
+      backgroundLayer = "battle-background-layer-2",
+      initialScrollX = 10,
+      initialScrollY = 0,
+      horizontalStep = 3,
+      verticalStep = -20,
+      pairedPositionTransformEnabled = false,
+      paletteTarget = "battle-animation-palette-target",
+      blendCoefficient = 20,
+      slowdownInterval = 1000,
+    },
+    resourceKeys = keys,
+    runtimeSelection = "battle-background-three-way-screen-selection",
+  }, context, { scene = scene, audio = {}, resources = resources }))
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(journal.acquired[3], keys.screenContextFlag, "the contest screen wins the three-way selection")
+  Assert.equal(scene._stripe.scrollX, 7, "the contest flips the horizontal step before the first scroll")
+  local blend = scene:animationFrame().main.compositor.blend
+  Assert.equal(blend.eva, 2, "the sprite slide blend-in steps the first coefficient")
+  Assert.equal(blend.evb, 14, "the sprite slide blend-in starts from EVB 16, not 31")
   task:dispose()
 end
 

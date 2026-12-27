@@ -964,6 +964,14 @@ local function syntheticBundle(marker)
           normal = visualRef("assets/generated/bag/quantity-cancel-frame-1.g4im"),
           selected = visualRef("assets/generated/bag/quantity-cancel-selected.g4im"),
         },
+        pagePrevious = {
+          normal = visualRef("assets/generated/bag/page-arrow-previous-frame-1.g4im"),
+          selected = visualRef("assets/generated/bag/page-arrow-previous-selected.g4im"),
+        },
+        pageNext = {
+          normal = visualRef("assets/generated/bag/page-arrow-next-frame-1.g4im"),
+          selected = visualRef("assets/generated/bag/page-arrow-next-selected.g4im"),
+        },
       },
       moveTransition = {
         unchanged = {

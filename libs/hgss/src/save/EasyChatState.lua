@@ -134,6 +134,27 @@ local function checkBucketMessage(message, catalog, what)
   if type(message) ~= "table" then
     Errors.raise(GameSaveErrors.GAME_SAVE_BUCKET_INVALID, "easy chat " .. what .. " is not a record", {})
   end
+  for key in pairs(message) do
+    if key ~= "bank" and key ~= "number" and key ~= "words" then
+      Errors.raise(
+        GameSaveErrors.GAME_SAVE_BUCKET_INVALID,
+        "easy chat " .. what .. " carries an unknown field",
+        { field = key }
+      )
+    end
+  end
+  if type(message.words) == "table" then
+    local wordCount = 0
+    for key in pairs(message.words) do
+      wordCount = wordCount + 1
+      if key ~= 1 and key ~= 2 then
+        Errors.raise(GameSaveErrors.GAME_SAVE_BUCKET_INVALID, "easy chat " .. what .. " carries extra words", {})
+      end
+    end
+    if wordCount ~= 2 then
+      Errors.raise(GameSaveErrors.GAME_SAVE_BUCKET_INVALID, "easy chat " .. what .. " carries extra words", {})
+    end
+  end
   local probe = setmetatable({ _catalog = catalog }, EasyChatState)
   checkCompleteMessage(probe, message --[[@as table]])
   -- Canonical saved records keep the second field null unless the
@@ -171,6 +192,21 @@ function EasyChatState.restore(bucket, language, catalog)
       "easy chat bucket schema is not current",
       { schema = bucket.schema }
     )
+  end
+  for key in pairs(bucket) do
+    if
+      key ~= "schema"
+      and key ~= "greetings"
+      and key ~= "trendy"
+      and key ~= "towerMessages"
+      and key ~= "terminalGreeting"
+    then
+      Errors.raise(
+        GameSaveErrors.GAME_SAVE_BUCKET_INVALID,
+        "easy chat bucket carries an unknown field",
+        { field = key }
+      )
+    end
   end
   local greetings = checkBits(bucket.greetings, "greeting", 63)
   local trendy = checkBits(bucket.trendy, "trendy", 0xFFFFFFFF)

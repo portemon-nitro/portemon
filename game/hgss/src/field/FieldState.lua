@@ -29,6 +29,27 @@ local HoOhAssetPreparer = require("game.hgss.src.field.HoOhAssetPreparer")
 local FieldMoneyBox = require("game.hgss.src.field.FieldMoneyBox")
 local FieldPlayerVisual = require("libs.hgss.src.actors.FieldPlayerVisual")
 local FieldPointsBox = require("game.hgss.src.field.FieldPointsBox")
+local EcruteakGym = require("libs.hgss.src.field.gymmick.EcruteakGym")
+
+-- Whether this map's fog needs the exact field compositor. Both retail
+-- effects draw a translucent fog-exempt overlay over a saturating black
+-- fog -- the Flash aperture in dark caves and the Ecruteak Gym's candle
+-- darkness spots -- and only the exact compositor records the translucent
+-- fragment's fog gate, so the final fog pass leaves the lit world those
+-- spots reveal instead of blacking it. The approximate compositor would
+-- fog those pixels from the opaque world's gate and erase the spots.
+---@param runtimeMap table<string, unknown>?
+---@return boolean
+local function exactFogActive(runtimeMap)
+  if runtimeMap == nil then
+    return false
+  end
+  if runtimeMap.flashDarknessScale ~= nil then
+    return true
+  end
+  local environment = runtimeMap.renderEnvironment
+  return environment ~= nil and environment.fog == EcruteakGym.FOG
+end
 
 local KEY_DIRECTIONS =
   { w = "north", up = "north", s = "south", down = "south", a = "west", left = "west", d = "east", right = "east" }
@@ -631,14 +652,14 @@ function FieldState:update(dt)
     end
   end
   local runtimeMap = self.runtime.runtimeMap
-  local flashResources = self.presentationResources
-  if runtimeMap ~= nil and runtimeMap.flashDarknessScale ~= nil and flashResources ~= nil then
+  local exactFogResources = self.presentationResources
+  if exactFogActive(runtimeMap) and exactFogResources ~= nil then
     assert(
-      flashResources.prepareFlashFogRenderer,
-      "the field presentation owns exact fog composition while the Flash aperture is active"
-    )(flashResources)
-  elseif flashResources ~= nil and type(flashResources.releaseFlashFogRenderer) == "function" then
-    flashResources:releaseFlashFogRenderer()
+      exactFogResources.prepareExactFogRenderer,
+      "the field presentation owns exact fog composition while exact fog is active"
+    )(exactFogResources)
+  elseif exactFogResources ~= nil and type(exactFogResources.releaseExactFogRenderer) == "function" then
+    exactFogResources:releaseExactFogRenderer()
   end
   local pendingCutIn = cue and cue:cutInAdmissionRequest() or nil
   if pendingCutIn ~= nil and self.presentationResources ~= nil then
@@ -1963,7 +1984,7 @@ function FieldState:_captureTransitionLayers(slot)
   local runtime = assert(self.runtime, "field transition capture requires its runtime")
   local resources = assert(self.presentationResources, "field transition capture requires presentation resources")
   local runtimeMap = assert(runtime.runtimeMap, "field transition capture requires its runtime map")
-  local renderer = runtimeMap.flashDarknessScale ~= nil and resources.flashFogRenderer or resources.renderer
+  local renderer = exactFogActive(runtimeMap) and resources.exactFogRenderer or resources.renderer
   renderer = assert(renderer, "field transition capture requires its active compositor")
   local alpha = runtime.session:renderAlpha()
   return renderer:captureTransitionLayers(
@@ -3193,7 +3214,7 @@ function FieldState:draw()
     local poison = self.runtime.poisonEffect
     local poisonFrame = poison ~= nil and poison:frame() or nil
     local runtimeMap = self.runtime.runtimeMap
-    local fieldRenderer = runtimeMap.flashDarknessScale ~= nil and resources.flashFogRenderer or resources.renderer
+    local fieldRenderer = exactFogActive(runtimeMap) and resources.exactFogRenderer or resources.renderer
     fieldRenderer = assert(fieldRenderer, "field world draws through its active compositor")
     local suppressWorldDraw = poisonFrame == nil and self:_envelopeReplacesFieldWorld()
     if poisonFrame ~= nil then
@@ -4780,18 +4801,20 @@ end
 -- later camera overwrites without retaining any mutable camera buffer.
 function FieldState:_recordPresentedFrame()
   local resources = self.presentationResources
-  local renderer = resources ~= nil and resources.renderer or nil
+  local runtime = self.runtime
+  local runtimeMap = runtime ~= nil and runtime.runtimeMap or nil
+  if runtimeMap == nil then
+    self._pickFrame = nil
+    return
+  end
+  local renderer = resources ~= nil
+      and (exactFogActive(runtimeMap) and resources.exactFogRenderer or resources.renderer)
+    or nil
   if renderer == nil or type(renderer.presentedFrameFacts) ~= "function" then
     return
   end
   local facts = renderer:presentedFrameFacts()
   if facts == nil then
-    return
-  end
-  local runtime = self.runtime
-  local runtimeMap = runtime ~= nil and runtime.runtimeMap or nil
-  if runtimeMap == nil then
-    self._pickFrame = nil
     return
   end
   local origin = runtimeMap.coordinateOrigin

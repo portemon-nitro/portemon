@@ -633,6 +633,14 @@ function BagPresentationFixture.manifest()
           normal = bagImageRef("assets/generated/bag/quantity-cancel.g4im"),
           selected = bagImageRef("assets/generated/bag/quantity-cancel-selected.g4im"),
         },
+        pagePrevious = {
+          normal = bagImageRef("assets/generated/bag/page-arrow-previous.g4im"),
+          selected = bagImageRef("assets/generated/bag/page-arrow-previous-selected.g4im"),
+        },
+        pageNext = {
+          normal = bagImageRef("assets/generated/bag/page-arrow-next.g4im"),
+          selected = bagImageRef("assets/generated/bag/page-arrow-next-selected.g4im"),
+        },
       },
       moveTransition = {
         unchanged = {

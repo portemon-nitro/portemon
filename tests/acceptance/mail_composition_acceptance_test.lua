@@ -741,6 +741,15 @@ function T.tests.sentence_edits_isolate_warning_and_origin_cancel_preserve_every
       flow:updateFixed({})
     end
     Assert.notNil(findNestedEditor(flowStatus(flow)), "the second line must open its sentence editor")
+    -- Let the editor entry fade elapse before the cancel edge: input
+    -- during the fade is dropped.
+    for _ = 1, 120 do
+      local current = findNestedEditor(flowStatus(flow))
+      if current ~= nil and (current.view.time or 0) >= 6 then
+        break
+      end
+      flow:updateFixed({})
+    end
     -- The shared editor answers cancellation through its own quit
     -- prompt: B opens it, DOWN answers YES, and A discards the edit.
     drive(flow, { { type = "cancel" } })

@@ -221,4 +221,47 @@ function T.all_and_other_sets_collect_the_native_four()
   Assert.isTrue(other.defender, "the other set shakes the across partner (the defender)")
 end
 
+-- Native CollectPicsByFlags gates the partner roles to doubles
+-- (IsDoubleBattle), so a partner-only set in a singles battle
+-- legitimately collects zero pictures: the shake task still runs
+-- its phase machine and retires, moving nobody. (Wild LEER/GROWL
+-- spawn the opposing-battler shake and the defender-partner shake
+-- as separate tasks; the second must not fail the battle.)
+function T.pair_sets_in_singles_retire_without_moving_any_picture()
+  for _, set in ipairs({ "opposing-battler-pair-when-enabled", "active-battler-pair-when-enabled" }) do
+    local scene = sceneWithPair()
+    local task = assert(
+      BattleEffectTasks.create(KIND, shakeArgs({ set }, false), occurrenceContext(), servicesFor(scene))
+    )
+    for _ = 1, 16 do
+      if task:status() == "complete" then
+        break
+      end
+      task:stepSourceTick({ tick = 1 })
+    end
+    Assert.equal(task:status(), "complete", "the singles partner shake retires on its phase boundary")
+    local attacker = scene:pictureState({ combatant = 1, activation = 1 })
+    Assert.isNil(attacker, "the singles partner shake never patches the attacker picture")
+    local foe = scene:pictureState({ combatant = 3, activation = 3 })
+    Assert.isNil(foe, "the singles partner shake never patches the foe picture")
+  end
+end
+
+-- The doubles gate excuses only the partner roles: an unconditional
+-- set that resolves no battler stays malformed instead of retiring
+-- as an empty shake.
+function T.unconditional_set_without_any_battler_still_fails_closed()
+  local scene = sceneWithPair()
+  local context = occurrenceContext()
+  context.topology = {}
+  context.sourceBattlers = nil
+  local err = Assert.throws(function()
+    BattleEffectTasks.create(KIND, shakeArgs({ "other-battler-positions" }, false), context, servicesFor(scene))
+  end, "an unconditional set with no battler picture fails closed")
+  Assert.isTrue(
+    string.find(tostring(err), "pictures at least one occurrence battler", 1, true) ~= nil,
+    "the failure names the missing battler picture"
+  )
+end
+
 return { tests = T }

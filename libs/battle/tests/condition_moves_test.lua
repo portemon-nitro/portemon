@@ -299,6 +299,17 @@ function T.encore_forces_the_recorded_last_move()
   local state = (instance --[[@as table<string, unknown>]]).state --[[@as table<string, unknown>]]
   Assert.equal(state.move, "TACKLE", "encore forces the recorded move")
   Assert.isTrue(state.turns >= 3 and state.turns <= 7, "encore spans three to seven turns")
+  local encoreOperation = nil
+  for _, emitted in ipairs(probe.state.outbox) do
+    local presentation = emitted.presentation
+    local operation = type(presentation) == "table" and presentation.operation or nil
+    if emitted.kind == "move-used" and type(operation) == "table" and operation.kind == "encore-applied" then
+      encoreOperation = operation
+    end
+  end
+  Assert.notNil(encoreOperation, "encore publishes its application operation")
+  Assert.equal(encoreOperation.subject.combatant, 2, "the encore operation names the encored battler")
+  Assert.equal(encoreOperation.move, "TACKLE", "the encore operation names the forced move")
   local without = runCondition("ENCORE", moveFacts("ENCORE", { accuracy = 100, moveType = "normal" }), FIXED_SEED)
   local withoutOutcome = without.outcome --[[@as table<string, unknown>]]
   Assert.equal(withoutOutcome.result, "failed", "encore refuses without a recorded move")

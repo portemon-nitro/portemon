@@ -287,6 +287,28 @@ function T.disable_application_names_the_disabled_move()
   assertNoPlaceholder(timeline, "disable")
 end
 
+function T.encore_application_names_the_encored_battler()
+  local timeline = BattleTimeline.new({})
+  timeline:reset(openingView())
+  local used = event("move-used", { user = 3, targets = 1 }, { [1] = 52, [3] = 57 })
+  used.cause = { kind = "move", key = "ENCORE", combatant = 3, activation = 3 }
+  used.actors = { { combatant = 3 } }
+  used.targets = { { combatant = 1 } }
+  used.presentation = {
+    operation = {
+      kind = "encore-applied",
+      subject = { combatant = 1, activation = 1 },
+      source = { kind = "move", key = "ENCORE", actor = { combatant = 3, activation = 3 } },
+      move = "TACKLE",
+    },
+  }
+  timeline:present(packet(1, { used }))
+  local messages = collectMessages(timeline)
+  Assert.isTrue(messages:find("used Encore!", 1, true) ~= nil, "Encore announces itself: " .. messages)
+  Assert.isTrue(messages:find("LEAD received an encore!", 1, true) ~= nil, "the application names the encored battler: " .. messages)
+  assertNoPlaceholder(timeline, "encore")
+end
+
 function T.turn_end_expiries_narrate_or_stay_silent_by_source()
   local timeline = BattleTimeline.new({})
   timeline:reset(openingView())

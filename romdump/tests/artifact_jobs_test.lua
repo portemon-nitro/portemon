@@ -1121,6 +1121,95 @@ function T.safari_dependencies_resolve_exact_deduplicated_real_cue_banks()
   end
 end
 
+-- The pokedex presentation waits for its presentation prerequisites, the
+-- audio catalog, and exactly the deduplicated banks behind every cue the
+-- browser can emit: the cover decide tone is the only cue on its bank, so
+-- dropping it loses that bank edge outright. Without the adopted audio
+-- plan the closure reads incomplete and demands no bank; a missing cue
+-- fails the closure by name.
+function T.pokedex_dependencies_resolve_exact_deduplicated_real_cue_banks()
+  local PokedexAssetCompiler = require("romdump.src.digest.ui.PokedexAssetCompiler")
+  local sequences = {
+    { symbol = "SEQ_SE_GS_BUTTON01", bankId = 99 },
+    { symbol = "SEQ_SE_GS_GEARCANCEL", bankId = 10 },
+    { symbol = "SEQ_SE_GS_ZKN03", bankId = 11 },
+    { symbol = "SEQ_SE_GS_ZKN04", bankId = 10 },
+    { symbol = "SEQ_SE_GS_ZKN_BUTTON8", bankId = 11 },
+    { symbol = "SEQ_SE_GS_ZUKAN06", bankId = 10 },
+    { symbol = "SEQ_SE_DP_Z_SEARCH", bankId = 11 },
+    { symbol = "SEQ_SE_DP_CUSTOM06", bankId = 10 },
+    { symbol = "SEQ_SE_GS_ZUKAN01", bankId = 11 },
+    { symbol = "SEQ_SE_GS_ZUKAN02", bankId = 10 },
+    { symbol = "SEQ_SE_GS_ZUKAN03", bankId = 11 },
+    { symbol = "SEQ_SE_GS_ZUKAN04", bankId = 10 },
+    { symbol = "SEQ_SE_GS_RAKKA01", bankId = 11 },
+  }
+  local indexSequences, sequenceBySymbol = {}, {}
+  for position, cue in ipairs(sequences) do
+    local sequenceId = 3000 + position
+    indexSequences[sequenceId] = { id = sequenceId, symbol = cue.symbol, bankId = cue.bankId }
+    sequenceBySymbol[cue.symbol] = sequenceId
+  end
+  local plan = { index = { sequences = indexSequences, sequenceBySymbol = sequenceBySymbol } }
+  local dependencies, complete = ArtifactJobs.dependencies("pokedex", "global", { audioPlan = plan })
+  Assert.isTrue(complete, "the pokedex audio closure is final once every real cue resolves")
+  local seen, bankEdges = {}, 0
+  for _, job in ipairs(assert(dependencies, "pokedex dependencies asserted above")) do
+    local jobKey = job.kind .. ":" .. job.key
+    Assert.isNil(seen[jobKey], "pokedex dependencies carry no duplicate: " .. jobKey)
+    seen[jobKey] = true
+    if job.kind == "audio-bank" then
+      bankEdges = bankEdges + 1
+    end
+  end
+  local presentation = PokedexAssetCompiler.presentationDependencies()
+  for _, job in ipairs(presentation) do
+    local jobKey = job.kind .. ":" .. job.key
+    Assert.isTrue(seen[jobKey] == true, "pokedex dependencies carry the presentation prerequisite " .. jobKey)
+  end
+  Assert.isTrue(seen["audio-catalog:global"] == true, "pokedex dependencies carry the shared audio catalog")
+  for _, bankId in ipairs({ 99, 10, 11 }) do
+    Assert.isTrue(
+      seen["audio-bank:" .. tostring(bankId)] == true,
+      "pokedex dependencies carry the resolved bank " .. tostring(bankId)
+    )
+  end
+  Assert.equal(bankEdges, 3, "pokedex cues deduplicate onto their three distinct banks with no unrelated bank")
+  local total = 0
+  for _ in pairs(seen) do
+    total = total + 1
+  end
+  Assert.equal(
+    total,
+    #presentation + 1 + 3,
+    "pokedex dependencies carry no job beyond presentation prerequisites, catalog, and resolved cue banks"
+  )
+
+  local absent, absentComplete = ArtifactJobs.dependencies("pokedex", "global", {})
+  Assert.isFalse(absentComplete, "without the adopted audio index the pokedex closure cannot read ready")
+  local absentSeen = {}
+  for _, job in ipairs(absent) do
+    Assert.isTrue(job.kind ~= "audio-bank", "an unresolved pokedex closure demands no bank before adoption")
+    absentSeen[job.kind .. ":" .. job.key] = true
+  end
+  Assert.isTrue(
+    absentSeen["pokedex-data:global"] == true,
+    "an unresolved pokedex closure still carries its presentation prerequisites"
+  )
+
+  local missingPlan = { index = { sequences = indexSequences, sequenceBySymbol = {} } }
+  for symbol, sequenceId in pairs(sequenceBySymbol) do
+    missingPlan.index.sequenceBySymbol[symbol] = sequenceId
+  end
+  missingPlan.index.sequenceBySymbol.SEQ_SE_GS_BUTTON01 = nil
+  local ok, err = pcall(ArtifactJobs.dependencies, "pokedex", "global", { audioPlan = missingPlan })
+  Assert.isFalse(ok, "a missing real decide cue fails the pokedex closure instead of reading ready")
+  Assert.isTrue(
+    tostring(err):find("SEQ_SE_GS_BUTTON01", 1, true) ~= nil,
+    "the failure names the missing real cue: " .. tostring(err)
+  )
+end
+
 -- A one-bank synthetic archive with real decodable payloads: one used
 -- sequence on bank zero backed by one wave archive member.
 local function leafSourceBytes()

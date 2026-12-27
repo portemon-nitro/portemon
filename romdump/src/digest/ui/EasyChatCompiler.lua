@@ -104,6 +104,22 @@ local function unpackMember(archive, memberId, label)
   return raw, Hashing.sha1hex(raw)
 end
 
+-- Deep-copies a plain source-config value (nested arrays of scalars)
+-- so compiled bundles never alias the shared EasyChatSources tables:
+-- a consumer mutating one bundle must not corrupt later compiles.
+---@param value unknown
+---@return unknown
+local function copyPlain(value)
+  if type(value) ~= "table" then
+    return value
+  end
+  local copy = {}
+  for key, entry in pairs(value) do
+    copy[key] = copyPlain(entry)
+  end
+  return copy
+end
+
 ---@param bank table<string, unknown>
 ---@param messageId integer
 ---@param label string
@@ -164,6 +180,11 @@ end
 ---@param resolveSpecies fun(nativeId: integer): string
 ---@return table<string, unknown> eligibility
 local function eligibilityFor(wordId, resolveSpecies)
+  -- NONE/EGG/BAD_EGG are never offered: the source invalid-species
+  -- predicate reads them as never seen.
+  if wordId == 0 or wordId == 494 or wordId == 495 then
+    return { kind = "never" }
+  end
   if wordId <= 495 then
     local speciesKey = resolveSpecies(wordId)
     assert(type(speciesKey) == "string", "curated species resolve through the mon catalog")
@@ -267,20 +288,12 @@ local function _compileData(romFs, versionId, monCatalog)
 
   local groups = {}
   for index, spec in ipairs(EasyChatSources.groups) do
+    -- Category lists carry plain word identities only; an alternative
+    -- sentinel would fail shared-schema reference validation loudly
+    -- instead of silently keeping its first alternative.
     local wordIds = {}
-    local cursor = 1
-    local raw = spec.words
-    while cursor <= #raw do
-      local value = raw[cursor]
-      if value == 0xFFFE then
-        local size = raw[cursor + 1]
-        assert(type(size) == "number" and size >= 1, "category alternative group carries its size")
-        wordIds[#wordIds + 1] = raw[cursor + 2]
-        cursor = cursor + 2 + size
-      else
-        wordIds[#wordIds + 1] = value
-        cursor = cursor + 1
-      end
+    for _, value in ipairs(spec.words) do
+      wordIds[#wordIds + 1] = value
     end
     groups[index] =
       { key = spec.key, labelTokens = tokenizeEntry(bank282, index - 1, "interface-bank-282"), wordIds = wordIds }
@@ -295,7 +308,7 @@ local function _compileData(romFs, versionId, monCatalog)
     end
     local candidates = {}
     for _, candidate in ipairs(spec.candidates) do
-      candidates[#candidates + 1] = candidate
+      candidates[#candidates + 1] = copyPlain(candidate)
     end
     initials[index] = {
       key = spec.key,
@@ -341,7 +354,7 @@ local function _compileData(romFs, versionId, monCatalog)
       aboveBack = cell.aboveBack,
     }
   end
-  local unionAvatars = { choices = EasyChatSources.avatarChoices, rows = {} }
+  local unionAvatars = { choices = copyPlain(EasyChatSources.avatarChoices), rows = {} }
   for _, row in ipairs(EasyChatSources.avatarAttributes) do
     unionAvatars.rows[#unionAvatars.rows + 1] = { spriteId = row.spriteId, classId = row.classId }
   end

@@ -448,15 +448,6 @@ local function _compile(romFs, idOrSymbol, opts)
   local archiveAlias = buildingCompiled.archiveAlias
   local buildingInstances = buildingCompiled.buildingInstances
   local models = buildingCompiled.models
-  for _, placement in ipairs(buildingInstances) do
-    local descriptor = assert(models[placement.modelKey], "building placement model was compiled")
-    for _, selector in ipairs(PcSources.terminal.buildModels) do
-      if archiveAlias == selector.archiveAlias and descriptor.memberId == selector.memberId then
-        placement.semanticRole = "pc_terminal"
-        break
-      end
-    end
-  end
 
   local runtimeProps
   local starterSceneOrigin
@@ -492,6 +483,91 @@ local function _compile(romFs, idOrSymbol, opts)
     opts.terrainScratch
   )
 
+  -- Cells of this same map in the neighbour ring are part of the central
+  -- scene, not backdrop: a multi-cell map's other cells carry their own
+  -- placed buildings (the Ecruteak Gym's entrance candles and spot live in
+  -- its second cell), so merge them at their cell offset or that half of
+  -- the map stands bare. Foreign neighbours stay terrain-only backdrop.
+  -- Their sources ride the dependency record so the marker tracks them.
+  local sameMapNeighborLands = {}
+  local mergedBuildingModelShas = buildingCompiled.buildingModelShas
+  local mergedAnimationDeps = buildingCompiled.animationListMemberSha1s
+  local seenBuildingModelSha, seenAnimationSha = {}, {}
+  for _, entry in ipairs(mergedBuildingModelShas) do
+    seenBuildingModelSha[entry.memberId .. ":" .. entry.sha1] = true
+  end
+  for _, entry in ipairs(mergedAnimationDeps) do
+    seenAnimationSha[(entry.memberId or entry.resourceId) .. ":" .. entry.sha1] = true
+  end
+  for _, neighbor in ipairs(neighbors) do
+    if neighbor.mapHeaderId == mapId then
+      local neighborLandBytes = readMember(landNarc, "land_data", neighbor.landDataMemberId)
+      local neighborLand = assert(LandData.decode(neighborLandBytes, {
+        mapId = mapId,
+        alias = "land_data",
+        memberId = neighbor.landDataMemberId,
+      }))
+      local extra = BuildingModelCompiler.compile(romFs, area, neighborLand, {
+        mapId = mapId,
+        mapSymbol = resolved.map.symbol,
+        areaDataMemberId = resolved.areaDataMemberId,
+        landDataMemberId = neighbor.landDataMemberId,
+        resourceCache = opts.resourceCache,
+        meshes = meshes,
+        textures = textures,
+        finalizeMeshes = true,
+        geometryArena = opts.geometryArena,
+        gxScratch = opts.gxScratch,
+        terrainScratch = opts.terrainScratch,
+      })
+      for key, model in pairs(extra.models) do
+        models[key] = model
+      end
+      appendUnresolved(unresolvedMaterials, { unresolved = extra.unresolvedMaterials })
+      sameMapNeighborLands[#sameMapNeighborLands + 1] = {
+        landDataMemberId = neighbor.landDataMemberId,
+        sha1 = Hashing.sha1hex(neighborLandBytes),
+      }
+      for _, entry in ipairs(extra.buildingModelShas) do
+        local key = entry.memberId .. ":" .. entry.sha1
+        if not seenBuildingModelSha[key] then
+          seenBuildingModelSha[key] = true
+          mergedBuildingModelShas[#mergedBuildingModelShas + 1] = entry
+        end
+      end
+      for _, entry in ipairs(extra.animationListMemberSha1s) do
+        local key = (entry.memberId or entry.resourceId) .. ":" .. entry.sha1
+        if not seenAnimationSha[key] then
+          seenAnimationSha[key] = true
+          mergedAnimationDeps[#mergedAnimationDeps + 1] = entry
+        end
+      end
+      for _, instance in ipairs(extra.buildingInstances) do
+        local transform = {}
+        for i = 1, 16 do
+          transform[i] = instance.transform[i]
+        end
+        transform[13] = transform[13] + neighbor.offsetTilesX
+        transform[14] = transform[14] + neighbor.offsetTilesY
+        transform[15] = transform[15] + neighbor.offsetTilesZ
+        buildingInstances[#buildingInstances + 1] = {
+          placementIndex = #buildingInstances,
+          modelKey = instance.modelKey,
+          transform = transform,
+        }
+      end
+    end
+  end
+  for _, placement in ipairs(buildingInstances) do
+    local descriptor = assert(models[placement.modelKey], "building placement model was compiled")
+    for _, selector in ipairs(PcSources.terminal.buildModels) do
+      if archiveAlias == selector.archiveAlias and descriptor.memberId == selector.memberId then
+        placement.semanticRole = "pc_terminal"
+        break
+      end
+    end
+  end
+
   -- Dependency record -> hash -> marker.
   local dependencies = {
     cacheFormat = MapAssetCache.FORMAT,
@@ -512,7 +588,7 @@ local function _compile(romFs, idOrSymbol, opts)
     buildingArchive = archiveAlias,
     buildingTextureMemberId = buildingCompiled.buildingTextureMemberId,
     buildingTextureMemberSha1 = buildingCompiled.buildingTextureMemberSha1,
-    uniqueBuildingModelMemberSha1s = buildingCompiled.buildingModelShas,
+    uniqueBuildingModelMemberSha1s = mergedBuildingModelShas,
     -- Source-only facts about the compiled cell: matrix and area member
     -- identity, the matrix cell index/altitude, and the raw area record
     -- fields. None of these have a runtime consumer; they live on the
@@ -531,8 +607,11 @@ local function _compile(romFs, idOrSymbol, opts)
       dynamicTextureType = area.dynamicTextureType,
       lightType = area.lightTypeRaw,
     },
-    animationListMemberSha1s = buildingCompiled.animationListMemberSha1s,
+    animationListMemberSha1s = mergedAnimationDeps,
   }
+  if #sameMapNeighborLands > 0 then
+    dependencies.sameMapNeighborLands = sameMapNeighborLands
+  end
   if secondPath ~= nil then
     dependencies.secondDungeonFieldLightSourcePath = secondPath
     dependencies.secondDungeonFieldLightSourceSha1 = secondSha1

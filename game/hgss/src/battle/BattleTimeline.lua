@@ -6230,6 +6230,23 @@ local function translateOther(self, event, packet, narrated)
         true
       )
     end
+    -- The Encore application line (subscript_0073_EncoreStart) names
+    -- the encored battler behind the drained visual.
+    if type(operation) == "table" and operation.kind == "encore-applied" then
+      local subject = (operation.subject --[[@as table<string, unknown>]]).combatant
+      assert(type(subject) == "number", "encore applications name their battler")
+      subject = subject --[[@as integer]]
+      assert(type(operation.move) == "string", "encore applications name their forced move")
+      local address = self._addressing[subject] or "own"
+      local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
+      enqueueMessage(
+        self,
+        messageText(self, "battle/narration/encored/" .. side, { combatName(self, subject) }),
+        false,
+        30,
+        true
+      )
+    end
     return
   end
   if kind == "transformed" then
@@ -6480,11 +6497,17 @@ function BattleTimeline:present(packet, sourceMessages)
   local groups = {} ---@type table<integer, table<integer, table<string, unknown>>>
   local groupIndex = {} ---@type table<string, integer>
   for _, event in ipairs(fresh) do
+    -- Action-less events (faint, exp) key by sequence in their own
+    -- namespace: per-turn action ordinals and global sequences are
+    -- both small integers early in a battle, and one shared key space
+    -- would merge a faint into an earlier action's block.
     local action = event.actionId
-    if type(action) ~= "number" and type(action) ~= "string" then
-      action = event.sequence
+    local groupKey
+    if type(action) == "number" or type(action) == "string" then
+      groupKey = launch .. "\0action\0" .. tostring(action)
+    else
+      groupKey = launch .. "\0sequence\0" .. tostring(event.sequence)
     end
-    local groupKey = launch .. "\0" .. tostring(action)
     local slot = groupIndex[groupKey]
     if slot == nil then
       groups[#groups + 1] = {}

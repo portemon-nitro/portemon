@@ -53,7 +53,8 @@ end
 
 -- A deterministic non-GPU fake standing at the true presentation boundary:
 -- it satisfies the ModelInstance contract MapDoor:_play/isFinished reads
--- (definition:animation, play, stop, player:isComplete) without allocating
+-- (definition:animation, play, stop, animationState:attachments,
+-- player:isComplete) without allocating
 -- any love.graphics resource.
 local function fakeModelInstance()
   return {
@@ -75,6 +76,11 @@ local function fakeModelInstance()
       }
     end,
     stop = function() end,
+    animationState = {
+      attachments = function()
+        return {}
+      end,
+    },
   }
 end
 

@@ -1779,6 +1779,29 @@ local ENCORE_BANNED = {
   STRUGGLE = true,
 }
 
+-- Applied Encore operation behind one newly encored defender: the
+-- marker insertion owns the feedback naming the move it forced.
+---@param ctx BattleContext mechanics context under execution
+---@param record table<string, unknown> move frame under execution
+---@param defender integer newly encored combatant
+---@param recent string forced move identity
+---@return table<string, unknown> detached encore-applied operation
+local function encoreOperation(ctx, record, defender, recent)
+  local user = userOf(record)
+  local defenderEntry = ctx:entryOf(defender)
+  local userEntry = ctx:entryOf(user)
+  return {
+    kind = "encore-applied",
+    subject = { combatant = defender, activation = defenderEntry.activation },
+    source = {
+      kind = "move",
+      key = record.executingMove,
+      actor = { combatant = user, activation = userEntry.activation },
+    },
+    move = recent,
+  }
+end
+
 -- Encore forces the recorded last move for three-to-seven turns.
 -- Source reference: BtlCmd_TryEncore in src/battle/battle_command.c.
 local function stepEncore(ctx, frame)
@@ -1803,7 +1826,7 @@ local function stepEncore(ctx, frame)
     moveSource(userOf(record)),
     { version = 1, turns = turns, move = recent }
   )
-  emitUsed(ctx, record)
+  emitUsed(ctx, record, nil, encoreOperation(ctx, record, defender, recent))
   return { kind = "complete", result = "hit" }
 end
 

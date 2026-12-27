@@ -259,7 +259,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field fieldTerrainEffectRenderer FieldTerrainEffectRenderer?
 ---@field fieldMoveEffectRenderer FieldMoveEffectRenderer?
 ---@field flashDarknessRenderer FieldStaticEffectRenderer?
----@field flashFogRenderer FieldRenderer? exact compositor used only while the retail Flash aperture is live
+---@field exactFogRenderer FieldRenderer? exact compositor used while a translucent fog-exempt overlay owns the fog gate (the retail Flash aperture, the Ecruteak Gym candle spots)
 ---@field _flyCutInAssets { trainers: table<string, table<string, unknown>>, flyer: table<string, unknown> }?
 ---@field gymMechanismRenderer StoryEffectRenderer?
 ---@field presenters table<string, FieldPresentationApplicationPresenter>? the per-instance application presenter map
@@ -1303,22 +1303,22 @@ function FieldPresentationResources.new(runtime)
   return self
 end
 
-function FieldPresentationResources:prepareFlashFogRenderer()
-  if self.flashFogRenderer == nil then
-    self.flashFogRenderer = FieldRenderer.new({
+function FieldPresentationResources:prepareExactFogRenderer()
+  if self.exactFogRenderer == nil then
+    self.exactFogRenderer = FieldRenderer.new({
       clearColor = { 0, 0, 0, 1 },
       worldRasterScale = FieldPresentationConfig.WORLD_3D_RASTER_SCALE,
       translucencyMode = "exact",
     })
   end
-  return self.flashFogRenderer
+  return self.exactFogRenderer
 end
 
-function FieldPresentationResources:releaseFlashFogRenderer()
-  local renderer = self.flashFogRenderer
+function FieldPresentationResources:releaseExactFogRenderer()
+  local renderer = self.exactFogRenderer
   if renderer ~= nil then
     renderer:release()
-    self.flashFogRenderer = nil
+    self.exactFogRenderer = nil
   end
 end
 
@@ -3710,7 +3710,7 @@ function FieldPresentationResources:dispose()
     self.renderer:release()
     self.renderer = nil
   end
-  self:releaseFlashFogRenderer()
+  self:releaseExactFogRenderer()
 end
 
 -- Advances the field-owned idle application warmup under the shared one

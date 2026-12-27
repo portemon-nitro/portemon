@@ -475,6 +475,24 @@ function RuntimeValues.evaluateMessage(message, run)
       words = { message.words[1], message.words[2] },
     }
   end
+  -- Plain sentence payloads produced by domain services (no descriptor
+  -- tag): with words they name an easy_chat sentence; a bare bank and
+  -- number name an external message.
+  if type(message.bank) == "number" and type(message.number) == "number" then
+    if message.words ~= nil then
+      return {
+        message = "easy_chat",
+        bank = message.bank,
+        number = message.number,
+        words = { message.words[1], message.words[2] },
+      }
+    end
+    return {
+      message = "external",
+      bank = message.bank,
+      id = message.number,
+    }
+  end
   if message.text == "gendered_message" then
     local gender = run.services.player:gender()
     return RuntimeValues.evaluateMessage(gender == 0 and message.male or message.female, run)

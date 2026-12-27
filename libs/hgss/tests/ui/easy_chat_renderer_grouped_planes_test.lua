@@ -47,7 +47,7 @@ local function recordingText(records, key)
       end
     end,
     lineWidth = function()
-      return 10
+      return 11
     end,
   }
 end
@@ -769,12 +769,33 @@ function T.tests.choice_draws_its_prompt_once_and_hides_button_rows()
   local status = statusFor(
     records,
     {},
-    panels(homeSentence(), hiddenCategory(), hiddenList(), compositionChrome())
+    panels(
+      homeSentence({ cursorVisible = true, sliderVisible = true }),
+      hiddenCategory(),
+      hiddenList(),
+      compositionChrome()
+    )
   )
   status.catalog.interface.ordinary = ordinary
   status.catalog.interface.prompts = { answer = answer }
   status.view.prompt = { kind = "answer", selected = "yes", status = { active = true } }
+  status.view.template = { bank = 0, number = 1 }
   drawPair(renderer, graphics, status)
+  local function drawsAt(x, y)
+    local count = 0
+    for _, draw in ipairs(graphics.draws) do
+      if draw.x == x and draw.y == y then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  Assert.isTrue(drawsAt(128, 24) >= 1, "the deactivated MAIN empty cursor stays visible under the prompt")
+  Assert.isTrue(drawsAt(128, 216) >= 1, "the SUB empty cursor stays visible under the prompt")
+  Assert.isTrue(drawsAt(8, 64) >= 1, "the left slider arrow stays visible under the prompt")
+  Assert.isTrue(drawsAt(248, 64) >= 1, "the right slider arrow stays visible under the prompt")
+  Assert.isTrue(drawsAt(128, 64) >= 1, "the slider bar stays visible under the prompt")
+  Assert.isTrue(drawsAt(30, 64) >= 1, "the slider thumb stays visible under the prompt")
   local ordinaryDraws, answerDraws = 0, 0
   for _, record in ipairs(records) do
     if record.key == "text1" then
@@ -792,6 +813,25 @@ function T.tests.choice_draws_its_prompt_once_and_hides_button_rows()
   Assert.equal(answerDraws, 1, "the choice message draws exactly once")
   Assert.equal(ordinaryDraws, 0, "the ordinary instruction never paints under a live choice")
   Assert.equal(prompted, 1, "the prompt renderer draws last over the preserved background")
+  renderer:dispose()
+end
+
+-- Centered text starts on integer pixels like the source center
+-- alignment (truncated division, clamped at the box edge): with an
+-- odd text width no draw lands on a half pixel.
+function T.tests.centered_text_starts_on_integer_pixels()
+  local manifest = manifestDouble()
+  local graphics = FakeGraphics.new()
+  local records = {}
+  local renderer = rendererFor(manifest, graphics, records)
+  local status = statusFor(records, {}, panels(homeSentence(), hiddenCategory(), hiddenList(), compositionChrome()))
+  status.catalog.interface.ordinary = { { kind = "glyph", code = 3 } }
+  drawPair(renderer, graphics, status)
+  Assert.isTrue(#records > 0, "the composition draws its centered labels")
+  for _, record in ipairs(records) do
+    Assert.equal(record.x % 1, 0, "every centered line starts on an integer x")
+    Assert.equal(record.y % 1, 0, "every centered line starts on an integer y")
+  end
   renderer:dispose()
 end
 

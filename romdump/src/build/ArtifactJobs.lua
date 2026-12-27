@@ -47,6 +47,21 @@ local PRIORITY = {
 
 local MART_AUDIO_SEQUENCES = { "SEQ_SE_DP_SELECT", "SEQ_SE_GS_GEARCANCEL", "SEQ_SE_DP_BAG_004", 1603 }
 local EASY_CHAT_AUDIO_SEQUENCES = { "SEQ_SE_DP_SELECT", "SEQ_SE_DP_BUTTON9", "SEQ_SE_DP_CUSTOM06" }
+local POKEDEX_AUDIO_SEQUENCES = {
+  "SEQ_SE_GS_BUTTON01",
+  "SEQ_SE_GS_GEARCANCEL",
+  "SEQ_SE_GS_ZKN03",
+  "SEQ_SE_GS_ZKN04",
+  "SEQ_SE_GS_ZKN_BUTTON8",
+  "SEQ_SE_GS_ZUKAN06",
+  "SEQ_SE_DP_Z_SEARCH",
+  "SEQ_SE_DP_CUSTOM06",
+  "SEQ_SE_GS_ZUKAN01",
+  "SEQ_SE_GS_ZUKAN02",
+  "SEQ_SE_GS_ZUKAN03",
+  "SEQ_SE_GS_ZUKAN04",
+  "SEQ_SE_GS_RAKKA01",
+}
 local PARTY_AUDIO_SEQUENCES = {
   "SEQ_SE_DP_POKELIST_001",
   "SEQ_SE_GS_GEARCANCEL",
@@ -935,14 +950,24 @@ local function executePokedexData(artifact, context)
 end
 
 -- The Pokedex presentation scope prepares the complete bounded application
--- closure on demand: it waits for data plus the shared mon layout/font
--- and the exact named message banks the fixed text roles resolve through.
+-- closure on demand: it waits for data plus the shared mon layout/font,
+-- the exact named message banks the fixed text roles resolve through, and
+-- the audio catalog plus the deduplicated banks behind every cue the
+-- browser can emit, so a presented dex never plays a sequence whose bank
+-- was never built.
 ---@param key string
+---@param plans ArtifactJobs.Plans
 ---@return { kind: string, key: string }[], boolean
-local function dependenciesPokedex(key)
+local function dependenciesPokedex(key, plans)
   assert(key == "global", "pokedex family only has the global job")
+  assert(type(plans) == "table", "dependency edges require the session plans")
   local PokedexAssetCompiler = require("romdump.src.digest.ui.PokedexAssetCompiler")
-  return PokedexAssetCompiler.presentationDependencies(), true
+  local jobs = PokedexAssetCompiler.presentationDependencies()
+  jobs[#jobs + 1] = { kind = "audio-catalog", key = "global" }
+  if not addSafariAudioBanks(jobs, POKEDEX_AUDIO_SEQUENCES, plans, "pokedex") then
+    return sortedJobs(jobs), false
+  end
+  return sortedJobs(jobs), true
 end
 
 local function executePokedexPresentation(artifact, context)

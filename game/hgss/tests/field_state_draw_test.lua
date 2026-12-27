@@ -25,6 +25,7 @@ local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
 local InactiveMonNaming = require("tests.support.InactiveMonNaming")
+local EcruteakGym = require("libs.hgss.src.field.gymmick.EcruteakGym")
 
 local T = {}
 
@@ -3288,10 +3289,10 @@ function T.dark_weather_prepares_exact_composition_and_releases_it_on_exit()
   local state = stateWith(runtime)
   state.actorPresentation = { sync = function() return true end }
   local prepared, released = 0, 0
-  state.presentationResources.prepareFlashFogRenderer = function()
+  state.presentationResources.prepareExactFogRenderer = function()
     prepared = prepared + 1
   end
-  state.presentationResources.releaseFlashFogRenderer = function()
+  state.presentationResources.releaseExactFogRenderer = function()
     released = released + 1
   end
   state.presentationResources.syncPlayerOptions = function() end
@@ -3302,6 +3303,16 @@ function T.dark_weather_prepares_exact_composition_and_releases_it_on_exit()
   state:update(0)
   Assert.equal(prepared, 1, "leaving dark weather does not prepare another compositor")
   Assert.equal(released, 1, "leaving dark weather releases its exact field compositor")
+  -- The Ecruteak Gym's candle spots are the same translucent fog-exempt
+  -- overlay over a saturating fog: the gym fog alone selects the exact
+  -- compositor, and leaving it releases it again.
+  runtime.runtimeMap.renderEnvironment = { fog = EcruteakGym.FOG }
+  state:update(0)
+  Assert.equal(prepared, 2, "the Ecruteak Gym fog prepares its exact field compositor before draw")
+  runtime.runtimeMap.renderEnvironment = { fog = {} }
+  state:update(0)
+  Assert.equal(prepared, 2, "leaving the gym fog does not prepare another compositor")
+  Assert.equal(released, 2, "leaving the gym fog releases its exact field compositor")
 end
 
 -- The field update prepares Bag visuals before drawing: the active menu

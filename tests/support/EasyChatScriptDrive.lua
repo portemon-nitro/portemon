@@ -132,8 +132,10 @@ function Drive.waitEditorOpen(game, budget)
 end
 
 -- Steps until the pending editor is ready for input: preparation
--- complete and the shared editor input key owned. A stall fails with
--- the stalled status instead of hanging the suite.
+-- complete, the shared editor input key owned, and the five-tick
+-- entry fade elapsed (input edges during the fade are dropped by the
+-- editor, so a ready driver must let the fade finish first). A stall
+-- fails with the stalled status instead of hanging the suite.
 ---@param game table
 ---@param host table
 ---@param budget integer?
@@ -141,7 +143,13 @@ end
 function Drive.waitEditorReady(game, host, budget)
   for _ = 1, budget or 240 do
     local status = host:status()
-    if status ~= nil and status.preparing == false and status.uiInput == "easy-chat" then
+    if
+      status ~= nil
+      and status.preparing == false
+      and status.uiInput == "easy-chat"
+      and status.view ~= nil
+      and (status.view.time or 0) >= 6
+    then
       return status
     end
     game:step()

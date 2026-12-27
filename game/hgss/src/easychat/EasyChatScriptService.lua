@@ -498,7 +498,7 @@ end
 -- greeting. A missing partner is the source silent no-op; anything else
 -- missing is an attributed fault. Party mons never imply a greeting.
 ---@param mode integer source mode selector
----@param objectId integer? interacted object identity behind mode zero
+---@param objectId integer|string? interacted object identity behind mode zero: a numeric source object id indexes parents by id minus one, while a named field actor identity keys the parent table directly
 ---@return { message: table<string, unknown>, buffers: table<integer, table<string, unknown>> }? nil on a missing partner
 function EasyChatScriptService:unionPartnerLanguage(mode, objectId)
   local unionRoom = unionContext(self, "Union languages")
@@ -512,10 +512,13 @@ function EasyChatScriptService:unionPartnerLanguage(mode, objectId)
         { owner = "unionRoom" }
       )
     end
-    if type(objectId) ~= "number" then
+    if type(objectId) == "number" then
+      partner = parents[objectId - 1]
+    elseif type(objectId) == "string" and objectId ~= "" then
+      partner = parents[objectId]
+    else
       Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "Union mode zero reads an object identity", {})
     end
-    partner = parents[objectId - 1]
   else
     partner = unionRoom.connectedPartner
   end

@@ -456,4 +456,84 @@ function T.tests.synthetic_archives_compile_to_a_versioned_native_variant_closur
   Assert.isTrue(valid == nil, "a flat manifest without native variants never validates")
 end
 
+-- Invalid species identities (NONE/EGG/BAD_EGG) compile to the never
+-- eligibility instead of a seen-species key retail can never grant.
+function T.tests.invalid_species_words_are_never_eligible()
+  local Compiler = require("romdump.src.digest.ui.EasyChatCompiler")
+  local data = assert(Compiler.compileData(stubRomFs(), "heartgold", stubMonCatalog()))
+  Assert.equal(data.words[1].eligibility.kind, "never", "word zero is never offered")
+  Assert.equal(data.words[495].eligibility.kind, "never", "the EGG word is never offered")
+  Assert.equal(data.words[496].eligibility.kind, "never", "the BAD_EGG word is never offered")
+  Assert.equal(data.words[2].eligibility.kind, "seen", "ordinary species keep the seen gate")
+end
+
+-- Compiled bundles never alias the shared source config: mutating one
+-- compile's avatar choices or nested initial candidates leaves the
+-- next compile untouched.
+function T.tests.compiled_bundles_do_not_alias_source_tables()
+  local Compiler = require("romdump.src.digest.ui.EasyChatCompiler")
+  local first = assert(Compiler.compileData(stubRomFs(), "heartgold", stubMonCatalog()))
+  first.unionAvatars.choices[1][1] = 99
+  local nested = nil
+  for _, candidate in ipairs(first.initials[1].candidates) do
+    if type(candidate) == "table" then
+      nested = candidate
+      break
+    end
+  end
+  Assert.notNil(nested, "the first initial list carries an alternative group")
+  assert(nested ~= nil, "alternative group checked above")
+  nested[1] = 99999
+  local second = assert(Compiler.compileData(stubRomFs(), "heartgold", stubMonCatalog()))
+  Assert.isTrue(second.unionAvatars.choices[1][1] ~= 99, "avatar choices recompile from pristine sources")
+  local secondNested = nil
+  for _, candidate in ipairs(second.initials[1].candidates) do
+    if type(candidate) == "table" then
+      secondNested = candidate
+      break
+    end
+  end
+  assert(secondNested ~= nil, "alternative group checked above")
+  Assert.isTrue(secondNested[1] ~= 99999, "nested candidates recompile from pristine sources")
+end
+
+-- The shared schema rejects structurally impossible catalogs the
+-- compiler would never intentionally emit: substitution counts that
+-- disagree with the slot count, templates without their terminator,
+-- out-of-range grid neighbours, duplicated password words, and
+-- negative avatar identities. The never eligibility validates.
+function T.tests.schema_rejects_impossible_catalog_shapes()
+  local Compiler = require("romdump.src.digest.ui.EasyChatCompiler")
+  local Schema = require("libs.assets.src.EasyChatAssetSchema")
+  local function compiled()
+    return assert(Compiler.compileData(stubRomFs(), "heartgold", stubMonCatalog()))
+  end
+  local function assertInvalid(mutate, why)
+    local data = compiled()
+    mutate(data)
+    local valid = Schema.validateCatalog(data)
+    Assert.isTrue(valid == nil or valid == false, why)
+  end
+  assertInvalid(function(data)
+    data.templates[1].wordCount = 2
+  end, "a slot count disagreeing with its substitutions fails")
+  assertInvalid(function(data)
+    local tokens = data.templates[1].tokens
+    tokens[#tokens] = { kind = "glyph", raw = {} }
+  end, "a template without its terminator fails")
+  assertInvalid(function(data)
+    data.gridCells[1].up = 999
+  end, "an out-of-range grid neighbour fails")
+  assertInvalid(function(data)
+    data.primoWords[2] = data.primoWords[1]
+  end, "a duplicated password word fails")
+  assertInvalid(function(data)
+    data.unionAvatars.rows[1].spriteId = -1
+  end, "a negative avatar sprite fails")
+  local neverData = compiled()
+  neverData.words[1].eligibility = { kind = "never" }
+  local valid, reason = Schema.validateCatalog(neverData)
+  Assert.isTrue(valid ~= nil and valid ~= false, "the never eligibility validates: " .. tostring(reason))
+end
+
 return T

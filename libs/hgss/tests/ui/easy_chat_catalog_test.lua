@@ -59,7 +59,12 @@ local function syntheticData()
   end
   local templates = {
     { bank = 0, number = 0, wordCount = 1, tokens = { glyph("T"), slot(0), { kind = "eos", raw = { 0xFFFF } } } },
-    { bank = 0, number = 1, wordCount = 2, tokens = { slot(0), slot(1), { kind = "eos", raw = { 0xFFFF } } } },
+    {
+      bank = 0,
+      number = 1,
+      wordCount = 2,
+      tokens = { slot(0), glyph("M"), slot(1), glyph("S"), { kind = "eos", raw = { 0xFFFF } } },
+    },
     { bank = 1, number = 0, wordCount = 1, tokens = { slot(0), { kind = "eos", raw = { 0xFFFF } } } },
     { bank = 1, number = 4, wordCount = 1, tokens = { slot(0), { kind = "eos", raw = { 0xFFFF } } } },
     { bank = 2, number = 0, wordCount = 1, tokens = { slot(0), { kind = "eos", raw = { 0xFFFF } } } },
@@ -190,7 +195,18 @@ function T.tests.sentence_expansion_ignores_locks_strips_terminators_and_stops_a
     Assert.isTrue(token.kind ~= "eos", "embedded word terminators never concatenate")
   end
   local stopped = catalog:expandMessage({ bank = 0, number = 1, words = { NULL_WORD, 42 } })
-  Assert.equal(#stopped, 0, "buffering stops at the first null field")
+  local stoppedTexts = {}
+  for _, token in ipairs(stopped) do
+    stoppedTexts[#stoppedTexts + 1] = token.text
+  end
+  Assert.deepEqual(
+    stoppedTexts,
+    { "M", "S" },
+    "buffering stops at the first null field but template literals still print"
+  )
+  local trailed = catalog:expandMessage({ bank = 0, number = 1, words = { 42, NULL_WORD } })
+  Assert.equal(trailed[#trailed].text, "S", "literals after an empty second field still print")
+  Assert.equal(trailed[#trailed - 1].text, "M", "the middle literal still prints after an empty second field")
   local ok = pcall(catalog.expandMessage, catalog, { bank = 3, number = 7, words = { 42, NULL_WORD } })
   Assert.isFalse(ok, "unknown templates fail at the expansion boundary")
   local first = catalog:expandMessage({ bank = 0, number = 1, words = { 42, 7 } })

@@ -252,14 +252,23 @@ function T.pokedex_families_register_with_bounded_dependencies()
   local dataDependencies, dataComplete = ArtifactJobs.dependencies("pokedex-data", "global", {})
   Assert.isTrue(dataComplete, "the data family dependencies are statically known")
   local presentationDependencies, presentationComplete = ArtifactJobs.dependencies("pokedex", "global", {})
-  Assert.isTrue(presentationComplete, "the presentation family dependencies are statically known")
+  Assert.isFalse(
+    presentationComplete,
+    "the presentation audio closure remains unresolved until the audio catalog is adopted"
+  )
   local waitsForData = false
+  local waitsForCatalog = false
   for _, edge in ipairs(presentationDependencies) do
     Assert.isNil(edge.pageId, "presentation dependencies carry no page selectors")
+    Assert.isTrue(edge.kind ~= "audio-bank", "no cue bank is demanded before the catalog is adopted")
     if edge.kind == "pokedex-data" and edge.key == "global" then
       waitsForData = true
     end
+    if edge.kind == "audio-catalog" and edge.key == "global" then
+      waitsForCatalog = true
+    end
   end
+  Assert.isTrue(waitsForCatalog, "the presentation family waits for the shared audio catalog")
   Assert.isTrue(waitsForData, "the presentation family waits for the data family")
 
   local fieldRuntime = false

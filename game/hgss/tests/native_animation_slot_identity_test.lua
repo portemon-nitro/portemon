@@ -958,4 +958,69 @@ function T.event_time_sides_select_the_side_branches()
   Assert.equal(player:status(allyHandle), "waiting", "the ally equality settles on its branch")
 end
 
+-- A doubles battle keeps its native slots after a partner faints: the
+-- packet views carry only the survivor on that side, but its declared
+-- position still names its double slot, so a lone foe never collapses
+-- onto the solo row beside a doubled target (a pair the source tables
+-- assert against). Singles packets keep the solo rows.
+function T.lone_survivor_keeps_its_declared_double_slot()
+  local geometry = ManifestFixture.manifest().battlefield.slots
+  local twoVsOne = {
+    own = {
+      { combatant = 1, activation = 7, side = 1, position = 1 },
+      { combatant = 5, activation = 8, side = 1, position = 2 },
+    },
+    foes = { { combatant = 4, activation = 10, side = 2, position = 4 } },
+  }
+  local replyPacket = packetFor(twoVsOne, twoVsOne, {
+    strikeEvent(20, { { combatant = 4, activation = 10, side = 2, position = 4 } }, {
+      { combatant = 5, activation = 8, side = 1, position = 2 },
+    }, { actionId = 3, hitIndex = 1, effectKey = "reply-strike", visualSeed = 41 }),
+  }, "survivor-probe", 20)
+  local replyRequests = BattlePresentationFlow.animationPlayback(replyPacket, replyPacket.events[1], geometry)
+  Assert.equal(#replyRequests, 1, "the lone foe's reply selects one frozen request")
+  local replyTopology = replyRequests[1].playback.topology
+  Assert.equal(replyTopology.attacker.slot, "enemy-side-slot-2", "the surviving second foe keeps its double slot")
+  Assert.equal(replyTopology.attacker.sideType, 5, "the surviving second foe keeps its double side type")
+  Assert.equal(replyTopology.targets[1].slot, "player-side-slot-2", "the doubled target keeps its double slot")
+  Assert.equal(replyTopology.targets[1].sideType, 4, "the doubled target keeps its double side type")
+
+  local oneVsOne = {
+    own = { { combatant = 1, activation = 7, side = 1, position = 1 } },
+    foes = { { combatant = 4, activation = 10, side = 2, position = 4 } },
+  }
+  local lastPacket = packetFor(oneVsOne, oneVsOne, {
+    strikeEvent(21, { { combatant = 4, activation = 10, side = 2, position = 4 } }, {
+      { combatant = 1, activation = 7, side = 1, position = 1 },
+    }, { actionId = 3, hitIndex = 1, effectKey = "last-strike", visualSeed = 42 }),
+  }, "survivor-probe", 21)
+  local lastRequests = BattlePresentationFlow.animationPlayback(lastPacket, lastPacket.events[1], geometry)
+  Assert.equal(#lastRequests, 1, "the final doubles reply selects one frozen request")
+  local lastTopology = lastRequests[1].playback.topology
+  Assert.equal(lastTopology.attacker.slot, "enemy-side-slot-2", "the last foe keeps its double slot in a 1v1 remainder")
+  Assert.equal(
+    lastTopology.targets[1].slot,
+    "player-side-slot-1",
+    "the last ally keeps its double slot in a 1v1 remainder"
+  )
+
+  local singles = {
+    own = { { combatant = 1, activation = 7, side = 1, position = 1 } },
+    foes = { { combatant = 2, activation = 9, side = 2, position = 2 } },
+  }
+  local singlePacket = packetFor(singles, singles, {
+    strikeEvent(22, { { combatant = 2, activation = 9, side = 2, position = 2 } }, {
+      { combatant = 1, activation = 7, side = 1, position = 1 },
+    }, { actionId = 2, hitIndex = 1, effectKey = "single-reply", visualSeed = 43 }),
+  }, "survivor-probe", 22)
+  local singleRequests = BattlePresentationFlow.animationPlayback(singlePacket, singlePacket.events[1], geometry)
+  Assert.equal(#singleRequests, 1, "the singles reply selects one frozen request")
+  Assert.equal(singleRequests[1].playback.topology.attacker.slot, "solo-enemy", "the singles foe keeps its solo slot")
+  Assert.equal(
+    singleRequests[1].playback.topology.targets[1].slot,
+    "solo-player",
+    "the singles ally keeps its solo slot"
+  )
+end
+
 return { tests = T }

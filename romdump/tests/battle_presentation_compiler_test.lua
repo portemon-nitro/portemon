@@ -1265,6 +1265,52 @@ function T.visual_background_load_stages_raw_tile_planes_beside_decoded_screens(
   Assert.deepEqual(palette.colors[2], { r = 0, g = 255, b = 0 }, "the staged palette keeps its decoded colors")
 end
 
+function T.sliding_background_callback_stages_raw_tile_planes_beside_decoded_screens()
+  local tileBytes = string.char(0x10) .. string.rep("\0", 31)
+  local words = {}
+  for _ = 1, 16 do
+    words[#words + 1] = Rgb555.encode(0, 31, 0)
+  end
+  local members = {
+    ["NARC_a_0_0_7"] = {
+      [59] = charBank(tileBytes),
+      [295] = paletteBank(words),
+      [56] = screenBank(8, 8, { 0 }),
+      [57] = screenBank(8, 8, { 1024 }),
+      [58] = screenBank(8, 8, { 2048 }),
+    },
+  }
+  local effect = assertProducerEffect(
+    compileManagedSpriteEffect("TACKLE", members, function(resolveSourceInput)
+      local resolved = resolveSourceInput("battle-animation-callback", { 44, 8, 0, 10, 20, -2, 3, 1, 4, 12 })
+      return {
+        {
+          op = "invoke-battle-animation-callback",
+          callback = resolved.callback,
+          taskKind = resolved.taskKind,
+          taskContext = resolved.context,
+          parameters = resolved.parameters,
+          resourceKeys = resolved.resourceKeys,
+          runtimeSelection = resolved.runtimeSelection,
+        },
+      }
+    end),
+    "the sliding background callback"
+  )
+  local instruction = effect.program.instructions[1]
+  local characterKey = instruction.resourceKeys.character
+  Assert.notNil(characterKey, "the slide stages its character key")
+  Assert.isTrue(
+    characterKey:find("battle%-animation%-callback/character/", 1) ~= nil,
+    "the slide character keeps its callback resource key"
+  )
+  local characterDescriptor = effect.resources[characterKey]
+  Assert.equal(characterDescriptor.kind, "tiles", "the slide character keeps its tile resource kind")
+  local character = effect.resourcePayloads[characterDescriptor.payload]
+  Assert.equal(character.depth, 3, "the staged slide characters stay 4bpp tile planes")
+  Assert.equal(character.tiles, tileBytes, "the staged slide characters keep their raw packed tile bytes")
+end
+
 function T.lone_sprite_character_stages_exact_rgba_through_its_template_palette()
   local tileBytes = string.rep(string.char(0x21), 32)
   local words = { Rgb555.encode(0, 0, 0), Rgb555.encode(31, 0, 0) }

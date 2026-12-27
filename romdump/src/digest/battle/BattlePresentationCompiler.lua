@@ -7742,16 +7742,20 @@ local function stageSelectedSources(state, role, operands, sourceSelections)
     local resourceSlot = slot:gsub("(%u)", "-%1"):lower()
     local resourceKey = table.concat({ "battle/animation", role, resourceSlot, contentIdentity }, "/")
     local payloadPath = BattlePresentationCache.globalResourcePath(resourceKey)
-    -- Battle effect backdrops install as raw BG3 tile planes
-    -- (BattleScene:installBackgroundLayer), never as uploaded RGBA
-    -- textures: the staged character keeps its decoded tile bytes beside
-    -- the palette and screen records, and skips the sprite raster queue.
-    -- Object-window stripes install the same way through the panel task
-    -- (BattleScene:installStripeLayer); only their slot names differ.
+    -- Battle effect backdrops install as raw BG3 tile planes, never as
+    -- uploaded RGBA textures: the staged character keeps its decoded
+    -- tile bytes beside the palette and screen records, and skips the
+    -- sprite raster queue. The background load installs through
+    -- BattleScene:installBackgroundLayer, the sliding backdrop and the
+    -- object-window stripes through BattleScene:installStripeLayer;
+    -- only their slot names differ.
     local kind = source.kind
     if role == "battle-background" and slot == "character" then
       kind = "tiles"
-    elseif role == "battle-animation-callback" and string.find(slot, "^stripeGraphic%dChar$") ~= nil then
+    elseif
+      role == "battle-animation-callback"
+      and (slot == "character" or string.find(slot, "^stripeGraphic%dChar$") ~= nil)
+    then
       kind = "tiles"
     end
     local previous = state.resolvedResources[resourceKey]

@@ -40,6 +40,7 @@ local EasyChatLayout = require("libs.hgss.src.ui.EasyChatLayout")
 ---@field _exitTicks integer settled exit ticks
 ---@field _inputMode string entry modality
 ---@field _touchHeld boolean touch capture held
+---@field _heldPage integer? signed page direction while a touch page arrow stays held
 ---@field _sliderHeld boolean slider capture held
 ---@field _sliderDragX number slider drag anchor x
 ---@field _repeatDirection string? held repeat direction
@@ -259,6 +260,7 @@ function EasyChatController.new(opts)
     _exitTicks = 0,
     _inputMode = opts.request.inputMode,
     _touchHeld = false,
+    _heldPage = nil,
     _sliderHeld = false,
     _sliderDragX = 0,
     _repeatDirection = nil,
@@ -494,6 +496,7 @@ end
 ---@param kind string answer or quit
 ---@param initialSelection string
 function EasyChatController:_openPrompt(kind, initialSelection)
+  self:_play(SELECT_SOUND)
   local prompt = YesNoPromptController.new(self._promptShape, function(sequence)
     self:_play(sequence)
   end)
@@ -536,12 +539,11 @@ function EasyChatController:_applyPrompt(verdict)
   if kind == "answer" then
     if verdict == "yes" then
       local accepted = self:_acceptedPayload()
-      local changed
-      if accepted.mode == 2 then
-        changed = payloadChanged(accepted, { mode = 2, message = self._original })
-      else
-        changed = payloadChanged(accepted, { mode = accepted.mode, words = self._original })
-      end
+      -- Source SetResult compares the raw fields against the saved
+      -- phrase before trailing normalization, so an unchanged draft
+      -- reports not-changed even when normalization would clear a
+      -- retained unused word.
+      local changed = self:_hasChanged()
       accepted.cancelled = false
       accepted.changed = changed
       accepted.inputMode = self._inputMode
@@ -704,6 +706,7 @@ function EasyChatController:_openBrowser()
   self._group = 0
   self._prevGroup = 0
   assert(self._list == nil, "the browser opens with no active page")
+  self:_play(SELECT_SOUND)
   self:_resetSprites(CATEGORY_PLANE_ROLES)
   self:_startCommand("openCategories", {})
 end
@@ -740,6 +743,7 @@ function EasyChatController:_openList()
     return
   end
   self._list = { row = 0, col = 0, topRow = 0, onCancel = false }
+  self:_play(SELECT_SOUND)
   self:_resetSprites(LIST_PLANE_ROLES)
   self:_startCommand("openWordList", {
     outTab = self._tab,
@@ -813,14 +817,14 @@ function EasyChatController:_moveListCursor(list, direction)
     end
     return 4
   elseif direction == "left" or direction == "right" then
-    if not list.onCancel then
-      list.col = 1 - list.col
-      local index = list.topRow * 2 + list.row * 2 + list.col
-      if index < count then
-        return 1
-      end
-      list.col = 1 - list.col
+    -- The source toggles the retained column even on the QUIT row and
+    -- only toggles back when the toggled index fell off the list.
+    list.col = 1 - list.col
+    local index = list.topRow * 2 + list.row * 2 + list.col
+    if index < count then
+      return 1
     end
+    list.col = 1 - list.col
     return 4
   end
   return 0
@@ -860,6 +864,27 @@ function EasyChatController:_pageList(list, pages)
     return 3
   end
   return 4
+end
+
+-- Applies one signed page step with the source outcome dispatch:
+-- sprite reset and SELECT on outcomes 1-3, a signed scroll command on
+-- outcomes 2-3. Shared by shoulder pages, touch page presses, and the
+-- held-arrow poll.
+---@param self EasyChatController
+---@param pages integer signed page steps
+---@return integer outcome
+function EasyChatController:_applyListPage(pages)
+  local list = assert(self._list, "list paging resolves its page")
+  local oldTop = list.topRow
+  local outcome = self:_pageList(list, pages)
+  if outcome == 1 or outcome == 2 or outcome == 3 then
+    self:_resetSprites(LIST_PLANE_ROLES)
+    self:_play(SELECT_SOUND)
+  end
+  if outcome == 2 or outcome == 3 then
+    self:_startScroll(list.topRow - oldTop)
+  end
+  return outcome
 end
 
 -- Starts the signed row/page scroll command: the source draws the
@@ -1712,6 +1737,10 @@ end
 ---@param events table[]
 ---@param observation table<string, unknown>? read-only navigation sample
 function EasyChatController:_stepComposition(events, observation)
+  -- Source key priority is B, then A, then START, then directions:
+  -- START is deferred until after the confirm/cancel edges and
+  -- suppresses the observation direction when it is consumed.
+  local startPressed = false
   for _, event in ipairs(events) do
     if type(event) == "table" and type(event.type) == "string" then
       local kind = event.type
@@ -1729,10 +1758,14 @@ function EasyChatController:_stepComposition(events, observation)
         self:_resetSprites(COMPOSITION_ROLES)
         self:_openPrompt("quit", "no")
         return
-      elseif kind == "navigate" and observation == nil then
+      elseif kind == "navigate" and observation == nil and not startPressed then
         self:_moveComposition(event.direction)
       elseif kind == "button" then
-        self:_pressButton(event.button)
+        if event.button == "start" and (self._mode == 0 or self._mode == 1) then
+          startPressed = true
+        else
+          self:_pressButton(event.button)
+        end
       elseif kind == "touch" then
         if event.phase == "down" then
           if self:_pressCompositionTouch(event.x, event.y) then
@@ -1748,6 +1781,10 @@ function EasyChatController:_stepComposition(events, observation)
         end
       end
     end
+  end
+  if startPressed then
+    self:_pressButton("start")
+    return
   end
   if observation ~= nil then
     -- Source edge-only actions (word-menu Up/Down, pair Left/Right,
@@ -1785,10 +1822,18 @@ function EasyChatController:_stepHeldDirections(observation, apply)
     return
   end
   local held = observation.heldDirection
-  if held == nil or held ~= self._repeatDirection then
-    if held == nil then
-      self._repeatDirection = nil
-    end
+  if held == nil then
+    self._repeatDirection = nil
+    return
+  end
+  if held ~= self._repeatDirection then
+    -- A direction first seen held (pressed while a gated command ran)
+    -- is adopted with a fresh repeat clock: the source repeat counter
+    -- runs every frame regardless of handler gating, so the cadence
+    -- resumes here instead of sticking until release and repress.
+    self._repeatDirection = held
+    self._repeatStart = self._ticks
+    self._repeatLast = self._ticks
     return
   end
   if self._ticks - self._repeatStart >= REPEAT_DELAY and self._ticks - self._repeatLast >= REPEAT_INTERVAL then
@@ -1813,15 +1858,7 @@ function EasyChatController:_pressButton(button)
   elseif self._level == "list" then
     local list = self._list
     if list ~= nil and (button == "l" or button == "r") then
-      local oldTop = list.topRow
-      local outcome = self:_pageList(list, button == "l" and -1 or 1)
-      if outcome == 1 or outcome == 2 or outcome == 3 then
-        self:_resetSprites(LIST_PLANE_ROLES)
-        self:_play(SELECT_SOUND)
-      end
-      if outcome == 2 or outcome == 3 then
-        self:_startScroll(list.topRow - oldTop)
-      end
+      self:_applyListPage(button == "l" and -1 or 1)
     elseif button == "select" then
       self:_switchTabCommand(true)
     end
@@ -1862,8 +1899,9 @@ function EasyChatController:_dragSliderTouch(x, y, phase)
     return
   end
   -- Retail drag window (IsTouchInSliderRange): x 18..236 with the
-  -- pointer near the thumb row. Leaving it releases the capture.
-  if x < 18 or x >= 236 or y < 40 or y >= 88 then
+  -- pointer near the thumb row, edges inclusive. Leaving it releases
+  -- the capture.
+  if x < 18 or x > 236 or y < 40 or y > 88 then
     self._sliderHeld = false
     return
   end
@@ -1943,7 +1981,7 @@ function EasyChatController:_pressCompositionTouch(x, y)
   -- first, then the template arrows, then each parsed slot's actual
   -- hitbox. Literal text between slots never opens the browser.
   local thumbX = self:_templateIndex() * 2 + 28
-  if x >= thumbX - 10 and x < thumbX + 10 and y >= 64 - 12 and y < 64 + 12 then
+  if x >= thumbX - 10 and x <= thumbX + 10 and y >= 64 - 12 and y <= 64 + 12 then
     self._menuCursor = "edit"
     self._sliderHeld = true
     self._sliderDragX = x
@@ -2100,26 +2138,16 @@ function EasyChatController:_pressListTouch(x, y)
     return false
   end
   if inBox(x, y, { 228, 252, 48, 104 }) then
-    local oldTop = list.topRow
-    local outcome = self:_pageList(list, -1)
+    local outcome = self:_applyListPage(-1)
     if outcome == 1 or outcome == 2 or outcome == 3 then
-      self:_resetSprites(LIST_PLANE_ROLES)
-      self:_play(SELECT_SOUND)
-    end
-    if outcome == 2 or outcome == 3 then
-      self:_startScroll(list.topRow - oldTop)
+      self._heldPage = -1
     end
     return true
   end
   if inBox(x, y, { 228, 252, 104, 160 }) then
-    local oldTop = list.topRow
-    local outcome = self:_pageList(list, 1)
+    local outcome = self:_applyListPage(1)
     if outcome == 1 or outcome == 2 or outcome == 3 then
-      self:_resetSprites(LIST_PLANE_ROLES)
-      self:_play(SELECT_SOUND)
-    end
-    if outcome == 2 or outcome == 3 then
-      self:_startScroll(list.topRow - oldTop)
+      self._heldPage = 1
     end
     return true
   end
@@ -2163,13 +2191,13 @@ function EasyChatController:_stepBrowser(events, observation)
       end
     end
   end
-  -- Source CategoryMenuHandleKeys consumes newKeys only: the browser
-  -- grid never auto-repeats, unlike the word list below.
-  if observation ~= nil and observation.pressedDirection ~= nil then
-    self._repeatDirection = nil
-    self:_moveCategories(observation.pressedDirection)
-  else
-    self._repeatDirection = nil
+  -- Both browser grids consume repeatedKeys in the source
+  -- (MoveCategoryGridCursor/MoveInitialGridCursor test the repeated
+  -- set), so held directions auto-repeat like the word list.
+  if observation ~= nil then
+    self:_stepHeldDirections(observation, function(direction)
+      self:_moveCategories(direction)
+    end)
   end
 end
 
@@ -2178,6 +2206,34 @@ end
 ---@param observation table<string, unknown>? read-only navigation sample
 function EasyChatController:_stepList(events, observation)
   assert(self._list, "list steps resolve their cursor")
+  -- Source order: a due repeated direction runs before the A/B checks
+  -- and wins whenever it yields outcome 1-3 (the cursor actually
+  -- moved); only an inert direction (outcome 0/4) falls through to
+  -- confirm/cancel in the same snapshot.
+  if observation ~= nil and self._command == nil then
+    local before = assert(self._list, "list steps resolve their cursor")
+    local beforeRow, beforeCol, beforeTop, beforeCancel = before.row, before.col, before.topRow, before.onCancel
+    local applied = false
+    self:_stepHeldDirections(observation, function(direction)
+      applied = true
+      if self._list ~= nil then
+        self:_stepListCursor(direction)
+      end
+    end)
+    local after = self._list
+    if
+      applied
+      and after ~= nil
+      and (
+        after.row ~= beforeRow
+        or after.col ~= beforeCol
+        or after.topRow ~= beforeTop
+        or after.onCancel ~= beforeCancel
+      )
+    then
+      return
+    end
+  end
   for _, event in ipairs(events) do
     if type(event) == "table" and type(event.type) == "string" then
       local kind = event.type
@@ -2198,19 +2254,24 @@ function EasyChatController:_stepList(events, observation)
         if self._command ~= nil then
           return
         end
-      elseif kind == "touch" and event.phase == "down" then
-        if self:_pressListTouch(event.x, event.y) then
-          return
+      elseif kind == "touch" then
+        if event.phase == "down" then
+          if self:_pressListTouch(event.x, event.y) then
+            return
+          end
+        elseif event.phase == "up" or event.phase == "cancel" then
+          self._heldPage = nil
         end
       end
     end
   end
-  if observation ~= nil and self._command == nil then
-    self:_stepHeldDirections(observation, function(direction)
-      if self._list ~= nil then
-        self:_stepListCursor(direction)
-      end
-    end)
+  -- A held touch page arrow re-pages on every scroll completion until
+  -- release, mirroring the source per-frame touch-button poll.
+  if self._command == nil and self._list ~= nil and self._heldPage ~= nil then
+    local outcome = self:_applyListPage(self._heldPage)
+    if outcome ~= 1 and outcome ~= 2 and outcome ~= 3 then
+      self._heldPage = nil
+    end
   end
 end
 
@@ -2582,6 +2643,7 @@ end
 function EasyChatController:cancelPointerCapture()
   self._touchHeld = false
   self._sliderHeld = false
+  self._heldPage = nil
 end
 
 -- Idempotent release of the per-open editor policy; the borrowed menu

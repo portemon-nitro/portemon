@@ -773,10 +773,11 @@ function ScriptDialogueHost:substitutionResolvers(template, bindings, textArgs)
 end
 
 -- Resolve a literal word reference to a controller-ready formatted
--- message: the sentence template must exist, every non-null word resolves
--- its display fragments through the shared catalog, and the null identity
--- stays empty. The fragment stream concatenates the detached word tokens
--- directly; read-time expansion ignores selection locks.
+-- message: the sentence template must exist, and the whole sentence
+-- expands through the shared catalog (template literals plus word
+-- substitutions in order, buffering stopped at the first null field),
+-- mirroring the source MailMsg expansion. Read-time expansion ignores
+-- selection locks.
 ---@param message table<string, unknown> easy_chat message reference
 ---@return FieldMessageProvider.FormattedMessage formatted { tokens, ... }
 function ScriptDialogueHost:resolveEasyChatMessage(message)
@@ -799,15 +800,8 @@ function ScriptDialogueHost:resolveEasyChatMessage(message)
     ---@cast context Errors.Context
     Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "unknown word sentence", context)
   end
-  local tokens = {}
-  local catalogOwner = catalog --[[@as { wordTokens: fun(self: table, id: integer): table }]]
-  for _, word in ipairs(words) do
-    if word ~= 0xFFFF then
-      for _, fragment in ipairs(catalogOwner:wordTokens(word)) do
-        tokens[#tokens + 1] = fragment
-      end
-    end
-  end
+  local catalogOwner = catalog --[[@as { expandMessage: fun(self: table, message: table<string, unknown>): table }]]
+  local tokens = catalogOwner:expandMessage({ bank = bank, number = number, words = words })
   return {
     bankId = bank,
     messageId = number,

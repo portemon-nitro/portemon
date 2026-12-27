@@ -929,6 +929,14 @@ local function composedManifest()
       normal = { image = "test/bag/quantity-cancel.png", width = 64, height = 24 },
       selected = { image = "test/bag/quantity-cancel-selected.png", width = 64, height = 24 },
     },
+    pagePrevious = {
+      normal = { image = "test/bag/page-arrow-previous.png", width = 16, height = 16 },
+      selected = { image = "test/bag/page-arrow-previous-selected.png", width = 16, height = 16 },
+    },
+    pageNext = {
+      normal = { image = "test/bag/page-arrow-next.png", width = 16, height = 16 },
+      selected = { image = "test/bag/page-arrow-next-selected.png", width = 16, height = 16 },
+    },
   }
   manifested.interactive.moveCursor = {
     original = { image = "test/bag/move-cursor-original.png", width = 96, height = 40 },

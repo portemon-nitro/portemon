@@ -197,6 +197,18 @@ function T.tests.malformed_present_bucket_fails_without_reset_and_setters_valida
   assertInvalidBucket(function(bucket)
     bucket.towerMessages[1] = { bank = 3, number = 7, words = { 42, NULL_WORD } }
   end, "an unknown tower template fails")
+  assertInvalidBucket(function(bucket)
+    bucket.unexpected = true
+  end, "an unknown bucket field fails")
+  assertInvalidBucket(function(bucket)
+    bucket.towerMessages[1].unexpected = true
+  end, "an unknown phrase field fails")
+  assertInvalidBucket(function(bucket)
+    bucket.towerMessages[1].words[3] = 42
+  end, "a third stored word fails")
+  assertInvalidBucket(function(bucket)
+    bucket.terminalGreeting.words[3] = 42
+  end, "a third terminal word fails")
   Assert.deepEqual(state:capture(), valid, "rejected buckets never touch the owner")
 
   local badComplete = { bank = 0, number = 1, words = { 42, NULL_WORD } }

@@ -98,7 +98,14 @@ local function checkLine(line)
   for _, word in ipairs(line.words) do
     if word ~= false then
       local id = tonumber(word)
-      if type(word) ~= "string" or id == nil or id % 1 ~= 0 or id < 0 or id > 0xFFFF then
+      if
+        type(word) ~= "string"
+        or (word ~= "0" and word:match("^[1-9]%d*$") == nil)
+        or id == nil
+        or id % 1 ~= 0
+        or id < 0
+        or id > 0xFFFF
+      then
         fail("mail word is invalid")
       end
     end

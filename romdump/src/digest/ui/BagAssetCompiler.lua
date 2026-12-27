@@ -597,6 +597,9 @@ local function compileSprites(archive, dependencies, assets)
   end
   local focusStates = BagSources.spriteStates.focus
   local actionFace = compileVisual(tabsData, BagSources.spriteStates.actionFace, "action-face", assets)
+  local pageArrowPrevious =
+    compileVisual(tabsData, BagSources.spriteStates.pageArrows.previous, "page-arrow-previous", assets)
+  local pageArrowNext = compileVisual(tabsData, BagSources.spriteStates.pageArrows.next, "page-arrow-next", assets)
   local quantityConfirm = compileVisual(tabsData, BagSources.spriteStates.quantity.confirm, "quantity-confirm", assets)
   local quantityCancel = compileVisual(tabsData, BagSources.spriteStates.quantity.cancel, "quantity-cancel", assets)
   local increment = compilePressedPair(
@@ -631,8 +634,8 @@ local function compileSprites(archive, dependencies, assets)
     },
     actionFace = actionFace,
     pageArrows = {
-      previous = compileVisual(tabsData, BagSources.spriteStates.pageArrows.previous, "page-arrow-previous", assets),
-      next = compileVisual(tabsData, BagSources.spriteStates.pageArrows.next, "page-arrow-next", assets),
+      previous = pageArrowPrevious,
+      next = pageArrowNext,
     },
     quantity = {
       increment = { normal = increment.normal, pressed = increment.pressed },
@@ -672,6 +675,26 @@ local function compileSprites(archive, dependencies, assets)
           BagSources.spriteStates.quantity.cancel,
           9,
           "quantity-cancel-selected",
+          assets
+        ),
+      },
+      pagePrevious = {
+        normal = pageArrowPrevious,
+        selected = compileFlashVisual(
+          tabsData,
+          BagSources.spriteStates.pageArrows.previous,
+          9,
+          "page-arrow-previous-selected",
+          assets
+        ),
+      },
+      pageNext = {
+        normal = pageArrowNext,
+        selected = compileFlashVisual(
+          tabsData,
+          BagSources.spriteStates.pageArrows.next,
+          9,
+          "page-arrow-next-selected",
           assets
         ),
       },

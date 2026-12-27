@@ -100,7 +100,12 @@ local function syntheticData()
   end
   local templates = {
     { bank = 0, number = 0, wordCount = 1, tokens = { slot(0), { kind = "eos", raw = { 0xFFFF } } } },
-    { bank = 0, number = 1, wordCount = 2, tokens = { slot(0), slot(1), { kind = "eos", raw = { 0xFFFF } } } },
+    {
+      bank = 0,
+      number = 1,
+      wordCount = 2,
+      tokens = { glyph(0x50, "P"), slot(0), glyph(0x4D, "M"), slot(1), glyph(0x53, "S"), { kind = "eos", raw = { 0xFFFF } } },
+    },
     { bank = 1, number = 0, wordCount = 1, tokens = { slot(0), { kind = "eos", raw = { 0xFFFF } } } },
     { bank = 1, number = 4, wordCount = 1, tokens = { slot(0), { kind = "eos", raw = { 0xFFFF } } } },
     { bank = 2, number = 0, wordCount = 1, tokens = { slot(0), { kind = "eos", raw = { 0xFFFF } } } },
@@ -501,6 +506,13 @@ function T.tests.union_partner_languages_grant_only_mapped_greetings()
   local parented_outcome = parentService:unionPartnerLanguage(0, 1)
   Assert.equal(parented_outcome.message.number, 211, "mode zero reads the interacted parent profile")
   Assert.equal(parented_outcome.buffers[0].value, "DAD", "the parent name buffers into slot zero")
+  local acted = serviceArgs()
+  acted.messageProvider = args.messageProvider
+  acted.contexts = unionContexts({ parents = { silver = { name = "DAD", language = 1 } } })
+  local actedService = Service.new(acted)
+  local actedOutcome = actedService:unionPartnerLanguage(0, "silver")
+  Assert.equal(actedOutcome.message.number, 211, "mode zero reads the interacted actor identity")
+  Assert.equal(actedOutcome.buffers[0].value, "DAD", "the interacted actor buffers into slot zero")
   for _, language in ipairs({ 6, 9 }) do
     local fresh = serviceArgs()
     fresh.messageProvider = args.messageProvider
@@ -610,10 +622,25 @@ function T.tests.buffered_word_text_resolves_through_the_shared_catalog()
     },
     easyChatCatalog = catalog,
   })
-  local resolved = hostObject:resolveMessage(Dsl.easyChatMessage(0, 0, 41, NULL_WORD), {}, {})
-  Assert.deepEqual(resolved.tokens, catalog:wordTokens(41), "a buffered word resolves its catalog fragments")
-  local empty = hostObject:resolveMessage(Dsl.easyChatMessage(0, 0, NULL_WORD, NULL_WORD), {}, {})
-  Assert.deepEqual(empty.tokens, {}, "the null identity buffers no fragments")
+  local function texts(tokens)
+    local out = {}
+    for _, token in ipairs(tokens) do
+      out[#out + 1] = token.text
+    end
+    return out
+  end
+  local resolved = hostObject:resolveMessage(Dsl.easyChatMessage(0, 1, 41, 42), {}, {})
+  Assert.deepEqual(
+    texts(resolved.tokens),
+    { "P", "Q", "M", "R", "S" },
+    "a word sentence expands its whole template with both words substituted in order"
+  )
+  local empty = hostObject:resolveMessage(Dsl.easyChatMessage(0, 1, NULL_WORD, NULL_WORD), {}, {})
+  Assert.deepEqual(
+    texts(empty.tokens),
+    { "P", "M", "S" },
+    "null words buffer nothing but the template literals still print"
+  )
 end
 
 -- An explicitly requested instant word message reveals its whole

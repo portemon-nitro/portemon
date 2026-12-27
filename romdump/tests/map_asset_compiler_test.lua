@@ -310,6 +310,24 @@ local function neighborLandMember()
   })
 end
 
+-- A neighbour land member carrying one placed building at its cell origin.
+local function neighborLandMemberWithBuildings()
+  return LandDataBuilder.build({
+    model = NsbmdFixture.build({
+      modelName = "cell0",
+      textureName = "flower01",
+      paletteName = "cell_pal",
+      origWidth = 8,
+      origHeight = 8,
+      triangle = { { 0, 0, 0 }, { 2, 0, 0 }, { 0, 0, 3 } },
+    }),
+    bdhc = BdhcBuilder.build(),
+    buildings = LandDataBuilder.buildingRecord(MapRomFixture.BUILDING_MODEL_MEMBER_ID),
+  })
+end
+
+local FOREIGN_LAND_MEMBER = 433
+
 -- The neighbour cell's own map texture pack member.
 local function neighborPack()
   return Tex0Fixture.btx0({
@@ -830,6 +848,72 @@ function T.neighbor_terrain_compiles_against_its_own_pack_into_one_dependency_se
     },
   })
   Assert.equal(bundle.dependencies.terrainTextureSrt, false)
+end
+
+-- A map spanning two matrix cells (the Ecruteak Gym's 1x2 matrix) compiles
+-- only the centroid cell as its central scene, but the other cell of the same
+-- map is part of the map, not a foreign backdrop: its placed buildings ride
+-- into the central scene at their cell offset, while a foreign neighbour
+-- cell's buildings stay out. The Ecruteak entrance candles live in exactly
+-- such a second cell, so dropping them leaves the entrance dark.
+function T.same_map_neighbor_cell_buildings_join_the_central_scene()
+  local function compileVariant(sameLand)
+    return assert(compile({
+      extraMembers = {
+        map_matrices = {
+          [MapRomFixture.MATRIX_MEMBER_ID] = MapRomFixture.gridMatrix({
+            width = 2,
+            height = 2,
+            headers = {
+              MapRomFixture.MAP_ID,
+              NEIGHBOR_HEADER,
+              MapRomFixture.MAP_ID,
+              NEIGHBOR_HEADER,
+            },
+            modelIds = {
+              MapRomFixture.LAND_DATA_MEMBER_ID,
+              FOREIGN_LAND_MEMBER,
+              NEIGHBOR_LAND_MEMBER,
+              FOREIGN_LAND_MEMBER,
+            },
+          }),
+        },
+        area_data = { [NEIGHBOR_AREA_MEMBER] = neighborAreaMember() },
+        land_data = {
+          [NEIGHBOR_LAND_MEMBER] = sameLand,
+          [FOREIGN_LAND_MEMBER] = neighborLandMemberWithBuildings(),
+        },
+        map_textures = { [NEIGHBOR_PACK_ID] = neighborPack() },
+      },
+    }))
+  end
+  local bundle = compileVariant(neighborLandMemberWithBuildings())
+  local instances = bundle.scene.buildingInstances
+  Assert.equal(
+    #instances,
+    2,
+    "the central placement and the same-map neighbour placement join the scene; foreign cells contribute none"
+  )
+  local byIndex = {}
+  for _, instance in ipairs(instances) do
+    Assert.isNil(byIndex[instance.placementIndex], "merged placement indices stay unique")
+    byIndex[instance.placementIndex] = instance
+    Assert.notNil(bundle.models[instance.modelKey], "every merged placement model is compiled into the bundle")
+  end
+  Assert.notNil(byIndex[0], "placement index 0 exists")
+  Assert.notNil(byIndex[1], "placement index 1 exists")
+  local translations = {}
+  for _, instance in ipairs(instances) do
+    translations[#translations + 1] = instance.transform[15]
+  end
+  table.sort(translations)
+  Assert.deepEqual(translations, { 0, 32 }, "the same-map neighbour placement rides its one-cell z offset")
+
+  local withoutNeighborBuildings = compileVariant(neighborLandMember())
+  Assert.isTrue(
+    bundle.marker ~= withoutNeighborBuildings.marker,
+    "the marker tracks the same-map neighbour building sources"
+  )
 end
 
 -- The fldtanime table is an unconditional map-compile dependency: a

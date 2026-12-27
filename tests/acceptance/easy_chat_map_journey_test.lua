@@ -165,7 +165,12 @@ end
 ---@return table status
 local function waitReady(getStatus, send)
   return waitFor("becomes ready for input", getStatus, send, function(status)
-    return status.preparing == false and status.uiInput == "easy-chat"
+    -- Ready also means the five-tick entry fade has elapsed: input
+    -- edges during the fade are dropped by the editor.
+    return status.preparing == false
+      and status.uiInput == "easy-chat"
+      and status.view ~= nil
+      and (status.view.time or 0) >= 6
   end, READY_BUDGET)
 end
 

@@ -27,6 +27,12 @@ local EXPECTED_AVATAR_CHOICE_WIDTH = 4
 local NULL_WORD = 0xFFFF
 local UNKNOWN_WORD = 0x0FFF
 local ZERO_SLOT_TEMPLATES = { { 4, 5 }, { 4, 8 }, { 4, 13 }, { 4, 15 }, { 4, 16 }, { 4, 17 } }
+-- Retail-fixed category shapes (easy_chat_menu.c specs by content):
+-- per-category counts and first/last word identities.
+local EXPECTED_GROUP_COUNTS = { 235, 258, 223, 241, 138, 38, 33, 102, 104, 47, 32, 23 }
+local EXPECTED_GROUP_FIRST = { 460, 68, 567, 679, 1073, 1112, 1152, 1288, 1371, 1412, 1451, 1492 }
+local EXPECTED_GROUP_LAST = { 405, 41, 791, 924, 1007, 1109, 1146, 1278, 1314, 1426, 1468, 1487 }
+local EXPECTED_INITIAL_COUNTS = { 68, 76, 105, 76, 41, 69, 71, 83, 35, 7, 22, 59, 116, 37, 24, 90, 5, 67, 220, 79, 16, 25, 57, 2, 13, 6, 1 }
 
 -- Loads a word editor producer module that does not exist yet at this
 -- baseline. The failure names the missing behaviour instead of surfacing
@@ -158,6 +164,28 @@ function T.compiled_catalog_keeps_the_full_word_menu_template_and_consumer_closu
       EXPECTED_AVATAR_CHOICE_WIDTH,
       versionId .. " avatar choice row " .. row .. " offers four entries"
     )
+  end
+  for index = 1, EXPECTED_GROUPS do
+    local group = data.groups[index]
+    Assert.equal(#group.wordIds, EXPECTED_GROUP_COUNTS[index], versionId .. " category " .. index .. " keeps its retail count")
+    Assert.equal(group.wordIds[1], EXPECTED_GROUP_FIRST[index], versionId .. " category " .. index .. " keeps its first word")
+    Assert.equal(
+      group.wordIds[#group.wordIds],
+      EXPECTED_GROUP_LAST[index],
+      versionId .. " category " .. index .. " keeps its last word"
+    )
+  end
+  for index = 1, EXPECTED_INITIALS do
+    Assert.equal(
+      #data.initials[index].candidates,
+      EXPECTED_INITIAL_COUNTS[index],
+      versionId .. " initial list " .. index .. " keeps its retail count"
+    )
+  end
+  local primoSeen = {}
+  for _, wordId in ipairs(data.primoWords) do
+    Assert.isNil(primoSeen[wordId], versionId .. " password words stay distinct")
+    primoSeen[wordId] = true
   end
   for row = 1, EXPECTED_AVATAR_ROWS do
     local record = data.unionAvatars.rows[row]
