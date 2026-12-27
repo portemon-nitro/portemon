@@ -4,6 +4,7 @@
 -- roots (title, opening scenes, intro, starter choice, ending land
 -- here as their slices arrive).
 
+local Checkpoint = require("romdump.src.build.Checkpoint")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local NewGameInitCache = require("libs.assets.src.newgame.NewGameInitCache")
@@ -1048,6 +1049,7 @@ function Startup.buildEndingFinalize(results)
   end
   local cutsceneSprites = {}
   for _, pair in ipairs(cfg.referencedSequences()) do
+    Checkpoint.here()
     local entry = cutsceneSprites[pair.spriteId]
     if entry == nil then
       entry = { sequences = {} }
@@ -1121,6 +1123,7 @@ function Startup.buildEndingFinalize(results)
   end
   local monTracks = {}
   for _, selection in ipairs(cfg.monSelections()) do
+    Checkpoint.here()
     local track = assert(trackByKey[selection.key], "ending mon track is missing: " .. selection.key)
     local front = assert(track.frontScript, "ending mon track front script is absent: " .. selection.key)
     local back = assert(track.backScript, "ending mon track back script is absent: " .. selection.key)
@@ -1143,6 +1146,7 @@ function Startup.buildEndingFinalize(results)
       ow = ow,
     }
   end
+  Checkpoint.here()
   for _, entry in ipairs(heightEntries) do
     local values = heightValues[entry.role]
     assert(values ~= nil, "ending picture height fact is absent: " .. entry.role)
@@ -1183,6 +1187,7 @@ function Startup.buildEndingFinalize(results)
   }
   local icons = {}
   for _, selection in ipairs(cfg.monSelections()) do
+    Checkpoint.here()
     local byForm = {}
     for _, form in ipairs(MonSources.runtimeForms(selection.species)) do
       local byGender = {}
@@ -1234,7 +1239,9 @@ function Startup.buildEndingFinalize(results)
     end
     return nil
   end
+  Checkpoint.here()
   EndingAssetCache.load({ loadLua = loadBundleSection })
+  Checkpoint.here()
   table.sort(references)
   return {
     records = {

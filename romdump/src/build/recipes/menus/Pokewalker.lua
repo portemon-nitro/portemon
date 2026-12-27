@@ -488,7 +488,7 @@ local GENDER_KEYS = { [0] = "male", [1] = "female", [2] = "genderless" }
 
 ---@param results table<string, unknown>
 ---@param versionId string
----@param fingerprints table<string, string[]> naix:palette -> frame pixel strings
+---@param fingerprints table<string, string> naix:palette -> icon appearance hash
 ---@return table<string, unknown>
 function Pokewalker.buildPokewalkerFinalize(results, versionId, fingerprints)
   local sources = sourceEntry({ id = versionId })
@@ -697,10 +697,10 @@ function Pokewalker.buildPokewalkerFinalize(results, versionId, fingerprints)
       }
     end
     local fingerprintKey = resolved.naix .. ":" .. resolved.palette
-    local fingerprintPixels = assert(fingerprints[fingerprintKey], "ordinary icon fingerprint exists for " .. selector)
+    local iconFingerprint = assert(fingerprints[fingerprintKey], "ordinary icon fingerprint exists for " .. selector)
     walkerIcons[#walkerIcons + 1] = {
       selector = selector,
-      iconFingerprint = MonCache.iconAppearanceHash(fingerprintPixels),
+      iconFingerprint = iconFingerprint,
       frames = frames,
     }
   end

@@ -1,6 +1,7 @@
 -- Mon-family source bindings for the production plan.
 
 local BattleSources = require("romdump.src.config.BattleSources")
+local Checkpoint = require("romdump.src.build.Checkpoint")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 local HgssArchives = require("romdump.src.config.HgssArchives")
@@ -1785,6 +1786,7 @@ function Mons.buildSummaryFinalize(results, catalog, layout)
     return left.key < right.key
   end)
   for _, species in ipairs(orderedSpecies) do
+    Checkpoint.here()
     local speciesKey = species.key
     do
       local speciesId = species.nativeId

@@ -7,6 +7,60 @@ local PlanValidation = require("romdump.src.build.plan.PlanValidation")
 
 local FinalizeReader = {}
 
+-- Results whose arrays hold thousands of records are read element by
+-- element with a checkpoint between chunks, so one fetch never costs a
+-- frame: a whole-result `get` converts everything in one native call.
+-- Each layout names the scalar fields and the arrays of one result family
+-- (exact name, or the prefix of a family group).
+local ARRAY_ELEMENTS_PER_CHECKPOINT = 16
+local TRACK_TABLE = {
+  scalars = { "metadataSha1" },
+  arrays = { "headerPrograms", "programSha1s", "programsUsed", "tracks" },
+}
+local LAYOUTS = {
+  ["battle-global.pictures-tracks"] = TRACK_TABLE,
+  ["pokemon-care.hatch-pictures"] = TRACK_TABLE,
+  ["ending.mon-tracks"] = TRACK_TABLE,
+  ["battle-global.catalog-transitions"] = { scalars = {}, arrays = { "resources" } },
+}
+local MESSAGE_BANK_PREFIX = "battle-global.message-"
+local MESSAGE_BANK = { scalars = { "bankEntryCount", "bankSha1", "bankSize" }, arrays = { "entries" } }
+
+---@param family string
+---@return { scalars: string[], arrays: string[] }?
+local function layoutOf(family)
+  if family:sub(1, #MESSAGE_BANK_PREFIX) == MESSAGE_BANK_PREFIX then
+    return MESSAGE_BANK
+  end
+  return LAYOUTS[family]
+end
+
+-- The whole result assembled from its layout, a checkpoint per chunk of
+-- array elements.
+---@param handle PortemonRuntimeResult
+---@param layout { scalars: string[], arrays: string[] }
+---@return table<string, unknown>
+local function readLayout(handle, layout)
+  local value = {}
+  for _, field in ipairs(layout.scalars) do
+    value[field] = handle:get({ field })
+  end
+  for _, field in ipairs(layout.arrays) do
+    local count = handle:count({ field })
+    if count > 0 then
+      local array = {}
+      for index = 1, count do
+        array[index] = handle:get({ field, index })
+        if index % ARRAY_ELEMENTS_PER_CHECKPOINT == 0 then
+          Checkpoint.here()
+        end
+      end
+      value[field] = array
+    end
+  end
+  return value
+end
+
 ---@class FinalizeReader.Owner
 ---@field inventory fun(name: string): table<string, unknown> adopted discovery inventory
 ---@field bytes fun(path: string): userdata committed bytes of a generated file
@@ -32,7 +86,14 @@ function FinalizeReader.new(session, plan, owner)
   local reader = {}
   -- The whole result; a committed job without a projection reads as an empty table.
   function reader.result(leaf)
-    local value = handleOf(leaf):get()
+    local handle, ref = handleOf(leaf)
+    local layout = layoutOf(ref.family)
+    local value
+    if layout ~= nil then
+      value = readLayout(handle, layout)
+    else
+      value = handle:get()
+    end
     Checkpoint.here()
     return value or {}
   end
