@@ -208,6 +208,11 @@ end
 ---@param resume fun()
 ---@param fail fun(cause: table<string, unknown>|string)
 function ProductionSession:_park(name, rank, resume, fail)
+  local failure = self._inventoryFailures[name]
+  if failure ~= nil then
+    fail(failure)
+    return
+  end
   local parked = self._parked[name]
   if parked == nil then
     parked = {}
@@ -324,12 +329,11 @@ function ProductionSession:_literal(value)
   if literal ~= nil then
     return literal
   end
+  local pieces = {}
   for key, child in pairs(value) do
-    if type(child) == "table" then
-      value[key] = self:_literal(child)
-    end
+    pieces[key] = type(child) == "table" and self:_literal(child) or child
   end
-  return value
+  return pieces
 end
 
 ---@param ref table<string, unknown>
@@ -423,21 +427,33 @@ function ProductionSession:_beginGraph()
     self._graphScopes = assert(self.plan:scopes())
   end
   local pending = 0
-  for _, name in ipairs({ "source-plan", "mon-layout" }) do
-    if self.plan.adopted[name] == nil then
-      pending = pending + 1
-      self:_park(name, URGENCY_RANK.sweep, function()
-        pending = pending - 1
-        if pending == 0 then
-          seal()
-        end
-      end, function(cause)
-        self._graphFailure = cause
-      end)
+  local failure
+  local function settled()
+    pending = pending - 1
+    if pending > 0 then
+      return
+    end
+    if failure ~= nil then
+      self._graphFailure = failure
+    else
+      seal()
     end
   end
+  local names = {}
+  for _, name in ipairs({ "source-plan", "mon-layout" }) do
+    if self.plan.adopted[name] == nil then
+      names[#names + 1] = name
+    end
+  end
+  pending = #names
   if pending == 0 then
-    seal()
+    return seal()
+  end
+  for _, name in ipairs(names) do
+    self:_park(name, URGENCY_RANK.sweep, settled, function(cause)
+      failure = failure or cause
+      settled()
+    end)
   end
 end
 
@@ -449,11 +465,10 @@ function ProductionSession:_resolveMilestones()
     if handle.failure == nil then
       local roots, inventory = self.plan:milestoneRoots(handle.scopeName)
       if roots == nil then
-        self:_needInventory(
-          assert(inventory, "an unresolved milestone names its inventory"),
-          URGENCY_RANK[handle.urgency]
-        )
-        self._unresolved[#self._unresolved + 1] = handle
+        self:_inventoryReady(handle, assert(inventory, "an unresolved milestone names its inventory"))
+        if handle.failure == nil then
+          self._unresolved[#self._unresolved + 1] = handle
+        end
       else
         handle._rootRefs = roots
         for _, ref in ipairs(roots) do
@@ -1052,6 +1067,12 @@ function ProductionSession:observe(handle)
   end
   handle._ready = true
   return { state = "ready" }
+end
+
+-- The failure that kept the complete graph from being declared and sealed.
+---@return table<string, unknown>|string|nil failure
+function ProductionSession:graphFailure()
+  return self._graphFailure
 end
 
 ---@return table<string, unknown>|string|nil failure the first sweep failure, when present

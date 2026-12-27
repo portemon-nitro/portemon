@@ -737,6 +737,8 @@ function T.oversized_record_values_are_converted_to_literals_in_pieces()
     Assert.isTrue(fake.literalCalls > 1, "a value over the node budget is converted in several calls")
     Assert.isTrue(records[1].value[1].literal == true, "the pieces of the oversized value are literals")
     Assert.equal(records[2].value, 1, "a scalar value is passed through")
+    Assert.equal(big[1][1], 1, "the builder's own table is left untouched")
+    Assert.isNil(big[1].literal, "no literal handle is written into the builder's table")
     coordinator:close()
   end)
   PlanFinalizers.builders["spawns"] = original
@@ -923,6 +925,65 @@ function T.a_failed_discovery_fails_the_roots_that_wait_for_it()
   local observation = coordinator:observe(handle)
   Assert.equal(observation.state, "failed", "the waiting root fails")
   Assert.isTrue(failureText(observation):find("discovery boom", 1, true) ~= nil, failureText(observation))
+  coordinator:close()
+end
+
+function T.a_discovery_that_failed_earlier_fails_roots_milestones_and_the_graph_that_ask_later()
+  local coordinator, fake = fakeCoordinator()
+  local early = coordinator:request("audio-bank", { bankId = 1 }, "near")
+  pump(coordinator, 2)
+  fake:failJob({ family = "source-plan", selector = {} }, { code = "BOOM", message = "discovery boom" })
+  pump(coordinator, 3)
+  Assert.equal(coordinator:observe(early).state, "failed", "the waiting root fails")
+  local late = coordinator:request("audio-bank", { bankId = 2 }, "near")
+  local milestone = coordinator:request("milestone", "startup-audio", "required")
+  local field = coordinator:requestField(0, "near")
+  coordinator:enableSweep()
+  pump(coordinator, 4)
+  for name, handle in pairs({ root = late, milestone = milestone, field = field }) do
+    local observation = coordinator:observe(handle)
+    Assert.equal(observation.state, "failed", "a " .. name .. " asked after the failure fails")
+    Assert.isTrue(failureText(observation):find("discovery boom", 1, true) ~= nil, failureText(observation))
+  end
+  fake:failJob({ family = "mon-layout", selector = {} }, { code = "BOOM", message = "layout boom" })
+  pump(coordinator, 4)
+  Assert.isTrue(
+    failureText({ error = coordinator:sweepFailure() }):find("discovery boom", 1, true) ~= nil,
+    "the graph fails with the first cause"
+  )
+  coordinator:close()
+end
+
+function T.milestones_and_fields_waiting_for_a_discovery_fail_with_its_cause()
+  local coordinator, fake = fakeCoordinator()
+  local milestone = coordinator:request("milestone", "startup-audio", "required")
+  local field = coordinator:requestField(0, "near")
+  pump(coordinator, 2)
+  Assert.equal(coordinator:observe(milestone).state, "pending", "the milestone waits for its inventory")
+  Assert.equal(coordinator:observe(field).state, "pending", "the field waits for its inventory")
+  fake:failJob({ family = "source-plan", selector = {} }, { code = "BOOM", message = "discovery boom" })
+  pump(coordinator, 3)
+  for name, handle in pairs({ milestone = milestone, field = field }) do
+    local observation = coordinator:observe(handle)
+    Assert.equal(observation.state, "failed", "the " .. name .. " fails")
+    Assert.isTrue(failureText(observation):find("discovery boom", 1, true) ~= nil, failureText(observation))
+  end
+  coordinator:close()
+end
+
+function T.the_graph_failure_is_reported_once_both_discoveries_settled()
+  local coordinator, fake = fakeCoordinator()
+  coordinator:enableSweep()
+  pump(coordinator, 3)
+  fake:failJob({ family = "source-plan", selector = {} }, { code = "BOOM", message = "first boom" })
+  pump(coordinator, 3)
+  Assert.isNil(coordinator:sweepFailure(), "the graph does not fail while the other discovery is outstanding")
+  fake:failJob({ family = "mon-layout", selector = {} }, { code = "BOOM", message = "second boom" })
+  pump(coordinator, 3)
+  Assert.isTrue(
+    failureText({ error = coordinator:sweepFailure() }):find("first boom", 1, true) ~= nil,
+    "the graph fails with the first cause once both settled"
+  )
   coordinator:close()
 end
 

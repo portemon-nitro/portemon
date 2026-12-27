@@ -272,13 +272,10 @@ local function driveRequirements(coordinator, parsed, exhaustive, keepGoing)
     if completeRequested then
       if keepGoing then
         -- Keep-going: do not settle on the first failure. The sweep
-        -- runs until every root has been attempted (or the native
-        -- session settles terminally), so the report can list each
-        -- failed job with its own cause in one run.
-        if coordinator:state() == "failed" then
-          return true
-        end
-        if coordinator:sweepFailure() ~= nil then
+        -- runs until every root has been attempted, the graph could not
+        -- be built, or the native session failed, so the report can list
+        -- each failed job with its own cause in one run.
+        if coordinator:state() == "failed" or coordinator:graphFailure() ~= nil then
           return true
         end
         if not coordinator:sweepSettled() then
