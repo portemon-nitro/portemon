@@ -43,9 +43,9 @@ struct Block final {
 // screen. A blocked 512-wide screen stores consecutive 32x32-tile
 // blocks; every other shape is row-major.
 [[nodiscard]] std::size_t screen_entry_index(std::size_t row, std::size_t column, std::size_t width,
-                                             std::size_t height, bool hardware_blocks) {
+                                             std::size_t height, g2d::ScreenLayout layout) {
     const std::size_t columns = width / 8U;
-    if (hardware_blocks && width == 512U && height % 256U == 0U)
+    if (layout == g2d::ScreenLayout::hardware_blocks && width == 512U && height % 256U == 0U)
         return ((row / 32U) * 2U + (column >= 32U ? 1U : 0U)) * 1024U + (row % 32U) * 32U +
                (column % 32U);
     return row * columns + column;
@@ -411,10 +411,10 @@ Result<std::monostate> blit_tile(raster::Image& image, std::int32_t dest_x, std:
 
 static Result<raster::Image>
 render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::byte> palette_bytes,
-                   std::span<const std::byte> screen_bytes, bool transparent_zero, bool backdrop,
-                   bool force_palette_zero, std::optional<std::uint8_t> palette_bank,
-                   const std::optional<PaletteRemap>& remap = std::nullopt,
-                   std::uint32_t entry_bytes = 2U, bool hardware_blocks = false) {
+                   std::span<const std::byte> screen_bytes, ScreenLayout layout,
+                   bool transparent_zero, bool backdrop, bool force_palette_zero,
+                   std::optional<std::uint8_t> palette_bank,
+                   const std::optional<PaletteRemap>& remap, std::uint32_t entry_bytes) {
     if (entry_bytes != 1U && entry_bytes != 2U)
         return Result<raster::Image>::failure(invalid("G2D screen entry width is invalid"));
     auto character = nitro::g2d::decode_ncgr(char_bytes);
@@ -470,11 +470,12 @@ render_screen_impl(std::span<const std::byte> char_bytes, std::span<const std::b
             image.pixels[at + 3U] = color.a;
         }
     }
-    const bool blocked = hardware_blocks && entry_bytes == 2U;
+    const ScreenLayout entry_layout = entry_bytes == 2U ? layout : ScreenLayout::linear;
     const std::size_t tile_count = tiles.size() / bytes_per_tile;
     for (std::size_t row = 0; row < rows; ++row) {
         for (std::size_t column = 0; column < columns; ++column) {
-            const std::size_t entry_index = screen_entry_index(row, column, width, height, blocked);
+            const std::size_t entry_index =
+                screen_entry_index(row, column, width, height, entry_layout);
             const std::uint16_t entry =
                 entry_bytes == 1U
                     ? static_cast<std::uint16_t>(std::to_integer<unsigned>(sb[12 + entry_index]))
@@ -1141,15 +1142,15 @@ Result<std::vector<UnionRenderedFrame>> render_animation_sequence_union(
 
 Result<storage::ImmutableBuffer>
 render_screen(std::span<const std::byte> character, std::span<const std::byte> palette,
-              std::span<const std::byte> screen, bool transparent_zero, bool backdrop,
-              std::shared_ptr<storage::ByteAccounting> accounting, bool force_palette_zero,
-              std::optional<std::uint8_t> palette_bank, const std::optional<PaletteRemap>& remap,
-              std::uint32_t entry_bytes, bool hardware_blocks) {
+              std::span<const std::byte> screen, ScreenLayout layout, bool transparent_zero,
+              bool backdrop, std::shared_ptr<storage::ByteAccounting> accounting,
+              bool force_palette_zero, std::optional<std::uint8_t> palette_bank,
+              const std::optional<PaletteRemap>& remap, std::uint32_t entry_bytes) {
     if (palette_bank && *palette_bank > 15U)
         return Result<storage::ImmutableBuffer>::failure(invalid("G2D palette bank is invalid"));
     auto image =
-        render_screen_image(character, palette, screen, transparent_zero, backdrop, accounting,
-                            force_palette_zero, palette_bank, remap, entry_bytes, hardware_blocks);
+        render_screen_image(character, palette, screen, layout, transparent_zero, backdrop,
+                            accounting, force_palette_zero, palette_bank, remap, entry_bytes);
     if (!image)
         return Result<storage::ImmutableBuffer>::failure(image.error());
     auto encoded = raster::encode_g4im(image.value());
@@ -1161,16 +1162,14 @@ render_screen(std::span<const std::byte> character, std::span<const std::byte> p
 
 Result<raster::Image>
 render_screen_image(std::span<const std::byte> character, std::span<const std::byte> palette,
-                    std::span<const std::byte> screen, bool transparent_zero, bool backdrop,
-                    const std::shared_ptr<storage::ByteAccounting>&, bool force_palette_zero,
-                    std::optional<std::uint8_t> palette_bank,
-                    const std::optional<PaletteRemap>& remap, std::uint32_t entry_bytes,
-                    bool hardware_blocks) {
+                    std::span<const std::byte> screen, ScreenLayout layout, bool transparent_zero,
+                    bool backdrop, const std::shared_ptr<storage::ByteAccounting>&,
+                    bool force_palette_zero, std::optional<std::uint8_t> palette_bank,
+                    const std::optional<PaletteRemap>& remap, std::uint32_t entry_bytes) {
     if (palette_bank && *palette_bank > 15U)
         return Result<raster::Image>::failure(invalid("G2D palette bank is invalid"));
-    return render_screen_impl(character, palette, screen, transparent_zero, backdrop,
-                              force_palette_zero, palette_bank, remap, entry_bytes,
-                              hardware_blocks);
+    return render_screen_impl(character, palette, screen, layout, transparent_zero, backdrop,
+                              force_palette_zero, palette_bank, remap, entry_bytes);
 }
 
 Result<ScreenGeometry> screen_geometry(std::span<const std::byte> screen,
@@ -1213,8 +1212,8 @@ static void write_screen_tile_indices(std::vector<std::byte>& indices, std::size
 
 Result<storage::ImmutableBuffer>
 render_screen_indices(std::span<const std::byte> character, std::span<const std::byte> screen,
-                      std::uint32_t entry_bytes,
-                      std::shared_ptr<storage::ByteAccounting> accounting, bool hardware_blocks) {
+                      ScreenLayout layout, std::uint32_t entry_bytes,
+                      std::shared_ptr<storage::ByteAccounting> accounting) {
     if (entry_bytes != 1U && entry_bytes != 2U)
         return Result<storage::ImmutableBuffer>::failure(
             invalid("G2D screen entry width is invalid"));
@@ -1243,7 +1242,7 @@ render_screen_indices(std::span<const std::byte> character, std::span<const std:
     for (std::size_t row = 0; row < rows; ++row) {
         for (std::size_t column = 0; column < columns; ++column) {
             const std::size_t entry_index = screen_entry_index(
-                row, column, width, height, hardware_blocks && entry_bytes == 2U);
+                row, column, width, height, entry_bytes == 2U ? layout : ScreenLayout::linear);
             const std::uint16_t entry =
                 entry_bytes == 1U
                     ? static_cast<std::uint16_t>(std::to_integer<unsigned>(sb[12 + entry_index]))
@@ -1446,8 +1445,8 @@ render_tile_arrangement(std::span<const std::byte> tiles, std::uint32_t depth,
 
 Result<storage::ImmutableBuffer>
 apply_screen_edits(std::span<const std::byte> screen_bytes, std::span<const ScreenEdit> edits,
-                   std::optional<ScreenRegion> region,
-                   std::shared_ptr<storage::ByteAccounting> accounting, bool hardware_blocks) {
+                   std::optional<ScreenRegion> region, ScreenLayout layout,
+                   std::shared_ptr<storage::ByteAccounting> accounting) {
     auto screen_blocks = g2d_blocks(screen_bytes, "NSCR");
     if (!screen_blocks)
         return Result<storage::ImmutableBuffer>::failure(screen_blocks.error());
@@ -1473,8 +1472,8 @@ apply_screen_edits(std::span<const std::byte> screen_bytes, std::span<const Scre
     entries.reserve(columns * rows);
     for (std::size_t row = 0; row < rows; ++row)
         for (std::size_t column = 0; column < columns; ++column)
-            entries.push_back(u16(
-                sb, 12U + screen_entry_index(row, column, width, height, hardware_blocks) * 2U));
+            entries.push_back(
+                u16(sb, 12U + screen_entry_index(row, column, width, height, layout) * 2U));
     for (const ScreenEdit& edit : edits) {
         if (edit.index >= entries.size() || (edit.tile && *edit.tile > 1023U) ||
             (edit.palette && *edit.palette > 15U) ||
@@ -1543,16 +1542,16 @@ apply_screen_edits(std::span<const std::byte> screen_bytes, std::span<const Scre
 Result<storage::ImmutableBuffer>
 compose_screen_plane(std::optional<std::span<const std::byte>> base,
                      std::span<const ScreenBlit> overlays, std::uint32_t width_tiles,
-                     std::uint32_t height_tiles,
-                     std::shared_ptr<storage::ByteAccounting> accounting, bool hardware_blocks) {
+                     std::uint32_t height_tiles, ScreenLayout layout,
+                     std::shared_ptr<storage::ByteAccounting> accounting) {
     if (width_tiles == 0U || height_tiles == 0U || width_tiles > 512U || height_tiles > 512U ||
         static_cast<std::uint64_t>(width_tiles) * height_tiles > 262144ULL)
         return Result<storage::ImmutableBuffer>::failure(
             invalid("G2D composed plane dimensions are invalid"));
     std::vector<std::uint16_t> entries(static_cast<std::size_t>(width_tiles) * height_tiles, 0U);
     const auto blit = [&entries, width_tiles, height_tiles,
-                       hardware_blocks](std::span<const std::byte> screen, std::uint32_t offset_x,
-                                        std::uint32_t offset_y) -> Result<std::monostate> {
+                       layout](std::span<const std::byte> screen, std::uint32_t offset_x,
+                               std::uint32_t offset_y) -> Result<std::monostate> {
         auto screen_blocks = g2d_blocks(screen, "NSCR");
         if (!screen_blocks)
             return Result<std::monostate>::failure(screen_blocks.error());
@@ -1580,8 +1579,8 @@ compose_screen_plane(std::optional<std::span<const std::byte>> base,
                 const std::size_t dest_x = static_cast<std::size_t>(offset_x) + column;
                 if (dest_x >= width_tiles)
                     continue;
-                entries[dest_y * width_tiles + dest_x] = u16(
-                    sb, 12U + screen_entry_index(row, column, width, height, hardware_blocks) * 2U);
+                entries[dest_y * width_tiles + dest_x] =
+                    u16(sb, 12U + screen_entry_index(row, column, width, height, layout) * 2U);
             }
         }
         return Result<std::monostate>::success();

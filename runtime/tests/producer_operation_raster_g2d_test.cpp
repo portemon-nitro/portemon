@@ -1733,8 +1733,9 @@ void g2d_extension_operation_tests() {
 
 void shared_g2d_screen_renderer_rejects_malformed_blocks() {
     const storage::ImmutableBuffer malformed = bytes("not-g2d");
-    const auto rendered = producer::g2d::render_screen(malformed->bytes(), malformed->bytes(),
-                                                       malformed->bytes(), true, false, nullptr);
+    const auto rendered =
+        producer::g2d::render_screen(malformed->bytes(), malformed->bytes(), malformed->bytes(),
+                                     producer::g2d::ScreenLayout::linear, true, false, nullptr);
     PORTEMON_CHECK(!rendered);
 }
 
@@ -1765,8 +1766,9 @@ void shared_g2d_renderer_uses_canonical_rgb555_expansion() {
                                                std::string("\x21", 1) + std::string(31U, '\0')));
     const auto screen =
         bytes(container("RCSN", "SCRN", u16le(8U) + u16le(8U) + u32le(0U) + u32le(2U) + u16le(0U)));
-    const auto rendered = producer::g2d::render_screen(character->bytes(), palette->bytes(),
-                                                       screen->bytes(), true, true, nullptr);
+    const auto rendered =
+        producer::g2d::render_screen(character->bytes(), palette->bytes(), screen->bytes(),
+                                     producer::g2d::ScreenLayout::linear, true, true, nullptr);
     PORTEMON_CHECK(rendered);
     if (!rendered)
         return;
@@ -1780,6 +1782,60 @@ void shared_g2d_renderer_uses_canonical_rgb555_expansion() {
     PORTEMON_CHECK(channel(0U, 0U) == 25U && channel(0U, 3U) == 255U);
     PORTEMON_CHECK(channel(1U, 0U) == 255U && channel(1U, 3U) == 255U);
     PORTEMON_CHECK(channel(2U, 0U) == 0U && channel(2U, 3U) == 255U);
+}
+
+void shared_g2d_screen_layout_orders_512_wide_entries() {
+    const auto u16le = [](std::uint16_t value) {
+        return std::string{static_cast<char>(value & 0xffU), static_cast<char>(value >> 8U)};
+    };
+    const auto u32le = [](std::uint32_t value) {
+        std::string result;
+        for (unsigned shift = 0; shift < 32U; shift += 8U)
+            result.push_back(static_cast<char>((value >> shift) & 0xffU));
+        return result;
+    };
+    const auto container = [&](const std::string& magic, std::string block,
+                               const std::string& payload) {
+        const std::string chunk = std::string(block.rbegin(), block.rend()) +
+                                  u32le(static_cast<std::uint32_t>(8U + payload.size())) + payload;
+        return magic + std::string("\xff\xfe", 2) + u16le(0x0100U) +
+               u32le(static_cast<std::uint32_t>(0x10U + chunk.size())) + u16le(0x10U) + u16le(1U) +
+               chunk;
+    };
+    const auto palette = bytes(container("NCLR", "PLTT",
+                                         std::string("\x03\0", 2) + u16le(3U) + u32le(0U) +
+                                             u32le(12U) + u16le(0U) + u16le(3U) + u16le(31U)));
+    // Tile 0 is blank, tile 1 is solid palette color 1.
+    const auto character = bytes(container("RGCN", "CHAR",
+                                           u16le(8U) + u16le(0x20U) + u32le(3U) + u16le(0U) +
+                                               u16le(0U) + u32le(0U) + u32le(64U) + u32le(0x18U) +
+                                               std::string(32U, '\0') + std::string(32U, '\x11')));
+    // 512x256 text screen: the second stored 32x32-tile block starts at
+    // entry 1024 and holds tile 1 first.
+    std::string entries(2048U * 2U, '\0');
+    entries[1024U * 2U] = '\x01';
+    const auto screen = bytes(
+        container("RCSN", "SCRN", u16le(512U) + u16le(256U) + u32le(0U) + u32le(4096U) + entries));
+    const auto alpha_at = [](const producer::raster::Image& image, std::size_t x, std::size_t y) {
+        return image.pixels[(y * image.width + x) * 4U + 3U];
+    };
+    const auto blocked = producer::g2d::render_screen_image(
+        character->bytes(), palette->bytes(), screen->bytes(),
+        producer::g2d::ScreenLayout::hardware_blocks, true, false, nullptr);
+    PORTEMON_CHECK(blocked);
+    if (blocked) {
+        PORTEMON_CHECK(blocked.value().width == 512U && blocked.value().height == 256U);
+        PORTEMON_CHECK(alpha_at(blocked.value(), 256U, 0U) == 255U);
+        PORTEMON_CHECK(alpha_at(blocked.value(), 0U, 128U) == 0U);
+    }
+    const auto linear = producer::g2d::render_screen_image(
+        character->bytes(), palette->bytes(), screen->bytes(), producer::g2d::ScreenLayout::linear,
+        true, false, nullptr);
+    PORTEMON_CHECK(linear);
+    if (linear) {
+        PORTEMON_CHECK(alpha_at(linear.value(), 256U, 0U) == 0U);
+        PORTEMON_CHECK(alpha_at(linear.value(), 0U, 128U) == 255U);
+    }
 }
 
 void lz10_auto_operation_tests() {
@@ -1835,6 +1891,7 @@ void producer_operation_raster_g2d_tests() {
     g2d_extension_operation_tests();
     shared_g2d_screen_renderer_rejects_malformed_blocks();
     shared_g2d_renderer_uses_canonical_rgb555_expansion();
+    shared_g2d_screen_layout_orders_512_wide_entries();
     lz10_auto_operation_tests();
 }
 

@@ -348,6 +348,7 @@ render_raster_screen_layer(const RasterScreenLayer& screen_layer,
     std::vector<g2d::PaletteBankCopy> remap_storage;
     auto remap = make_palette_remap(screen_layer.palette_copies, {}, remap_storage);
     std::span<const std::byte> screen_bytes = screen.value()->bytes();
+    g2d::ScreenLayout layout = g2d::ScreenLayout::hardware_blocks;
     std::vector<g2d::ScreenEdit> edits;
     edits.reserve(screen_layer.edits.size());
     for (const G2dScreenEdit& edit : screen_layer.edits)
@@ -355,16 +356,18 @@ render_raster_screen_layer(const RasterScreenLayer& screen_layer,
                                         edit.flip_v, edit.source_index, edit.add_offset});
     storage::ImmutableBuffer edited_screen;
     if (!edits.empty()) {
-        auto applied = g2d::apply_screen_edits(screen_bytes, edits, std::nullopt, accounting);
+        auto applied = g2d::apply_screen_edits(screen_bytes, edits, std::nullopt,
+                                               g2d::ScreenLayout::hardware_blocks, accounting);
         if (!applied)
             return Result<RasterRenderedImage>::failure(applied.error());
         edited_screen = std::move(applied).value();
         screen_bytes = edited_screen->bytes();
+        layout = g2d::ScreenLayout::linear;
     }
     auto image =
         g2d::render_screen_image(character.value()->bytes(), palette.value()->bytes(), screen_bytes,
-                                 screen_layer.transparent_zero, screen_layer.backdrop, accounting,
-                                 false, screen_layer.palette_bank, remap);
+                                 layout, screen_layer.transparent_zero, screen_layer.backdrop,
+                                 accounting, false, screen_layer.palette_bank, remap);
     if (!image)
         return Result<RasterRenderedImage>::failure(image.error());
     rendered.image = std::move(image).value();

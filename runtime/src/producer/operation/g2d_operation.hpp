@@ -3,6 +3,7 @@
 
 #include "runtime/src/codec/value.hpp"
 #include "runtime/src/error.hpp"
+#include "runtime/src/producer/g2d.hpp"
 #include "runtime/src/producer/ui/raster.hpp"
 #include "runtime/src/storage/buffer.hpp"
 
@@ -155,9 +156,8 @@ struct G2dScreen final {
     // When true, the result projects the SHA-1 of the rendered RGBA
     // pixels.
     bool project_pixels_sha1 = false;
-    // When true, a 512-wide two-byte text screen reads its entries in
-    // hardware 32x32-tile block order instead of linear row-major.
-    bool hardware_blocks = false;
+    // Stored entry order of the screen member (see g2d::ScreenLayout).
+    g2d::ScreenLayout layout;
     // Crop every frame to the union of opaque bounds across all frames
     // (frames variant only).
     bool alpha_crop_union = false;

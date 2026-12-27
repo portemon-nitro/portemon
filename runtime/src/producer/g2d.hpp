@@ -242,25 +242,28 @@ struct UnionRenderedFrameImage final {
 [[nodiscard]] Result<std::vector<AnimationSequence>>
 decode_animation_bank(std::span<const std::byte> animation);
 
-// Image-returning screen render (G2D-2/UI-7): decoded once, encoded
-// once by callers that publish a file; render_screen is the encoded
-// wrapper kept for existing battle/raster callers.
-[[nodiscard]] Result<raster::Image>
-render_screen_image(std::span<const std::byte> character, std::span<const std::byte> palette,
-                    std::span<const std::byte> screen, bool transparent_zero, bool backdrop,
-                    const std::shared_ptr<storage::ByteAccounting>& accounting,
-                    bool force_palette_zero = false,
-                    std::optional<std::uint8_t> palette_bank = std::nullopt,
-                    const std::optional<PaletteRemap>& remap = std::nullopt,
-                    std::uint32_t entry_bytes = 2U, bool hardware_blocks = false);
+// Order of a screen member's entries in the file. A 512-pixel-wide
+// two-byte text screen uploaded as a VRAM image stores consecutive
+// 32x32-tile blocks (`hardware_blocks`); every other shape, and screens
+// retail reads row-major, are `linear`. Screens produced by this API's
+// composition helpers are always linear.
+enum class ScreenLayout : std::uint8_t { linear, hardware_blocks };
 
-[[nodiscard]] Result<storage::ImmutableBuffer>
-render_screen(std::span<const std::byte> character, std::span<const std::byte> palette,
-              std::span<const std::byte> screen, bool transparent_zero, bool backdrop,
-              std::shared_ptr<storage::ByteAccounting> accounting, bool force_palette_zero = false,
-              std::optional<std::uint8_t> palette_bank = std::nullopt,
-              const std::optional<PaletteRemap>& remap = std::nullopt,
-              std::uint32_t entry_bytes = 2U, bool hardware_blocks = false);
+// Image-returning screen render: decoded once, encoded once by callers
+// that publish a file; render_screen is the encoded wrapper.
+[[nodiscard]] Result<raster::Image> render_screen_image(
+    std::span<const std::byte> character, std::span<const std::byte> palette,
+    std::span<const std::byte> screen, ScreenLayout layout, bool transparent_zero, bool backdrop,
+    const std::shared_ptr<storage::ByteAccounting>& accounting, bool force_palette_zero = false,
+    std::optional<std::uint8_t> palette_bank = std::nullopt,
+    const std::optional<PaletteRemap>& remap = std::nullopt, std::uint32_t entry_bytes = 2U);
+
+[[nodiscard]] Result<storage::ImmutableBuffer> render_screen(
+    std::span<const std::byte> character, std::span<const std::byte> palette,
+    std::span<const std::byte> screen, ScreenLayout layout, bool transparent_zero, bool backdrop,
+    std::shared_ptr<storage::ByteAccounting> accounting, bool force_palette_zero = false,
+    std::optional<std::uint8_t> palette_bank = std::nullopt,
+    const std::optional<PaletteRemap>& remap = std::nullopt, std::uint32_t entry_bytes = 2U);
 
 // One screen's per-pixel palette-index plane: one raw tile pixel value per
 // output pixel (zero wherever no tile pixel is drawn), mirroring the
@@ -268,9 +271,8 @@ render_screen(std::span<const std::byte> character, std::span<const std::byte> p
 // affine map form or the two-byte text form.
 [[nodiscard]] Result<storage::ImmutableBuffer>
 render_screen_indices(std::span<const std::byte> character, std::span<const std::byte> screen,
-                      std::uint32_t entry_bytes,
-                      std::shared_ptr<storage::ByteAccounting> accounting,
-                      bool hardware_blocks = false);
+                      ScreenLayout layout, std::uint32_t entry_bytes,
+                      std::shared_ptr<storage::ByteAccounting> accounting);
 
 struct DecodedPalette final {
     std::uint32_t depth;
@@ -381,9 +383,8 @@ struct ScreenRegion final {
 // order; indices are zero-based entry positions).
 [[nodiscard]] Result<storage::ImmutableBuffer>
 apply_screen_edits(std::span<const std::byte> screen, std::span<const ScreenEdit> edits,
-                   std::optional<ScreenRegion> region,
-                   std::shared_ptr<storage::ByteAccounting> accounting,
-                   bool hardware_blocks = false);
+                   std::optional<ScreenRegion> region, ScreenLayout layout,
+                   std::shared_ptr<storage::ByteAccounting> accounting);
 // One overlay screen blitted onto a composed entry plane at a tile
 // offset (clipped to the plane), in declaration order.
 struct ScreenBlit final {
@@ -396,9 +397,10 @@ struct ScreenBlit final {
 // the base screen blitted at (0,0) clipped, then each overlay blitted
 // clipped in order. Returns scratch screen bytes for render_screen /
 // apply_screen_edits (entries stay in linear order).
-[[nodiscard]] Result<storage::ImmutableBuffer> compose_screen_plane(
-    std::optional<std::span<const std::byte>> base, std::span<const ScreenBlit> overlays,
-    std::uint32_t width_tiles, std::uint32_t height_tiles,
-    std::shared_ptr<storage::ByteAccounting> accounting, bool hardware_blocks = false);
+[[nodiscard]] Result<storage::ImmutableBuffer>
+compose_screen_plane(std::optional<std::span<const std::byte>> base,
+                     std::span<const ScreenBlit> overlays, std::uint32_t width_tiles,
+                     std::uint32_t height_tiles, ScreenLayout layout,
+                     std::shared_ptr<storage::ByteAccounting> accounting);
 
 } // namespace portemon::runtime::producer::g2d

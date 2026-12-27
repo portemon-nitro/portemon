@@ -528,7 +528,7 @@ static Result<std::monostate> decode_g2d_screen_parameters(
     std::vector<G2dScreenEdit>& edits, std::optional<PaletteDim>& palette_dim,
     bool& force_palette_zero, bool& project_pixels_sha1,
     std::vector<PaletteBankCopy>& palette_copies, std::vector<G2dPaletteLoad>& palette_loads,
-    std::uint32_t& entry_bytes, bool& hardware_blocks) {
+    std::uint32_t& entry_bytes, g2d::ScreenLayout& layout) {
     if (palette_bank_value != nullptr) {
         std::uint32_t parsed_bank = 0;
         if (!input_u32(palette_bank_value, parsed_bank) || parsed_bank > 15U)
@@ -582,7 +582,8 @@ static Result<std::monostate> decode_g2d_screen_parameters(
         if (!layout_value->is_string() || (layout_value->as_string() != "linear" &&
                                            layout_value->as_string() != "hardware-blocks"))
             return Result<std::monostate>::failure(invalid("G2D screen layout is invalid"));
-        hardware_blocks = layout_value->as_string() != "linear";
+        layout = layout_value->as_string() == "linear" ? g2d::ScreenLayout::linear
+                                                       : g2d::ScreenLayout::hardware_blocks;
     }
     return Result<std::monostate>::success();
 }
@@ -835,12 +836,12 @@ Result<Operation> decode_g2d_screen(const InputValue& sources, const InputValue&
     bool project_pixels_sha1 = false;
     std::vector<PaletteBankCopy> palette_copies;
     std::uint32_t entry_bytes = 2U;
-    bool hardware_blocks = true;
+    g2d::ScreenLayout layout = g2d::ScreenLayout::hardware_blocks;
     std::vector<G2dPaletteLoad> palette_loads;
     auto decode_g2d_screen_parameters_result = decode_g2d_screen_parameters(
         parameter_table, source_table, palette_bank_value, palette_bank, edits, palette_dim,
         force_palette_zero, project_pixels_sha1, palette_copies, palette_loads, entry_bytes,
-        hardware_blocks);
+        layout);
     if (!decode_g2d_screen_parameters_result)
         return Result<Operation>::failure(decode_g2d_screen_parameters_result.error());
     std::optional<G2dScreenCompose> compose;
@@ -901,7 +902,7 @@ Result<Operation> decode_g2d_screen(const InputValue& sources, const InputValue&
                                                           backdrop->as_boolean(),
                                                           force_palette_zero,
                                                           project_pixels_sha1,
-                                                          hardware_blocks,
+                                                          layout,
                                                           alpha_crop_union,
                                                           gradient_reduce,
                                                           dedupe_renders,
@@ -5788,9 +5789,8 @@ render_g2d_screen_frames(const G2dScreen& resolved, const OperationExecutionCont
     for (const storage::ImmutableBuffer& character : characters) {
         auto generated = g2d::render_screen_image(
             character->bytes(), resolved.palette->bytes(), resolved.screen->bytes(),
-            resolved.transparent_zero, resolved.backdrop, context.accounting,
-            resolved.force_palette_zero, resolved.palette_bank, remap, resolved.entry_bytes,
-            resolved.hardware_blocks);
+            resolved.layout, resolved.transparent_zero, resolved.backdrop, context.accounting,
+            resolved.force_palette_zero, resolved.palette_bank, remap, resolved.entry_bytes);
         if (!generated)
             return Result<std::monostate>::failure(generated.error());
         auto published = publish_image_buffer(generated.value(), context.accounting);
@@ -6027,7 +6027,7 @@ Result<std::monostate>
 
 append_g2d_screen_sidecar(const G2dScreen& resolved, const OperationExecutionContext& context,
                           const storage::ImmutableBuffer& screen_bytes,
-                          const raster::Image& current_image, bool screen_blocked,
+                          const raster::Image& current_image, g2d::ScreenLayout screen_layout,
                           storage::ImmutableBuffer& extra_logical, std::string& extra_path,
                           OperationResult& branch_result) {
     if (resolved.source_index_output || resolved.mask_output) {
@@ -6061,9 +6061,9 @@ append_g2d_screen_sidecar(const G2dScreen& resolved, const OperationExecutionCon
         sidecar_remap.entries = entries;
         auto sidecar_image = g2d::render_screen_image(
             resolved.character->bytes(), resolved.palette->bytes(), screen_bytes->bytes(),
-            resolved.transparent_zero, resolved.backdrop, context.accounting,
-            resolved.force_palette_zero, resolved.palette_bank, sidecar_remap, resolved.entry_bytes,
-            screen_blocked);
+            screen_layout, resolved.transparent_zero, resolved.backdrop, context.accounting,
+            resolved.force_palette_zero, resolved.palette_bank, sidecar_remap,
+            resolved.entry_bytes);
         if (!sidecar_image)
             return Result<std::monostate>::failure(sidecar_image.error());
         if (source_index_form) {
@@ -6105,11 +6105,10 @@ append_g2d_screen_sidecar(const G2dScreen& resolved, const OperationExecutionCon
     return Result<std::monostate>::success();
 }
 
-Result<std::monostate> render_g2d_screen_logical(const G2dScreen& resolved,
-                                                 const OperationExecutionContext& context,
-                                                 storage::ImmutableBuffer& screen_bytes,
-                                                 bool& screen_blocked, raster::Image& current_image,
-                                                 storage::ImmutableBuffer& logical) {
+Result<std::monostate>
+render_g2d_screen_logical(const G2dScreen& resolved, const OperationExecutionContext& context,
+                          storage::ImmutableBuffer& screen_bytes, g2d::ScreenLayout& screen_layout,
+                          raster::Image& current_image, storage::ImmutableBuffer& logical) {
     if (resolved.compose) {
         std::vector<g2d::ScreenBlit> blits;
         blits.reserve(resolved.compose->overlays.size());
@@ -6119,12 +6118,12 @@ Result<std::monostate> render_g2d_screen_logical(const G2dScreen& resolved,
         if (!resolved.compose->blank)
             base_bytes = resolved.screen->bytes();
         auto composed = g2d::compose_screen_plane(base_bytes, blits, resolved.compose->width_tiles,
-                                                  resolved.compose->height_tiles,
-                                                  context.accounting, resolved.hardware_blocks);
+                                                  resolved.compose->height_tiles, resolved.layout,
+                                                  context.accounting);
         if (!composed)
             return Result<std::monostate>::failure(composed.error());
         screen_bytes = std::move(composed).value();
-        screen_blocked = false;
+        screen_layout = g2d::ScreenLayout::linear;
     }
     if (!resolved.edits.empty() || resolved.region) {
         std::vector<g2d::ScreenEdit> edits;
@@ -6136,12 +6135,12 @@ Result<std::monostate> render_g2d_screen_logical(const G2dScreen& resolved,
         if (resolved.region)
             region = g2d::ScreenRegion{resolved.region->x, resolved.region->y,
                                        resolved.region->width_tiles, resolved.region->height_tiles};
-        auto applied = g2d::apply_screen_edits(screen_bytes->bytes(), edits, region,
-                                               context.accounting, screen_blocked);
+        auto applied = g2d::apply_screen_edits(screen_bytes->bytes(), edits, region, screen_layout,
+                                               context.accounting);
         if (!applied)
             return Result<std::monostate>::failure(applied.error());
         screen_bytes = std::move(applied).value();
-        screen_blocked = false;
+        screen_layout = g2d::ScreenLayout::linear;
     }
     std::vector<g2d::PaletteBankCopy> copy_storage;
     copy_storage.reserve(resolved.palette_copies.size());
@@ -6170,9 +6169,8 @@ Result<std::monostate> render_g2d_screen_logical(const G2dScreen& resolved,
     }
     auto generated = g2d::render_screen_image(
         resolved.character->bytes(), resolved.palette->bytes(), screen_bytes->bytes(),
-        resolved.transparent_zero, resolved.backdrop, context.accounting,
-        resolved.force_palette_zero, resolved.palette_bank, remap, resolved.entry_bytes,
-        screen_blocked);
+        screen_layout, resolved.transparent_zero, resolved.backdrop, context.accounting,
+        resolved.force_palette_zero, resolved.palette_bank, remap, resolved.entry_bytes);
     if (!generated)
         return Result<std::monostate>::failure(generated.error());
     current_image = generated.value();
@@ -6259,10 +6257,10 @@ execute_g2d_tile_grid_screen_branch(const OperationExecutionContext& context, G2
         (!resolved.screen && !(resolved.compose && resolved.compose->blank)))
         return Result<std::monostate>::failure(invalid("G2D source owner is unavailable"));
     storage::ImmutableBuffer screen_bytes = resolved.screen;
-    bool screen_blocked = resolved.hardware_blocks;
+    g2d::ScreenLayout screen_layout = resolved.layout;
     raster::Image current_image{1U, 1U, {}};
     auto render_g2d_screen_logical_result = render_g2d_screen_logical(
-        resolved, context, screen_bytes, screen_blocked, current_image, logical);
+        resolved, context, screen_bytes, screen_layout, current_image, logical);
     if (!render_g2d_screen_logical_result)
         return Result<std::monostate>::failure(render_g2d_screen_logical_result.error());
     auto apply_g2d_screen_gradient_reduce_result =
@@ -6276,14 +6274,14 @@ execute_g2d_tile_grid_screen_branch(const OperationExecutionContext& context, G2
     if (resolved.indices_output) {
         auto indices =
             g2d::render_screen_indices(resolved.character->bytes(), screen_bytes->bytes(),
-                                       resolved.entry_bytes, context.accounting, screen_blocked);
+                                       screen_layout, resolved.entry_bytes, context.accounting);
         if (!indices)
             return Result<std::monostate>::failure(indices.error());
         extra_logical = std::move(indices).value();
         extra_path = resolved.indices_output->path;
     }
     auto append_g2d_screen_sidecar_result =
-        append_g2d_screen_sidecar(resolved, context, screen_bytes, current_image, screen_blocked,
+        append_g2d_screen_sidecar(resolved, context, screen_bytes, current_image, screen_layout,
                                   extra_logical, extra_path, branch_result);
     if (!append_g2d_screen_sidecar_result)
         return Result<std::monostate>::failure(append_g2d_screen_sidecar_result.error());
@@ -6420,9 +6418,9 @@ scan_g2d_screen_overlay_palettes(const G2dScreen& resolved,
 
 static Result<std::monostate> apply_g2d_render_edits(const G2dScreenRender& render,
                                                      const OperationExecutionContext& context,
-                                                     bool hardware_blocks,
+                                                     g2d::ScreenLayout layout,
                                                      storage::ImmutableBuffer& screen_bytes,
-                                                     bool& render_screen_blocked) {
+                                                     g2d::ScreenLayout& render_screen_layout) {
     if (!render.edits.empty() || render.region) {
         std::vector<g2d::ScreenEdit> edits;
         edits.reserve(render.edits.size());
@@ -6433,12 +6431,12 @@ static Result<std::monostate> apply_g2d_render_edits(const G2dScreenRender& rend
         if (render.region)
             region = g2d::ScreenRegion{render.region->x, render.region->y,
                                        render.region->width_tiles, render.region->height_tiles};
-        auto applied = g2d::apply_screen_edits(screen_bytes->bytes(), edits, region,
-                                               context.accounting, hardware_blocks);
+        auto applied = g2d::apply_screen_edits(screen_bytes->bytes(), edits, region, layout,
+                                               context.accounting);
         if (!applied)
             return Result<std::monostate>::failure(applied.error());
         screen_bytes = std::move(applied).value();
-        render_screen_blocked = false;
+        render_screen_layout = g2d::ScreenLayout::linear;
     }
     return Result<std::monostate>::success();
 }
@@ -6485,7 +6483,7 @@ static Result<std::monostate> append_g2d_render_source_index(
     const Result<storage::ImmutableBuffer>& character,
     const Result<storage::ImmutableBuffer>& palette, const G2dScreenRender& render,
     const storage::ImmutableBuffer& screen_bytes, const raster::Image& decoded_image,
-    bool render_screen_blocked, const std::optional<std::size_t>& palette_color_count,
+    g2d::ScreenLayout render_screen_layout, const std::optional<std::size_t>& palette_color_count,
     G2dScreenRenderResultEntry& entry, std::vector<PreparedOutput>& outputs) {
     if (render.source_index_palette_base) {
         if (!palette_color_count || *render.source_index_palette_base + *palette_color_count > 256U)
@@ -6503,8 +6501,8 @@ static Result<std::monostate> append_g2d_render_source_index(
         sidecar_remap.entries = entries;
         auto sidecar_image = g2d::render_screen_image(
             character.value()->bytes(), palette.value()->bytes(), screen_bytes->bytes(),
-            resolved.transparent_zero, resolved.backdrop, context.accounting, false, std::nullopt,
-            sidecar_remap, 2U, render_screen_blocked);
+            render_screen_layout, resolved.transparent_zero, resolved.backdrop, context.accounting,
+            false, std::nullopt, sidecar_remap, 2U);
         if (!sidecar_image)
             return Result<std::monostate>::failure(sidecar_image.error());
         const raster::Image& color_pixels = decoded_image;
@@ -6569,9 +6567,9 @@ static Result<std::monostate> execute_g2d_screen_one_render(
             return Result<std::monostate>::failure(overridden.error());
         render_overlay = std::move(overridden).value();
     }
-    bool render_screen_blocked = resolved.hardware_blocks;
-    auto apply_g2d_render_edits_result = apply_g2d_render_edits(
-        render, context, resolved.hardware_blocks, screen_bytes, render_screen_blocked);
+    g2d::ScreenLayout render_screen_layout = resolved.layout;
+    auto apply_g2d_render_edits_result = apply_g2d_render_edits(render, context, resolved.layout,
+                                                                screen_bytes, render_screen_layout);
     if (!apply_g2d_render_edits_result)
         return Result<std::monostate>::failure(apply_g2d_render_edits_result.error());
     std::optional<g2d::PaletteRemap> remap;
@@ -6581,8 +6579,8 @@ static Result<std::monostate> execute_g2d_screen_one_render(
         return Result<std::monostate>::failure(build_g2d_render_remap_result.error());
     auto decoded_image = g2d::render_screen_image(
         character.value()->bytes(), palette.value()->bytes(), screen_bytes->bytes(),
-        resolved.transparent_zero, resolved.backdrop, context.accounting, false, std::nullopt,
-        remap, 2U, render_screen_blocked);
+        render_screen_layout, resolved.transparent_zero, resolved.backdrop, context.accounting,
+        false, std::nullopt, remap, 2U);
     if (!decoded_image)
         return Result<std::monostate>::failure(decoded_image.error());
     const std::string pixels_sha1 =
@@ -6610,7 +6608,7 @@ static Result<std::monostate> execute_g2d_screen_one_render(
     }
     auto append_g2d_render_source_index_result = append_g2d_render_source_index(
         resolved, context, character, palette, render, screen_bytes, decoded_image.value(),
-        render_screen_blocked, palette_color_count, entry, outputs);
+        render_screen_layout, palette_color_count, entry, outputs);
     if (!append_g2d_render_source_index_result)
         return Result<std::monostate>::failure(append_g2d_render_source_index_result.error());
     result.renders.push_back(std::move(entry));

@@ -772,13 +772,15 @@ open_scene_archives(const BattleSceneOperation& operation,
                                                         static_cast<std::uint8_t>(color.b), 255U}});
     }
     const g2d::PaletteRemap combined_remap{{}, {}, splice, {}, 0U, 0U, {}};
-    auto intro_image = g2d::render_screen(members.base_characters.plain, members.base_palette.plain,
-                                          members.screen.plain, false, false, context.accounting,
-                                          false, std::nullopt, combined_remap);
+    auto intro_image =
+        g2d::render_screen(members.base_characters.plain, members.base_palette.plain,
+                           members.screen.plain, g2d::ScreenLayout::hardware_blocks, false, false,
+                           context.accounting, false, std::nullopt, combined_remap);
     const std::vector<std::byte> baked_ncgr = synthesized_ncgr(dest);
     auto scene_image =
-        g2d::render_screen(baked_ncgr, members.base_palette.plain, members.screen.plain, false,
-                           false, context.accounting, false, std::nullopt, combined_remap);
+        g2d::render_screen(baked_ncgr, members.base_palette.plain, members.screen.plain,
+                           g2d::ScreenLayout::hardware_blocks, false, false, context.accounting,
+                           false, std::nullopt, combined_remap);
     if (!intro_image)
         return Result<SceneImages>::failure(intro_image.error());
     if (!scene_image)
