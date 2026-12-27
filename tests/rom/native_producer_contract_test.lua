@@ -1455,6 +1455,9 @@ function T.field_effects_operation_publishes_the_current_asset_cache_contract()
   plan._payloadFetcher = function(ref)
     return session:lookup(ref).metadata or {}
   end
+  plan._leafFetcher = function(ref, path)
+    return session:leaf(ref, path)
+  end
   local phase1, prerequisites = plan:request("field-effects")
   Assert.isNil(phase1, "field-effects waits for its leaf projections before finalizing")
   Assert.isTrue(prerequisites ~= nil, "phase one surfaces the leaf prerequisites")

@@ -506,22 +506,11 @@ Battle.ballRows = ballRows
 Battle.BALL_FADE_FAMILY = "battle-ball.fade-colors"
 
 -- Builds the battle-ball emit.bundle finalize payload from the adopted
--- throw/opening/palette/fade/particle leaf projections: throw and opening
--- frames with source-index slot variants, the overlay fade word, palette
--- words and optional particle sets. `selector` is {itemKey};
--- romSha1/versionId are the frozen profile identities.
-function Battle.buildBattleBallFinalize(
-  selector,
-  throwResult,
-  openingResult,
-  paletteResult,
-  fadeResult,
-  sealResult,
-  burstResult,
-  genericResult,
-  romSha1,
-  versionId
-)
+-- throw/opening/palette/fade/particle leaves: throw and opening frames
+-- with source-index slot variants, the overlay fade word, palette words
+-- and optional particle sets (referenced from their leaves). `selector` is
+-- {itemKey}; romSha1/versionId are the frozen profile identities.
+function Battle.buildBattleBallFinalize(selector, leaves, romSha1, versionId)
   local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
   local row
   for _, candidate in ipairs(ballRows()) do
@@ -532,6 +521,13 @@ function Battle.buildBattleBallFinalize(
   end
   assert(row ~= nil, "unknown battle-ball item")
   local itemKey = row.itemKey
+  local function resultOf(family)
+    return assert(leaves.field(family, {}), "battle-ball leaf result is not adopted: " .. family)
+  end
+  local throwResult = resultOf(row.throwFamily)
+  local openingResult = resultOf(row.openingFamily)
+  local paletteResult = resultOf(row.paletteFamily)
+  local fadeResult = resultOf(Battle.BALL_FADE_FAMILY)
   local selectorText = "ball:" .. itemKey
   local references = {}
   local referenceSeen = {}
@@ -603,23 +599,23 @@ function Battle.buildBattleBallFinalize(
   }
   if row.represented then
     assert(#openingFrames >= 3, "battle-ball opening animation reaches its third frame")
-    local function particleSet(result, label)
-      assert(result ~= nil, label .. " result is not adopted")
-      assert(type(result.texturePaths) == "table", label .. " result lacks its texture projection")
-      for _, path in ipairs(result.texturePaths) do
+    local function particleSet(family, label)
+      local texturePaths = leaves.field(family, { "texturePaths" })
+      assert(type(texturePaths) == "table", label .. " result lacks its texture projection")
+      for _, path in ipairs(texturePaths) do
         addReference(path)
       end
-      return { emitters = result.emitters, textures = result.textures }
+      return { emitters = leaves.leaf(family, { "emitters" }), textures = leaves.leaf(family, { "textures" }) }
     end
-    local burst = particleSet(burstResult, "battle-ball burst")
+    local burst = particleSet(row.burstFamily, "battle-ball burst")
     assert(
-      type(burst.emitters) == "table" and row.burstClickEmitter < #burst.emitters,
+      leaves.field(row.burstFamily, { "emitters", row.burstClickEmitter + 1 }) ~= nil,
       "battle-ball click emitter is outside its burst set"
     )
     entry.particles = {
-      seal = particleSet(sealResult, "battle-ball seal"),
+      seal = particleSet(row.sealFamily, "battle-ball seal"),
       burst = burst,
-      genericBurst = particleSet(genericResult, "battle-ball generic burst"),
+      genericBurst = particleSet(row.genericFamily, "battle-ball generic burst"),
       clickEmitter = row.burstClickEmitter,
       burstStartTick = openingFrames[1].durationTicks + openingFrames[2].durationTicks + 1,
     }
@@ -840,14 +836,16 @@ end
 Battle.battleSceneParameters = battleSceneParameters
 
 -- Builds the battle-scene emit.bundle finalize payload from the adopted
--- scene leaf projection. The record is the leaf's staged record.
--- `selector` is {sceneKey}.
-function Battle.buildBattleSceneFinalize(selector, leafResult)
-  local record = assert(leafResult.record, "battle-scene leaf result carries no record")
-  assert(record.key == selector.sceneKey, "battle-scene leaf record names another scene")
-  local references = assert(leafResult.paths, "battle-scene leaf result carries no payload paths")
+-- scene leaf. The record is the leaf's staged record. `selector` is
+-- {sceneKey}.
+function Battle.buildBattleSceneFinalize(selector, leaves, leafRef)
+  assert(
+    leaves.field(leafRef, { "record", "key" }) == selector.sceneKey,
+    "battle-scene leaf record names another scene"
+  )
+  local references = assert(leaves.field(leafRef, { "paths" }), "battle-scene leaf result carries no payload paths")
   return {
-    records = { { role = "record", kind = "lua", value = record } },
+    records = { { role = "record", kind = "lua", value = leaves.leaf(leafRef, { "record" }) } },
     references = references,
   }
 end
@@ -966,15 +964,17 @@ end
 
 Battle.battleEffectParameters = battleEffectParameters
 
--- Builds the battle-effect emit.bundle finalize payload from the
--- adopted effect leaf projection. The record is the leaf's staged
--- record. `selector` is {effectKey}.
-function Battle.buildBattleEffectFinalize(selector, leafResult)
-  local record = assert(leafResult.record, "battle-effect leaf result carries no record")
-  assert(record.key == selector.effectKey, "battle-effect leaf record names another effect")
-  local references = assert(leafResult.paths, "battle-effect leaf result carries no payload paths")
+-- Builds the battle-effect emit.bundle finalize payload from the adopted
+-- effect leaf. The record is the leaf's staged record. `selector` is
+-- {effectKey}.
+function Battle.buildBattleEffectFinalize(selector, leaves, leafRef)
+  assert(
+    leaves.field(leafRef, { "record", "key" }) == selector.effectKey,
+    "battle-effect leaf record names another effect"
+  )
+  local references = assert(leaves.field(leafRef, { "paths" }), "battle-effect leaf result carries no payload paths")
   return {
-    records = { { role = "record", kind = "lua", value = record } },
+    records = { { role = "record", kind = "lua", value = leaves.leaf(leafRef, { "record" }) } },
     references = references,
   }
 end

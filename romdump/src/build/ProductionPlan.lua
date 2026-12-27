@@ -72,7 +72,6 @@ local FIELD_UI_REQUIRED_NAMES = PlanRegistries.FIELD_UI_REQUIRED_NAMES
 local fieldUiLeafRefs = PlanRegistries.fieldUiLeafRefs
 local fieldUiRequiredRef = PlanRegistries.fieldUiRequiredRef
 local trainerPictureLeafRefs = PlanRegistries.trainerPictureLeafRefs
-local ballRows = PlanRegistries.ballRows
 local ballLeafRefs = PlanRegistries.ballLeafRefs
 local evolutionLeafRefs = PlanRegistries.evolutionLeafRefs
 local battleGlobalLeafRefs = PlanRegistries.battleGlobalLeafRefs
@@ -1987,7 +1986,7 @@ function Plan:request(kind, selector)
             "startup-loader visuals leaf result is not adopted"
           ),
         }
-        job.finalize = Startup.buildStartupLoaderFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Startup.buildStartupLoaderFinalize(results, self.version.id, self._generationId)
       end
       if ref.family == "intro" then
         local Startup = require("romdump.src.build.recipes.Startup")
@@ -2022,7 +2021,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "startup-title leaf result is not adopted: " .. name)
         end
-        job.finalize = Startup.buildStartupTitleFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Startup.buildStartupTitleFinalize(results, self.version.id)
       end
       if ref.family == "opening-scene" then
         local Startup = require("romdump.src.build.recipes.Startup")
@@ -2031,13 +2030,8 @@ function Plan:request(kind, selector)
           results[leafRef.family] =
             assert(self:adoptedResult(leafRef), "opening-scene leaf result is not adopted: " .. leafRef.family)
         end
-        job.finalize = Startup.buildOpeningSceneFinalize(
-          results,
-          self.version.sha1,
-          self.version.id,
-          ref.selector.sceneNumber,
-          self._generationId
-        )
+        job.finalize =
+          Startup.buildOpeningSceneFinalize(results, self.version.id, ref.selector.sceneNumber, self._generationId)
       end
       if ref.family == "spawns" then
         -- Leafless root: the index is a pure projection of frozen config,
@@ -2197,47 +2191,23 @@ function Plan:request(kind, selector)
       end
       if ref.family == "battle-ball" then
         local Battle = require("romdump.src.build.recipes.Battle")
-        local refs = ballLeafRefs(self, ref.selector)
-        local results = {}
-        for _, leafRef in ipairs(refs) do
-          results[leafRef.family] =
-            assert(self:adoptedResult(leafRef), "battle-ball leaf result is not adopted: " .. leafRef.family)
-        end
-        local row
-        for _, candidate in ipairs(ballRows()) do
-          if candidate.itemKey == ref.selector.itemKey then
-            row = candidate
-            break
-          end
-        end
-        assert(row ~= nil, "unknown battle-ball item")
-        job.finalize = Battle.buildBattleBallFinalize(
-          ref.selector,
-          results[row.throwFamily],
-          results[row.openingFamily],
-          results[row.paletteFamily],
-          results["battle-ball.fade-colors"],
-          results[row.sealFamily],
-          results[row.burstFamily],
-          results[row.genericFamily],
-          self.version.sha1,
-          self.version.id
-        )
+        job.finalize =
+          Battle.buildBattleBallFinalize(ref.selector, self:leafSource(), self.version.sha1, self.version.id)
       end
       if ref.family == "battle-effect" then
         local Battle = require("romdump.src.build.recipes.Battle")
-        local leafRef = self:reference("battle-effect.program", { effectKey = ref.selector.effectKey })
         job.finalize = Battle.buildBattleEffectFinalize(
           ref.selector,
-          assert(self:adoptedResult(leafRef), "battle-effect leaf result is not adopted: " .. leafRef.family)
+          self:leafSource(),
+          self:reference("battle-effect.program", { effectKey = ref.selector.effectKey })
         )
       end
       if ref.family == "battle-scene" then
         local Battle = require("romdump.src.build.recipes.Battle")
-        local leafRef = self:reference("battle-scene.program", { sceneKey = ref.selector.sceneKey })
         job.finalize = Battle.buildBattleSceneFinalize(
           ref.selector,
-          assert(self:adoptedResult(leafRef), "battle-scene leaf result is not adopted: " .. leafRef.family)
+          self:leafSource(),
+          self:reference("battle-scene.program", { sceneKey = ref.selector.sceneKey })
         )
       end
       if ref.family == "battle-evolution" then

@@ -389,7 +389,6 @@ end
 local TITLE_MANIFEST_KEYS = {
   schema = true,
   versionId = true,
-  generationId = true,
   kind = true,
   legendary = true,
   crySpeciesId = true,
@@ -452,7 +451,7 @@ local function read(cacheFs, path, schema, versionId)
   if not EDITIONS[record.versionId] or (versionId ~= nil and record.versionId ~= versionId) then
     return nil, invalid("manifest edition does not match", path)
   end
-  if type(record.generationId) ~= "string" or record.generationId == "" then
+  if allowed.generationId and (type(record.generationId) ~= "string" or record.generationId == "") then
     return nil, invalid("manifest generation is missing", path)
   end
   if containsSourceIdentity(record, {}) then

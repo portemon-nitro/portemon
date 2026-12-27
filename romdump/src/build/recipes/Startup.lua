@@ -245,17 +245,15 @@ end
 
 -- Builds the startup-loader emit.bundle finalize payload from the adopted
 -- visuals projection. The catalog is the oracle manifest field-for-field
--- (east-only visuals at the bottom-center pivot) plus a generation stamp
--- derived deterministically from the adopted facts under the profile
--- romSha1: the reader requires a non-empty generation identity and the
--- runtime consumer compares it only against its own adopted stamp, so
--- identical facts always restamp identically.
-function Startup.buildStartupLoaderFinalize(results, romSha1, versionId)
+-- (east-only visuals at the bottom-center pivot) plus the common epoch
+-- generation: the reader requires a non-empty generation identity and the
+-- runtime consumer compares it only against its own adopted stamp.
+function Startup.buildStartupLoaderFinalize(results, versionId, generationId)
+  assert(type(generationId) == "string" and generationId ~= "", "startup-loader needs the epoch generation")
   local result = assert(results[LOADER_LEAF_NAME], "startup-loader finalize needs the adopted visuals result")
   local subjects = assert(result.subjects, "startup-loader visuals projection is absent")
   assert(type(result.atlasPaths) == "table", "startup-loader visuals paths are absent")
   local heroes, followers = {}, {}
-  local stampSubjects = {}
   for _, fact in ipairs(subjects) do
     assertEastWalk(fact)
     local visual = {
@@ -279,20 +277,7 @@ function Startup.buildStartupLoaderFinalize(results, romSha1, versionId)
     else
       followers[name] = entry
     end
-    stampSubjects[#stampSubjects + 1] = {
-      key = fact.key,
-      spriteId = fact.spriteId,
-      kind = fact.kind,
-      frameWidth = fact.frameWidth,
-      frameHeight = fact.frameHeight,
-      frameCount = fact.frameCount,
-      atlasSha1 = fact.atlasSha1,
-      eastWalk = fact.eastWalk,
-    }
   end
-  local Hashing = require("romdump.src.build.Hashing")
-  local generationId = "startup-loader-"
-    .. Hashing.hashLua({ romSha1 = romSha1, versionId = versionId, subjects = stampSubjects })
   local manifest = {
     schema = DerivedAssetContract.startupWalker.schema,
     versionId = versionId,
@@ -1890,14 +1875,10 @@ end
 -- animation channels are the descriptor clips (the main pattern
 -- channel survives only when it carries targets, exactly as the
 -- oracle omitted a trackless pattern channel), and the prompt tokens
--- render the retail centered instruction. The generation stamp is derived
--- deterministically from the manifest under the profile romSha1 (the
--- oracle writer stamped the session generation; the reader requires
--- only a non-empty identity).
-function Startup.buildStartupTitleFinalize(results, romSha1, versionId)
+-- render the retail centered instruction.
+function Startup.buildStartupTitleFinalize(results, versionId)
   local cfg = StartupSources
   local resources = assert(cfg.TITLE_RESOURCES[versionId], "startup-title has no resources for this edition")
-  local Hashing = require("romdump.src.build.Hashing")
   local function result(name)
     return assert(results[name], "startup-title finalize needs the adopted leaf result for " .. name)
   end
@@ -1999,7 +1980,6 @@ function Startup.buildStartupTitleFinalize(results, romSha1, versionId)
     projection = cfg.titleProjection(),
     lighting = cfg.titleLighting(),
   }
-  manifest.generationId = "startup-title-" .. Hashing.hashLua({ romSha1 = romSha1, manifest = manifest })
 
   local references = {}
   local seenReferences = {}
@@ -2173,11 +2153,11 @@ end
 -- clips, town models, and the particle set mirror the retired
 -- compiler field-for-field; steps/events come from the shared
 -- authored program builders. The manifest is generation-stamped with
--- the epoch generation supplied here by the coordinator through the
--- plan; direct callers without one keep the per-scene content hash.
-function Startup.buildOpeningSceneFinalize(results, romSha1, versionId, sceneNumber, generationId)
+-- the common epoch generation supplied by the coordinator through the
+-- plan: the movie player requires one generation across all scenes.
+function Startup.buildOpeningSceneFinalize(results, versionId, sceneNumber, generationId)
+  assert(type(generationId) == "string" and generationId ~= "", "opening-scene needs the epoch generation")
   local cfg = OpeningMovieSources
-  local Hashing = require("romdump.src.build.Hashing")
   local prefix = "opening-scene-" .. sceneNumber .. "."
   local root = "assets/generated/startup/opening/" .. sceneNumber
   local function result(name)
@@ -2342,7 +2322,6 @@ function Startup.buildOpeningSceneFinalize(results, romSha1, versionId, sceneNum
     manifest.lighting = lighting
   end
   manifest.generationId = generationId
-    or ("opening-scene-" .. sceneNumber .. "-" .. Hashing.hashLua({ romSha1 = romSha1, manifest = manifest }))
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
