@@ -221,7 +221,7 @@ class JobExecutor final {
     void finish_job(JobFinished finished) noexcept;
     void finish_source_admission(SourceAdmissionFinished finished) noexcept;
     void finish_source_inspection(SourceInspectionFinished finished) noexcept;
-    void finish_preparation(PreparationFinished finished) noexcept;
+    void finish_preparation(const PreparationFinished& finished) noexcept;
     void publish_finished(Finished finished) noexcept;
     [[nodiscard]] std::optional<SourceInspectionTask>
     cancel_source_inspection_locked(const std::shared_ptr<rom::SourceInspectionState>& state);

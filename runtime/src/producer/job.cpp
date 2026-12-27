@@ -23,6 +23,22 @@ Error cancelled_error(const char* message) { return Error{ErrorCode::cancelled, 
     std::abort();
 }
 
+// Runs the preparation work of a task that was not cancelled before it started.
+void run_preparation(const std::function<void()>& work,
+                     const std::shared_ptr<const std::atomic<bool>>& cancelled) noexcept {
+    if (cancelled != nullptr && cancelled->load(std::memory_order_acquire))
+        return;
+    try {
+        work();
+    } catch (const std::bad_alloc&) {
+        allocation_fatal();
+    } catch (const std::exception& error) {
+        executor_fatal(error.what());
+    } catch (...) {
+        executor_fatal("preparation threw an exception");
+    }
+}
+
 const InputValue* asset_ref_field(const InputValue& value, std::string_view name) {
     if (!value.is_table())
         return nullptr;
@@ -483,18 +499,7 @@ void JobExecutor::worker_loop() noexcept {
             continue;
         }
         if (auto* preparation = std::get_if<PreparationTask>(&task)) {
-            if (preparation->cancelled == nullptr ||
-                !preparation->cancelled->load(std::memory_order_acquire)) {
-                try {
-                    preparation->work();
-                } catch (const std::bad_alloc&) {
-                    allocation_fatal();
-                } catch (const std::exception& error) {
-                    executor_fatal(error.what());
-                } catch (...) {
-                    executor_fatal("preparation threw an exception");
-                }
-            }
+            run_preparation(preparation->work, preparation->cancelled);
             publish_finished(PreparationFinished{std::move(preparation->done)});
             continue;
         }
@@ -612,7 +617,7 @@ void JobExecutor::dispatch_finished(Finished finished) noexcept {
                 } else if constexpr (std::is_same_v<T, SourceAdmissionFinished>) {
                     finish_source_admission(std::move(done));
                 } else if constexpr (std::is_same_v<T, PreparationFinished>) {
-                    finish_preparation(std::move(done));
+                    finish_preparation(done);
                 } else {
                     finish_source_inspection(std::move(done));
                 }
@@ -640,7 +645,7 @@ void JobExecutor::finish_job(JobFinished finished) noexcept {
     }
 }
 
-void JobExecutor::finish_preparation(PreparationFinished finished) noexcept {
+void JobExecutor::finish_preparation(const PreparationFinished& finished) noexcept {
     try {
         finished.done();
     } catch (const std::bad_alloc&) {

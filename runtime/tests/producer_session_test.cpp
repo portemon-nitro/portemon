@@ -4381,8 +4381,10 @@ void job_graph_preparation_tests() {
         poll_until(session, settled, builds, 4, [&] { return !settled.empty(); });
         PORTEMON_CHECK(builds.empty());
         PORTEMON_CHECK(settled.size() == 1 && settled[0].ref == top && !settled[0].ready);
-        PORTEMON_CHECK(settled[0].error &&
-                       settled[0].error->context.find("cannot project sw.0") != std::string::npos);
+        const auto& build_error = settled[0].error;
+        PORTEMON_CHECK(build_error.has_value());
+        if (build_error)
+            PORTEMON_CHECK(build_error->context.find("cannot project sw.0") != std::string::npos);
         const auto failed = session.failures();
         PORTEMON_CHECK(failed && failed.value().size() == 2);
         if (failed && failed.value().size() == 2)

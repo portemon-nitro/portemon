@@ -79,6 +79,33 @@ resolve_dependency_owners(const storage::GenerationStore::State& state,
     return Result<std::vector<ResolvedDependency>>::success(std::move(resolved));
 }
 
+// The dependency artifacts one job receives: the results and projections a
+// worker prepared when they match the resolved dependencies, otherwise decoded
+// from the facts. Runs outside the session lock.
+Result<std::vector<DependencyArtifact>>
+assemble_artifacts(const std::shared_ptr<const PreparedBuild>& prepared,
+                   std::vector<ResolvedDependency>& resolved) {
+    std::vector<DependencyArtifact> artifacts;
+    artifacts.reserve(resolved.size());
+    const bool use_prepared =
+        prepared != nullptr && prepared->dependencies.size() == resolved.size();
+    for (std::size_t index = 0; index < resolved.size(); ++index) {
+        ResolvedDependency& dependency = resolved[index];
+        if (use_prepared && prepared->dependencies[index].ref == dependency.ref) {
+            const PreparedDependency& ready = prepared->dependencies[index];
+            artifacts.push_back(DependencyArtifact{
+                dependency.ref, ready.result, std::move(dependency.outputs), ready.projection});
+            continue;
+        }
+        auto decoded = dependency.fact->result();
+        if (!decoded)
+            return Result<std::vector<DependencyArtifact>>::failure(decoded.error());
+        artifacts.push_back(DependencyArtifact{dependency.ref, std::move(decoded).value(),
+                                               std::move(dependency.outputs), nullptr});
+    }
+    return Result<std::vector<DependencyArtifact>>::success(std::move(artifacts));
+}
+
 // Family and selector are checked for every restored fact without
 // decoding its result: blocks are already CRC-covered and their
 // identity includes the producer id, so full result validation
@@ -1246,34 +1273,16 @@ void Session::schedule_jobs() {
         if (!dispatch.has_value())
             continue;
         Dispatch pending = std::move(dispatch).value();
-        std::vector<DependencyArtifact> artifacts;
-        std::optional<Error> dependency_error;
-        const bool use_prepared = pending.prepared != nullptr &&
-                                  pending.prepared->dependencies.size() == pending.resolved.size();
-        for (std::size_t index = 0; index < pending.resolved.size(); ++index) {
-            ResolvedDependency& dependency = pending.resolved[index];
-            if (use_prepared && pending.prepared->dependencies[index].ref == dependency.ref) {
-                const PreparedDependency& prepared = pending.prepared->dependencies[index];
-                artifacts.push_back(DependencyArtifact{dependency.ref, prepared.result,
-                                                       std::move(dependency.outputs),
-                                                       prepared.projection});
-                continue;
-            }
-            auto decoded = dependency.fact->result();
-            if (!decoded) {
-                dependency_error = decoded.error();
-                break;
-            }
-            artifacts.push_back(DependencyArtifact{dependency.ref, std::move(decoded).value(),
-                                                   std::move(dependency.outputs), nullptr});
-        }
+        auto artifacts = assemble_artifacts(pending.prepared, pending.resolved);
         pending.prepared.reset();
-        std::optional<Error> submit_error = dependency_error;
-        if (!submit_error) {
+        std::optional<Error> submit_error;
+        if (!artifacts) {
+            submit_error = artifacts.error();
+        } else {
             auto queued = executor_->submit(
-                pending.ref, pending.operation, pending.depends, source_, std::move(artifacts),
-                accounting_, completion_for(), pending.selector, producer_fingerprint_, version_id_,
-                pending.finalize, cancelled_);
+                pending.ref, pending.operation, pending.depends, source_,
+                std::move(artifacts).value(), accounting_, completion_for(), pending.selector,
+                producer_fingerprint_, version_id_, pending.finalize, cancelled_);
             if (!queued)
                 submit_error = queued.error();
         }

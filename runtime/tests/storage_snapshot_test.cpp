@@ -938,7 +938,6 @@ void extended_variant_round_trip_tests_a() {
 }
 
 void extended_variant_round_trip_tests_b() {
-    const std::string sha1_a(40, 'a');
     extended_variant_round_trip(
         producer::JobRef{"fixture.follower-catalog", ""}, {},
         producer::OperationResult{producer::FollowerInteractionsCatalogResult{}});
@@ -1036,7 +1035,6 @@ void extended_variant_round_trip_tests_b() {
 
 void extended_variant_round_trip_tests_c() {
     const std::string sha1_a(40, 'a');
-    const std::string sha1_b(40, 'b');
     {
         producer::MonFootprintAtlasResult result;
         result.path = "assets/generated/mon/footprints.g4im";

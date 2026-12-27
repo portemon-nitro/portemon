@@ -670,8 +670,6 @@ void mon_indexed_portrait_operation_tests() {
         to_bytes(container("NCLR", "PLTT", palette_payload))));
 }
 
-} // namespace
-
 // The walker producer stamps this hash into the manifest; the value for these
 // frames is the one the Lua `MonCache.iconAppearanceHash` computes.
 void icon_appearance_hash_tests() {
@@ -682,6 +680,8 @@ void icon_appearance_hash_tests() {
     frames[1].pixels.back() = 13;
     PORTEMON_CHECK(producer::operation_detail::icon_appearance_hash(frames) != "64ce4a3e:21");
 }
+
+} // namespace
 
 void producer_operation_mon_tests() {
     mon_catalog_operation_uses_closed_source_and_output_bindings();
