@@ -919,7 +919,9 @@ void dynamic_model_projection_preserves_gx_straddle_per_sbc_draw() {
     for (std::size_t draw = 0; draw < batches.value().size(); ++draw) {
         const auto& batch = batches.value()[draw];
         PORTEMON_CHECK(batch.draw_index == draw);
-        PORTEMON_CHECK(batch.segment_index == 0);
+        // The vertices before the restore form segment 0, which has no
+        // triangle and so no batch; the numbering still counts it.
+        PORTEMON_CHECK(batch.segment_index == 1);
         PORTEMON_CHECK(batch.restore_slot == 3);
         PORTEMON_CHECK(batch.geometry.indices == std::vector<std::uint32_t>({0, 1, 2}));
         PORTEMON_CHECK(batch.straddle_sources.size() == 2);
@@ -1549,16 +1551,51 @@ void gx_dynamic_display_list_carries_straddling_triangle_across_restore_boundary
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
-    PORTEMON_CHECK(decoded.value().size() == 1);
-    if (decoded.value().empty())
+    PORTEMON_CHECK(decoded.value().size() == 2);
+    if (decoded.value().size() != 2)
         return;
-    const auto& segment = decoded.value().front();
+    PORTEMON_CHECK(decoded.value().front().geometry.indices.empty());
+    const auto& segment = decoded.value().back();
     PORTEMON_CHECK(segment.restore_slot == 1);
     PORTEMON_CHECK(segment.geometry.vertices.size() == 3);
     PORTEMON_CHECK(segment.geometry.indices == std::vector<std::uint32_t>({0, 1, 2}));
     PORTEMON_CHECK(segment.straddle_sources.size() == 2);
     PORTEMON_CHECK(!segment.straddle_sources[0].has_value());
     PORTEMON_CHECK(!segment.straddle_sources[1].has_value());
+}
+
+void gx_dynamic_display_list_numbers_index_less_segments_and_carries_the_last_vertex_sources() {
+    // Triangle list: V0 is submitted under the draw matrix, V1..V3 under
+    // slot 1; V3 starts a second primitive that straddles the slot 2
+    // boundary, so its own source (slot 1) is the one the next segment
+    // records. The first segment holds one vertex and no triangle.
+    const std::array<GxCommand, 11> commands{{{0x40, {0}},
+                                              gx_vtx16(0, 0, 0),
+                                              {0x14, {1}},
+                                              gx_vtx16(1, 0, 0),
+                                              gx_vtx16(2, 0, 0),
+                                              gx_vtx16(3, 0, 0),
+                                              {0x14, {2}},
+                                              gx_vtx16(4, 0, 0),
+                                              gx_vtx16(5, 0, 0),
+                                              {0x41, {}},
+                                              {0x00, {}}}};
+    const auto decoded = nitro::gx::decode_dynamic_display_list(packed_gx(commands));
+    PORTEMON_CHECK(decoded);
+    if (!decoded || decoded.value().size() != 3)
+        return;
+    const auto& segments = decoded.value();
+    PORTEMON_CHECK(segments[0].restore_slot == std::nullopt);
+    PORTEMON_CHECK(segments[0].geometry.vertices.size() == 1);
+    PORTEMON_CHECK(segments[0].geometry.indices.empty());
+    PORTEMON_CHECK(segments[1].restore_slot == 1);
+    PORTEMON_CHECK(segments[1].straddle_sources.size() == 1);
+    PORTEMON_CHECK(!segments[1].straddle_sources[0].has_value());
+    PORTEMON_CHECK(segments[1].geometry.indices == std::vector<std::uint32_t>({0, 1, 2}));
+    PORTEMON_CHECK(segments[2].restore_slot == 2);
+    PORTEMON_CHECK(segments[2].straddle_sources.size() == 1);
+    PORTEMON_CHECK(segments[2].straddle_sources[0] == 1);
+    PORTEMON_CHECK(segments[2].geometry.indices == std::vector<std::uint32_t>({0, 1, 2}));
 }
 
 void gx_dynamic_display_list_carries_straddling_quad_across_restore_boundary() {
@@ -1574,10 +1611,11 @@ void gx_dynamic_display_list_carries_straddling_quad_across_restore_boundary() {
     PORTEMON_CHECK(decoded);
     if (!decoded)
         return;
-    PORTEMON_CHECK(decoded.value().size() == 1);
-    if (decoded.value().empty())
+    PORTEMON_CHECK(decoded.value().size() == 2);
+    if (decoded.value().size() != 2)
         return;
-    const auto& segment = decoded.value().front();
+    PORTEMON_CHECK(decoded.value().front().geometry.indices.empty());
+    const auto& segment = decoded.value().back();
     PORTEMON_CHECK(segment.restore_slot == 3);
     PORTEMON_CHECK(segment.geometry.vertices.size() == 4);
     PORTEMON_CHECK(segment.geometry.indices == std::vector<std::uint32_t>({0, 1, 2, 0, 2, 3}));
@@ -2482,6 +2520,7 @@ void nitro_g3d_tests() {
     gx_static_display_list_rejects_restore_and_explicit_matrix_mode();
     gx_dynamic_display_list_carries_straddling_triangle_across_restore_boundary();
     gx_dynamic_display_list_carries_straddling_quad_across_restore_boundary();
+    gx_dynamic_display_list_numbers_index_less_segments_and_carries_the_last_vertex_sources();
     gx_dynamic_display_list_replays_configured_quad_attributes_and_vertex_forms();
     gx_display_list_preserves_quad_and_strip_winding();
     gx_display_list_carries_texture_normal_and_color_state_to_vertices();

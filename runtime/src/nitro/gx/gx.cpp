@@ -482,21 +482,20 @@ struct DisplayListDecoder final {
         return std::nullopt;
     }
 
+    // A segment with vertices is published even when no primitive
+    // completed in it: segment numbers count every vertex-bearing
+    // segment, and consumers skip the ones without indices.
     void append_segment() {
-        if (!geometry_.indices.empty()) {
-            if (!geometry_.vertices.empty()) {
-                auto minimum = geometry_.vertices.front().position;
-                auto maximum = geometry_.vertices.front().position;
-                for (const Vertex& vertex : geometry_.vertices)
-                    for (std::size_t axis = 0; axis < 3; ++axis) {
-                        minimum[axis] = std::min(minimum[axis], vertex.position[axis]);
-                        maximum[axis] = std::max(maximum[axis], vertex.position[axis]);
-                    }
-                geometry_.bounds = {minimum[0], minimum[1], minimum[2],
-                                    maximum[0], maximum[1], maximum[2]};
-            } else {
-                geometry_.bounds = {0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
-            }
+        if (!geometry_.vertices.empty()) {
+            auto minimum = geometry_.vertices.front().position;
+            auto maximum = geometry_.vertices.front().position;
+            for (const Vertex& vertex : geometry_.vertices)
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    minimum[axis] = std::min(minimum[axis], vertex.position[axis]);
+                    maximum[axis] = std::max(maximum[axis], vertex.position[axis]);
+                }
+            geometry_.bounds = {minimum[0], minimum[1], minimum[2],
+                                maximum[0], maximum[1], maximum[2]};
             segments_.push_back(DynamicSegment{current_restore_, std::move(geometry_),
                                                std::move(current_straddles_)});
         }
@@ -536,7 +535,8 @@ struct DisplayListDecoder final {
             current_straddles_ = std::move(sources);
             run_parity_ += run_.size() - carried;
             run_.resize(carried);
-            run_sources_.resize(carried);
+            run_sources_.erase(run_sources_.begin(),
+                               run_sources_.end() - static_cast<std::ptrdiff_t>(carried));
             for (std::size_t index = 0; index < carried; ++index)
                 run_[index] = static_cast<std::uint32_t>(index);
         } else {

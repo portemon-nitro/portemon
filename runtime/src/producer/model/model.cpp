@@ -636,6 +636,8 @@ compile_dynamic_draw_batches(std::span<const std::byte> model_bytes) {
         for (std::size_t segment_index = 0; segment_index < segments.value().size();
              ++segment_index) {
             auto& segment = segments.value()[segment_index];
+            if (segment.geometry.indices.empty())
+                continue;
             batches.push_back(DynamicDrawBatch{
                 static_cast<std::uint32_t>(draw_index), static_cast<std::uint32_t>(segment_index),
                 static_cast<std::uint8_t>(draw.shape_index), draw.node_index, draw.material_index,
