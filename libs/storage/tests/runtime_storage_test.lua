@@ -4,6 +4,7 @@ local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
+local NativeJobs = require("tests.support.NativeJobs")
 local ResidentCache = require("libs.storage.src.ResidentCache")
 local Schema = require("libs.script.src.Schema")
 
@@ -127,19 +128,6 @@ local function job(family)
   return { family = family, selector = {}, depends = {} }
 end
 
-local function awaitReady(session, ticket)
-  local deadline = love.timer.getTime() + 15
-  while true do
-    local observation = session:observe(ticket)
-    if observation.state ~= "pending" then
-      Assert.equal(observation.state, "ready", "synthetic emission must finish successfully")
-      return observation
-    end
-    Assert.isTrue(love.timer.getTime() < deadline, "native emission must finish within the bounded test window")
-    love.timer.sleep(0.001)
-  end
-end
-
 local function awaitActive(session)
   local deadline = love.timer.getTime() + 15
   while true do
@@ -233,11 +221,10 @@ local function produce(runtime, bytes, expected, expectedBytes)
   local producer = runtime.newProducer()
   local selected = producer:select(profile(runtime, luaDigest, bytes, literal(expected)), nil, "interactive")
   awaitActive(selected)
-  local ticket = selected:request({
+  NativeJobs.run(selected, {
     roots = { ref("fixture.bytes"), ref("fixture.record") },
     jobs = { job("fixture.bytes"), job("fixture.record") },
-  }, "required")
-  awaitReady(selected, ticket)
+  })
 
   local nativeStore = selected:store()
   local resident = ResidentCache.fromNative(nativeStore)
@@ -282,11 +269,10 @@ local function produce(runtime, bytes, expected, expectedBytes)
   local identity = selected:status().identity
   local reused = producer:select(profile(runtime, luaDigest, bytesRef.body, literal(expected)), nil, "interactive")
   awaitActive(reused)
-  local reusedTicket = reused:request({
+  NativeJobs.run(reused, {
     roots = { ref("fixture.bytes"), ref("fixture.record") },
     jobs = { job("fixture.bytes"), job("fixture.record") },
-  }, "required")
-  awaitReady(reused, reusedTicket)
+  })
   local reusedCache = CacheFs.fromStore(ResidentCache.fromNative(reused:store()))
   local reusedBytes = assert(reusedCache:resolveAsset("data/generated/runtime-storage/bytes.bin"))
   Assert.isTrue(
@@ -371,11 +357,10 @@ function T.lookup_returns_detached_committed_facts()
   Assert.equal(absent.state, "absent", "lookup reports missing jobs as absent")
   Assert.isTrue(absent.fact == nil, "absent jobs expose no fact")
 
-  local ticket = selected:request({
+  NativeJobs.run(selected, {
     roots = { bytesRef, ref("fixture.record") },
     jobs = { job("fixture.bytes"), job("fixture.record") },
-  }, "required")
-  awaitReady(selected, ticket)
+  })
 
   local lookup = selected:lookup(bytesRef)
   Assert.equal(lookup.state, "ready", "committed jobs are immediately queryable")
@@ -402,11 +387,10 @@ function T.retirement_returns_a_queryable_physical_barrier()
   )
   awaitActive(selected)
 
-  local ticket = selected:request({
+  NativeJobs.run(selected, {
     roots = { ref("fixture.bytes") },
     jobs = { job("fixture.bytes") },
-  }, "required")
-  awaitReady(selected, ticket)
+  })
 
   local barrier = selected:retire()
   Assert.isTrue(type(barrier) == "userdata", "retirement returns an opaque physical barrier")
@@ -506,8 +490,7 @@ function T.complete_and_partial_snapshots_rehydrate_without_a_source()
   local producer = runtime.newProducer()
   local session = producer:select(completeProfile, nil, "interactive")
   awaitActive(session)
-  local ticket = session:request({ roots = roots, jobs = { job("fixture.bytes"), job("fixture.record") } }, "required")
-  awaitReady(session, ticket)
+  NativeJobs.run(session, { roots = roots, jobs = { job("fixture.bytes"), job("fixture.record") } })
   -- A same-profile snapshot from an earlier run restores already sealed;
   -- resealing conflicts natively, so seal only a not-yet-sealed session.
   if session:status().scopes.sealed ~= true then
@@ -549,7 +532,7 @@ function T.complete_and_partial_snapshots_rehydrate_without_a_source()
     omit = { ref("fixture.bytes") },
   })
   awaitActive(omitted)
-  Assert.equal(omitted:lookup(ref("fixture.bytes")).state, "absent", "restore omission prunes the selected fact")
+  Assert.equal(omitted:lookup(ref("fixture.bytes")).state, "absent", "restore omission removes the selected fact")
   Assert.equal(omitted:lookup(ref("fixture.record")).state, "ready", "unrelated restored facts remain available")
   omittedProducer:shutdown()
 
@@ -560,9 +543,7 @@ function T.complete_and_partial_snapshots_rehydrate_without_a_source()
   awaitActive(partial)
   local bytesRoot = ref("fixture.bytes")
   -- The record job is declared (a sealed scope root must be) but never demanded.
-  local bytesTicket =
-    partial:request({ roots = { bytesRoot }, jobs = { job("fixture.bytes"), job("fixture.record") } }, "required")
-  awaitReady(partial, bytesTicket)
+  NativeJobs.run(partial, { roots = { bytesRoot }, jobs = { job("fixture.bytes"), job("fixture.record") } })
   if partial:status().scopes.sealed ~= true then
     partial:sealScopes({ milestones = {}, complete = roots })
   end
@@ -604,11 +585,10 @@ function T.stored_bodies_materialize_through_native_ownership()
     "interactive"
   )
   awaitActive(selected)
-  local ticket = selected:request({
+  NativeJobs.run(selected, {
     roots = { ref("fixture.bytes") },
     jobs = { job("fixture.bytes") },
-  }, "required")
-  awaitReady(selected, ticket)
+  })
   local store = assert(selected:store(), "a committed session exposes its store")
   local stored = assert(store:resolveAsset("data/generated/runtime-storage/materialize/small.bin"))
   Assert.equal(stored.method, 0, "the small payload is stored uncompressed")
@@ -635,11 +615,10 @@ function T.stored_bodies_materialize_through_native_ownership()
     "interactive"
   )
   awaitActive(large)
-  local largeTicket = large:request({
+  NativeJobs.run(large, {
     roots = { ref("fixture.bytes") },
     jobs = { job("fixture.bytes") },
-  }, "required")
-  awaitReady(large, largeTicket)
+  })
   local largeStore = assert(large:store(), "a committed session exposes its store")
   local packed = assert(largeStore:resolveAsset("data/generated/runtime-storage/materialize/large.bin"))
   Assert.equal(packed.method, 8, "the large payload is stored compressed")
@@ -696,11 +675,10 @@ function T.native_facade_delegates_without_a_resident_mirror()
   Assert.deepEqual(resident:paths(""), {}, "an empty native store lists no paths through the facade")
   Assert.isNil(resident:resolveAsset(bytesPath), "an uncommitted path does not resolve through the facade")
 
-  local ticket = selected:request({
+  NativeJobs.run(selected, {
     roots = { ref("fixture.bytes"), ref("fixture.record") },
     jobs = { job("fixture.bytes"), job("fixture.record") },
-  }, "required")
-  awaitReady(selected, ticket)
+  })
 
   Assert.deepEqual(
     resident:paths(""),

@@ -297,7 +297,7 @@ local function buildActorsFinalize(leaves)
   table.sort(references)
   return {
     records = {
-      { role = "index", kind = "lua", value = leaves.leaf(LEAF_NAME, { "index" }) },
+      { role = "index", value = leaves.leaf(LEAF_NAME, { "index" }) },
     },
     references = references,
   }

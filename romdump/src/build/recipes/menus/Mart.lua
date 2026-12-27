@@ -721,8 +721,8 @@ local function buildMartFinalize(results)
   local catalog = martCatalog(results)
   return {
     records = {
-      { role = "catalog", kind = "lua", value = catalog },
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "catalog", value = catalog },
+      { role = "manifest", value = manifest },
     },
     references = MartCache.referencedPaths(manifest),
   }

@@ -111,7 +111,7 @@ local function buildFollowerInteractionsFinalize(leaves)
   table.sort(references)
   return {
     records = {
-      { role = "catalog", kind = "lua", value = leaves.leaf(LEAF_NAME, { "catalog" }) },
+      { role = "catalog", value = leaves.leaf(LEAF_NAME, { "catalog" }) },
     },
     references = references,
   }

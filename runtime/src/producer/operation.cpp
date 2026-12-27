@@ -1412,15 +1412,6 @@ struct OperationExecutor final {
         if (finalize_ == nullptr)
             return Result<PreparedArtifact>::failure(
                 invalid("emit.bundle requires a finalized job definition"));
-        const auto valid_bytes_record = [](const BundleRecord& record) {
-            if (record.bytes == nullptr || record.bytes->size() > 4096U)
-                return false;
-            return std::all_of(record.bytes->bytes().begin(), record.bytes->bytes().end(),
-                               [](std::byte value) {
-                                   const auto character = static_cast<unsigned char>(value);
-                                   return character >= 0x20U && character <= 0x7eU;
-                               });
-        };
         std::map<std::string, std::string> path_by_role;
         for (const BundleOutput& output : bundle_config.outputs) {
             if (output.id_binding) {
@@ -1436,8 +1427,7 @@ struct OperationExecutor final {
         }
         std::set<std::string> seen_roles;
         for (const BundleRecord& record : finalize_->records) {
-            if (!path_by_role.contains(record.role) || !seen_roles.insert(record.role).second ||
-                (record.bytes_kind && !valid_bytes_record(record)))
+            if (!path_by_role.contains(record.role) || !seen_roles.insert(record.role).second)
                 return Result<PreparedArtifact>::failure(
                     invalid("emit.bundle records do not match the frozen output roles"));
         }
@@ -1448,22 +1438,16 @@ struct OperationExecutor final {
         outputs.reserve(finalize_->records.size());
         LeafResolver leaves(dependency_artifacts_);
         for (const BundleRecord& record : finalize_->records) {
-            storage::ImmutableBuffer logical;
-            if (record.bytes_kind) {
-                logical = record.bytes;
-            } else {
-                auto resolved = leaves.resolve(record.literal);
-                if (!resolved)
-                    return Result<PreparedArtifact>::failure(resolved.error());
-                auto encoded = codec::encode_lua_data(resolved.value());
-                if (!encoded)
-                    return Result<PreparedArtifact>::failure(encoded.error());
-                auto generated = make_buffer(encoded.value(), accounting_);
-                if (!generated)
-                    return Result<PreparedArtifact>::failure(generated.error());
-                logical = std::move(generated).value();
-            }
-            auto blob = storage::StoredBlob::pack(std::move(logical), accounting_);
+            auto resolved = leaves.resolve(record.literal);
+            if (!resolved)
+                return Result<PreparedArtifact>::failure(resolved.error());
+            auto encoded = codec::encode_lua_data(resolved.value());
+            if (!encoded)
+                return Result<PreparedArtifact>::failure(encoded.error());
+            auto logical = make_buffer(encoded.value(), accounting_);
+            if (!logical)
+                return Result<PreparedArtifact>::failure(logical.error());
+            auto blob = storage::StoredBlob::pack(std::move(logical).value(), accounting_);
             if (!blob)
                 return Result<PreparedArtifact>::failure(blob.error());
             outputs.push_back({path_by_role.at(record.role), std::move(blob).value()});

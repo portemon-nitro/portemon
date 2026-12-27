@@ -724,7 +724,7 @@ function T.oversized_record_values_are_converted_to_literals_in_pieces()
   end
   PlanFinalizers.builders["spawns"] = function()
     return {
-      records = { { role = "index", kind = "lua", value = big }, { role = "scalar", kind = "lua", value = 1 } },
+      records = { { role = "index", value = big }, { role = "scalar", value = 1 } },
       references = {},
     }
   end

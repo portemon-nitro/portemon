@@ -2041,7 +2041,7 @@ local function buildPokedexFinalize(results, versionId)
 
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = PokedexCache.referencedPaths(manifest),
   }

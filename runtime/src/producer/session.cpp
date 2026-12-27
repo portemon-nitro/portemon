@@ -10,7 +10,6 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
-#include <map>
 #include <new>
 #include <set>
 #include <string_view>
@@ -149,17 +148,6 @@ Result<std::monostate> validate_bundle_finalize(const EmitBundle& bundle, const 
     for (const BundleRecord& record : finalize.records) {
         if (!record_roles.insert(record.role).second)
             return invalid("finalize records contain a duplicate role");
-        if (record.bytes_kind) {
-            if (record.bytes == nullptr)
-                return invalid("finalize bytes record is outside the marker bounds");
-            const auto& bytes = record.bytes;
-            if (bytes->size() > 4096U ||
-                !std::all_of(bytes->bytes().begin(), bytes->bytes().end(), [](std::byte value) {
-                    const auto character = static_cast<unsigned char>(value);
-                    return character >= 0x20U && character <= 0x7eU;
-                }))
-                return invalid("finalize bytes record is outside the marker bounds");
-        }
     }
     if (record_roles != roles)
         return invalid("finalize records do not cover the frozen output roles");
@@ -779,10 +767,6 @@ std::optional<Error> Session::unusable_locked() const {
     return std::nullopt;
 }
 
-bool Session::known_job(const JobRef& ref) const {
-    return scheduler_.graph().find(ref).has_value() || store_.lookup(ref) != nullptr;
-}
-
 std::vector<JobRef> Session::depends_of_locked(NodeId node) const {
     const JobGraph& graph = scheduler_.graph();
     std::vector<JobRef> refs;
@@ -791,23 +775,6 @@ std::vector<JobRef> Session::depends_of_locked(NodeId node) const {
         refs.push_back(graph.ref(dependency));
     std::sort(refs.begin(), refs.end());
     return refs;
-}
-
-NodeId Session::declare_committed_locked(const JobRef& ref) {
-    if (const auto found = scheduler_.graph().find(ref))
-        return *found;
-    const auto* fact = store_.lookup(ref);
-    assert(fact != nullptr);
-    std::vector<NodeId> depends;
-    depends.reserve(fact->depends.size());
-    for (const JobRef& dependency : fact->depends)
-        depends.push_back(declare_committed_locked(dependency));
-    std::sort(depends.begin(), depends.end());
-    const std::size_t position = family_index_.position_of(ref.family);
-    const Family& family = families_[position];
-    return scheduler_.declare(ref, static_cast<std::uint32_t>(position), family.size,
-                              std::holds_alternative<EmitBundle>(family.operation), depends, true,
-                              false);
 }
 
 Result<std::monostate> Session::declare(std::vector<DeclaredJob> jobs) {
@@ -895,7 +862,7 @@ Result<std::monostate> Session::declare(std::vector<DeclaredJob> jobs) {
     }
     for (Planned& job : planned)
         scheduler_.declare(std::move(job.ref), job.family, job.size, job.finalizer, job.depends,
-                           job.committed, false);
+                           job.committed);
     return Result<std::monostate>::success();
 }
 
@@ -916,7 +883,7 @@ Result<std::monostate> Session::demand(const std::vector<JobRef>& roots, Urgency
                     Error{ErrorCode::invalid_input, "demand root is not declared"});
             nodes.push_back(*node);
         }
-        scheduler_.demand(nodes, urgency, true);
+        scheduler_.demand(nodes, urgency);
     }
     kick();
     return Result<std::monostate>::success();
@@ -1034,7 +1001,6 @@ Result<std::monostate> Session::fail_build(const JobRef& ref, std::string messag
         scheduler_.fail_build(*node, Error{ErrorCode::terminal, std::move(message)});
         update_scope_status();
     }
-    update_ticket_states();
     kick();
     return Result<std::monostate>::success();
 }
@@ -1052,227 +1018,6 @@ Result<std::vector<JobFailure>> Session::failures() const {
         failures.push_back(std::move(failure));
     }
     return Result<std::vector<JobFailure>>::success(std::move(failures));
-}
-
-Result<std::map<JobRef, JobDefinition>>
-Session::collect_request_definitions(const RequestPlan& plan) {
-    std::map<JobRef, JobDefinition> definitions;
-    for (const JobDefinition& definition : plan.jobs) {
-        const auto [found, inserted] = definitions.emplace(definition.ref, definition);
-        if (!inserted && found->second.depends != definition.depends)
-            return Result<std::map<JobRef, JobDefinition>>::failure(
-                Error{ErrorCode::conflict, "request definitions conflict"});
-        const auto existing = scheduler_.graph().find(definition.ref);
-        const auto* fact = store_.lookup(definition.ref);
-        if ((existing && depends_of_locked(*existing) != definition.depends) ||
-            (fact != nullptr && fact->depends != definition.depends))
-            return Result<std::map<JobRef, JobDefinition>>::failure(
-                Error{ErrorCode::conflict, "request definition conflicts with existing job"});
-    }
-    return Result<std::map<JobRef, JobDefinition>>::success(std::move(definitions));
-}
-
-Result<std::monostate>
-Session::validate_request_definitions(const RequestPlan& plan,
-                                      const std::map<JobRef, JobDefinition>& definitions) const {
-    const JobGraph& graph = scheduler_.graph();
-    for (const JobRef& root : plan.roots) {
-        if (!definitions.contains(root) && !known_job(root))
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::invalid_input, "request root has no definition"});
-    }
-    for (const auto& [_, definition] : definitions) {
-        for (const JobRef& dependency : definition.depends) {
-            if (!definitions.contains(dependency) && !known_job(dependency))
-                return Result<std::monostate>::failure(
-                    Error{ErrorCode::invalid_input, "request dependency has no definition"});
-        }
-        const Family* family = find_family(definition.ref.family);
-        if (family == nullptr)
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::invalid_input, "request references an unknown family"});
-        auto selector_input = decode_selector(definition.ref.selector);
-        if (!selector_input)
-            return Result<std::monostate>::failure(selector_input.error());
-        auto selector = validate_selector(family->operation, selector_input.value());
-        if (!selector)
-            return Result<std::monostate>::failure(selector.error());
-        // The first definition of a job wins: one that is already registered
-        // or committed keeps it, and a repeated finalize payload is ignored.
-        const bool known = known_job(definition.ref);
-        const bool is_bundle = std::holds_alternative<EmitBundle>(family->operation);
-        if (definition.finalize.has_value() && !is_bundle)
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::invalid_input, "finalize is required only for emit.bundle"});
-        if (!known && is_bundle && !definition.finalize.has_value())
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::invalid_input, "finalize is required only for emit.bundle"});
-        if (is_bundle && !known) {
-            auto bundle_valid =
-                validate_bundle_finalize(std::get<EmitBundle>(family->operation), definition.ref,
-                                         definition.depends, *definition.finalize, store_);
-            if (!bundle_valid)
-                return Result<std::monostate>::failure(bundle_valid.error());
-        }
-        std::vector<AssetRef> asset_refs;
-        collect_asset_refs(family->operation, asset_refs);
-        auto asset_refs_valid = validate_asset_refs(asset_refs, definition.depends);
-        if (!asset_refs_valid)
-            return Result<std::monostate>::failure(asset_refs_valid.error());
-        if (graph_known_ && !graph.find(definition.ref))
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::conflict, "the job graph is sealed"});
-    }
-    if (graph_known_) {
-        const auto sealed_out = [&](const JobRef& ref) { return !graph.find(ref); };
-        if (std::any_of(plan.roots.begin(), plan.roots.end(), sealed_out))
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::conflict, "the job graph is sealed"});
-        for (const auto& [_, definition] : definitions) {
-            if (std::any_of(definition.depends.begin(), definition.depends.end(), sealed_out))
-                return Result<std::monostate>::failure(
-                    Error{ErrorCode::conflict, "the job graph is sealed"});
-        }
-    }
-    return Result<std::monostate>::success();
-}
-
-Result<std::vector<JobRef>>
-Session::resolve_request_order(const std::map<JobRef, JobDefinition>& definitions) const {
-    // Kahn resolution with an in-request reverse index: each
-    // definition is visited once per dependency edge instead of
-    // once per repeated scan-and-find pass over the whole plan.
-    std::map<JobRef, std::size_t> unresolved_deps;
-    std::map<JobRef, std::vector<JobRef>> request_dependents;
-    std::vector<JobRef> resolved;
-    resolved.reserve(definitions.size());
-    for (const auto& [ref, definition] : definitions) {
-        std::size_t pending = 0;
-        for (const JobRef& dependency : definition.depends) {
-            if (definitions.contains(dependency) && !scheduler_.graph().find(dependency)) {
-                ++pending;
-                request_dependents[dependency].push_back(ref);
-            }
-        }
-        unresolved_deps.emplace(ref, pending);
-        if (pending == 0)
-            resolved.push_back(ref);
-    }
-    for (std::size_t index = 0; index < resolved.size(); ++index) {
-        const auto dependents = request_dependents.find(resolved[index]);
-        if (dependents == request_dependents.end())
-            continue;
-        for (const JobRef& dependent : dependents->second) {
-            if (--unresolved_deps[dependent] == 0)
-                resolved.push_back(dependent);
-        }
-    }
-    if (resolved.size() < definitions.size())
-        return Result<std::vector<JobRef>>::failure(
-            Error{ErrorCode::invalid_input, "request dependency graph contains a cycle"});
-    return Result<std::vector<JobRef>>::success(std::move(resolved));
-}
-
-std::optional<Observation> Session::evaluate_roots(const std::vector<NodeId>& roots) const {
-    for (const NodeId root : roots) {
-        if (scheduler_.state(root) == NodeState::failed)
-            return Observation{"failed", scheduler_.error(root)};
-    }
-    if (terminal_error_)
-        return Observation{"failed", terminal_error_};
-    const bool ready = std::all_of(roots.begin(), roots.end(), [this](NodeId root) {
-        return scheduler_.state(root) == NodeState::committed;
-    });
-    if (ready)
-        return Observation{"ready", std::nullopt};
-    return std::nullopt;
-}
-
-Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
-    // The whole admission (validation + publish) runs under mutex_:
-    // it reads the graph and store throughout, and completions must
-    // not interleave with a half-published request.
-    std::unique_lock lock(mutex_);
-    if (auto unusable = unusable_locked())
-        return Result<Ticket>::failure(std::move(*unusable));
-    if (executor_ == nullptr)
-        return Result<Ticket>::failure(Error{ErrorCode::terminal, "session has no job executor"});
-    if (plan.roots.empty())
-        return Result<Ticket>::failure(Error{ErrorCode::invalid_input, "request has no roots"});
-    // Dependencies are a set: canonicalize once at admission so live facts,
-    // snapshot serialization, and restored-fact definition equality all
-    // share the sorted-unique order the snapshot reader requires.
-    for (JobDefinition& definition : plan.jobs) {
-        std::sort(definition.depends.begin(), definition.depends.end());
-        definition.depends.erase(std::unique(definition.depends.begin(), definition.depends.end()),
-                                 definition.depends.end());
-    }
-    if (next_ticket_ == 0)
-        return Result<Ticket>::failure(Error{ErrorCode::overflow, "ticket identity overflow"});
-    std::sort(plan.roots.begin(), plan.roots.end());
-    plan.roots.erase(std::unique(plan.roots.begin(), plan.roots.end()), plan.roots.end());
-
-    auto collected = collect_request_definitions(plan);
-    if (!collected)
-        return Result<Ticket>::failure(collected.error());
-    const std::map<JobRef, JobDefinition> definitions = std::move(collected).value();
-    auto validated = validate_request_definitions(plan, definitions);
-    if (!validated)
-        return Result<Ticket>::failure(validated.error());
-    auto ordered = resolve_request_order(definitions);
-    if (!ordered)
-        return Result<Ticket>::failure(ordered.error());
-
-    // Roots and dependencies that only exist as committed results become
-    // nodes first, then each new definition in dependency order.
-    const JobGraph& graph = scheduler_.graph();
-    const auto declare_known = [&](const JobRef& ref) {
-        if (!definitions.contains(ref) && !graph.find(ref))
-            declare_committed_locked(ref);
-    };
-    for (const JobRef& root : plan.roots)
-        declare_known(root);
-    for (const auto& [_, definition] : definitions) {
-        for (const JobRef& dependency : definition.depends)
-            declare_known(dependency);
-    }
-    for (const JobRef& ref : ordered.value()) {
-        if (graph.find(ref))
-            continue;
-        const JobDefinition& definition = definitions.at(ref);
-        std::vector<NodeId> depends;
-        depends.reserve(definition.depends.size());
-        for (const JobRef& dependency : definition.depends)
-            depends.push_back(graph.at(dependency));
-        std::sort(depends.begin(), depends.end());
-        const std::size_t position = family_index_.position_of(ref.family);
-        const Family& family = families_[position];
-        const bool committed = store_.lookup(ref) != nullptr;
-        const bool payload = definition.finalize.has_value() && !committed;
-        const NodeId node = scheduler_.declare(
-            ref, static_cast<std::uint32_t>(position), family.size,
-            std::holds_alternative<EmitBundle>(family.operation), depends, committed, payload);
-        if (payload)
-            payloads_.emplace(node, *definition.finalize);
-    }
-    std::vector<NodeId> roots;
-    roots.reserve(plan.roots.size());
-    for (const JobRef& root : plan.roots)
-        roots.push_back(graph.at(root));
-    scheduler_.demand(roots, urgency, false);
-    update_scope_status();
-
-    const std::uint64_t id = next_ticket_++;
-    auto observation = evaluate_roots(roots);
-    auto record =
-        std::make_shared<Observation>(observation.value_or(Observation{"pending", std::nullopt}));
-    if (!observation) {
-        ticket_roots_.emplace(id, std::move(roots));
-        pending_observations_.emplace(id, record);
-    }
-    lock.unlock();
-    kick();
-    return Result<Ticket>::success(Ticket{id, barrier_owner_, std::move(record)});
 }
 
 void Session::kick() {
@@ -1377,10 +1122,8 @@ void Session::schedule_jobs() {
             if (admission_error)
                 update_scope_status();
         }
-        if (admission_error) {
-            update_ticket_states();
+        if (admission_error)
             continue;
-        }
         if (!dispatch.has_value())
             continue;
         Dispatch pending = std::move(dispatch).value();
@@ -1405,16 +1148,13 @@ void Session::schedule_jobs() {
                 submit_error = queued.error();
         }
         if (submit_error) {
-            {
-                std::lock_guard lock(mutex_);
-                if (active_job_tasks_ != 0)
-                    --active_job_tasks_;
-                fail_node(pending.node, &*submit_error, ErrorCode::terminal, {});
-                terminal_error_ = *submit_error;
-                scheduler_.fail_pending(*submit_error);
-                update_scope_status();
-            }
-            update_ticket_states();
+            std::lock_guard lock(mutex_);
+            if (active_job_tasks_ != 0)
+                --active_job_tasks_;
+            fail_node(pending.node, &*submit_error, ErrorCode::terminal, {});
+            terminal_error_ = *submit_error;
+            scheduler_.fail_pending(*submit_error);
+            update_scope_status();
         }
     }
 }
@@ -1440,8 +1180,6 @@ void Session::complete_job(const JobRef& job, Result<PreparedArtifact> result) {
     if (retired_) {
         fail_node(node, nullptr, ErrorCode::cancelled,
                   "production result belongs to a retired session");
-        lock.unlock();
-        update_ticket_states();
         return;
     }
     if (!result) {
@@ -1459,8 +1197,6 @@ void Session::complete_job(const JobRef& job, Result<PreparedArtifact> result) {
         if (retired_) {
             fail_node(node, nullptr, ErrorCode::cancelled,
                       "production result belongs to a retired session");
-            lock.unlock();
-            update_ticket_states();
             return;
         }
         if (!prepared) {
@@ -1468,8 +1204,6 @@ void Session::complete_job(const JobRef& job, Result<PreparedArtifact> result) {
         } else if (!store_.publish_commit(std::move(prepared).value())) {
             fail_node(node, nullptr, ErrorCode::conflict,
                       "store changed while artifact was prepared");
-            lock.unlock();
-            update_ticket_states();
             return;
         } else {
             // The committed outputs replace the finalize payload.
@@ -1496,49 +1230,12 @@ void Session::complete_job(const JobRef& job, Result<PreparedArtifact> result) {
     }
     update_scope_status();
     lock.unlock();
-    update_ticket_states();
     schedule_jobs();
 }
 
 void Session::fail_node(NodeId node, const Error* source, ErrorCode code,
                         std::string_view context) noexcept {
     scheduler_.failed(node, source != nullptr ? *source : Error{code, std::string(context)});
-}
-
-void Session::update_ticket_states() noexcept {
-    struct Decision final {
-        std::uint64_t id = 0;
-        Observation observation;
-    };
-    std::vector<Decision> decisions;
-    std::vector<std::uint64_t> settled;
-    std::lock_guard lock(mutex_);
-    for (const auto& [id, roots] : ticket_roots_) {
-        const auto pending = pending_observations_.find(id);
-        std::shared_ptr<Observation> record =
-            pending == pending_observations_.end() ? nullptr : pending->second.lock();
-        if (record == nullptr) {
-            settled.push_back(id);
-            continue;
-        }
-        if (auto observation = evaluate_roots(roots)) {
-            decisions.push_back(Decision{id, std::move(*observation)});
-            settled.push_back(id);
-        }
-    }
-    for (Decision& decision : decisions) {
-        const auto pending = pending_observations_.find(decision.id);
-        if (pending == pending_observations_.end())
-            continue;
-        auto record = pending->second.lock();
-        if (record == nullptr || record->state != "pending")
-            continue;
-        *record = std::move(decision.observation);
-    }
-    for (const std::uint64_t id : settled) {
-        ticket_roots_.erase(id);
-        pending_observations_.erase(id);
-    }
 }
 
 void Session::update_scope_status() noexcept {
@@ -1560,18 +1257,6 @@ void Session::update_scope_status() noexcept {
     for (std::size_t index = 0; index < scope_status_.milestones.size(); ++index)
         scope_status_.milestones[index].state = state_of(index);
     scope_status_.complete = state_of(scope_status_.milestones.size());
-}
-
-Observation Session::observe(const Ticket& ticket) const {
-    // Tickets are bound to their issuing session: a foreign ticket
-    // with a coincidentally equal counter never observes this
-    // session's unrelated job. The observation itself rides on the
-    // ticket record, so a held ticket remains observable after the
-    // session has retired its pending interest at settlement.
-    if (!ticket.belongs_to(barrier_owner_) || ticket.record() == nullptr)
-        return Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"}};
-    std::lock_guard lock(mutex_);
-    return *ticket.record();
 }
 
 Result<LookupResult> Session::lookup(const JobRef& ref) const {
@@ -1607,13 +1292,6 @@ Result<LookupResult> Session::lookup(const JobRef& ref) const {
         result.metadata = std::move(decoded).value();
     }
     return Result<LookupResult>::success(std::move(result));
-}
-
-bool Session::committed(const JobRef& ref) const {
-    std::lock_guard lock(mutex_);
-    if (hydration_pending_ || retired_)
-        return false;
-    return store_.lookup(ref) != nullptr;
 }
 
 std::shared_ptr<storage::StoreHandle> Session::store() const {
@@ -1924,17 +1602,6 @@ Result<Barrier> Session::retire() {
         source = std::move(source_);
         pending_source = std::move(pending_offered_source_);
         snapshot_permit_.revoke();
-        // Pending records still held by ticket handles settle as
-        // cancelled in place; settled records are untouched. The
-        // session then drops its weak pending references entirely.
-        for (auto& [_, pending] : pending_observations_) {
-            if (auto record = pending.lock(); record != nullptr && record->state == "pending") {
-                record->state = "cancelled";
-                record->error = Error{ErrorCode::cancelled, "session is retired"};
-            }
-        }
-        pending_observations_.clear();
-        ticket_roots_.clear();
         // Planning data is dead at retirement: nothing is admitted any
         // more, and jobs still running settle through complete_job.
         payloads_.clear();

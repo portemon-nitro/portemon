@@ -383,50 +383,24 @@ Result<BundleFinalize> decode_finalize(const InputValue& value) {
         return Result<BundleFinalize>::failure(records.error());
     BundleFinalize finalize;
     for (const InputValue* record_value : records.value()) {
-        if (!request_exact_fields(*record_value, {"role", "kind", "value"}))
+        if (!request_exact_fields(*record_value, {"role", "value"}))
             return Result<BundleFinalize>::failure(
                 Error{ErrorCode::invalid_input, "finalize record fields are invalid"});
         const auto* role = request_field(*record_value, "role");
-        const auto* kind = request_field(*record_value, "kind");
         const auto* payload = request_field(*record_value, "value");
-        if (role == nullptr || kind == nullptr || payload == nullptr || !role->is_string() ||
-            role->as_string().empty() || !kind->is_string())
+        if (role == nullptr || payload == nullptr || !role->is_string() ||
+            role->as_string().empty())
             return Result<BundleFinalize>::failure(
                 Error{ErrorCode::invalid_input, "finalize record fields are invalid"});
         BundleRecord record;
         record.role = role->as_string();
-        if (kind->as_string() == "lua") {
-            if (payload->is_literal()) {
-                record.literal = payload->as_literal();
-            } else {
-                auto literal = decode_plain_literal(*payload);
-                if (!literal)
-                    return Result<BundleFinalize>::failure(literal.error());
-                record.literal = std::move(literal).value();
-            }
-        } else if (kind->as_string() == "bytes") {
-            record.bytes_kind = true;
-            if (payload->is_bytes()) {
-                record.bytes = payload->as_bytes();
-            } else if (payload->is_string()) {
-                const std::string& text = payload->as_string();
-                auto builder = storage::BufferBuilder::create(text.size());
-                if (!builder)
-                    return Result<BundleFinalize>::failure(builder.error());
-                auto appended = builder.value().append(std::as_bytes(std::span(text)));
-                if (!appended)
-                    return Result<BundleFinalize>::failure(appended.error());
-                auto sealed = std::move(builder).value().seal();
-                if (!sealed)
-                    return Result<BundleFinalize>::failure(sealed.error());
-                record.bytes = std::move(sealed).value();
-            } else {
-                return Result<BundleFinalize>::failure(
-                    Error{ErrorCode::invalid_input, "finalize bytes record is invalid"});
-            }
+        if (payload->is_literal()) {
+            record.literal = payload->as_literal();
         } else {
-            return Result<BundleFinalize>::failure(
-                Error{ErrorCode::invalid_input, "finalize record kind is invalid"});
+            auto literal = decode_plain_literal(*payload);
+            if (!literal)
+                return Result<BundleFinalize>::failure(literal.error());
+            record.literal = std::move(literal).value();
         }
         finalize.records.push_back(std::move(record));
     }
@@ -440,59 +414,6 @@ Result<BundleFinalize> decode_finalize(const InputValue& value) {
         finalize.references.push_back(reference_value->as_string());
     }
     return Result<BundleFinalize>::success(std::move(finalize));
-}
-
-Result<RequestPlan> decode_request_plan(const InputValue& value) {
-    if (!request_exact_fields(value, {"roots", "jobs"}))
-        return Result<RequestPlan>::failure(
-            Error{ErrorCode::invalid_input, "request plan has unknown or missing fields"});
-    const auto* roots = request_field(value, "roots");
-    const auto* jobs = request_field(value, "jobs");
-    if (roots == nullptr || jobs == nullptr || !jobs->is_table())
-        return Result<RequestPlan>::failure(
-            Error{ErrorCode::invalid_input, "request plan is incomplete"});
-    auto decoded_roots = decode_job_refs(*roots);
-    if (!decoded_roots)
-        return Result<RequestPlan>::failure(decoded_roots.error());
-    RequestPlan plan;
-    plan.roots = std::move(decoded_roots).value();
-    auto ordered = request_sequence(*jobs, "request jobs");
-    if (!ordered)
-        return Result<RequestPlan>::failure(ordered.error());
-    plan.jobs.reserve(ordered.value().size());
-    for (const InputValue* definition_value : ordered.value()) {
-        const auto& definition = *definition_value;
-        const bool definition_fields =
-            request_exact_fields(definition, {"family", "selector", "depends"}) ||
-            request_exact_fields(definition, {"family", "selector", "depends", "finalize"});
-        if (!definition_fields)
-            return Result<RequestPlan>::failure(
-                Error{ErrorCode::invalid_input, "request job has unknown or missing fields"});
-        const auto* depends = request_field(definition, "depends");
-        auto family = request_string_field(definition, "family");
-        const auto* selector = request_field(definition, "selector");
-        if (!family || selector == nullptr || !selector->is_table() || depends == nullptr)
-            return Result<RequestPlan>::failure(
-                Error{ErrorCode::invalid_input, "request job definition is invalid"});
-        auto encoded_selector = encode_selector(family.value(), *selector);
-        if (!encoded_selector)
-            return Result<RequestPlan>::failure(encoded_selector.error());
-        auto decoded_depends = decode_job_refs(*depends);
-        if (!decoded_depends)
-            return Result<RequestPlan>::failure(decoded_depends.error());
-        JobDefinition job_definition;
-        job_definition.ref = JobRef{std::move(family).value(), std::move(encoded_selector).value()};
-        job_definition.depends = std::move(decoded_depends).value();
-        if (const auto* finalize_value = request_field(definition, "finalize");
-            finalize_value != nullptr) {
-            auto decoded_finalize = decode_finalize(*finalize_value);
-            if (!decoded_finalize)
-                return Result<RequestPlan>::failure(decoded_finalize.error());
-            job_definition.finalize = std::move(decoded_finalize).value();
-        }
-        plan.jobs.push_back(std::move(job_definition));
-    }
-    return Result<RequestPlan>::success(std::move(plan));
 }
 
 Result<ScopePlan> decode_scope_plan(const InputValue& value) {

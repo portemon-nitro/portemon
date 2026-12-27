@@ -1369,9 +1369,9 @@ function Items.buildPokemonCareFinalize(results, version)
   table.sort(references)
   return {
     records = {
-      { role = "hatch", kind = "lua", value = hatch },
-      { role = "trade", kind = "lua", value = trade },
-      { role = "reminder", kind = "lua", value = reminder },
+      { role = "hatch", value = hatch },
+      { role = "trade", value = trade },
+      { role = "reminder", value = reminder },
     },
     references = references,
   }

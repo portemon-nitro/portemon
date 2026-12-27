@@ -227,7 +227,7 @@ function SafariDecoration.buildSafariDecorationFinalize(results)
 
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = SafariDecorationCache.referencedPaths(manifest),
   }

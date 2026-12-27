@@ -449,7 +449,7 @@ function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, palett
   }
   table.sort(references)
   return {
-    records = { { role = "record", kind = "lua", value = record } },
+    records = { { role = "record", value = record } },
     references = references,
   }
 end
@@ -628,7 +628,7 @@ function Battle.buildBattleBallFinalize(selector, leaves, romSha1, versionId)
   }
   table.sort(references)
   return {
-    records = { { role = "record", kind = "lua", value = record } },
+    records = { { role = "record", value = record } },
     references = references,
   }
 end
@@ -745,7 +745,7 @@ function Battle.buildBattleEvolutionFinalize(
   }
   table.sort(references)
   return {
-    records = { { role = "record", kind = "lua", value = record } },
+    records = { { role = "record", value = record } },
     references = references,
   }
 end
@@ -845,7 +845,7 @@ function Battle.buildBattleSceneFinalize(selector, leaves, leafRef)
   )
   local references = assert(leaves.field(leafRef, { "paths" }), "battle-scene leaf result carries no payload paths")
   return {
-    records = { { role = "record", kind = "lua", value = leaves.leaf(leafRef, { "record" }) } },
+    records = { { role = "record", value = leaves.leaf(leafRef, { "record" }) } },
     references = references,
   }
 end
@@ -974,7 +974,7 @@ function Battle.buildBattleEffectFinalize(selector, leaves, leafRef)
   )
   local references = assert(leaves.field(leafRef, { "paths" }), "battle-effect leaf result carries no payload paths")
   return {
-    records = { { role = "record", kind = "lua", value = leaves.leaf(leafRef, { "record" }) } },
+    records = { { role = "record", value = leaves.leaf(leafRef, { "record" }) } },
     references = references,
   }
 end

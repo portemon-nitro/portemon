@@ -632,10 +632,10 @@ local function buildFieldEffectsFinalize(leaves, versionId)
     )
   end
   local records = {
-    { role = "index", kind = "lua", value = index },
+    { role = "index", value = index },
   }
   for kind, definition in pairs(effects) do
-    records[#records + 1] = { role = kind, kind = "lua", value = definition }
+    records[#records + 1] = { role = kind, value = definition }
   end
   local seenReferences = {}
   local sortedReferences = {}

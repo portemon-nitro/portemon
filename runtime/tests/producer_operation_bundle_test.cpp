@@ -171,10 +171,8 @@ producer::Operation bundle_decode_tests() {
         producer::BundleFinalize scene_finalize;
         scene_finalize.records.push_back(producer::BundleRecord{
             "manifest",
-            false,
             literal_table({{producer::LiteralKey{std::string("schema")},
-                            producer::LiteralValue{std::string("synthetic-opening-v1")}}}),
-            {}});
+                            producer::LiteralValue{std::string("synthetic-opening-v1")}}})});
         auto scene_artifact = producer::execute_operation(
             scene_operation, producer::JobRef{"opening-scene", "opening-scene:3"}, {}, nullptr, {},
             nullptr, producer::OpeningSceneSelector{3}, "", "", &scene_finalize);
@@ -218,9 +216,9 @@ void bundle_finalize_tests(const producer::Operation& bundle_operation) {
         literal_table({{producer::LiteralKey{std::string("schema")},
                         producer::LiteralValue{std::string("synthetic-bundle-v1")}}});
     producer::BundleFinalize finalize;
-    finalize.records.push_back(producer::BundleRecord{"manifest", false, manifest_literal, {}});
-    finalize.records.push_back(
-        producer::BundleRecord{"complete", true, {}, bytes("bundle-complete")});
+    const producer::LiteralValue complete_literal{std::string("bundle-complete")};
+    finalize.records.push_back(producer::BundleRecord{"manifest", manifest_literal});
+    finalize.records.push_back(producer::BundleRecord{"complete", complete_literal});
     finalize.references = {"data/generated/bundle/leaf.bin"};
     auto artifact =
         producer::execute_operation(bundle_operation, producer::JobRef{"fixture.bundle", ""}, {},
@@ -242,14 +240,14 @@ void bundle_finalize_tests(const producer::Operation& bundle_operation) {
                 PORTEMON_CHECK(body.size() == expected_bytes.size() &&
                                std::equal(body.begin(), body.end(), expected_bytes.begin()));
             }
-            auto marker_body = artifact.value().outputs[1].blob.materialize();
-            PORTEMON_CHECK(marker_body);
-            if (marker_body) {
-                const auto body = marker_body.value()->bytes();
-                PORTEMON_CHECK(
-                    body.size() == 15 &&
-                    std::string(static_cast<const char*>(static_cast<const void*>(body.data())),
-                                body.size()) == "bundle-complete");
+            auto complete_body = artifact.value().outputs[1].blob.materialize();
+            auto expected_complete = codec::encode_lua_data(complete_literal);
+            PORTEMON_CHECK(complete_body && expected_complete);
+            if (complete_body && expected_complete) {
+                const auto body = complete_body.value()->bytes();
+                const auto expected_bytes = std::as_bytes(std::span(expected_complete.value()));
+                PORTEMON_CHECK(body.size() == expected_bytes.size() &&
+                               std::equal(body.begin(), body.end(), expected_bytes.begin()));
             }
         }
         PORTEMON_CHECK(std::holds_alternative<std::monostate>(artifact.value().result));
@@ -258,16 +256,6 @@ void bundle_finalize_tests(const producer::Operation& bundle_operation) {
                                                 producer::JobRef{"fixture.bundle", ""}, {}, nullptr,
                                                 {}, nullptr, {}, {}, ""));
     {
-        auto oversized = finalize;
-        oversized.records[1].bytes = bytes(std::string(4097, 'a'));
-        PORTEMON_CHECK(!producer::execute_operation(bundle_operation,
-                                                    producer::JobRef{"fixture.bundle", ""}, {},
-                                                    nullptr, {}, nullptr, {}, {}, "", &oversized));
-        auto non_ascii = finalize;
-        non_ascii.records[1].bytes = bytes(std::string("mark\x80", 5));
-        PORTEMON_CHECK(!producer::execute_operation(bundle_operation,
-                                                    producer::JobRef{"fixture.bundle", ""}, {},
-                                                    nullptr, {}, nullptr, {}, {}, "", &non_ascii));
         auto unencodable = finalize;
         unencodable.records[0].literal =
             producer::LiteralValue{std::numeric_limits<double>::quiet_NaN()};
@@ -320,8 +308,9 @@ bundle_manifest_text(const producer::Operation& bundle_operation,
                      const producer::LiteralValue& manifest,
                      std::vector<producer::DependencyArtifact> artifacts) {
     producer::BundleFinalize finalize;
-    finalize.records.push_back(producer::BundleRecord{"manifest", false, manifest, {}});
-    finalize.records.push_back(producer::BundleRecord{"complete", true, {}, bytes("done")});
+    finalize.records.push_back(producer::BundleRecord{"manifest", manifest});
+    finalize.records.push_back(
+        producer::BundleRecord{"complete", producer::LiteralValue{std::string("done")}});
     std::vector<producer::JobRef> depends = dependency_jobs(artifacts);
     auto artifact = producer::execute_operation(
         bundle_operation, producer::JobRef{"fixture.bundle", ""}, std::move(depends), nullptr,
@@ -389,8 +378,9 @@ void bundle_leaf_tests(const producer::Operation& bundle_operation) {
     const auto failure_text = [&](const producer::LiteralValue& manifest,
                                   std::vector<producer::DependencyArtifact> artifacts) {
         producer::BundleFinalize finalize;
-        finalize.records.push_back(producer::BundleRecord{"manifest", false, manifest, {}});
-        finalize.records.push_back(producer::BundleRecord{"complete", true, {}, bytes("done")});
+        finalize.records.push_back(producer::BundleRecord{"manifest", manifest});
+        finalize.records.push_back(
+            producer::BundleRecord{"complete", producer::LiteralValue{std::string("done")}});
         std::vector<producer::JobRef> depends = dependency_jobs(artifacts);
         auto artifact = producer::execute_operation(
             bundle_operation, producer::JobRef{"fixture.bundle", ""}, std::move(depends), nullptr,

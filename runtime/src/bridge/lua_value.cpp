@@ -70,9 +70,9 @@ struct ReaderContext final {
     bool failed = false;
 
     // Literal reading. `owner` is the session handle literal handles must
-    // belong to; `shape` makes finalize record values read as literals.
+    // belong to; `payload` makes finalize record values read as literals.
     const void* owner = nullptr;
-    RequestShape shape = RequestShape::none;
+    bool payload = false;
     std::size_t max_nodes = std::numeric_limits<std::size_t>::max();
     std::size_t nodes = 0;
     bool exceeded = false;
@@ -94,7 +94,7 @@ bool has_love_type_metatable(lua_State* state, int index) {
     // LÖVE type metatables carry a "type" C closure whose first upvalue
     // is the registered type name ("File", "Data", ...), and the registry
     // holds that exact metatable under the same name. Foreign userdata
-    // (our own tickets, newproxy, io files) has neither, so this never
+    // (our own handles, newproxy, io files) has neither, so this never
     // reinterprets their bytes as a LÖVE Object.
     lua_pushstring(state, "type");
     lua_rawget(state, -2);
@@ -316,27 +316,18 @@ const producer::InputKey& current_key(const ReaderContext& context, std::size_t 
                : context.key_stack.back();
 }
 
-// True while the reader sits on a finalize record value: in a request plan
-// jobs[*].finalize.records[*].value (frames plan, jobs, job, finalize,
-// records, record) or in a build payload records[*].value (frames payload,
-// records, record). The current key of each frame names the way down.
+// True while the reader sits on a finalize record value of a build payload
+// (frames payload, records, record: records[*].value). The current key of
+// each frame names the way down.
 bool at_finalize_value(const ReaderContext& context) {
-    if (context.shape == RequestShape::none)
-        return false;
-    const bool plan = context.shape == RequestShape::plan;
-    if (context.frames.size() != (plan ? 6U : 3U))
+    if (!context.payload || context.frames.size() != 3U)
         return false;
     const auto named = [&context](std::size_t depth, std::string_view name) {
         const auto* key = std::get_if<std::string>(&current_key(context, depth));
         return key != nullptr && *key == name;
     };
-    const auto indexed = [&context](std::size_t depth) {
-        return std::holds_alternative<std::int64_t>(current_key(context, depth));
-    };
-    if (!plan)
-        return named(0, "records") && indexed(1) && named(2, "value");
-    return named(0, "jobs") && indexed(1) && named(2, "finalize") && named(3, "records") &&
-           indexed(4) && named(5, "value");
+    return named(0, "records") && std::holds_alternative<std::int64_t>(current_key(context, 1)) &&
+           named(2, "value");
 }
 
 // Reads the value at `index` as a literal into the current frame's value
@@ -603,10 +594,10 @@ Result<producer::InputValue> LuaReader::read(lua_State* state, int index) {
     return Result<producer::InputValue>::success(std::move(*context.root));
 }
 
-Result<producer::InputValue> LuaReader::read_request(lua_State* state, int index, const void* owner,
-                                                     RequestShape shape) {
+Result<producer::InputValue> LuaReader::read_payload(lua_State* state, int index,
+                                                     const void* owner) {
     ReaderContext context;
-    context.shape = shape;
+    context.payload = true;
     context.owner = owner;
     auto ran = run_reader(state, index, context, read_entry_adapter);
     if (!ran)

@@ -65,19 +65,18 @@ class Scheduler final {
     [[nodiscard]] std::shared_ptr<const JobGraph> graph_owner() const { return graph_; }
 
     // Appends a job whose dependencies are nodes already. `committed`
-    // marks a result already in the store; `payload` that a finalizer
-    // carries its payload from the start. A job with a failed
+    // marks a result already in the store. A job with a failed
     // dependency is failed at once with that dependency's cause.
     NodeId declare(JobRef ref, std::uint32_t family, JobSize size, bool finalizer,
-                   std::span<const NodeId> depends, bool committed, bool payload);
+                   std::span<const NodeId> depends, bool committed);
     // Replaces the empty graph with a restored one (`sizes` and
     // `committed` are indexed by node).
     void install(JobGraph graph, std::vector<JobSize> sizes, const std::vector<char>& committed);
     void set_sweep_order(std::shared_ptr<const std::vector<NodeId>> order);
 
     // Schedules the uncommitted closure of each root at `urgency` or
-    // stronger. `report` queues a settlement for each root.
-    void demand(std::span<const NodeId> roots, Urgency urgency, bool report);
+    // stronger and queues a settlement for each root.
+    void demand(std::span<const NodeId> roots, Urgency urgency);
     void set_sweep(SweepMode mode);
     [[nodiscard]] SweepMode sweep_mode() const noexcept { return sweep_mode_; }
     [[nodiscard]] bool sweep_settled() const noexcept;

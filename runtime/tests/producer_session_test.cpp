@@ -112,13 +112,6 @@ struct ProducerTestAccess final {
 };
 
 struct SessionTestAccess final {
-    static Result<std::monostate> request(Session& session) {
-        auto issued = session.request(RequestPlan{{}, {}}, Urgency::required);
-        if (!issued)
-            return Result<std::monostate>::failure(issued.error());
-        return Result<std::monostate>::success();
-    }
-
     static Result<std::uint64_t> quiesce(Session& session) {
         if (auto barrier = session.quiesce(); barrier)
             return Result<std::uint64_t>::success(barrier.value().value());
@@ -1509,6 +1502,30 @@ std::vector<producer::SettledRoot> await_settled(producer::Session& session, std
     return settled;
 }
 
+// Demands `roots` and polls until each has settled, answering every build the
+// polls hand out from `payloads`.
+std::vector<producer::SettledRoot>
+demand_settled(producer::Session& session, const std::vector<producer::JobRef>& roots,
+               const std::map<producer::JobRef, producer::BundleFinalize>& payloads = {},
+               producer::Urgency urgency = producer::Urgency::required) {
+    PORTEMON_CHECK(session.demand(roots, urgency));
+    std::vector<producer::SettledRoot> settled;
+    eventually([&] {
+        auto polled = session.poll(8);
+        for (auto& root : polled.settled)
+            settled.push_back(std::move(root));
+        for (const producer::JobRef& build : polled.builds) {
+            const auto payload = payloads.find(build);
+            PORTEMON_CHECK(payload != payloads.end());
+            if (payload != payloads.end())
+                PORTEMON_CHECK(session.finalize(build, payload->second));
+        }
+        return settled.size() >= roots.size();
+    });
+    PORTEMON_CHECK(settled.size() == roots.size());
+    return settled;
+}
+
 void lookup_during_hydration_returns_not_ready() {
     auto host = std::make_shared<HeldRequestHostIo>();
     host->hold_owned_reads(true);
@@ -1827,13 +1844,10 @@ void retired_settlement_outlives_public_handles_tests() {
         const producer::JobRef root{"settle.root", ""};
         // The request starts the boot-source check itself; the held read keeps
         // the source unchecked, so nothing is admitted meanwhile.
-        auto ticket =
-            session_a->request(producer::RequestPlan{{root}, {producer::JobDefinition{root, {}}}},
-                               producer::Urgency::required);
-        PORTEMON_CHECK(ticket);
+        PORTEMON_CHECK(session_a->declare({producer::DeclaredJob{root, {}, false}}));
+        PORTEMON_CHECK(session_a->demand({root}, producer::Urgency::required));
         const auto read_fully = host->wait_for_read_fully();
-        if (ticket)
-            PORTEMON_CHECK(session_a->observe(ticket.value()).state == "pending");
+        PORTEMON_CHECK(session_a->poll(0).settled.empty());
         PORTEMON_CHECK(read_fully.has_value());
         if (!read_fully) {
             static_cast<void>(owner.shutdown());
@@ -1850,7 +1864,6 @@ void retired_settlement_outlives_public_handles_tests() {
                                        producer::Mode::interactive, producer::Restore{});
         PORTEMON_CHECK(selected_b);
         session_a.reset();
-        ticket = Result<producer::Ticket>::failure(Error{ErrorCode::closed, "dropped"});
         PORTEMON_CHECK(!weak_a.expired());
         auto permit_ticket = producer::ProducerTestAccess::staged_ticket(owner);
         PORTEMON_CHECK(!owner.source_permit(permit_ticket, &barrier.value()));
@@ -2046,19 +2059,8 @@ void scope_and_store_scaling_tests() {
         PORTEMON_CHECK(session->seal_scopes(std::move(scopes)));
         auto initial_state = producer::SessionTestAccess::store_state(*session);
         for (std::size_t index = 0; index < roots; ++index) {
-            const producer::JobRef& ref = refs[index];
-            auto ticket =
-                session->request(producer::RequestPlan{{ref}, {producer::JobDefinition{ref, {}}}},
-                                 producer::Urgency::required);
-            PORTEMON_CHECK(ticket);
-            if (!ticket)
-                break;
-            auto observation = session->observe(ticket.value());
-            eventually([&] {
-                observation = session->observe(ticket.value());
-                return observation.state != "pending";
-            });
-            PORTEMON_CHECK(observation.state == "ready");
+            const auto settled = demand_settled(*session, {refs[index]});
+            PORTEMON_CHECK(settled.size() == 1 && settled[0].ready);
             if (index + 1 == roots / 2) {
                 auto handle = session->store();
                 PORTEMON_CHECK(handle != nullptr);
@@ -2120,38 +2122,21 @@ void dependency_job_handoff_tests() {
     await_hydrated(*session);
     const producer::JobRef parent{"dependency.parent", ""};
     const producer::JobRef child{"dependency.child", ""};
-    auto parent_ticket =
-        session->request(producer::RequestPlan{{parent}, {producer::JobDefinition{parent, {}}}},
-                         producer::Urgency::required);
-    PORTEMON_CHECK(parent_ticket);
-    if (parent_ticket) {
-        auto observation = session->observe(parent_ticket.value());
-        eventually([&] {
-            observation = session->observe(parent_ticket.value());
-            return !(observation.state == "pending");
-        });
-        PORTEMON_CHECK(observation.state == "ready");
-        auto child_ticket = session->request(
-            producer::RequestPlan{{child}, {producer::JobDefinition{child, {parent}}}},
-            producer::Urgency::required);
-        PORTEMON_CHECK(child_ticket);
-        if (child_ticket) {
-            observation = session->observe(child_ticket.value());
-            eventually([&] {
-                observation = session->observe(child_ticket.value());
-                return !(observation.state == "pending");
-            });
-            PORTEMON_CHECK(observation.state == "ready");
-            const auto lookup = session->lookup(child);
-            PORTEMON_CHECK(lookup);
-            if (lookup) {
-                const auto& fact = lookup.value().fact;
-                if (fact) {
-                    PORTEMON_CHECK(fact->depends == std::vector<producer::JobRef>{parent});
-                    PORTEMON_CHECK(fact->paths ==
-                                   std::vector<std::string>{"data/generated/dependency/child.bin"});
-                }
-            }
+    PORTEMON_CHECK(session->declare(
+        {producer::DeclaredJob{parent, {}, false}, producer::DeclaredJob{child, {parent}, false}}));
+    const auto parent_settled = demand_settled(*session, {parent});
+    PORTEMON_CHECK(parent_settled.size() == 1 && parent_settled[0].ready);
+    const auto child_settled = demand_settled(*session, {child});
+    PORTEMON_CHECK(child_settled.size() == 1 && child_settled[0].ready);
+    const auto lookup = session->lookup(child);
+    PORTEMON_CHECK(lookup);
+    if (lookup) {
+        const auto& fact = lookup.value().fact;
+        PORTEMON_CHECK(fact.has_value());
+        if (fact) {
+            PORTEMON_CHECK(fact->depends == std::vector<producer::JobRef>{parent});
+            PORTEMON_CHECK(fact->paths ==
+                           std::vector<std::string>{"data/generated/dependency/child.bin"});
         }
     }
     PORTEMON_CHECK(producer.shutdown());
@@ -2187,14 +2172,6 @@ void dependency_order_snapshot_restore_tests() {
         };
         return profile;
     };
-    const auto await_ready = [](producer::Session& session, const producer::Ticket& ticket) {
-        auto observation = session.observe(ticket);
-        eventually([&] {
-            observation = session.observe(ticket);
-            return !(observation.state == "pending");
-        });
-        PORTEMON_CHECK(observation.state == "ready");
-    };
     const producer::JobRef dep_a{"dep.a", ""};
     const producer::JobRef dep_b{"dep.b", ""};
     const producer::JobRef dep_root{"dep.root", ""};
@@ -2212,21 +2189,11 @@ void dependency_order_snapshot_restore_tests() {
         }
         auto session = std::move(selected).value();
         await_hydrated(*session);
-        for (const producer::JobRef& leaf : {dep_a, dep_b}) {
-            auto ticket =
-                session->request(producer::RequestPlan{{leaf}, {producer::JobDefinition{leaf, {}}}},
-                                 producer::Urgency::required);
-            PORTEMON_CHECK(ticket);
-            if (ticket)
-                await_ready(*session, ticket.value());
-        }
-        auto root_ticket = session->request(
-            producer::RequestPlan{{dep_root},
-                                  {producer::JobDefinition{dep_root, {dep_b, dep_a, dep_b}}}},
-            producer::Urgency::required);
-        PORTEMON_CHECK(root_ticket);
-        if (root_ticket)
-            await_ready(*session, root_ticket.value());
+        PORTEMON_CHECK(session->declare(
+            {producer::DeclaredJob{dep_a, {}, false}, producer::DeclaredJob{dep_b, {}, false},
+             producer::DeclaredJob{dep_root, {dep_b, dep_a, dep_b}, false}}));
+        const auto settled = demand_settled(*session, {dep_a, dep_b, dep_root});
+        PORTEMON_CHECK(settled.size() == 3);
         const auto lookup = session->lookup(dep_root);
         PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
         if (lookup) {
@@ -2561,128 +2528,96 @@ void mon_portrait_pack_restore_tests() {
     run_restore(std::move(mismatched), false);
 }
 
-template <typename MakeFinalize, typename MarkerBuffer, typename BundleProfile>
+template <typename MakeFinalize, typename BundleProfile>
 void bundle_finalizer_rejection_tests(const producer::JobRef& leaf, const producer::JobRef& root,
-                                      MakeFinalize make_finalize, MarkerBuffer marker_buffer,
-                                      BundleProfile bundle_profile) {
-    {
-        auto host = std::make_shared<RecordingHostIo>();
-        producer::Producer producer(host);
-        auto selected = producer.select(bundle_profile(), std::nullopt, producer::Mode::interactive,
-                                        producer::Restore{});
-        PORTEMON_CHECK(selected);
-        if (!selected) {
-            PORTEMON_CHECK(producer.shutdown());
-            return;
-        }
-        auto session = std::move(selected).value();
-        await_hydrated(*session);
-        const auto await_ready = [&session](const producer::Ticket& ticket) {
-            auto observation = session->observe(ticket);
-            eventually([&] {
-                observation = session->observe(ticket);
-                return !(observation.state == "pending");
-            });
-            return observation;
-        };
-        const auto request_root = [&session, &root](std::optional<producer::BundleFinalize> fin) {
-            producer::JobDefinition definition;
-            definition.ref = root;
-            definition.depends = {{"bundle.leaf", ""}};
-            definition.finalize = std::move(fin);
-            return session->request(producer::RequestPlan{{root}, {definition}},
-                                    producer::Urgency::required);
-        };
-        const auto root_absent = [&session, &root] {
-            auto lookup = session->lookup(root);
-            return lookup && lookup.value().state == "absent";
-        };
-        // The finalizer cannot be admitted before its dependency commits.
-        PORTEMON_CHECK(!request_root(make_finalize("synthetic-bundle-v1")));
-        PORTEMON_CHECK(root_absent());
-        auto leaf_ticket =
-            session->request(producer::RequestPlan{{leaf}, {producer::JobDefinition{leaf, {}}}},
-                             producer::Urgency::required);
-        PORTEMON_CHECK(leaf_ticket);
-        if (leaf_ticket)
-            PORTEMON_CHECK(await_ready(leaf_ticket.value()).state == "ready");
-        {
-            auto missing_role = make_finalize("synthetic-bundle-v1");
-            missing_role.records.erase(missing_role.records.begin() + 1);
-            PORTEMON_CHECK(!request_root(std::move(missing_role)));
-            auto extra_role = make_finalize("synthetic-bundle-v1");
-            extra_role.records.push_back(
-                producer::BundleRecord{"extra", true, {}, marker_buffer()});
-            PORTEMON_CHECK(!request_root(std::move(extra_role)));
-            auto duplicate_role = make_finalize("synthetic-bundle-v1");
-            duplicate_role.records[1].role = "manifest";
-            PORTEMON_CHECK(!request_root(std::move(duplicate_role)));
-            auto unsorted_refs = make_finalize("synthetic-bundle-v1");
-            unsorted_refs.references = {"data/generated/bundle/leaf.bin",
-                                        "data/generated/bundle/complete"};
-            PORTEMON_CHECK(!request_root(std::move(unsorted_refs)));
-            auto missing_ref = make_finalize("synthetic-bundle-v1");
-            missing_ref.references = {"data/generated/bundle/missing.bin"};
-            PORTEMON_CHECK(!request_root(std::move(missing_ref)));
-            auto escaped_ref = make_finalize("synthetic-bundle-v1");
-            escaped_ref.references = {"data/generated/../escape.lua"};
-            PORTEMON_CHECK(!request_root(std::move(escaped_ref)));
-            auto non_ascii = make_finalize("synthetic-bundle-v1");
-            const std::array<std::byte, 5> non_ascii_bytes{
-                std::byte{'m'}, std::byte{'a'}, std::byte{'r'}, std::byte{'k'}, std::byte{0x80}};
-            non_ascii.records[1].bytes = source_buffer(non_ascii_bytes);
-            PORTEMON_CHECK(!request_root(std::move(non_ascii)));
-            auto oversized = make_finalize("synthetic-bundle-v1");
-            const std::vector<std::byte> oversized_bytes(4097, std::byte{'a'});
-            oversized.records[1].bytes = source_buffer(oversized_bytes);
-            PORTEMON_CHECK(!request_root(std::move(oversized)));
-            PORTEMON_CHECK(!request_root(std::nullopt));
-            producer::JobDefinition leaf_with_finalize;
-            leaf_with_finalize.ref = leaf;
-            leaf_with_finalize.finalize = make_finalize("synthetic-bundle-v1");
-            PORTEMON_CHECK(!session->request(producer::RequestPlan{{leaf}, {leaf_with_finalize}},
-                                             producer::Urgency::required));
-            PORTEMON_CHECK(root_absent());
-        }
-        auto finalize = make_finalize("synthetic-bundle-v1");
-        auto root_ticket = request_root(finalize);
-        PORTEMON_CHECK(root_ticket);
-        if (root_ticket) {
-            auto observation = await_ready(root_ticket.value());
-            PORTEMON_CHECK(observation.state == "ready");
-            auto lookup = session->lookup(root);
-            PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
-            std::vector<std::string> committed_paths;
-            if (lookup) {
-                const auto& fact = lookup.value().fact;
-                if (fact) {
-                    committed_paths = fact->paths;
-                    auto paths = fact->paths;
-                    std::sort(paths.begin(), paths.end());
-                    const std::vector<std::string> expected_paths{
-                        "data/generated/bundle/complete", "data/generated/bundle/manifest.lua"};
-                    PORTEMON_CHECK(paths == expected_paths);
-                }
-            }
-            auto repeated = request_root(finalize);
-            PORTEMON_CHECK(repeated);
-            if (repeated)
-                PORTEMON_CHECK(await_ready(repeated.value()).state == "ready");
-            // A finalize arriving for a committed job is ignored: the first wins.
-            auto later = request_root(make_finalize("synthetic-bundle-v2"));
-            PORTEMON_CHECK(later);
-            if (later)
-                PORTEMON_CHECK(await_ready(later.value()).state == "ready");
-            auto lookup_after_later = session->lookup(root);
-            PORTEMON_CHECK(lookup_after_later && lookup_after_later.value().fact.has_value());
-            if (lookup_after_later) {
-                const auto& later_fact = lookup_after_later.value().fact;
-                if (later_fact)
-                    PORTEMON_CHECK(later_fact->paths == committed_paths);
-            }
-        }
+                                      MakeFinalize make_finalize, BundleProfile bundle_profile) {
+    auto host = std::make_shared<RecordingHostIo>();
+    producer::Producer producer(host);
+    auto selected = producer.select(bundle_profile(), std::nullopt, producer::Mode::interactive,
+                                    producer::Restore{});
+    PORTEMON_CHECK(selected);
+    if (!selected) {
         PORTEMON_CHECK(producer.shutdown());
+        return;
     }
+    auto session = std::move(selected).value();
+    await_hydrated(*session);
+    const auto root_absent = [&session, &root] {
+        auto lookup = session->lookup(root);
+        return lookup && lookup.value().state == "absent";
+    };
+    PORTEMON_CHECK(session->declare(
+        {producer::DeclaredJob{leaf, {}, false}, producer::DeclaredJob{root, {leaf}, true}}));
+    // A payload is refused until poll has handed the build out.
+    const auto early = session->finalize(root, make_finalize("synthetic-bundle-v1"));
+    PORTEMON_CHECK(!early && early.error().code == ErrorCode::conflict);
+    PORTEMON_CHECK(session->demand({root}, producer::Urgency::required));
+    std::vector<producer::JobRef> builds;
+    eventually([&] {
+        for (auto& ref : session->poll(1).builds)
+            builds.push_back(std::move(ref));
+        return !builds.empty();
+    });
+    // The finalizer is handed out only after its dependency committed.
+    PORTEMON_CHECK(builds == std::vector<producer::JobRef>{root});
+    PORTEMON_CHECK(session->lookup(leaf).value().state == "ready");
+    PORTEMON_CHECK(root_absent());
+    {
+        const auto refused = [&](producer::BundleFinalize payload) {
+            const auto result = session->finalize(root, std::move(payload));
+            return !result && result.error().code == ErrorCode::invalid_input;
+        };
+        auto missing_role = make_finalize("synthetic-bundle-v1");
+        missing_role.records.erase(missing_role.records.begin() + 1);
+        PORTEMON_CHECK(refused(std::move(missing_role)));
+        auto extra_role = make_finalize("synthetic-bundle-v1");
+        extra_role.records.push_back(producer::BundleRecord{"extra", {}});
+        PORTEMON_CHECK(refused(std::move(extra_role)));
+        auto duplicate_role = make_finalize("synthetic-bundle-v1");
+        duplicate_role.records[1].role = "manifest";
+        PORTEMON_CHECK(refused(std::move(duplicate_role)));
+        auto unsorted_refs = make_finalize("synthetic-bundle-v1");
+        unsorted_refs.references = {"data/generated/bundle/leaf.bin",
+                                    "data/generated/bundle/complete"};
+        PORTEMON_CHECK(refused(std::move(unsorted_refs)));
+        auto missing_ref = make_finalize("synthetic-bundle-v1");
+        missing_ref.references = {"data/generated/bundle/missing.bin"};
+        PORTEMON_CHECK(refused(std::move(missing_ref)));
+        auto escaped_ref = make_finalize("synthetic-bundle-v1");
+        escaped_ref.references = {"data/generated/../escape.lua"};
+        PORTEMON_CHECK(refused(std::move(escaped_ref)));
+        PORTEMON_CHECK(root_absent());
+    }
+    const auto finalize = make_finalize("synthetic-bundle-v1");
+    PORTEMON_CHECK(session->finalize(root, finalize));
+    eventually([&] {
+        auto lookup = session->lookup(root);
+        return lookup && lookup.value().state == "ready";
+    });
+    auto lookup = session->lookup(root);
+    PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
+    std::vector<std::string> committed_paths;
+    if (lookup) {
+        const auto& fact = lookup.value().fact;
+        if (fact) {
+            committed_paths = fact->paths;
+            auto paths = fact->paths;
+            std::sort(paths.begin(), paths.end());
+            const std::vector<std::string> expected_paths{"data/generated/bundle/complete",
+                                                          "data/generated/bundle/manifest.lua"};
+            PORTEMON_CHECK(paths == expected_paths);
+        }
+    }
+    // A payload arriving for a committed job is ignored: the first wins.
+    PORTEMON_CHECK(session->finalize(root, make_finalize("synthetic-bundle-v2")));
+    auto lookup_after_later = session->lookup(root);
+    PORTEMON_CHECK(lookup_after_later && lookup_after_later.value().fact.has_value());
+    if (lookup_after_later) {
+        const auto& later_fact = lookup_after_later.value().fact;
+        if (later_fact)
+            PORTEMON_CHECK(later_fact->paths == committed_paths);
+    }
+    PORTEMON_CHECK(producer.shutdown());
 }
 
 template <typename MakeFinalize, typename BundleProfile>
@@ -2735,18 +2670,12 @@ void bundle_finalizer_restore_tests(const producer::JobRef& leaf, const producer
         await_hydrated(*session);
         auto restored = session->lookup(root);
         PORTEMON_CHECK(restored && restored.value().fact.has_value());
-        producer::JobDefinition definition;
-        definition.ref = root;
-        definition.depends = {leaf};
         // The restored job keeps its committed outputs whatever finalize arrives later.
-        definition.finalize = make_finalize("synthetic-bundle-v2");
-        auto repeated = session->request(producer::RequestPlan{{root}, {definition}},
-                                         producer::Urgency::required);
-        PORTEMON_CHECK(repeated);
-        if (repeated) {
-            auto observation = session->observe(repeated.value());
-            PORTEMON_CHECK(observation.state == "ready");
-        }
+        PORTEMON_CHECK(session->declare(
+            {producer::DeclaredJob{leaf, {}, false}, producer::DeclaredJob{root, {leaf}, true}}));
+        const auto settled = demand_settled(*session, {root});
+        PORTEMON_CHECK(settled.size() == 1 && settled[0].ready);
+        PORTEMON_CHECK(session->finalize(root, make_finalize("synthetic-bundle-v2")));
         PORTEMON_CHECK(producer.shutdown());
     }
 }
@@ -2760,14 +2689,11 @@ void bundle_finalizer_session_tests() {
                                   producer::LiteralValue{std::string(text)}});
         return producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(table))};
     };
-    const auto marker_buffer = [] {
-        return source_buffer(std::as_bytes(std::span("bundle-complete", 15)));
-    };
     const auto make_finalize = [&](std::string_view text) {
         producer::BundleFinalize finalize;
+        finalize.records.push_back(producer::BundleRecord{"manifest", manifest_literal(text)});
         finalize.records.push_back(
-            producer::BundleRecord{"manifest", false, manifest_literal(text), {}});
-        finalize.records.push_back(producer::BundleRecord{"complete", true, {}, marker_buffer()});
+            producer::BundleRecord{"complete", manifest_literal("bundle-complete")});
         finalize.references = {"data/generated/bundle/leaf.bin"};
         return finalize;
     };
@@ -2797,57 +2723,8 @@ void bundle_finalizer_session_tests() {
         };
         return profile;
     };
-    bundle_finalizer_rejection_tests(leaf, root, make_finalize, marker_buffer, bundle_profile);
+    bundle_finalizer_rejection_tests(leaf, root, make_finalize, bundle_profile);
     bundle_finalizer_restore_tests(leaf, root, make_finalize, bundle_profile);
-}
-
-void held_ticket_lifetime_tests() {
-    auto host = std::make_shared<RecordingHostIo>();
-    producer::Producer producer(host);
-    producer::Profile profile;
-    profile.version_id = "held-ticket";
-    profile.rom_sha1 = std::string(40, 'f');
-    profile.lua_digest = "d" + std::string(64, '5');
-    profile.asset_contract =
-        producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
-    profile.families = {producer::Family{
-        "held.root",
-        producer::EmitBytes{source_buffer(std::as_bytes(std::span("held", std::size_t{4}))),
-                            producer::FileOutput{"data/generated/held/root.bin"}},
-        producer::JobSize::normal}};
-    auto selected = producer.select(std::move(profile), std::nullopt, producer::Mode::interactive,
-                                    producer::Restore{});
-    PORTEMON_CHECK(selected);
-    if (!selected) {
-        static_cast<void>(producer.shutdown());
-        return;
-    }
-    auto session = std::move(selected).value();
-    await_hydrated(*session);
-    const producer::JobRef root{"held.root", ""};
-    const producer::RequestPlan plan{{root}, {producer::JobDefinition{root, {}}}};
-    auto held = session->request(plan, producer::Urgency::required);
-    PORTEMON_CHECK(held.has_value());
-    if (!held) {
-        static_cast<void>(producer.shutdown());
-        return;
-    }
-    auto observation = session->observe(held.value());
-    eventually([&] {
-        observation = session->observe(held.value());
-        return !(observation.state == "pending");
-    });
-    PORTEMON_CHECK(observation.state == "ready");
-    // Far beyond the old 16384-entry history cap: every ticket here
-    // is dropped immediately, only `held` stays alive.
-    for (std::size_t index = 0; index < 17000; ++index) {
-        auto dropped = session->request(plan, producer::Urgency::required);
-        PORTEMON_CHECK(dropped.has_value());
-    }
-    observation = session->observe(held.value());
-    PORTEMON_CHECK(observation.state == "ready");
-    PORTEMON_CHECK(producer.shutdown());
-    PORTEMON_CHECK(host->close_count == 1);
 }
 
 // Retirement releases resident-store ownership at settlement: a
@@ -2890,19 +2767,10 @@ void retired_store_release_tests() {
     await_hydrated(*session_a);
     const producer::JobRef root{"held.root", ""};
     const producer::JobRef other{"held.other", ""};
-    auto ticket = session_a->request(
-        producer::RequestPlan{
-            {root, other}, {producer::JobDefinition{root, {}}, producer::JobDefinition{other, {}}}},
-        producer::Urgency::required);
-    PORTEMON_CHECK(ticket);
-    if (ticket) {
-        auto observation = session_a->observe(ticket.value());
-        eventually([&] {
-            observation = session_a->observe(ticket.value());
-            return observation.state != "pending";
-        });
-        PORTEMON_CHECK(observation.state == "ready");
-    }
+    PORTEMON_CHECK(session_a->declare(
+        {producer::DeclaredJob{root, {}, false}, producer::DeclaredJob{other, {}, false}}));
+    const auto settled = demand_settled(*session_a, {root, other});
+    PORTEMON_CHECK(settled.size() == 2 && settled[0].ready && settled[1].ready);
     const auto before = session_a->statistics();
     PORTEMON_CHECK(before.committed_jobs == 2);
     PORTEMON_CHECK(before.resident_packed_bytes > 0);
@@ -2945,10 +2813,10 @@ void retired_store_release_tests() {
     PORTEMON_CHECK(host->close_count == 1);
 }
 
-// One admission of a large layered DAG (512 chained definitions in
-// a single request) settles through the indexed admission,
-// closure, and ticket paths: every layer commits exactly once and
-// the incremental scheduler counters return to quiescence.
+// One declaration of a large layered DAG (512 chained jobs in a single
+// call) settles through the indexed admission and closure paths: every
+// layer commits exactly once and the incremental scheduler counters
+// return to quiescence.
 void large_layered_dag_admission_tests() {
     auto host = std::make_shared<RecordingHostIo>();
     producer::Producer producer(host);
@@ -2959,7 +2827,7 @@ void large_layered_dag_admission_tests() {
     profile.lua_digest = "d" + std::string(64, '7');
     profile.asset_contract =
         producer::AssetContract{23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
-    std::vector<producer::JobDefinition> definitions;
+    std::vector<producer::DeclaredJob> definitions;
     for (std::size_t index = 0; index < layers; ++index) {
         const std::string family = "dag.f" + std::to_string(index);
         profile.families.push_back(producer::Family{
@@ -2968,7 +2836,7 @@ void large_layered_dag_admission_tests() {
                 source_buffer(std::as_bytes(std::span("x", std::size_t{1}))),
                 producer::FileOutput{"data/generated/dag/" + std::to_string(index) + ".bin"}},
             producer::JobSize::normal});
-        producer::JobDefinition definition;
+        producer::DeclaredJob definition;
         definition.ref = producer::JobRef{family, ""};
         if (index != 0)
             definition.depends = {producer::JobRef{"dag.f" + std::to_string(index - 1), ""}};
@@ -2984,17 +2852,9 @@ void large_layered_dag_admission_tests() {
     auto session = std::move(selected).value();
     await_hydrated(*session);
     const producer::JobRef tip{"dag.f" + std::to_string(layers - 1), ""};
-    auto ticket =
-        session->request(producer::RequestPlan{{tip}, definitions}, producer::Urgency::required);
-    PORTEMON_CHECK(ticket);
-    if (ticket) {
-        auto observation = session->observe(ticket.value());
-        eventually([&] {
-            observation = session->observe(ticket.value());
-            return observation.state != "pending";
-        });
-        PORTEMON_CHECK(observation.state == "ready");
-    }
+    PORTEMON_CHECK(session->declare(std::move(definitions)));
+    const auto settled = demand_settled(*session, {tip});
+    PORTEMON_CHECK(settled.size() == 1 && settled[0].ready);
     const auto statistics = session->statistics();
     PORTEMON_CHECK(statistics.committed_jobs == layers);
     PORTEMON_CHECK(statistics.queued_jobs == 0);
@@ -3214,8 +3074,7 @@ void session_owner_retirement_tests() {
     auto retired = old->retire();
     PORTEMON_CHECK(retired);
     PORTEMON_CHECK(old->status().retired);
-    auto forbidden_request = producer::SessionTestAccess::request(*old);
-    PORTEMON_CHECK(!forbidden_request);
+    PORTEMON_CHECK(!old->demand({}, producer::Urgency::required));
     PORTEMON_CHECK(!old->status().failed);
     auto quiesced = producer::SessionTestAccess::quiesce(*old);
     PORTEMON_CHECK(quiesced);
@@ -3336,24 +3195,16 @@ void session_composed_tests() {
     PORTEMON_CHECK(session->statistics().prepared_bytes > 0);
     auto live_store = session->store();
     const producer::JobRef emitted{"fixture.bytes", ""};
-    producer::RequestPlan plan{{emitted}, {producer::JobDefinition{emitted, {}}}};
-    auto ticket = session->request(std::move(plan), producer::Urgency::required);
+    PORTEMON_CHECK(session->declare({producer::DeclaredJob{emitted, {}, false}}));
+    PORTEMON_CHECK(session->demand({emitted}, producer::Urgency::required));
     producer::ScopePlan scopes{{producer::ScopeRoots{"boot", {emitted}}}, {emitted}};
     PORTEMON_CHECK(session->seal_scopes(std::move(scopes)));
     PORTEMON_CHECK(!session->seal_scopes(producer::ScopePlan{}));
-    PORTEMON_CHECK(ticket);
-    if (ticket) {
-        auto observation = session->observe(ticket.value());
-        eventually([&] {
-            observation = session->observe(ticket.value());
-            return observation.state != "pending";
-        });
-        PORTEMON_CHECK(observation.state == "ready");
-        auto committed_root =
-            session->request(producer::RequestPlan{{emitted}, {}}, producer::Urgency::required);
-        PORTEMON_CHECK(committed_root);
-        if (committed_root)
-            PORTEMON_CHECK(session->observe(committed_root.value()).state == "ready");
+    {
+        const auto settled = await_settled(*session, 1);
+        PORTEMON_CHECK(settled[0].ready);
+        const auto committed_root = demand_settled(*session, {emitted});
+        PORTEMON_CHECK(committed_root.size() == 1 && committed_root[0].ready);
         PORTEMON_CHECK(live_store->resolve_asset("data/generated/fixture.bin").has_value());
         const auto lookup = session->lookup(emitted);
         PORTEMON_CHECK(lookup);
@@ -3687,19 +3538,12 @@ void session_restore_tests() {
                     PORTEMON_CHECK(retained.size() > 0);
                 }
 
-                producer::RequestPlan rebuild{{dependent},
-                                              {producer::JobDefinition{prerequisite, {}},
-                                               producer::JobDefinition{dependent, {prerequisite}}}};
-                auto rebuild_ticket =
-                    omitted_session->request(std::move(rebuild), producer::Urgency::required);
-                PORTEMON_CHECK(rebuild_ticket);
-                if (rebuild_ticket) {
-                    auto observation = omitted_session->observe(rebuild_ticket.value());
-                    eventually([&] {
-                        observation = omitted_session->observe(rebuild_ticket.value());
-                        return observation.state != "pending";
-                    });
-                    PORTEMON_CHECK(observation.state == "ready");
+                PORTEMON_CHECK(omitted_session->declare(
+                    {producer::DeclaredJob{prerequisite, {}, false},
+                     producer::DeclaredJob{dependent, {prerequisite}, false}}));
+                const auto rebuilt = demand_settled(*omitted_session, {dependent});
+                PORTEMON_CHECK(rebuilt.size() == 1 && rebuilt[0].ready);
+                if (rebuilt.size() == 1 && rebuilt[0].ready) {
                     const auto rebuilt_lookup = omitted_session->lookup(dependent);
                     PORTEMON_CHECK(rebuilt_lookup);
                     if (rebuilt_lookup)
@@ -3997,11 +3841,9 @@ struct GraphFixture final {
         producer::BundleFinalize payload;
         payload.records.push_back(producer::BundleRecord{
             "manifest",
-            false,
-            producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(table))},
-            {}});
-        payload.records.push_back(producer::BundleRecord{
-            "complete", true, {}, source_buffer(std::as_bytes(std::span("done", std::size_t{4})))});
+            producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(table))}});
+        payload.records.push_back(
+            producer::BundleRecord{"complete", producer::LiteralValue{std::string("done")}});
         payload.references = {"data/generated/gj/a.bin"};
         return payload;
     }
@@ -4071,8 +3913,8 @@ void job_graph_diamond_tests() {
     PORTEMON_CHECK(builds == std::vector<producer::JobRef>{f.fin});
     PORTEMON_CHECK(settled.empty());
     PORTEMON_CHECK(session.poll(4).builds.empty());
-    PORTEMON_CHECK(session.committed(f.a));
-    PORTEMON_CHECK(!session.committed(f.top1));
+    PORTEMON_CHECK(session.lookup(f.a).value().state == "ready");
+    PORTEMON_CHECK(session.lookup(f.top1).value().state == "absent");
 
     PORTEMON_CHECK(session.finalize(f.fin, GraphFixture::finalize_payload()));
     // A late second payload is ignored.
@@ -4451,7 +4293,6 @@ void job_graph_restore_tests() {
 void producer_session_tests() {
     snapshot_read_failure_blocks_flush();
     snapshot_cursor_skips_empty_bodies();
-    held_ticket_lifetime_tests();
     retired_store_release_tests();
     large_layered_dag_admission_tests();
     bundle_finalizer_session_tests();

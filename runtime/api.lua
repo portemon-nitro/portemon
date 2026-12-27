@@ -48,16 +48,6 @@
 ---@class PortemonRuntimeRestore
 ---@field omit PortemonRuntimeJobRef[]
 
----@class PortemonRuntimeRequestJob
----@field family string
----@field selector table<string, string|number|boolean|table>
----@field depends PortemonRuntimeJobRef[]
----@field finalize table|nil
-
----@class PortemonRuntimeRequestPlan
----@field roots PortemonRuntimeJobRef[]
----@field jobs PortemonRuntimeRequestJob[]
-
 ---@class PortemonRuntimeProducer
 local producer = {}
 
@@ -175,10 +165,6 @@ function inspectionTicket:take() end
 ---@field firstPlayRecorded string|nil
 ---@field error PortemonRuntimeError|nil
 
----@class PortemonRuntimeObservation
----@field state 'pending'|'ready'|'failed'|'cancelled'
----@field error PortemonRuntimeError|nil
-
 ---@class PortemonRuntimeLookup
 ---@field state 'absent'|'ready'
 ---@field fact {depends: PortemonRuntimeJobRef[], paths: string[]}|nil
@@ -248,19 +234,6 @@ local session = {}
 
 ---@return PortemonRuntimeSessionStatus status
 function session:status() end
-
----@param plan PortemonRuntimeRequestPlan
----@param urgency 'required'|'near'|'sweep'
----@return userdata ticket
-function session:request(plan, urgency) end
-
----@param ticket userdata
----@return PortemonRuntimeObservation observation
-function session:observe(ticket) end
-
----@param jobRef PortemonRuntimeJobRef
----@return boolean committed
-function session:committed(jobRef) end
 
 ---@param jobRef PortemonRuntimeJobRef
 ---@return PortemonRuntimeLookup result
@@ -343,7 +316,7 @@ function session:poll(maxBuilds) end
 
 --- Supplies the payload of a build `poll` handed out.
 ---@param jobRef PortemonRuntimeJobRef
----@param payload table {records, references}, the same shape as a request job `finalize`
+---@param payload table {records, references}; every record is {role, value}
 function session:finalize(jobRef, payload) end
 
 ---@param jobRef PortemonRuntimeJobRef

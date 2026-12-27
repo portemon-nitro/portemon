@@ -21,11 +21,11 @@ bool counts_as_queued(NodeState state) noexcept {
 Scheduler::Scheduler() : graph_(std::make_shared<JobGraph>()) {}
 
 NodeId Scheduler::declare(JobRef ref, std::uint32_t family, JobSize size, bool finalizer,
-                          std::span<const NodeId> depends, bool committed, bool payload) {
+                          std::span<const NodeId> depends, bool committed) {
     const NodeId node = graph_->add(std::move(ref), family, finalizer, depends);
     state_.push_back(committed ? NodeState::committed : NodeState::idle);
     urgency_.push_back(0);
-    flags_.push_back(payload ? payload_flag : 0);
+    flags_.push_back(0);
     pending_.push_back(0);
     size_.push_back(size);
     error_.push_back(0);
@@ -91,23 +91,20 @@ void Scheduler::set_state(NodeId node, NodeState next) noexcept {
         ++running_count_;
 }
 
-void Scheduler::demand(std::span<const NodeId> roots, Urgency urgency, bool report_roots) {
+void Scheduler::demand(std::span<const NodeId> roots, Urgency urgency) {
     for (const NodeId root : roots) {
         flags_[root] |= wanted_flag;
         switch (state_[root]) {
         case NodeState::committed:
-            if (report_roots)
-                report(root, true);
+            report(root, true);
             continue;
         case NodeState::failed:
-            if (report_roots)
-                report(root, false);
+            report(root, false);
             continue;
         default:
             break;
         }
-        if (report_roots)
-            flags_[root] |= demanded_flag;
+        flags_[root] |= demanded_flag;
         raise(root, urgency);
     }
 }

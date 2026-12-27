@@ -599,7 +599,7 @@ void JobExecutor::finish_job(JobFinished finished) noexcept {
     } catch (const std::exception& error) {
         // The callback owns failure latching; an escaping exception
         // here is a programming error, and losing the completion
-        // would strand its ticket. End the process.
+        // would strand its job. End the process.
         executor_fatal(error.what());
     } catch (...) {
         executor_fatal("completion callback threw an exception");

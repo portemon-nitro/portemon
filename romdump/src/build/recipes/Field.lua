@@ -163,7 +163,7 @@ local function buildFieldWeatherFinalize()
   }
   return {
     records = {
-      { role = "catalog", kind = "lua", value = catalog },
+      { role = "catalog", value = catalog },
     },
     references = {},
   }

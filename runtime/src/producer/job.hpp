@@ -35,21 +35,13 @@ struct JobRef final {
 
 struct BundleRecord final {
     std::string role;
-    bool bytes_kind = false;
     LiteralValue literal;
-    storage::ImmutableBuffer bytes;
 };
 
 // Late-bound finalizer payload carried by one emit.bundle job definition.
 struct BundleFinalize final {
     std::vector<BundleRecord> records;
     std::vector<std::string> references;
-};
-
-struct JobDefinition final {
-    JobRef ref;
-    std::vector<JobRef> depends;
-    std::optional<BundleFinalize> finalize = std::nullopt;
 };
 
 // Typed reference from one operation input to a committed dependency file.
@@ -102,11 +94,6 @@ struct PreparedArtifact final {
     const OperationSelector& selector = {}, std::string_view producer_fingerprint = {},
     std::string_view version_id = {}, const BundleFinalize* finalize = nullptr,
     const std::shared_ptr<const std::atomic<bool>>& cancelled = nullptr);
-
-struct RequestPlan final {
-    std::vector<JobRef> roots;
-    std::vector<JobDefinition> jobs;
-};
 
 struct JobExecutorTestAccess;
 

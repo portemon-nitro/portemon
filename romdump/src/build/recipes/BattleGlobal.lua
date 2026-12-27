@@ -3649,7 +3649,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   addReference(BattlePresentationCache.manifestPath())
   table.sort(references)
   return {
-    records = { { role = "manifest", kind = "lua", value = manifest } },
+    records = { { role = "manifest", value = manifest } },
     references = references,
   }
 end

@@ -493,7 +493,7 @@ local function buildEasyChatFinalize(results, versionId)
   local references = EasyChatCache.referencedPaths(manifest)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = references,
   }

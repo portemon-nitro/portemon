@@ -23,8 +23,7 @@ using producer::Urgency;
 
 NodeId add(Scheduler& scheduler, const std::string& name, std::vector<NodeId> depends = {},
            bool finalizer = false, JobSize size = JobSize::normal, bool committed = false) {
-    return scheduler.declare(producer::JobRef{name, ""}, 0, size, finalizer, depends, committed,
-                             false);
+    return scheduler.declare(producer::JobRef{name, ""}, 0, size, finalizer, depends, committed);
 }
 
 // Admits and commits everything that can run, returning the admission order.
@@ -47,7 +46,7 @@ void diamond_with_finalizer_demand() {
 
     PORTEMON_CHECK(scheduler.statistics().queued == 0);
     const std::vector<NodeId> roots{root};
-    scheduler.demand(roots, Urgency::required, true);
+    scheduler.demand(roots, Urgency::required);
     PORTEMON_CHECK(scheduler.statistics().queued == 4);
     PORTEMON_CHECK(scheduler.state(unrelated) == NodeState::idle);
     PORTEMON_CHECK(scheduler.state(root) == NodeState::waiting);
@@ -92,9 +91,9 @@ void repeated_demand_is_idempotent_and_only_raises() {
     const NodeId leaf = add(scheduler, "leaf");
     const NodeId root = add(scheduler, "root", {leaf});
     const std::vector<NodeId> roots{root};
-    scheduler.demand(roots, Urgency::near, true);
-    scheduler.demand(roots, Urgency::sweep, true);
-    scheduler.demand(roots, Urgency::near, true);
+    scheduler.demand(roots, Urgency::near);
+    scheduler.demand(roots, Urgency::sweep);
+    scheduler.demand(roots, Urgency::near);
     PORTEMON_CHECK(scheduler.statistics().queued == 2);
     auto started = scheduler.admit(1);
     PORTEMON_CHECK(started && *started == leaf);
@@ -105,8 +104,8 @@ void repeated_demand_is_idempotent_and_only_raises() {
     PORTEMON_CHECK(scheduler.drain_settled().size() == 1);
 
     // A committed root settles ready again for every repeated demand.
-    scheduler.demand(roots, Urgency::required, true);
-    scheduler.demand(roots, Urgency::required, true);
+    scheduler.demand(roots, Urgency::required);
+    scheduler.demand(roots, Urgency::required);
     const auto repeated = scheduler.drain_settled();
     PORTEMON_CHECK(repeated.size() == 1 && repeated[0].node == root && repeated[0].ready);
 }
@@ -120,9 +119,9 @@ void admission_prefers_urgency_then_size_class() {
     const NodeId near = add(scheduler, "near");
     const NodeId required = add(scheduler, "required");
     scheduler.set_sweep(SweepMode::on);
-    scheduler.demand(std::vector<NodeId>{heavy, jumbo, normal_a, normal_b}, Urgency::sweep, false);
-    scheduler.demand(std::vector<NodeId>{near}, Urgency::near, false);
-    scheduler.demand(std::vector<NodeId>{required}, Urgency::required, false);
+    scheduler.demand(std::vector<NodeId>{heavy, jumbo, normal_a, normal_b}, Urgency::sweep);
+    scheduler.demand(std::vector<NodeId>{near}, Urgency::near);
+    scheduler.demand(std::vector<NodeId>{required}, Urgency::required);
     PORTEMON_CHECK(run_all(scheduler) ==
                    (std::vector<NodeId>{required, near, normal_a, normal_b, heavy, jumbo}));
 
@@ -130,7 +129,7 @@ void admission_prefers_urgency_then_size_class() {
     Scheduler bounded;
     const NodeId first = add(bounded, "first");
     const NodeId second = add(bounded, "second");
-    bounded.demand(std::vector<NodeId>{first, second}, Urgency::required, false);
+    bounded.demand(std::vector<NodeId>{first, second}, Urgency::required);
     PORTEMON_CHECK(bounded.admit(1) == first);
     PORTEMON_CHECK(!bounded.admit(1));
     PORTEMON_CHECK(bounded.statistics().occupied == 1);
@@ -146,17 +145,17 @@ void promotion_reaches_waiting_finalizers() {
     const NodeId slow_root = add(scheduler, "slow-root", {slow});
     const NodeId fast_root = add(scheduler, "fast-root", {fast});
     scheduler.set_sweep(SweepMode::on);
-    scheduler.demand(std::vector<NodeId>{slow_root}, Urgency::sweep, false);
-    scheduler.demand(std::vector<NodeId>{fast_root}, Urgency::sweep, false);
+    scheduler.demand(std::vector<NodeId>{slow_root}, Urgency::sweep);
+    scheduler.demand(std::vector<NodeId>{fast_root}, Urgency::sweep);
     // Promotion while the finalizer still waits for its dependency.
-    scheduler.demand(std::vector<NodeId>{fast_root}, Urgency::near, false);
+    scheduler.demand(std::vector<NodeId>{fast_root}, Urgency::near);
     auto started = scheduler.admit(1);
     PORTEMON_CHECK(started && *started == leaf);
     scheduler.committed(leaf);
     auto builds = scheduler.take_builds(1);
     PORTEMON_CHECK(builds.size() == 1 && builds[0] == fast);
     // Promotion of a finalizer already waiting for its build.
-    scheduler.demand(std::vector<NodeId>{slow_root}, Urgency::required, false);
+    scheduler.demand(std::vector<NodeId>{slow_root}, Urgency::required);
     builds = scheduler.take_builds(1);
     PORTEMON_CHECK(builds.size() == 1 && builds[0] == slow);
     PORTEMON_CHECK(scheduler.take_builds(8).empty());
@@ -173,8 +172,8 @@ void leaf_failure_settles_each_demanded_dependent_once() {
     const NodeId first = add(scheduler, "first", {mid});
     const NodeId second = add(scheduler, "second", {leaf});
     const NodeId bystander = add(scheduler, "bystander");
-    scheduler.demand(std::vector<NodeId>{first, second}, Urgency::required, true);
-    scheduler.demand(std::vector<NodeId>{first}, Urgency::required, true);
+    scheduler.demand(std::vector<NodeId>{first, second}, Urgency::required);
+    scheduler.demand(std::vector<NodeId>{first}, Urgency::required);
     auto started = scheduler.admit(1);
     PORTEMON_CHECK(started && *started == leaf);
     scheduler.failed(leaf, Error{ErrorCode::terminal, "leaf broke"});
@@ -194,7 +193,7 @@ void leaf_failure_settles_each_demanded_dependent_once() {
     PORTEMON_CHECK(scheduler.wanted_failures() == (std::vector<NodeId>{leaf, mid, first, second}));
 
     // A later demand of a root whose closure already failed settles failed.
-    scheduler.demand(std::vector<NodeId>{first}, Urgency::required, true);
+    scheduler.demand(std::vector<NodeId>{first}, Urgency::required);
     settled = scheduler.drain_settled();
     PORTEMON_CHECK(settled.size() == 1 && settled[0].node == first && !settled[0].ready);
     // A job declared on top of a failed job fails at once.
@@ -208,7 +207,7 @@ void failed_build_settles_dependents() {
     Scheduler scheduler;
     const NodeId finalizer = add(scheduler, "finalizer", {}, true);
     const NodeId root = add(scheduler, "root", {finalizer});
-    scheduler.demand(std::vector<NodeId>{root}, Urgency::required, true);
+    scheduler.demand(std::vector<NodeId>{root}, Urgency::required);
     const auto builds = scheduler.take_builds(1);
     PORTEMON_CHECK(builds.size() == 1 && builds[0] == finalizer);
     scheduler.fail_build(finalizer, Error{ErrorCode::terminal, "builder raised"});
@@ -277,7 +276,7 @@ void sweep_pause_stops_new_sweep_work_only() {
     scheduler.set_sweep(SweepMode::paused);
     // No new sweep-urgency job starts, but foreground demand still does.
     PORTEMON_CHECK(!scheduler.admit(2));
-    scheduler.demand(std::vector<NodeId>{foreground}, Urgency::near, false);
+    scheduler.demand(std::vector<NodeId>{foreground}, Urgency::near);
     auto foreground_start = scheduler.admit(2);
     PORTEMON_CHECK(foreground_start && *foreground_start == foreground);
     scheduler.committed(*started);
@@ -318,7 +317,7 @@ void install_restores_partial_state() {
     scheduler.install(std::move(graph), {JobSize::normal, JobSize::normal}, {1, 0});
     PORTEMON_CHECK(scheduler.state(leaf) == NodeState::committed);
     PORTEMON_CHECK(scheduler.state(root) == NodeState::idle);
-    scheduler.demand(std::vector<NodeId>{leaf, root}, Urgency::required, true);
+    scheduler.demand(std::vector<NodeId>{leaf, root}, Urgency::required);
     // Only the uncommitted root runs, and the committed one settles at once.
     PORTEMON_CHECK(scheduler.statistics().queued == 1);
     auto started = scheduler.admit(1);
@@ -333,7 +332,7 @@ void pending_work_fails_together() {
     const NodeId waiting = add(scheduler, "waiting", {running});
     const NodeId finalizer = add(scheduler, "finalizer", {}, true);
     const NodeId idle = add(scheduler, "idle", {waiting});
-    scheduler.demand(std::vector<NodeId>{waiting, finalizer}, Urgency::required, true);
+    scheduler.demand(std::vector<NodeId>{waiting, finalizer}, Urgency::required);
     PORTEMON_CHECK(scheduler.admit(1) == running);
     PORTEMON_CHECK(scheduler.take_builds(1).size() == 1);
     scheduler.fail_pending(Error{ErrorCode::cancelled, "session ended"});

@@ -1,4 +1,4 @@
-// One selected generation's request and physical source lifetime.
+// One selected generation's job graph and physical source lifetime.
 #pragma once
 
 #include "runtime/src/error.hpp"
@@ -17,7 +17,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -97,31 +96,6 @@ struct SessionStatus final {
     std::optional<Error> error;
 };
 
-struct Observation;
-
-// A ticket owns its observation record: the session references the
-// record weakly while the ticket is pending and releases it at
-// settlement, so a held ticket stays observable through any amount
-// of later work and dropping the last ticket handle frees the
-// record. There is no history cap to invalidate a live ticket.
-class Ticket final {
-  public:
-    Ticket() = default;
-    Ticket(std::uint64_t value, std::shared_ptr<const void> owner,
-           std::shared_ptr<Observation> record = nullptr)
-        : value_(value), owner_(std::move(owner)), record_(std::move(record)) {}
-    [[nodiscard]] std::uint64_t value() const noexcept { return value_; }
-    [[nodiscard]] bool belongs_to(const std::shared_ptr<const void>& owner) const noexcept {
-        return owner_ == owner;
-    }
-    [[nodiscard]] const std::shared_ptr<Observation>& record() const noexcept { return record_; }
-
-  private:
-    std::uint64_t value_ = 0;
-    std::shared_ptr<const void> owner_;
-    std::shared_ptr<Observation> record_;
-};
-
 class Barrier final {
   public:
     Barrier() = default;
@@ -136,11 +110,6 @@ class Barrier final {
   private:
     std::uint64_t value_ = 0;
     std::shared_ptr<const void> owner_;
-};
-
-struct Observation final {
-    std::string state = "pending";
-    std::optional<Error> error;
 };
 
 struct LookupFact final {
@@ -263,7 +232,7 @@ struct SessionTestAccess;
 // families_ is mutated only under mutex_ (complete_job releases
 // consumed EmitBytes payloads there). Helpers never unlock a caller's
 // lock: the *_locked helpers, fail_job and update_scope_status
-// require mutex_ held; update_ticket_states locks mutex_ itself.
+// require mutex_ held.
 // Where work must happen unlocked (dependency decode, store
 // preparation, host submits), callers copy what they need under
 // mutex_, drop it explicitly, and re-check identity (token, retired_,
@@ -301,12 +270,7 @@ class Session final : public std::enable_shared_from_this<Session> {
     [[nodiscard]] Result<std::monostate> finalize(const JobRef& ref, BundleFinalize payload);
     [[nodiscard]] Result<std::monostate> fail_build(const JobRef& ref, std::string message);
     [[nodiscard]] Result<std::vector<JobFailure>> failures() const;
-    [[nodiscard]] Result<Ticket> request(RequestPlan plan, Urgency urgency);
-    [[nodiscard]] Observation observe(const Ticket& ticket) const;
     [[nodiscard]] Result<LookupResult> lookup(const JobRef& ref) const;
-    // Presence-only committed check for Lua readiness polls: unlike
-    // lookup it never decodes the result.
-    [[nodiscard]] bool committed(const JobRef& ref) const;
     [[nodiscard]] std::shared_ptr<storage::StoreHandle> store() const;
     [[nodiscard]] Result<std::monostate> seal_scopes(ScopePlan scopes);
     [[nodiscard]] SourceOfferResult offer_source(rom::SourceOwner source);
@@ -342,18 +306,10 @@ class Session final : public std::enable_shared_from_this<Session> {
     // Requires mutex_ held.
     void fail_node(NodeId node, const Error* source, ErrorCode code,
                    std::string_view context) noexcept;
-    // Locks mutex_ itself (callers must not hold it).
-    void update_ticket_states() noexcept;
-    // The ticket state of `roots` as of now; empty while pending.
-    // Requires mutex_ held.
-    [[nodiscard]] std::optional<Observation> evaluate_roots(const std::vector<NodeId>& roots) const;
     // Requires mutex_ held. nullopt when the verbs may run.
     [[nodiscard]] std::optional<Error> unusable_locked() const;
     // The refs of a node's dependencies, sorted. Requires mutex_ held.
     [[nodiscard]] std::vector<JobRef> depends_of_locked(NodeId node) const;
-    // Declares a job that already has a committed result and its
-    // committed closure. Requires mutex_ held.
-    NodeId declare_committed_locked(const JobRef& ref);
     // Drop resident-store ownership once no physical source task
     // remains; callers hold mutex_. Independently retained bodies
     // (issued references, snapshot cuts, in-flight preparations)
@@ -388,18 +344,6 @@ class Session final : public std::enable_shared_from_this<Session> {
                          bool pending_source_charged, IoToken token) noexcept;
     void process_write_owned(WriteOwnedCompletion completion) noexcept;
     void process_rotate_owned(RotateOwnedCompletion completion) noexcept;
-    // Request-admission phases, each called with mutex_ held by
-    // request(). collect builds the canonical definition map,
-    // validate checks roots/deps/families/selectors, and resolve
-    // orders the new definitions dependencies-first.
-    [[nodiscard]] Result<std::map<JobRef, JobDefinition>>
-    collect_request_definitions(const RequestPlan& plan);
-    [[nodiscard]] Result<std::monostate>
-    validate_request_definitions(const RequestPlan& plan,
-                                 const std::map<JobRef, JobDefinition>& definitions) const;
-    [[nodiscard]] Result<std::vector<JobRef>>
-    resolve_request_order(const std::map<JobRef, JobDefinition>& definitions) const;
-    [[nodiscard]] bool known_job(const JobRef& ref) const;
     [[nodiscard]] const Family* find_family(std::string_view name) const;
     [[nodiscard]] Family* find_family(std::string_view name);
     void submit_remove_stage(const std::string& stage_path) noexcept;
@@ -431,11 +375,6 @@ class Session final : public std::enable_shared_from_this<Session> {
     std::shared_ptr<const storage::SnapshotGraph> graph_section_;
     bool pump_posted_ = false;
     bool identity_reported_ = false;
-    std::map<std::uint64_t, std::vector<NodeId>> ticket_roots_;
-    std::uint64_t next_ticket_ = 1;
-    // Pending ticket records only, held weakly: settlement moves
-    // sole ownership to the issued ticket handle.
-    std::map<std::uint64_t, std::weak_ptr<Observation>> pending_observations_;
     std::shared_ptr<const ScopePlan> scopes_owner_;
     ScopeStatus scope_status_;
     // Incremental scope accounting: group indices are the milestone

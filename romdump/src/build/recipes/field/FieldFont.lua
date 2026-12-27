@@ -90,7 +90,7 @@ local function buildFieldFontFinalize(results)
       charmap = leaf.charmap,
       palette = leaf.palette,
     }
-    records[#records + 1] = { role = "def-" .. fontId, kind = "lua", value = definition }
+    records[#records + 1] = { role = "def-" .. fontId, value = definition }
     references[#references + 1] = leaf.atlasPath
     references[#references + 1] = leaf.maskAtlasPath
     references[#references + 1] = leaf.focusIndicatorsPath

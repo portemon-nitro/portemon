@@ -309,7 +309,7 @@ local function buildBugContestSwapFinalize(results, versionId)
   }
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = BugContestSwapCache.paths(manifest),
   }

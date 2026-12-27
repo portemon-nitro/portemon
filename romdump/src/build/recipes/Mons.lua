@@ -948,7 +948,7 @@ function Mons.buildMonSummaryFinalize(layout, versionId)
     references[#references + 1] = MonCache.portraitPalettePagePath(pageId)
   end
   return {
-    records = { { role = "index", kind = "lua", value = MonCacheWriter.buildIndex(version) } },
+    records = { { role = "index", value = MonCacheWriter.buildIndex(version) } },
     references = sortedReferences(references),
   }
 end
@@ -2048,7 +2048,7 @@ function Mons.buildSummaryFinalize(leaves, catalog, layout)
   }
 
   return {
-    records = { { role = "manifest", kind = "lua", value = manifest } },
+    records = { { role = "manifest", value = manifest } },
     references = sortedReferences(SummaryCache.referencedPaths(manifest)),
   }
 end

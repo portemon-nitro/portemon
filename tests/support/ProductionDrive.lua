@@ -88,9 +88,8 @@ function ProductionDrive.closureJobs(plan, root)
   end
 end
 
--- The closure of `root` as one legacy request plan for sessions driven
--- through `session:request`.
-function ProductionDrive.requestPlan(plan, root)
+-- The closure of `root` as a `{roots, jobs}` plan for `NativeJobs`.
+function ProductionDrive.closurePlan(plan, root)
   return { roots = { root }, jobs = ProductionDrive.closureJobs(plan, root) }
 end
 

@@ -346,7 +346,7 @@ local function buildBerryPotsFinalize(results, versionId)
   }
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = BerryPotsCache.referencedPaths(manifest),
   }

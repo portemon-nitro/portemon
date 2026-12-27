@@ -93,7 +93,7 @@ local function buildSpawnsFinalize()
   )
   return {
     records = {
-      { role = "index", kind = "lua", value = index },
+      { role = "index", value = index },
     },
     references = {},
   }

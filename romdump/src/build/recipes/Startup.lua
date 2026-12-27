@@ -94,7 +94,7 @@ function Startup.buildNewGameInitFinalize(results, versionId)
 
   return {
     records = {
-      { role = "init", kind = "lua", value = artifact },
+      { role = "init", value = artifact },
     },
     references = {},
   }
@@ -293,7 +293,7 @@ function Startup.buildStartupLoaderFinalize(results, versionId, generationId)
   table.sort(references)
   return {
     records = {
-      { role = "catalog", kind = "lua", value = manifest },
+      { role = "catalog", value = manifest },
     },
     references = references,
   }
@@ -683,7 +683,7 @@ function Startup.buildIntroFinalize(results, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = references,
   }
@@ -1245,10 +1245,10 @@ function Startup.buildEndingFinalize(results)
   table.sort(references)
   return {
     records = {
-      { role = "registration", kind = "lua", value = registration },
-      { role = "showcase", kind = "lua", value = showcase },
-      { role = "credits", kind = "lua", value = credits },
-      { role = "index", kind = "lua", value = index },
+      { role = "registration", value = registration },
+      { role = "showcase", value = showcase },
+      { role = "credits", value = credits },
+      { role = "index", value = index },
     },
     references = references,
   }
@@ -1689,7 +1689,7 @@ function Startup.buildStarterChoiceFinalize(results)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = references,
   }
@@ -2008,7 +2008,7 @@ function Startup.buildStartupTitleFinalize(results, versionId)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = references,
   }
@@ -2331,7 +2331,7 @@ function Startup.buildOpeningSceneFinalize(results, versionId, sceneNumber, gene
   manifest.generationId = generationId
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = sortedKeys(assets),
   }

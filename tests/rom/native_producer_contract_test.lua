@@ -3,6 +3,7 @@
 local Assert = require("tests.support.Assert")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
+local NativeJobs = require("tests.support.NativeJobs")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local Schema = require("libs.script.src.Schema")
 local NdsBuilder = require("tests.support.NdsBuilder")
@@ -177,22 +178,8 @@ local function awaitActive(session)
   end
 end
 
-local function awaitReady(session, ticket, timeoutSeconds)
-  local deadline = love.timer.getTime() + (timeoutSeconds or 15)
-  while true do
-    local observation = session:observe(ticket)
-    if observation.state ~= "pending" then
-      Assert.equal(
-        observation.state,
-        "ready",
-        "native operation must publish its requested outputs: "
-          .. tostring(observation.error and observation.error.message or observation.error)
-      )
-      return
-    end
-    Assert.isTrue(love.timer.getTime() < deadline, "native operation must settle")
-    love.timer.sleep(0.001)
-  end
+local function awaitReady(session, plan)
+  NativeJobs.run(session, plan, "native operation must publish its requested outputs")
 end
 
 local ProductionDrive = require("tests.support.ProductionDrive")
@@ -362,11 +349,11 @@ function T.rom_file_sources_resolve_through_a_real_operation_request()
   local session = producer:select(profile(runtime, "d" .. string.rep("3", 64), { family }, sha1), nil, "interactive")
   session:offerSource(transferred.source)
   awaitActive(session)
-  local ticket = session:request({
+  local plan = {
     roots = { reference(family.name) },
     jobs = { requestJob(family.name) },
-  }, "required")
-  awaitReady(session, ticket)
+  }
+  awaitReady(session, plan)
   local raster = readRaster(session, family.outputs.image.path)
   Assert.equal(raster.width, 8, "ROM FNT path resolves to the native operation input")
   producer:shutdown()
@@ -496,7 +483,6 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
       parameters = {},
       outputs = {
         manifest = { kind = "file", path = "data/generated/zz-witness/bundle-manifest.lua" },
-        complete = { kind = "file", path = "data/generated/zz-witness/bundle-complete" },
       },
       size = "normal",
     }
@@ -507,7 +493,6 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
       parameters = {},
       outputs = {
         record = { kind = "id", directory = "data/generated/zz-witness/zones/", suffix = ".lua" },
-        complete = { kind = "id", directory = "data/generated/zz-witness/zones/", suffix = ".complete" },
       },
       size = "normal",
     }
@@ -541,15 +526,15 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
       roots[#roots + 1] = reference(name)
       jobs[#jobs + 1] = requestJob(name)
     end
-    awaitReady(session, session:request({ roots = roots, jobs = jobs }, "required"))
+    awaitReady(session, { roots = roots, jobs = jobs })
     awaitReady(
       session,
-      session:request({
+      {
         roots = { reference("zz-witness.compose") },
         jobs = {
           { family = "zz-witness.compose", selector = {}, depends = { reference("zz-witness.screen-a") } },
         },
-      }, "required")
+      }
     )
     local references = { "data/generated/zz-witness/a.g4im", "data/generated/zz-witness/composed.g4im" }
     if present["zz-witness.screen-b"] then
@@ -570,7 +555,7 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
     -- generically derived stem, with no native per-app selector case.
     awaitReady(
       session,
-      session:request({
+      {
         roots = { { family = "zz-witness.keyed", selector = { zoneId = 7 } } },
         jobs = {
           {
@@ -581,16 +566,14 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
               records = {
                 {
                   role = "record",
-                  kind = "lua",
                   value = literal({ zone = 7, schema = schema }),
                 },
-                { role = "complete", kind = "bytes", value = "zz-keyed-complete" },
               },
               references = { "data/generated/zz-witness/a.g4im" },
             },
           },
         },
-      }, "required")
+      }
     )
     -- Distinct selector identities whose naive joins collide must
     -- still publish to distinct stems in one generation: string
@@ -598,7 +581,7 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
     for _, keyedZone in ipairs({ "a/b", "a-b", "7" }) do
       awaitReady(
         session,
-        session:request({
+        {
           roots = { { family = "zz-witness.keyed", selector = { zoneId = keyedZone } } },
           jobs = {
             {
@@ -607,19 +590,18 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
               depends = { reference("zz-witness.screen-a") },
               finalize = {
                 records = {
-                  { role = "record", kind = "lua", value = literal({ zone = keyedZone, schema = schema }) },
-                  { role = "complete", kind = "bytes", value = "zz-keyed-complete" },
+                  { role = "record", value = literal({ zone = keyedZone, schema = schema }) },
                 },
                 references = { "data/generated/zz-witness/a.g4im" },
               },
             },
           },
-        }, "required")
+        }
       )
     end
     awaitReady(
       session,
-      session:request({
+      {
         roots = { reference("zz-witness.bundle") },
         jobs = {
           {
@@ -630,20 +612,18 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
               records = {
                 {
                   role = "manifest",
-                  kind = "lua",
                   value = literal({
                     schema = schema,
                     app = "zz-witness",
                     screens = present["zz-witness.screen-b"] and 2 or 1,
                   }),
                 },
-                { role = "complete", kind = "bytes", value = "zz-witness-complete" },
               },
               references = references,
             },
           },
         },
-      }, "required")
+      }
     )
   end
   local familiesA = witnessFamilies("zz-witness-manifest-v1", true)
@@ -680,15 +660,10 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
     app = "zz-witness",
     screens = 2,
   }, "the emit.bundle root composes the witness leaves")
-  Assert.equal(cacheA:readData("data/generated/zz-witness/bundle-complete"):getString(), "zz-witness-complete")
   Assert.deepEqual(assert(cacheA:loadLua("data/generated/zz-witness/zones/nzoneId-7.lua")), {
     zone = 7,
     schema = "zz-witness-manifest-v1",
   }, "the selector-bearing root publishes under its generic stem")
-  Assert.equal(
-    cacheA:readData("data/generated/zz-witness/zones/nzoneId-7.complete"):getString(),
-    "zz-keyed-complete"
-  )
   Assert.deepEqual(assert(cacheA:loadLua("data/generated/zz-witness/zones/szoneId-7.lua")), {
     zone = "7",
     schema = "zz-witness-manifest-v1",
@@ -720,7 +695,6 @@ function T.arbitrary_app_runs_on_unchanged_binary_with_lua_only_schema()
     app = "zz-witness",
     screens = 1,
   }, "the bundle root recomposes without the removed screen role")
-  Assert.isTrue(cacheB:readData("data/generated/zz-witness/bundle-complete") ~= nil, "the recomposed bundle completes")
   Assert.isNil(cacheB:readData("data/generated/zz-witness/b.g4im"), "removed screen role stays absent")
   Assert.deepEqual(assert(cacheB:loadLua("data/generated/zz-witness/zones/nzoneId-7.lua")), {
     zone = 7,
@@ -1251,11 +1225,11 @@ function T.field_camera_operation_publishes_cache_reader_profiles()
   local session = producer:select(profile(runtime, "d" .. string.rep("4", 64), { family }, sha1), nil, "interactive")
   session:offerSource(sourceTicket:takeSource().source)
   awaitActive(session)
-  local ticket = session:request({
+  local plan = {
     roots = { reference(family.name) },
     jobs = { requestJob(family.name) },
-  }, "required")
-  awaitReady(session, ticket)
+  }
+  awaitReady(session, plan)
 
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
@@ -1312,19 +1286,13 @@ function T.field_camera_operation_rejects_bad_pointer_and_truncated_table_withou
     local session = producer:select(profile(runtime, "d" .. string.rep("5", 64), { family }, sha1), nil, "interactive")
     session:offerSource(sourceTicket:takeSource().source)
     awaitActive(session)
-    local ticket = session:request({
+    local plan = {
       roots = { reference(family.name) },
       jobs = { requestJob(family.name) },
-    }, "required")
-    local deadline = love.timer.getTime() + 15
-    local observation
-    repeat
-      observation = session:observe(ticket)
-      Assert.isTrue(love.timer.getTime() < deadline, label .. " settles")
-      if observation.state == "pending" then
-        love.timer.sleep(0.001)
-      end
-    until observation.state ~= "pending"
+    }
+    NativeJobs.demand(session, plan)
+    local settled = NativeJobs.await(session, plan, label)
+    local observation = settled[NativeJobs.refKey(reference(family.name))]
     Assert.equal(observation.state, "failed", label .. " rejects malformed camera source")
     local cache = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
     Assert.isFalse(cache:exists(FieldCameraCache.profilesPath(), "file"), label .. " publishes no profiles")
@@ -1483,11 +1451,11 @@ function T.field_emotes_operation_publishes_a_current_cache_reader_descriptor()
   local session = producer:select(profile(runtime, "d" .. string.rep("9", 64), { family }, sha1), nil, "interactive")
   session:offerSource(sourceTicket:takeSource().source)
   awaitActive(session)
-  local ticket = session:request({
+  local plan = {
     roots = { reference(family.name) },
     jobs = { requestJob(family.name) },
-  }, "required")
-  awaitReady(session, ticket)
+  }
+  awaitReady(session, plan)
 
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
@@ -1663,7 +1631,6 @@ function T.raster_compose_metrics_and_bundle_adopt_typed_results()
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = manifestPath },
-      complete = { kind = "file", path = "data/generated/raster/complete" },
     },
     size = "normal",
   }
@@ -1676,10 +1643,10 @@ function T.raster_compose_metrics_and_bundle_adopt_typed_results()
   awaitActive(session)
   awaitReady(
     session,
-    session:request({
+    {
       roots = { reference("raster-leaf") },
       jobs = { requestJob("raster-leaf") },
-    }, "required")
+    }
   )
   local leafRaster = readRaster(session, leafPath)
   Assert.equal(leafRaster.width, 8)
@@ -1687,7 +1654,7 @@ function T.raster_compose_metrics_and_bundle_adopt_typed_results()
 
   awaitReady(
     session,
-    session:request({
+    {
       roots = { reference("raster-compose") },
       jobs = {
         {
@@ -1696,7 +1663,7 @@ function T.raster_compose_metrics_and_bundle_adopt_typed_results()
           depends = { reference("raster-leaf") },
         },
       },
-    }, "required")
+    }
   )
   local composedRaster = readRaster(session, composePath)
   Assert.equal(
@@ -1712,7 +1679,7 @@ function T.raster_compose_metrics_and_bundle_adopt_typed_results()
 
   awaitReady(
     session,
-    session:request({
+    {
       roots = { reference("raster-metrics") },
       jobs = {
         {
@@ -1721,7 +1688,7 @@ function T.raster_compose_metrics_and_bundle_adopt_typed_results()
           depends = { reference("raster-leaf") },
         },
       },
-    }, "required")
+    }
   )
   local metricsMetadata =
     assert(session:lookup(reference("raster-metrics")).metadata, "the metrics result projects to Lua")
@@ -1735,7 +1702,7 @@ function T.raster_compose_metrics_and_bundle_adopt_typed_results()
 
   awaitReady(
     session,
-    session:request({
+    {
       roots = { reference("raster-bundle") },
       jobs = {
         {
@@ -1744,14 +1711,13 @@ function T.raster_compose_metrics_and_bundle_adopt_typed_results()
           depends = { reference("raster-compose"), reference("raster-metrics") },
           finalize = {
             records = {
-              { role = "manifest", kind = "lua", value = literal({ schema = "raster-contract", width = 8 }) },
-              { role = "complete", kind = "bytes", value = "raster-complete" },
+              { role = "manifest", value = literal({ schema = "raster-contract", width = 8 }) },
             },
             references = { composePath },
           },
         },
       },
-    }, "required")
+    }
   )
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
@@ -1759,7 +1725,6 @@ function T.raster_compose_metrics_and_bundle_adopt_typed_results()
   local manifest = cache:loadLua(manifestPath)
   Assert.equal(manifest.schema, "raster-contract")
   Assert.equal(manifest.width, 8)
-  Assert.equal(cache:readData("data/generated/raster/complete"):getString(), "raster-complete")
   producer:shutdown()
 end
 
@@ -1769,7 +1734,6 @@ function T.partial_snapshot_hydrates_leaves_without_a_source_then_finalizes()
   local ResidentCache = require("libs.storage.src.ResidentCache")
   local leafPath = "data/generated/zz-partial/leaf.g4im"
   local manifestPath = "data/generated/zz-partial/manifest.lua"
-  local completePath = "data/generated/zz-partial/complete"
   local leafFamily = rasterFamily("zz-partial.leaf", leafPath, 0)
   local bundleFamily = {
     name = "zz-partial.root",
@@ -1778,7 +1742,6 @@ function T.partial_snapshot_hydrates_leaves_without_a_source_then_finalizes()
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = manifestPath },
-      complete = { kind = "file", path = completePath },
     },
     size = "normal",
   }
@@ -1787,7 +1750,7 @@ function T.partial_snapshot_hydrates_leaves_without_a_source_then_finalizes()
   local producer = runtime.newProducer()
   local session = producer:select(profileData, nil, "interactive")
   awaitActive(session)
-  awaitReady(session, session:request({ roots = { reference("zz-partial.leaf") }, jobs = { requestJob("zz-partial.leaf") } }, "required"))
+  awaitReady(session, { roots = { reference("zz-partial.leaf") }, jobs = { requestJob("zz-partial.leaf") } })
   Assert.equal(session:lookup(reference("zz-partial.root")).state, "absent", "only the leaf is committed")
   local revision = session:flush()
   local snapshotDeadline = love.timer.getTime() + 30
@@ -1812,7 +1775,7 @@ function T.partial_snapshot_hydrates_leaves_without_a_source_then_finalizes()
   Assert.isTrue(restoredCache:readData(leafPath) ~= nil, "the hydrated leaf bytes are readable")
   awaitReady(
     session,
-    session:request({
+    {
       roots = { reference("zz-partial.root") },
       jobs = {
         {
@@ -1821,18 +1784,16 @@ function T.partial_snapshot_hydrates_leaves_without_a_source_then_finalizes()
           depends = { reference("zz-partial.leaf") },
           finalize = {
             records = {
-              { role = "manifest", kind = "lua", value = literal({ schema = "zz-partial-v1" }) },
-              { role = "complete", kind = "bytes", value = "zz-partial-complete" },
+              { role = "manifest", value = literal({ schema = "zz-partial-v1" }) },
             },
             references = { leafPath },
           },
         },
       },
-    }, "required")
+    }
   )
   local cache = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
   Assert.equal(assert(cache:loadLua(manifestPath)).schema, "zz-partial-v1", "the hydrated leaf finalizes to the bundle root")
-  Assert.equal(cache:readData(completePath):getString(), "zz-partial-complete")
   Assert.equal(session:lookup(reference("zz-partial.root")).state, "ready", "the finalized root is committed")
   producer:shutdown()
 end
@@ -2015,10 +1976,10 @@ function T.g2d_extension_operations_project_typed_results()
   local function run(name, depends)
     awaitReady(
       session,
-      session:request({
+      {
         roots = { reference(name) },
         jobs = { { family = name, selector = {}, depends = depends or {} } },
-      }, "required")
+      }
     )
     return session:lookup(reference(name)).metadata
   end

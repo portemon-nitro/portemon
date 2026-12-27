@@ -330,7 +330,7 @@ function SafariAreaCustomizer.buildSafariAreaCustomizerFinalize(results, mainRas
 
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = SafariAreaCustomizerCache.referencedPaths(manifest),
   }

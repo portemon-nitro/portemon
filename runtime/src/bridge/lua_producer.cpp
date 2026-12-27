@@ -182,7 +182,6 @@ Result<SourceArgument> read_source_argument(lua_State* state, int index) {
 
 constexpr const char* producer_metatable = "portemon.runtime.Producer";
 constexpr const char* session_metatable = "portemon.runtime.Session";
-constexpr const char* ticket_metatable = "portemon.runtime.Ticket";
 constexpr const char* barrier_metatable = "portemon.runtime.Barrier";
 constexpr const char* source_metatable = "portemon.runtime.VerifiedSource";
 constexpr const char* source_ticket_metatable = "portemon.runtime.SourceTicket";
@@ -196,10 +195,6 @@ struct ProducerUserdata final {
 
 struct SessionUserdata final {
     std::shared_ptr<producer::Session> value;
-};
-
-struct TicketUserdata final {
-    producer::Ticket value;
 };
 
 struct BarrierUserdata final {
@@ -271,10 +266,6 @@ SessionUserdata* check_session(lua_State* state, int index) {
         return nullptr; // unreachable: raise_error unwinds through Lua
     }
     return userdata;
-}
-
-TicketUserdata* check_ticket(lua_State* state, int index) {
-    return static_cast<TicketUserdata*>(luaL_checkudata(state, index, ticket_metatable));
 }
 
 BarrierUserdata* check_barrier(lua_State* state, int index) {
@@ -604,61 +595,6 @@ producer::Urgency check_urgency(lua_State* state, int index) {
     return producer::Urgency::required;
 }
 
-int session_request(lua_State* state) {
-    SessionUserdata* userdata = check_session(state, 1);
-    // Validate urgency before any owning temporaries exist.
-    const producer::Urgency urgency = check_urgency(state, 3);
-    // Stage the ticket userdata before admission: an allocation
-    // failure here refuses the request instead of losing an already
-    // admitted ticket the caller could never observe or release.
-    auto* memory = lua_newuserdata(state, sizeof(TicketUserdata));
-    new (memory) TicketUserdata{};
-    luaL_getmetatable(state, ticket_metatable);
-    lua_setmetatable(state, -2);
-    std::optional<Error> failure;
-    {
-        auto value = LuaReader::read_request(state, 2, userdata->value->handle_owner().get());
-        if (!value) {
-            failure = value.error();
-        } else {
-            auto plan = producer::decode_request_plan(value.value());
-            if (!plan) {
-                failure = plan.error();
-            } else {
-                auto ticket = userdata->value->request(std::move(plan).value(), urgency);
-                if (!ticket)
-                    failure = ticket.error();
-                else
-                    static_cast<TicketUserdata*>(memory)->value = std::move(ticket).value();
-            }
-        }
-    }
-    if (failure)
-        return raise_error(state, std::move(*failure));
-    return 1;
-}
-
-int observe_emit(lua_State* state, void* data) {
-    const auto& observation = *static_cast<const producer::Observation*>(data);
-    lua_createtable(state, 0, 2);
-    push_string_field(state, -1, "state", observation.state);
-    push_error_field(state, -1, "error", observation.error);
-    return 1;
-}
-
-int session_observe(lua_State* state) {
-    EmitContext context{&observe_emit, nullptr, {}, false};
-    stage_protected_emit(state, context);
-    auto holder = std::make_unique<producer::Observation>(
-        check_session(state, 1)->value->observe(check_ticket(state, 2)->value));
-    context.data = holder.get();
-    if (!run_protected_emit(state, context)) {
-        holder.reset();
-        return raise_message(state, std::move(context.failure));
-    }
-    return 1;
-}
-
 // Pushes one literal tree as plain Lua values. Fails without raising when the
 // tree holds an unresolved leaf reference or the Lua stack cannot take one
 // more nesting level.
@@ -765,19 +701,6 @@ int lookup_emit(lua_State* state, void* data) {
         lua_pushnil(state);
     }
     lua_setfield(state, -2, "metadata");
-    return 1;
-}
-
-int session_committed(lua_State* state) {
-    // Checked before any decode allocates (see session_lookup).
-    SessionUserdata* session = check_session(state, 1);
-    auto ref_value = LuaReader::read(state, 2);
-    if (!ref_value)
-        return raise_error(state, ref_value.error());
-    auto ref = producer::decode_job_ref(ref_value.value());
-    if (!ref)
-        return raise_error(state, ref.error());
-    lua_pushboolean(state, session->value->committed(ref.value()));
     return 1;
 }
 
@@ -1092,8 +1015,8 @@ int session_finalize(lua_State* state) {
         if (!ref) {
             failure = ref.error();
         } else {
-            auto payload_value = LuaReader::read_request(
-                state, 3, session->value->handle_owner().get(), RequestShape::payload);
+            auto payload_value =
+                LuaReader::read_payload(state, 3, session->value->handle_owner().get());
             auto payload = payload_value
                                ? producer::decode_finalize(payload_value.value())
                                : Result<producer::BundleFinalize>::failure(payload_value.error());
@@ -1356,10 +1279,6 @@ template <typename T> int finalize_userdata(lua_State* state, const char* metata
     auto* userdata = static_cast<T*>(luaL_checkudata(state, 1, metatable_name));
     std::exchange(userdata->value, {});
     return 0;
-}
-
-int ticket_gc(lua_State* state) {
-    return finalize_userdata<TicketUserdata>(state, ticket_metatable);
 }
 
 int source_ticket_gc(lua_State* state) {
@@ -2699,9 +2618,6 @@ const luaL_Reg source_ticket_methods[] = {
 
 const luaL_Reg session_methods[] = {
     {"status", session_status},
-    {"request", session_request},
-    {"observe", session_observe},
-    {"committed", session_committed},
     {"lookup", session_lookup},
     {"leaf", session_leaf},
     {"result", session_result},
@@ -2828,11 +2744,6 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
     register_guarded_methods(state, session_methods);
     lua_pushvalue(state, -1);
     lua_setfield(state, -2, "__index");
-    lua_pop(state, 1);
-
-    luaL_newmetatable(state, ticket_metatable);
-    lua_pushcfunction(state, ticket_gc);
-    lua_setfield(state, -2, "__gc");
     lua_pop(state, 1);
 
     luaL_newmetatable(state, barrier_metatable);

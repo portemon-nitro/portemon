@@ -3,6 +3,7 @@
 -- already-borrowed bodies stay readable through their holders.
 
 local Assert = require("tests.support.Assert")
+local NativeJobs = require("tests.support.NativeJobs")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
 local ResidentCache = require("libs.storage.src.ResidentCache")
@@ -20,19 +21,6 @@ local function awaitActive(session)
     end
     Assert.isTrue(status.state ~= "failed", "snapshot hydration must succeed")
     Assert.isTrue(love.timer.getTime() < deadline, "snapshot hydration must settle")
-    love.timer.sleep(0.001)
-  end
-end
-
-local function awaitReady(session, ticket)
-  local deadline = love.timer.getTime() + 15
-  while true do
-    local observation = session:observe(ticket)
-    if observation.state ~= "pending" then
-      Assert.equal(observation.state, "ready", "synthetic emission must finish successfully")
-      return
-    end
-    Assert.isTrue(love.timer.getTime() < deadline, "synthetic emission must settle")
     love.timer.sleep(0.001)
   end
 end
@@ -68,11 +56,10 @@ function T.bytes_are_visible_only_after_native_publication()
   awaitActive(session)
   local resident = ResidentCache.fromNative(session:store())
   Assert.isNil(resident:resolveAsset(PATH), "unpublished bytes are absent from the resident view")
-  local ticket = session:request({
+  NativeJobs.run(session, {
     roots = { { family = "fixture.bytes", selector = {} } },
     jobs = { { family = "fixture.bytes", selector = {}, depends = {} } },
-  }, "required")
-  awaitReady(session, ticket)
+  })
   local data = assert(resident:readData(PATH), "published bytes are readable through the facade")
   Assert.equal(data:getString(), "committed-bytes")
   producer:shutdown()
@@ -83,11 +70,10 @@ function T.close_revokes_new_lookups_and_keeps_borrowed_bytes_readable()
   local producer = runtime.newProducer()
   local session = selectBytes(producer, runtime, "borrowed-bytes")
   awaitActive(session)
-  local ticket = session:request({
+  NativeJobs.run(session, {
     roots = { { family = "fixture.bytes", selector = {} } },
     jobs = { { family = "fixture.bytes", selector = {}, depends = {} } },
-  }, "required")
-  awaitReady(session, ticket)
+  })
   local resident = ResidentCache.fromNative(session:store())
   local borrowed = assert(resident:readData(PATH))
   resident:close()

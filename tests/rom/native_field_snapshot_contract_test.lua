@@ -1,6 +1,7 @@
 -- A restored typed field-cell result is the only geometry input available to map composition.
 
 local Assert = require("tests.support.Assert")
+local NativeJobs = require("tests.support.NativeJobs")
 local ProductionDrive = require("tests.support.ProductionDrive")
 local AnimationFixture = require("tests.support.AnimationFixture")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
@@ -268,18 +269,8 @@ local function awaitActive(session)
   end
 end
 
-local function awaitReady(session, ticket, label)
-  local deadline = love.timer.getTime() + 30
-  while true do
-    local observation = session:observe(ticket)
-    if observation.state ~= "pending" then
-      local diagnostic = observation.error and observation.error.message or observation.error
-      Assert.equal(observation.state, "ready", label .. ": " .. tostring(diagnostic))
-      return observation
-    end
-    Assert.isTrue(love.timer.getTime() < deadline, label .. " settles")
-    love.timer.sleep(0.001)
-  end
+local function awaitReady(session, plan, label)
+  return NativeJobs.run(session, plan, label, 30)
 end
 
 local function awaitSnapshot(session, revision)
@@ -298,8 +289,8 @@ end
 
 -- Wait for a root and read the committed result the native session
 -- publishes for it.
-local function awaitCommitted(session, ticket, ref, label)
-  awaitReady(session, ticket, label)
+local function awaitCommitted(session, plan, ref, label)
+  awaitReady(session, plan, label)
   return { metadata = session:lookup(ref).metadata }
 end
 
@@ -445,12 +436,9 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     definitions({ matrixMemberId = MapRomFixture.MATRIX_MEMBER_ID, index = selected_index }, MapRomFixture.MAP_ID)
   local discovery = awaitCommitted(
     session,
-    session:request(
-      request({
-        { family = sourcePlan.family, selector = {}, depends = {} },
-      }, sourcePlan),
-      "required"
-    ),
+    request({
+      { family = sourcePlan.family, selector = {}, depends = {} },
+    }, sourcePlan),
     sourcePlan,
     "source discovery"
   )
@@ -511,11 +499,11 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     scriptTargetMember = scriptPlan:reference("script-member", { memberId = 3 })
     scriptSummary = scriptPlan:reference("script-summary", {})
     local memberRequest =
-      ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-member", { memberId = 0 }))
+      ProductionDrive.closurePlan(scriptPlan, scriptPlan:reference("script-member", { memberId = 0 }))
     Assert.deepEqual(memberRequest.jobs[1], {
       family = "source-plan", selector = {}, depends = {},
     }, "script member request graph begins at source discovery")
-    awaitReady(session, session:request(memberRequest, "required"),
+    awaitReady(session, memberRequest,
       "ProductionPlan requests the source-selected script member")
     local compiledMember = assert(session:lookup(scriptMember).metadata,
       "script-member publishes its typed dependency result")
@@ -543,10 +531,10 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     )
     Assert.deepEqual(compiledMember.assetNeeds, {}, "typed caller result keeps its own direct asset needs empty")
     local targetRequest =
-      ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-member", { memberId = 3 }))
+      ProductionDrive.closurePlan(scriptPlan, scriptPlan:reference("script-member", { memberId = 3 }))
     awaitReady(
       session,
-      session:request(targetRequest, "required"),
+      targetRequest,
       "ProductionPlan requests the source-selected standard script target"
     )
     local targetResult =
@@ -607,8 +595,8 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
   local cellRoots = { index, world }
   for _, job in ipairs(cellJobs) do prerequisites[#prerequisites + 1] = job end
   for _, ref in ipairs(cellRefs) do cellRoots[#cellRoots + 1] = ref end
-  local cellTicket = session:request({ roots = cellRoots, jobs = prerequisites }, "required")
-  awaitReady(session, cellTicket, "field-cell and catalog prerequisite compilation")
+  awaitReady(session, { roots = cellRoots, jobs = prerequisites },
+    "field-cell and catalog prerequisite compilation")
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
   local cache = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
@@ -708,15 +696,14 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
       { "SEQ_NONE", "SEQ_PV" },
       "snapshot preserves sorted dependency union"
     )
-    local summaryRequest = ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-summary", {}))
+    local summaryRequest = ProductionDrive.closurePlan(scriptPlan, scriptPlan:reference("script-summary", {}))
     Assert.equal(
       #summaryRequest.jobs,
       4,
       "summary request graph contains its root, source-plan, and both selected script members: "
         .. tostring(#summaryRequest.jobs)
     )
-    local summaryTicket = session:request(summaryRequest, "required")
-    awaitReady(session, summaryTicket, "script summary compiles from restored source and member results")
+    awaitReady(session, summaryRequest, "script summary compiles from restored source and member results")
     local summaryLookup = session:lookup(scriptSummary)
     local summaryFact = assert(summaryLookup.fact, "script summary commits a dependency fact")
     local summaryResult = assert(summaryLookup.metadata,
@@ -827,10 +814,9 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
   mapDependencies[#mapDependencies + 1] = index
   mapDependencies[#mapDependencies + 1] = sourcePlan
   mapDependencies[#mapDependencies + 1] = world
-  local mapTicket = session:request(request({
+  awaitReady(session, request({
     { family = mapRef.family, selector = mapRef.selector, depends = mapDependencies },
-  }, mapRef), "required")
-  awaitReady(session, mapTicket, "map composition from the restored field cell")
+  }, mapRef), "map composition from the restored field cell")
   local MapAssetCacheFs = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
   local scene = assert(MapAssetCacheFs:loadLua(MapAssetCache.mapDir(MapRomFixture.MAP_ID) .. "/scene.lua"),
     "current map scene is published")
@@ -913,12 +899,9 @@ function T.script_member_rejects_variable_valued_audio_operand()
   local sourcePlanRef = { family = "source-plan", selector = {} }
   local discovery = awaitCommitted(
     session,
-    session:request(
-      request({
-        { family = sourcePlanRef.family, selector = sourcePlanRef.selector, depends = {} },
-      }, sourcePlanRef),
-      "required"
-    ),
+    request({
+      { family = sourcePlanRef.family, selector = sourcePlanRef.selector, depends = {} },
+    }, sourcePlanRef),
     sourcePlanRef,
     "malformed source plan"
   )
@@ -927,17 +910,10 @@ function T.script_member_rejects_variable_valued_audio_operand()
   Assert.notNil(scriptPlan.adopted["source-plan"], "malformed script request adopts its real source discovery")
   local memberRef = scriptPlan:reference("script-member", { memberId = 0 })
   local summaryRef = scriptPlan:reference("script-summary", {})
-  local summaryRequest = ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-summary", {}))
-  local ticket = session:request(summaryRequest, "required")
-  local deadline = love.timer.getTime() + 30
-  local observation
-  repeat
-    observation = session:observe(ticket)
-    if observation.state == "pending" then
-      Assert.isTrue(love.timer.getTime() < deadline, "malformed PlaySE summary request settles")
-      love.timer.sleep(0.001)
-    end
-  until observation.state ~= "pending"
+  local summaryRequest = ProductionDrive.closurePlan(scriptPlan, scriptPlan:reference("script-summary", {}))
+  NativeJobs.demand(session, summaryRequest)
+  local observation =
+    NativeJobs.await(session, summaryRequest, "malformed PlaySE summary request settles", 30)[NativeJobs.refKey(summaryRef)]
   Assert.equal(observation.state, "failed",
     "native script operation rejects a variable-valued audio dependency")
   Assert.isTrue(observation.error ~= nil and observation.error.message ~= "",
@@ -982,12 +958,9 @@ function T.script_variable_wait_ticks_prevent_summary_publication()
   local sourcePlanRef = { family = "source-plan", selector = {} }
   local discovery = awaitCommitted(
     session,
-    session:request(
-      request({
-        { family = sourcePlanRef.family, selector = sourcePlanRef.selector, depends = {} },
-      }, sourcePlanRef),
-      "required"
-    ),
+    request({
+      { family = sourcePlanRef.family, selector = sourcePlanRef.selector, depends = {} },
+    }, sourcePlanRef),
     sourcePlanRef,
     "variable Wait source discovery"
   )
@@ -996,17 +969,10 @@ function T.script_variable_wait_ticks_prevent_summary_publication()
   Assert.notNil(scriptPlan.adopted["source-plan"], "script summary adopts the production SourcePlan result")
   local memberRef = scriptPlan:reference("script-member", { memberId = 0 })
   local summaryRef = scriptPlan:reference("script-summary", {})
-  local summaryRequest = ProductionDrive.requestPlan(scriptPlan, scriptPlan:reference("script-summary", {}))
-  local ticket = session:request(summaryRequest, "required")
-  local deadline = love.timer.getTime() + 30
-  local observation
-  repeat
-    observation = session:observe(ticket)
-    if observation.state == "pending" then
-      Assert.isTrue(love.timer.getTime() < deadline, "variable Wait summary request settles")
-      love.timer.sleep(0.001)
-    end
-  until observation.state ~= "pending"
+  local summaryRequest = ProductionDrive.closurePlan(scriptPlan, scriptPlan:reference("script-summary", {}))
+  NativeJobs.demand(session, summaryRequest)
+  local observation =
+    NativeJobs.await(session, summaryRequest, "variable Wait summary request settles", 30)[NativeJobs.refKey(summaryRef)]
   Assert.equal(observation.state, "failed",
     "summary dependency closure fails on a variable-valued Wait tick")
   Assert.isTrue(observation.error ~= nil and observation.error.message ~= "",
@@ -1072,11 +1038,10 @@ function T.field_cell_selector_crosses_the_native_session_bridge()
   local ref = { family = "field-cell", selector = {
     matrixMemberId = MapRomFixture.MATRIX_MEMBER_ID, index = 0,
   } }
-  local called, ticket = pcall(session.request, session, request({
+  local declared, failure = pcall(session.declare, session, {
     { family = ref.family, selector = ref.selector, depends = {} },
-  }, ref), "required")
-  Assert.isTrue(called, "structured field-cell selector reaches Session:request: " .. tostring(ticket))
-  Assert.isTrue(ticket ~= nil, "structured selector request returns a ticket")
+  })
+  Assert.isTrue(declared, "structured field-cell selector reaches Session:declare: " .. tostring(failure))
   producer:shutdown()
 end
 
@@ -1105,15 +1070,13 @@ function T.field_cell_index_is_emitted_from_source_plan_result()
 
   local sourcePlan, index = definitions({ matrixMemberId = MapRomFixture.MATRIX_MEMBER_ID, index = 0 },
     MapRomFixture.MAP_ID)
-  local sourceTicket = session:request(request({
+  awaitReady(session, request({
     { family = sourcePlan.family, selector = {}, depends = {} },
-  }, sourcePlan), "required")
-  awaitReady(session, sourceTicket, "source-plan dependency for field-cell index")
-  local indexTicket = session:request(request({
+  }, sourcePlan), "source-plan dependency for field-cell index")
+  awaitReady(session, request({
     { family = sourcePlan.family, selector = {}, depends = {} },
     { family = index.family, selector = {}, depends = { sourcePlan } },
-  }, index), "required")
-  awaitReady(session, indexTicket, "native field-cell index projection")
+  }, index), "native field-cell index projection")
 
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
@@ -1151,15 +1114,13 @@ function T.world_catalog_is_emitted_from_source_plan_result()
 
   local sourcePlan, _, world = definitions({ matrixMemberId = MapRomFixture.MATRIX_MEMBER_ID, index = 0 },
     MapRomFixture.MAP_ID)
-  local sourceTicket = session:request(request({
+  awaitReady(session, request({
     { family = sourcePlan.family, selector = {}, depends = {} },
-  }, sourcePlan), "required")
-  awaitReady(session, sourceTicket, "source-plan dependency for world catalog")
-  local worldTicket = session:request(request({
+  }, sourcePlan), "source-plan dependency for world catalog")
+  awaitReady(session, request({
     { family = sourcePlan.family, selector = {}, depends = {} },
     { family = world.family, selector = {}, depends = { sourcePlan } },
-  }, world), "required")
-  awaitReady(session, worldTicket, "native world catalog projection")
+  }, world), "native world catalog projection")
 
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
@@ -1198,15 +1159,11 @@ function T.field_cell_compiles_from_native_source_plan_and_index_results()
   local sourcePlan, index, _, cell = definitions({
     matrixMemberId = MapRomFixture.MATRIX_MEMBER_ID, index = 0,
   }, MapRomFixture.MAP_ID)
-  local cellTicket = session:request(
-    request({
-      { family = sourcePlan.family, selector = {}, depends = {} },
-      { family = index.family, selector = {}, depends = { sourcePlan } },
-      { family = cell.family, selector = cell.selector, depends = { index, sourcePlan } },
-    }, cell),
-    "required"
-  )
-  awaitReady(session, cellTicket, "native physical field-cell compilation")
+  awaitReady(session, request({
+    { family = sourcePlan.family, selector = {}, depends = {} },
+    { family = index.family, selector = {}, depends = { sourcePlan } },
+    { family = cell.family, selector = cell.selector, depends = { index, sourcePlan } },
+  }, cell), "native physical field-cell compilation")
 
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")

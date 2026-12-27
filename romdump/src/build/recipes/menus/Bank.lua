@@ -261,7 +261,7 @@ local function buildBankFinalize(results)
   }
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = BankCache.referencedPaths(manifest),
   }

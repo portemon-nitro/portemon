@@ -91,7 +91,7 @@ local function buildMoveIconsFinalize(results)
   local manifest = { schema = MoveIconCache.SCHEMA, types = types, categories = categories }
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = MoveIconCache.referencedPaths(manifest),
   }

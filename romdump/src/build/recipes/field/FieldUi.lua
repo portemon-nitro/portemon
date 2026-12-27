@@ -1029,7 +1029,7 @@ local function buildFieldUiFinalize(results)
   table.sort(references)
   return {
     records = {
-      { role = "manifest", kind = "lua", value = manifest },
+      { role = "manifest", value = manifest },
     },
     references = references,
   }

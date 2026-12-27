@@ -918,59 +918,16 @@ void literal_reader_tests() {
         PORTEMON_CHECK(!refused);
     }
 
-    // A finalize record value is the one request position that reads as a
-    // literal; elsewhere a handle is not data.
-    const auto read_plan = [&](const char* chunk) {
-        PORTEMON_CHECK(luaL_loadstring(state, chunk) == 0 && lua_pcall(state, 0, 1, 0) == 0);
-        auto result = bridge::LuaReader::read_request(state, -1, own.get());
-        lua_pop(state, 1);
-        return result;
-    };
-    auto plan = read_plan("return {roots = {}, jobs = {{finalize = {references = {}, records = {"
-                          "{role = 'manifest', kind = 'lua', value = {LEAF, {PREBUILT}}}}}}}}");
-    PORTEMON_CHECK(plan);
-    if (plan) {
-        const auto* jobs = producer::operation_detail::field(plan.value().as_table(), "jobs");
-        const auto* finalize =
-            jobs != nullptr && jobs->is_table() && !jobs->as_table().values.empty()
-                ? producer::operation_detail::field(jobs->as_table().values[0].as_table(),
-                                                    "finalize")
-                : nullptr;
-        const auto* records =
-            finalize == nullptr
-                ? nullptr
-                : producer::operation_detail::field(finalize->as_table(), "records");
-        const auto* record =
-            records != nullptr && records->is_table() && !records->as_table().values.empty()
-                ? &records->as_table().values[0]
-                : nullptr;
-        const auto* value = record == nullptr
-                                ? nullptr
-                                : producer::operation_detail::field(record->as_table(), "value");
-        PORTEMON_CHECK(value != nullptr && value->is_literal());
-        if (value != nullptr && value->is_literal()) {
-            const auto* table = table_of(value->as_literal());
-            PORTEMON_CHECK(table != nullptr && table->has_leaves);
-        }
-    }
-    PORTEMON_CHECK(!read_plan("return {roots = {LEAF}, jobs = {}}"));
-    PORTEMON_CHECK(
-        !read_plan("return {roots = {}, jobs = {{finalize = {references = {}, records = {"
-                   "{role = 'manifest', kind = 'lua', value = {FOREIGN}}}}}}}"));
-    PORTEMON_CHECK(
-        !read_plan("return {roots = {}, jobs = {{finalize = {references = {}, records = {"
-                   "{role = 'manifest', kind = 'lua', value = {{0/0}}}}}}}}"));
-
-    // A build payload reads its record values as literals at records[*].value.
+    // A build payload reads its record values as literals at records[*].value;
+    // elsewhere a handle is not data.
     const auto read_payload = [&](const char* chunk) {
         PORTEMON_CHECK(luaL_loadstring(state, chunk) == 0 && lua_pcall(state, 0, 1, 0) == 0);
-        auto result =
-            bridge::LuaReader::read_request(state, -1, own.get(), bridge::RequestShape::payload);
+        auto result = bridge::LuaReader::read_payload(state, -1, own.get());
         lua_pop(state, 1);
         return result;
     };
     auto payload = read_payload("return {references = {}, records = {"
-                                "{role = 'manifest', kind = 'lua', value = {LEAF, {PREBUILT}}}}}");
+                                "{role = 'manifest', value = {LEAF, {PREBUILT}}}}}");
     PORTEMON_CHECK(payload);
     if (payload) {
         const auto* records =
@@ -989,7 +946,9 @@ void literal_reader_tests() {
         }
     }
     PORTEMON_CHECK(!read_payload("return {references = {}, records = {"
-                                 "{role = 'manifest', kind = 'lua', value = {FOREIGN}}}}"));
+                                 "{role = 'manifest', value = {FOREIGN}}}}"));
+    PORTEMON_CHECK(!read_payload("return {references = {}, records = {"
+                                 "{role = 'manifest', value = {{0/0}}}}}"));
     PORTEMON_CHECK(!read_payload("return {references = {LEAF}, records = {}}"));
     lua_close(state);
 }

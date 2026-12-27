@@ -27,7 +27,6 @@ decode_profile(const InputValue& value, const std::shared_ptr<storage::ByteAccou
 [[nodiscard]] Result<std::vector<DeclaredJob>> decode_declared_jobs(const InputValue& value);
 [[nodiscard]] Result<Restore> decode_restore(const InputValue& value);
 [[nodiscard]] Result<BundleFinalize> decode_finalize(const InputValue& value);
-[[nodiscard]] Result<RequestPlan> decode_request_plan(const InputValue& value);
 [[nodiscard]] Result<ScopePlan> decode_scope_plan(const InputValue& value);
 
 } // namespace portemon::runtime::producer
