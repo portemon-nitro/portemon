@@ -637,6 +637,8 @@ static Result<PreparedArtifact> execute_static_g3d_model(const G3dModelOperation
     model_result.model_name = model_name;
     model_result.descriptor =
         model::static_model_descriptor(model_operation.key, projection.value(), false);
+    for (const auto& colors : projection.value().material_colors)
+        model_result.material_colors.push_back({colors[0], colors[1], colors[2], colors[3]});
     if (auto step = pack_geometry_outputs(projection.value().model_banks,
                                           model_result.geometry_paths, outputs, context.accounting);
         !step)
@@ -870,13 +872,15 @@ Result<PreparedArtifact> execute_g3d_model(const G3dModelOperation& model_operat
     auto projection = model::compile_dynamic_model_projection(
         model_data, model_operation.key, model_operation.member_id, pack,
         model_operation.geometry_banks.directory, model_operation.texture_banks.directory,
-        model_operation.geometry_banks.suffix, model_operation.texture_banks.suffix, clips);
+        model_operation.geometry_banks.suffix, model_operation.texture_banks.suffix, clips,
+        nullptr);
     if (!projection)
         return Result<PreparedArtifact>::failure(projection.error());
     std::vector<PreparedOutput> outputs;
     G3dModelResult model_result;
     model_result.descriptor = std::move(projection.value().descriptor);
     model_result.dropped_clips = std::move(dropped_clips);
+    model_result.unbound_clips = std::move(projection.value().unbound_clips);
     model_result.model_name = models.value().front().name;
     if (auto step = pack_geometry_outputs(projection.value().geometry_banks,
                                           model_result.geometry_paths, outputs, context.accounting);

@@ -119,7 +119,7 @@ void split_triangle(std::vector<std::array<std::uint32_t, 3>>& triangles, std::s
         second = {point, tri[0], tri[1]};
     }
     triangles[owner] = first;
-    triangles.push_back(second);
+    triangles.insert(triangles.begin() + static_cast<std::ptrdiff_t>(owner) + 1, second);
 }
 
 struct TerrainAnalyzedBatch final {

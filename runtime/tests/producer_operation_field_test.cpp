@@ -833,6 +833,35 @@ void canonical_map_scene_topology_uses_source_plan_and_centroid_cell() {
     }
 }
 
+void headerless_matrix_neighbors_carry_the_selected_map_header() {
+    producer::MapOperation operation{};
+    for (const std::uint32_t id : {61U, 62U}) {
+        producer::MapCatalogRecord record{};
+        record.id = id;
+        record.matrix_member_id = 100;
+        operation.map_catalog.push_back(record);
+    }
+    // The source plan decoded the shared matrix under the first map's id.
+    const producer::SourceCellSelector first{100, 0};
+    const producer::SourceCellSelector second{100, 1};
+    const producer::SourceCellDescriptor north{first, 0, 0, 61, 0, 7, 3, true, std::nullopt};
+    const producer::SourceCellDescriptor south{second, 0, 1, 61, 0, 8, 3, true, std::nullopt};
+    producer::SourceInventory inventory{};
+    inventory.map_ids = {61, 62};
+    inventory.cells = {first, second};
+    inventory.cell_index.push_back(producer::SourceCellMatrix{100, 1, 2, {north, south}, {}});
+    inventory.map_cells.push_back(producer::SourceMapCells{61, {first}});
+    inventory.map_cells.push_back(producer::SourceMapCells{62, {first}});
+
+    auto topology = producer::map::select_scene_topology(inventory, operation, 62);
+    PORTEMON_CHECK(topology);
+    if (topology && topology.value().cells.size() == 2U) {
+        PORTEMON_CHECK(topology.value().cells[1].descriptor.land_data_member_id == 8U);
+        PORTEMON_CHECK(topology.value().cells[1].descriptor.map_header_id == 62U);
+    }
+    PORTEMON_CHECK(topology && topology.value().cells.size() == 2U);
+}
+
 void mechanism_map_center_uses_matching_region_centroid() {
     producer::map::MapMatrix matrix{
         3,
@@ -1174,6 +1203,7 @@ void producer_operation_field_tests() {
     field_cell_result_contract_tests();
     field_cell_matrix_and_area_source_decoders_match_rom_layouts();
     canonical_map_scene_topology_uses_source_plan_and_centroid_cell();
+    headerless_matrix_neighbors_carry_the_selected_map_header();
     mechanism_map_center_uses_matching_region_centroid();
     message_bank_compiles_decrypted_glyphs_to_current_g4msg();
     field_font_glyph_member_preserves_tile_and_pixel_order();

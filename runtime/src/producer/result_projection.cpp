@@ -826,6 +826,20 @@ LiteralValue project(const G3dModelResult& model) {
                        return entry.finish();
                    }));
     }
+    if (!model.unbound_clips.empty()) {
+        result.set("unboundClips",
+                   sequence(model.unbound_clips, [](const auto& clip) { return clip; }));
+    }
+    if (!model.material_colors.empty()) {
+        result.set("materialColors", sequence(model.material_colors, [](const auto& colors) {
+                       TableBuilder entry;
+                       entry.set("diffuseRgb555", num(colors.diffuse_rgb555));
+                       entry.set("ambientRgb555", num(colors.ambient_rgb555));
+                       entry.set("specularRgb555", num(colors.specular_rgb555));
+                       entry.set("emissionRgb555", num(colors.emission_rgb555));
+                       return entry.finish();
+                   }));
+    }
     return result.finish();
 }
 

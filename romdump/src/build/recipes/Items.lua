@@ -1275,20 +1275,9 @@ function Items.buildPokemonCareFinalize(results, version)
     balloon = {
       model = balloonDescriptor,
       materialColors = (function()
-        local material = assert(balloonDescriptor.materials[1], "trade balloon carries one material")
-        local colors = assert(material.colors, "trade balloon material carries its color registers")
-        local function rgb555(color)
-          local function channel(value)
-            return math.floor((value * 31 + 127) / 255)
-          end
-          return channel(color.r) + channel(color.g) * 32 + channel(color.b) * 1024
-        end
-        return {
-          diffuseRgb555 = rgb555(colors.diffuse),
-          ambientRgb555 = rgb555(colors.ambient),
-          specularRgb555 = rgb555(colors.specular),
-          emissionRgb555 = rgb555(colors.emission),
-        }
+        local balloon = result("pokemon-care.trade-balloon")
+        assert(#balloonDescriptor.materials == 1, "trade balloon carries one material")
+        return assert(balloon.materialColors[1], "trade balloon material carries its color registers")
       end)(),
     },
     pictures = {

@@ -254,7 +254,6 @@ struct FieldCellMaterial final {
     FieldCellWrap wrap;
     FieldCellFlip flip;
     FieldCellColor diffuse;
-    std::optional<std::array<std::array<std::uint8_t, 3>, 4>> colors;
     std::optional<std::uint32_t> texture_format;
     std::optional<FieldCellAlphaUsage> alpha_usage;
     std::uint32_t tex_width;

@@ -88,6 +88,13 @@ function SafariObjectModels.buildSafariObjectModelsFinalize(results)
     local selection = assert(leaf.selections[1], "safari object model leaf has no selection: " .. key)
     local descriptor = selection.descriptor
     descriptor.key = key
+    if descriptor.kind == "static" then
+      descriptor.memberId = nil
+    end
+    for _, clip in ipairs(descriptor.animations or {}) do
+      clip.id = key .. "." .. clip.source.memberId
+      clip.source = nil
+    end
     models[key] = descriptor
   end
   local manifest = {

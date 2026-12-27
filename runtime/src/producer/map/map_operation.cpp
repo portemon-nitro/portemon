@@ -1545,6 +1545,33 @@ Result<PreparedArtifact> execute_world_catalog(const WorldCatalogOperation& worl
         context.job, std::move(context.depends), std::move(outputs), OperationResult{}});
 }
 
+LiteralValue map_edge_colors(std::uint32_t light_type_raw) {
+    std::vector<std::pair<std::int64_t, LiteralValue>> records;
+    records.reserve(8);
+    for (std::int64_t index = 0; index < 8; ++index)
+        records.emplace_back(index, literal_number(index == 0 && light_type_raw == 0 ? 0U : 4228U));
+    return literal_numeric_record(std::move(records));
+}
+
+std::vector<FieldCellBuildingInstance>
+field_cell_building_instances(std::span<const map::BuildingPlacement> placements,
+                              const std::map<std::uint32_t, std::string>& model_key_of,
+                              std::span<const std::uint32_t> terminal_members) {
+    std::vector<FieldCellBuildingInstance> instances;
+    instances.reserve(placements.size());
+    for (const map::BuildingPlacement& placement : placements) {
+        const auto transform = map::building_transform(placement);
+        const bool terminal = std::find(terminal_members.begin(), terminal_members.end(),
+                                        placement.model_member_id) != terminal_members.end();
+        instances.push_back(FieldCellBuildingInstance{
+            placement.index,
+            model_key_of.at(placement.model_member_id),
+            {transform.begin(), transform.end()},
+            terminal ? std::optional<std::string>("pc_terminal") : std::nullopt});
+    }
+    return instances;
+}
+
 TextureSwapPack synthetic_texture_swap_pack(const nitro::g3d::TexturePack& replacement_pack,
                                             const nitro::g3d::TexturePack& base_pack,
                                             const nitro::g3d::PaletteRecord& base_palette) {
@@ -2363,21 +2390,6 @@ static Result<std::monostate> assemble_field_cell_files(
                 invalid("duplicate field-cell texture bank path"));
     for (auto& [member_id, building] : building_models) {
         cell.model_key_of.emplace(member_id, building.key);
-        for (const map::BuildingPlacement& placement : source_cell.land.buildings) {
-            if (placement.model_member_id == member_id) {
-                const bool is_terminal =
-                    source_cell.area.area_type_raw == 0U &&
-                    std::find(field_cell_operation.terminal_model_members.begin(),
-                              field_cell_operation.terminal_model_members.end(),
-                              member_id) != field_cell_operation.terminal_model_members.end();
-                const auto placement_transform = map::building_transform(placement);
-                cell.building_instances.push_back(FieldCellBuildingInstance{
-                    placement.index,
-                    building.key,
-                    {placement_transform.begin(), placement_transform.end()},
-                    is_terminal ? std::optional<std::string>("pc_terminal") : std::nullopt});
-            }
-        }
         if (!add_file(building.descriptor_path, std::move(building.descriptor_bytes)))
             return Result<std::monostate>::failure(
                 invalid("duplicate field-cell model descriptor path"));
@@ -2390,6 +2402,11 @@ static Result<std::monostate> assemble_field_cell_files(
                 return Result<std::monostate>::failure(
                     invalid("duplicate field-cell texture bank path"));
     }
+    if (!source_cell.descriptor.area_type.has_value())
+        cell.building_instances = field_cell_building_instances(
+            source_cell.land.buildings, cell.model_key_of,
+            source_cell.area.area_type_raw == 0U ? field_cell_operation.terminal_model_members
+                                                 : std::vector<std::uint32_t>{});
     return Result<std::monostate>::success();
 }
 
@@ -2704,7 +2721,7 @@ static Result<PreparedArtifact> finish_map_artifact(
     const map::SceneTopology& topology, std::optional<LiteralValue> starter_runtime_props,
     std::vector<LiteralValue> batch_values, std::vector<LiteralValue> material_values,
     std::vector<LiteralValue> building_values, std::vector<LiteralValue> neighbor_values,
-    LiteralValue fog, LiteralValue scene_texture_srt, std::vector<LiteralValue> edge_colors,
+    LiteralValue fog, LiteralValue scene_texture_srt, LiteralValue edge_colors,
     const std::string& scene_path, const std::string& map_directory,
     const DependencyArtifact& central_artifact, std::uint32_t x, std::uint32_t z,
     std::uint32_t selected_map_id) {
@@ -2745,7 +2762,7 @@ static Result<PreparedArtifact> finish_map_artifact(
                                               std::move(*area_section.second_dungeon_records));
              return literal_record(std::move(lighting_fields));
          }()},
-        {"edgeColors", literal_array(std::move(edge_colors))},
+        {"edgeColors", std::move(edge_colors)},
         {"weatherId", literal_number(profile_map.weather)},
         {"fog", fog}};
     if (starter_runtime_props)
@@ -2895,11 +2912,7 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     if (const auto* clip =
             std::get_if<FieldCellTextureSrtClip>(&central->terrain_animations.texture_srt))
         scene_texture_srt = literal_field_cell_animation_clip(*clip);
-    std::vector<LiteralValue> edge_colors;
-    const bool second_edge_table = area_section.area.light_type_raw != 0;
-    edge_colors.reserve(8);
-    for (std::uint32_t index = 0; index < 8; ++index)
-        edge_colors.push_back(literal_number(index == 0 && !second_edge_table ? 0U : 4228U));
+    LiteralValue edge_colors = map_edge_colors(area_section.area.light_type_raw);
     auto starter_result = decode_map_starter_runtime(map_operation, *profile_map, *central, x, z);
     if (!starter_result)
         return Result<PreparedArtifact>::failure(starter_result.error());

@@ -34,7 +34,16 @@ using operation_detail::literal_string;
 LiteralValue signed_number_value(std::int16_t value) {
     return literal_number(static_cast<std::int64_t>(value));
 }
-LiteralValue float_value(float value) { return literal_number(static_cast<double>(value)); }
+// Draw matrices enter display-list decoding rounded to single precision.
+nitro::gx::Matrix single_precision(const std::array<double, 16>& matrix) {
+    nitro::gx::Matrix rounded{};
+    std::ranges::transform(matrix, rounded.begin(), [](double value) {
+        return static_cast<double>(static_cast<float>(value));
+    });
+    return rounded;
+}
+
+LiteralValue double_value(double value) { return literal_number(value); }
 
 LiteralValue names_array(std::span<const std::string> values) {
     std::vector<LiteralValue> names;
@@ -44,20 +53,20 @@ LiteralValue names_array(std::span<const std::string> values) {
     return literal_array(std::move(names));
 }
 
-LiteralValue float_array(std::span<const float> values) {
+LiteralValue double_array(std::span<const double> values) {
     std::vector<LiteralValue> elements;
     elements.reserve(values.size());
-    for (const float value : values)
-        elements.push_back(float_value(value));
+    for (const double value : values)
+        elements.push_back(double_value(value));
     return literal_array(std::move(elements));
 }
 
 // Node SRT vectors cross the descriptor boundary as {x, y, z} records;
 // only rotation stays a positional array.
-LiteralValue float_xyz(std::span<const float> values) {
-    return literal_record({{"x", float_value(values[0])},
-                           {"y", float_value(values[1])},
-                           {"z", float_value(values[2])}});
+LiteralValue double_xyz(std::span<const double> values) {
+    return literal_record({{"x", double_value(values[0])},
+                           {"y", double_value(values[1])},
+                           {"z", double_value(values[2])}});
 }
 
 // Typed view of one compiled animation clip crossing into the
@@ -384,11 +393,11 @@ static std::vector<LiteralValue> node_literal_values(std::span<const nitro::g3d:
             {"name", literal_string(node.name)},
             {"flagsRaw", literal_number(node.flags)},
             {"matrixStackIndex", literal_number(node.matrix_stack_index)},
-            {"translation", float_xyz(node.translation)},
-            {"rotation", float_array(node.rotation)},
-            {"scale", float_xyz(node.scale)}};
+            {"translation", double_xyz(node.translation)},
+            {"rotation", double_array(node.rotation)},
+            {"scale", double_xyz(node.scale)}};
         if (node.inverse_scale)
-            fields.emplace_back("inverseScale", float_xyz(*node.inverse_scale));
+            fields.emplace_back("inverseScale", double_xyz(*node.inverse_scale));
         fields.emplace_back("transZero", literal_boolean((node.flags & 1U) != 0U));
         fields.emplace_back("rotZero", literal_boolean((node.flags & 2U) != 0U));
         fields.emplace_back("scaleOne", literal_boolean((node.flags & 4U) != 0U));
@@ -521,8 +530,8 @@ LiteralValue static evp_matrices_value(
         const auto& matrices = inverse_bind_matrices[index];
         entries->entries.push_back(
             {LiteralKey{static_cast<std::int64_t>(index)},
-             literal_record({{"invM", float_array(matrices.inverse_position)},
-                             {"invN", float_array(matrices.inverse_normal)}})});
+             literal_record({{"invM", double_array(matrices.inverse_position)},
+                             {"invN", double_array(matrices.inverse_normal)}})});
     }
     return LiteralValue{LiteralValue::TableOwner(std::move(entries))};
 }
@@ -563,8 +572,8 @@ Result<LiteralValue> compile_transform_program(std::span<const std::byte> model_
     std::vector<std::pair<std::string, LiteralValue>> program_fields{
         {"name", literal_string(model.name)},
         {"scalingRule", literal_number(info.scaling_rule)},
-        {"posScale", float_value(info.position_scale)},
-        {"invPosScale", float_value(info.inverse_position_scale)},
+        {"posScale", double_value(info.position_scale)},
+        {"invPosScale", double_value(info.inverse_position_scale)},
         {"tileScale", LiteralValue{1.0 / 16.0}},
         {"nodes", literal_array(std::move(node_values))},
         {"commands", literal_array(std::move(commands).value())}};
@@ -647,7 +656,7 @@ compile_dynamic_draw_batches(std::span<const std::byte> model_bytes) {
         nitro::gx::DecodeStart start;
         start.state = draw_start_state(*material, draw.material_reapplied, carried);
         if (draw.billboard)
-            std::ranges::copy(draw.matrix, start.matrix.begin());
+            start.matrix = single_precision(draw.matrix);
         auto decoded = nitro::gx::decode_dynamic_display_list(shape->display_list, start);
         if (!decoded)
             return Result<std::vector<DynamicDrawBatch>>::failure(decoded.error());
@@ -1116,34 +1125,29 @@ static std::vector<LiteralValue>
 dynamic_animation_values(std::span<const LiteralValue> animations,
                          std::span<const CompiledClip> compiled_clips,
                          const std::set<std::string>& material_names, const LiteralValue* nodes,
-                         bool drop_unbindable_clips) {
+                         std::vector<LiteralValue>& unbound_clips) {
     std::vector<LiteralValue> animation_values;
-    if (!drop_unbindable_clips) {
-        animation_values.assign(animations.begin(), animations.end());
-    } else {
-        std::size_t node_count = 0;
-        if (const auto* table = std::get_if<LiteralValue::TableOwner>(&nodes->value);
-            table != nullptr && *table)
-            node_count = (*table)->entries.size();
-        for (std::size_t index = 0; index < animations.size(); ++index) {
-            const CompiledClip& clip = compiled_clips[index];
-            bool bindable = true;
-            if (!clip.roled && clip.kind != "pattern" && clip.category == "material") {
-                bindable = std::any_of(clip.material_track_targets.begin(),
-                                       clip.material_track_targets.end(),
-                                       [&material_names](const std::string& target) {
-                                           return material_names.contains(target);
-                                       });
-            } else if (!clip.roled && clip.kind != "pattern" && clip.category == "joint") {
-                bindable = std::any_of(clip.joint_track_targets.begin(),
-                                       clip.joint_track_targets.end(), [node_count](double target) {
-                                           return target >= 0 && target == std::floor(target) &&
-                                                  target < static_cast<double>(node_count);
-                                       });
-            }
-            if (bindable)
-                animation_values.push_back(animations[index]);
+    std::size_t node_count = 0;
+    if (const auto* table = std::get_if<LiteralValue::TableOwner>(&nodes->value);
+        table != nullptr && *table)
+        node_count = (*table)->entries.size();
+    for (std::size_t index = 0; index < animations.size(); ++index) {
+        const CompiledClip& clip = compiled_clips[index];
+        bool bindable = true;
+        if (!clip.roled && clip.kind != "pattern" && clip.category == "material") {
+            bindable =
+                std::any_of(clip.material_track_targets.begin(), clip.material_track_targets.end(),
+                            [&material_names](const std::string& target) {
+                                return material_names.contains(target);
+                            });
+        } else if (!clip.roled && clip.kind != "pattern" && clip.category == "joint") {
+            bindable = std::any_of(clip.joint_track_targets.begin(), clip.joint_track_targets.end(),
+                                   [node_count](double target) {
+                                       return target >= 0 && target == std::floor(target) &&
+                                              target < static_cast<double>(node_count);
+                                   });
         }
+        (bindable ? animation_values : unbound_clips).push_back(animations[index]);
     }
     return animation_values;
 }
@@ -1153,7 +1157,7 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
     const nitro::g3d::TexturePack& texture_pack, std::string_view geometry_directory,
     std::string_view texture_directory, std::string_view geometry_suffix,
     std::string_view texture_suffix, std::span<const LiteralValue> animations,
-    bool drop_unbindable_clips, const nitro::g3d::TexturePack* selector_pack) {
+    const nitro::g3d::TexturePack* selector_pack) {
     using namespace nitro::g3d;
     if (key.empty() || geometry_directory.empty() || texture_directory.empty() ||
         geometry_suffix.empty() || texture_suffix.empty())
@@ -1239,7 +1243,7 @@ Result<DynamicModelProjection> compile_dynamic_model_projection(
     // zero-binding roled clip is a malformed association that must
     // fail loudly at play.
     auto animation_values = dynamic_animation_values(animations, compiled_clips.value(),
-                                                     material_names, nodes, drop_unbindable_clips);
+                                                     material_names, nodes, result.unbound_clips);
 
     result.descriptor = literal_object(
         {{"schema", s(std::string(schema_ids::model_schema))},
@@ -1387,21 +1391,6 @@ Result<std::vector<FieldCellMaterial>> static static_material_values(
                                 static_bit(source_material.texture_image_parameter_raw, 19)}
                 : FieldCellFlip{false, false};
         material.diffuse = {255, 255, 255, 255};
-        {
-            const auto channel = [](unsigned component) {
-                return static_cast<std::uint8_t>((component * 255U + 15U) / 31U);
-            };
-            const auto rgb5 = [&channel](std::uint32_t value) {
-                return std::array<std::uint8_t, 3>{channel(value & 31U),
-                                                   channel((value >> 5U) & 31U),
-                                                   channel((value >> 10U) & 31U)};
-            };
-            material.colors = std::array<std::array<std::uint8_t, 3>, 4>{
-                rgb5(source_material.diffuse_ambient_raw & 0x7fffU),
-                rgb5((source_material.diffuse_ambient_raw >> 16U) & 0x7fffU),
-                rgb5(source_material.specular_emission_raw & 0x7fffU),
-                rgb5((source_material.specular_emission_raw >> 16U) & 0x7fffU)};
-        }
         material.tex_width = source_material.original_width;
         material.tex_height = source_material.original_height;
         material.tex_mtx_mode = texture_matrix_mode;
@@ -1509,6 +1498,35 @@ Result<std::vector<FieldCellBatch>> static static_batch_values(
     return Result<std::vector<FieldCellBatch>>::success(std::move(batches));
 }
 
+namespace {
+
+// X and Z extent of every shape's display list decoded standalone, before
+// any node or position-scale transform (0 when no shape has a vertex).
+Result<std::array<double, 2>> shape_extent(std::span<const nitro::g3d::ShapeSource> shapes) {
+    nitro::gx::DecodeStart start;
+    start.state.color_source = 0;
+    bool any = false;
+    std::array<double, 6> box{};
+    for (const nitro::g3d::ShapeSource& shape : shapes) {
+        auto decoded = nitro::gx::decode_display_list(shape.display_list, start);
+        if (!decoded)
+            return Result<std::array<double, 2>>::failure(decoded.error());
+        const nitro::gx::Geometry& geometry = decoded.value().geometry;
+        if (geometry.vertices.empty())
+            continue;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            box[axis] = any ? std::min(box[axis], geometry.bounds[axis]) : geometry.bounds[axis];
+            box[axis + 3U] = any ? std::max(box[axis + 3U], geometry.bounds[axis + 3U])
+                                 : geometry.bounds[axis + 3U];
+        }
+        any = true;
+    }
+    return Result<std::array<double, 2>>::success(
+        std::array<double, 2>{box[3] - box[0], box[5] - box[2]});
+}
+
+} // namespace
+
 Result<StaticModelProjection> compile_static_model_projection(
     std::span<const std::byte> model_bytes, const nitro::g3d::TexturePack& texture_pack,
     std::string_view model_bank_directory, std::string_view model_bank_suffix,
@@ -1571,10 +1589,11 @@ Result<StaticModelProjection> compile_static_model_projection(
     StaticModelProjection projection{};
     projection.model_banks.emplace(bank_path, std::move(bank).value());
     projection.position_scale = header.value().info.position_scale;
-    projection.model_extent_tiles_x = (header.value().info.box[3] - header.value().info.box[0]) *
-                                      projection.position_scale / 16.0;
-    projection.model_extent_tiles_z = (header.value().info.box[5] - header.value().info.box[2]) *
-                                      projection.position_scale / 16.0;
+    const auto extent = shape_extent(shapes.value());
+    if (!extent)
+        return Result<StaticModelProjection>::failure(extent.error());
+    projection.model_extent_tiles_x = extent.value()[0] * projection.position_scale / 16.0;
+    projection.model_extent_tiles_z = extent.value()[1] * projection.position_scale / 16.0;
 
     auto compiled_materials =
         static_material_values(materials.value(), decoded_textures.value(), texture_pack,
@@ -1583,6 +1602,13 @@ Result<StaticModelProjection> compile_static_model_projection(
     if (!compiled_materials)
         return Result<StaticModelProjection>::failure(compiled_materials.error());
     projection.materials = std::move(compiled_materials).value();
+    for (const MaterialRecord& material : materials.value()) {
+        projection.material_colors.push_back(
+            {static_cast<std::uint16_t>(material.diffuse_ambient_raw & 0x7fffU),
+             static_cast<std::uint16_t>((material.diffuse_ambient_raw >> 16U) & 0x7fffU),
+             static_cast<std::uint16_t>(material.specular_emission_raw & 0x7fffU),
+             static_cast<std::uint16_t>((material.specular_emission_raw >> 16U) & 0x7fffU)});
+    }
 
     std::vector<EvaluatedDraw> batch_draws;
     batch_draws.reserve(bank_draws.value().size());
@@ -1638,18 +1664,6 @@ LiteralValue static_model_material(const FieldCellMaterial& material, bool terra
                                     {"g", literal_number(material.diffuse.g)},
                                     {"b", literal_number(material.diffuse.b)},
                                     {"a", literal_number(material.diffuse.a)}})}};
-    if (material.colors) {
-        const auto color_object = [](const std::array<std::uint8_t, 3>& color) {
-            return literal_record({{"r", literal_number(color[0])},
-                                   {"g", literal_number(color[1])},
-                                   {"b", literal_number(color[2])}});
-        };
-        fields.emplace_back("colors",
-                            literal_record({{"diffuse", color_object((*material.colors)[0])},
-                                            {"ambient", color_object((*material.colors)[1])},
-                                            {"specular", color_object((*material.colors)[2])},
-                                            {"emission", color_object((*material.colors)[3])}}));
-    }
     // Terrain scene materials carry the texture-matrix fields; building and
     // field-effect static materials never gain them (oracle sceneMaterials).
     if (terrain) {
@@ -1823,7 +1837,7 @@ Result<DynamicModelProjection> compile_pattern_model_projection(
     const std::array<LiteralValue, 1> clips{clip};
     return compile_dynamic_model_projection(model_bytes, key, member_id, texture_pack,
                                             geometry_directory, texture_directory, geometry_suffix,
-                                            texture_suffix, clips, false, selector_pack);
+                                            texture_suffix, clips, selector_pack);
 }
 
 Result<LiteralValue> compile_srt_clip(const nitro::g3d::SrtAnimation& animation,
@@ -2189,8 +2203,12 @@ struct BankTransformedDraw final {
 nitro::gx::EngineState draw_start_state(const nitro::g3d::MaterialRecord& material,
                                         bool material_reapplied,
                                         const std::optional<nitro::gx::EngineState>& carried) {
-    if (carried && !material_reapplied)
-        return *carried;
+    if (carried && !material_reapplied) {
+        nitro::gx::EngineState state = *carried;
+        for (double& component : state.normal)
+            component = static_cast<double>(static_cast<float>(component));
+        return state;
+    }
     nitro::gx::EngineState seed;
     if ((material.diffuse_ambient_raw & 0x8000U) != 0U) {
         // The field policy clears diffuse ownership, so the seed source is
@@ -2225,7 +2243,7 @@ decode_static_draws(std::span<const nitro::g3d::ShapeSource> shapes,
             return bank_failure<std::vector<DecodedDraw>>("NATIVE_GX_DRAW_MATERIAL_NOT_FOUND");
         nitro::gx::DecodeStart start;
         start.state = draw_start_state(*material, draw.material_reapplied, carried);
-        std::ranges::copy(draw.matrix, start.matrix.begin());
+        start.matrix = single_precision(draw.matrix);
         auto list = nitro::gx::decode_display_list(shape->display_list, start);
         if (!list)
             return Result<std::vector<DecodedDraw>>::failure(list.error());

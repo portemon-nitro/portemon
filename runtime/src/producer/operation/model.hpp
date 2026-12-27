@@ -68,12 +68,25 @@ struct G3dModelOperation final {
     SelectorIdOutput texture_banks;
 };
 
+// One source material's four RGB555 colour registers.
+struct G3dModelMaterialColors final {
+    std::uint32_t diffuse_rgb555 = 0;
+    std::uint32_t ambient_rgb555 = 0;
+    std::uint32_t specular_rgb555 = 0;
+    std::uint32_t emission_rgb555 = 0;
+    friend bool operator==(const G3dModelMaterialColors&, const G3dModelMaterialColors&) = default;
+};
+
 struct G3dModelResult final {
     LiteralValue descriptor;
     std::vector<std::string> geometry_paths;
     std::vector<std::string> texture_paths;
     // Clips skipped under drop_empty, in clip order (empty by default).
     std::vector<G3dModelDroppedClip> dropped_clips;
+    // Clips the descriptor omits because they bind nothing in the model.
+    std::vector<LiteralValue> unbound_clips;
+    // Static form only: the source material colour registers, in material order.
+    std::vector<G3dModelMaterialColors> material_colors;
     std::string model_name;
     friend bool operator==(const G3dModelResult&, const G3dModelResult&) = default;
 };

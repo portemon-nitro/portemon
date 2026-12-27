@@ -65,15 +65,15 @@ struct ModelInfo final {
     std::uint8_t material_count;
     std::uint8_t shape_count;
     std::uint8_t first_unused_matrix_stack_id;
-    float position_scale;
-    float inverse_position_scale;
+    double position_scale;
+    double inverse_position_scale;
     std::uint16_t vertex_count;
     std::uint16_t polygon_count;
     std::uint16_t triangle_count;
     std::uint16_t quad_count;
-    std::array<float, 6> box;
-    float box_position_scale;
-    float box_inverse_position_scale;
+    std::array<double, 6> box;
+    double box_position_scale;
+    double box_inverse_position_scale;
 };
 
 struct ModelHeaderInfo final {
@@ -90,15 +90,15 @@ struct Node final {
     std::string name;
     std::uint16_t flags;
     std::uint8_t matrix_stack_index;
-    std::array<float, 3> translation;
-    std::array<float, 9> rotation;
-    std::array<float, 3> scale;
-    std::optional<std::array<float, 3>> inverse_scale;
+    std::array<double, 3> translation;
+    std::array<double, 9> rotation;
+    std::array<double, 3> scale;
+    std::optional<std::array<double, 3>> inverse_scale;
 };
 
 struct InverseBindMatrix final {
-    std::array<float, 16> inverse_position;
-    std::array<float, 16> inverse_normal;
+    std::array<double, 16> inverse_position;
+    std::array<double, 16> inverse_normal;
 };
 
 struct ShapeSource final {
@@ -123,8 +123,8 @@ struct MaterialRecord final {
     std::uint16_t flags;
     std::uint16_t original_width;
     std::uint16_t original_height;
-    float magnification_width;
-    float magnification_height;
+    double magnification_width;
+    double magnification_height;
     std::optional<std::string> texture_name;
     std::optional<std::string> palette_name;
     std::span<const std::byte> extra;
@@ -314,9 +314,9 @@ struct EvaluatedDraw final {
     std::uint8_t material_index;
     std::uint32_t shape_index;
     bool material_reapplied;
-    std::array<float, 16> matrix;
+    std::array<double, 16> matrix;
     bool billboard;
-    std::optional<std::array<float, 16>> base_transform;
+    std::optional<std::array<double, 16>> base_transform;
 };
 
 [[nodiscard]] Result<File>

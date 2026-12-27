@@ -1315,6 +1315,61 @@ void texture_swap_pack_uses_base_palette_range_shifted_by_replacement() {
     PORTEMON_CHECK(swap.source_bytes.size() == 150U);
 }
 
+void field_cell_building_instances_follow_placement_order_and_mark_terminals() {
+    const std::array<producer::map::BuildingPlacement, 3> placements{{
+        {0, 58, {1, 0, 2}, {0, 0, 0}, {1, 1, 1}},
+        {1, 33, {3, 0, 4}, {0, 0, 0}, {1, 1, 1}},
+        {2, 12, {5, 0, 6}, {0, 0, 0}, {1, 1, 1}},
+    }};
+    const std::map<std::uint32_t, std::string> keys{{12, "k12"}, {33, "k33"}, {58, "k58"}};
+    const std::array<std::uint32_t, 1> terminals{33};
+    const auto instances =
+        producer::operation_detail::field_cell_building_instances(placements, keys, terminals);
+    PORTEMON_CHECK(instances.size() == 3U);
+    if (instances.size() == 3U) {
+        PORTEMON_CHECK(instances[0].placement_index == 0U && instances[0].model_key == "k58");
+        PORTEMON_CHECK(instances[1].placement_index == 1U && instances[1].model_key == "k33");
+        PORTEMON_CHECK(instances[2].placement_index == 2U && instances[2].model_key == "k12");
+        PORTEMON_CHECK(!instances[0].semantic_role);
+        PORTEMON_CHECK(instances[1].semantic_role == std::optional<std::string>("pc_terminal"));
+        PORTEMON_CHECK(!instances[2].semantic_role);
+        PORTEMON_CHECK(instances[1].transform.size() == 16U && instances[1].transform[12] == 3.0 &&
+                       instances[1].transform[14] == 4.0);
+    }
+}
+
+void map_edge_colors_are_keyed_from_zero_by_the_light_pattern() {
+    const auto colors = [](std::uint32_t light_type_raw) {
+        std::vector<std::pair<std::int64_t, double>> out;
+        const producer::LiteralValue table =
+            producer::operation_detail::map_edge_colors(light_type_raw);
+        const auto* owner = std::get_if<producer::LiteralValue::TableOwner>(&table.value);
+        PORTEMON_CHECK(owner != nullptr && *owner);
+        if (owner == nullptr || !*owner)
+            return out;
+        for (const producer::LiteralEntry& entry : (*owner)->entries) {
+            const auto* key = std::get_if<std::int64_t>(&entry.key.value);
+            const auto* number = std::get_if<double>(&entry.value.value);
+            PORTEMON_CHECK(key != nullptr && number != nullptr);
+            if (key != nullptr && number != nullptr)
+                out.emplace_back(*key, *number);
+        }
+        return out;
+    };
+    const auto first = colors(0);
+    const auto second = colors(3);
+    PORTEMON_CHECK(first.size() == 8U && second.size() == 8U);
+    if (first.size() == 8U && second.size() == 8U) {
+        for (std::int64_t index = 0; index < 8; ++index) {
+            PORTEMON_CHECK(first[static_cast<std::size_t>(index)].first == index);
+            PORTEMON_CHECK(first[static_cast<std::size_t>(index)].second ==
+                           (index == 0 ? 0.0 : 4228.0));
+            PORTEMON_CHECK(second[static_cast<std::size_t>(index)].first == index);
+            PORTEMON_CHECK(second[static_cast<std::size_t>(index)].second == 4228.0);
+        }
+    }
+}
+
 void pattern_animation_compiles_to_runtime_clip_shape() {
     const nitro::g3d::PatternAnimation animation{
         "ev_effect", 12, {"tex0"}, {"pal0"}, {{0, "mat0", 0x1000, {{0, 0, 0xff}, {4, 0, 0}}}}};
@@ -1468,6 +1523,8 @@ void producer_operation_model_tests() {
     building_animation_list_preserves_header_and_resource_order();
     building_transform_places_scale_on_the_diagonal();
     texture_swap_pack_uses_base_palette_range_shifted_by_replacement();
+    field_cell_building_instances_follow_placement_order_and_mark_terminals();
+    map_edge_colors_are_keyed_from_zero_by_the_light_pattern();
     pattern_animation_compiles_to_runtime_clip_shape();
     srt_animation_compiles_to_runtime_clip_shape();
     joint_animation_compiles_to_runtime_clip_shape();

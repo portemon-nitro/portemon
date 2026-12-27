@@ -541,7 +541,7 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
 
         auto projection = compile_dynamic_model_projection(
             model_member.value()->bytes(), stamp_key, model_member_id, textures, geometry_directory,
-            texture_directory, geometry_suffix, texture_suffix, clips, true);
+            texture_directory, geometry_suffix, texture_suffix, clips, nullptr);
         if (!projection)
             return Result<BuiltBuildingModelCore>::failure(projection.error());
         descriptor = projection.value().descriptor;

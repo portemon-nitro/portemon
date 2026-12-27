@@ -91,11 +91,15 @@ Result<SceneTopology> select_scene_topology(const SourceInventory& inventory,
             // skipped, mirroring oracle NeighborPlan.plan.
             if (neighbor == matrix->cells.end())
                 continue;
+            // A headerless matrix is decoded under the selected map's own id.
+            SourceCellDescriptor descriptor = *neighbor;
+            if (descriptor.headerless)
+                descriptor.map_header_id = map_id;
             if (std::none_of(
                     operation.map_catalog.begin(), operation.map_catalog.end(),
-                    [neighbor](const auto& map) { return map.id == neighbor->map_header_id; }))
+                    [&descriptor](const auto& map) { return map.id == descriptor.map_header_id; }))
                 continue;
-            topology.cells.push_back(SceneCell{*neighbor, dx, dz});
+            topology.cells.push_back(SceneCell{std::move(descriptor), dx, dz});
         }
     }
     return Result<SceneTopology>::success(std::move(topology));

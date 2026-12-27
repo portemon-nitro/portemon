@@ -1255,9 +1255,7 @@ void snapshot_field_cell_tests(const storage::SnapshotCut& identity_cut) {
         result.terrain = {"g4-terrain-surfaces-v1", "data/generated/field/cells/11/3/terrain.lua"};
         result.terrain_animations.texture_srt = false;
         result.calibration = {1.0, 1.0, 0.0625};
-        // Every field non-default, including material colors: the
-        // old JSON codec dropped colors and maps built after a
-        // restart differed from cold-built maps.
+        // Every field non-default.
         producer::FieldCellMaterial material;
         material.id = 7;
         material.name = "fixture-material";
@@ -1265,9 +1263,6 @@ void snapshot_field_cell_tests(const storage::SnapshotCut& identity_cut) {
         material.wrap = {"repeat", "mirror"};
         material.flip = {true, false};
         material.diffuse = producer::FieldCellColor{10, 20, 30, 40};
-        material.colors = std::array<std::array<std::uint8_t, 3>, 4>{
-            std::array<std::uint8_t, 3>{1, 2, 3}, std::array<std::uint8_t, 3>{4, 5, 6},
-            std::array<std::uint8_t, 3>{7, 8, 9}, std::array<std::uint8_t, 3>{10, 11, 12}};
         material.texture_format = 5;
         material.alpha_usage = producer::FieldCellAlphaUsage{true, false, true};
         material.tex_width = 64;

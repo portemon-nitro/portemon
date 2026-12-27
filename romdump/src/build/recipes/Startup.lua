@@ -1878,11 +1878,15 @@ function Startup.buildStartupTitleFinalize(results, versionId)
   end
   local function clipsOf(descriptor, leafName, fields)
     local byId = {}
-    for _, clip in ipairs(assert(descriptor.animations, "startup-title descriptor carries no animations: " .. leafName)) do
-      assert(byId[clip.id] == nil, "startup-title descriptor repeats a clip id: " .. tostring(clip.id))
-      assert(clip.source == nil, "startup-title clip carries source identity: " .. tostring(clip.id))
-      byId[clip.id] = clip
+    local function collect(clips)
+      for _, clip in ipairs(clips) do
+        assert(byId[clip.id] == nil, "startup-title descriptor repeats a clip id: " .. tostring(clip.id))
+        assert(clip.source == nil, "startup-title clip carries source identity: " .. tostring(clip.id))
+        byId[clip.id] = clip
+      end
     end
+    collect(assert(descriptor.animations, "startup-title descriptor carries no animations: " .. leafName))
+    collect(result(leafName).unboundClips or {})
     local clips = {}
     for _, field in ipairs(fields) do
       local clip = byId["title:" .. field]

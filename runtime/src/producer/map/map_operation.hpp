@@ -2,8 +2,12 @@
 #pragma once
 
 #include "runtime/src/nitro/g3d.hpp"
+#include "runtime/src/producer/map/terrain.hpp"
 #include "runtime/src/producer/operation_support.hpp"
 
+#include <map>
+#include <span>
+#include <string>
 #include <vector>
 
 namespace portemon::runtime::producer::operation_detail {
@@ -19,6 +23,17 @@ struct TextureSwapPack final {
 synthetic_texture_swap_pack(const nitro::g3d::TexturePack& replacement_pack,
                             const nitro::g3d::TexturePack& base_pack,
                             const nitro::g3d::PaletteRecord& base_palette);
+
+// The retail edge-colour table selected by the area's light pattern byte,
+// keyed 0..7 by the polygon id group.
+[[nodiscard]] LiteralValue map_edge_colors(std::uint32_t light_type_raw);
+
+// One instance per land-data placement, in placement order; every placed
+// member must have a compiled model key.
+[[nodiscard]] std::vector<FieldCellBuildingInstance>
+field_cell_building_instances(std::span<const map::BuildingPlacement> placements,
+                              const std::map<std::uint32_t, std::string>& model_key_of,
+                              std::span<const std::uint32_t> terminal_members);
 
 [[nodiscard]] Result<Operation> decode_field_cell_index(const InputValue& sources,
                                                         const InputValue& parameters,

@@ -52,12 +52,12 @@ std::int32_t signed_u32(std::uint32_t value) {
                : static_cast<std::int32_t>(static_cast<std::int64_t>(value) - 0x100000000LL);
 }
 
-float fx32(std::uint32_t value) { return static_cast<float>(signed_u32(value)) / 4096.0F; }
+double fx32(std::uint32_t value) { return static_cast<double>(signed_u32(value)) / 4096.0; }
 
-float fx16(std::uint16_t value) {
+double fx16(std::uint16_t value) {
     const std::int32_t signed_value =
         value <= 0x7fffU ? value : static_cast<std::int32_t>(value) - 0x10000;
-    return static_cast<float>(signed_value) / 4096.0F;
+    return static_cast<double>(signed_value) / 4096.0;
 }
 
 struct SrtChannelView final {
@@ -520,8 +520,7 @@ Result<std::monostate> fill_nsbca_curves(const codec::Reader& reader, std::size_
                                       : pending.rotation                           ? 2U
                                                                                    : 4U;
         const std::size_t stride = word_size * pending.keys_per_value;
-        const std::size_t count =
-            std::min<std::size_t>(curve.limit, (end - pending.key_base) / stride);
+        const std::size_t count = (end - pending.key_base) / stride;
         curve.keys.reserve(count);
         for (std::size_t key_index = 0; key_index < count; ++key_index) {
             std::vector<std::int64_t> key;
@@ -1022,8 +1021,8 @@ Result<ModelHeaderInfo> decode_model_header_info(const ModelReference& model) {
                          triangle_count.value(),
                          quad_count.value(),
                          {},
-                         0.0F,
-                         0.0F};
+                         0.0,
+                         0.0};
     for (std::size_t index = 0; index < model_info.box.size(); ++index) {
         const auto value = reader.u16le(info + 24U + index * 2U);
         if (!value)
@@ -1066,11 +1065,11 @@ std::optional<Result<Node>> decode_node_rotation(const codec::Reader& reader, No
             {{0, 2, 3, 5}},
             {{0, 1, 3, 4}},
         }};
-        node.rotation.fill(0.0F);
-        node.rotation[pivot] = (flags & 0x0100U) != 0 ? -1.0F : 1.0F;
+        node.rotation.fill(0.0);
+        node.rotation[pivot] = (flags & 0x0100U) != 0 ? -1.0 : 1.0;
         const auto& positions = pivot_util[pivot];
-        const float a = fx16(a_raw.value());
-        const float b = fx16(b_raw.value());
+        const double a = fx16(a_raw.value());
+        const double b = fx16(b_raw.value());
         node.rotation[positions[0]] = a;
         node.rotation[positions[1]] = b;
         node.rotation[positions[2]] = (flags & 0x0200U) != 0 ? -b : b;
@@ -1110,16 +1109,12 @@ Result<Node> decode_model_node(const codec::Reader& reader, const DictionaryEntr
     const std::uint16_t flags = flags_result.value();
     std::size_t cursor = base + 4U;
 
-    Node node{entry.index,
-              entry.name,
-              flags,
-              static_cast<std::uint8_t>((flags >> 11U) & 0x1fU),
-              {0.0F, 0.0F, 0.0F},
-              {1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F},
-              {1.0F, 1.0F, 1.0F},
-              std::nullopt};
+    Node node{entry.index,     entry.name,
+              flags,           static_cast<std::uint8_t>((flags >> 11U) & 0x1fU),
+              {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0},
+              {1.0, 1.0, 1.0}, std::nullopt};
     if ((flags & 0x0001U) == 0) {
-        for (float& component : node.translation) {
+        for (double& component : node.translation) {
             const auto value = reader.u32le(cursor);
             if (!value)
                 return fail("NSBMD_NODE_TRANSLATION_OUT_OF_BOUNDS");
@@ -1135,7 +1130,7 @@ Result<Node> decode_model_node(const codec::Reader& reader, const DictionaryEntr
     }
 
     if ((flags & 0x0004U) == 0) {
-        for (float& component : node.scale) {
+        for (double& component : node.scale) {
             const auto value = reader.u32le(cursor);
             if (!value)
                 return fail("NSBMD_NODE_SCALE_OUT_OF_BOUNDS");
@@ -1143,8 +1138,8 @@ Result<Node> decode_model_node(const codec::Reader& reader, const DictionaryEntr
             cursor += 4U;
         }
         if (scaling_rule != 0) {
-            std::array<float, 3> inverse{};
-            for (float& component : inverse) {
+            std::array<double, 3> inverse{};
+            for (double& component : inverse) {
                 const auto value = reader.u32le(cursor);
                 if (!value)
                     return fail("NSBMD_NODE_INVERSE_SCALE_OUT_OF_BOUNDS");
@@ -1190,7 +1185,7 @@ decode_inverse_bind_matrices(std::span<const std::byte> source) {
     matrices.reserve(source.size() / record_size);
     for (std::size_t record = 0; record < source.size() / record_size; ++record) {
         const std::size_t base = record * record_size;
-        std::array<float, words_per_record> values{};
+        std::array<double, words_per_record> values{};
         for (std::size_t index = 0; index < words_per_record; ++index) {
             const auto raw = reader.u32le(base + index * 4U);
             if (!raw)
@@ -1200,11 +1195,11 @@ decode_inverse_bind_matrices(std::span<const std::byte> source) {
         }
         InverseBindMatrix matrix{};
         matrix.inverse_position = {
-            values[0], values[1], values[2], 0.0F, values[3], values[4],  values[5],  0.0F,
-            values[6], values[7], values[8], 0.0F, values[9], values[10], values[11], 1.0F};
+            values[0], values[1], values[2], 0.0, values[3], values[4],  values[5],  0.0,
+            values[6], values[7], values[8], 0.0, values[9], values[10], values[11], 1.0};
         matrix.inverse_normal = {
-            values[12], values[13], values[14], 0.0F, values[15], values[16], values[17], 0.0F,
-            values[18], values[19], values[20], 0.0F, 0.0F,       0.0F,       0.0F,       1.0F};
+            values[12], values[13], values[14], 0.0, values[15], values[16], values[17], 0.0,
+            values[18], values[19], values[20], 0.0, 0.0,        0.0,        0.0,        1.0};
         matrices.push_back(matrix);
     }
     return Result<std::vector<InverseBindMatrix>>::success(std::move(matrices));
@@ -1555,7 +1550,7 @@ Result<std::optional<TexturePack>> decode_model_texture_pack(std::span<const std
 
 namespace {
 
-using SbcMatrix = std::array<float, 16>;
+using SbcMatrix = std::array<double, 16>;
 
 SbcMatrix sbc_identity_matrix() {
     return SbcMatrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -1582,7 +1577,7 @@ struct StaticDrawEvaluator final {
     // Maya inverse-scale cache: published[node] marks a PARENT-flagged
     // joint; maya_scale[node] holds its inverse scale when it has one.
     std::array<bool, 256> maya_published{};
-    std::array<std::optional<std::array<float, 3>>, 256> maya_scale{};
+    std::array<std::optional<std::array<double, 3>>, 256> maya_scale{};
     std::uint8_t current_node = 0;
     std::uint8_t current_material = 0;
     bool material_reapplied = true;
@@ -1610,7 +1605,7 @@ struct StaticDrawEvaluator final {
         return nullptr;
     }
 
-    [[nodiscard]] SbcMatrix scaled(const SbcMatrix& source, float scale) const {
+    [[nodiscard]] SbcMatrix scaled(const SbcMatrix& source, double scale) const {
         const SbcMatrix factor{scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1};
         return multiply_sbc_matrix(source, factor);
     }
@@ -1679,11 +1674,11 @@ struct StaticDrawEvaluator final {
         return std::nullopt;
     }
 
-    Result<std::optional<std::array<float, 3>>> nodedesc_inverse_scale(const Node& node,
-                                                                       std::uint8_t node_index,
-                                                                       std::uint8_t parent_index,
-                                                                       std::uint8_t flags) {
-        using ScaleResult = Result<std::optional<std::array<float, 3>>>;
+    Result<std::optional<std::array<double, 3>>> nodedesc_inverse_scale(const Node& node,
+                                                                        std::uint8_t node_index,
+                                                                        std::uint8_t parent_index,
+                                                                        std::uint8_t flags) {
+        using ScaleResult = Result<std::optional<std::array<double, 3>>>;
         if (info.scaling_rule != 1U)
             return ScaleResult::success(std::nullopt);
         const bool scale_one = (node.flags & 4U) != 0;
@@ -1692,7 +1687,7 @@ struct StaticDrawEvaluator final {
         if ((flags & 0x02U) != 0) {
             maya_published[node_index] = true;
             maya_scale[node_index] =
-                scale_one ? std::nullopt : std::optional<std::array<float, 3>>(node.inverse_scale);
+                scale_one ? std::nullopt : std::optional<std::array<double, 3>>(node.inverse_scale);
         }
         if ((flags & 0x01U) != 0 && maya_published[parent_index])
             return ScaleResult::success(maya_scale[parent_index]);
@@ -1746,7 +1741,7 @@ struct StaticDrawEvaluator final {
 
     [[nodiscard]] SbcMatrix
     node_local_matrix(const Node& node,
-                      const std::optional<std::array<float, 3>>& scale_ex0) const {
+                      const std::optional<std::array<double, 3>>& scale_ex0) const {
         SbcMatrix local = sbc_identity_matrix();
         if ((node.flags & 1U) == 0) {
             local[12] = node.translation[0];
@@ -1818,7 +1813,7 @@ struct StaticDrawEvaluator final {
         if (term_count < 2U || command.arguments.size() != 2U + term_count * 3U)
             return failure("NSBMD_SBC_NODEMIX_TERMS_INVALID");
         SbcMatrix blended{};
-        blended[15] = 1.0F;
+        blended[15] = 1.0;
         constexpr std::array<std::size_t, 12> affine_cells{0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14};
         // Rigidity compares only the 3x3 linear part: the inverse normal
         // matrix is a direction matrix and carries no translation, so
@@ -1854,14 +1849,14 @@ struct StaticDrawEvaluator final {
         if (joint >= inverse_bind_matrices.size())
             return failure("NSBMD_SBC_NODEMIX_JOINT_NOT_FOUND");
         for (const std::size_t cell : linear_cells) {
-            const float drift = inverse_bind_matrices[joint].inverse_normal[cell] -
-                                inverse_bind_matrices[joint].inverse_position[cell];
-            if (drift > 1.0F / 4096.0F || drift < -1.0F / 4096.0F)
+            const double drift = inverse_bind_matrices[joint].inverse_normal[cell] -
+                                 inverse_bind_matrices[joint].inverse_position[cell];
+            if (drift > 1.0 / 4096.0 || drift < -1.0 / 4096.0)
                 return failure("NSBMD_SBC_NODEMIX_NONRIGID_BIND_POSE");
         }
         const SbcMatrix term =
             multiply_sbc_matrix(*slot_matrix, inverse_bind_matrices[joint].inverse_position);
-        const float weight = static_cast<float>(ratio) / 256.0F;
+        const double weight = static_cast<double>(ratio) / 256.0;
         for (const std::size_t cell : affine_cells)
             blended[cell] += weight * term[cell];
         return std::nullopt;

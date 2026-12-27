@@ -598,10 +598,9 @@ Result<ResolvedMaterialFacts> resolve_material(const MaterialRecord& material) {
     return Result<ResolvedMaterialFacts>::success(facts);
 }
 
-std::array<double, 16> matrix_to_tiles(const std::array<float, 16>& matrix, double units_per_tile) {
-    std::array<double, 16> out{};
-    for (std::size_t index = 0; index < out.size(); ++index)
-        out[index] = static_cast<double>(matrix[index]);
+std::array<double, 16> matrix_to_tiles(const std::array<double, 16>& matrix,
+                                       double units_per_tile) {
+    std::array<double, 16> out = matrix;
     out[12] /= units_per_tile;
     out[13] /= units_per_tile;
     out[14] /= units_per_tile;

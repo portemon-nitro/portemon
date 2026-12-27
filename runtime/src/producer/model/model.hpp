@@ -18,6 +18,8 @@ namespace portemon::runtime::producer::model {
 struct StaticModelProjection final {
     std::vector<FieldCellBatch> batches;
     std::vector<FieldCellMaterial> materials;
+    // Source material colour registers (diffuse, ambient, specular, emission) as RGB555.
+    std::vector<std::array<std::uint16_t, 4>> material_colors;
     std::map<std::string, std::vector<std::byte>> model_banks;
     std::map<std::string, std::string> texture_banks;
     double model_extent_tiles_x;
@@ -32,7 +34,7 @@ struct DynamicDrawBatch final {
     std::uint8_t node_index;
     std::uint8_t material_index;
     bool billboard;
-    std::optional<std::array<float, 16>> base_transform;
+    std::optional<std::array<double, 16>> base_transform;
     std::optional<std::uint8_t> restore_slot;
     std::vector<std::optional<std::uint8_t>> straddle_sources;
     nitro::gx::Geometry geometry;
@@ -79,6 +81,8 @@ struct DynamicGeometryBank final {
 
 struct DynamicModelProjection final {
     LiteralValue descriptor;
+    // Clips left out of the descriptor because they bind nothing in the model.
+    std::vector<LiteralValue> unbound_clips;
     std::map<std::string, std::vector<std::byte>> geometry_banks;
     std::map<std::string, std::string> texture_banks;
 };
@@ -159,8 +163,8 @@ compile_dynamic_geometry_bank(std::span<const std::byte> model_bytes,
     std::span<const std::byte> model_bytes, std::string_view key, std::uint32_t member_id,
     const nitro::g3d::TexturePack& texture_pack, std::string_view geometry_directory,
     std::string_view texture_directory, std::string_view geometry_suffix,
-    std::string_view texture_suffix, std::span<const LiteralValue> animations = {},
-    bool drop_unbindable_clips = false, const nitro::g3d::TexturePack* selector_pack = nullptr);
+    std::string_view texture_suffix, std::span<const LiteralValue> animations,
+    const nitro::g3d::TexturePack* selector_pack);
 
 [[nodiscard]] LiteralValue static_model_batch(const FieldCellBatch& batch);
 [[nodiscard]] LiteralValue static_model_material(const FieldCellMaterial& material, bool terrain);

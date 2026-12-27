@@ -187,7 +187,7 @@ std::vector<std::byte> nsbca_identity_fixture() {
 
 std::vector<std::byte> nsbca_curve_fixture() {
     constexpr std::size_t section_offset = 20;
-    constexpr std::size_t section_size = 124;
+    constexpr std::size_t section_size = 48 + 0x56;
     constexpr std::size_t record_offset = section_offset + 48;
     std::vector<std::byte> bytes(section_offset + section_size);
     put_magic(bytes, 0, "BCA0");
@@ -218,21 +218,23 @@ std::vector<std::byte> nsbca_curve_fixture() {
     const std::size_t target = record_offset + 0x18;
     put_u32(bytes, target, 0x00000430U);
     put_u32(bytes, target + 4, 0x20020000U);
-    put_u32(bytes, target + 8, 0x38);
+    put_u32(bytes, target + 8, 0x4c);
     put_u32(bytes, target + 12, 0x1000);
     put_u32(bytes, target + 16, 0x2000);
     put_u32(bytes, target + 20, 0x20020000U);
-    put_u32(bytes, target + 24, 0x3c);
-    put_u16(bytes, record_offset + 0x38, 0xffffU);
-    put_u16(bytes, record_offset + 0x3a, 1);
-    put_u16(bytes, record_offset + 0x3c, 0x8000U);
-    put_u16(bytes, record_offset + 0x3e, 0x8001U);
+    put_u32(bytes, target + 24, 0x50);
     put_u16(bytes, record_offset + 0x40, 0x2000U);
     put_u16(bytes, record_offset + 0x42, 0x1000U);
     put_u16(bytes, record_offset + 0x44, 0);
     put_u16(bytes, record_offset + 0x46, 0x2000U);
     put_u16(bytes, record_offset + 0x48, 0);
     put_u16(bytes, record_offset + 0x4a, 0x1000U);
+    // Key arrays follow the tables; the last one also holds a trailing pad word.
+    put_u16(bytes, record_offset + 0x4c, 0xffffU);
+    put_u16(bytes, record_offset + 0x4e, 1);
+    put_u16(bytes, record_offset + 0x50, 0x8000U);
+    put_u16(bytes, record_offset + 0x52, 0x8001U);
+    put_u16(bytes, record_offset + 0x54, 0);
     return bytes;
 }
 
@@ -369,11 +371,15 @@ void nsbca_projects_curve_storage_and_rejects_out_of_bounds_keys() {
         PORTEMON_CHECK(target.rot.source == nitro::g3d::JointChannelSource::curve);
         PORTEMON_CHECK(target.rot.curve &&
                        target.rot.curve->keys ==
-                           std::vector<std::vector<std::int64_t>>({{0x8000}, {0x8001}}));
+                           std::vector<std::vector<std::int64_t>>({{0x8000}, {0x8001}, {0}}));
+        // The last curve's keys run to the end of the section, past its frame count.
+        PORTEMON_CHECK(target.rot.curve && target.rot.curve->limit == 2U);
         PORTEMON_CHECK(target.trans[1].value == 0x1000U);
         PORTEMON_CHECK(target.scale[0].source == nitro::g3d::JointChannelSource::model);
     }
     PORTEMON_CHECK(animation.rot_data.size() == 2);
+    PORTEMON_CHECK(animation.pivot_data.size() == 1);
+
     put_u32(bytes, 20 + 48 + 0x18 + 8, 0xffffU);
     PORTEMON_CHECK(!nitro::g3d::decode_nsbca(bytes));
 }
@@ -1035,7 +1041,7 @@ void dynamic_model_projection_emits_model_asset_descriptor_and_owned_banks() {
     const auto projection = producer::model::compile_dynamic_model_projection(
         mdl0_dynamic_billboard_fixture(), "field-effect:tall-grass", 126, texture_pack.value(),
         "assets/generated/field/effects/geometry/", "assets/generated/field/effects/textures/",
-        ".g4gx", ".g4tx");
+        ".g4gx", ".g4tx", {}, nullptr);
     PORTEMON_CHECK(projection);
     if (!projection)
         return;
@@ -1198,6 +1204,10 @@ void evp_matrix_decoder_projects_position_and_normal_matrices() {
     PORTEMON_CHECK(matrices.value()[0].inverse_normal[0] == 1.0F);
     PORTEMON_CHECK(matrices.value()[0].inverse_normal[5] == 1.0F);
     PORTEMON_CHECK(matrices.value()[0].inverse_normal[10] == 1.0F);
+    // fx20.12 values keep their full precision: 72172803 / 4096 needs more than 24 bits.
+    put_u32(bytes, 9U * 4U, 72172803U);
+    const auto precise = nitro::g3d::decode_inverse_bind_matrices(bytes);
+    PORTEMON_CHECK(precise && precise.value()[0].inverse_position[12] == 72172803.0 / 4096.0);
     PORTEMON_CHECK(
         !nitro::g3d::decode_inverse_bind_matrices(std::span<const std::byte>(bytes).first(83)));
 }
@@ -2088,8 +2098,18 @@ void model_projection_emits_reader_bound_geometry_and_texture_banks() {
         return;
     PORTEMON_CHECK(!projection.value().batches.empty());
     PORTEMON_CHECK(!projection.value().materials.empty());
+    for (const auto& material : projection.value().materials)
+        PORTEMON_CHECK(literal_field(producer::model::static_model_material(material, true),
+                                     "colors") == nullptr);
     PORTEMON_CHECK(projection.value().model_banks.size() == 1);
     PORTEMON_CHECK(!projection.value().texture_banks.empty());
+    // The calibration extent comes from the display-list vertices (x 0..2, z 0..0),
+    // not from the header's bounding box (3 wide, 3 deep).
+    PORTEMON_CHECK(projection.value().model_extent_tiles_x == 2.0 * 2.0 / 16.0);
+    const std::vector<std::array<std::uint16_t, 4>> expected_colors{
+        {0x001f, 0x03e0, 0x7c00, 0x3def}};
+    PORTEMON_CHECK(projection.value().material_colors == expected_colors);
+    PORTEMON_CHECK(projection.value().model_extent_tiles_z == 0.0);
     for (const auto& [path, bytes] : projection.value().model_banks) {
         PORTEMON_CHECK(path.starts_with("assets/generated/field/effects/geometry/"));
         PORTEMON_CHECK(path.ends_with(".g4gx"));
@@ -2391,6 +2411,29 @@ void terrain_conformer_splits_t_junction_and_leaves_matched_edges_alone() {
     PORTEMON_CHECK(left.indices.size() == 3U && right.indices.size() == 3U);
 }
 
+void terrain_conformer_places_the_second_half_right_after_the_split_triangle() {
+    const auto vertex = [](double x, double z, double u) {
+        return nitro::gx::Vertex{{x, 0, z}, {u, 0}, {0, 1, 0}, {255, 255, 255, 255}, 0};
+    };
+    nitro::gx::Geometry coarse{{vertex(0, 0, 0), vertex(2, 0, 2), vertex(0, 2, 0), vertex(3, 1, 3)},
+                               {0, 1, 2, 2, 1, 3},
+                               {}};
+    nitro::gx::Geometry fine{{vertex(0, 0, 0), vertex(1, 0, 1), vertex(2, 0, 2), vertex(1, 2, 1)},
+                             {0, 1, 3, 1, 2, 3},
+                             {}};
+    std::array<nitro::gx::Geometry*, 2> batches{&coarse, &fine};
+    PORTEMON_CHECK(producer::map::conform_terrain_boundaries(batches));
+    PORTEMON_CHECK(coarse.indices.size() == 9U);
+    if (coarse.indices.size() == 9U) {
+        PORTEMON_CHECK(coarse.indices[0] == 0U && coarse.indices[1] == 4U &&
+                       coarse.indices[2] == 2U);
+        PORTEMON_CHECK(coarse.indices[3] == 4U && coarse.indices[4] == 1U &&
+                       coarse.indices[5] == 2U);
+        PORTEMON_CHECK(coarse.indices[6] == 2U && coarse.indices[7] == 1U &&
+                       coarse.indices[8] == 3U);
+    }
+}
+
 void building_door_clip_roles_cover_master_clip_names() {
     const auto role = [](std::string_view name) {
         const auto found = producer::model::building_clip_role(name);
@@ -2456,10 +2499,10 @@ void node_transform_table_covers_trs_pivot_and_maya_inverse_scale() {
         PORTEMON_CHECK(nodes);
         if (nodes && nodes.value().size() == 1) {
             const auto& node = nodes.value().front();
-            PORTEMON_CHECK((node.translation == std::array<float, 3>{16.0F, 32.0F, 48.0F}));
+            PORTEMON_CHECK((node.translation == std::array<double, 3>{16.0, 32.0, 48.0}));
             PORTEMON_CHECK(node.rotation[0] == 1.0F && node.rotation[1] == 0.5F);
             PORTEMON_CHECK(node.rotation[2] == 0.0F && node.rotation[8] == 0.0F);
-            PORTEMON_CHECK((node.scale == std::array<float, 3>{2.0F, 1.0F, 4.0F}));
+            PORTEMON_CHECK((node.scale == std::array<double, 3>{2.0, 1.0, 4.0}));
             PORTEMON_CHECK(!node.inverse_scale.has_value());
         }
     }
@@ -2473,7 +2516,7 @@ void node_transform_table_covers_trs_pivot_and_maya_inverse_scale() {
         PORTEMON_CHECK(nodes);
         if (nodes && nodes.value().size() == 1)
             PORTEMON_CHECK(
-                (nodes.value().front().inverse_scale == std::array<float, 3>{0.5F, 1.0F, 0.25F}));
+                (nodes.value().front().inverse_scale == std::array<double, 3>{0.5, 1.0, 0.25}));
     }
     { // Pivot rotation: pivot 4 util {0,2,6,8}, negated b.
         auto bytes = mdl0_node_srt_fixture();
@@ -2526,6 +2569,41 @@ void static_billboard_base_transform_is_in_tiles() {
     }
 }
 
+void dynamic_model_projection_drops_clips_that_bind_nothing_in_the_model() {
+    auto texture_bytes = tex0_fixture();
+    texture_bytes[83] |= std::byte{0x20};
+    texture_bytes[144] = std::byte{0x21};
+    put_u16(texture_bytes, 178, 0x001f);
+    put_u16(texture_bytes, 180, 0x03e0);
+    const auto texture_pack = nitro::g3d::decode_tex0(texture_bytes);
+    PORTEMON_CHECK(texture_pack);
+    if (!texture_pack)
+        return;
+    const nitro::g3d::SrtAnimation animation{
+        "unbound_srt",
+        2,
+        {{0, "no_such_material", std::uint32_t{0}, nitro::g3d::SrtCurve{1, 2, "fx16", {-1, 1}},
+          std::uint32_t{0x1000}, std::uint32_t{0x1000}, std::uint32_t{0x1000}}}};
+    const producer::model::AnimationClipSource source{"nitro", "NSBTA", "build_anim", 3, "sha"};
+    const auto clip = producer::model::compile_srt_clip(animation, "clip0", source);
+    PORTEMON_CHECK(clip);
+    if (!clip)
+        return;
+    const std::array clips{clip.value()};
+    const auto projection = producer::model::compile_dynamic_model_projection(
+        mdl0_dynamic_billboard_fixture(), "key", 0, texture_pack.value(), "geo/", "tex/", ".g4gx",
+        ".g4tx", clips, nullptr);
+    PORTEMON_CHECK(projection);
+    if (!projection)
+        return;
+    const auto* animations = literal_field(projection.value().descriptor, "animations");
+    const auto* table = animations == nullptr
+                            ? nullptr
+                            : std::get_if<producer::LiteralValue::TableOwner>(&animations->value);
+    PORTEMON_CHECK(table == nullptr || !*table || (*table)->entries.empty());
+    PORTEMON_CHECK(projection.value().unbound_clips.size() == 1U);
+}
+
 void pattern_variants_resolve_from_the_bound_pack_and_missing_is_an_error() {
     auto texture_bytes = tex0_fixture();
     texture_bytes[83] |= std::byte{0x20};
@@ -2543,7 +2621,7 @@ void pattern_variants_resolve_from_the_bound_pack_and_missing_is_an_error() {
     const std::array clips{clip};
     const auto projection = producer::model::compile_dynamic_model_projection(
         mdl0_dynamic_billboard_fixture(), "key", 0, texture_pack.value(), "geo/", "tex/", ".g4gx",
-        ".g4tx", clips);
+        ".g4tx", clips, nullptr);
     PORTEMON_CHECK(projection);
     if (!projection)
         return;
@@ -2560,7 +2638,7 @@ void pattern_variants_resolve_from_the_bound_pack_and_missing_is_an_error() {
     const std::array bad_clips{bad_clip};
     const auto rejected = producer::model::compile_dynamic_model_projection(
         mdl0_dynamic_billboard_fixture(), "key", 0, texture_pack.value(), "geo/", "tex/", ".g4gx",
-        ".g4tx", bad_clips);
+        ".g4tx", bad_clips, nullptr);
     PORTEMON_CHECK(!rejected);
 }
 
@@ -2619,11 +2697,13 @@ void nitro_g3d_tests() {
     static_g4gx_draw_scales_positions_and_uvs_and_keeps_vertex_state();
     static_draws_start_from_the_material_seed_or_the_previous_lists_final_state();
     terrain_conformer_splits_t_junction_and_leaves_matched_edges_alone();
+    terrain_conformer_places_the_second_half_right_after_the_split_triangle();
     mdl0_directory_preserves_named_model_order_and_borrowed_ranges();
     mdl0_directory_rejects_missing_section_and_invalid_model_ranges();
     building_door_clip_roles_cover_master_clip_names();
     node_transform_table_covers_trs_pivot_and_maya_inverse_scale();
     static_billboard_base_transform_is_in_tiles();
+    dynamic_model_projection_drops_clips_that_bind_nothing_in_the_model();
     pattern_variants_resolve_from_the_bound_pack_and_missing_is_an_error();
 }
 } // namespace portemon::runtime::tests
