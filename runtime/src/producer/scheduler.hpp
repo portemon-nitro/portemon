@@ -1,31 +1,44 @@
-// Bounded admission and physical occupancy for registered jobs.
+// Demand, admission and settlement state over the declared job graph.
 #pragma once
 
 #include "runtime/src/error.hpp"
-#include "runtime/src/producer/host.hpp"
 #include "runtime/src/producer/job.hpp"
-#include "runtime/src/rom/source.hpp"
+#include "runtime/src/producer/job_graph.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <map>
+#include <memory>
 #include <optional>
-#include <utility>
+#include <span>
 #include <vector>
 
 namespace portemon::runtime::producer {
 
 enum class Urgency : std::uint8_t { sweep, near, required };
 
-struct ScheduledJob final {
-    JobDefinition definition;
-    Urgency urgency = Urgency::sweep;
-    JobSize size = JobSize::normal;
+enum class SweepMode : std::uint8_t { off, paused, on };
+
+// idle: declared, not wanted. waiting: wanted, a dependency is not
+// committed. needs_build: wanted finalizer whose dependencies are
+// committed and whose payload has not been handed out. building:
+// payload handed out. ready: queued on an admission lane. running:
+// admitted to the executor.
+enum class NodeState : std::uint8_t {
+    idle,
+    waiting,
+    needs_build,
+    building,
+    ready,
+    running,
+    committed,
+    failed
 };
 
-struct StartedJob final {
-    JobRef ref;
+struct Settlement final {
+    NodeId node = invalid_node;
+    bool ready = false;
 };
 
 struct SchedulerStatistics final {
@@ -34,72 +47,124 @@ struct SchedulerStatistics final {
     std::size_t occupied = 0;
 };
 
+// Owns the graph and every node's run state. Not thread-safe: the
+// owning session serializes all access under its mutex.
 class Scheduler final {
   public:
-    Scheduler() = default;
-    Scheduler(const Scheduler&) = default;
-    Scheduler& operator=(const Scheduler&) = default;
-    Scheduler(Scheduler&&) noexcept = default;
-    Scheduler& operator=(Scheduler&&) noexcept = default;
+    // Roots a running sweep keeps in flight at once.
+    static constexpr std::size_t sweep_lookahead = 16;
+
+    Scheduler();
+    Scheduler(const Scheduler&) = delete;
+    Scheduler& operator=(const Scheduler&) = delete;
+    Scheduler(Scheduler&&) = delete;
+    Scheduler& operator=(Scheduler&&) = delete;
     ~Scheduler() = default;
 
-    [[nodiscard]] Result<std::monostate> enqueue(std::vector<ScheduledJob> jobs);
-    [[nodiscard]] Result<std::monostate> promote(const std::vector<JobRef>& roots, Urgency urgency);
-    // The queued record's urgency, if the job is still queued.
-    [[nodiscard]] std::optional<Urgency> queued_urgency(const JobRef& ref) const;
-    // Roll back a promotion whose enclosing transaction failed:
-    // records return to their prior urgency (ready entries pushed
-    // at the stronger urgency become stale and are skipped by
-    // admission). Callers restore before admission resumes.
-    void restore_urgencies(const std::vector<std::pair<JobRef, Urgency>>& prior) noexcept;
-    // Remove still-queued jobs admitted by a request that later failed
-    // to publish: the session's request rollback path retracts exactly
-    // the scheduled refs it added. Running jobs are untouched.
-    void retract(const std::vector<JobRef>& refs) noexcept;
-    [[nodiscard]] std::optional<StartedJob> admit(std::size_t capacity);
-    [[nodiscard]] Result<std::monostate> finish(const JobRef& ref, Result<PreparedArtifact> result);
-    // A scheduler serves one session epoch, so this fails every
-    // queued job; the epoch argument only identifies the caller's
-    // session for symmetry with the other retirement paths.
-    void cancel_epoch(std::uint64_t epoch) noexcept;
-    [[nodiscard]] Result<std::monostate> shutdown();
+    [[nodiscard]] const JobGraph& graph() const noexcept { return *graph_; }
+    [[nodiscard]] std::shared_ptr<const JobGraph> graph_owner() const { return graph_; }
+
+    // Appends a job whose dependencies are nodes already. `committed`
+    // marks a result already in the store; `payload` that a finalizer
+    // carries its payload from the start. A job with a failed
+    // dependency is failed at once with that dependency's cause.
+    NodeId declare(JobRef ref, std::uint32_t family, JobSize size, bool finalizer,
+                   std::span<const NodeId> depends, bool committed, bool payload);
+    // Replaces the empty graph with a restored one (`sizes` and
+    // `committed` are indexed by node).
+    void install(JobGraph graph, std::vector<JobSize> sizes, const std::vector<char>& committed);
+    void set_sweep_order(std::shared_ptr<const std::vector<NodeId>> order);
+
+    // Schedules the uncommitted closure of each root at `urgency` or
+    // stronger. `report` queues a settlement for each root.
+    void demand(std::span<const NodeId> roots, Urgency urgency, bool report);
+    void set_sweep(SweepMode mode);
+    [[nodiscard]] SweepMode sweep_mode() const noexcept { return sweep_mode_; }
+    [[nodiscard]] bool sweep_settled() const noexcept;
+    [[nodiscard]] const Error* sweep_failure() const noexcept;
+
+    // Whether a job is queued that admit could start now, capacity aside.
+    [[nodiscard]] bool runnable() const noexcept;
+    [[nodiscard]] std::optional<NodeId> admit(std::size_t capacity);
+    void committed(NodeId node);
+    void failed(NodeId node, Error error);
+    // Fails every job that has not started, with one shared error.
+    void fail_pending(const Error& error);
+
+    // Up to `maximum` finalizers whose payload is wanted, strongest
+    // urgency first; each is handed out once.
+    [[nodiscard]] std::vector<NodeId> take_builds(std::size_t maximum);
+    // False when the node is not a handed-out build.
+    [[nodiscard]] bool payload_supplied(NodeId node);
+    void fail_build(NodeId node, Error error);
+
+    [[nodiscard]] std::vector<Settlement> drain_settled();
+    [[nodiscard]] NodeState state(NodeId node) const { return state_[node]; }
+    [[nodiscard]] bool has_payload(NodeId node) const { return (flags_[node] & payload_flag) != 0; }
+    // The error a failed node carries (its own or its cause's).
+    [[nodiscard]] const Error& error(NodeId node) const;
+    // The failed job a propagated failure came from; invalid_node for
+    // a node that failed on its own.
+    [[nodiscard]] NodeId cause(NodeId node) const { return cause_[node]; }
+    [[nodiscard]] std::size_t failed_count() const noexcept { return failed_order_.size(); }
+    [[nodiscard]] NodeId failed_at(std::size_t index) const { return failed_order_[index]; }
+    // Failed nodes that were wanted, in node order.
+    [[nodiscard]] std::vector<NodeId> wanted_failures() const;
     [[nodiscard]] SchedulerStatistics statistics() const noexcept;
 
   private:
-    enum class State : std::uint8_t { queued, running, succeeded, failed };
-    struct Record final {
-        ScheduledJob job;
-        State state = State::queued;
-        // Dependencies not yet succeeded; the job is admitted only at
-        // zero, pushed onto its urgency deque exactly when it hits
-        // zero (enqueue or the last dependency finish), so admission
-        // never scans queued jobs waiting on dependencies.
-        std::size_t pending_deps = 0;
-    };
-    // Push a ready job onto its urgency lane; sweep entries stay
-    // ordered by size class (normal, heavy, jumbo; FIFO within).
-    void push_ready(const JobRef& ref, Urgency urgency, JobSize size);
-    // After a success: decrement each dependent's pending count and
-    // push those whose last dependency this was onto their lanes.
-    void wake_dependents(const JobRef& ref);
-    // After a failure: fail every queued transitive dependent.
-    void fail_dependents(const JobRef& ref);
-    std::map<JobRef, Record> jobs_;
-    std::map<JobRef, std::vector<JobRef>> dependents_;
-    std::deque<JobRef> required_;
-    std::deque<JobRef> near_;
-    // Sweep entries stay ordered by size class (normal, heavy,
-    // jumbo; FIFO within a class) so the cheapest sweep work is
-    // admitted first. Required and near lanes are arrival-ordered.
-    std::deque<JobRef> sweep_;
-    // Incremental state counts: statistics() and the admission
-    // occupancy gate read these instead of rescanning every
-    // retained record (succeeded/failed records stay in jobs_ for
-    // dependency checks, so a scan grows with settled history).
-    // Updated at every state transition site below.
+    static constexpr std::uint8_t payload_flag = 1;
+    static constexpr std::uint8_t demanded_flag = 2;
+    static constexpr std::uint8_t settle_pending_flag = 4;
+    static constexpr std::uint8_t sweep_root_flag = 8;
+    static constexpr std::uint8_t wanted_flag = 16;
+
+    void set_state(NodeId node, NodeState next) noexcept;
+    void raise(NodeId root, Urgency urgency);
+    void apply_raise(NodeId node);
+    void make_runnable(NodeId node);
+    void push_ready(NodeId node);
+    void report(NodeId node, bool ready);
+    void settle(NodeId node, bool ready);
+    void fail_from(NodeId origin, std::uint32_t error_index);
+    void refill_sweep();
+    [[nodiscard]] std::optional<NodeId> take_ready(std::deque<NodeId>& lane, Urgency urgency);
+    [[nodiscard]] Urgency urgency_of(NodeId node) const {
+        return static_cast<Urgency>(urgency_[node] - 1U);
+    }
+
+    std::shared_ptr<JobGraph> graph_;
+    std::vector<NodeState> state_;
+    // 0 while unwanted, otherwise the Urgency value + 1.
+    std::vector<std::uint8_t> urgency_;
+    std::vector<std::uint8_t> flags_;
+    // Dependencies not yet committed.
+    std::vector<std::uint32_t> pending_;
+    std::vector<JobSize> size_;
+    // Index + 1 into errors_, 0 while the node has not failed.
+    std::vector<std::uint32_t> error_;
+    std::vector<NodeId> cause_;
+    std::vector<Error> errors_;
+    std::vector<NodeId> failed_order_;
+
+    // Admission lanes hold ready jobs; entries made stale by promotion
+    // or completion are skipped when popped. Sweep jobs are ordered by
+    // size class (normal, heavy, jumbo; FIFO within a class).
+    std::deque<NodeId> ready_required_;
+    std::deque<NodeId> ready_near_;
+    std::array<std::deque<NodeId>, 3> ready_sweep_;
+    std::array<std::deque<NodeId>, 3> builds_;
+    std::vector<Settlement> settled_;
+    std::vector<NodeId> scratch_;
+
+    SweepMode sweep_mode_ = SweepMode::off;
+    std::shared_ptr<const std::vector<NodeId>> sweep_order_;
+    std::size_t sweep_cursor_ = 0;
+    std::size_t sweep_outstanding_ = 0;
+    std::optional<std::uint32_t> sweep_failure_;
+
     std::size_t queued_count_ = 0;
     std::size_t running_count_ = 0;
-    bool stopped_ = false;
 };
 
 } // namespace portemon::runtime::producer

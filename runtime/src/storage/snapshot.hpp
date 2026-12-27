@@ -9,10 +9,12 @@
 #include "runtime/src/error.hpp"
 #include "runtime/src/producer/host.hpp"
 #include "runtime/src/producer/profile.hpp"
+#include "runtime/src/storage/snapshot_graph.hpp"
 #include "runtime/src/storage/store.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -31,6 +33,8 @@ struct SnapshotCut final {
         std::vector<producer::JobRef> complete;
     };
     std::optional<Scopes> scopes;
+    // Present exactly when `scopes` is: the graph the scopes were sealed over.
+    std::shared_ptr<const SnapshotGraph> graph;
     std::optional<std::string> first_play_scope;
 };
 
@@ -101,6 +105,8 @@ struct HydratedCandidate final {
     GenerationStore store;
     std::uint64_t revision = 0;
     std::optional<SnapshotCut::Scopes> scopes;
+    // The encoded graph record, present exactly when `scopes` is.
+    std::shared_ptr<const SnapshotGraph> graph;
     std::optional<std::string> first_play_scope;
 };
 

@@ -2,6 +2,8 @@
 #pragma once
 
 #include "runtime/src/producer/input_value.hpp"
+#include "runtime/src/producer/job.hpp"
+#include "runtime/src/producer/operation.hpp"
 
 #include <cstddef>
 #include <memory>
@@ -23,6 +25,19 @@ struct LiteralHandle final {
     producer::LiteralValue value;
 };
 inline constexpr const char* literal_handle_metatable = "portemon.runtime.Literal";
+
+// Userdata behind `session:result`: a committed result that projects to its
+// Lua-visible tree once, on first read, and is then read many times. It owns
+// its data, so it outlives `retire`.
+struct ResultHandle final {
+    std::shared_ptr<const void> owner;
+    producer::JobRef ref;
+    std::shared_ptr<const producer::OperationResult> result;
+    std::unique_ptr<producer::LiteralValue> projected;
+    // Every table of `projected` is ordered by key, so reads bisect.
+    bool ordered = false;
+};
+inline constexpr const char* result_handle_metatable = "portemon.runtime.Result";
 
 class LuaReader final {
   public:

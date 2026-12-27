@@ -1,5 +1,7 @@
 // Binary snapshot archive: index, packed results, then asset members.
 #include "runtime/src/storage/snapshot.hpp"
+#include "runtime/src/storage/snapshot_graph.hpp"
+#include "runtime/src/storage/snapshot_io.hpp"
 #include "runtime/src/storage/snapshot_result.hpp"
 
 #include "runtime/src/codec/hash.hpp"
@@ -18,90 +20,9 @@ using codec::ZipMember;
 
 constexpr std::string_view index_name = "cache-index.bin";
 constexpr std::string_view results_name = "results.bin";
-constexpr std::uint64_t index_format = 1;
+constexpr std::uint64_t index_format = 2;
 
 Error malformed(const char* context) { return Error{ErrorCode::codec, context}; }
-
-class IndexWriter final {
-  public:
-    std::vector<std::byte> bytes;
-
-    void byte(unsigned value) { bytes.push_back(static_cast<std::byte>(value)); }
-    void varint(std::uint64_t value) {
-        for (; value > 127U; value >>= 7U)
-            byte(static_cast<unsigned>(value & 127U) | 128U);
-        byte(static_cast<unsigned>(value));
-    }
-    void boolean(bool value) { byte(value ? 1U : 0U); }
-    void text(std::string_view value) {
-        varint(value.size());
-        for (const char character : value)
-            byte(static_cast<unsigned char>(character));
-    }
-    void job_ref(const producer::JobRef& ref) {
-        text(ref.family);
-        text(ref.selector);
-    }
-    void job_refs(const std::vector<producer::JobRef>& refs) {
-        varint(refs.size());
-        for (const producer::JobRef& ref : refs)
-            job_ref(ref);
-    }
-};
-
-const char* as_chars(const std::byte* bytes) noexcept {
-    return static_cast<const char*>(static_cast<const void*>(bytes));
-}
-
-class IndexReader final {
-  public:
-    explicit IndexReader(std::span<const std::byte> bytes) : bytes_(bytes) {}
-    [[nodiscard]] bool done() const { return bytes_.empty(); }
-
-    [[nodiscard]] bool byte(std::uint8_t& value) {
-        if (bytes_.empty())
-            return false;
-        value = std::to_integer<std::uint8_t>(bytes_.front());
-        bytes_ = bytes_.subspan(1);
-        return true;
-    }
-    [[nodiscard]] bool varint(std::uint64_t& value) {
-        value = 0;
-        for (unsigned shift = 0; shift < 64U; shift += 7U) {
-            std::uint8_t part = 0;
-            if (!byte(part) || (shift == 63U && part > 1U))
-                return false;
-            value |= static_cast<std::uint64_t>(part & 127U) << shift;
-            if (part < 128U)
-                return true;
-        }
-        return false;
-    }
-    [[nodiscard]] bool boolean(bool& value) {
-        std::uint8_t flag = 0;
-        if (!byte(flag) || flag > 1U)
-            return false;
-        value = flag == 1U;
-        return true;
-    }
-    [[nodiscard]] bool text(std::string& value) {
-        std::uint64_t size = 0;
-        if (!varint(size) || size > bytes_.size())
-            return false;
-        value.assign(as_chars(bytes_.data()), static_cast<std::size_t>(size));
-        bytes_ = bytes_.subspan(static_cast<std::size_t>(size));
-        return true;
-    }
-    [[nodiscard]] bool count(std::uint64_t& value) {
-        return varint(value) && value <= bytes_.size() + 1;
-    }
-    [[nodiscard]] bool job_ref(producer::JobRef& ref) {
-        return text(ref.family) && text(ref.selector);
-    }
-
-  private:
-    std::span<const std::byte> bytes_;
-};
 
 std::uint32_t checksum(std::span<const std::byte> value) noexcept { return codec::crc32(value); }
 
@@ -157,6 +78,13 @@ std::vector<std::byte> build_index(const SnapshotCut& cut, const std::vector<Sto
             writer.job_refs(roots);
         }
         writer.job_refs(cut.scopes->complete);
+    }
+    if (cut.scopes.has_value() != (cut.graph != nullptr))
+        throw std::overflow_error("snapshot scopes and job graph disagree");
+    if (cut.graph) {
+        const std::string& graph = cut.graph->bytes();
+        writer.varint(graph.size());
+        writer.raw(std::as_bytes(std::span(graph)));
     }
     writer.varint(entries.size());
     for (const StoreEntry& entry : entries) {
@@ -221,6 +149,7 @@ struct IndexData final {
     std::uint64_t revision = 0;
     std::optional<std::string> first_play_scope;
     std::optional<SnapshotCut::Scopes> scopes;
+    std::shared_ptr<const SnapshotGraph> graph;
     std::vector<IndexFile> files;
     std::vector<IndexJob> jobs;
 };
@@ -251,21 +180,7 @@ Result<std::monostate> read_index_identity(IndexReader& reader, IndexData& data)
     return Result<std::monostate>::success();
 }
 
-Result<std::monostate> read_index_scopes(IndexReader& reader, IndexData& data) {
-    bool has_first_play = false;
-    if (!reader.boolean(has_first_play))
-        return Result<std::monostate>::failure(malformed("snapshot index record is invalid"));
-    if (has_first_play) {
-        std::string scope;
-        if (!reader.text(scope))
-            return Result<std::monostate>::failure(malformed("snapshot index record is invalid"));
-        data.first_play_scope = std::move(scope);
-    }
-    bool has_scopes = false;
-    if (!reader.boolean(has_scopes))
-        return Result<std::monostate>::failure(malformed("snapshot index record is invalid"));
-    if (!has_scopes)
-        return Result<std::monostate>::success();
+Result<std::monostate> read_index_scope_roots(IndexReader& reader, IndexData& data) {
     data.scopes.emplace();
     std::uint64_t milestones = 0;
     if (!reader.count(milestones))
@@ -297,6 +212,35 @@ Result<std::monostate> read_index_scopes(IndexReader& reader, IndexData& data) {
         data.scopes->complete.push_back(std::move(ref));
     }
     return Result<std::monostate>::success();
+}
+
+Result<std::monostate> read_index_graph(IndexReader& reader, IndexData& data) {
+    std::uint64_t size = 0;
+    std::span<const std::byte> record;
+    if (!reader.varint(size) || !reader.view(size, record))
+        return Result<std::monostate>::failure(malformed("snapshot index graph is invalid"));
+    data.graph =
+        std::make_shared<const SnapshotGraph>(std::string(as_chars(record.data()), record.size()));
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> read_index_scopes(IndexReader& reader, IndexData& data) {
+    bool has_first_play = false;
+    if (!reader.boolean(has_first_play))
+        return Result<std::monostate>::failure(malformed("snapshot index record is invalid"));
+    if (has_first_play) {
+        std::string scope;
+        if (!reader.text(scope))
+            return Result<std::monostate>::failure(malformed("snapshot index record is invalid"));
+        data.first_play_scope = std::move(scope);
+    }
+    bool has_scopes = false;
+    if (!reader.boolean(has_scopes))
+        return Result<std::monostate>::failure(malformed("snapshot index record is invalid"));
+    if (!has_scopes)
+        return Result<std::monostate>::success();
+    PORTEMON_RETURN_IF_ERROR(read_index_scope_roots(reader, data));
+    return read_index_graph(reader, data);
 }
 
 Result<std::monostate> read_index_files(IndexReader& reader, IndexData& data) {
@@ -976,7 +920,7 @@ Result<HydratedCandidate> hydrate_candidate(ImmutableBuffer archive,
         PORTEMON_RETURN_IF_ERROR(validate_snapshot_scopes(data, known_jobs));
         return Result<HydratedCandidate>::success(
             HydratedCandidate{GenerationStore::from_state(std::move(state)), data.revision,
-                              data.scopes, data.first_play_scope});
+                              data.scopes, data.graph, data.first_play_scope});
     } catch (const std::bad_alloc&) {
         return Result<HydratedCandidate>::failure(
             Error{ErrorCode::allocation_failed, "could not hydrate snapshot candidate"});

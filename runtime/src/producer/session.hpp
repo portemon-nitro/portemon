@@ -9,6 +9,7 @@
 #include "runtime/src/producer/scheduler.hpp"
 #include "runtime/src/rom/source.hpp"
 #include "runtime/src/storage/snapshot.hpp"
+#include "runtime/src/storage/snapshot_graph.hpp"
 #include "runtime/src/storage/store.hpp"
 
 #include <atomic>
@@ -22,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -34,8 +36,6 @@ namespace portemon::runtime::producer {
 class HostIo;
 class HostIoCoordinator;
 class Producer;
-enum class Urgency : std::uint8_t;
-
 struct SourceStatus final {
     std::string state = "unchecked";
     std::optional<Error> error;
@@ -62,6 +62,28 @@ struct ScopeStatus final {
     bool sealed = false;
     std::vector<MilestoneStatus> milestones;
     std::string complete = "pending";
+};
+
+// One job of a declare call: its dependencies must already be declared.
+struct DeclaredJob final {
+    JobRef ref;
+    std::vector<JobRef> depends;
+    // True exactly for emit.bundle families: the payload arrives later
+    // through finalize.
+    bool finalizer = false;
+};
+
+struct SettledRoot final {
+    JobRef ref;
+    bool ready = false;
+    std::optional<Error> error;
+};
+
+struct JobFailure final {
+    JobRef ref;
+    Error error;
+    // The failed job a propagated failure came from.
+    std::optional<JobRef> cause;
 };
 
 struct SessionStatus final {
@@ -166,7 +188,7 @@ struct BarrierStatus final {
 // milestone order with the complete group last, and remaining counts
 // exclude roots already committed at seal time.
 struct ScopeTrackerBuild final {
-    std::map<JobRef, std::vector<std::size_t>> root_groups;
+    std::unordered_map<NodeId, std::vector<std::size_t>> root_groups;
     std::vector<std::size_t> remaining;
     std::vector<char> failed;
 };
@@ -175,8 +197,19 @@ struct ScopeTrackerBuild final {
 // decode_hydration produces the outcome, prepare_hydration derives
 // the scope views from a candidate, and apply_hydration publishes
 // both under the lock.
+struct RestoredJobGraph final {
+    JobGraph graph;
+    std::vector<JobSize> sizes;
+    // Indexed by node: the restored store holds the job's result.
+    std::vector<char> committed;
+    std::vector<NodeId> sweep_order;
+    // Scope groups in tracker order (milestones, then complete), as nodes.
+    std::vector<std::vector<NodeId>> scope_groups;
+};
+
 struct HydrationOutcome final {
     std::optional<storage::HydratedCandidate> candidate;
+    std::optional<RestoredJobGraph> graph;
     std::optional<Error> failure;
     bool omitted_facts = false;
 };
@@ -198,6 +231,23 @@ struct SnapshotStatus final {
     std::optional<Error> error;
 };
 
+// Everything one frame needs from the session, as of one lock acquisition.
+struct PollResult final {
+    std::string state;
+    std::optional<Error> error;
+    SourceStatus source;
+    // Present on the first poll only.
+    std::optional<GenerationIdentity> identity;
+    bool graph = false;
+    bool sealed = false;
+    std::string complete;
+    bool sweep_settled = false;
+    std::optional<Error> sweep_failure;
+    SnapshotStatus snapshot;
+    std::vector<SettledRoot> settled;
+    std::vector<JobRef> builds;
+};
+
 // Decode a job's canonical selector identity back to its selector record
 // (the inverse of the bridge's canonical encoding owner). Committed
 // lookup facts expose dependencies through this so Lua never sees a
@@ -207,18 +257,20 @@ struct SnapshotStatus final {
 struct SessionTestAccess;
 
 // Lock rule: a single mutex_ guards every mutable member of this
-// class. Immutable-after-construction members (identity_, host_,
-// executor_, accounting_, binding_, restore_, epoch_, mode_) are
-// the only exception; families_ is mutated only under mutex_
-// (complete_job releases consumed EmitBytes payloads there).
-// Helpers never unlock a caller's lock: fail_job,
-// update_scope_status and closure_failure require mutex_ held;
-// update_ticket_states locks mutex_ itself. Where work must happen unlocked
-// (dependency decode, store preparation, host submits), callers
-// copy what they need under mutex_, drop it explicitly, and
-// re-check identity (token, retired_, basis) before publishing.
-// Host submissions install their token under mutex_ and never run
-// with it held (see submit_tracked).
+// class, including the job graph and scheduler. Immutable-after-
+// construction members (identity_, host_, executor_, accounting_,
+// binding_, restore_, epoch_, mode_) are the only exception;
+// families_ is mutated only under mutex_ (complete_job releases
+// consumed EmitBytes payloads there). Helpers never unlock a caller's
+// lock: the *_locked helpers, fail_job and update_scope_status
+// require mutex_ held; update_ticket_states locks mutex_ itself.
+// Where work must happen unlocked (dependency decode, store
+// preparation, host submits), callers copy what they need under
+// mutex_, drop it explicitly, and re-check identity (token, retired_,
+// basis) before publishing. Host submissions install their token
+// under mutex_ and never run with it held (see submit_tracked).
+// Admission runs on the executor coordinator thread: verbs that may
+// make work admissible call kick(), which posts one pump there.
 class Session final : public std::enable_shared_from_this<Session> {
   public:
     explicit Session(rom::SourceOwner source);
@@ -239,6 +291,16 @@ class Session final : public std::enable_shared_from_this<Session> {
     [[nodiscard]] const std::shared_ptr<const void>& handle_owner() const noexcept {
         return barrier_owner_;
     }
+    // The job graph: declare adds nodes, seal_scopes completes it, demand
+    // and set_sweep choose what is built, poll reports what changed.
+    [[nodiscard]] Result<std::monostate> declare(std::vector<DeclaredJob> jobs);
+    [[nodiscard]] Result<std::monostate> demand(const std::vector<JobRef>& roots, Urgency urgency);
+    [[nodiscard]] Result<std::monostate> set_sweep(SweepMode mode);
+    [[nodiscard]] PollResult poll(std::size_t max_builds);
+    // The payload of a build poll handed out, or its failure.
+    [[nodiscard]] Result<std::monostate> finalize(const JobRef& ref, BundleFinalize payload);
+    [[nodiscard]] Result<std::monostate> fail_build(const JobRef& ref, std::string message);
+    [[nodiscard]] Result<std::vector<JobFailure>> failures() const;
     [[nodiscard]] Result<Ticket> request(RequestPlan plan, Urgency urgency);
     [[nodiscard]] Observation observe(const Ticket& ticket) const;
     [[nodiscard]] Result<LookupResult> lookup(const JobRef& ref) const;
@@ -271,13 +333,27 @@ class Session final : public std::enable_shared_from_this<Session> {
     friend class HostIoCoordinator;
     friend struct SessionTestAccess;
     void process_completion(IoCompletion completion) noexcept;
+    // Starts the boot-source check when work is waiting on it, otherwise
+    // posts one admission pump to the executor coordinator. Callers must
+    // not hold mutex_.
+    void kick();
     void schedule_jobs();
-    void complete_job(JobRef job, Result<PreparedArtifact> result);
+    void complete_job(const JobRef& job, Result<PreparedArtifact> result);
     // Requires mutex_ held.
-    void fail_job(const JobRef& job, const Error* error, ErrorCode code,
-                  std::string_view context) noexcept;
+    void fail_node(NodeId node, const Error* source, ErrorCode code,
+                   std::string_view context) noexcept;
     // Locks mutex_ itself (callers must not hold it).
     void update_ticket_states() noexcept;
+    // The ticket state of `roots` as of now; empty while pending.
+    // Requires mutex_ held.
+    [[nodiscard]] std::optional<Observation> evaluate_roots(const std::vector<NodeId>& roots) const;
+    // Requires mutex_ held. nullopt when the verbs may run.
+    [[nodiscard]] std::optional<Error> unusable_locked() const;
+    // The refs of a node's dependencies, sorted. Requires mutex_ held.
+    [[nodiscard]] std::vector<JobRef> depends_of_locked(NodeId node) const;
+    // Declares a job that already has a committed result and its
+    // committed closure. Requires mutex_ held.
+    NodeId declare_committed_locked(const JobRef& ref);
     // Drop resident-store ownership once no physical source task
     // remains; callers hold mutex_. Independently retained bodies
     // (issued references, snapshot cuts, in-flight preparations)
@@ -285,11 +361,6 @@ class Session final : public std::enable_shared_from_this<Session> {
     void release_resident_store_locked() noexcept;
     // Requires mutex_ held.
     void update_scope_status() noexcept;
-    // Memoized per pass by the caller: layered DAGs share subtrees
-    // across roots, so each distinct ref is walked once per pass
-    // instead of once per (root, path) pair. Requires mutex_ held.
-    [[nodiscard]] const Error* closure_failure(const JobRef& root,
-                                               std::map<JobRef, const Error*>& memo) const;
     // Requires mutex_ held.
     [[nodiscard]] std::size_t admission_capacity() const noexcept;
     void begin_source_check_locked(SourceStatus missing_binding_status);
@@ -319,25 +390,16 @@ class Session final : public std::enable_shared_from_this<Session> {
     void process_rotate_owned(RotateOwnedCompletion completion) noexcept;
     // Request-admission phases, each called with mutex_ held by
     // request(). collect builds the canonical definition map,
-    // validate checks roots/deps/families/selectors, resolve orders
-    // the new definitions, and the remaining helpers derive the
-    // scheduled set, promotion closure, and initial observation.
+    // validate checks roots/deps/families/selectors, and resolve
+    // orders the new definitions dependencies-first.
     [[nodiscard]] Result<std::map<JobRef, JobDefinition>>
     collect_request_definitions(const RequestPlan& plan);
     [[nodiscard]] Result<std::monostate>
     validate_request_definitions(const RequestPlan& plan,
                                  const std::map<JobRef, JobDefinition>& definitions) const;
-    [[nodiscard]] Result<std::monostate>
+    [[nodiscard]] Result<std::vector<JobRef>>
     resolve_request_order(const std::map<JobRef, JobDefinition>& definitions) const;
-    void build_scheduled_jobs(const std::map<JobRef, JobDefinition>& definitions, Urgency urgency,
-                              std::vector<ScheduledJob>& scheduled,
-                              std::vector<JobRef>& scheduled_refs) const;
-    [[nodiscard]] std::vector<JobRef>
-    request_promotion(const RequestPlan& plan,
-                      const std::map<JobRef, JobDefinition>& definitions) const;
-    [[nodiscard]] Observation
-    initial_request_observation(const RequestPlan& plan,
-                                const std::map<JobRef, JobDefinition>& definitions) const;
+    [[nodiscard]] bool known_job(const JobRef& ref) const;
     [[nodiscard]] const Family* find_family(std::string_view name) const;
     [[nodiscard]] Family* find_family(std::string_view name);
     void submit_remove_stage(const std::string& stage_path) noexcept;
@@ -362,9 +424,14 @@ class Session final : public std::enable_shared_from_this<Session> {
     storage::GenerationStore store_;
     std::shared_ptr<std::atomic<bool>> store_epoch_ = std::make_shared<std::atomic<bool>>(true);
     Scheduler scheduler_;
-    std::map<JobRef, JobDefinition> definitions_;
-    std::map<JobRef, Error> job_failures_;
-    std::map<std::uint64_t, std::vector<JobRef>> ticket_roots_;
+    // Finalizer payloads by node, from supply until the job commits.
+    std::unordered_map<NodeId, BundleFinalize> payloads_;
+    // The graph is complete: sealed here, or restored from a snapshot.
+    bool graph_known_ = false;
+    std::shared_ptr<const storage::SnapshotGraph> graph_section_;
+    bool pump_posted_ = false;
+    bool identity_reported_ = false;
+    std::map<std::uint64_t, std::vector<NodeId>> ticket_roots_;
     std::uint64_t next_ticket_ = 1;
     // Pending ticket records only, held weakly: settlement moves
     // sole ownership to the issued ticket handle.
@@ -374,15 +441,13 @@ class Session final : public std::enable_shared_from_this<Session> {
     // Incremental scope accounting: group indices are the milestone
     // positions in scope_status_.milestones, with the complete group
     // last. Commits decrement remaining counts through the
-    // root-to-group reverse index; failure flags are rescanned only
-    // when the failure set changes or definitions publish (a late
-    // definition can link a sealed root to an existing failure).
-    std::map<JobRef, std::vector<std::size_t>> scope_root_groups_;
+    // root-to-group reverse index; failures are read from the
+    // scheduler's failure log past the cursor.
+    std::unordered_map<NodeId, std::vector<std::size_t>> scope_root_groups_;
     std::vector<std::size_t> scope_group_remaining_;
     std::vector<char> scope_group_failed_;
     bool scope_tracker_ready_ = false;
-    bool scope_definition_dirty_ = false;
-    std::size_t scope_scan_failures_ = 0;
+    std::size_t scope_failure_cursor_ = 0;
     std::shared_ptr<const std::string> first_play_owner_;
     SourceStatus source_status_;
     // Tokens are caller-allocated (HostIo::next_token) and installed

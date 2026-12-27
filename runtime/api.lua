@@ -184,6 +184,37 @@ function inspectionTicket:take() end
 ---@field fact {depends: PortemonRuntimeJobRef[], paths: string[]}|nil
 ---@field metadata table|nil
 
+---@class PortemonRuntimeDeclaredJob
+---@field family string
+---@field selector table
+---@field depends PortemonRuntimeJobRef[] declared earlier, in a previous call or earlier in the array
+---@field finalizer boolean|nil true exactly for emit.bundle families
+
+---@class PortemonRuntimeSettledRoot
+---@field family string
+---@field selector table
+---@field state 'ready'|'failed'
+---@field error PortemonRuntimeError|nil
+
+---@class PortemonRuntimeFailure
+---@field family string
+---@field selector table
+---@field error PortemonRuntimeError the job's own cause
+---@field cause PortemonRuntimeJobRef|nil the failed job a propagated failure came from
+
+---@class PortemonRuntimePoll
+---@field state 'selecting'|'active'|'retired'|'failed'
+---@field error PortemonRuntimeError|nil
+---@field source {state:'unchecked'|'checking'|'ready'|'not_needed'|'failed', error?:PortemonRuntimeError}
+---@field identity PortemonRuntimeIdentity|nil first poll only
+---@field graph boolean the complete job graph is known (sealed or restored)
+---@field sealed boolean
+---@field complete 'pending'|'ready'|'failed'
+---@field sweep {settled:boolean, failure?:PortemonRuntimeError}
+---@field snapshot PortemonRuntimeSnapshotStatus
+---@field settled PortemonRuntimeSettledRoot[]|nil demanded roots settled since the previous poll
+---@field builds PortemonRuntimeJobRef[]|nil finalizer jobs to build, each handed out once
+
 ---@class PortemonRuntimeSourceOffer
 ---@field state 'accepted'|'unused'|'rejected'
 ---@field error PortemonRuntimeError|nil
@@ -235,6 +266,33 @@ function session:committed(jobRef) end
 ---@return PortemonRuntimeLookup result
 function session:lookup(jobRef) end
 
+--- A handle on a committed job's result, or nil when the job is not committed.
+--- The result is projected once, on the first `get`/`count`, and read many
+--- times; the handle owns its data and stays usable after `retire`.
+---@param jobRef PortemonRuntimeJobRef
+---@return PortemonRuntimeResult|nil result
+function session:result(jobRef) end
+
+---@class PortemonRuntimeResult
+local result = {}
+
+--- The plain Lua value (deep) at `path` (string or integer keys, same form as
+--- `session:leaf`; nil or empty is the whole result), nil when absent.
+---@param path (string|integer)[]|nil
+---@return any value
+function result:get(path) end
+
+--- The length of the array part at `path`; 0 for an absent path or a non-table.
+---@param path (string|integer)[]|nil
+---@return integer count
+function result:count(path) end
+
+--- The same leaf reference `session:leaf(jobRef, path)` returns; does not
+--- project the result.
+---@param path (string|integer)[]|nil
+---@return userdata leaf
+function result:leaf(path) end
+
 --- Names the value at `path` (string or integer keys, empty for the whole
 --- result) inside the projected result of a dependency job. Usable anywhere
 --- inside a finalize record value; resolved when the bundle is emitted.
@@ -254,8 +312,47 @@ function session:literal(value, maxNodes) end
 ---@return PortemonRuntimeStore|nil store
 function session:store() end
 
+--- Merges jobs into the graph. Every dependency must already be declared;
+--- an equal redeclaration is a no-op and a different one a conflict. A batch
+--- is refused whole, and a sealed or restored graph accepts no new job.
+---@param jobs PortemonRuntimeDeclaredJob[]
+function session:declare(jobs) end
+
+--- Every scope root must be declared. Completes the graph; the order of
+--- `scopes.complete` is the sweep order.
 ---@param scopes PortemonRuntimeScopes
 function session:sealScopes(scopes) end
+
+--- Schedules the uncommitted closure of declared roots, raising urgency where
+--- it is stronger. Repeating a demand is cheap; results arrive through
+--- `poll().settled`.
+---@param roots PortemonRuntimeJobRef[]
+---@param urgency 'required'|'near'|'sweep'
+function session:demand(roots, urgency) end
+
+--- `on` builds the complete scope at sweep urgency in the background;
+--- `paused` and `off` start no new sweep-urgency job.
+---@param state 'off'|'paused'|'on'
+function session:setSweep(state) end
+
+--- Everything one frame needs, in one call. `maxBuilds` bounds the finalizer
+--- jobs handed out (0 hands out none).
+---@param maxBuilds integer|nil
+---@return PortemonRuntimePoll poll
+function session:poll(maxBuilds) end
+
+--- Supplies the payload of a build `poll` handed out.
+---@param jobRef PortemonRuntimeJobRef
+---@param payload table {records, references}, the same shape as a request job `finalize`
+function session:finalize(jobRef, payload) end
+
+---@param jobRef PortemonRuntimeJobRef
+---@param message string
+function session:failBuild(jobRef, message) end
+
+--- Every wanted job that failed, with its own cause, in a stable order.
+---@return PortemonRuntimeFailure[] failures
+function session:failures() end
 
 ---@param verifiedHandle userdata
 ---@return PortemonRuntimeSourceOffer result

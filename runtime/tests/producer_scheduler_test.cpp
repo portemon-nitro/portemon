@@ -1,309 +1,365 @@
-// Admission order, promotion, deduplication, and occupied worker slots.
+// Demand, admission order, builds, failure propagation, sweep and settlement over the job graph.
 #include "runtime/src/producer/scheduler.hpp"
 #include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace portemon::runtime::tests {
 namespace {
 
-producer::ScheduledJob scheduled(std::string family, producer::Urgency urgency,
-                                 producer::JobSize size = producer::JobSize::normal) {
-    producer::JobRef ref{std::move(family), ""};
-    return producer::ScheduledJob{producer::JobDefinition{ref, {}}, urgency, size};
+using producer::JobSize;
+using producer::NodeId;
+using producer::NodeState;
+using producer::Scheduler;
+using producer::SweepMode;
+using producer::Urgency;
+
+NodeId add(Scheduler& scheduler, const std::string& name, std::vector<NodeId> depends = {},
+           bool finalizer = false, JobSize size = JobSize::normal, bool committed = false) {
+    return scheduler.declare(producer::JobRef{name, ""}, 0, size, finalizer, depends, committed,
+                             false);
 }
 
-Result<producer::PreparedArtifact> completion(const producer::JobRef& ref) {
-    return Result<producer::PreparedArtifact>::success(producer::PreparedArtifact{ref, {}, {}, {}});
+// Admits and commits everything that can run, returning the admission order.
+std::vector<NodeId> run_all(Scheduler& scheduler) {
+    std::vector<NodeId> order;
+    while (auto node = scheduler.admit(1)) {
+        order.push_back(*node);
+        scheduler.committed(*node);
+    }
+    return order;
 }
 
-void admission_and_dependency_tests() {
-    producer::Scheduler scheduler;
-    auto jobs = std::vector<producer::ScheduledJob>{
-        scheduled("sweep.first", producer::Urgency::sweep),
-        scheduled("sweep.second", producer::Urgency::sweep),
-        scheduled("sweep.heavy", producer::Urgency::sweep, producer::JobSize::heavy),
-        scheduled("near", producer::Urgency::sweep),
-        scheduled("required", producer::Urgency::sweep),
-    };
-    const producer::JobRef first = jobs[0].definition.ref;
-    const producer::JobRef second = jobs[1].definition.ref;
-    const producer::JobRef heavy = jobs[2].definition.ref;
-    const producer::JobRef near = jobs[3].definition.ref;
-    const producer::JobRef required = jobs[4].definition.ref;
-    jobs.push_back(jobs[0]);
+void diamond_with_finalizer_demand() {
+    Scheduler scheduler;
+    const NodeId leaf = add(scheduler, "leaf");
+    const NodeId left = add(scheduler, "left", {leaf});
+    const NodeId middle = add(scheduler, "finalizer", {leaf}, true);
+    const NodeId root = add(scheduler, "root", {left, middle});
+    const NodeId unrelated = add(scheduler, "unrelated");
 
-    auto enqueued = scheduler.enqueue(std::move(jobs));
-    PORTEMON_CHECK(enqueued);
-    if (!enqueued) {
-        return;
-    }
-    PORTEMON_CHECK(scheduler.statistics().queued == 5);
-    auto promoted = scheduler.promote({required}, producer::Urgency::required);
-    PORTEMON_CHECK(promoted);
-    promoted = scheduler.promote({near}, producer::Urgency::near);
-    PORTEMON_CHECK(promoted);
+    PORTEMON_CHECK(scheduler.statistics().queued == 0);
+    const std::vector<NodeId> roots{root};
+    scheduler.demand(roots, Urgency::required, true);
+    PORTEMON_CHECK(scheduler.statistics().queued == 4);
+    PORTEMON_CHECK(scheduler.state(unrelated) == NodeState::idle);
+    PORTEMON_CHECK(scheduler.state(root) == NodeState::waiting);
 
-    auto first_start = scheduler.admit(2);
-    PORTEMON_CHECK(first_start.has_value());
-    if (!first_start) {
-        return;
-    }
-    PORTEMON_CHECK(first_start->ref == required);
-    PORTEMON_CHECK(scheduler.statistics().running == 1);
-    PORTEMON_CHECK(scheduler.statistics().occupied == 1);
+    auto started = scheduler.admit(4);
+    PORTEMON_CHECK(started && *started == leaf);
+    PORTEMON_CHECK(!scheduler.admit(4));
+    scheduler.committed(leaf);
+    // The finalizer waits for its payload; the plain sibling runs.
+    PORTEMON_CHECK(scheduler.state(middle) == NodeState::needs_build);
+    started = scheduler.admit(4);
+    PORTEMON_CHECK(started && *started == left);
+    PORTEMON_CHECK(!scheduler.admit(4));
+    scheduler.committed(left);
+    PORTEMON_CHECK(scheduler.state(root) == NodeState::waiting);
 
-    auto second_start = scheduler.admit(2);
-    PORTEMON_CHECK(second_start.has_value());
-    if (!second_start) {
-        return;
-    }
-    PORTEMON_CHECK(second_start->ref == near);
-    PORTEMON_CHECK(scheduler.statistics().occupied == 2);
+    auto builds = scheduler.take_builds(8);
+    PORTEMON_CHECK(builds.size() == 1 && builds.front() == middle);
+    PORTEMON_CHECK(scheduler.take_builds(8).empty());
+    PORTEMON_CHECK(scheduler.state(middle) == NodeState::building);
+    PORTEMON_CHECK(!scheduler.admit(4));
 
-    PORTEMON_CHECK(!scheduler.admit(1).has_value());
-    PORTEMON_CHECK(scheduler.statistics().occupied == 2);
-    PORTEMON_CHECK(scheduler.finish(required, completion(required)));
-    PORTEMON_CHECK(scheduler.statistics().occupied == 1);
-    PORTEMON_CHECK(scheduler.finish(near, completion(near)));
-    PORTEMON_CHECK(scheduler.statistics().occupied == 0);
+    // Dependents of the unbuilt finalizer start by themselves after finalize.
+    PORTEMON_CHECK(scheduler.payload_supplied(middle));
+    PORTEMON_CHECK(!scheduler.payload_supplied(middle));
+    started = scheduler.admit(4);
+    PORTEMON_CHECK(started && *started == middle);
+    scheduler.committed(middle);
+    started = scheduler.admit(4);
+    PORTEMON_CHECK(started && *started == root);
+    scheduler.committed(root);
 
-    auto third_start = scheduler.admit(1);
-    PORTEMON_CHECK(third_start.has_value());
-    if (!third_start) {
-        return;
-    }
-    PORTEMON_CHECK(third_start->ref == first);
-    PORTEMON_CHECK(scheduler.finish(first, completion(first)));
-
-    auto fourth_start = scheduler.admit(1);
-    PORTEMON_CHECK(fourth_start.has_value());
-    if (!fourth_start) {
-        return;
-    }
-    PORTEMON_CHECK(fourth_start->ref == second);
-    PORTEMON_CHECK(scheduler.finish(second, completion(second)));
-    auto fifth_start = scheduler.admit(1);
-    PORTEMON_CHECK(fifth_start.has_value());
-    if (!fifth_start) {
-        return;
-    }
-    PORTEMON_CHECK(fifth_start->ref == heavy);
-    PORTEMON_CHECK(scheduler.finish(heavy, completion(heavy)));
-    const auto final = scheduler.statistics();
-    PORTEMON_CHECK(final.queued == 0);
-    PORTEMON_CHECK(final.running == 0);
-    PORTEMON_CHECK(final.occupied == 0);
-
-    const producer::JobRef prerequisite{"dependency", ""};
-    const producer::JobRef consumer{"consumer", ""};
-    std::vector<producer::ScheduledJob> dependent_jobs;
-    dependent_jobs.push_back(
-        producer::ScheduledJob{producer::JobDefinition{consumer, {prerequisite}},
-                               producer::Urgency::required, producer::JobSize::normal});
-    dependent_jobs.push_back(producer::ScheduledJob{producer::JobDefinition{prerequisite, {}},
-                                                    producer::Urgency::required,
-                                                    producer::JobSize::normal});
-    auto dependency_enqueue = scheduler.enqueue(std::move(dependent_jobs));
-    PORTEMON_CHECK(dependency_enqueue);
-    if (!dependency_enqueue) {
-        return;
-    }
-    auto dependency_start = scheduler.admit(1);
-    PORTEMON_CHECK(dependency_start.has_value());
-    if (!dependency_start) {
-        return;
-    }
-    PORTEMON_CHECK(dependency_start->ref == prerequisite);
-    PORTEMON_CHECK(scheduler.finish(prerequisite, completion(prerequisite)));
-    auto consumer_start = scheduler.admit(1);
-    PORTEMON_CHECK(consumer_start.has_value());
-    if (!consumer_start) {
-        return;
-    }
-    PORTEMON_CHECK(consumer_start->ref == consumer);
-    PORTEMON_CHECK(scheduler.finish(consumer, completion(consumer)));
+    const auto settled = scheduler.drain_settled();
+    PORTEMON_CHECK(settled.size() == 1 && settled[0].node == root && settled[0].ready);
+    PORTEMON_CHECK(scheduler.drain_settled().empty());
+    PORTEMON_CHECK(scheduler.statistics().queued == 0);
+    PORTEMON_CHECK(scheduler.statistics().running == 0);
 }
 
-void failed_dependency_tests() {
-    const producer::JobRef failed_prerequisite{"failed.prerequisite", ""};
-    const producer::JobRef failed_consumer{"failed.consumer", ""};
-    const producer::JobRef independent{"independent", ""};
-    producer::Scheduler failure_scheduler;
-    auto failure_enqueue = failure_scheduler.enqueue(std::vector<producer::ScheduledJob>{
-        producer::ScheduledJob{producer::JobDefinition{failed_consumer, {failed_prerequisite}},
-                               producer::Urgency::required, producer::JobSize::normal},
-        producer::ScheduledJob{producer::JobDefinition{failed_prerequisite, {}},
-                               producer::Urgency::required, producer::JobSize::normal},
-        producer::ScheduledJob{producer::JobDefinition{independent, {}},
-                               producer::Urgency::required, producer::JobSize::normal},
-    });
-    PORTEMON_CHECK(failure_enqueue);
-    if (!failure_enqueue)
+void repeated_demand_is_idempotent_and_only_raises() {
+    Scheduler scheduler;
+    const NodeId leaf = add(scheduler, "leaf");
+    const NodeId root = add(scheduler, "root", {leaf});
+    const std::vector<NodeId> roots{root};
+    scheduler.demand(roots, Urgency::near, true);
+    scheduler.demand(roots, Urgency::sweep, true);
+    scheduler.demand(roots, Urgency::near, true);
+    PORTEMON_CHECK(scheduler.statistics().queued == 2);
+    auto started = scheduler.admit(1);
+    PORTEMON_CHECK(started && *started == leaf);
+    scheduler.committed(leaf);
+    started = scheduler.admit(1);
+    PORTEMON_CHECK(started && *started == root);
+    scheduler.committed(root);
+    PORTEMON_CHECK(scheduler.drain_settled().size() == 1);
+
+    // A committed root settles ready again for every repeated demand.
+    scheduler.demand(roots, Urgency::required, true);
+    scheduler.demand(roots, Urgency::required, true);
+    const auto repeated = scheduler.drain_settled();
+    PORTEMON_CHECK(repeated.size() == 1 && repeated[0].node == root && repeated[0].ready);
+}
+
+void admission_prefers_urgency_then_size_class() {
+    Scheduler scheduler;
+    const NodeId heavy = add(scheduler, "sweep.heavy", {}, false, JobSize::heavy);
+    const NodeId jumbo = add(scheduler, "sweep.jumbo", {}, false, JobSize::jumbo);
+    const NodeId normal_a = add(scheduler, "sweep.normal-a");
+    const NodeId normal_b = add(scheduler, "sweep.normal-b");
+    const NodeId near = add(scheduler, "near");
+    const NodeId required = add(scheduler, "required");
+    scheduler.set_sweep(SweepMode::on);
+    scheduler.demand(std::vector<NodeId>{heavy, jumbo, normal_a, normal_b}, Urgency::sweep, false);
+    scheduler.demand(std::vector<NodeId>{near}, Urgency::near, false);
+    scheduler.demand(std::vector<NodeId>{required}, Urgency::required, false);
+    PORTEMON_CHECK(run_all(scheduler) ==
+                   (std::vector<NodeId>{required, near, normal_a, normal_b, heavy, jumbo}));
+
+    // The capacity bounds running jobs.
+    Scheduler bounded;
+    const NodeId first = add(bounded, "first");
+    const NodeId second = add(bounded, "second");
+    bounded.demand(std::vector<NodeId>{first, second}, Urgency::required, false);
+    PORTEMON_CHECK(bounded.admit(1) == first);
+    PORTEMON_CHECK(!bounded.admit(1));
+    PORTEMON_CHECK(bounded.statistics().occupied == 1);
+    bounded.committed(first);
+    PORTEMON_CHECK(bounded.admit(1) == second);
+}
+
+void promotion_reaches_waiting_finalizers() {
+    Scheduler scheduler;
+    const NodeId leaf = add(scheduler, "leaf");
+    const NodeId slow = add(scheduler, "slow", {leaf}, true);
+    const NodeId fast = add(scheduler, "fast", {leaf}, true);
+    const NodeId slow_root = add(scheduler, "slow-root", {slow});
+    const NodeId fast_root = add(scheduler, "fast-root", {fast});
+    scheduler.set_sweep(SweepMode::on);
+    scheduler.demand(std::vector<NodeId>{slow_root}, Urgency::sweep, false);
+    scheduler.demand(std::vector<NodeId>{fast_root}, Urgency::sweep, false);
+    // Promotion while the finalizer still waits for its dependency.
+    scheduler.demand(std::vector<NodeId>{fast_root}, Urgency::near, false);
+    auto started = scheduler.admit(1);
+    PORTEMON_CHECK(started && *started == leaf);
+    scheduler.committed(leaf);
+    auto builds = scheduler.take_builds(1);
+    PORTEMON_CHECK(builds.size() == 1 && builds[0] == fast);
+    // Promotion of a finalizer already waiting for its build.
+    scheduler.demand(std::vector<NodeId>{slow_root}, Urgency::required, false);
+    builds = scheduler.take_builds(1);
+    PORTEMON_CHECK(builds.size() == 1 && builds[0] == slow);
+    PORTEMON_CHECK(scheduler.take_builds(8).empty());
+    PORTEMON_CHECK(scheduler.payload_supplied(slow));
+    PORTEMON_CHECK(scheduler.payload_supplied(fast));
+    // Both are ready: required before near.
+    PORTEMON_CHECK(run_all(scheduler) == (std::vector<NodeId>{slow, slow_root, fast, fast_root}));
+}
+
+void leaf_failure_settles_each_demanded_dependent_once() {
+    Scheduler scheduler;
+    const NodeId leaf = add(scheduler, "leaf");
+    const NodeId mid = add(scheduler, "mid", {leaf});
+    const NodeId first = add(scheduler, "first", {mid});
+    const NodeId second = add(scheduler, "second", {leaf});
+    const NodeId bystander = add(scheduler, "bystander");
+    scheduler.demand(std::vector<NodeId>{first, second}, Urgency::required, true);
+    scheduler.demand(std::vector<NodeId>{first}, Urgency::required, true);
+    auto started = scheduler.admit(1);
+    PORTEMON_CHECK(started && *started == leaf);
+    scheduler.failed(leaf, Error{ErrorCode::terminal, "leaf broke"});
+
+    auto settled = scheduler.drain_settled();
+    PORTEMON_CHECK(settled.size() == 2);
+    for (const producer::Settlement& settlement : settled) {
+        PORTEMON_CHECK(!settlement.ready);
+        PORTEMON_CHECK(scheduler.error(settlement.node).context == "leaf broke");
+    }
+    PORTEMON_CHECK(scheduler.drain_settled().empty());
+    PORTEMON_CHECK(scheduler.state(mid) == NodeState::failed);
+    PORTEMON_CHECK(scheduler.cause(first) == leaf);
+    PORTEMON_CHECK(scheduler.cause(leaf) == producer::invalid_node);
+    PORTEMON_CHECK(scheduler.statistics().queued == 0);
+    // The wanted failures: the leaf itself and everything wanted behind it.
+    PORTEMON_CHECK(scheduler.wanted_failures() == (std::vector<NodeId>{leaf, mid, first, second}));
+
+    // A later demand of a root whose closure already failed settles failed.
+    scheduler.demand(std::vector<NodeId>{first}, Urgency::required, true);
+    settled = scheduler.drain_settled();
+    PORTEMON_CHECK(settled.size() == 1 && settled[0].node == first && !settled[0].ready);
+    // A job declared on top of a failed job fails at once.
+    const NodeId late = add(scheduler, "late", {mid});
+    PORTEMON_CHECK(scheduler.state(late) == NodeState::failed);
+    PORTEMON_CHECK(scheduler.cause(late) == leaf);
+    PORTEMON_CHECK(scheduler.state(bystander) == NodeState::idle);
+}
+
+void failed_build_settles_dependents() {
+    Scheduler scheduler;
+    const NodeId finalizer = add(scheduler, "finalizer", {}, true);
+    const NodeId root = add(scheduler, "root", {finalizer});
+    scheduler.demand(std::vector<NodeId>{root}, Urgency::required, true);
+    const auto builds = scheduler.take_builds(1);
+    PORTEMON_CHECK(builds.size() == 1 && builds[0] == finalizer);
+    scheduler.fail_build(finalizer, Error{ErrorCode::terminal, "builder raised"});
+    const auto settled = scheduler.drain_settled();
+    PORTEMON_CHECK(settled.size() == 1 && settled[0].node == root && !settled[0].ready);
+    PORTEMON_CHECK(scheduler.error(root).context == "builder raised");
+    PORTEMON_CHECK(!scheduler.payload_supplied(finalizer));
+}
+
+void sweep_runs_without_further_calls_until_it_needs_a_build() {
+    Scheduler scheduler;
+    constexpr std::size_t count = Scheduler::sweep_lookahead * 3;
+    std::vector<NodeId> order;
+    order.reserve(count * 2 + 2);
+    for (std::size_t index = 0; index < count; ++index)
+        order.push_back(add(scheduler, "plain-" + std::to_string(index)));
+    const NodeId finalizer = add(scheduler, "finalizer", {}, true);
+    const NodeId built = add(scheduler, "built", {finalizer});
+    order.push_back(built);
+    for (std::size_t index = 0; index < count; ++index)
+        order.push_back(add(scheduler, "after-" + std::to_string(index)));
+
+    scheduler.set_sweep_order(std::make_shared<const std::vector<NodeId>>(order));
+    PORTEMON_CHECK(!scheduler.sweep_settled());
+    // Not started: nothing runs and nothing is wanted.
+    PORTEMON_CHECK(!scheduler.admit(4));
+    PORTEMON_CHECK(scheduler.statistics().queued == 0);
+
+    scheduler.set_sweep(SweepMode::on);
+    PORTEMON_CHECK(scheduler.statistics().queued == Scheduler::sweep_lookahead);
+    // Completions alone refill the lookahead; no demand call is made.
+    std::size_t committed = 0;
+    while (auto node = scheduler.admit(1)) {
+        scheduler.committed(*node);
+        ++committed;
+        PORTEMON_CHECK(scheduler.statistics().queued <= Scheduler::sweep_lookahead + 1);
+    }
+    // Everything but the root behind the finalizer ran, including the roots after it.
+    PORTEMON_CHECK(committed == count * 2);
+    // The root behind the finalizer holds the sweep until its build lands.
+    PORTEMON_CHECK(!scheduler.sweep_settled());
+    PORTEMON_CHECK(scheduler.state(finalizer) == NodeState::needs_build);
+    const auto builds = scheduler.take_builds(4);
+    PORTEMON_CHECK(builds.size() == 1 && builds[0] == finalizer);
+    PORTEMON_CHECK(scheduler.payload_supplied(finalizer));
+    while (auto node = scheduler.admit(1))
+        scheduler.committed(*node);
+    PORTEMON_CHECK(scheduler.sweep_settled());
+    PORTEMON_CHECK(scheduler.sweep_failure() == nullptr);
+    PORTEMON_CHECK(scheduler.statistics().queued == 0);
+}
+
+void sweep_pause_stops_new_sweep_work_only() {
+    Scheduler scheduler;
+    std::vector<NodeId> order;
+    order.reserve(4);
+    for (std::size_t index = 0; index < 4; ++index)
+        order.push_back(add(scheduler, "plain-" + std::to_string(index)));
+    const NodeId foreground = add(scheduler, "foreground");
+    scheduler.set_sweep_order(std::make_shared<const std::vector<NodeId>>(order));
+    scheduler.set_sweep(SweepMode::on);
+    auto started = scheduler.admit(2);
+    PORTEMON_CHECK(started.has_value());
+    if (!started)
         return;
-    auto failed_start = failure_scheduler.admit(1);
-    PORTEMON_CHECK(failed_start.has_value());
-    if (!failed_start)
-        return;
-    PORTEMON_CHECK(failed_start->ref == failed_prerequisite);
-    PORTEMON_CHECK(failure_scheduler.finish(
-        failed_prerequisite,
-        Result<producer::PreparedArtifact>::failure(Error{ErrorCode::codec, "synthetic failure"})));
-    auto independent_start = failure_scheduler.admit(1);
-    PORTEMON_CHECK(independent_start.has_value());
-    if (independent_start) {
-        PORTEMON_CHECK(independent_start->ref == independent);
-        if (independent_start->ref != independent) {
-            PORTEMON_CHECK(failure_scheduler.finish(failed_consumer, completion(failed_consumer)));
-            independent_start = failure_scheduler.admit(1);
-            PORTEMON_CHECK(independent_start.has_value());
-            PORTEMON_CHECK(independent_start && independent_start->ref == independent);
-        }
-        if (independent_start && independent_start->ref == independent)
-            PORTEMON_CHECK(failure_scheduler.finish(independent, completion(independent)));
-    }
-    auto dependent_after_unrelated = failure_scheduler.admit(1);
-    PORTEMON_CHECK(!dependent_after_unrelated.has_value());
-    if (dependent_after_unrelated)
-        PORTEMON_CHECK(failure_scheduler.finish(failed_consumer, completion(failed_consumer)));
-    PORTEMON_CHECK(failure_scheduler.statistics().occupied == 0);
-    PORTEMON_CHECK(failure_scheduler.statistics().queued == 0);
+    scheduler.set_sweep(SweepMode::paused);
+    // No new sweep-urgency job starts, but foreground demand still does.
+    PORTEMON_CHECK(!scheduler.admit(2));
+    scheduler.demand(std::vector<NodeId>{foreground}, Urgency::near, false);
+    auto foreground_start = scheduler.admit(2);
+    PORTEMON_CHECK(foreground_start && *foreground_start == foreground);
+    scheduler.committed(*started);
+    scheduler.committed(foreground);
+    PORTEMON_CHECK(!scheduler.admit(2));
+    scheduler.set_sweep(SweepMode::on);
+    PORTEMON_CHECK(scheduler.admit(2).has_value());
 }
 
-void cancellation_tests() {
-    // cancel_epoch fails every queued job of this (single-epoch)
-    // scheduler and leaves the running attempt untouched.
-    producer::Scheduler cancellation_scheduler;
-    const producer::JobRef running_ref{"cancel.running", ""};
-    const producer::JobRef queued_ref{"cancel.queued", ""};
-    auto cancellation_enqueue = cancellation_scheduler.enqueue(std::vector<producer::ScheduledJob>{
-        producer::ScheduledJob{producer::JobDefinition{running_ref, {}},
-                               producer::Urgency::required, producer::JobSize::normal},
-        producer::ScheduledJob{producer::JobDefinition{queued_ref, {}}, producer::Urgency::required,
-                               producer::JobSize::normal},
-    });
-    PORTEMON_CHECK(cancellation_enqueue);
-    auto cancellation_running = cancellation_scheduler.admit(1);
-    PORTEMON_CHECK(cancellation_running.has_value());
-    if (!cancellation_running)
-        return;
-    PORTEMON_CHECK(cancellation_running->ref == running_ref);
-    cancellation_scheduler.cancel_epoch(73);
-    PORTEMON_CHECK(cancellation_scheduler.statistics().queued == 0);
-    PORTEMON_CHECK(cancellation_scheduler.statistics().running == 1);
-    PORTEMON_CHECK(cancellation_scheduler.finish(running_ref, completion(running_ref)));
-    PORTEMON_CHECK(cancellation_scheduler.statistics().occupied == 0);
+void sweep_continues_past_failed_roots() {
+    Scheduler scheduler;
+    std::vector<NodeId> order;
+    const NodeId broken = add(scheduler, "broken");
+    order.push_back(broken);
+    for (std::size_t index = 0; index < Scheduler::sweep_lookahead + 4; ++index)
+        order.push_back(add(scheduler, "plain-" + std::to_string(index)));
+    scheduler.set_sweep_order(std::make_shared<const std::vector<NodeId>>(order));
+    scheduler.set_sweep(SweepMode::on);
+    auto started = scheduler.admit(1);
+    PORTEMON_CHECK(started && *started == broken);
+    scheduler.failed(broken, Error{ErrorCode::terminal, "root failed"});
+    PORTEMON_CHECK(scheduler.sweep_failure() != nullptr &&
+                   scheduler.sweep_failure()->context == "root failed");
+    PORTEMON_CHECK(!scheduler.sweep_settled());
+    while (auto node = scheduler.admit(1))
+        scheduler.committed(*node);
+    PORTEMON_CHECK(scheduler.sweep_settled());
+    PORTEMON_CHECK(scheduler.sweep_failure()->context == "root failed");
 }
 
-void retract_reenroll_tests() {
-    // Retract + re-enroll: the retracted attempt's reverse edges must
-    // not survive, or finishing one dependency would decrement the
-    // re-enrolled job's pending count twice and admit it early.
-    {
-        producer::Scheduler candidate;
-        const producer::JobRef dep_d{"retry.dep-d", ""};
-        const producer::JobRef dep_e{"retry.dep-e", ""};
-        const producer::JobRef dependent{"retry.dependent", ""};
-        const auto job = [&dependent, &dep_d, &dep_e]() {
-            return std::vector<producer::ScheduledJob>{
-                producer::ScheduledJob{producer::JobDefinition{dependent, {dep_d, dep_e}},
-                                       producer::Urgency::required, producer::JobSize::normal},
-                producer::ScheduledJob{producer::JobDefinition{dep_d, {}},
-                                       producer::Urgency::required, producer::JobSize::normal},
-                producer::ScheduledJob{producer::JobDefinition{dep_e, {}},
-                                       producer::Urgency::required, producer::JobSize::normal},
-            };
-        };
-        PORTEMON_CHECK(candidate.enqueue(job()));
-        candidate.retract({dependent});
-        PORTEMON_CHECK(candidate.enqueue(job()));
-        auto start_d = candidate.admit(10);
-        PORTEMON_CHECK(start_d && start_d->ref == dep_d);
-        if (!start_d)
-            return;
-        PORTEMON_CHECK(candidate.finish(dep_d, completion(dep_d)));
-        auto start_e = candidate.admit(10);
-        PORTEMON_CHECK(start_e && start_e->ref == dep_e);
-        if (!start_e)
-            return;
-        // The dependent still waits on dep_e: nothing else may start.
-        PORTEMON_CHECK(!candidate.admit(10).has_value());
-        PORTEMON_CHECK(candidate.finish(dep_e, completion(dep_e)));
-        auto start_dependent = candidate.admit(10);
-        PORTEMON_CHECK(start_dependent && start_dependent->ref == dependent);
-        if (start_dependent)
-            PORTEMON_CHECK(candidate.finish(dependent, completion(dependent)));
-        PORTEMON_CHECK(candidate.statistics().occupied == 0);
-    }
+void install_restores_partial_state() {
+    producer::JobGraph graph;
+    const std::vector<NodeId> none;
+    const NodeId leaf = graph.add(producer::JobRef{"leaf", ""}, 0, false, none);
+    const NodeId root =
+        graph.add(producer::JobRef{"root", ""}, 0, false, std::vector<NodeId>{leaf});
+    Scheduler scheduler;
+    scheduler.install(std::move(graph), {JobSize::normal, JobSize::normal}, {1, 0});
+    PORTEMON_CHECK(scheduler.state(leaf) == NodeState::committed);
+    PORTEMON_CHECK(scheduler.state(root) == NodeState::idle);
+    scheduler.demand(std::vector<NodeId>{leaf, root}, Urgency::required, true);
+    // Only the uncommitted root runs, and the committed one settles at once.
+    PORTEMON_CHECK(scheduler.statistics().queued == 1);
+    auto started = scheduler.admit(1);
+    PORTEMON_CHECK(started && *started == root);
+    scheduler.committed(root);
+    PORTEMON_CHECK(scheduler.drain_settled().size() == 2);
 }
 
-void transitive_failure_tests() {
-    // Transitive failure: failing the head of a dependency chain
-    // fails every dependent behind it, so none stays queued.
-    {
-        producer::Scheduler candidate;
-        const producer::JobRef chain_a{"chain.a", ""};
-        const producer::JobRef chain_b{"chain.b", ""};
-        const producer::JobRef chain_c{"chain.c", ""};
-        PORTEMON_CHECK(candidate.enqueue(std::vector<producer::ScheduledJob>{
-            producer::ScheduledJob{producer::JobDefinition{chain_c, {chain_b}},
-                                   producer::Urgency::required, producer::JobSize::normal},
-            producer::ScheduledJob{producer::JobDefinition{chain_b, {chain_a}},
-                                   producer::Urgency::required, producer::JobSize::normal},
-            producer::ScheduledJob{producer::JobDefinition{chain_a, {}},
-                                   producer::Urgency::required, producer::JobSize::normal},
-        }));
-        auto start_a = candidate.admit(1);
-        PORTEMON_CHECK(start_a && start_a->ref == chain_a);
-        if (!start_a)
-            return;
-        PORTEMON_CHECK(candidate.finish(chain_a, Result<producer::PreparedArtifact>::failure(Error{
-                                                     ErrorCode::codec, "synthetic failure"})));
-        PORTEMON_CHECK(candidate.statistics().queued == 0);
-        PORTEMON_CHECK(candidate.statistics().occupied == 0);
-        PORTEMON_CHECK(!candidate.admit(1).has_value());
-    }
-}
-
-void sweep_ordering_tests() {
-    // Sweep ordering: within the sweep lane, size classes admit in
-    // normal, heavy, jumbo order (FIFO inside each class) regardless
-    // of enqueue order. Required/near lanes stay arrival-ordered.
-    {
-        producer::Scheduler candidate;
-        PORTEMON_CHECK(candidate.enqueue(std::vector<producer::ScheduledJob>{
-            scheduled("sweeporder.heavy", producer::Urgency::sweep, producer::JobSize::heavy),
-            scheduled("sweeporder.jumbo", producer::Urgency::sweep, producer::JobSize::jumbo),
-            scheduled("sweeporder.normal-a", producer::Urgency::sweep, producer::JobSize::normal),
-            scheduled("sweeporder.normal-b", producer::Urgency::sweep, producer::JobSize::normal),
-        }));
-        const std::vector<std::string> expected{"sweeporder.normal-a", "sweeporder.normal-b",
-                                                "sweeporder.heavy", "sweeporder.jumbo"};
-        for (const std::string& family : expected) {
-            auto started = candidate.admit(1);
-            PORTEMON_CHECK(started && started->ref.family == family);
-            if (!started)
-                return;
-            PORTEMON_CHECK(candidate.finish(started->ref, completion(started->ref)));
-        }
-        PORTEMON_CHECK(candidate.statistics().occupied == 0);
-    }
+void pending_work_fails_together() {
+    Scheduler scheduler;
+    const NodeId running = add(scheduler, "running");
+    const NodeId waiting = add(scheduler, "waiting", {running});
+    const NodeId finalizer = add(scheduler, "finalizer", {}, true);
+    const NodeId idle = add(scheduler, "idle", {waiting});
+    scheduler.demand(std::vector<NodeId>{waiting, finalizer}, Urgency::required, true);
+    PORTEMON_CHECK(scheduler.admit(1) == running);
+    PORTEMON_CHECK(scheduler.take_builds(1).size() == 1);
+    scheduler.fail_pending(Error{ErrorCode::cancelled, "session ended"});
+    PORTEMON_CHECK(scheduler.state(running) == NodeState::running);
+    PORTEMON_CHECK(scheduler.state(waiting) == NodeState::failed);
+    PORTEMON_CHECK(scheduler.state(finalizer) == NodeState::failed);
+    PORTEMON_CHECK(scheduler.state(idle) == NodeState::failed);
+    PORTEMON_CHECK(scheduler.statistics().queued == 0);
+    PORTEMON_CHECK(scheduler.drain_settled().size() == 2);
+    PORTEMON_CHECK(!scheduler.admit(4));
 }
 
 } // namespace
 
 void producer_scheduler_tests() {
-    admission_and_dependency_tests();
-    failed_dependency_tests();
-    cancellation_tests();
-    retract_reenroll_tests();
-    transitive_failure_tests();
-    sweep_ordering_tests();
+    diamond_with_finalizer_demand();
+    repeated_demand_is_idempotent_and_only_raises();
+    admission_prefers_urgency_then_size_class();
+    promotion_reaches_waiting_finalizers();
+    leaf_failure_settles_each_demanded_dependent_once();
+    failed_build_settles_dependents();
+    sweep_runs_without_further_calls_until_it_needs_a_build();
+    sweep_pause_stops_new_sweep_work_only();
+    sweep_continues_past_failed_roots();
+    install_restores_partial_state();
+    pending_work_fails_together();
 }
 
 } // namespace portemon::runtime::tests

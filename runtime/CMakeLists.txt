@@ -129,6 +129,7 @@ set(PORTEMON_RUNTIME_SOURCES
     "${PROJECT_SOURCE_DIR}/src/rom/source.cpp"
     "${PROJECT_SOURCE_DIR}/src/rom/inspect.cpp"
     "${PROJECT_SOURCE_DIR}/src/rom/overlay.cpp"
+    "${PROJECT_SOURCE_DIR}/src/producer/job_graph.cpp"
     "${PROJECT_SOURCE_DIR}/src/producer/scheduler.cpp"
     "${PROJECT_SOURCE_DIR}/src/codec/value.cpp"
     "${PROJECT_SOURCE_DIR}/src/codec/lua.cpp"
@@ -144,6 +145,7 @@ set(PORTEMON_RUNTIME_SOURCES
     "${PROJECT_SOURCE_DIR}/src/storage/blob.cpp"
     "${PROJECT_SOURCE_DIR}/src/storage/store.cpp"
     "${PROJECT_SOURCE_DIR}/src/storage/snapshot.cpp"
+    "${PROJECT_SOURCE_DIR}/src/storage/snapshot_graph.cpp"
     "${PROJECT_SOURCE_DIR}/src/storage/snapshot_result_binary.cpp"
     "${PROJECT_SOURCE_DIR}/src/storage/buffer.cpp"
 )

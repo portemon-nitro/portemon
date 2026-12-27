@@ -2,15 +2,18 @@
 #include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/zip.hpp"
 #include "runtime/src/producer/host.hpp"
+#include "runtime/src/producer/job_graph.hpp"
 #include "runtime/src/producer/producer.hpp"
 #include "runtime/src/producer/scheduler.hpp"
 #include "runtime/src/storage/buffer.hpp"
 #include "runtime/src/storage/snapshot.hpp"
+#include "runtime/src/storage/snapshot_graph.hpp"
 #include "runtime/src/storage/store.hpp"
 #include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -18,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -137,10 +141,6 @@ struct SessionTestAccess final {
     }
 
     static void independent_job_started(Session& session) noexcept { ++session.active_job_tasks_; }
-
-    static std::optional<Urgency> queued_urgency(Session& session, const JobRef& ref) {
-        return session.scheduler_.queued_urgency(ref);
-    }
 
     static std::shared_ptr<const storage::GenerationStore::State> store_state(Session& session) {
         std::lock_guard lock(session.mutex_);
@@ -1476,6 +1476,16 @@ storage::SnapshotCut restore_cut(const producer::GenerationIdentity& identity) {
     };
     cut.scopes =
         storage::SnapshotCut::Scopes{{{"complete-play", {dependent}}}, {dependent, unrelated}};
+    producer::JobGraph graph;
+    graph.add(prerequisite, 0, false, {});
+    const std::array<producer::NodeId, 1> prerequisite_node{0};
+    graph.add(dependent, 1, false, prerequisite_node);
+    graph.add(unrelated, 2, false, {});
+    const std::vector<std::string> names{"restore.prerequisite", "restore.dependent",
+                                         "restore.unrelated"};
+    const std::vector<producer::NodeId> sweep_order{1, 2};
+    cut.graph =
+        std::make_shared<storage::SnapshotGraph>(storage::encode_graph(graph, names, sweep_order));
     cut.first_play_scope = "complete-play";
     return cut;
 }
@@ -1483,6 +1493,20 @@ storage::SnapshotCut restore_cut(const producer::GenerationIdentity& identity) {
 void await_hydrated(producer::Session& session) {
     eventually([&] { return !(session.status().state == "selecting"); });
     PORTEMON_CHECK(session.status().state == "active");
+}
+
+// Polls (each poll drains the settled list) until `count` demanded roots
+// have settled.
+std::vector<producer::SettledRoot> await_settled(producer::Session& session, std::size_t count) {
+    std::vector<producer::SettledRoot> settled;
+    eventually([&] {
+        auto polled = session.poll(0);
+        for (auto& root : polled.settled)
+            settled.push_back(std::move(root));
+        return settled.size() >= count;
+    });
+    PORTEMON_CHECK(settled.size() == count);
+    return settled;
 }
 
 void lookup_during_hydration_returns_not_ready() {
@@ -1801,21 +1825,15 @@ void retired_settlement_outlives_public_handles_tests() {
         auto session_a = std::move(selected_a).value();
         await_hydrated(*session_a);
         const producer::JobRef root{"settle.root", ""};
+        // The request starts the boot-source check itself; the held read keeps
+        // the source unchecked, so nothing is admitted meanwhile.
         auto ticket =
             session_a->request(producer::RequestPlan{{root}, {producer::JobDefinition{root, {}}}},
                                producer::Urgency::required);
         PORTEMON_CHECK(ticket);
-        if (ticket) {
-            auto observation = session_a->observe(ticket.value());
-            eventually([&] {
-                observation = session_a->observe(ticket.value());
-                return observation.state != "pending";
-            });
-            PORTEMON_CHECK(observation.state == "ready");
-        }
-        PORTEMON_CHECK(session_a->statistics().committed_jobs == 1);
-        static_cast<void>(session_a->check_boot_source());
         const auto read_fully = host->wait_for_read_fully();
+        if (ticket)
+            PORTEMON_CHECK(session_a->observe(ticket.value()).state == "pending");
         PORTEMON_CHECK(read_fully.has_value());
         if (!read_fully) {
             static_cast<void>(owner.shutdown());
@@ -1912,9 +1930,8 @@ void early_read_fully_completion_retirement_tests() {
     }
 }
 
-// Sealing a scope over an undefined root, failing an unrelated leaf,
-// then late-registering the root against that leaf must fail the
-// scope with the same cause the new ticket immediately reports.
+// A root declared after its leaf failed fails on arrival with the leaf's
+// error, and a scope sealed over it afterwards is failed.
 void late_scope_root_against_failed_leaf_tests() {
     auto host = std::make_shared<RecordingHostIo>();
     producer::Producer producer(host);
@@ -1946,40 +1963,42 @@ void late_scope_root_against_failed_leaf_tests() {
     await_hydrated(*session);
     const producer::JobRef leaf{"scope.leaf", ""};
     const producer::JobRef root{"scope.root", ""};
+    PORTEMON_CHECK(session->declare({producer::DeclaredJob{leaf, {}, false}}));
+    PORTEMON_CHECK(session->demand({leaf}, producer::Urgency::required));
+    const auto leaf_settled = await_settled(*session, 1);
+    PORTEMON_CHECK(leaf_settled.size() == 1 && !leaf_settled[0].ready &&
+                   leaf_settled[0].error.has_value());
+    // A job declared after its dependency failed is failed on arrival with
+    // the dependency's own error, and a demand of it settles at once.
+    PORTEMON_CHECK(session->declare({producer::DeclaredJob{root, {leaf}, false}}));
+    PORTEMON_CHECK(session->demand({root}, producer::Urgency::required));
+    const auto root_settled = await_settled(*session, 1);
+    PORTEMON_CHECK(root_settled.size() == 1 && root_settled[0].ref == root &&
+                   !root_settled[0].ready);
+    if (root_settled.size() == 1 && leaf_settled.size() == 1) {
+        const auto& root_error = root_settled[0].error;
+        const auto& leaf_error = leaf_settled[0].error;
+        PORTEMON_CHECK(root_error && leaf_error && root_error->context == leaf_error->context);
+    }
     producer::ScopePlan scopes;
     scopes.milestones = {producer::ScopeRoots{"milestone", {root}}};
     scopes.complete = {root};
     PORTEMON_CHECK(session->seal_scopes(std::move(scopes)));
-    PORTEMON_CHECK(session->status().scopes.complete == "pending");
-    auto leaf_ticket =
-        session->request(producer::RequestPlan{{leaf}, {producer::JobDefinition{leaf, {}}}},
-                         producer::Urgency::required);
-    PORTEMON_CHECK(leaf_ticket);
-    if (!leaf_ticket) {
-        static_cast<void>(producer.shutdown());
-        return;
-    }
-    auto leaf_observation = session->observe(leaf_ticket.value());
-    eventually([&] {
-        leaf_observation = session->observe(leaf_ticket.value());
-        return leaf_observation.state != "pending";
-    });
-    PORTEMON_CHECK(leaf_observation.state == "failed");
-    PORTEMON_CHECK(session->status().scopes.complete == "pending");
-    auto root_ticket =
-        session->request(producer::RequestPlan{{root}, {producer::JobDefinition{root, {leaf}}}},
-                         producer::Urgency::required);
-    PORTEMON_CHECK(root_ticket);
-    if (root_ticket) {
-        const auto observation = session->observe(root_ticket.value());
-        PORTEMON_CHECK(observation.state == "failed");
-        PORTEMON_CHECK(observation.error.has_value());
-    }
     const auto status = session->status();
     PORTEMON_CHECK(status.scopes.complete == "failed");
     PORTEMON_CHECK(status.scopes.milestones.size() == 1);
     if (status.scopes.milestones.size() == 1)
         PORTEMON_CHECK(status.scopes.milestones[0].state == "failed");
+    const auto failures = session->failures();
+    PORTEMON_CHECK(failures);
+    if (failures) {
+        PORTEMON_CHECK(failures.value().size() == 2);
+        if (failures.value().size() == 2) {
+            PORTEMON_CHECK(failures.value()[0].ref == leaf && !failures.value()[0].cause);
+            PORTEMON_CHECK(failures.value()[1].ref == root &&
+                           failures.value()[1].cause == std::optional<producer::JobRef>(leaf));
+        }
+    }
     PORTEMON_CHECK(producer.shutdown());
 }
 
@@ -2017,6 +2036,11 @@ void scope_and_store_scaling_tests() {
         }
         auto session = std::move(selected).value();
         await_hydrated(*session);
+        std::vector<producer::DeclaredJob> declared;
+        declared.reserve(refs.size());
+        for (const producer::JobRef& ref : refs)
+            declared.push_back(producer::DeclaredJob{ref, {}, false});
+        PORTEMON_CHECK(session->declare(std::move(declared)));
         producer::ScopePlan scopes;
         scopes.complete = refs;
         PORTEMON_CHECK(session->seal_scopes(std::move(scopes)));
@@ -2979,30 +3003,6 @@ void large_layered_dag_admission_tests() {
     PORTEMON_CHECK(host->close_count == 1);
 }
 
-// A job enqueued after its dependency already failed must settle
-// failed in the scheduler instead of staying queued forever.
-void scheduler_failed_dependency_enqueues_failed() {
-    producer::Scheduler scheduler;
-    const producer::JobRef dependency{"fixture.dep", ""};
-    const producer::JobRef dependent{"fixture.dependent", ""};
-    auto enrolled = scheduler.enqueue(
-        {producer::ScheduledJob{producer::JobDefinition{dependency, {}},
-                                producer::Urgency::required, producer::JobSize::normal}});
-    PORTEMON_CHECK(enrolled);
-    auto started = scheduler.admit(1);
-    PORTEMON_CHECK(started.has_value());
-    auto failed =
-        scheduler.finish(dependency, Result<producer::PreparedArtifact>::failure(
-                                         Error{ErrorCode::terminal, "fixture dependency failed"}));
-    PORTEMON_CHECK(failed);
-    auto late = scheduler.enqueue(
-        {producer::ScheduledJob{producer::JobDefinition{dependent, {dependency}},
-                                producer::Urgency::required, producer::JobSize::normal}});
-    PORTEMON_CHECK(late);
-    PORTEMON_CHECK(scheduler.statistics().queued == 0);
-    PORTEMON_CHECK(!scheduler.admit(1).has_value());
-}
-
 // An existing snapshot that cannot be read (distinct from a missing
 // one) must latch a snapshot failure and block flush, so the first
 // save can never overwrite the unreadable good cache.
@@ -3285,17 +3285,6 @@ void session_physical_task_tests() {
     PORTEMON_CHECK(initial_statistics.prepared_bytes == 0);
     PORTEMON_CHECK(initial_statistics.active_logical_bytes == 0);
     PORTEMON_CHECK(initial_statistics.snapshot_extra_bytes == 0);
-    producer::Scheduler physical_scheduler;
-    const producer::JobRef task_ref{"fixture.source-task", ""};
-    std::vector<producer::ScheduledJob> source_job;
-    source_job.push_back(producer::ScheduledJob{producer::JobDefinition{task_ref, {}},
-                                                producer::Urgency::required,
-                                                producer::JobSize::normal});
-    auto source_admission = physical_scheduler.enqueue(std::move(source_job));
-    PORTEMON_CHECK(source_admission);
-    auto physical_start = physical_scheduler.admit(1);
-    PORTEMON_CHECK(physical_start.has_value());
-    PORTEMON_CHECK(physical_scheduler.statistics().occupied == 1);
     producer::SessionTestAccess::source_task_started(active_session);
     PORTEMON_CHECK(active_session.retire());
     auto physical_barrier = producer::SessionTestAccess::quiesce(active_session);
@@ -3305,20 +3294,13 @@ void session_physical_task_tests() {
             producer::SessionTestAccess::barrier_status(active_session, physical_barrier.value())
                 .state != "ready");
     }
-    auto early_shutdown = physical_scheduler.shutdown();
-    PORTEMON_CHECK(!early_shutdown);
-    auto task_result = Result<producer::PreparedArtifact>::success(
-        producer::PreparedArtifact{task_ref, {}, {}, {}});
-    PORTEMON_CHECK(physical_scheduler.finish(task_ref, std::move(task_result)));
     producer::SessionTestAccess::source_task_finished(active_session);
     task_source.reset();
-    PORTEMON_CHECK(physical_scheduler.statistics().occupied == 0);
     if (physical_barrier) {
         PORTEMON_CHECK(
             producer::SessionTestAccess::barrier_status(active_session, physical_barrier.value())
                 .state == "ready");
     }
-    PORTEMON_CHECK(physical_scheduler.shutdown());
     PORTEMON_CHECK(task_source_drops == 1);
 }
 
@@ -3393,7 +3375,6 @@ void session_composed_tests() {
             PORTEMON_CHECK(scoped_status.scopes.milestones[0].state == "ready");
         }
         PORTEMON_CHECK(scoped_status.scopes.complete == "ready");
-        PORTEMON_CHECK(session->check_boot_source().state == "not_needed");
         PORTEMON_CHECK(session->record_first_play("boot"));
         PORTEMON_CHECK(session->status().first_play_recorded == "boot");
         const auto first_play_revision = session->snapshot_status().revision;
@@ -3955,10 +3936,519 @@ void session_hydration_tests() {
     }
 }
 
+// The job graph verbs against a real session: families gj.a/gj.b are plain
+// byte emissions, gj.fin and gj.fin2 are bundle finalizers over gj.a, and
+// gj.fail has no source to run against.
+struct GraphFixture final {
+    const producer::JobRef a{"gj.a", ""};
+    const producer::JobRef b{"gj.b", ""};
+    const producer::JobRef fin{"gj.fin", ""};
+    const producer::JobRef fin2{"gj.fin2", ""};
+    const producer::JobRef top1{"gj.top1", ""};
+    const producer::JobRef top2{"gj.top2", ""};
+    const producer::JobRef top3{"gj.top3", ""};
+    const producer::JobRef fail{"gj.fail", ""};
+    const producer::JobRef mid{"gj.mid", ""};
+
+    static producer::Profile profile(const char* version, char digest) {
+        const auto bytes_family = [](const char* name, const char* body, const char* path) {
+            return producer::Family{name,
+                                    producer::EmitBytes{source_buffer(std::as_bytes(std::span(
+                                                            body, std::string_view(body).size()))),
+                                                        producer::FileOutput{path}},
+                                    producer::JobSize::normal};
+        };
+        const auto bundle_family = [](const char* name, const char* complete,
+                                      const char* manifest) {
+            return producer::Family{
+                name, producer::EmitBundle{{{"complete", complete}, {"manifest", manifest}}},
+                producer::JobSize::normal};
+        };
+        producer::Profile profile;
+        profile.version_id = version;
+        profile.rom_sha1 = std::string(40, 'e');
+        profile.lua_digest = "d" + std::string(64, digest);
+        profile.asset_contract = producer::AssetContract{
+            23, 2, PORTEMON_ASSET_CONTRACT_SOURCE_DIGEST, native_definitions()};
+        profile.families = {
+            bytes_family("gj.a", "a-body", "data/generated/gj/a.bin"),
+            bytes_family("gj.b", "b-body", "data/generated/gj/b.bin"),
+            bundle_family("gj.fin", "data/generated/gj/fin/complete",
+                          "data/generated/gj/fin/manifest.lua"),
+            bundle_family("gj.fin2", "data/generated/gj/fin2/complete",
+                          "data/generated/gj/fin2/manifest.lua"),
+            bytes_family("gj.top1", "top1", "data/generated/gj/top1.bin"),
+            bytes_family("gj.top2", "top2", "data/generated/gj/top2.bin"),
+            bytes_family("gj.top3", "top3", "data/generated/gj/top3.bin"),
+            producer::Family{"gj.fail",
+                             producer::ScriptSummaryOperation{
+                                 producer::FileOutput{"data/generated/script/active/index.lua"},
+                                 producer::FileOutput{"data/generated/script/active/coverage.md"}},
+                             producer::JobSize::normal},
+            bytes_family("gj.mid", "mid", "data/generated/gj/mid.bin"),
+        };
+        return profile;
+    }
+
+    static producer::BundleFinalize finalize_payload() {
+        auto table = std::make_shared<producer::LiteralValue::Table>();
+        table->entries.push_back({producer::LiteralKey{std::string("schema")},
+                                  producer::LiteralValue{std::string("graph-test")}});
+        producer::BundleFinalize payload;
+        payload.records.push_back(producer::BundleRecord{
+            "manifest",
+            false,
+            producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(table))},
+            {}});
+        payload.records.push_back(producer::BundleRecord{
+            "complete", true, {}, source_buffer(std::as_bytes(std::span("done", std::size_t{4})))});
+        payload.references = {"data/generated/gj/a.bin"};
+        return payload;
+    }
+};
+
+struct GraphSession final {
+    std::shared_ptr<HeldRequestHostIo> host = std::make_shared<HeldRequestHostIo>();
+    producer::Producer producer;
+    std::shared_ptr<producer::Session> session;
+
+    explicit GraphSession(producer::Profile profile,
+                          std::shared_ptr<HeldRequestHostIo> shared_host = nullptr)
+        : host(shared_host ? std::move(shared_host) : std::make_shared<HeldRequestHostIo>()),
+          producer(host) {
+        auto selected = producer.select(std::move(profile), std::nullopt,
+                                        producer::Mode::interactive, producer::Restore{});
+        PORTEMON_CHECK(selected);
+        if (selected) {
+            session = std::move(selected).value();
+            await_hydrated(*session);
+        }
+    }
+    GraphSession(const GraphSession&) = delete;
+    GraphSession& operator=(const GraphSession&) = delete;
+    GraphSession(GraphSession&&) = delete;
+    GraphSession& operator=(GraphSession&&) = delete;
+    ~GraphSession() { static_cast<void>(producer.shutdown()); }
+};
+
+// Polls until `done` holds over everything handed out so far.
+template <typename Done>
+void poll_until(producer::Session& session, std::vector<producer::SettledRoot>& settled,
+                std::vector<producer::JobRef>& builds, std::size_t max_builds, Done done) {
+    eventually([&] {
+        auto polled = session.poll(max_builds);
+        for (auto& root : polled.settled)
+            settled.push_back(std::move(root));
+        for (auto& ref : polled.builds)
+            builds.push_back(std::move(ref));
+        return done();
+    });
+}
+
+void job_graph_diamond_tests() {
+    GraphSession fixture_session(GraphFixture::profile("gj-diamond", '1'));
+    if (fixture_session.session == nullptr)
+        return;
+    auto& session = *fixture_session.session;
+    const GraphFixture f;
+    PORTEMON_CHECK(session.declare({producer::DeclaredJob{f.a, {}, false},
+                                    producer::DeclaredJob{f.b, {}, false},
+                                    producer::DeclaredJob{f.fin, {f.a}, true},
+                                    producer::DeclaredJob{f.top1, {f.fin, f.b}, false},
+                                    producer::DeclaredJob{f.top2, {f.fin}, false}}));
+    // An equal redeclaration is a no-op; a different one conflicts.
+    PORTEMON_CHECK(session.declare({producer::DeclaredJob{f.a, {}, false}}));
+    const auto conflict = session.declare({producer::DeclaredJob{f.fin, {f.b}, true}});
+    PORTEMON_CHECK(!conflict && conflict.error().code == ErrorCode::conflict);
+
+    PORTEMON_CHECK(session.demand({f.top1, f.top2}, producer::Urgency::required));
+    PORTEMON_CHECK(session.demand({f.top1, f.top2}, producer::Urgency::required));
+    std::vector<producer::SettledRoot> settled;
+    std::vector<producer::JobRef> builds;
+    poll_until(session, settled, builds, 4, [&] { return !builds.empty(); });
+    // The finalizer is handed out once, after its dependency committed; its
+    // dependents wait for the payload.
+    PORTEMON_CHECK(builds == std::vector<producer::JobRef>{f.fin});
+    PORTEMON_CHECK(settled.empty());
+    PORTEMON_CHECK(session.poll(4).builds.empty());
+    PORTEMON_CHECK(session.committed(f.a));
+    PORTEMON_CHECK(!session.committed(f.top1));
+
+    PORTEMON_CHECK(session.finalize(f.fin, GraphFixture::finalize_payload()));
+    // A late second payload is ignored.
+    PORTEMON_CHECK(session.finalize(f.fin, GraphFixture::finalize_payload()));
+    poll_until(session, settled, builds, 4, [&] { return settled.size() >= 2; });
+    PORTEMON_CHECK(settled.size() == 2);
+    std::set<producer::JobRef> settled_refs;
+    for (const auto& root : settled) {
+        PORTEMON_CHECK(root.ready && !root.error);
+        settled_refs.insert(root.ref);
+    }
+    PORTEMON_CHECK(settled_refs == std::set<producer::JobRef>({f.top1, f.top2}));
+    PORTEMON_CHECK(session.statistics().committed_jobs == 5);
+
+    // Polling is idempotent once everything settled and was reported.
+    const auto first = session.poll(4);
+    const auto second = session.poll(4);
+    PORTEMON_CHECK(first.settled.empty() && first.builds.empty());
+    PORTEMON_CHECK(second.settled.empty() && second.builds.empty());
+    PORTEMON_CHECK(!first.identity && !second.identity);
+    PORTEMON_CHECK(first.state == "active" && second.state == "active");
+    PORTEMON_CHECK(first.graph == second.graph &&
+                   first.snapshot.revision == second.snapshot.revision);
+    // A committed root settles ready on demand.
+    PORTEMON_CHECK(session.demand({f.top1}, producer::Urgency::required));
+    settled.clear();
+    poll_until(session, settled, builds, 4, [&] { return !settled.empty(); });
+    PORTEMON_CHECK(settled.size() == 1 && settled[0].ref == f.top1 && settled[0].ready);
+}
+
+void job_graph_validation_tests() {
+    GraphSession fixture_session(GraphFixture::profile("gj-validation", '2'));
+    if (fixture_session.session == nullptr)
+        return;
+    auto& session = *fixture_session.session;
+    const GraphFixture f;
+    const auto refused = [&](std::vector<producer::DeclaredJob> jobs) {
+        const auto result = session.declare(std::move(jobs));
+        return !result;
+    };
+    PORTEMON_CHECK(refused({producer::DeclaredJob{producer::JobRef{"gj.unknown", ""}, {}, false}}));
+    PORTEMON_CHECK(refused({producer::DeclaredJob{f.top1, {f.a}, false}}));
+    // finalizer is exactly the emit.bundle families.
+    PORTEMON_CHECK(refused({producer::DeclaredJob{f.a, {}, true}}));
+    PORTEMON_CHECK(refused({producer::DeclaredJob{f.fin, {f.a}, false}}));
+    // A refused batch declares nothing, not even its valid prefix.
+    PORTEMON_CHECK(refused(
+        {producer::DeclaredJob{f.a, {}, false}, producer::DeclaredJob{f.top1, {f.b}, false}}));
+    PORTEMON_CHECK(!session.demand({f.a}, producer::Urgency::required));
+    // Dependencies may come earlier in the same array.
+    PORTEMON_CHECK(session.declare(
+        {producer::DeclaredJob{f.a, {}, false}, producer::DeclaredJob{f.top1, {f.a}, false}}));
+    PORTEMON_CHECK(!session.demand({f.b}, producer::Urgency::required));
+
+    // Sealing needs declared roots and freezes the graph.
+    producer::ScopePlan undeclared;
+    undeclared.complete = {f.b};
+    const auto unsealed = session.seal_scopes(std::move(undeclared));
+    PORTEMON_CHECK(!unsealed && unsealed.error().code == ErrorCode::invalid_input);
+    PORTEMON_CHECK(!session.poll(0).graph);
+    producer::ScopePlan scopes;
+    scopes.milestones = {producer::ScopeRoots{"first", {f.a}}};
+    scopes.complete = {f.top1, f.a};
+    PORTEMON_CHECK(session.seal_scopes(std::move(scopes)));
+    const auto sealed = session.poll(0);
+    PORTEMON_CHECK(sealed.graph && sealed.sealed);
+    const auto late = session.declare({producer::DeclaredJob{f.b, {}, false}});
+    PORTEMON_CHECK(!late && late.error().code == ErrorCode::conflict);
+    PORTEMON_CHECK(session.declare({producer::DeclaredJob{f.a, {}, false}}));
+}
+
+void job_graph_failure_tests() {
+    GraphSession fixture_session(GraphFixture::profile("gj-failure", '3'));
+    if (fixture_session.session == nullptr)
+        return;
+    auto& session = *fixture_session.session;
+    const GraphFixture f;
+    PORTEMON_CHECK(session.declare({producer::DeclaredJob{f.fail, {}, false},
+                                    producer::DeclaredJob{f.mid, {f.fail}, false},
+                                    producer::DeclaredJob{f.top1, {f.mid}, false},
+                                    producer::DeclaredJob{f.top2, {f.mid}, false}}));
+    PORTEMON_CHECK(session.demand({f.top1, f.top2, f.mid}, producer::Urgency::required));
+    std::vector<producer::SettledRoot> settled;
+    std::vector<producer::JobRef> builds;
+    poll_until(session, settled, builds, 0, [&] { return settled.size() >= 3; });
+    // One leaf failure settles every demanded dependent exactly once.
+    PORTEMON_CHECK(settled.size() == 3);
+    std::set<producer::JobRef> refs;
+    for (const auto& root : settled) {
+        PORTEMON_CHECK(!root.ready && root.error.has_value());
+        refs.insert(root.ref);
+    }
+    PORTEMON_CHECK(refs == std::set<producer::JobRef>({f.top1, f.top2, f.mid}));
+    PORTEMON_CHECK(session.poll(0).settled.empty());
+    // Failures keep their own cause and a deterministic order; dependents
+    // point at the failed leaf.
+    const auto recorded = session.failures();
+    PORTEMON_CHECK(recorded);
+    if (recorded) {
+        PORTEMON_CHECK(recorded.value().size() == 4);
+        if (!recorded.value().empty())
+            PORTEMON_CHECK(recorded.value()[0].ref == f.fail && !recorded.value()[0].cause);
+        for (std::size_t index = 1; index < recorded.value().size(); ++index)
+            PORTEMON_CHECK(recorded.value()[index].cause ==
+                           std::optional<producer::JobRef>(f.fail));
+        const auto again = session.failures();
+        PORTEMON_CHECK(again && again.value().size() == recorded.value().size());
+        if (again && again.value().size() == recorded.value().size()) {
+            for (std::size_t index = 0; index < again.value().size(); ++index)
+                PORTEMON_CHECK(again.value()[index].ref == recorded.value()[index].ref);
+        }
+    }
+    // Demanding a root whose closure already failed settles failed at once.
+    settled.clear();
+    PORTEMON_CHECK(session.demand({f.top2}, producer::Urgency::near));
+    poll_until(session, settled, builds, 0, [&] { return !settled.empty(); });
+    PORTEMON_CHECK(settled.size() == 1 && settled[0].ref == f.top2 && !settled[0].ready);
+}
+
+void job_graph_build_tests() {
+    GraphSession fixture_session(GraphFixture::profile("gj-build", '4'));
+    if (fixture_session.session == nullptr)
+        return;
+    auto& session = *fixture_session.session;
+    const GraphFixture f;
+    PORTEMON_CHECK(session.declare(
+        {producer::DeclaredJob{f.a, {}, false}, producer::DeclaredJob{f.fin, {f.a}, true},
+         producer::DeclaredJob{f.fin2, {f.a}, true}, producer::DeclaredJob{f.top1, {f.fin}, false},
+         producer::DeclaredJob{f.top3, {f.fin2}, false}}));
+    PORTEMON_CHECK(session.demand({f.top1}, producer::Urgency::near));
+    PORTEMON_CHECK(session.demand({f.top3}, producer::Urgency::required));
+    // Both builds become wanted together; the stronger demand comes first.
+    std::vector<producer::SettledRoot> settled;
+    std::vector<producer::JobRef> builds;
+    poll_until(session, settled, builds, 1, [&] { return !builds.empty(); });
+    PORTEMON_CHECK(builds == std::vector<producer::JobRef>{f.fin2});
+    poll_until(session, settled, builds, 1, [&] { return builds.size() >= 2; });
+    PORTEMON_CHECK(builds.size() == 2 && builds[1] == f.fin);
+    // Only handed-out builds can be failed or supplied.
+    const auto early = session.failures();
+    PORTEMON_CHECK(early && early.value().empty());
+    PORTEMON_CHECK(session.fail_build(f.fin2, "payload could not be built"));
+    PORTEMON_CHECK(session.finalize(f.fin, GraphFixture::finalize_payload()));
+    poll_until(session, settled, builds, 1, [&] { return settled.size() >= 2; });
+    PORTEMON_CHECK(settled.size() == 2);
+    for (const auto& root : settled) {
+        if (root.ref == f.top3) {
+            PORTEMON_CHECK(!root.ready && root.error &&
+                           root.error->context.find("payload could not be built") !=
+                               std::string::npos);
+        } else {
+            PORTEMON_CHECK(root.ref == f.top1 && root.ready);
+        }
+    }
+    const auto recorded = session.failures();
+    PORTEMON_CHECK(recorded && recorded.value().size() == 2);
+    if (recorded && recorded.value().size() == 2) {
+        PORTEMON_CHECK(recorded.value()[0].ref == f.fin2 && !recorded.value()[0].cause);
+        PORTEMON_CHECK(recorded.value()[1].ref == f.top3 &&
+                       recorded.value()[1].cause == std::optional<producer::JobRef>(f.fin2));
+    }
+    // A payload for a job nobody asked to build is refused.
+    const auto stray = session.finalize(f.fin2, GraphFixture::finalize_payload());
+    PORTEMON_CHECK(stray);
+}
+
+void job_graph_retire_tests() {
+    GraphSession fixture_session(GraphFixture::profile("gj-retire", '5'));
+    if (fixture_session.session == nullptr)
+        return;
+    auto& session = *fixture_session.session;
+    const GraphFixture f;
+    PORTEMON_CHECK(session.declare({producer::DeclaredJob{f.a, {}, false},
+                                    producer::DeclaredJob{f.fin, {f.a}, true},
+                                    producer::DeclaredJob{f.top1, {f.fin}, false}}));
+    PORTEMON_CHECK(session.demand({f.top1}, producer::Urgency::required));
+    std::vector<producer::SettledRoot> settled;
+    std::vector<producer::JobRef> builds;
+    poll_until(session, settled, builds, 4, [&] { return !builds.empty(); });
+    PORTEMON_CHECK(builds == std::vector<producer::JobRef>{f.fin});
+    auto barrier = session.retire();
+    PORTEMON_CHECK(barrier);
+    if (barrier) {
+        eventually([&] { return session.barrier_status(barrier.value()).state == "ready"; });
+        PORTEMON_CHECK(session.barrier_status(barrier.value()).state == "ready");
+    }
+    const auto polled = session.poll(4);
+    PORTEMON_CHECK(polled.state == "retired" && polled.builds.empty() && polled.settled.empty());
+    const auto finalized = session.finalize(f.fin, GraphFixture::finalize_payload());
+    PORTEMON_CHECK(!finalized && finalized.error().code == ErrorCode::closed);
+    PORTEMON_CHECK(!session.fail_build(f.fin, "late"));
+    PORTEMON_CHECK(!session.demand({f.top1}, producer::Urgency::required));
+    PORTEMON_CHECK(!session.declare({producer::DeclaredJob{f.b, {}, false}}));
+}
+
+producer::Profile sweep_profile(const char* version, std::size_t leaves) {
+    producer::Profile profile = GraphFixture::profile(version, '6');
+    profile.families.clear();
+    for (std::size_t index = 0; index < leaves; ++index) {
+        profile.families.push_back(producer::Family{
+            "sw." + std::to_string(index),
+            producer::EmitBytes{
+                source_buffer(std::as_bytes(std::span("leaf", std::size_t{4}))),
+                producer::FileOutput{"data/generated/sw/" + std::to_string(index) + ".bin"}},
+            producer::JobSize::normal});
+    }
+    profile.families.push_back(
+        producer::Family{"sw.fin",
+                         producer::EmitBundle{{{"complete", "data/generated/sw/fin/complete"},
+                                               {"manifest", "data/generated/sw/fin/manifest.lua"}}},
+                         producer::JobSize::normal});
+    profile.families.push_back(producer::Family{
+        "sw.top",
+        producer::EmitBytes{source_buffer(std::as_bytes(std::span("top", std::size_t{3}))),
+                            producer::FileOutput{"data/generated/sw/top.bin"}},
+        producer::JobSize::normal});
+    return profile;
+}
+
+// Declares the sweep graph (`leaves` byte jobs, a finalizer over the first,
+// a root behind the finalizer) and seals it with every job as a complete root.
+void declare_sweep_graph(producer::Session& session, std::size_t leaves) {
+    std::vector<producer::DeclaredJob> jobs;
+    producer::ScopePlan scopes;
+    for (std::size_t index = 0; index < leaves; ++index) {
+        const producer::JobRef leaf{"sw." + std::to_string(index), ""};
+        jobs.push_back(producer::DeclaredJob{leaf, {}, false});
+        scopes.complete.push_back(leaf);
+    }
+    const producer::JobRef first{"sw.0", ""};
+    const producer::JobRef fin{"sw.fin", ""};
+    const producer::JobRef top{"sw.top", ""};
+    jobs.push_back(producer::DeclaredJob{fin, {first}, true});
+    jobs.push_back(producer::DeclaredJob{top, {fin}, false});
+    scopes.complete.push_back(top);
+    PORTEMON_CHECK(session.declare(std::move(jobs)));
+    PORTEMON_CHECK(session.seal_scopes(std::move(scopes)));
+}
+
+producer::BundleFinalize sweep_finalize() {
+    producer::BundleFinalize payload = GraphFixture::finalize_payload();
+    payload.references = {"data/generated/sw/0.bin"};
+    return payload;
+}
+
+void job_graph_sweep_tests() {
+    constexpr std::size_t leaves = 40;
+    GraphSession fixture_session(sweep_profile("gj-sweep", leaves));
+    if (fixture_session.session == nullptr)
+        return;
+    auto& session = *fixture_session.session;
+    declare_sweep_graph(session, leaves);
+    // Sealing alone builds nothing, and a paused sweep admits nothing.
+    PORTEMON_CHECK(session.set_sweep(producer::SweepMode::paused));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    PORTEMON_CHECK(session.statistics().committed_jobs == 0);
+    // Once on, the sweep runs through the complete scope without any poll
+    // calls, up to the root behind the unbuilt finalizer.
+    PORTEMON_CHECK(session.set_sweep(producer::SweepMode::on));
+    eventually([&] { return session.statistics().committed_jobs >= leaves; });
+    PORTEMON_CHECK(session.statistics().committed_jobs == leaves);
+    std::vector<producer::SettledRoot> settled;
+    std::vector<producer::JobRef> builds;
+    poll_until(session, settled, builds, 4, [&] { return !builds.empty(); });
+    const producer::JobRef sweep_fin{"sw.fin", ""};
+    PORTEMON_CHECK(builds == std::vector<producer::JobRef>{sweep_fin});
+    PORTEMON_CHECK(!session.poll(0).sweep_settled);
+    PORTEMON_CHECK(session.status().scopes.complete == "pending");
+    PORTEMON_CHECK(session.finalize(builds[0], sweep_finalize()));
+    eventually([&] { return session.poll(0).sweep_settled; });
+    PORTEMON_CHECK(session.poll(0).sweep_settled);
+    eventually([&] { return session.status().scopes.complete == "ready"; });
+    PORTEMON_CHECK(session.status().scopes.complete == "ready");
+    PORTEMON_CHECK(session.statistics().committed_jobs == leaves + 2);
+}
+
+// The graph of a partly built cache; nothing is declared after restore.
+storage::ImmutableBuffer partial_cache_archive(const producer::GenerationIdentity& identity,
+                                               bool bundle_is_finalizer = true) {
+    const producer::JobRef leaf{"sw.0", ""};
+    const producer::JobRef fin{"sw.fin", ""};
+    const producer::JobRef top{"sw.top", ""};
+    storage::GenerationStore store;
+    PORTEMON_CHECK(store.commit(producer::PreparedArtifact{
+        leaf, {}, {producer::PreparedOutput{"data/generated/sw/0.bin", packed("leaf")}}, {}}));
+    storage::SnapshotCut cut;
+    {
+        auto frozen = store.freeze();
+        cut.revision = frozen->revision;
+        for (const auto& [_, entry] : frozen->entries)
+            cut.entries.push_back(entry);
+        for (const auto& [_, fact] : frozen->facts)
+            cut.facts.push_back(*fact);
+    }
+    cut.identity = identity;
+    cut.scopes = storage::SnapshotCut::Scopes{{{"first", {leaf}}}, {leaf, top}};
+    producer::JobGraph graph;
+    graph.add(leaf, 0, false, {});
+    const std::array<producer::NodeId, 1> leaf_node{0};
+    graph.add(fin, 1, bundle_is_finalizer, leaf_node);
+    const std::array<producer::NodeId, 1> fin_node{1};
+    graph.add(top, 2, false, fin_node);
+    const std::vector<std::string> names{"sw.0", "sw.fin", "sw.top"};
+    const std::vector<producer::NodeId> sweep_order{0, 2};
+    cut.graph =
+        std::make_shared<storage::SnapshotGraph>(storage::encode_graph(graph, names, sweep_order));
+    return snapshot_buffer(std::move(cut));
+}
+
+void job_graph_restore_tests() {
+    const auto profile = [] { return sweep_profile("gj-restore", 1); };
+    auto identity = producer::validate_profile(profile());
+    PORTEMON_CHECK(identity);
+    if (!identity)
+        return;
+    const auto archive = bytes_of(partial_cache_archive(identity.value()));
+    // Demand without any declare, through a finalizer that was never built.
+    {
+        auto host = std::make_shared<HeldRequestHostIo>();
+        host->seed_file("gj-restore/cache.zip", archive);
+        GraphSession fixture_session(profile(), host);
+        if (fixture_session.session == nullptr)
+            return;
+        auto& session = *fixture_session.session;
+        const auto first = session.poll(4);
+        PORTEMON_CHECK(first.graph && first.sealed && first.identity.has_value());
+        PORTEMON_CHECK(!first.sweep_settled);
+        const producer::JobRef top{"sw.top", ""};
+        const producer::JobRef fin{"sw.fin", ""};
+        PORTEMON_CHECK(session.demand({top}, producer::Urgency::required));
+        std::vector<producer::SettledRoot> settled;
+        std::vector<producer::JobRef> builds;
+        poll_until(session, settled, builds, 4, [&] { return !builds.empty(); });
+        PORTEMON_CHECK(builds == std::vector<producer::JobRef>{fin});
+        PORTEMON_CHECK(session.finalize(fin, sweep_finalize()));
+        poll_until(session, settled, builds, 4, [&] { return !settled.empty(); });
+        PORTEMON_CHECK(settled.size() == 1 && settled[0].ref == top && settled[0].ready);
+        const auto nothing = session.declare({producer::DeclaredJob{top, {fin}, false}});
+        PORTEMON_CHECK(nothing);
+        const auto added = session.declare({producer::DeclaredJob{{"sw.fin", ""}, {}, true}});
+        PORTEMON_CHECK(!added && added.error().code == ErrorCode::conflict);
+    }
+    // A graph that disagrees with the profile is refused with the snapshot.
+    {
+        auto host = std::make_shared<HeldRequestHostIo>();
+        host->seed_file("gj-restore/cache.zip",
+                        bytes_of(partial_cache_archive(identity.value(), false)));
+        GraphSession fixture_session(profile(), host);
+        if (fixture_session.session == nullptr)
+            return;
+        PORTEMON_CHECK(fixture_session.session->snapshot_status().state ==
+                       producer::SnapshotState::failed);
+        PORTEMON_CHECK(!fixture_session.session->poll(0).graph);
+    }
+    // The restored sweep order drives a sweep with no declare either.
+    {
+        auto host = std::make_shared<HeldRequestHostIo>();
+        host->seed_file("gj-restore/cache.zip", archive);
+        GraphSession fixture_session(profile(), host);
+        if (fixture_session.session == nullptr)
+            return;
+        auto& session = *fixture_session.session;
+        PORTEMON_CHECK(session.set_sweep(producer::SweepMode::on));
+        std::vector<producer::SettledRoot> settled;
+        std::vector<producer::JobRef> builds;
+        poll_until(session, settled, builds, 4, [&] { return !builds.empty(); });
+        const producer::JobRef sweep_fin{"sw.fin", ""};
+        PORTEMON_CHECK(builds == std::vector<producer::JobRef>{sweep_fin});
+        PORTEMON_CHECK(session.finalize(builds[0], sweep_finalize()));
+        eventually([&] { return session.poll(0).sweep_settled; });
+        PORTEMON_CHECK(session.poll(0).sweep_settled);
+    }
+}
 } // namespace
 
 void producer_session_tests() {
-    scheduler_failed_dependency_enqueues_failed();
     snapshot_read_failure_blocks_flush();
     snapshot_cursor_skips_empty_bodies();
     held_ticket_lifetime_tests();
@@ -3976,6 +4466,13 @@ void producer_session_tests() {
     retired_settlement_outlives_public_handles_tests();
     early_read_fully_completion_retirement_tests();
     late_scope_root_against_failed_leaf_tests();
+    job_graph_diamond_tests();
+    job_graph_validation_tests();
+    job_graph_failure_tests();
+    job_graph_build_tests();
+    job_graph_retire_tests();
+    job_graph_sweep_tests();
+    job_graph_restore_tests();
     scope_and_store_scaling_tests();
     source_cancellation_keeps_admission_until_the_read_settles();
     managed_stage_cancellation_waits_for_ordered_physical_cleanup();

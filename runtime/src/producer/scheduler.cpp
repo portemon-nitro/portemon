@@ -1,296 +1,379 @@
 #include "runtime/src/producer/scheduler.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <utility>
 
 namespace portemon::runtime::producer {
 namespace {
 
-Error invalid(const char* context) { return Error{ErrorCode::invalid_input, context}; }
+bool terminal(NodeState state) noexcept {
+    return state == NodeState::committed || state == NodeState::failed;
+}
+
+bool counts_as_queued(NodeState state) noexcept {
+    return state == NodeState::waiting || state == NodeState::needs_build ||
+           state == NodeState::building || state == NodeState::ready;
+}
 
 } // namespace
 
-Result<std::monostate> Scheduler::enqueue(std::vector<ScheduledJob> jobs) {
-    if (stopped_) {
-        return Result<std::monostate>::failure(Error{ErrorCode::closed, "scheduler is shut down"});
-    }
-    for (const ScheduledJob& job : jobs) {
-        const auto existing = jobs_.find(job.definition.ref);
-        if (existing != jobs_.end() &&
-            existing->second.job.definition.depends != job.definition.depends) {
-            return Result<std::monostate>::failure(
-                invalid("job definition conflicts with registration"));
+Scheduler::Scheduler() : graph_(std::make_shared<JobGraph>()) {}
+
+NodeId Scheduler::declare(JobRef ref, std::uint32_t family, JobSize size, bool finalizer,
+                          std::span<const NodeId> depends, bool committed, bool payload) {
+    const NodeId node = graph_->add(std::move(ref), family, finalizer, depends);
+    state_.push_back(committed ? NodeState::committed : NodeState::idle);
+    urgency_.push_back(0);
+    flags_.push_back(payload ? payload_flag : 0);
+    pending_.push_back(0);
+    size_.push_back(size);
+    error_.push_back(0);
+    cause_.push_back(invalid_node);
+    if (committed)
+        return node;
+    for (const NodeId dependency : depends) {
+        if (state_[dependency] == NodeState::failed) {
+            error_[node] = error_[dependency];
+            cause_[node] = cause_[dependency] == invalid_node ? dependency : cause_[dependency];
+            state_[node] = NodeState::failed;
+            failed_order_.push_back(node);
+            return node;
         }
+        if (state_[dependency] != NodeState::committed)
+            ++pending_[node];
     }
-    for (ScheduledJob& job : jobs) {
-        const auto existing = jobs_.find(job.definition.ref);
-        if (existing != jobs_.end()) {
-            if (existing->second.state == State::queued &&
-                job.urgency > existing->second.job.urgency) {
-                existing->second.job.urgency = job.urgency;
-                if (existing->second.pending_deps == 0)
-                    push_ready(job.definition.ref, job.urgency, existing->second.job.size);
-            }
+    return node;
+}
+
+void Scheduler::install(JobGraph graph, std::vector<JobSize> sizes,
+                        const std::vector<char>& committed) {
+    assert(graph_->size() == 0);
+    assert(sizes.size() == graph.size() && committed.size() == graph.size());
+    const std::size_t count = graph.size();
+    graph_ = std::make_shared<JobGraph>(std::move(graph));
+    size_ = std::move(sizes);
+    state_.assign(count, NodeState::idle);
+    urgency_.assign(count, 0);
+    flags_.assign(count, 0);
+    pending_.assign(count, 0);
+    error_.assign(count, 0);
+    cause_.assign(count, invalid_node);
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto node = static_cast<NodeId>(index);
+        if (committed[index] != 0) {
+            state_[index] = NodeState::committed;
             continue;
         }
-        const JobRef ref = job.definition.ref;
-        const Urgency urgency = job.urgency;
-        const JobSize size = job.size;
-        std::size_t pending_deps = 0;
-        bool dependency_failed = false;
-        for (const JobRef& dependency : job.definition.depends) {
-            const auto dep = jobs_.find(dependency);
-            if (dep != jobs_.end() && dep->second.state == State::failed)
-                dependency_failed = true;
-            else if (dep == jobs_.end() || dep->second.state != State::succeeded)
-                ++pending_deps;
-        }
-        // A dependency that already failed can never succeed: settle
-        // failed at once instead of queueing behind it forever.
-        Record record{std::move(job), dependency_failed ? State::failed : State::queued,
-                      pending_deps};
-        for (const JobRef& dependency : record.job.definition.depends)
-            dependents_[dependency].push_back(ref);
-        const bool ready = record.state == State::queued;
-        jobs_.emplace(ref, std::move(record));
-        if (ready) {
-            ++queued_count_;
-            if (pending_deps == 0)
-                push_ready(ref, urgency, size);
+        for (const NodeId dependency : graph_->depends(node)) {
+            if (committed[dependency] == 0)
+                ++pending_[index];
         }
     }
-    return Result<std::monostate>::success();
 }
 
-void Scheduler::retract(const std::vector<JobRef>& refs) noexcept {
-    for (const JobRef& ref : refs) {
-        const auto found = jobs_.find(ref);
-        if (found == jobs_.end() || found->second.state != State::queued)
+void Scheduler::set_sweep_order(std::shared_ptr<const std::vector<NodeId>> order) {
+    sweep_order_ = std::move(order);
+    sweep_cursor_ = 0;
+    refill_sweep();
+}
+
+void Scheduler::set_state(NodeId node, NodeState next) noexcept {
+    const NodeState previous = state_[node];
+    if (counts_as_queued(previous))
+        --queued_count_;
+    if (previous == NodeState::running)
+        --running_count_;
+    state_[node] = next;
+    if (counts_as_queued(next))
+        ++queued_count_;
+    if (next == NodeState::running)
+        ++running_count_;
+}
+
+void Scheduler::demand(std::span<const NodeId> roots, Urgency urgency, bool report_roots) {
+    for (const NodeId root : roots) {
+        flags_[root] |= wanted_flag;
+        switch (state_[root]) {
+        case NodeState::committed:
+            if (report_roots)
+                report(root, true);
             continue;
-        // Remove this job's own reverse edges so a later re-enrollment
-        // of the same ref does not inherit duplicate edges that would
-        // decrement its pending count more than once per dependency.
-        // Edges other jobs registered on this ref stay: their pending
-        // counts still include it, and they remove themselves when
-        // they are retracted. Queue entries for the retracted ref are
-        // skipped lazily by admission.
-        for (const JobRef& dependency : found->second.job.definition.depends) {
-            const auto dependents = dependents_.find(dependency);
-            if (dependents == dependents_.end())
-                continue;
-            auto& list = dependents->second;
-            list.erase(std::remove(list.begin(), list.end(), ref), list.end());
-            if (list.empty())
-                dependents_.erase(dependents);
-        }
-        jobs_.erase(found);
-        if (queued_count_ != 0)
-            --queued_count_;
-    }
-}
-
-Result<std::monostate> Scheduler::promote(const std::vector<JobRef>& roots, Urgency urgency) {
-    if (stopped_) {
-        return Result<std::monostate>::failure(Error{ErrorCode::closed, "scheduler is shut down"});
-    }
-    for (const JobRef& ref : roots) {
-        const auto found = jobs_.find(ref);
-        if (found == jobs_.end()) {
-            return Result<std::monostate>::failure(invalid("cannot promote an unknown job"));
-        }
-    }
-    for (const JobRef& ref : roots) {
-        Record& record = jobs_.at(ref);
-        if (record.state != State::queued || urgency <= record.job.urgency) {
+        case NodeState::failed:
+            if (report_roots)
+                report(root, false);
             continue;
+        default:
+            break;
         }
-        record.job.urgency = urgency;
-        if (record.pending_deps == 0) {
-            switch (urgency) {
-            case Urgency::required:
-                required_.push_back(ref);
-                break;
-            case Urgency::near:
-                near_.push_back(ref);
-                break;
-            case Urgency::sweep:
-                sweep_.push_back(ref);
-                break;
-            }
-        }
-    }
-    return Result<std::monostate>::success();
-}
-
-std::optional<Urgency> Scheduler::queued_urgency(const JobRef& ref) const {
-    const auto found = jobs_.find(ref);
-    if (found == jobs_.end() || found->second.state != State::queued)
-        return std::nullopt;
-    return found->second.job.urgency;
-}
-
-void Scheduler::restore_urgencies(const std::vector<std::pair<JobRef, Urgency>>& prior) noexcept {
-    for (const auto& [ref, urgency] : prior) {
-        const auto found = jobs_.find(ref);
-        if (found != jobs_.end() && found->second.state == State::queued)
-            found->second.job.urgency = urgency;
+        if (report_roots)
+            flags_[root] |= demanded_flag;
+        raise(root, urgency);
     }
 }
 
-std::optional<StartedJob> Scheduler::admit(std::size_t capacity) {
-    if (stopped_ || running_count_ >= capacity) {
-        return std::nullopt;
-    }
-    // Ready queues hold only jobs whose dependencies have succeeded
-    // (pushed exactly when their pending count reaches zero), so each
-    // admission is a bounded front-pop with stale-entry skipping for
-    // retracted or urgency-promoted refs.
-    const auto take = [this](std::deque<JobRef>& queue,
-                             Urgency urgency) -> std::optional<StartedJob> {
-        while (!queue.empty()) {
-            const JobRef& front = queue.front();
-            const auto found = jobs_.find(front);
-            if (found == jobs_.end() || found->second.state != State::queued ||
-                found->second.job.urgency != urgency || found->second.pending_deps != 0) {
-                queue.pop_front();
-                continue;
-            }
-            StartedJob started{found->first};
-            queue.pop_front();
-            found->second.state = State::running;
-            if (queued_count_ != 0)
-                --queued_count_;
-            ++running_count_;
-            return started;
+void Scheduler::raise(NodeId root, Urgency urgency) {
+    const auto wanted = static_cast<std::uint8_t>(static_cast<std::uint8_t>(urgency) + 1U);
+    scratch_.clear();
+    scratch_.push_back(root);
+    while (!scratch_.empty()) {
+        const NodeId node = scratch_.back();
+        scratch_.pop_back();
+        if (terminal(state_[node]) || urgency_[node] >= wanted)
+            continue;
+        urgency_[node] = wanted;
+        flags_[node] |= wanted_flag;
+        apply_raise(node);
+        for (const NodeId dependency : graph_->depends(node)) {
+            if (!terminal(state_[dependency]))
+                scratch_.push_back(dependency);
         }
-        return std::nullopt;
-    };
-    if (auto start = take(required_, Urgency::required))
-        return start;
-    if (auto start = take(near_, Urgency::near))
-        return start;
-    return take(sweep_, Urgency::sweep);
+    }
 }
 
-void Scheduler::push_ready(const JobRef& ref, Urgency urgency, JobSize size) {
-    switch (urgency) {
+void Scheduler::apply_raise(NodeId node) {
+    switch (state_[node]) {
+    case NodeState::idle:
+        set_state(node, NodeState::waiting);
+        if (pending_[node] == 0)
+            make_runnable(node);
+        break;
+    case NodeState::needs_build:
+        builds_[static_cast<std::size_t>(urgency_of(node))].push_back(node);
+        break;
+    case NodeState::ready:
+        push_ready(node);
+        break;
+    case NodeState::waiting:
+    case NodeState::building:
+    case NodeState::running:
+    case NodeState::committed:
+    case NodeState::failed:
+        break;
+    }
+}
+
+void Scheduler::make_runnable(NodeId node) {
+    if (graph_->finalizer(node) && !has_payload(node)) {
+        set_state(node, NodeState::needs_build);
+        builds_[static_cast<std::size_t>(urgency_of(node))].push_back(node);
+        return;
+    }
+    set_state(node, NodeState::ready);
+    push_ready(node);
+}
+
+void Scheduler::push_ready(NodeId node) {
+    switch (urgency_of(node)) {
     case Urgency::required:
-        required_.push_back(ref);
+        ready_required_.push_back(node);
         break;
     case Urgency::near:
-        near_.push_back(ref);
+        ready_near_.push_back(node);
         break;
-    case Urgency::sweep: {
-        std::size_t insert_at = sweep_.size();
-        for (std::size_t index = 0; index < sweep_.size(); ++index) {
-            const auto found = jobs_.find(sweep_[index]);
-            if (found == jobs_.end() || found->second.state != State::queued ||
-                found->second.job.urgency != Urgency::sweep || found->second.pending_deps != 0) {
-                continue;
-            }
-            if (found->second.job.size > size) {
-                insert_at = index;
-                break;
-            }
-        }
-        sweep_.insert(sweep_.begin() + static_cast<std::ptrdiff_t>(insert_at), ref);
+    case Urgency::sweep:
+        ready_sweep_[static_cast<std::size_t>(size_[node])].push_back(node);
         break;
-    }
     }
 }
 
-void Scheduler::wake_dependents(const JobRef& ref) {
-    const auto dependents = dependents_.find(ref);
-    if (dependents == dependents_.end())
+void Scheduler::report(NodeId node, bool ready) {
+    if ((flags_[node] & settle_pending_flag) != 0)
         return;
-    for (const JobRef& dependent_ref : dependents->second) {
-        const auto dependent = jobs_.find(dependent_ref);
-        if (dependent == jobs_.end() || dependent->second.state != State::queued ||
-            dependent->second.pending_deps == 0) {
-            continue;
-        }
-        --dependent->second.pending_deps;
+    flags_[node] |= settle_pending_flag;
+    settled_.push_back(Settlement{node, ready});
+}
+
+void Scheduler::settle(NodeId node, bool ready) {
+    const std::uint8_t flags = flags_[node];
+    if ((flags & demanded_flag) != 0) {
+        flags_[node] &= static_cast<std::uint8_t>(~demanded_flag);
+        report(node, ready);
     }
-    for (const JobRef& dependent_ref : dependents->second) {
-        const auto dependent = jobs_.find(dependent_ref);
-        if (dependent == jobs_.end() || dependent->second.state != State::queued ||
-            dependent->second.pending_deps != 0) {
-            continue;
-        }
-        push_ready(dependent_ref, dependent->second.job.urgency, dependent->second.job.size);
+    if ((flags & sweep_root_flag) != 0) {
+        flags_[node] &= static_cast<std::uint8_t>(~sweep_root_flag);
+        --sweep_outstanding_;
+        if (!ready && !sweep_failure_)
+            sweep_failure_ = error_[node];
     }
 }
 
-void Scheduler::fail_dependents(const JobRef& ref) {
-    std::vector<JobRef> pending;
-    const auto collect = [this, &pending](const JobRef& dependency) {
-        const auto dependents = dependents_.find(dependency);
-        if (dependents == dependents_.end())
-            return;
-        for (const JobRef& dependent_ref : dependents->second)
-            pending.push_back(dependent_ref);
+void Scheduler::set_sweep(SweepMode mode) {
+    sweep_mode_ = mode;
+    refill_sweep();
+}
+
+bool Scheduler::sweep_settled() const noexcept {
+    return sweep_order_ != nullptr && sweep_cursor_ >= sweep_order_->size() &&
+           sweep_outstanding_ == 0;
+}
+
+const Error* Scheduler::sweep_failure() const noexcept {
+    return sweep_failure_ ? &errors_[*sweep_failure_ - 1U] : nullptr;
+}
+
+void Scheduler::refill_sweep() {
+    if (sweep_mode_ != SweepMode::on || sweep_order_ == nullptr)
+        return;
+    while (sweep_outstanding_ < sweep_lookahead && sweep_cursor_ < sweep_order_->size()) {
+        const NodeId node = (*sweep_order_)[sweep_cursor_++];
+        if (state_[node] == NodeState::committed)
+            continue;
+        if (state_[node] == NodeState::failed) {
+            flags_[node] |= wanted_flag;
+            if (!sweep_failure_)
+                sweep_failure_ = error_[node];
+            continue;
+        }
+        flags_[node] |= sweep_root_flag;
+        ++sweep_outstanding_;
+        raise(node, Urgency::sweep);
+    }
+}
+
+std::optional<NodeId> Scheduler::take_ready(std::deque<NodeId>& lane, Urgency urgency) {
+    while (!lane.empty()) {
+        const NodeId node = lane.front();
+        lane.pop_front();
+        if (state_[node] != NodeState::ready || urgency_of(node) != urgency)
+            continue;
+        set_state(node, NodeState::running);
+        return node;
+    }
+    return std::nullopt;
+}
+
+bool Scheduler::runnable() const noexcept {
+    if (!ready_required_.empty() || !ready_near_.empty())
+        return true;
+    return sweep_mode_ == SweepMode::on &&
+           std::any_of(ready_sweep_.begin(), ready_sweep_.end(),
+                       [](const std::deque<NodeId>& lane) { return !lane.empty(); });
+}
+
+std::optional<NodeId> Scheduler::admit(std::size_t capacity) {
+    if (running_count_ >= capacity)
+        return std::nullopt;
+    if (auto started = take_ready(ready_required_, Urgency::required))
+        return started;
+    if (auto started = take_ready(ready_near_, Urgency::near))
+        return started;
+    if (sweep_mode_ != SweepMode::on)
+        return std::nullopt;
+    for (auto& lane : ready_sweep_) {
+        if (auto started = take_ready(lane, Urgency::sweep))
+            return started;
+    }
+    return std::nullopt;
+}
+
+void Scheduler::committed(NodeId node) {
+    assert(state_[node] == NodeState::running);
+    set_state(node, NodeState::committed);
+    graph_->for_each_dependent(node, [this](NodeId dependent) {
+        if (pending_[dependent] != 0 && --pending_[dependent] == 0 &&
+            state_[dependent] == NodeState::waiting)
+            make_runnable(dependent);
+    });
+    settle(node, true);
+    refill_sweep();
+}
+
+void Scheduler::failed(NodeId node, Error error) {
+    errors_.push_back(std::move(error));
+    fail_from(node, static_cast<std::uint32_t>(errors_.size()));
+    refill_sweep();
+}
+
+void Scheduler::fail_from(NodeId origin, std::uint32_t error_index) {
+    scratch_.clear();
+    scratch_.push_back(origin);
+    while (!scratch_.empty()) {
+        const NodeId node = scratch_.back();
+        scratch_.pop_back();
+        if (terminal(state_[node]) || (node != origin && state_[node] == NodeState::running))
+            continue;
+        set_state(node, NodeState::failed);
+        error_[node] = error_index;
+        cause_[node] = node == origin ? invalid_node : origin;
+        failed_order_.push_back(node);
+        settle(node, false);
+        graph_->for_each_dependent(node, [this](NodeId dependent) {
+            if (!terminal(state_[dependent]))
+                scratch_.push_back(dependent);
+        });
+    }
+}
+
+void Scheduler::fail_pending(const Error& error) {
+    errors_.push_back(error);
+    const auto index = static_cast<std::uint32_t>(errors_.size());
+    for (std::size_t node = 0; node < state_.size(); ++node) {
+        if (counts_as_queued(state_[node]))
+            fail_from(static_cast<NodeId>(node), index);
+    }
+    refill_sweep();
+}
+
+std::vector<NodeId> Scheduler::take_builds(std::size_t maximum) {
+    std::vector<NodeId> taken;
+    const auto drain = [&](Urgency urgency) {
+        auto& lane = builds_[static_cast<std::size_t>(urgency)];
+        while (taken.size() < maximum && !lane.empty()) {
+            const NodeId node = lane.front();
+            lane.pop_front();
+            if (state_[node] != NodeState::needs_build || urgency_of(node) != urgency)
+                continue;
+            set_state(node, NodeState::building);
+            taken.push_back(node);
+        }
     };
-    collect(ref);
-    while (!pending.empty()) {
-        const JobRef dependent_ref = std::move(pending.back());
-        pending.pop_back();
-        const auto dependent = jobs_.find(dependent_ref);
-        if (dependent == jobs_.end() || dependent->second.state != State::queued)
-            continue;
-        dependent->second.state = State::failed;
-        if (queued_count_ != 0)
-            --queued_count_;
-        collect(dependent_ref);
-    }
+    drain(Urgency::required);
+    drain(Urgency::near);
+    if (sweep_mode_ == SweepMode::on)
+        drain(Urgency::sweep);
+    return taken;
 }
 
-Result<std::monostate> Scheduler::finish(const JobRef& ref, Result<PreparedArtifact> result) {
-    const auto found = jobs_.find(ref);
-    if (found == jobs_.end() || found->second.state != State::running) {
-        return Result<std::monostate>::failure(invalid("job completion has no running attempt"));
-    }
-    if (result && result.value().job != ref) {
-        return Result<std::monostate>::failure(invalid("job completion identity does not match"));
-    }
-    found->second.state = result ? State::succeeded : State::failed;
-    if (running_count_ != 0)
-        --running_count_;
-    if (result)
-        wake_dependents(ref);
-    else
-        fail_dependents(ref);
-    return Result<std::monostate>::success();
+bool Scheduler::payload_supplied(NodeId node) {
+    if (state_[node] != NodeState::building)
+        return false;
+    flags_[node] |= payload_flag;
+    set_state(node, NodeState::ready);
+    push_ready(node);
+    return true;
 }
 
-void Scheduler::cancel_epoch(std::uint64_t) noexcept {
-    for (auto& [_, record] : jobs_) {
-        if (record.state == State::queued) {
-            record.state = State::failed;
-            if (queued_count_ != 0)
-                --queued_count_;
-        }
-    }
+void Scheduler::fail_build(NodeId node, Error error) {
+    assert(state_[node] == NodeState::building);
+    failed(node, std::move(error));
 }
 
-Result<std::monostate> Scheduler::shutdown() {
-    for (const auto& [_, record] : jobs_) {
-        if (record.state == State::running) {
-            return Result<std::monostate>::failure(
-                Error{ErrorCode::terminal, "scheduler still owns active work"});
-        }
+std::vector<Settlement> Scheduler::drain_settled() {
+    std::vector<Settlement> drained;
+    drained.swap(settled_);
+    for (const Settlement& settlement : drained)
+        flags_[settlement.node] &= static_cast<std::uint8_t>(~settle_pending_flag);
+    return drained;
+}
+
+const Error& Scheduler::error(NodeId node) const {
+    assert(error_[node] != 0);
+    return errors_[error_[node] - 1U];
+}
+
+std::vector<NodeId> Scheduler::wanted_failures() const {
+    std::vector<NodeId> nodes;
+    for (const NodeId node : failed_order_) {
+        if ((flags_[node] & wanted_flag) != 0)
+            nodes.push_back(node);
     }
-    stopped_ = true;
-    return Result<std::monostate>::success();
+    std::sort(nodes.begin(), nodes.end());
+    return nodes;
 }
 
 SchedulerStatistics Scheduler::statistics() const noexcept {
-    // O(1): counts are maintained incrementally at every transition
-    // site, never rescanned from the retained record map.
-    SchedulerStatistics result;
-    result.queued = queued_count_;
-    result.running = running_count_;
-    result.occupied = result.running;
-    return result;
+    return SchedulerStatistics{queued_count_, running_count_, running_count_};
 }
 
 } // namespace portemon::runtime::producer

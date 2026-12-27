@@ -177,12 +177,13 @@ decode_families(const std::vector<const InputValue*>& values,
                 const std::shared_ptr<storage::ByteAccounting>& accounting) {
     constexpr std::size_t maximum_threads = 4;
     constexpr std::size_t families_per_thread = 64;
-    std::vector<std::optional<Result<Family>>> decoded(values.size());
+    std::vector<std::unique_ptr<Result<Family>>> decoded(values.size());
     std::atomic<std::size_t> next{0};
     const auto work = [&] {
         for (std::size_t index = next.fetch_add(1); index < values.size();
              index = next.fetch_add(1))
-            decoded[index].emplace(decode_family(values[index], accounting));
+            decoded[index] =
+                std::make_unique<Result<Family>>(decode_family(values[index], accounting));
     };
     const std::size_t threads = std::min<std::size_t>(
         {maximum_threads, std::max<std::size_t>(1, std::thread::hardware_concurrency()),
@@ -281,27 +282,74 @@ Result<std::vector<JobRef>> decode_job_refs(const InputValue& value) {
     return Result<std::vector<JobRef>>::success(std::move(result));
 }
 
+Result<std::vector<LiteralKey>> decode_leaf_path(const InputValue& path) {
+    auto items = request_sequence(path, "leaf path");
+    if (!items)
+        return Result<std::vector<LiteralKey>>::failure(items.error());
+    std::vector<LiteralKey> keys;
+    keys.reserve(items.value().size());
+    for (const InputValue* item : items.value()) {
+        if (item->is_string()) {
+            keys.push_back(LiteralKey{item->as_string()});
+        } else if (item->is_number() && std::trunc(item->as_number()) == item->as_number() &&
+                   std::fabs(item->as_number()) < 9007199254740992.0) {
+            keys.push_back(LiteralKey{static_cast<std::int64_t>(item->as_number())});
+        } else {
+            return Result<std::vector<LiteralKey>>::failure(
+                Error{ErrorCode::invalid_input, "leaf path keys must be strings or integers"});
+        }
+    }
+    return Result<std::vector<LiteralKey>>::success(std::move(keys));
+}
+
 Result<LeafRef> decode_leaf_ref(const InputValue& ref, const InputValue& path) {
     auto job = decode_job_ref(ref);
     if (!job)
         return Result<LeafRef>::failure(job.error());
-    auto items = request_sequence(path, "leaf path");
+    auto keys = decode_leaf_path(path);
+    if (!keys)
+        return Result<LeafRef>::failure(keys.error());
+    return Result<LeafRef>::success(LeafRef{
+        std::move(job.value().family), std::move(job.value().selector), std::move(keys).value()});
+}
+
+Result<std::vector<DeclaredJob>> decode_declared_jobs(const InputValue& value) {
+    auto items = request_sequence(value, "declared jobs");
     if (!items)
-        return Result<LeafRef>::failure(items.error());
-    LeafRef leaf{std::move(job.value().family), std::move(job.value().selector), {}};
-    leaf.path.reserve(items.value().size());
+        return Result<std::vector<DeclaredJob>>::failure(items.error());
+    std::vector<DeclaredJob> jobs;
+    jobs.reserve(items.value().size());
     for (const InputValue* item : items.value()) {
-        if (item->is_string()) {
-            leaf.path.push_back(LiteralKey{item->as_string()});
-        } else if (item->is_number() && std::trunc(item->as_number()) == item->as_number() &&
-                   std::fabs(item->as_number()) < 9007199254740992.0) {
-            leaf.path.push_back(LiteralKey{static_cast<std::int64_t>(item->as_number())});
-        } else {
-            return Result<LeafRef>::failure(
-                Error{ErrorCode::invalid_input, "leaf path keys must be strings or integers"});
+        const bool finalizer_field =
+            request_exact_fields(*item, {"family", "selector", "depends", "finalizer"});
+        if (!finalizer_field && !request_exact_fields(*item, {"family", "selector", "depends"}))
+            return Result<std::vector<DeclaredJob>>::failure(
+                Error{ErrorCode::invalid_input, "declared job has unknown or missing fields"});
+        auto family = request_string_field(*item, "family");
+        const auto* selector = request_field(*item, "selector");
+        const auto* depends = request_field(*item, "depends");
+        if (!family || selector == nullptr || !selector->is_table() || depends == nullptr)
+            return Result<std::vector<DeclaredJob>>::failure(
+                Error{ErrorCode::invalid_input, "declared job is invalid"});
+        auto encoded_selector = encode_selector(family.value(), *selector);
+        if (!encoded_selector)
+            return Result<std::vector<DeclaredJob>>::failure(encoded_selector.error());
+        auto decoded_depends = decode_job_refs(*depends);
+        if (!decoded_depends)
+            return Result<std::vector<DeclaredJob>>::failure(decoded_depends.error());
+        DeclaredJob job;
+        job.ref = JobRef{std::move(family).value(), std::move(encoded_selector).value()};
+        job.depends = std::move(decoded_depends).value();
+        if (finalizer_field) {
+            const auto* finalizer = request_field(*item, "finalizer");
+            if (finalizer == nullptr || !finalizer->is_boolean())
+                return Result<std::vector<DeclaredJob>>::failure(
+                    Error{ErrorCode::invalid_input, "declared job finalizer must be a boolean"});
+            job.finalizer = finalizer->as_boolean();
         }
+        jobs.push_back(std::move(job));
     }
-    return Result<LeafRef>::success(std::move(leaf));
+    return Result<std::vector<DeclaredJob>>::success(std::move(jobs));
 }
 
 Result<Restore> decode_restore(const InputValue& value) {

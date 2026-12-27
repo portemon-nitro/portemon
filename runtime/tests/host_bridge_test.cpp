@@ -6,6 +6,7 @@
 #include "runtime/src/producer/host.hpp"
 #include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/request_decode.hpp"
+#include "runtime/src/producer/result_projection.hpp"
 #include "runtime/src/storage/buffer.hpp"
 #include "runtime/tests/test_support.hpp"
 
@@ -29,6 +30,7 @@ int luaopen_portemon_runtime(lua_State* state);
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -961,10 +963,90 @@ void literal_reader_tests() {
     lua_close(state);
 }
 
+// `session:result` handles: one projection, many cheap reads.
+void result_handle_tests() {
+    lua_State* state = luaL_newstate();
+    PORTEMON_CHECK(state != nullptr);
+    if (state == nullptr)
+        return;
+    luaL_openlibs(state);
+    luaopen_portemon_runtime(state);
+    lua_setglobal(state, "RT");
+    constexpr std::size_t entries = 3000;
+    producer::MessageEntriesResult messages;
+    for (std::size_t index = 0; index < entries; ++index)
+        messages.entries.push_back(
+            producer::MessageEntryResult{static_cast<std::uint32_t>(index + 7),
+                                         "text-" + std::to_string(index),
+                                         {1, 2},
+                                         false,
+                                         {}});
+    const auto owner = std::make_shared<const std::uint8_t>(0);
+    const auto set_result = [&](const char* name,
+                                std::shared_ptr<const producer::OperationResult> result) {
+        void* memory = lua_newuserdata(state, sizeof(bridge::ResultHandle));
+        new (memory) bridge::ResultHandle{owner, producer::JobRef{"fixture.messages", "bank"},
+                                          std::move(result), nullptr, false};
+        luaL_getmetatable(state, bridge::result_handle_metatable);
+        lua_setmetatable(state, -2);
+        lua_setglobal(state, name);
+    };
+    set_result("FULL", std::make_shared<const producer::OperationResult>(messages));
+    set_result("NONE", nullptr);
+    const bool reads_hold = run_chunk(state, R"lua(
+        local bad = {}
+        local function expect(name, condition) if not condition then bad[#bad + 1] = name end end
+        local function fails(fn) return not pcall(fn) end
+        local ran, raised = pcall(function()
+        expect("scalar", FULL:get({"entries", 2, "id"}) == 8)
+        expect("last", FULL:get({"entries", 3000, "id"}) == 3006)
+        local tokens = FULL:get({"entries", 1, "tokens"})
+        expect("deep", type(tokens) == "table" and tokens[1] == 1 and tokens[2] == 2 and #tokens == 2)
+        expect("text", FULL:get({"entries", 1, "text"}) == "text-0")
+        -- Absent paths and non-table steps read as nil.
+        expect("absent", FULL:get({"nope"}) == nil and FULL:get({"entries", 3001}) == nil)
+        expect("through scalar", FULL:get({"entries", 1, "id", "deeper"}) == nil)
+        -- The whole result, deep.
+        local whole = FULL:get()
+        expect("whole", type(whole) == "table" and #whole.entries == 3000 and whole.entries[2].id == 8)
+        expect("empty path", type(FULL:get({})) == "table")
+        expect("count", FULL:count({"entries"}) == 3000 and FULL:count({"entries", 1, "tokens"}) == 2)
+        expect("count absent", FULL:count({"nope"}) == 0 and FULL:count({"entries", 1, "id"}) == 0)
+        expect("count whole", FULL:count() == 0)
+        -- A leaf reference does not need the projection and is not plain data.
+        expect("leaf", type(FULL:leaf({"entries", 1, "id"})) == "userdata" and type(FULL:leaf()) == "userdata")
+        -- Malformed paths raise.
+        expect("bad keys", fails(function() return FULL:get({true}) end)
+          and fails(function() return FULL:get({1.5}) end)
+          and fails(function() return FULL:get(5) end)
+          and fails(function() return FULL:count({{}}) end)
+          and fails(function() return FULL:leaf({{}}) end))
+        -- A committed job without a projection reads as empty.
+        expect("none", NONE:get() == nil and NONE:get({"x"}) == nil and NONE:count() == 0)
+        -- A repeated finalizer is harmless and leaves an empty handle.
+        local collect = getmetatable(FULL).__gc
+        expect("gc", pcall(collect, FULL) and pcall(collect, FULL) and FULL:get({"entries", 1, "id"}) == nil)
+        end)
+        BAD = ran and table.concat(bad, ",") or tostring(raised)
+        return ran and #bad == 0
+    )lua");
+    if (!reads_hold) {
+        lua_getglobal(state, "BAD");
+        std::cerr << "result handle expectations failed: "
+                  << (lua_isstring(state, -1) != 0 ? lua_tostring(state, -1)
+                                                   : "(chunk did not load)")
+                  << '\n';
+        lua_pop(state, 1);
+    }
+    PORTEMON_CHECK(reads_hold);
+    lua_close(state);
+}
+
 void host_bridge_tests() {
     lua_value_tests();
     producer_bridge_tests();
     literal_reader_tests();
+    result_handle_tests();
     profile_decode_tests();
     auto* filesystem =
         love::Module::getInstance<love::filesystem::Filesystem>(love::Module::M_FILESYSTEM);

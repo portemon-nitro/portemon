@@ -3,11 +3,13 @@
 #include "runtime/src/codec/zip.hpp"
 #include "runtime/src/producer/host.hpp"
 #include "runtime/src/storage/snapshot.hpp"
+#include "runtime/src/storage/snapshot_graph.hpp"
 #include "runtime/src/storage/snapshot_result.hpp"
 #include "runtime/tests/test_suites.hpp"
 #include "runtime/tests/test_support.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +18,7 @@
 #include <new>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1697,7 +1700,7 @@ void snapshot_zip_mutation_tests(const storage::SnapshotCut& identity_cut,
                                          [](std::vector<ZipEntry>& entries) {
                                              auto& index =
                                                  zip_entry(entries, "cache-index.bin").body;
-                                             index[4] = static_cast<char>(2);
+                                             index[4] = static_cast<char>(3);
                                              fix_index_crc(index);
                                          }),
                          identity_cut.identity, "snapshot index format is unsupported");
@@ -1904,6 +1907,90 @@ void snapshot_corrupt_result_tests(const storage::SnapshotCut& identity_cut) {
     PORTEMON_CHECK(corrupt_result_owner.expired());
 }
 
+// The graph and sweep order persist next to the scopes and come back whole.
+void snapshot_graph_tests(const storage::SnapshotCut& identity_cut) {
+    const std::vector<std::string> names{"g.leaf", "g.bundle", "g.root"};
+    std::vector<producer::Family> families;
+    for (const std::string& name : names) {
+        producer::Family family;
+        family.name = name;
+        families.push_back(std::move(family));
+    }
+    const producer::FamilyIndex index(families);
+    const producer::JobRef leaf{"g.leaf", "a"};
+    const producer::JobRef other{"g.leaf", "b"};
+    const producer::JobRef bundle{"g.bundle", ""};
+    const producer::JobRef root{"g.root", ""};
+    producer::JobGraph graph;
+    graph.add(leaf, 0, false, {});
+    graph.add(other, 0, false, {});
+    const std::array<producer::NodeId, 2> both{0, 1};
+    graph.add(bundle, 1, true, both);
+    const std::array<producer::NodeId, 2> mixed{0, 2};
+    graph.add(root, 2, false, mixed);
+    const std::vector<producer::NodeId> sweep_order{3, 1};
+
+    auto cut = identity_cut;
+    cut.scopes = storage::SnapshotCut::Scopes{{{"first", {leaf}}}, {other, root}};
+    cut.graph =
+        std::make_shared<storage::SnapshotGraph>(storage::encode_graph(graph, names, sweep_order));
+    auto archive = archive_from(cut);
+    PORTEMON_CHECK(archive != nullptr);
+    auto hydrated = storage::hydrate_candidate(std::move(archive), cut.identity);
+    PORTEMON_CHECK(hydrated);
+    if (hydrated) {
+        PORTEMON_CHECK(hydrated.value().scopes.has_value() && hydrated.value().graph != nullptr);
+        if (hydrated.value().graph != nullptr) {
+            const std::string& bytes = hydrated.value().graph->bytes();
+            auto restored = storage::decode_graph(std::as_bytes(std::span(bytes)), index);
+            PORTEMON_CHECK(restored);
+            if (restored) {
+                const auto& back = restored.value().graph;
+                PORTEMON_CHECK(back.size() == graph.size() &&
+                               back.edge_count() == graph.edge_count());
+                for (producer::NodeId node = 0; node < graph.size() && node < back.size(); ++node) {
+                    PORTEMON_CHECK(back.ref(node) == graph.ref(node));
+                    PORTEMON_CHECK(back.family(node) == graph.family(node));
+                    PORTEMON_CHECK(back.finalizer(node) == graph.finalizer(node));
+                    PORTEMON_CHECK(std::ranges::equal(back.depends(node), graph.depends(node)));
+                }
+                PORTEMON_CHECK(restored.value().sweep_order == sweep_order);
+            }
+        }
+    }
+
+    // A graph record with a different shape is refused whole.
+    const auto expect_refused = [&](const std::string& bytes, const producer::FamilyIndex& known) {
+        auto refused = storage::decode_graph(std::as_bytes(std::span(bytes)), known);
+        PORTEMON_CHECK(!refused);
+        if (!refused)
+            PORTEMON_CHECK(refused.error().code == ErrorCode::codec);
+    };
+    const std::string good = storage::encode_graph(graph, names, sweep_order);
+    expect_refused(good.substr(0, good.size() - 1), index);
+    expect_refused(good + "x", index);
+    expect_refused("", index);
+    std::vector<producer::Family> fewer(families.begin(), families.begin() + 2);
+    expect_refused(good, producer::FamilyIndex(fewer));
+    expect_refused(storage::encode_graph(graph, names, std::vector<producer::NodeId>{1, 1}), index);
+    expect_refused(storage::encode_graph(graph, names, std::vector<producer::NodeId>{4}), index);
+    // A node repeated under another number is not a distinct job.
+    producer::JobGraph twin;
+    twin.add(leaf, 0, false, {});
+    twin.add(leaf, 0, false, {});
+    expect_refused(storage::encode_graph(twin, names, {}), index);
+
+    // Scopes and graph persist together or not at all.
+    auto scopes_only = identity_cut;
+    scopes_only.scopes = storage::SnapshotCut::Scopes{{}, {root}};
+    bool refused_cut = false;
+    try {
+        static_cast<void>(archive_from(scopes_only));
+    } catch (const std::overflow_error&) {
+        refused_cut = true;
+    }
+    PORTEMON_CHECK(refused_cut);
+}
 } // namespace
 
 void storage_snapshot_tests() {
@@ -1952,6 +2039,7 @@ void storage_snapshot_tests() {
     snapshot_staging_tests(identity_cut);
     snapshot_damaged_archive_tests(identity_cut, zip_mutation_source);
     snapshot_corrupt_result_tests(identity_cut);
+    snapshot_graph_tests(identity_cut);
 }
 
 void storage_blob_tests() {

@@ -7,6 +7,7 @@
 #include "runtime/src/bridge/lua_call.hpp"
 #include "runtime/src/bridge/lua_value.hpp"
 #include "runtime/src/producer/input_value.hpp"
+#include "runtime/src/producer/leaf_resolve.hpp"
 #include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/producer.hpp"
 #include "runtime/src/producer/request_decode.hpp"
@@ -490,6 +491,19 @@ int emit_holder_result(lua_State* state, EmitContext& context, std::unique_ptr<T
     return -1;
 }
 
+void push_identity(lua_State* state, const producer::GenerationIdentity& identity_value) {
+    lua_createtable(state, 0, 7);
+    const int identity = lua_gettop(state);
+    lua_pushnumber(state, static_cast<double>(identity_value.schema));
+    lua_setfield(state, identity, "schema");
+    push_string_field(state, identity, "versionId", identity_value.version_id);
+    push_string_field(state, identity, "romSha1", identity_value.rom_sha1);
+    push_string_field(state, identity, "assetRevision", identity_value.asset_revision);
+    push_string_field(state, identity, "scriptApi", identity_value.script_api);
+    push_string_field(state, identity, "producerId", identity_value.producer_id);
+    push_string_field(state, identity, "generationId", identity_value.generation_id);
+}
+
 int status_emit(lua_State* state, void* data) {
     const auto& current = *static_cast<const producer::SessionStatus*>(data);
     lua_createtable(state, 0, 6);
@@ -497,16 +511,7 @@ int status_emit(lua_State* state, void* data) {
     push_string_field(state, result, "state", current.state);
     lua_pushboolean(state, current.failed);
     lua_setfield(state, result, "failed");
-    lua_createtable(state, 0, 7);
-    const int identity = lua_gettop(state);
-    lua_pushnumber(state, static_cast<double>(current.identity.schema));
-    lua_setfield(state, identity, "schema");
-    push_string_field(state, identity, "versionId", current.identity.version_id);
-    push_string_field(state, identity, "romSha1", current.identity.rom_sha1);
-    push_string_field(state, identity, "assetRevision", current.identity.asset_revision);
-    push_string_field(state, identity, "scriptApi", current.identity.script_api);
-    push_string_field(state, identity, "producerId", current.identity.producer_id);
-    push_string_field(state, identity, "generationId", current.identity.generation_id);
+    push_identity(state, current.identity);
     lua_setfield(state, result, "identity");
     lua_createtable(state, 0, 2);
     push_string_field(state, -1, "state", current.source.state);
@@ -585,19 +590,24 @@ void push_input_value(lua_State* state, const producer::InputValue& value) {
     }
 }
 
+// Raises (before any owning temporaries exist) unless the argument names an
+// urgency.
+producer::Urgency check_urgency(lua_State* state, int index) {
+    const std::string_view text = luaL_checkstring(state, index);
+    if (text == "required")
+        return producer::Urgency::required;
+    if (text == "near")
+        return producer::Urgency::near;
+    if (text == "sweep")
+        return producer::Urgency::sweep;
+    luaL_error(state, "request urgency is invalid");
+    return producer::Urgency::required;
+}
+
 int session_request(lua_State* state) {
     SessionUserdata* userdata = check_session(state, 1);
     // Validate urgency before any owning temporaries exist.
-    const char* urgency_text = luaL_checkstring(state, 3);
-    producer::Urgency urgency = producer::Urgency::required;
-    if (std::string_view(urgency_text) == "required")
-        urgency = producer::Urgency::required;
-    else if (std::string_view(urgency_text) == "near")
-        urgency = producer::Urgency::near;
-    else if (std::string_view(urgency_text) == "sweep")
-        urgency = producer::Urgency::sweep;
-    else
-        return luaL_error(state, "request urgency is invalid");
+    const producer::Urgency urgency = check_urgency(state, 3);
     // Stage the ticket userdata before admission: an allocation
     // failure here refuses the request instead of losing an already
     // admitted ticket the caller could never observe or release.
@@ -672,7 +682,17 @@ bool push_literal_value(lua_State* state, const producer::LiteralValue& value) {
     const auto* table = std::get_if<producer::LiteralValue::TableOwner>(&value.value);
     if (table == nullptr || lua_checkstack(state, 4) == 0)
         return false;
-    lua_createtable(state, 0, 0);
+    int array_size = 0;
+    int hash_size = 0;
+    if (*table) {
+        for (const producer::LiteralEntry& entry : (*table)->entries) {
+            if (std::holds_alternative<std::string>(entry.key.value))
+                ++hash_size;
+            else
+                ++array_size;
+        }
+    }
+    lua_createtable(state, array_size, hash_size);
     if (!*table)
         return true;
     for (const producer::LiteralEntry& entry : (*table)->entries) {
@@ -685,6 +705,22 @@ bool push_literal_value(lua_State* state, const producer::LiteralValue& value) {
             return false;
         lua_rawset(state, -3);
     }
+    return true;
+}
+
+// Pushes {family, selector} for one job reference; fails (setting the context
+// failure) when the selector cannot be decoded.
+bool push_job_ref(lua_State* state, const producer::JobRef& ref, EmitContext& context) {
+    auto selector = producer::selector_input_value(ref);
+    if (!selector) {
+        context.failure = selector.error().context;
+        context.failed = true;
+        return false;
+    }
+    lua_createtable(state, 0, 2);
+    push_string_field(state, -1, "family", ref.family);
+    push_input_value(state, selector.value());
+    lua_setfield(state, -2, "selector");
     return true;
 }
 
@@ -703,17 +739,8 @@ int lookup_emit(lua_State* state, void* data) {
         lua_createtable(state, 0, 2);
         lua_createtable(state, static_cast<int>(current.fact->depends.size()), 0);
         for (std::size_t index = 0; index < current.fact->depends.size(); ++index) {
-            const auto& dependency = current.fact->depends[index];
-            lua_createtable(state, 0, 2);
-            push_string_field(state, -1, "family", dependency.family);
-            auto selector = producer::selector_input_value(dependency);
-            if (!selector) {
-                emit->context->failure = selector.error().context;
-                emit->context->failed = true;
+            if (!push_job_ref(state, current.fact->depends[index], *emit->context))
                 return 0;
-            }
-            push_input_value(state, selector.value());
-            lua_setfield(state, -2, "selector");
             lua_rawseti(state, -2, static_cast<int>(index + 1));
         }
         lua_setfield(state, -2, "depends");
@@ -876,6 +903,282 @@ int session_seal_scopes(lua_State* state) {
     return 0;
 }
 
+// The revision counters of a snapshot status as exact Lua numbers.
+Result<std::array<double, 3>> snapshot_numbers(const producer::SnapshotStatus& status) {
+    auto revision = checked_lua_counter(status.revision);
+    auto durable_revision = status.durable_revision ? checked_lua_counter(*status.durable_revision)
+                                                    : Result<double>::success(0.0);
+    auto writing_revision = status.writing_revision ? checked_lua_counter(*status.writing_revision)
+                                                    : Result<double>::success(0.0);
+    if (!revision || !durable_revision || !writing_revision)
+        return Result<std::array<double, 3>>::failure(
+            Error{ErrorCode::invalid_input, "Lua number cannot exactly represent this counter"});
+    return Result<std::array<double, 3>>::success(std::array<double, 3>{
+        revision.value(), durable_revision.value(), writing_revision.value()});
+}
+
+void push_snapshot(lua_State* state, const producer::SnapshotStatus& status,
+                   const std::array<double, 3>& numbers) {
+    constexpr const char* state_names[] = {"clean", "dirty", "writing", "failed", "closed"};
+    lua_createtable(state, 0, 5);
+    push_string_field(state, -1, "state", state_names[static_cast<unsigned>(status.state)]);
+    lua_pushnumber(state, numbers[0]);
+    lua_setfield(state, -2, "revision");
+    if (status.durable_revision) {
+        lua_pushnumber(state, numbers[1]);
+        lua_setfield(state, -2, "durableRevision");
+    }
+    if (status.writing_revision) {
+        lua_pushnumber(state, numbers[2]);
+        lua_setfield(state, -2, "writingRevision");
+    }
+    push_error_field(state, -1, "error", status.error);
+}
+
+// Raises the failure (with no owning object alive) or returns nothing.
+int finish_verb(lua_State* state, std::optional<Error>& failure) {
+    if (failure)
+        return raise_error(state, std::move(*failure));
+    return 0;
+}
+
+int session_declare(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    std::optional<Error> failure;
+    {
+        auto value = LuaReader::read(state, 2);
+        auto jobs = value ? producer::decode_declared_jobs(value.value())
+                          : Result<std::vector<producer::DeclaredJob>>::failure(value.error());
+        if (!jobs) {
+            failure = jobs.error();
+        } else {
+            auto declared = session->value->declare(std::move(jobs).value());
+            if (!declared)
+                failure = declared.error();
+        }
+    }
+    return finish_verb(state, failure);
+}
+
+int session_demand(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    const producer::Urgency urgency = check_urgency(state, 3);
+    std::optional<Error> failure;
+    {
+        auto value = LuaReader::read(state, 2);
+        auto roots = value ? producer::decode_job_refs(value.value())
+                           : Result<std::vector<producer::JobRef>>::failure(value.error());
+        if (!roots) {
+            failure = roots.error();
+        } else {
+            auto demanded = session->value->demand(roots.value(), urgency);
+            if (!demanded)
+                failure = demanded.error();
+        }
+    }
+    return finish_verb(state, failure);
+}
+
+int session_set_sweep(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    const std::string_view text = luaL_checkstring(state, 2);
+    producer::SweepMode mode = producer::SweepMode::off;
+    if (text == "on")
+        mode = producer::SweepMode::on;
+    else if (text == "paused")
+        mode = producer::SweepMode::paused;
+    else if (text != "off")
+        return luaL_error(state, "sweep state is invalid");
+    std::optional<Error> failure;
+    {
+        auto set = session->value->set_sweep(mode);
+        if (!set)
+            failure = set.error();
+    }
+    return finish_verb(state, failure);
+}
+
+struct PollEmitData final {
+    const producer::PollResult* poll = nullptr;
+    std::array<double, 3> snapshot{};
+    EmitContext* context = nullptr;
+};
+
+int poll_emit(lua_State* state, void* data) {
+    auto* emit = static_cast<PollEmitData*>(data);
+    const producer::PollResult& poll = *emit->poll;
+    lua_createtable(state, 0, 11);
+    const int result = lua_gettop(state);
+    push_string_field(state, result, "state", poll.state);
+    push_error_field(state, result, "error", poll.error);
+    lua_createtable(state, 0, 2);
+    push_string_field(state, -1, "state", poll.source.state);
+    push_error_field(state, -1, "error", poll.source.error);
+    lua_setfield(state, result, "source");
+    if (poll.identity) {
+        push_identity(state, *poll.identity);
+        lua_setfield(state, result, "identity");
+    }
+    lua_pushboolean(state, poll.graph);
+    lua_setfield(state, result, "graph");
+    lua_pushboolean(state, poll.sealed);
+    lua_setfield(state, result, "sealed");
+    push_string_field(state, result, "complete", poll.complete);
+    lua_createtable(state, 0, 2);
+    lua_pushboolean(state, poll.sweep_settled);
+    lua_setfield(state, -2, "settled");
+    push_error_field(state, -1, "failure", poll.sweep_failure);
+    lua_setfield(state, result, "sweep");
+    push_snapshot(state, poll.snapshot, emit->snapshot);
+    lua_setfield(state, result, "snapshot");
+    if (!poll.settled.empty()) {
+        lua_createtable(state, static_cast<int>(poll.settled.size()), 0);
+        for (std::size_t index = 0; index < poll.settled.size(); ++index) {
+            const producer::SettledRoot& root = poll.settled[index];
+            if (!push_job_ref(state, root.ref, *emit->context))
+                return 0;
+            push_string_field(state, -1, "state", root.ready ? "ready" : "failed");
+            push_error_field(state, -1, "error", root.error);
+            lua_rawseti(state, -2, static_cast<int>(index + 1));
+        }
+        lua_setfield(state, result, "settled");
+    }
+    if (!poll.builds.empty()) {
+        lua_createtable(state, static_cast<int>(poll.builds.size()), 0);
+        for (std::size_t index = 0; index < poll.builds.size(); ++index) {
+            if (!push_job_ref(state, poll.builds[index], *emit->context))
+                return 0;
+            lua_rawseti(state, -2, static_cast<int>(index + 1));
+        }
+        lua_setfield(state, result, "builds");
+    }
+    return 1;
+}
+
+int session_poll(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    const lua_Integer max_builds = luaL_optinteger(state, 2, 0);
+    if (max_builds < 0)
+        return luaL_error(state, "poll build limit must not be negative");
+    EmitContext context{&poll_emit, nullptr, {}, false};
+    stage_protected_emit(state, context);
+    auto holder = std::make_unique<producer::PollResult>(
+        session->value->poll(static_cast<std::size_t>(max_builds)));
+    PollEmitData parts{holder.get(), {}, &context};
+    context.data = &parts;
+    {
+        auto numbers = snapshot_numbers(holder->snapshot);
+        if (!numbers) {
+            lua_pop(state, 2);
+            holder.reset();
+            return raise_message(state, "Lua number cannot exactly represent this counter");
+        }
+        parts.snapshot = numbers.value();
+    }
+    if (!run_protected_emit(state, context)) {
+        holder.reset();
+        return raise_message(state, std::move(context.failure));
+    }
+    return 1;
+}
+
+int session_finalize(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    std::optional<Error> failure;
+    {
+        auto ref_value = LuaReader::read(state, 2);
+        auto ref = ref_value ? producer::decode_job_ref(ref_value.value())
+                             : Result<producer::JobRef>::failure(ref_value.error());
+        if (!ref) {
+            failure = ref.error();
+        } else {
+            auto payload_value =
+                LuaReader::read_request(state, 3, session->value->handle_owner().get());
+            auto payload = payload_value
+                               ? producer::decode_finalize(payload_value.value())
+                               : Result<producer::BundleFinalize>::failure(payload_value.error());
+            if (!payload) {
+                failure = payload.error();
+            } else {
+                auto finalized = session->value->finalize(ref.value(), std::move(payload).value());
+                if (!finalized)
+                    failure = finalized.error();
+            }
+        }
+    }
+    return finish_verb(state, failure);
+}
+
+int session_fail_build(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    const char* message = luaL_checkstring(state, 3);
+    std::optional<Error> failure;
+    {
+        auto ref_value = LuaReader::read(state, 2);
+        auto ref = ref_value ? producer::decode_job_ref(ref_value.value())
+                             : Result<producer::JobRef>::failure(ref_value.error());
+        if (!ref) {
+            failure = ref.error();
+        } else {
+            auto failed = session->value->fail_build(ref.value(), message);
+            if (!failed)
+                failure = failed.error();
+        }
+    }
+    return finish_verb(state, failure);
+}
+
+struct FailuresEmitData final {
+    const std::vector<producer::JobFailure>* failures = nullptr;
+    EmitContext* context = nullptr;
+};
+
+int failures_emit(lua_State* state, void* data) {
+    auto* emit = static_cast<FailuresEmitData*>(data);
+    const auto& failures = *emit->failures;
+    lua_createtable(state, static_cast<int>(failures.size()), 0);
+    for (std::size_t index = 0; index < failures.size(); ++index) {
+        const producer::JobFailure& failure = failures[index];
+        if (!push_job_ref(state, failure.ref, *emit->context))
+            return 0;
+        push_error_field(state, -1, "error", failure.error);
+        if (failure.cause) {
+            if (!push_job_ref(state, *failure.cause, *emit->context))
+                return 0;
+            lua_setfield(state, -2, "cause");
+        }
+        lua_rawseti(state, -2, static_cast<int>(index + 1));
+    }
+    return 1;
+}
+
+int session_failures(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    EmitContext context{&failures_emit, nullptr, {}, false};
+    stage_protected_emit(state, context);
+    std::optional<Error> failure;
+    std::unique_ptr<std::vector<producer::JobFailure>> holder;
+    {
+        auto failures = session->value->failures();
+        if (!failures)
+            failure = failures.error();
+        else
+            holder =
+                std::make_unique<std::vector<producer::JobFailure>>(std::move(failures).value());
+    }
+    if (failure) {
+        lua_pop(state, 2);
+        return raise_error(state, std::move(*failure));
+    }
+    FailuresEmitData parts{holder.get(), &context};
+    context.data = &parts;
+    if (!run_protected_emit(state, context)) {
+        holder.reset();
+        return raise_message(state, std::move(context.failure));
+    }
+    return 1;
+}
+
 int session_record_first_play(lua_State* state) {
     SessionUserdata* session = check_session(state, 1);
     const char* scope_name = luaL_checkstring(state, 2);
@@ -973,21 +1276,7 @@ struct SnapshotEmitData final {
 
 int snapshot_emit(lua_State* state, void* data) {
     const auto& parts = *static_cast<const SnapshotEmitData*>(data);
-    const auto& status = *parts.status;
-    constexpr const char* state_names[] = {"clean", "dirty", "writing", "failed", "closed"};
-    lua_createtable(state, 0, 5);
-    push_string_field(state, -1, "state", state_names[static_cast<unsigned>(status.state)]);
-    lua_pushnumber(state, parts.numbers[0]);
-    lua_setfield(state, -2, "revision");
-    if (status.durable_revision) {
-        lua_pushnumber(state, parts.numbers[1]);
-        lua_setfield(state, -2, "durableRevision");
-    }
-    if (status.writing_revision) {
-        lua_pushnumber(state, parts.numbers[2]);
-        lua_setfield(state, -2, "writingRevision");
-    }
-    push_error_field(state, -1, "error", status.error);
+    push_snapshot(state, *parts.status, parts.numbers);
     return 1;
 }
 
@@ -999,19 +1288,13 @@ int session_snapshot_status(lua_State* state) {
     SnapshotEmitData parts{holder.get(), {}};
     context.data = &parts;
     {
-        auto revision = checked_lua_counter(holder->revision);
-        auto durable_revision = holder->durable_revision
-                                    ? checked_lua_counter(*holder->durable_revision)
-                                    : Result<double>::success(0.0);
-        auto writing_revision = holder->writing_revision
-                                    ? checked_lua_counter(*holder->writing_revision)
-                                    : Result<double>::success(0.0);
-        if (!revision || !durable_revision || !writing_revision) {
+        auto numbers = snapshot_numbers(*holder);
+        if (!numbers) {
             lua_pop(state, 2);
             holder.reset();
             return raise_message(state, "Lua number cannot exactly represent this counter");
         }
-        parts.numbers = {revision.value(), durable_revision.value(), writing_revision.value()};
+        parts.numbers = numbers.value();
     }
     if (!run_protected_emit(state, context)) {
         holder.reset();
@@ -1122,6 +1405,181 @@ int session_leaf(lua_State* state) {
     if (failure)
         return raise_error(state, std::move(*failure));
     return 1;
+}
+
+ResultHandle* check_result(lua_State* state, int index) {
+    return static_cast<ResultHandle*>(luaL_checkudata(state, index, result_handle_metatable));
+}
+
+int session_result(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    // Staged before any owning temporary exists, like the other handles.
+    void* memory = lua_newuserdata(state, sizeof(ResultHandle));
+    new (memory) ResultHandle{};
+    auto* handle = static_cast<ResultHandle*>(memory);
+    luaL_getmetatable(state, result_handle_metatable);
+    lua_setmetatable(state, -2);
+    std::optional<Error> failure;
+    bool committed = false;
+    {
+        auto ref_value = LuaReader::read(state, 2);
+        auto ref = ref_value ? producer::decode_job_ref(ref_value.value())
+                             : Result<producer::JobRef>::failure(ref_value.error());
+        if (!ref) {
+            failure = ref.error();
+        } else {
+            auto looked_up = session->value->lookup(ref.value());
+            if (!looked_up) {
+                failure = looked_up.error();
+            } else if (looked_up.value().state == "ready") {
+                committed = true;
+                handle->owner = session->value->handle_owner();
+                handle->ref = std::move(ref).value();
+                handle->result = std::move(looked_up).value().metadata;
+            }
+        }
+    }
+    if (failure)
+        return raise_error(state, std::move(*failure));
+    if (!committed) {
+        lua_pop(state, 1);
+        lua_pushnil(state);
+    }
+    return 1;
+}
+
+std::optional<Error> ensure_projected(ResultHandle& handle) {
+    if (handle.projected != nullptr)
+        return std::nullopt;
+    if (handle.result == nullptr) {
+        handle.projected = std::make_unique<producer::LiteralValue>();
+        handle.ordered = true;
+        return std::nullopt;
+    }
+    auto value = producer::project_result(*handle.result);
+    if (!value)
+        return value.error();
+    handle.projected = std::make_unique<producer::LiteralValue>(std::move(value).value());
+    handle.ordered = producer::projection_is_ordered(*handle.projected);
+    handle.result.reset();
+    return std::nullopt;
+}
+
+// The value at the path table at `index` (nil or absent: the whole result);
+// null when the path is absent. Keys are read straight from the Lua table.
+// Raises nothing: a malformed path is reported through `failure`.
+const producer::LiteralValue* walk_result_path(lua_State* state, int index,
+                                               const ResultHandle& handle,
+                                               std::optional<Error>& failure) {
+    const producer::LiteralValue* current = handle.projected.get();
+    if (lua_isnoneornil(state, index))
+        return current;
+    if (!lua_istable(state, index)) {
+        failure = Error{ErrorCode::invalid_input, "result path must be a sequence of keys"};
+        return nullptr;
+    }
+    const int length = static_cast<int>(lua_objlen(state, index));
+    for (int position = 1; position <= length; ++position) {
+        lua_rawgeti(state, index, position);
+        const int type = lua_type(state, -1);
+        std::optional<producer::LiteralKey> key;
+        if (type == LUA_TSTRING) {
+            std::size_t size = 0;
+            const char* text = lua_tolstring(state, -1, &size);
+            key = producer::LiteralKey{std::string(text, size)};
+        } else if (type == LUA_TNUMBER) {
+            const double number = lua_tonumber(state, -1);
+            if (std::trunc(number) == number && std::fabs(number) < 9007199254740992.0)
+                key = producer::LiteralKey{static_cast<std::int64_t>(number)};
+        }
+        lua_pop(state, 1);
+        if (!key) {
+            failure = Error{ErrorCode::invalid_input, "leaf path keys must be strings or integers"};
+            return nullptr;
+        }
+        if (current == nullptr)
+            continue;
+        const auto* table = std::get_if<producer::LiteralValue::TableOwner>(&current->value);
+        current = table == nullptr || *table == nullptr
+                      ? nullptr
+                      : producer::find_projection_entry(**table, *key, handle.ordered);
+    }
+    return current;
+}
+
+int result_get(lua_State* state) {
+    ResultHandle* handle = check_result(state, 1);
+    std::optional<Error> failure = ensure_projected(*handle);
+    const producer::LiteralValue* found = nullptr;
+    if (!failure)
+        found = walk_result_path(state, 2, *handle, failure);
+    if (failure)
+        return raise_error(state, std::move(*failure));
+    if (found == nullptr) {
+        lua_pushnil(state);
+        return 1;
+    }
+    if (!push_literal_value(state, *found))
+        return raise_message(state, "result is too deeply nested for the Lua stack");
+    return 1;
+}
+
+int result_count(lua_State* state) {
+    ResultHandle* handle = check_result(state, 1);
+    std::optional<Error> failure = ensure_projected(*handle);
+    const producer::LiteralValue* found = nullptr;
+    if (!failure)
+        found = walk_result_path(state, 2, *handle, failure);
+    if (failure)
+        return raise_error(state, std::move(*failure));
+    lua_Integer count = 0;
+    const auto* table =
+        found == nullptr ? nullptr : std::get_if<producer::LiteralValue::TableOwner>(&found->value);
+    if (table != nullptr && *table != nullptr) {
+        while (producer::find_projection_entry(
+                   **table, producer::LiteralKey{static_cast<std::int64_t>(count + 1)},
+                   handle->ordered) != nullptr)
+            ++count;
+    }
+    lua_pushinteger(state, count);
+    return 1;
+}
+
+int result_leaf(lua_State* state) {
+    ResultHandle* result = check_result(state, 1);
+    // Decided before the handle is staged above the arguments.
+    const bool has_path = !lua_isnoneornil(state, 2);
+    LiteralHandle* handle = stage_literal_handle(state);
+    std::optional<Error> failure;
+    {
+        std::vector<producer::LiteralKey> path;
+        if (has_path) {
+            auto path_value = LuaReader::read(state, 2);
+            auto keys =
+                path_value ? producer::decode_leaf_path(path_value.value())
+                           : Result<std::vector<producer::LiteralKey>>::failure(path_value.error());
+            if (keys)
+                path = std::move(keys).value();
+            else
+                failure = keys.error();
+        }
+        if (!failure) {
+            handle->owner = result->owner;
+            handle->value = producer::LiteralValue{
+                producer::LiteralValue::LeafOwner(std::make_shared<const producer::LeafRef>(
+                    producer::LeafRef{result->ref.family, result->ref.selector, std::move(path)}))};
+        }
+    }
+    if (failure)
+        return raise_error(state, std::move(*failure));
+    return 1;
+}
+
+int result_gc(lua_State* state) {
+    // The exchanged-out value is destroyed here (assignment could keep a
+    // string's buffer); a second call finds an empty handle.
+    std::exchange(*check_result(state, 1), ResultHandle{});
+    return 0;
 }
 
 int session_literal(lua_State* state) {
@@ -2246,9 +2704,17 @@ const luaL_Reg session_methods[] = {
     {"committed", session_committed},
     {"lookup", session_lookup},
     {"leaf", session_leaf},
+    {"result", session_result},
     {"literal", session_literal},
     {"store", session_store},
     {"statistics", session_statistics},
+    {"declare", session_declare},
+    {"demand", session_demand},
+    {"setSweep", session_set_sweep},
+    {"poll", session_poll},
+    {"finalize", session_finalize},
+    {"failBuild", session_fail_build},
+    {"failures", session_failures},
     {"sealScopes", session_seal_scopes},
     {"recordFirstPlay", session_record_first_play},
     {"offerSource", session_offer_source},
@@ -2390,6 +2856,21 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
     luaL_newmetatable(state, literal_handle_metatable);
     lua_pushcfunction(state, literal_gc);
     lua_setfield(state, -2, "__gc");
+    lua_pop(state, 1);
+
+    luaL_newmetatable(state, result_handle_metatable);
+    lua_pushcfunction(state, result_gc);
+    lua_setfield(state, -2, "__gc");
+    // Plain (unguarded) methods: `get` runs thousands of times per finalizer,
+    // and none of them holds an owning object across a raise.
+    lua_createtable(state, 0, 3);
+    lua_pushcfunction(state, result_get);
+    lua_setfield(state, -2, "get");
+    lua_pushcfunction(state, result_count);
+    lua_setfield(state, -2, "count");
+    lua_pushcfunction(state, result_leaf);
+    lua_setfield(state, -2, "leaf");
+    lua_setfield(state, -2, "__index");
     lua_pop(state, 1);
 
     luaL_newmetatable(state, import_permit_metatable);

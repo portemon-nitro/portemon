@@ -9,6 +9,21 @@
 
 namespace portemon::runtime::producer {
 
+// The value stored under `key`, null when absent. A table whose entries are
+// ordered by key (`ordered`) is searched by bisection; otherwise a miss on the
+// ordered probe falls back to a scan, since operation-built descriptors
+// embedded in a projection need not be ordered.
+[[nodiscard]] const LiteralValue* find_projection_entry(const LiteralValue::Table& table,
+                                                        const LiteralKey& key, bool ordered);
+// Whether every table of the tree is ordered by key, so lookups may bisect.
+[[nodiscard]] bool projection_is_ordered(const LiteralValue& value);
+
+// The value at `path` inside a projected result; fails with "path leaves the
+// result" or "path is absent from the result". The pointer stays valid as
+// long as `projected` does.
+[[nodiscard]] Result<const LiteralValue*> walk_projection_path(const LiteralValue& projected,
+                                                               const std::vector<LiteralKey>& path);
+
 // Replaces every leaf reference in a finalize record value with the value it
 // names inside the dependency's projected result, so the result encodes
 // exactly as if Lua had written the value inline. Each dependency is

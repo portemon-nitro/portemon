@@ -12,6 +12,7 @@
 #include "runtime/src/producer/host.hpp"
 #include "runtime/src/producer/input_value.hpp"
 #include "runtime/src/producer/job.hpp"
+#include "runtime/src/producer/leaf_resolve.hpp"
 #include "runtime/src/producer/map/cells.hpp"
 #include "runtime/src/producer/map/map_operation.hpp"
 #include "runtime/src/producer/map/scene.hpp"
@@ -424,6 +425,28 @@ void result_projection_tests() {
     auto bankless = producer::project_result(producer::OperationResult{messages});
     PORTEMON_CHECK(bankless);
     if (bankless) {
+        // A path names one value inside the projection; a miss says which way.
+        const auto key = [](const char* text) { return producer::LiteralKey{std::string(text)}; };
+        const auto first_id = producer::walk_projection_path(
+            bankless.value(), {key("entries"), producer::LiteralKey{std::int64_t{1}}, key("id")});
+        PORTEMON_CHECK(first_id && first_id.value()->value == producer::LiteralValue{7.0}.value);
+        PORTEMON_CHECK(producer::projection_is_ordered(bankless.value()));
+        // A descriptor embedded out of order is found by the scan fallback.
+        producer::LiteralValue::Table unordered;
+        unordered.entries.push_back({key("b"), producer::LiteralValue{2.0}});
+        unordered.entries.push_back({key("a"), producer::LiteralValue{1.0}});
+        PORTEMON_CHECK(producer::find_projection_entry(unordered, key("a"), false) != nullptr);
+        PORTEMON_CHECK(!producer::projection_is_ordered(
+            producer::LiteralValue{std::make_shared<producer::LiteralValue::Table>(unordered)}));
+        PORTEMON_CHECK(producer::find_projection_entry(unordered, key("z"), false) == nullptr);
+        const auto whole = producer::walk_projection_path(bankless.value(), {});
+        PORTEMON_CHECK(whole && whole.value() == &bankless.value());
+        const auto absent = producer::walk_projection_path(bankless.value(), {key("nope")});
+        PORTEMON_CHECK(!absent && absent.error().context == "path is absent from the result");
+        const auto leaves = producer::walk_projection_path(
+            bankless.value(),
+            {key("entries"), producer::LiteralKey{std::int64_t{1}}, key("id"), key("deeper")});
+        PORTEMON_CHECK(!leaves && leaves.error().context == "path leaves the result");
         const auto* entries = literal_field(bankless.value(), "entries");
         PORTEMON_CHECK(entries != nullptr);
         PORTEMON_CHECK(literal_field(bankless.value(), "bankSha1") == nullptr);

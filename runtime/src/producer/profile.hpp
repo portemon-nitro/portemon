@@ -3,6 +3,7 @@
 
 #include "runtime/src/producer/job.hpp"
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -63,6 +64,13 @@ class FamilyIndex final {
     [[nodiscard]] std::optional<std::size_t> find(std::string_view name) const {
         const auto found = positions_.find(name);
         return found == positions_.end() ? std::nullopt : std::optional(found->second);
+    }
+
+    // The position of a family that must exist.
+    [[nodiscard]] std::size_t position_of(std::string_view name) const {
+        const auto found = positions_.find(name);
+        assert(found != positions_.end());
+        return found->second;
     }
 
   private:

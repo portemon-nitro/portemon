@@ -559,7 +559,9 @@ function T.complete_and_partial_snapshots_rehydrate_without_a_source()
   local partial = partialProducer:select(partialProfile, nil, "interactive")
   awaitActive(partial)
   local bytesRoot = ref("fixture.bytes")
-  local bytesTicket = partial:request({ roots = { bytesRoot }, jobs = { job("fixture.bytes") } }, "required")
+  -- The record job is declared (a sealed scope root must be) but never demanded.
+  local bytesTicket =
+    partial:request({ roots = { bytesRoot }, jobs = { job("fixture.bytes"), job("fixture.record") } }, "required")
   awaitReady(partial, bytesTicket)
   if partial:status().scopes.sealed ~= true then
     partial:sealScopes({ milestones = {}, complete = roots })
@@ -760,6 +762,115 @@ function T.native_facade_delegates_without_a_resident_mirror()
     {},
     "a closed facade lists nothing"
   )
+  producer:shutdown()
+end
+
+local function awaitSettled(session, count)
+  local settled = {}
+  local deadline = love.timer.getTime() + 15
+  while #settled < count do
+    local polled = session:poll(0)
+    for _, root in ipairs(polled.settled or {}) do
+      settled[#settled + 1] = root
+    end
+    Assert.isTrue(love.timer.getTime() < deadline, "demanded roots must settle within the bounded test window")
+    love.timer.sleep(0.001)
+  end
+  return settled
+end
+
+function T.job_graph_verbs_declare_demand_poll_and_result_handle()
+  local runtime = runtimeModule()
+  local producer = runtime.newProducer()
+  local selected = producer:select(
+    profile(runtime, "d" .. string.rep("9", 64), "graph verbs", literal({ value = 9 }), {
+      versionId = "runtime-storage-graph-verbs",
+      bytesPath = "data/generated/runtime-storage/graph/bytes.bin",
+      recordPath = "data/generated/runtime-storage/graph/record.lua",
+    }),
+    nil,
+    "interactive"
+  )
+  awaitActive(selected)
+
+  local first = selected:poll(0)
+  Assert.equal(first.state, "active", "poll reports the session state")
+  Assert.equal(first.identity.versionId, "runtime-storage-graph-verbs", "the first poll carries the identity")
+  Assert.isTrue(selected:poll(0).identity == nil, "later polls omit the identity")
+  Assert.isFalse(first.graph, "no graph is known before a declare")
+  Assert.isFalse(first.sealed, "no scopes are sealed yet")
+  Assert.isFalse(first.sweep.settled, "an unsealed sweep is not settled")
+  Assert.isTrue(first.settled == nil and first.builds == nil, "empty lists are omitted")
+  Assert.equal(type(first.snapshot.state), "string", "poll embeds the snapshot status")
+  Assert.equal(type(first.source.state), "string", "poll embeds the source status")
+  Assert.isTrue(selected:result(ref("fixture.bytes")) == nil, "an uncommitted job has no result handle")
+
+  local bad = pcall(function()
+    selected:declare({ { family = "fixture.record", selector = {}, depends = { ref("fixture.bytes") } } })
+  end)
+  Assert.isFalse(bad, "a dependency must be declared first")
+  Assert.isFalse(
+    pcall(function()
+      selected:demand({ ref("fixture.bytes") }, "required")
+    end),
+    "a refused declare leaves nothing declared"
+  )
+  selected:declare({
+    { family = "fixture.bytes", selector = {}, depends = {} },
+    { family = "fixture.record", selector = {}, depends = { ref("fixture.bytes") } },
+  })
+  Assert.isFalse(
+    pcall(function()
+      selected:declare({ { family = "fixture.bytes", selector = {}, depends = {}, finalizer = true } })
+    end),
+    "finalizer is only for emit.bundle families"
+  )
+
+  selected:demand({ ref("fixture.record") }, "required")
+  selected:demand({ ref("fixture.record") }, "required")
+  local settled = awaitSettled(selected, 1)
+  Assert.equal(settled[1].family, "fixture.record", "a settled root names its family")
+  Assert.deepEqual(settled[1].selector, {}, "a settled root names its selector")
+  Assert.equal(settled[1].state, "ready", "the demanded closure built")
+  Assert.isTrue(selected:poll(0).settled == nil, "a settled root is reported once")
+  Assert.deepEqual(selected:failures(), {}, "nothing failed")
+
+  Assert.isTrue(selected:result(ref("fixture.bytes")) ~= nil, "a committed job has a result handle")
+  local handle = selected:result(ref("fixture.record"))
+  Assert.isTrue(handle ~= nil and handle:get({ "missing" }) == nil, "an absent path reads as nil")
+  Assert.equal(handle:count(), 0, "a result without a projection has no elements")
+  Assert.isFalse(
+    pcall(function()
+      handle:get({ {} })
+    end),
+    "path keys must be strings or integers"
+  )
+
+  Assert.isFalse(
+    pcall(function()
+      selected:poll(-1)
+    end),
+    "the build limit is not negative"
+  )
+  Assert.isFalse(
+    pcall(function()
+      selected:setSweep("sometimes")
+    end),
+    "sweep states are off, paused or on"
+  )
+  Assert.isFalse(
+    pcall(function()
+      selected:finalize(ref("fixture.undeclared"), { records = {}, references = {} })
+    end),
+    "only declared jobs take a payload"
+  )
+
+  selected:sealScopes({ milestones = {}, complete = { ref("fixture.bytes"), ref("fixture.record") } })
+  local sealed = selected:poll(0)
+  Assert.isTrue(sealed.graph and sealed.sealed, "sealing completes the graph")
+  selected:setSweep("on")
+  selected:setSweep("paused")
+  selected:setSweep("off")
   producer:shutdown()
 end
 

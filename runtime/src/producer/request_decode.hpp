@@ -20,7 +20,11 @@ decode_profile(const InputValue& value, const std::shared_ptr<storage::ByteAccou
 [[nodiscard]] Result<std::vector<JobRef>> decode_job_refs(const InputValue& value);
 // A leaf reference to the value at `path` (a sequence of string or integer
 // keys) inside the projected result of the job `ref` names.
+[[nodiscard]] Result<std::vector<LiteralKey>> decode_leaf_path(const InputValue& path);
 [[nodiscard]] Result<LeafRef> decode_leaf_ref(const InputValue& ref, const InputValue& path);
+// The `declare` array: {family, selector, depends} records, with an optional
+// boolean `finalizer`.
+[[nodiscard]] Result<std::vector<DeclaredJob>> decode_declared_jobs(const InputValue& value);
 [[nodiscard]] Result<Restore> decode_restore(const InputValue& value);
 [[nodiscard]] Result<BundleFinalize> decode_finalize(const InputValue& value);
 [[nodiscard]] Result<RequestPlan> decode_request_plan(const InputValue& value);
