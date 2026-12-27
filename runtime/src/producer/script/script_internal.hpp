@@ -106,6 +106,8 @@ struct DecodedScript final {
 struct LoweredScript final {
     std::string steps;
     std::vector<bool> emitted_unsupported;
+    // Asset needs that depend on a step's operands rather than its op name.
+    std::vector<std::string> step_asset_needs;
 };
 
 // One compiled script: aggregate result facts plus its lowered step text.

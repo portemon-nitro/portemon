@@ -62,6 +62,8 @@ Result<CompiledScript> finalize_compiled_script(const ScriptMemberOperation& ope
                                       need->asset_keys.end());
         cursor = name_end + 1U;
     }
+    result.asset_needs.insert(result.asset_needs.end(), lowered.step_asset_needs.begin(),
+                              lowered.step_asset_needs.end());
     std::sort(result.asset_needs.begin(), result.asset_needs.end());
     result.asset_needs.erase(std::unique(result.asset_needs.begin(), result.asset_needs.end()),
                              result.asset_needs.end());
@@ -220,13 +222,19 @@ compile_script_member(const SourceInventory& inventory, const ScriptMemberOperat
         {std::move(result), std::move(bundle.value())});
 }
 
+struct ResourceClosure final {
+    std::set<std::string> audio;
+    std::set<std::string> assets;
+    std::vector<std::string> targets;
+};
+
 struct SummaryAccumulation final {
     std::vector<JobRef> expected{{"source-plan", ""}};
     std::vector<LiteralValue> resources;
     std::vector<std::uint32_t> script_ids;
-    std::map<std::uint32_t, std::set<std::string>> audio_by_member;
-    std::map<std::uint32_t, std::set<std::string>> assets_by_member;
-    std::map<std::uint32_t, std::set<std::uint32_t>> targets_by_member;
+    // Direct facts and, after `close_summary_targets`, the transitive closure
+    // of every planned script, keyed by resource id.
+    std::map<std::string, ResourceClosure> by_resource;
     std::uint32_t reachable_instruction_count = 0;
     std::uint32_t unsupported_instruction_count = 0;
 };
@@ -295,9 +303,7 @@ collect_summary_member_facts(const SourceInventory* inventory,
     auto& expected = accumulation.expected;
     auto& resources = accumulation.resources;
     auto& script_ids = accumulation.script_ids;
-    auto& audio_by_member = accumulation.audio_by_member;
-    auto& assets_by_member = accumulation.assets_by_member;
-    auto& targets_by_member = accumulation.targets_by_member;
+    auto& by_resource = accumulation.by_resource;
     auto& reachable_instruction_count = accumulation.reachable_instruction_count;
     auto& unsupported_instruction_count = accumulation.unsupported_instruction_count;
     (void)expected;
@@ -316,16 +322,20 @@ collect_summary_member_facts(const SourceInventory* inventory,
             compiled->instruction_count < compiled->resources.size())
             return Result<std::monostate>::failure(
                 invalid("script-summary member facts do not match the source plan"));
-        audio_by_member[planned.member_id].insert(compiled->audio_sequences.begin(),
-                                                  compiled->audio_sequences.end());
-        assets_by_member[planned.member_id].insert(compiled->asset_needs.begin(),
-                                                   compiled->asset_needs.end());
-        for (const std::string& target : compiled->script_targets) {
-            const auto target_member = resource_members.find(target);
-            if (target_member == resource_members.end())
+        for (std::size_t slot = 0; slot < planned.resources.size(); ++slot) {
+            const ScriptMemberResourceFacts& facts = compiled->resource_facts[slot];
+            if (facts.resource_id != planned.resources[slot].resource_id)
                 return Result<std::monostate>::failure(
-                    invalid("script-summary member target is not source selected"));
-            targets_by_member[planned.member_id].insert(target_member->second);
+                    invalid("script-summary member facts do not match the source plan"));
+            for (const std::string& target : facts.script_targets) {
+                if (resource_members.find(target) == resource_members.end())
+                    return Result<std::monostate>::failure(
+                        invalid("script-summary member target is not source selected"));
+            }
+            ResourceClosure& closure = by_resource[facts.resource_id];
+            closure.audio.insert(facts.audio_sequences.begin(), facts.audio_sequences.end());
+            closure.assets.insert(facts.asset_needs.begin(), facts.asset_needs.end());
+            closure.targets = facts.script_targets;
         }
         const DependencyArtifact& member_artifact = *found->second;
         if (member_artifact.outputs.size() != 1U ||
@@ -349,41 +359,47 @@ collect_summary_member_facts(const SourceInventory* inventory,
     return Result<std::monostate>::success();
 }
 
-void close_summary_targets(const SourceInventory* inventory, SummaryAccumulation& accumulation) {
-    auto& audio_by_member = accumulation.audio_by_member;
-    auto& assets_by_member = accumulation.assets_by_member;
-    auto& targets_by_member = accumulation.targets_by_member;
+// Each script's audio and asset needs grow by those of the scripts it jumps
+// to until nothing changes, so cycles converge.
+void close_summary_targets(SummaryAccumulation& accumulation) {
+    auto& by_resource = accumulation.by_resource;
     bool closure_changed = true;
     while (closure_changed) {
         closure_changed = false;
-        for (const SourceScriptMember& planned : inventory->script_members) {
-            for (const std::uint32_t target : targets_by_member[planned.member_id]) {
-                for (const std::string& sequence : audio_by_member[target])
-                    closure_changed |= audio_by_member[planned.member_id].insert(sequence).second;
-                for (const std::string& asset : assets_by_member[target])
-                    closure_changed |= assets_by_member[planned.member_id].insert(asset).second;
+        for (auto& [resource_id, closure] : by_resource) {
+            for (const std::string& target : closure.targets) {
+                const ResourceClosure& reached = by_resource.at(target);
+                for (const std::string& sequence : reached.audio)
+                    closure_changed |= closure.audio.insert(sequence).second;
+                for (const std::string& asset : reached.assets)
+                    closure_changed |= closure.assets.insert(asset).second;
             }
         }
     }
 }
 
+// A member publishes the union of its scripts' closures.
 void build_summary_closures(const SourceInventory* inventory, SummaryAccumulation& accumulation,
                             std::vector<std::pair<std::string, LiteralValue>>& audio_closure,
                             std::vector<std::pair<std::string, LiteralValue>>& asset_closure,
                             std::vector<ScriptMemberAudio>& member_audio) {
-    auto& audio_by_member = accumulation.audio_by_member;
-    auto& assets_by_member = accumulation.assets_by_member;
     for (const SourceScriptMember& planned : inventory->script_members) {
-        const std::string member_key = std::to_string(planned.member_id);
+        std::set<std::string> member_audio_set;
+        std::set<std::string> member_asset_set;
+        for (const SourceScriptResource& resource : planned.resources) {
+            const ResourceClosure& closure = accumulation.by_resource.at(resource.resource_id);
+            member_audio_set.insert(closure.audio.begin(), closure.audio.end());
+            member_asset_set.insert(closure.assets.begin(), closure.assets.end());
+        }
         std::vector<LiteralValue> audio;
         std::vector<LiteralValue> assets;
-        for (const std::string& sequence : audio_by_member[planned.member_id])
+        for (const std::string& sequence : member_audio_set)
             audio.push_back(literal_string(sequence));
-        for (const std::string& asset : assets_by_member[planned.member_id])
+        for (const std::string& asset : member_asset_set)
             assets.push_back(literal_string(asset));
-        member_audio.push_back(ScriptMemberAudio{planned.member_id,
-                                                 {audio_by_member[planned.member_id].begin(),
-                                                  audio_by_member[planned.member_id].end()}});
+        const std::string member_key = std::to_string(planned.member_id);
+        member_audio.push_back(ScriptMemberAudio{
+            planned.member_id, {member_audio_set.begin(), member_audio_set.end()}});
         audio_closure.emplace_back(member_key, literal_array(std::move(audio)));
         asset_closure.emplace_back(member_key, literal_array(std::move(assets)));
     }
@@ -458,7 +474,7 @@ Result<PreparedArtifact> execute_script_summary(const ScriptSummaryOperation& sc
             collect_summary_member_facts(inventory, members, resource_members, accumulation);
         !facts)
         return Result<PreparedArtifact>::failure(facts.error());
-    close_summary_targets(inventory, accumulation);
+    close_summary_targets(accumulation);
     std::vector<std::pair<std::string, LiteralValue>> audio_closure;
     std::vector<std::pair<std::string, LiteralValue>> asset_closure;
     std::vector<ScriptMemberAudio> member_audio;

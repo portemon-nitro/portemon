@@ -1818,6 +1818,7 @@ class LoweringEngine final {
     std::size_t entry_index_;
     std::uint32_t source_offset_;
     std::string bundle_;
+    std::vector<std::string> step_asset_needs_;
 
     Result<std::string> variable_reference(std::uint32_t value);
     Result<std::string> actor_reference(std::uint32_t value);
@@ -5185,6 +5186,14 @@ LoweringEngine::lower_legend_cutscene_clear_bell_rise_from_bag(LoweringContext& 
         return Result<bool>::success(false);
 
     const std::string_view cutscene_op = legend_cutscene_operation(spec->name);
+    if (cutscene_op == "legend_cinematic") {
+        // Destination 1 is the Whirl Islands scene; every other destination is
+        // the Bell Tower scene.
+        const bool whirl_islands =
+            !instruction.operands.empty() && instruction.operands.front() == 1U;
+        step_asset_needs_.push_back(whirl_islands ? "field-effect:lugia_appearance"
+                                                  : "field-effect:ho_oh_appearance");
+    }
     bundle_ += std::string("        { op = \"") + std::string(cutscene_op) + "\"";
     if (!instruction.operands.empty())
         bundle_ += ", destination = " + std::to_string(instruction.operands.front());
@@ -5662,8 +5671,8 @@ Result<LoweredScript> LoweringEngine::lower_all() {
                        " }, opcodes = { [1] = " + std::to_string(instruction.opcode) + " } } },\n";
         }
     }
-    return Result<LoweredScript>::success(
-        LoweredScript{std::move(bundle_), std::move(emitted_unsupported_)});
+    return Result<LoweredScript>::success(LoweredScript{
+        std::move(bundle_), std::move(emitted_unsupported_), std::move(step_asset_needs_)});
 }
 
 } // namespace

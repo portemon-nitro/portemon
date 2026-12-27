@@ -1201,6 +1201,25 @@ void script_unsupported_opcode_tests() {
     }
 }
 
+void script_cinematic_asset_need_tests() {
+    // The legend cinematic needs the appearance scene of its destination:
+    // destination 1 is the Whirl Islands scene, anything else the Bell Tower.
+    const auto need_for = [](std::uint16_t destination) {
+        BodyBuilder body;
+        body.u16(773);
+        body.u16(destination);
+        body.u16(2);
+        auto run = script_member_run(body.bytes,
+                                     {script_command_record(2, "ScrCmd_End", {}),
+                                      script_command_record(773, "ScrCmd_Cinematic", {2})},
+                                     {});
+        PORTEMON_CHECK(run.ok);
+        return run.result.asset_needs;
+    };
+    PORTEMON_CHECK((need_for(0) == std::vector<std::string>{"field-effect:ho_oh_appearance"}));
+    PORTEMON_CHECK((need_for(1) == std::vector<std::string>{"field-effect:lugia_appearance"}));
+}
+
 void script_jump_compare_branch_tests() {
     // A jump to the branch half of a compare+branch pair keeps its
     // label.
@@ -1354,6 +1373,7 @@ void script_member_branch_order_restart_and_unsupported_tests() {
     script_branch_order_tests();
     script_restart_fallthrough_tests();
     script_unsupported_opcode_tests();
+    script_cinematic_asset_need_tests();
     script_jump_compare_branch_tests();
     script_variable_operand_tests();
     script_far_label_tests();
@@ -1516,6 +1536,86 @@ void script_schema_malformed_tests(const InputValue& member_outputs, const Numbe
     PORTEMON_CHECK(!malformed_member);
 }
 
+// The summary closes each script's audio and asset needs over the scripts it
+// jumps to; a member publishes the union of its own scripts' closures, never
+// the closure of every script of a member it merely shares with a target.
+void script_summary_closes_targets_per_script() {
+    constexpr std::string_view key = "0123456789abcdef0123456789abcdef01234567";
+    const std::string marker = "script-cache-v8:" + std::string(40, 'a') + ":" + std::string(key);
+    producer::SourceInventory inventory;
+    inventory.script_member_ids = {0U, 1U};
+    inventory.script_members = {
+        {0U, {{0U, "script.a"}, {1U, "script.b"}}},
+        {1U, {{0U, "script.c"}}},
+    };
+    inventory.script_generation_key = std::string(key);
+    inventory.script_marker = marker;
+    const auto member_artifact = [&](std::uint32_t member_id,
+                                     std::vector<producer::ScriptMemberResourceFacts> facts) {
+        producer::ScriptMemberResult member{member_id,
+                                            std::string(key),
+                                            std::string(key) +
+                                                ":member:" + std::to_string(member_id),
+                                            inventory.script_members[member_id].resources,
+                                            {},
+                                            std::move(facts),
+                                            {},
+                                            {},
+                                            {},
+                                            2U,
+                                            2U,
+                                            {}};
+        for (const auto& fact : member.resource_facts)
+            member.source_offsets.push_back(fact.source_offset);
+        const std::string path = "data/generated/script/generations/" + std::string(key) + "/" +
+                                 (member_id == 0U ? "0000" : "0001") + ".lua";
+        auto blob = storage::StoredBlob::pack(bytes("return {}\n"));
+        PORTEMON_CHECK(blob);
+        return producer::DependencyArtifact{
+            producer::JobRef{"script-member", "script-member:" + std::to_string(member_id)},
+            std::make_shared<const producer::OperationResult>(std::move(member)),
+            {{path, std::move(blob).value()}}};
+    };
+    const auto facts = [](std::uint32_t index, std::string id, std::vector<std::string> audio,
+                          std::vector<std::string> targets, std::vector<std::string> assets) {
+        return producer::ScriptMemberResourceFacts{index,
+                                                   std::move(id),
+                                                   index,
+                                                   1U,
+                                                   1U,
+                                                   std::move(audio),
+                                                   std::move(targets),
+                                                   std::move(assets),
+                                                   {},
+                                                   {}};
+    };
+    std::vector<producer::DependencyArtifact> dependencies;
+    dependencies.push_back({producer::JobRef{"source-plan", ""},
+                            std::make_shared<const producer::OperationResult>(inventory),
+                            {}});
+    dependencies.push_back(
+        member_artifact(0U, {facts(0U, "script.a", {"SEQ_A"}, {}, {"field-effect:a"}),
+                             facts(1U, "script.b", {"SEQ_B"}, {}, {})}));
+    dependencies.push_back(member_artifact(1U, {facts(0U, "script.c", {}, {"script.a"}, {})}));
+    producer::ScriptSummaryOperation operation{{"data/generated/script/active/index.lua"},
+                                               {"data/generated/script/active/coverage.md"}};
+    auto artifact = producer::execute_operation(
+        producer::Operation{operation}, producer::JobRef{"script-summary", ""},
+        {producer::JobRef{"source-plan", ""}, producer::JobRef{"script-member", "script-member:0"},
+         producer::JobRef{"script-member", "script-member:1"}},
+        {}, dependencies, nullptr, producer::OperationSelector{});
+    PORTEMON_CHECK(artifact);
+    if (!artifact)
+        return;
+    const auto* summary = std::get_if<producer::ScriptSummaryResult>(&artifact.value().result);
+    PORTEMON_CHECK(summary != nullptr && summary->member_audio.size() == 2U);
+    if (summary == nullptr || summary->member_audio.size() != 2U)
+        return;
+    PORTEMON_CHECK(
+        (summary->member_audio[0].sequences == std::vector<std::string>{"SEQ_A", "SEQ_B"}));
+    PORTEMON_CHECK((summary->member_audio[1].sequences == std::vector<std::string>{"SEQ_A"}));
+}
+
 void script_operation_schemas_are_strict_and_keep_cache_paths() {
     const auto number = [](std::uint32_t value) {
         return std::move(InputValue::number(static_cast<double>(value))).value();
@@ -1608,6 +1708,7 @@ void producer_operation_script_tests() {
     ending_blank_and_picture_script_decode_rejects();
     script_member_variant_movement_and_reachability_tests();
     script_member_branch_order_restart_and_unsupported_tests();
+    script_summary_closes_targets_per_script();
     script_operation_schemas_are_strict_and_keep_cache_paths();
 }
 
