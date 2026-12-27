@@ -88,15 +88,15 @@ resolve_dependency_owners(const storage::GenerationStore::State& state,
 // stalling every startup on a full-store decode that is then
 // thrown away.
 Result<std::monostate> check_restored_selectors(const storage::GenerationStore::State& state,
-                                                const std::vector<Family>& families) {
+                                                const std::vector<Family>& families,
+                                                const FamilyIndex& family_index) {
     for (const auto& [ref, fact] : state.facts) {
         static_cast<void>(fact);
-        const auto family =
-            std::find_if(families.begin(), families.end(),
-                         [&ref](const Family& item) { return item.name == ref.family; });
-        if (family == families.end())
+        const auto position = family_index.find(ref.family);
+        if (!position)
             return Result<std::monostate>::failure(
                 Error{ErrorCode::codec, "snapshot job family is absent from selected profile"});
+        const Family* family = &families[*position];
         auto selector_input = decode_selector(ref.selector);
         if (!selector_input)
             return Result<std::monostate>::failure(
@@ -241,12 +241,23 @@ Session::Session(std::shared_ptr<HostIo> host, Profile profile, GenerationIdenti
       accounting_(accounting != nullptr ? std::move(accounting)
                                         : std::make_shared<storage::ByteAccounting>()),
       executor_(std::move(executor)), mode_(mode), families_(std::move(profile.families)),
+      family_index_(families_),
       binding_(binding ? std::make_shared<const SourceBinding>(std::move(*binding)) : nullptr),
       restore_(std::move(restore)), epoch_{epoch}, identity_(std::move(identity)),
       producer_fingerprint_(std::make_shared<const std::string>(identity_.producer_id)),
       version_id_(std::make_shared<const std::string>(identity_.version_id)) {}
 
 Session::~Session() = default;
+
+const Family* Session::find_family(std::string_view name) const {
+    const auto position = family_index_.find(name);
+    return position ? &families_[*position] : nullptr;
+}
+
+Family* Session::find_family(std::string_view name) {
+    const auto position = family_index_.find(name);
+    return position ? &families_[*position] : nullptr;
+}
 
 void Session::fail_snapshot(Error error) noexcept {
     snapshot_.state = SnapshotState::failed;
@@ -331,7 +342,8 @@ namespace {
 // whole restore.
 HydrationOutcome decode_hydration(const ReadOwnedCompletion& read,
                                   const GenerationIdentity& identity,
-                                  const std::vector<Family>& families, const Restore& restore,
+                                  const std::vector<Family>& families,
+                                  const FamilyIndex& family_index, const Restore& restore,
                                   const std::shared_ptr<storage::ByteAccounting>& accounting) {
     HydrationOutcome outcome;
     if (!read.result) {
@@ -350,7 +362,7 @@ HydrationOutcome decode_hydration(const ReadOwnedCompletion& read,
     }
     auto& store = hydrated.value().store;
     const auto restored_state = store.state_owner();
-    auto selectors = check_restored_selectors(*restored_state, families);
+    auto selectors = check_restored_selectors(*restored_state, families, family_index);
     if (!selectors) {
         outcome.failure = selectors.error();
         return outcome;
@@ -399,8 +411,8 @@ void Session::process_read_owned(const ReadOwnedCompletion& completion) noexcept
             if (!hydration_token_ || completion.token != *hydration_token_)
                 return;
         }
-        HydrationOutcome outcome =
-            decode_hydration(completion, identity_, families_, restore_, accounting_);
+        HydrationOutcome outcome = decode_hydration(completion, identity_, families_, family_index_,
+                                                    restore_, accounting_);
         PreparedHydration prepared = prepare_hydration(outcome);
         rom::SourceOwner pending_source;
         {
@@ -729,10 +741,8 @@ Session::validate_request_definitions(const RequestPlan& plan,
                     Error{ErrorCode::invalid_input, "request dependency has no definition"});
         }
         const std::string family_name = definition.ref.family;
-        const auto family =
-            std::find_if(families_.begin(), families_.end(),
-                         [&family_name](const Family& value) { return value.name == family_name; });
-        if (family == families_.end())
+        const Family* family = find_family(family_name);
+        if (family == nullptr)
             return Result<std::monostate>::failure(
                 Error{ErrorCode::invalid_input, "request references an unknown family"});
         auto selector_input = decode_selector(definition.ref.selector);
@@ -820,10 +830,8 @@ void Session::build_scheduled_jobs(const std::map<JobRef, JobDefinition>& defini
                 scheduler_definition.depends.begin(), scheduler_definition.depends.end(),
                 [this](const JobRef& dependency) { return store_.lookup(dependency) != nullptr; }),
             scheduler_definition.depends.end());
-        const auto family =
-            std::find_if(families_.begin(), families_.end(),
-                         [&ref](const Family& value) { return value.name == ref.family; });
-        assert(family != families_.end());
+        const Family* family = find_family(ref.family);
+        assert(family != nullptr);
         scheduled_refs.push_back(ref);
         scheduled.push_back(ScheduledJob{std::move(scheduler_definition), urgency, family->size});
     }
@@ -1060,15 +1068,13 @@ void Session::schedule_jobs() {
             } else {
                 const JobRef ref = started->ref;
                 const auto definition = definitions_.find(ref);
-                const auto family =
-                    std::find_if(families_.begin(), families_.end(),
-                                 [&ref](const Family& item) { return item.name == ref.family; });
+                const Family* family = find_family(ref.family);
                 const auto fail_admitted = [this, ref, &admission_error](const Error& error) {
                     fail_job(ref, &error, ErrorCode::terminal, {});
                     terminal_error_ = error;
                     admission_error = error;
                 };
-                if (definition == definitions_.end() || family == families_.end()) {
+                if (definition == definitions_.end() || family == nullptr) {
                     fail_admitted(
                         Error{ErrorCode::terminal, "admitted job has no production definition"});
                 } else {
@@ -1213,10 +1219,8 @@ void Session::complete_job(JobRef job, Result<PreparedArtifact> result) {
                     }
                 }
             }
-            const auto family =
-                std::find_if(families_.begin(), families_.end(),
-                             [&](const Family& item) { return item.name == job.family; });
-            if (family != families_.end()) {
+            Family* family = find_family(job.family);
+            if (family != nullptr) {
                 if (auto* emit_bytes = std::get_if<EmitBytes>(&family->operation);
                     emit_bytes != nullptr)
                     emit_bytes->bytes.reset();
@@ -1411,11 +1415,8 @@ Result<LookupResult> Session::lookup(const JobRef& ref) const {
                 Error{ErrorCode::session_not_ready, "SESSION_NOT_READY"});
         if (retired_)
             return Result<LookupResult>::failure(Error{ErrorCode::closed, "session is retired"});
-        const auto family =
-            std::find_if(families_.begin(), families_.end(),
-                         [&ref](const Family& value) { return value.name == ref.family; });
-        if (family == families_.end() ||
-            !validate_selector(family->operation, selector_input.value()))
+        const Family* family = find_family(ref.family);
+        if (family == nullptr || !validate_selector(family->operation, selector_input.value()))
             return Result<LookupResult>::failure(
                 Error{ErrorCode::invalid_input, "lookup references an invalid job"});
         fact = store_.lookup_owner(ref);

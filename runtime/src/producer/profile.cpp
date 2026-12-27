@@ -14,6 +14,7 @@
 #include <set>
 #include <string_view>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -682,7 +683,7 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
     // profile header, family identity, and generation digest alone.
     if (auto header = validate_profile_header(profile); !header)
         return Result<GenerationIdentity>::failure(header.error());
-    std::vector<std::string_view> names;
+    std::unordered_set<std::string_view> names;
     names.reserve(profile.families.size());
     for (const Family& family : profile.families) {
         if (family.name.empty())
@@ -691,10 +692,9 @@ Result<GenerationIdentity> validate_profile(const Profile& profile) {
             family.size != JobSize::jumbo) {
             return invalid_profile("profile family size is invalid");
         }
-        if (std::find(names.begin(), names.end(), family.name) != names.end()) {
+        if (!names.insert(family.name).second) {
             return invalid_profile("profile family names must be unique");
         }
-        names.push_back(family.name);
     }
 
     codec::Sha256 producer_context("portemon-producer-id-v1");

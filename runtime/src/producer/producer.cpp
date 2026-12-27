@@ -1410,23 +1410,23 @@ Producer::select(Profile profile, std::optional<SourceBinding> binding, Mode mod
     if (std::adjacent_find(restore.omit.begin(), restore.omit.end()) != restore.omit.end())
         return Result<std::shared_ptr<Session>>::failure(
             Error{ErrorCode::invalid_input, "restore omission list repeats a job"});
-    for (const JobRef& ref : restore.omit) {
-        const auto family =
-            std::find_if(profile.families.begin(), profile.families.end(),
-                         [&ref](const Family& candidate) { return candidate.name == ref.family; });
-        // Omissions validate exactly like admission: canonical decode
-        // plus the operation's selector validation, so a scoped forced
-        // rebuild of a selector-bearing root and its own leaves works
-        // while malformed selectors stay rejected.
-        auto selector_input =
-            family != profile.families.end()
-                ? selector_input_value(ref)
-                : Result<InputValue>::failure(Error{
-                      ErrorCode::invalid_input, "restore omission references an unknown family"});
-        if (family == profile.families.end() || !selector_input ||
-            !validate_selector(family->operation, selector_input.value()))
-            return Result<std::shared_ptr<Session>>::failure(
-                Error{ErrorCode::invalid_input, "restore omission references an invalid job"});
+    if (!restore.omit.empty()) {
+        const FamilyIndex family_index(profile.families);
+        for (const JobRef& ref : restore.omit) {
+            const auto position = family_index.find(ref.family);
+            // Omissions validate exactly like admission: canonical decode
+            // plus the operation's selector validation, so a scoped forced
+            // rebuild of a selector-bearing root and its own leaves works
+            // while malformed selectors stay rejected.
+            auto selector_input = position ? selector_input_value(ref)
+                                           : Result<InputValue>::failure(Error{
+                                                 ErrorCode::invalid_input,
+                                                 "restore omission references an unknown family"});
+            if (!position || !selector_input ||
+                !validate_selector(profile.families[*position].operation, selector_input.value()))
+                return Result<std::shared_ptr<Session>>::failure(
+                    Error{ErrorCode::invalid_input, "restore omission references an invalid job"});
+        }
     }
     if (binding) {
         if (const auto* managed = std::get_if<ManagedArchiveBinding>(&*binding)) {

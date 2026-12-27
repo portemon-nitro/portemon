@@ -8,8 +8,12 @@
 #include "runtime/src/producer/selector.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <optional>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace portemon::runtime::producer {
 namespace {
@@ -165,6 +169,41 @@ Result<Family> decode_family(const InputValue* family,
                                           std::move(decoded_operation.digest)});
 }
 
+// Families decode independently (operation decoding plus the operation
+// input digest dominate select), so a few short-lived threads claim them in
+// order; the reported failure is the first family's in profile order.
+Result<std::vector<Family>>
+decode_families(const std::vector<const InputValue*>& values,
+                const std::shared_ptr<storage::ByteAccounting>& accounting) {
+    constexpr std::size_t maximum_threads = 4;
+    constexpr std::size_t families_per_thread = 64;
+    std::vector<std::optional<Result<Family>>> decoded(values.size());
+    std::atomic<std::size_t> next{0};
+    const auto work = [&] {
+        for (std::size_t index = next.fetch_add(1); index < values.size();
+             index = next.fetch_add(1))
+            decoded[index].emplace(decode_family(values[index], accounting));
+    };
+    const std::size_t threads = std::min<std::size_t>(
+        {maximum_threads, std::max<std::size_t>(1, std::thread::hardware_concurrency()),
+         values.size() / families_per_thread + 1});
+    {
+        std::vector<std::jthread> helpers;
+        helpers.reserve(threads - 1);
+        for (std::size_t index = 1; index < threads; ++index)
+            helpers.emplace_back(work);
+        work();
+    }
+    std::vector<Family> families;
+    families.reserve(values.size());
+    for (auto& item : decoded) {
+        if (!*item)
+            return Result<std::vector<Family>>::failure(item->error());
+        families.push_back(std::move(*item).value());
+    }
+    return Result<std::vector<Family>>::success(std::move(families));
+}
+
 } // namespace
 
 Result<Profile> decode_profile(const InputValue& value,
@@ -201,19 +240,14 @@ Result<Profile> decode_profile(const InputValue& value,
     auto family_values = request_sequence(*families, "profile families");
     if (!family_values)
         return Result<Profile>::failure(family_values.error());
-    std::vector<Family> decoded_families;
-    decoded_families.reserve(family_values.value().size());
-    for (const InputValue* family : family_values.value()) {
-        auto decoded = decode_family(family, accounting);
-        if (!decoded)
-            return Result<Profile>::failure(decoded.error());
-        decoded_families.push_back(std::move(decoded).value());
-    }
+    auto decoded_families = decode_families(family_values.value(), accounting);
+    if (!decoded_families)
+        return Result<Profile>::failure(decoded_families.error());
     return Result<Profile>::success(Profile{
         std::move(version).value(), std::move(rom_sha1).value(), std::move(lua_digest).value(),
         AssetContract{revision.value(), script_api.value(), std::move(source_digest).value(),
                       std::move(literal).value()},
-        std::move(decoded_families)});
+        std::move(decoded_families).value()});
 }
 
 Result<JobRef> decode_job_ref(const InputValue& value) {

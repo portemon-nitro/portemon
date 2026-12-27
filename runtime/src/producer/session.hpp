@@ -338,6 +338,8 @@ class Session final : public std::enable_shared_from_this<Session> {
     [[nodiscard]] Observation
     initial_request_observation(const RequestPlan& plan,
                                 const std::map<JobRef, JobDefinition>& definitions) const;
+    [[nodiscard]] const Family* find_family(std::string_view name) const;
+    [[nodiscard]] Family* find_family(std::string_view name);
     void submit_remove_stage(const std::string& stage_path) noexcept;
     void submit_snapshot_cut(storage::SnapshotCut cut,
                              const std::shared_ptr<const ScopePlan>& scopes,
@@ -349,6 +351,7 @@ class Session final : public std::enable_shared_from_this<Session> {
     Mode mode_ = Mode::interactive;
     bool loading_ = false;
     std::vector<Family> families_;
+    FamilyIndex family_index_;
     std::shared_ptr<const SourceBinding> binding_;
     Restore restore_;
     SessionEpoch epoch_{0};

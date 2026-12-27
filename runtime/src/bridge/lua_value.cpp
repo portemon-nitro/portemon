@@ -17,6 +17,7 @@ extern "C" {
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -35,11 +36,14 @@ constexpr std::size_t maximum_table_depth = 64;
 // the ceiling remains a sanity bound against runaway conversion.
 constexpr std::size_t maximum_table_entries = 8'000'000;
 
+// An open table: its entries are the tails of the context's shared key and
+// value stacks starting at the recorded bases, so a table costs exactly one
+// exact-size allocation per vector when it closes.
 struct TableFrame final {
     int stack_index;
     const void* identity;
-    std::vector<producer::InputKey> keys;
-    std::vector<producer::InputValue> values;
+    std::size_t key_base;
+    std::size_t value_base;
 };
 
 struct LiteralFrame final {
@@ -53,13 +57,13 @@ struct LiteralFrame final {
 struct ReaderContext final {
     ReaderContext() {
         frames.reserve(maximum_table_depth);
-        active.reserve(maximum_table_depth);
         literal_frames.reserve(maximum_table_depth);
         literal_active.reserve(maximum_table_depth);
     }
 
     std::vector<TableFrame> frames;
-    std::unordered_set<const void*> active;
+    std::vector<producer::InputKey> key_stack;
+    std::vector<producer::InputValue> value_stack;
     std::optional<producer::InputValue> root;
     Error error{ErrorCode::invalid_input, "unsupported Lua value"};
     std::size_t entries = 0;
@@ -304,6 +308,14 @@ void read_literal_tree(lua_State* state, int index, ReaderContext& context) {
     lua_settop(state, base_top);
 }
 
+// The key being read in the open frame at `depth`: the last key below the
+// next frame's base, or the top of the stack for the innermost frame.
+const producer::InputKey& current_key(const ReaderContext& context, std::size_t depth) {
+    return depth + 1 < context.frames.size()
+               ? context.key_stack[context.frames[depth + 1].key_base - 1]
+               : context.key_stack.back();
+}
+
 // True while the reader sits on jobs[*].finalize.records[*].value of a
 // request plan: the frames are plan, jobs, job, finalize, records, record
 // and the current key of each names the way down.
@@ -311,11 +323,11 @@ bool at_finalize_value(const ReaderContext& context) {
     if (!context.request_mode || context.frames.size() != 6)
         return false;
     const auto named = [&context](std::size_t depth, std::string_view name) {
-        const auto* key = std::get_if<std::string>(&context.frames[depth].keys.back());
+        const auto* key = std::get_if<std::string>(&current_key(context, depth));
         return key != nullptr && *key == name;
     };
     const auto indexed = [&context](std::size_t depth) {
-        return std::holds_alternative<std::int64_t>(context.frames[depth].keys.back());
+        return std::holds_alternative<std::int64_t>(current_key(context, depth));
     };
     return named(0, "jobs") && indexed(1) && named(2, "finalize") && named(3, "records") &&
            indexed(4) && named(5, "value");
@@ -327,8 +339,7 @@ bool push_finalize_value(lua_State* state, int index, ReaderContext& context) {
     read_literal_tree(state, index, context);
     if (context.failed || !context.literal_root)
         return false;
-    context.frames.back().values.push_back(
-        producer::InputValue::literal(std::move(*context.literal_root)));
+    context.value_stack.push_back(producer::InputValue::literal(std::move(*context.literal_root)));
     context.literal_root.reset();
     return true;
 }
@@ -336,7 +347,7 @@ bool push_finalize_value(lua_State* state, int index, ReaderContext& context) {
 bool push_value(lua_State* state, int index, ReaderContext& context) {
     switch (lua_type(state, index)) {
     case LUA_TBOOLEAN:
-        context.frames.back().values.push_back(
+        context.value_stack.push_back(
             producer::InputValue::boolean(lua_toboolean(state, index) != 0));
         return true;
     case LUA_TNUMBER: {
@@ -345,14 +356,13 @@ bool push_value(lua_State* state, int index, ReaderContext& context) {
             fail(context, "Lua number must be finite");
             return false;
         }
-        context.frames.back().values.push_back(std::move(number).value());
+        context.value_stack.push_back(std::move(number).value());
         return true;
     }
     case LUA_TSTRING: {
         std::size_t length = 0;
         const char* text = lua_tolstring(state, index, &length);
-        context.frames.back().values.push_back(
-            producer::InputValue::string(std::string(text, length)));
+        context.value_stack.push_back(producer::InputValue::string(std::string(text, length)));
         return true;
     }
     case LUA_TTABLE: {
@@ -368,13 +378,16 @@ bool push_value(lua_State* state, int index, ReaderContext& context) {
             return false;
         }
         const void* identity = lua_topointer(state, index);
-        if (!context.active.insert(identity).second) {
-            fail(context, "cyclic Lua tables are unsupported");
-            return false;
+        for (const TableFrame& open : context.frames) {
+            if (open.identity == identity) {
+                fail(context, "cyclic Lua tables are unsupported");
+                return false;
+            }
         }
         lua_pushvalue(state, index);
         const int table_index = lua_gettop(state);
-        context.frames.push_back(TableFrame{table_index, identity, {}, {}});
+        context.frames.push_back(TableFrame{table_index, identity, context.key_stack.size(),
+                                            context.value_stack.size()});
         lua_pushnil(state);
         return true;
     }
@@ -393,7 +406,7 @@ bool push_value(lua_State* state, int index, ReaderContext& context) {
                 fail(context, "runtime Data has no immutable byte owner");
                 return false;
             }
-            context.frames.back().values.push_back(std::move(bytes).value());
+            context.value_stack.push_back(std::move(bytes).value());
             return true;
         }
         {
@@ -421,7 +434,7 @@ bool push_value(lua_State* state, int index, ReaderContext& context) {
                 fail(context, bytes.error().context.c_str());
                 return false;
             }
-            context.frames.back().values.push_back(std::move(bytes).value());
+            context.value_stack.push_back(std::move(bytes).value());
             return true;
         }
     default:
@@ -437,7 +450,7 @@ int read_entry(lua_State* state, void* opaque) {
             return 0;
         }
     } else {
-        context.frames.push_back(TableFrame{0, nullptr, {}, {}});
+        context.frames.push_back(TableFrame{0, nullptr, 0, 0});
         if (!push_value(state, 2, context)) {
             return 0;
         }
@@ -446,7 +459,8 @@ int read_entry(lua_State* state, void* opaque) {
     while (!context.frames.empty() && !context.failed) {
         TableFrame& frame = context.frames.back();
         if (frame.stack_index == 0) {
-            context.root.emplace(std::move(frame.values.front()));
+            context.root.emplace(std::move(context.value_stack.front()));
+            context.value_stack.clear();
             context.frames.pop_back();
             break;
         }
@@ -461,7 +475,7 @@ int read_entry(lua_State* state, void* opaque) {
                 fail(context, "Lua table keys must be strings or exact integers");
                 return 0;
             }
-            frame.keys.push_back(std::move(key));
+            context.key_stack.push_back(std::move(key));
             if (!push_value(state, -1, context)) {
                 return 0;
             }
@@ -473,39 +487,48 @@ int read_entry(lua_State* state, void* opaque) {
         }
 
         const int table_index = frame.stack_index;
-        const void* identity = frame.identity;
         // Canonical entry order (integer keys ascending, then string keys
         // lexicographically) makes admission deterministic regardless of
         // the host Lua table iteration order, matching the literal
         // encoding order.
-        {
-            std::vector<std::size_t> order(frame.keys.size());
-            for (std::size_t index = 0; index < order.size(); ++index)
+        const auto key_less = [](const producer::InputKey& a, const producer::InputKey& b) {
+            const bool a_text = std::holds_alternative<std::string>(a);
+            const bool b_text = std::holds_alternative<std::string>(b);
+            if (a_text != b_text)
+                return b_text;
+            if (a_text)
+                return std::get<std::string>(a) < std::get<std::string>(b);
+            return std::get<std::int64_t>(a) < std::get<std::int64_t>(b);
+        };
+        const auto key_first =
+            context.key_stack.begin() + static_cast<std::ptrdiff_t>(frame.key_base);
+        const auto value_first =
+            context.value_stack.begin() + static_cast<std::ptrdiff_t>(frame.value_base);
+        std::vector<producer::InputKey> keys;
+        std::vector<producer::InputValue> values;
+        const auto count = static_cast<std::size_t>(context.key_stack.end() - key_first);
+        keys.reserve(count);
+        values.reserve(count);
+        if (std::is_sorted(key_first, context.key_stack.end(), key_less)) {
+            std::move(key_first, context.key_stack.end(), std::back_inserter(keys));
+            std::move(value_first, context.value_stack.end(), std::back_inserter(values));
+        } else {
+            std::vector<std::size_t> order(count);
+            for (std::size_t index = 0; index < count; ++index)
                 order[index] = index;
-            std::sort(order.begin(), order.end(), [&frame](std::size_t left, std::size_t right) {
-                const producer::InputKey& a = frame.keys[left];
-                const producer::InputKey& b = frame.keys[right];
-                const bool a_text = std::holds_alternative<std::string>(a);
-                const bool b_text = std::holds_alternative<std::string>(b);
-                if (a_text != b_text)
-                    return b_text;
-                if (a_text)
-                    return std::get<std::string>(a) < std::get<std::string>(b);
-                return std::get<std::int64_t>(a) < std::get<std::int64_t>(b);
-            });
-            std::vector<producer::InputKey> keys;
-            std::vector<producer::InputValue> values;
-            keys.reserve(order.size());
-            values.reserve(order.size());
+            std::sort(order.begin(), order.end(),
+                      [key_first, &key_less](std::size_t left, std::size_t right) {
+                          return key_less(key_first[static_cast<std::ptrdiff_t>(left)],
+                                          key_first[static_cast<std::ptrdiff_t>(right)]);
+                      });
             for (const std::size_t index : order) {
-                keys.push_back(std::move(frame.keys[index]));
-                values.push_back(std::move(frame.values[index]));
+                keys.push_back(std::move(key_first[static_cast<std::ptrdiff_t>(index)]));
+                values.push_back(std::move(value_first[static_cast<std::ptrdiff_t>(index)]));
             }
-            frame.keys = std::move(keys);
-            frame.values = std::move(values);
         }
-        auto table = producer::InputValue::table(std::move(frame.keys), std::move(frame.values));
-        context.active.erase(identity);
+        context.key_stack.erase(key_first, context.key_stack.end());
+        context.value_stack.erase(value_first, context.value_stack.end());
+        auto table = producer::InputValue::table(std::move(keys), std::move(values));
         context.frames.pop_back();
         lua_settop(state, table_index - 1);
         if (!table) {
@@ -516,7 +539,7 @@ int read_entry(lua_State* state, void* opaque) {
             context.root.emplace(std::move(table).value());
             break;
         }
-        context.frames.back().values.push_back(std::move(table).value());
+        context.value_stack.push_back(std::move(table).value());
         lua_pop(state, 1);
     }
     return 0;

@@ -1307,65 +1307,130 @@ bool valid_raster_layers(const std::vector<RasterLayer>& layers) noexcept {
 
 namespace {
 
-void hash_input_value_at(codec::Sha256& context, const InputValue& value, std::uint32_t depth) {
-    context.update_u64(static_cast<std::uint64_t>(value.is_boolean()  ? 0U
-                                                  : value.is_number() ? 1U
-                                                  : value.is_string() ? 2U
-                                                  : value.is_table()  ? 3U
-                                                                      : 4U));
-    if (depth > 64U) {
-        context.update_u64(0x1FU);
-        return;
+// Canonical tree encoding fed to the digest: one tag byte per value, varint
+// lengths, little-endian numbers, table entries in canonical key order
+// (integer keys ascending, then string keys lexicographically). Scalars are
+// staged in a local buffer so the digest sees few large updates.
+class InputDigestWriter final {
+  public:
+    explicit InputDigestWriter(codec::Sha256& context) : context_(context) {}
+    ~InputDigestWriter() { flush(); }
+    InputDigestWriter(const InputDigestWriter&) = delete;
+    InputDigestWriter& operator=(const InputDigestWriter&) = delete;
+    InputDigestWriter(InputDigestWriter&&) = delete;
+    InputDigestWriter& operator=(InputDigestWriter&&) = delete;
+
+    void value(const InputValue& value, std::uint32_t depth) {
+        if (depth > 64U) {
+            tag(0x1FU);
+            return;
+        }
+        if (value.is_boolean()) {
+            tag(value.as_boolean() ? 1U : 0U);
+        } else if (value.is_number()) {
+            tag(2U);
+            const double number = value.as_number() == 0.0 ? 0.0 : value.as_number();
+            fixed64(std::bit_cast<std::uint64_t>(number));
+        } else if (value.is_string()) {
+            tag(3U);
+            text(value.as_string());
+        } else if (value.is_bytes()) {
+            tag(4U);
+            const auto bytes = value.as_bytes()->bytes();
+            varint(bytes.size());
+            flush();
+            context_.update_bytes(bytes);
+        } else {
+            table(value.as_table(), depth);
+        }
     }
-    if (value.is_boolean()) {
-        context.update_u64(value.as_boolean() ? 1U : 0U);
-    } else if (value.is_number()) {
-        const double number = value.as_number() == 0.0 ? 0.0 : value.as_number();
-        context.update_u64(std::bit_cast<std::uint64_t>(number));
-    } else if (value.is_string()) {
-        context.update_string(value.as_string());
-    } else if (value.is_bytes()) {
-        context.update_bytes(value.as_bytes()->bytes());
-    } else {
-        const auto& table = value.as_table();
-        context.update_u64(table.keys.size());
+
+  private:
+    static constexpr std::size_t flush_threshold = 1U << 16U;
+
+    void tag(std::uint8_t byte) { buffer_.push_back(static_cast<char>(byte)); }
+
+    void varint(std::uint64_t number) {
+        while (number >= 0x80U) {
+            buffer_.push_back(static_cast<char>((number & 0x7FU) | 0x80U));
+            number >>= 7U;
+        }
+        buffer_.push_back(static_cast<char>(number));
+    }
+
+    void fixed64(std::uint64_t number) {
+        for (unsigned int shift = 0; shift < 64U; shift += 8U)
+            buffer_.push_back(static_cast<char>((number >> shift) & 0xFFU));
+    }
+
+    void text(std::string_view value) {
+        varint(value.size());
+        buffer_.append(value);
+        if (buffer_.size() >= flush_threshold)
+            flush();
+    }
+
+    void flush() {
+        if (buffer_.empty())
+            return;
+        context_.update_bytes(std::as_bytes(std::span(buffer_)));
+        buffer_.clear();
+    }
+
+    static bool key_less(const InputKey& left, const InputKey& right) {
+        const auto* left_string = std::get_if<std::string>(&left);
+        const auto* right_string = std::get_if<std::string>(&right);
+        if (left_string != nullptr && right_string != nullptr)
+            return *left_string < *right_string;
+        if (left_string == nullptr && right_string == nullptr)
+            return std::get<std::int64_t>(left) < std::get<std::int64_t>(right);
+        return left_string == nullptr;
+    }
+
+    void entry(const InputKey& key, const InputValue& value, std::uint32_t depth) {
+        if (const auto* name = std::get_if<std::string>(&key)) {
+            tag(6U);
+            text(*name);
+        } else {
+            tag(5U);
+            fixed64(static_cast<std::uint64_t>(std::get<std::int64_t>(key)));
+        }
+        this->value(value, depth + 1U);
+    }
+
+    void table(const InputValue::Table& table, std::uint32_t depth) {
+        tag(7U);
+        varint(table.keys.size());
+        const bool ordered = std::is_sorted(table.keys.begin(), table.keys.end(), key_less);
+        if (ordered) {
+            for (std::size_t index = 0; index < table.keys.size(); ++index)
+                entry(table.keys[index], table.values[index], depth);
+            return;
+        }
         std::vector<std::size_t> order(table.keys.size());
         for (std::size_t index = 0; index < order.size(); ++index)
             order[index] = index;
         std::sort(order.begin(), order.end(), [&table](std::size_t left, std::size_t right) {
-            const auto& left_key = table.keys[left];
-            const auto& right_key = table.keys[right];
-            const auto* left_string = std::get_if<std::string>(&left_key);
-            const auto* right_string = std::get_if<std::string>(&right_key);
-            if (left_string != nullptr && right_string != nullptr)
-                return *left_string < *right_string;
-            if (left_string == nullptr && right_string == nullptr)
-                return std::get<std::int64_t>(left_key) < std::get<std::int64_t>(right_key);
-            return left_string == nullptr;
+            return key_less(table.keys[left], table.keys[right]);
         });
-        for (const std::size_t index : order) {
-            const auto& key = table.keys[index];
-            if (const auto* text = std::get_if<std::string>(&key)) {
-                context.update_u64(2U);
-                context.update_string(*text);
-            } else {
-                context.update_u64(1U);
-                context.update_u64(static_cast<std::uint64_t>(std::get<std::int64_t>(key)));
-            }
-            hash_input_value_at(context, table.values[index], depth + 1U);
-        }
+        for (const std::size_t index : order)
+            entry(table.keys[index], table.values[index], depth);
     }
-}
+
+    codec::Sha256& context_;
+    std::string buffer_;
+};
 
 } // namespace
 
 void hash_input_value(codec::Sha256& context, const InputValue& value) {
-    hash_input_value_at(context, value, 0U);
+    InputDigestWriter writer(context);
+    writer.value(value, 0U);
 }
 
 std::string operation_input_digest(std::string_view name, const InputValue& sources,
                                    const InputValue& parameters, const InputValue& outputs) {
-    codec::Sha256 context("portemon-operation-input-v1");
+    codec::Sha256 context("portemon-operation-input-v2");
     context.update_string(name);
     hash_input_value(context, sources);
     hash_input_value(context, parameters);

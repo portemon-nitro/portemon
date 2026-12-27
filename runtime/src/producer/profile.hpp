@@ -3,8 +3,13 @@
 
 #include "runtime/src/producer/job.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -43,6 +48,31 @@ struct Family final {
     // directly constructed operations, which profile validation hashes
     // from the identity-bearing fields they carry.
     std::string operation_digest;
+};
+
+// Position of each family by name in the vector it was built from.
+class FamilyIndex final {
+  public:
+    FamilyIndex() = default;
+    explicit FamilyIndex(const std::vector<Family>& families) {
+        positions_.reserve(families.size());
+        for (std::size_t index = 0; index < families.size(); ++index)
+            positions_.emplace(families[index].name, index);
+    }
+
+    [[nodiscard]] std::optional<std::size_t> find(std::string_view name) const {
+        const auto found = positions_.find(name);
+        return found == positions_.end() ? std::nullopt : std::optional(found->second);
+    }
+
+  private:
+    struct NameHash final {
+        using is_transparent = void;
+        [[nodiscard]] std::size_t operator()(std::string_view name) const noexcept {
+            return std::hash<std::string_view>{}(name);
+        }
+    };
+    std::unordered_map<std::string, std::size_t, NameHash, std::equal_to<>> positions_;
 };
 
 struct Profile final {

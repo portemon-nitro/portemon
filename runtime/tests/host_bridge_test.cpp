@@ -5,6 +5,7 @@
 #include "runtime/src/bridge/runtime_data.hpp"
 #include "runtime/src/producer/host.hpp"
 #include "runtime/src/producer/operation_support.hpp"
+#include "runtime/src/producer/request_decode.hpp"
 #include "runtime/src/storage/buffer.hpp"
 #include "runtime/tests/test_support.hpp"
 
@@ -34,6 +35,7 @@ int luaopen_portemon_runtime(lua_State* state);
 #include <mutex>
 #include <new>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -99,6 +101,45 @@ void lua_value_tests() {
         }
         PORTEMON_CHECK(found_empty);
         PORTEMON_CHECK(found_bytes);
+    }
+    lua_settop(state, 0);
+
+    // Entries read in canonical order (integer keys ascending, then string
+    // keys lexicographically) at every depth, with values staying paired to
+    // their keys across nested tables opened between siblings.
+    PORTEMON_CHECK(
+        load_result(state, "return {z=1, a={y=2, b={3,2,1}, [5]=true}, [3]='x', [1]=false, m={}}"));
+    auto ordered = bridge::LuaReader::read(state, -1);
+    PORTEMON_CHECK(ordered);
+    if (ordered) {
+        const auto& root = ordered.value().as_table();
+        PORTEMON_CHECK(root.keys.size() == 5);
+        if (root.keys.size() == 5) {
+            PORTEMON_CHECK(std::get<std::int64_t>(root.keys[0]) == 1);
+            PORTEMON_CHECK(!root.values[0].as_boolean());
+            PORTEMON_CHECK(std::get<std::int64_t>(root.keys[1]) == 3);
+            PORTEMON_CHECK(root.values[1].as_string() == "x");
+            PORTEMON_CHECK(std::get<std::string>(root.keys[2]) == "a");
+            PORTEMON_CHECK(std::get<std::string>(root.keys[3]) == "m");
+            PORTEMON_CHECK(root.values[3].as_table().keys.empty());
+            PORTEMON_CHECK(std::get<std::string>(root.keys[4]) == "z");
+            PORTEMON_CHECK(root.values[4].as_number() == 1.0);
+            const auto& nested = root.values[2].as_table();
+            PORTEMON_CHECK(nested.keys.size() == 3);
+            if (nested.keys.size() == 3) {
+                PORTEMON_CHECK(std::get<std::int64_t>(nested.keys[0]) == 5);
+                PORTEMON_CHECK(nested.values[0].as_boolean());
+                PORTEMON_CHECK(std::get<std::string>(nested.keys[1]) == "b");
+                PORTEMON_CHECK(std::get<std::string>(nested.keys[2]) == "y");
+                PORTEMON_CHECK(nested.values[2].as_number() == 2.0);
+                const auto& sequence = nested.values[1].as_table();
+                PORTEMON_CHECK(sequence.values.size() == 3);
+                if (sequence.values.size() == 3) {
+                    PORTEMON_CHECK(sequence.values[0].as_number() == 3.0);
+                    PORTEMON_CHECK(sequence.values[2].as_number() == 1.0);
+                }
+            }
+        }
     }
     lua_settop(state, 0);
 
@@ -376,6 +417,90 @@ void producer_bridge_tests() {
         local second = pcall(function() RULES.ticket:__gc(RULES.ticket) end)
         return first and second
     )lua"));
+    lua_close(state);
+}
+
+// Profile decoding runs families on a few threads: the digest of a family
+// depends only on its content, and the reported failure is the first bad
+// family in profile order.
+void profile_decode_tests() {
+    lua_State* state = luaL_newstate();
+    PORTEMON_CHECK(state != nullptr);
+    if (state == nullptr)
+        return;
+    luaL_openlibs(state);
+    PORTEMON_CHECK(load_result(state, R"lua(
+        local function family(name, text, path, operation)
+            return {
+                name = name, operation = operation or "emit.bytes", size = "normal",
+                sources = {bytes = text}, parameters = {},
+                outputs = {file = {path = path, kind = "file"}},
+            }
+        end
+        local function profile(families)
+            return {
+                versionId = "decode", romSha1 = string.rep("a", 40), luaDigest = "d",
+                assetContract = {revision = 1, scriptApi = 1, sourceDigest = "s", definitions = {}},
+                families = families,
+            }
+        end
+        local many = {}
+        for index = 1, 300 do
+            many[index] = family("f" .. index, "text" .. index, "data/generated/f" .. index .. ".bin")
+        end
+        local bad = {}
+        for index = 1, 300 do
+            bad[index] = family("f" .. index, "text", "data/generated/f" .. index .. ".bin",
+                (index == 120 and "first.bad") or (index == 260 and "second.bad") or nil)
+        end
+        return {
+            many = profile(many),
+            bad = profile(bad),
+            same_a = profile({family("one", "alpha", "data/generated/x.bin")}),
+            same_b = profile({family("one", "alpha", "data/generated/x.bin")}),
+            other_text = profile({family("one", "beta", "data/generated/x.bin")}),
+            other_path = profile({family("one", "alpha", "data/generated/y.bin")}),
+        }
+    )lua"));
+    const auto decode = [&state](const char* name) {
+        lua_getfield(state, -1, name);
+        auto value = bridge::LuaReader::read(state, -1);
+        lua_pop(state, 1);
+        PORTEMON_CHECK(value);
+        return value ? producer::decode_profile(value.value(),
+                                                std::make_shared<storage::ByteAccounting>())
+                     : Result<producer::Profile>::failure(
+                           Error{ErrorCode::invalid_input, "profile read failed"});
+    };
+    auto many = decode("many");
+    PORTEMON_CHECK(many);
+    if (many) {
+        const auto& families = many.value().families;
+        PORTEMON_CHECK(families.size() == 300);
+        std::set<std::string> digests;
+        for (std::size_t index = 0; index < families.size(); ++index) {
+            PORTEMON_CHECK(families[index].name == "f" + std::to_string(index + 1));
+            PORTEMON_CHECK(!families[index].operation_digest.empty());
+            digests.insert(families[index].operation_digest);
+        }
+        PORTEMON_CHECK(digests.size() == families.size());
+    }
+    const auto bad = decode("bad");
+    PORTEMON_CHECK(!bad);
+    if (!bad)
+        PORTEMON_CHECK(bad.error().context.starts_with("first.bad: "));
+    const auto digest_of = [&decode](const char* name) {
+        auto profile = decode(name);
+        PORTEMON_CHECK(profile && profile.value().families.size() == 1);
+        return profile && profile.value().families.size() == 1
+                   ? profile.value().families[0].operation_digest
+                   : std::string();
+    };
+    const std::string digest = digest_of("same_a");
+    PORTEMON_CHECK(!digest.empty());
+    PORTEMON_CHECK(digest == digest_of("same_b"));
+    PORTEMON_CHECK(digest != digest_of("other_text"));
+    PORTEMON_CHECK(digest != digest_of("other_path"));
     lua_close(state);
 }
 
@@ -840,6 +965,7 @@ void host_bridge_tests() {
     lua_value_tests();
     producer_bridge_tests();
     literal_reader_tests();
+    profile_decode_tests();
     auto* filesystem =
         love::Module::getInstance<love::filesystem::Filesystem>(love::Module::M_FILESYSTEM);
     auto* image = love::Module::getInstance<love::image::Image>(love::Module::M_IMAGE);
