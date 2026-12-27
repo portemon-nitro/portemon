@@ -607,10 +607,19 @@ function T.adoption_records_presence_and_fetches_fresh_results()
   end
   plan._payloadFetcher = function(_)
     fetches = fetches + 1
-    return { coverage = 1 }
+    return { coverage = 1, rows = { { id = 7 } } }
+  end
+  local leaves = {}
+  plan._leafFetcher = function(jobRef, path)
+    leaves[#leaves + 1] = { family = jobRef.family, path = path }
+    return "leaf"
   end
   local ref = plan:reference("script-summary", {})
   Assert.isNil(plan:adoptedResult(ref), "an unadopted result reads absent")
+  Assert.isNil(plan:adoptedField(ref, { "coverage" }), "an unadopted result has no fields")
+  Assert.throws(function()
+    plan:leafValue(ref, { "rows" })
+  end, "an unadopted result cannot be referenced")
   Assert.isTrue(coordinator:_adopt(ref), "a committed result adopts")
   Assert.isTrue(coordinator:_adopt(ref), "re-adoption is idempotent")
   Assert.equal(lookups, 0, "result adoption never looks up the projection")
@@ -618,6 +627,12 @@ function T.adoption_records_presence_and_fetches_fresh_results()
   Assert.equal(fetches, 2, "every read fetches the committed projection")
   Assert.isTrue(first ~= second, "each read returns a table the caller owns")
   Assert.equal(first.coverage, 1)
+  Assert.equal(plan:adoptedField(ref, { "coverage" }), 1)
+  Assert.equal(plan:adoptedField(ref, { "rows", 1, "id" }), 7)
+  Assert.isNil(plan:adoptedField(ref, { "rows", 2, "id" }), "a path that leaves the result reads absent")
+  Assert.equal(plan:leafValue(ref, { "rows" }), "leaf")
+  Assert.equal(leaves[1].family, "script-summary")
+  Assert.equal(leaves[1].path[1], "rows")
 
   local inventoryRef = plan:reference("source-plan")
   session.lookupMetadata = { mapIds = { 1 } }

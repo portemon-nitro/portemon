@@ -258,24 +258,23 @@ local function families(version, ctx)
   return { leaf, root }
 end
 
--- Builds the actors emit.bundle finalize payload from the adopted visuals
--- projection. The follower capability and collision contracts are
--- asserted here over the returned facts, mirroring the retired
--- compiler's hard failures.
-local function buildActorsFinalize(results)
-  local result = assert(results[LEAF_NAME], "actors finalize needs the adopted visuals result")
-  local index = result.index
-  assert(type(index) == "table", "actors projection is absent")
-
+-- Builds the actors emit.bundle finalize payload: the index is the adopted
+-- visuals leaf's index subtree. The follower capability and collision
+-- contracts are asserted here over the returned facts, mirroring the
+-- retired compiler's hard failures.
+local function buildActorsFinalize(leaves)
+  local function factOf(name)
+    return assert(leaves.field(LEAF_NAME, { name }), "actors projection lacks " .. name)
+  end
   local actorSet = {}
-  for _, spriteId in ipairs(result.actorSpriteIds) do
+  for _, spriteId in ipairs(factOf("actorSpriteIds")) do
     actorSet[spriteId] = true
   end
-  for _, visualId in ipairs(result.followerVisualIds) do
+  for _, visualId in ipairs(factOf("followerVisualIds")) do
     assert(not actorSet[visualId], "follower visual " .. visualId .. " collides with a map actor")
     actorSet[visualId] = true
   end
-  for _, fact in ipairs(result.followerFacts) do
+  for _, fact in ipairs(factOf("followerFacts")) do
     assert(
       fact.kind == "atlas",
       "follower visual " .. fact.visualId .. " cannot face and walk: render kind " .. tostring(fact.kind)
@@ -289,16 +288,16 @@ local function buildActorsFinalize(results)
   end
 
   local references = {}
-  for _, path in ipairs(result.visualPaths) do
+  for _, path in ipairs(factOf("visualPaths")) do
     references[#references + 1] = path
   end
-  for _, path in ipairs(result.atlasPaths) do
+  for _, path in ipairs(factOf("atlasPaths")) do
     references[#references + 1] = path
   end
   table.sort(references)
   return {
     records = {
-      { role = "index", kind = "lua", value = index },
+      { role = "index", kind = "lua", value = leaves.leaf(LEAF_NAME, { "index" }) },
     },
     references = references,
   }

@@ -17,6 +17,7 @@ local ProductionPlan = {}
 ---@field adoptedResults table<string, true> committed results recorded present, keyed by job reference
 ---@field summaryBankIds integer[]?
 ---@field _payloadFetcher (fun(jobRef: table<string, unknown>): table<string, unknown>?))?
+---@field _leafFetcher (fun(jobRef: table<string, unknown>, path: (string|integer)[]): userdata)? leaf-reference constructor injected by the session owner
 ---@field _bytesFetcher (fun(path: string): string?))? committed store byte reader injected by the session owner
 ---@field _generationId string?
 ---@field scopes fun(self: ProductionPlanInstance): PortemonRuntimeScopes?, table<string, unknown>[]?
@@ -438,6 +439,58 @@ function Plan:adoptedResult(jobRef)
   local payload = self._payloadFetcher(jobRef)
   assert(payload ~= nil, "adopted result payload is unavailable for " .. jobRef.family)
   return payload
+end
+
+-- One field of an adopted result: nil when absent along the path. Builders
+-- that need a small fact out of a large result read it here instead of
+-- holding the whole projection.
+---@param jobRef table<string, unknown>
+---@param path (string|integer)[]
+---@return unknown field
+function Plan:adoptedField(jobRef, path)
+  local value = self:adoptedResult(jobRef)
+  for _, key in ipairs(path) do
+    if type(value) ~= "table" then
+      return nil
+    end
+    value = value[key]
+  end
+  return value
+end
+
+-- A finalize record value naming one subtree of an adopted result. The
+-- native owner substitutes the committed projection at that path when the
+-- bundle is emitted, so the data never enters Lua.
+---@param jobRef table<string, unknown>
+---@param path (string|integer)[]
+---@return userdata leaf
+function Plan:leafValue(jobRef, path)
+  assert(
+    self.adoptedResults[refKey(self:reference(jobRef.family, jobRef.selector))] ~= nil,
+    "leaf result is not adopted: " .. jobRef.family
+  )
+  return self._leafFetcher(jobRef, path)
+end
+
+-- Read access a finalizer builder gets to adopted leaves: `leaf` for
+-- pass-through subtrees, `field` for the facts it inspects (an empty path
+-- reads the whole projection). A leaf is named by its family or by a
+-- reference with a selector.
+---@return { leaf: fun(leaf: string|table<string, unknown>, path: (string|integer)[]): userdata, field: fun(leaf: string|table<string, unknown>, path: (string|integer)[]): unknown }
+function Plan:leafSource()
+  local function referenceOf(leaf)
+    if type(leaf) == "string" then
+      return self:reference(leaf)
+    end
+    return leaf
+  end
+  local function leafOf(leaf, path)
+    return self:leafValue(referenceOf(leaf), path)
+  end
+  local function fieldOf(leaf, path)
+    return self:adoptedField(referenceOf(leaf), path)
+  end
+  return { leaf = leafOf, field = fieldOf }
 end
 
 -- Presence-only check for coordinator polls.
@@ -1895,40 +1948,26 @@ function Plan:request(kind, selector)
         -- adopted; reached unadopted as a nested dependency the plain job
         -- is emitted and the root request drives the leaves.
         local Field = require("romdump.src.build.recipes.Field")
-        local results = {}
         local adoptedAll = true
         for _, name in ipairs(fieldEffectsLeafNamesFor(self.version.id)) do
           if not self:hasAdoptedResult(self:reference(name)) then
             adoptedAll = false
-          else
-            results[name] = self:adoptedResult(self:reference(name))
+            break
           end
         end
         if adoptedAll then
-          job.finalize = Field.buildFieldEffectsFinalize(results, self.version.id)
+          job.finalize = Field.buildFieldEffectsFinalize(self:leafSource(), self.version.id)
         else
           job.bundleMarker = true
         end
       end
       if ref.family == "follower-interactions" then
         local Field = require("romdump.src.build.recipes.Field")
-        local results = {
-          [FOLLOWER_INTERACTIONS_LEAF_NAME] = assert(
-            self:adoptedResult(self:reference(FOLLOWER_INTERACTIONS_LEAF_NAME)),
-            "follower-interactions leaf result is not adopted"
-          ),
-        }
-        job.finalize = Field.buildFollowerInteractionsFinalize(results)
+        job.finalize = Field.buildFollowerInteractionsFinalize(self:leafSource())
       end
       if ref.family == "actors" then
         local Field = require("romdump.src.build.recipes.Field")
-        local results = {
-          [ACTORS_LEAF_NAME] = assert(
-            self:adoptedResult(self:reference(ACTORS_LEAF_NAME)),
-            "actors visuals leaf result is not adopted"
-          ),
-        }
-        job.finalize = Field.buildActorsFinalize(results)
+        job.finalize = Field.buildActorsFinalize(self:leafSource())
       end
       if ref.family == "new-game-init" then
         local Startup = require("romdump.src.build.recipes.Startup")

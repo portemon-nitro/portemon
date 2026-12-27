@@ -835,6 +835,10 @@ function ProductionSession.new(options)
     return lookup.metadata or {}
   end
   plan._payloadFetcher = fetchPayload
+  local function leafReference(jobRef, path)
+    return session:leaf(jobRef, path)
+  end
+  plan._leafFetcher = leafReference
 
   local coordinator = setmetatable({
     _mode = mode,

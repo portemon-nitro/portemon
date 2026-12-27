@@ -99,14 +99,11 @@ local function families(version, ctx)
   return { leaf, root }
 end
 
--- Builds the follower-interactions emit.bundle finalize payload from the
--- adopted catalog projection. `references` names the field-effects
--- reaction definitions the catalog points at, satisfied by the declared
--- field-effects provider edge.
-local function buildFollowerInteractionsFinalize(results)
-  local result = assert(results[LEAF_NAME], "follower-interactions finalize needs the adopted catalog result")
-  local catalog = result.catalog
-  assert(type(catalog) == "table", "follower catalog projection is absent")
+-- Builds the follower-interactions emit.bundle finalize payload: the
+-- catalog is the adopted leaf's catalog subtree. `references` names the
+-- field-effects reaction definitions the catalog points at, satisfied by
+-- the declared field-effects provider edge.
+local function buildFollowerInteractionsFinalize(leaves)
   local references = {}
   for _, definition in ipairs(reactionDefinitions()) do
     references[#references + 1] = definition.resourceKey
@@ -114,7 +111,7 @@ local function buildFollowerInteractionsFinalize(results)
   table.sort(references)
   return {
     records = {
-      { role = "catalog", kind = "lua", value = catalog },
+      { role = "catalog", kind = "lua", value = leaves.leaf(LEAF_NAME, { "catalog" }) },
     },
     references = references,
   }

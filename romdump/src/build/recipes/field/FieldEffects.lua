@@ -111,19 +111,64 @@ local function fieldEffectsLeafNames(versionId)
   return names
 end
 
--- Builds the field-effects emit.bundle finalize payload from adopted leaf
--- projections: definitions from descriptors plus config, and the cache
--- index. `results` maps leaf family names to their typed projections;
--- `versionId` gates the heartgold-only Ho-Oh variants.
-local function buildFieldEffectsFinalize(results, versionId)
+-- Builds the field-effects emit.bundle finalize payload from the adopted
+-- leaves: definitions from descriptors plus config, and the cache index.
+-- Model descriptors that pass through unchanged are leaf references; the
+-- builder reads only the clip facts it checks, and a descriptor it edits is
+-- fetched inline. `versionId` gates the heartgold-only Ho-Oh variants.
+local function buildFieldEffectsFinalize(leaves, versionId)
   local ModelAsset = require("libs.assets.src.model.ModelAsset")
   local HoOhCinematicParts = require("libs.assets.src.field.HoOhCinematicParts")
   local MapUnits = require("romdump.src.build.recipes.support.MapUnits")
-  local function result(name)
-    return assert(results[name], "field-effects finalize needs adopted results for " .. name)
+  local references = {}
+  local function addReference(path)
+    if path ~= nil then
+      references[#references + 1] = path
+    end
   end
-  local function descriptorOf(leafName)
-    return assert(result(leafName).descriptor, "field-effects leaf has no descriptor: " .. leafName)
+  -- A model leaf publishes its geometry and texture assets, listed by the
+  -- leaf; its descriptor is read inline only where the bundle edits it.
+  local function modelLeaf(leafName)
+    for _, key in ipairs({ "geometryPaths", "texturePaths" }) do
+      for _, path in
+        ipairs(assert(leaves.field(leafName, { key }), "field-effects leaf has no " .. key .. ": " .. leafName))
+      do
+        addReference(path)
+      end
+    end
+    return leafName
+  end
+  local function descriptorLeaf(leafName)
+    return leaves.leaf(modelLeaf(leafName), { "descriptor" })
+  end
+  local function inlineDescriptor(leafName)
+    return assert(
+      leaves.field(modelLeaf(leafName), { "descriptor" }),
+      "field-effects leaf has no descriptor: " .. leafName
+    )
+  end
+  -- Clip id and frame count pairs of a model leaf's descriptor, read one
+  -- scalar at a time so the animation data stays native.
+  local function clipsOf(leafName)
+    local clips = {}
+    while true do
+      local index = #clips + 1
+      local frameCount = leaves.field(leafName, { "descriptor", "animations", index, "frameCount" })
+      if frameCount == nil then
+        return clips
+      end
+      clips[index] =
+        { id = leaves.field(leafName, { "descriptor", "animations", index, "id" }), frameCount = frameCount }
+    end
+  end
+  -- An image leaf is small: fetched whole, its asset paths listed.
+  local function imageLeaf(leafName)
+    local leaf = assert(leaves.field(leafName, {}), "field-effects finalize needs adopted results for " .. leafName)
+    addReference(leaf.path)
+    for _, frame in ipairs(leaf.frames or {}) do
+      addReference(frame.path)
+    end
+    return leaf
   end
   local function copyTable(source)
     local copy = {}
@@ -138,26 +183,6 @@ local function buildFieldEffectsFinalize(results, versionId)
     return copy
   end
   local effects = {}
-  local references = {}
-  local function addReference(path)
-    if path ~= nil then
-      references[#references + 1] = path
-    end
-  end
-  for _, leafResult in pairs(results) do
-    if type(leafResult) == "table" then
-      addReference(leafResult.path)
-      for _, path in ipairs(leafResult.geometryPaths or {}) do
-        addReference(path)
-      end
-      for _, path in ipairs(leafResult.texturePaths or {}) do
-        addReference(path)
-      end
-      for _, frame in ipairs(leafResult.frames or {}) do
-        addReference(frame.path)
-      end
-    end
-  end
   -- Static and pattern singles.
   for _, rowKey in ipairs({ "warp_entrance", "surf_attachment", "flash_darkness" }) do
     local leafName = ({
@@ -165,7 +190,7 @@ local function buildFieldEffectsFinalize(results, versionId)
       surf_attachment = "field-effects.model.surf-attachment",
       flash_darkness = "field-effects.model.flash-darkness",
     })[rowKey]
-    effects[rowKey] = { model = descriptorOf(leafName) }
+    effects[rowKey] = { model = descriptorLeaf(leafName) }
   end
   effects.warp_entrance.lifetime = 1
   do
@@ -188,7 +213,7 @@ local function buildFieldEffectsFinalize(results, versionId)
       lifecycle.frameCount = row.lifecycle.frameCount
     end
     effects[rowKey] = {
-      model = descriptorOf("field-effects.pattern." .. rowKey),
+      model = descriptorLeaf("field-effects.pattern." .. rowKey),
       lifecycle = lifecycle,
       placementOffset = copyTable(row.placementOffset),
     }
@@ -198,14 +223,14 @@ local function buildFieldEffectsFinalize(results, versionId)
     local models, modelByMove = {}, {}
     for _, move in ipairs(FieldEffects.scriptMoveEffects.order) do
       local selection = FieldEffects.scriptMoveEffects.models[move]
-      local leaf = result("field-effects.script-move." .. move)
-      local descriptor = assert(leaf.descriptor, "script-move leaf has no descriptor: " .. move)
+      local leafName = "field-effects.script-move." .. move
+      local descriptor = descriptorLeaf(leafName)
       local sourceFrames, boundFrames = 0, 0
-      for _, clip in ipairs(descriptor.animations or {}) do
+      for _, clip in ipairs(clipsOf(leafName)) do
         sourceFrames = math.max(sourceFrames, clip.frameCount)
         boundFrames = math.max(boundFrames, clip.frameCount)
       end
-      for _, dropped in ipairs(leaf.droppedClips or {}) do
+      for _, dropped in ipairs(leaves.field(leafName, { "droppedClips" }) or {}) do
         sourceFrames = math.max(sourceFrames, dropped.frameCount)
       end
       assert(
@@ -213,7 +238,10 @@ local function buildFieldEffectsFinalize(results, versionId)
         "script-move clips change the source completion duration: " .. move
       )
       local modelKey = "field-effect:script-move:" .. move
-      assert(descriptor.key == modelKey, "script-move descriptor key disagrees: " .. move)
+      assert(
+        leaves.field(leafName, { "descriptor", "key" }) == modelKey,
+        "script-move descriptor key disagrees: " .. move
+      )
       models[#models + 1] = descriptor
       modelByMove[move] = modelKey
     end
@@ -228,10 +256,9 @@ local function buildFieldEffectsFinalize(results, versionId)
     for _, memberId in ipairs(row.modelMembers) do
       local leafName = memberId == row.animatedModelMember and "field-effects.transition-animated"
         or "field-effects.transition-static-" .. memberId
-      local leaf = result(leafName)
       local descriptor = withKey(
-        assert(leaf.descriptor, "transition leaf has no descriptor: " .. leafName),
-        "follower-transition-" .. assert(leaf.modelName, "transition leaf has no model name")
+        inlineDescriptor(leafName),
+        "follower-transition-" .. assert(leaves.field(leafName, { "modelName" }), "transition leaf has no model name")
       )
       models[#models + 1] = descriptor
       if memberId == row.animatedModelMember then
@@ -254,20 +281,25 @@ local function buildFieldEffectsFinalize(results, versionId)
   end
   -- Follower reactions.
   for _, reaction in ipairs(FieldEffects.followerReactions) do
-    local descriptor = descriptorOf("field-effects.reaction." .. reaction.key)
+    local leafName = "field-effects.reaction." .. reaction.key
     effects[reaction.key] = {
       definition = reaction.key,
-      model = descriptor,
-      lifecycle = { mode = "once", frameCount = assert(descriptor.animations[1]).frameCount },
+      model = descriptorLeaf(leafName),
+      lifecycle = { mode = "once", frameCount = assert(clipsOf(leafName)[1]).frameCount },
     }
   end
   -- Mechanism props and the Hall of Fame machine.
   local mechanismDescriptors = {}
   for _, prop in ipairs(FieldEffects.mechanismPropModels) do
-    local leaf = result("field-effects.prop." .. prop.key)
-    local selection = assert(leaf.selections[1], "mechanism leaf has no selection: " .. prop.key)
+    local selection = assert(
+      leaves.field("field-effects.prop." .. prop.key, { "selections", 1 }),
+      "mechanism leaf has no selection: " .. prop.key
+    )
     mechanismDescriptors[prop.key] = selection.descriptor
     effects[prop.key] = { model = selection.descriptor }
+    for _, path in ipairs(ModelAsset.referencedPaths(selection.descriptor)) do
+      addReference(path)
+    end
   end
   do
     local source = FieldEffects.hallOfFame
@@ -292,7 +324,7 @@ local function buildFieldEffectsFinalize(results, versionId)
   -- Pokemon center heal.
   do
     local source = FieldEffects.effects.pokemon_center_heal
-    local leaf = result("field-effects.center-heal")
+    local leaf = assert(leaves.field("field-effects.center-heal", {}), "center-heal leaf is not adopted")
     local byMember = {}
     for _, selection in ipairs(leaf.selections) do
       byMember[selection.modelMemberId] = selection
@@ -331,10 +363,13 @@ local function buildFieldEffectsFinalize(results, versionId)
       fanfare = source.fanfare,
     }
     assert(ballFrames["pc_mb"] ~= nil, "center-healing model is missing its source animation")
+    for _, path in ipairs(ModelAsset.referencedPaths(ball.descriptor)) do
+      addReference(path)
+    end
   end
   -- Hideout traps (clip-name disambiguation) and alarm overlay.
   for _, trap in ipairs(FieldEffects.hideoutTrapModels) do
-    local descriptor = copyTable(descriptorOf("field-effects.trap." .. trap.key))
+    local descriptor = copyTable(inlineDescriptor("field-effects.trap." .. trap.key))
     local animations = {}
     local seen = {}
     for _, clip in ipairs(descriptor.animations or {}) do
@@ -349,7 +384,7 @@ local function buildFieldEffectsFinalize(results, versionId)
     effects[trap.key] = { model = descriptor }
   end
   do
-    local leaf = result("field-effects.alarm-overlay")
+    local leaf = imageLeaf("field-effects.alarm-overlay")
     effects[FieldEffects.hideoutAlarmOverlay.key] = {
       overlay = { texture = leaf.path, width = leaf.width, height = leaf.height },
     }
@@ -385,14 +420,14 @@ local function buildFieldEffectsFinalize(results, versionId)
   }) do
     local definitionParts = {}
     for _, part in ipairs(FieldEffects.legendEffects[partKind]) do
-      local leaf = result("field-effects.legend." .. part.key)
-      local descriptor = assert(leaf.descriptor, "legend leaf has no descriptor: " .. part.key)
+      local leafName = "field-effects.legend." .. part.key
+      local descriptor = descriptorLeaf(leafName)
       local droppedIds = {}
-      for _, dropped in ipairs(leaf.droppedClips or {}) do
+      for _, dropped in ipairs(leaves.field(leafName, { "droppedClips" }) or {}) do
         droppedIds[dropped.id] = true
       end
       local clipById = {}
-      for _, clip in ipairs(descriptor.animations or {}) do
+      for _, clip in ipairs(clipsOf(leafName)) do
         clipById[clip.id] = clip
       end
       local clips = {}
@@ -422,7 +457,7 @@ local function buildFieldEffectsFinalize(results, versionId)
   do
     local lance = FieldEffects.lanceDeparture
     local function framesOf(leafName)
-      local leaf = result(leafName)
+      local leaf = imageLeaf(leafName)
       local frames = {}
       for index, frame in ipairs(leaf.frames) do
         frames[index] = {
@@ -437,7 +472,7 @@ local function buildFieldEffectsFinalize(results, versionId)
       return frames
     end
     local function sequenceOf(leafName)
-      local leaf = result(leafName)
+      local leaf = imageLeaf(leafName)
       return {
         frames = framesOf(leafName),
         playMode = leaf.playMode,
@@ -445,7 +480,7 @@ local function buildFieldEffectsFinalize(results, versionId)
       }
     end
     local function stillOf(leafName)
-      local leaf = result(leafName)
+      local leaf = imageLeaf(leafName)
       return {
         path = leaf.path,
         width = leaf.width,
@@ -471,7 +506,7 @@ local function buildFieldEffectsFinalize(results, versionId)
       clipIds[#clipIds + 1] = animation.id
     end
     effects.lance_departure = {
-      model = descriptorOf("field-effects.lance-model"),
+      model = descriptorLeaf("field-effects.lance-model"),
       clipIds = clipIds,
       trainerSequences = trainerSequences,
       flyer = stillOf("field-effects.lance-flyer"),
@@ -479,12 +514,16 @@ local function buildFieldEffectsFinalize(results, versionId)
     }
   end
   -- Celebi and Lugia.
-  effects.celebi_time_travel = { model = descriptorOf("field-effects.model.celebi") }
+  effects.celebi_time_travel = { model = descriptorLeaf("field-effects.model.celebi") }
   do
     local models = {}
     for index, model in ipairs(FieldEffects.legendEffects.lugia.models) do
-      local descriptor = descriptorOf("field-effects.lugia." .. (index - 1))
-      if model.noMaterialColors then
+      local leafName = "field-effects.lugia." .. (index - 1)
+      local descriptor
+      if not model.noMaterialColors then
+        descriptor = descriptorLeaf(leafName)
+      else
+        descriptor = inlineDescriptor(leafName)
         local materials = {}
         for materialIndex, material in ipairs(descriptor.materials or {}) do
           local copy = copyTable(material)
@@ -509,22 +548,22 @@ local function buildFieldEffectsFinalize(results, versionId)
   do
     local coreModels, frames = {}, {}
     for _, model in ipairs(FieldEffects.legendEffects.hoOh.models) do
-      local descriptor = descriptorOf("field-effects.hooh." .. model.id)
-      coreModels[#coreModels + 1] = descriptor
-      for _, clip in ipairs(descriptor.animations or {}) do
+      local leafName = "field-effects.hooh." .. model.id
+      coreModels[#coreModels + 1] = descriptorLeaf(leafName)
+      for _, clip in ipairs(clipsOf(leafName)) do
         frames[clip.id] = clip.frameCount
       end
     end
-    local leaves
+    local leafOverlays
     if versionId == "heartgold" then
-      leaves = {}
+      leafOverlays = {}
       for _, layer in ipairs(FieldEffects.legendEffects.hoOh.leaf.layers) do
         local layerFrames = {}
         for frameIndex in ipairs(layer.members) do
-          local leaf = result(string.format("field-effects.hooh-leaf.%s.%d", layer.name, frameIndex - 1))
+          local leaf = imageLeaf(string.format("field-effects.hooh-leaf.%s.%d", layer.name, frameIndex - 1))
           layerFrames[frameIndex] = { path = leaf.path, width = leaf.width, height = leaf.height }
         end
-        leaves[layer.name] = { frames = layerFrames }
+        leafOverlays[layer.name] = { frames = layerFrames }
       end
     end
     local cinematic = {}
@@ -532,7 +571,7 @@ local function buildFieldEffectsFinalize(results, versionId)
       local variantModels = {}
       for variant in ipairs(scene.modelMembers) do
         variantModels[variant] =
-          descriptorOf(string.format("field-effects.hooh-cinematic.%s.%d", scene.scene, variant - 1))
+          inlineDescriptor(string.format("field-effects.hooh-cinematic.%s.%d", scene.scene, variant - 1))
       end
       local shared, overlays = HoOhCinematicParts.split(scene.scene, variantModels)
       effects[FieldEffectAssetCache.hoOhCinematicKind(scene.scene)] = shared
@@ -548,7 +587,7 @@ local function buildFieldEffectsFinalize(results, versionId)
     end
     effects.ho_oh_appearance = {
       models = coreModels,
-      leaves = leaves,
+      leaves = leafOverlays,
       clips = { frames = frames, cinematic = cinematic },
     }
   end
@@ -566,10 +605,10 @@ local function buildFieldEffectsFinalize(results, versionId)
     end
     table.sort(fileIds)
     for _, fileId in ipairs(fileIds) do
-      local leaf = result("field-effects.montage-layer." .. fileId)
+      local leaf = imageLeaf("field-effects.montage-layer." .. fileId)
       layers[fileId] = { path = leaf.path, width = leaf.width, height = leaf.height }
     end
-    local spriteLeaf = result("field-effects.montage-sprite")
+    local spriteLeaf = imageLeaf("field-effects.montage-sprite")
     local spriteFrame = assert(spriteLeaf.frames[1], "montage sprite frame is missing")
     effects.arceus_cinematic = {
       timeline = FieldEffects.legendEffects.arceusTimeline,
@@ -591,11 +630,6 @@ local function buildFieldEffectsFinalize(results, versionId)
       #descriptors >= 1 or FieldEffectAssetCache.isPartKind(kind) or FieldEffectAssetCache.isModellessKind(kind),
       "field-effect definition carries no model: " .. kind
     )
-    for _, descriptor in ipairs(descriptors) do
-      for _, path in ipairs(ModelAsset.referencedPaths(descriptor)) do
-        addReference(path)
-      end
-    end
   end
   local records = {
     { role = "index", kind = "lua", value = index },
