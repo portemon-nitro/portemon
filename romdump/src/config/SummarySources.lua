@@ -12,10 +12,6 @@
 
 local SummarySources = {}
 
-SummarySources.provenance = {
-  romAudit = "retail ROM",
-}
-
 -- Curated archive identities. NARC and NitroFS IDs are not interchangeable;
 -- the symbol form is the only selector the compiler resolves.
 SummarySources.archives = {

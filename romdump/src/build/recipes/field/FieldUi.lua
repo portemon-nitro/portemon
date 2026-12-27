@@ -1,5 +1,3 @@
--- Builds the field-ui emit.bundle finalize payload from adopted leaf
-
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldUiAssets = require("romdump.src.config.FieldUiAssets")
@@ -10,39 +8,13 @@ local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 
 -- Builds the field-ui emit.bundle finalize payload from adopted leaf
--- projections: the single ui.lua manifest carrying every section, the
--- provenance dependency list in oracle read order, and the marker.
--- `results` maps leaf family names to their typed projections;
--- `romSha1` is the verified source identity from the frozen profile.
-local function buildFieldUiFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+-- projections: the single ui.lua manifest carrying every section.
+-- `results` maps leaf family names to their typed projections.
+local function buildFieldUiFinalize(results)
   local InputGlyphMaskSource = require("romdump.src.build.recipes.support.InputGlyphMaskSource")
   local function result(name)
     return assert(results[name], "field-ui finalize needs adopted results for " .. name)
   end
-  local factSha = {}
-  for _, leafName in ipairs({
-    "field-ui-source-facts-naming",
-    "field-ui-source-facts-start-menu",
-    "field-ui-source-facts-dialogue",
-    "field-ui-source-facts-signposts",
-    "field-ui-source-facts-trainer",
-    "field-ui-source-facts-yes-no",
-    "field-ui-source-facts-options",
-    "field-ui-source-facts-input-glyphs",
-  }) do
-    for _, fact in ipairs(result(leafName).facts) do
-      assert(fact.sha1 ~= nil, "field-ui source fact is missing its hash: " .. fact.role)
-      factSha[fact.role] = fact.sha1
-    end
-  end
-  local function sha(role)
-    return assert(factSha[role], "field-ui source fact is absent: " .. role)
-  end
-  local function dep(name)
-    return { name = name, sha1 = sha(name) }
-  end
-
   local assets = {}
   local function stage(assetId, image, width, height)
     assets[assetId] = { image = image, width = width, height = height }
@@ -1037,146 +1009,6 @@ local function buildFieldUiFinalize(results, romSha1)
     animationTickSeconds = 1 / DisplayTiming.REFRESH_HZ,
   }
 
-  -- Provenance dependencies in oracle read order.
-  local dependencies = {
-    { name = "assetContract", sha1 = FieldUiAssetCache.FORMAT .. ":" .. FieldUiAssetCache.SCHEMA },
-  }
-  local function addDep(entry)
-    dependencies[#dependencies + 1] = entry
-  end
-  addDep({ name = "input-glyphs:cc0-source", sha1 = InputGlyphMaskSource.sourceSha1 })
-  addDep({
-    name = FieldUiAssets.inputGlyphs.archiveAlias .. ":member:" .. FieldUiAssets.inputGlyphs.charMember,
-    role = "badge char",
-    sha1 = sha(FieldUiAssets.inputGlyphs.archiveAlias .. ":member:" .. FieldUiAssets.inputGlyphs.charMember),
-  })
-  addDep({
-    name = FieldUiAssets.inputGlyphs.archiveAlias .. ":member:" .. FieldUiAssets.inputGlyphs.paletteMember,
-    role = "badge palette",
-    sha1 = sha(FieldUiAssets.inputGlyphs.archiveAlias .. ":member:" .. FieldUiAssets.inputGlyphs.paletteMember),
-  })
-  addDep(dep(FieldUiAssets.inputGlyphs.archiveAlias .. ":narc"))
-  do
-    local alias = FieldUiAssets.startMenu.alias
-    local cfg = FieldUiAssets.startMenu
-    for _, memberId in ipairs({
-      cfg.backgroundCharMember,
-      cfg.backgroundScreenMember,
-      cfg.backgroundPaletteMember,
-      cfg.subBackgroundCharMember,
-      cfg.subBackgroundScreenMember,
-      cfg.subBackgroundPaletteMember,
-    }) do
-      addDep(dep(alias .. ":member:" .. memberId))
-    end
-    for _, memberId in ipairs(cfg.iconCharMembers) do
-      addDep(dep(alias .. ":member:" .. memberId))
-    end
-    for _, memberId in ipairs({
-      cfg.iconCellMember,
-      cfg.iconAnimMember,
-      cfg.iconPaletteMember,
-      cfg.runningShoes.charMember,
-      cfg.runningShoes.cellMember,
-      cfg.runningShoes.animMember,
-      cfg.runningShoes.paletteMember,
-    }) do
-      addDep(dep(alias .. ":member:" .. memberId))
-    end
-    addDep(dep(alias .. ":narc"))
-  end
-  do
-    local alias = FieldUiAssets.dialogueFrames.alias
-    local cfg = FieldUiAssets.dialogueFrames
-    for frame = 0, cfg.frameCount - 1 do
-      addDep(dep(alias .. ":member:" .. (cfg.firstFrameMember + frame)))
-      addDep(dep(alias .. ":palette:" .. (cfg.firstPaletteMember + frame)))
-    end
-    addDep(dep(alias .. ":member:" .. cfg.standardFrameMember))
-    addDep(dep(alias .. ":palette:" .. cfg.standardPaletteMember))
-    addDep(dep(alias .. ":narc"))
-    addDep(dep(alias .. ":member:" .. cfg.continueCursorMember))
-  end
-  do
-    local alias = FieldUiAssets.signposts.alias
-    addDep(dep(alias .. ":narc"))
-    for _, sourceType in ipairs(FieldUiAssets.signposts.sourceTypes) do
-      local spec = FieldUiAssets.signposts.wayfinding[sourceType]
-      if spec then
-        for _, map in ipairs(spec.maps) do
-          addDep(dep(alias .. ":wayfinding:" .. sourceType .. "." .. map))
-        end
-      end
-    end
-  end
-  addDep(dep(FieldUiAssets.trainerCard.alias .. ":narc"))
-  do
-    local alias = FieldUiAssets.yesNoPrompt.alias
-    for _, key in ipairs({ "yes.normal", "yes.selected", "no.normal", "no.selected" }) do
-      addDep(dep(alias .. ":prompt:" .. key))
-    end
-    addDep(dep(alias .. ":narc"))
-  end
-  do
-    local alias = FieldUiAssets.namingScreen.alias
-    local cfg = FieldUiAssets.namingScreen
-    addDep(dep(alias .. ":palette:" .. cfg.paletteMember))
-    addDep(dep(alias .. ":member:" .. cfg.charMember))
-    addDep(dep(alias .. ":member:" .. cfg.baseScreenMember))
-    for _, key in ipairs({ "upper", "lower", "symbols" }) do
-      addDep(dep(alias .. ":member:" .. cfg.pageScreenMembers[key]))
-    end
-    addDep(dep(alias .. ":narc"))
-    for _, memberId in ipairs({ cfg.objCharMember, cfg.objPaletteMember, cfg.objCellMember, cfg.objAnimMember }) do
-      addDep(dep(alias .. ":member:" .. memberId))
-    end
-  end
-  do
-    local resdatSymbol = OptionsSources.resdat.symbol
-    local archiveSymbol = OptionsSources.archive.symbol
-    for _, memberId in ipairs({
-      OptionsSources.resdat.lists.animation,
-      OptionsSources.resdat.lists.cell,
-      OptionsSources.resdat.lists.char,
-      OptionsSources.resdat.lists.palette,
-      OptionsSources.resdat.headers,
-    }) do
-      addDep(dep(resdatSymbol .. ":member:" .. memberId))
-    end
-    addDep(dep(resdatSymbol .. ":narc"))
-    addDep(dep(archiveSymbol .. ":narc"))
-    for _, memberId in ipairs({
-      OptionsSources.members.facePalette,
-      OptionsSources.members.previewPalette,
-      OptionsSources.members.palettes[1],
-      OptionsSources.members.palettes[2],
-      OptionsSources.members.faceChar,
-      OptionsSources.members.previewChar,
-      OptionsSources.members.chars[1],
-      OptionsSources.members.chars[2],
-      OptionsSources.members.chars[3],
-      OptionsSources.members.cells[1],
-      OptionsSources.members.cells[2],
-      OptionsSources.members.cells[3],
-      OptionsSources.members.cells[4],
-      OptionsSources.members.animations[1],
-      OptionsSources.members.animations[2],
-      OptionsSources.members.animations[3],
-      OptionsSources.members.animations[4],
-    }) do
-      addDep(dep(archiveSymbol .. ":member:" .. memberId))
-    end
-    addDep(dep(archiveSymbol .. ":member:" .. OptionsSources.members.faceScreen))
-    addDep({
-      name = "messages:member:" .. OptionsSources.messageBank,
-      role = "options-labels",
-      sha1 = sha("messages:member:" .. OptionsSources.messageBank),
-    })
-    addDep(dep(archiveSymbol .. ":member:" .. OptionsSources.members.faceScreen))
-    addDep(dep(archiveSymbol .. ":member:" .. OptionsSources.members.previewScreen))
-    addDep(dep(archiveSymbol .. ":member:" .. OptionsSources.selectionOverlayScreen))
-  end
-
   local manifest = {
     schema = FieldUiAssetCache.SCHEMA,
     reference = { width = 256, height = 192 },
@@ -1190,9 +1022,6 @@ local function buildFieldUiFinalize(results, romSha1)
     namingScreen = namingSection,
     options = optionsSection,
   }
-  local dependencyHash = Hashing.hashLua(dependencies)
-  local marker = FieldUiAssetCache.marker(romSha1, dependencyHash)
-  local provenance = { schema = "g4-field-ui-provenance-v1", dependencies = dependencies }
   local references = {}
   for _, entry in pairs(assets) do
     references[#references + 1] = entry.image
@@ -1201,8 +1030,6 @@ local function buildFieldUiFinalize(results, romSha1)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }
@@ -1221,9 +1048,9 @@ local function families(version, ctx)
   -- pressed/cursor/subject animations publish tight-row atlases from
   -- the generic animation atlas output (cursors also publish the
   -- entry-29 pulse mask); the pokemon subject projects cell geometry
-  -- from the animation metadata leaf. Source-facts and the remaining
-  -- field-ui sections are declared with their own batches below; the
-  -- emit.bundle root and finalize builder follow in the same recipe.
+  -- from the animation metadata leaf. The remaining field-ui sections
+  -- are declared with their own batches below; the emit.bundle root and
+  -- finalize builder follow in the same recipe.
   local fieldUiRecipe = {}
   local function addFieldUi(family)
     fieldUiRecipe[#fieldUiRecipe + 1] = family
@@ -2451,204 +2278,6 @@ local function families(version, ctx)
     size = "normal",
   })
 
-  -- Provenance source facts: one hgss.source_facts leaf per archive
-  -- group hashing every consumed member (and whole archive) in oracle
-  -- dependency order; the finalize builder replays those hashes into
-  -- the provenance dependency list.
-  local function fieldUiFactsLeaf(name, facts)
-    addFieldUi({
-      name = name,
-      operation = "hgss.source_facts",
-      sources = {},
-      parameters = { facts = facts },
-      outputs = {},
-      size = "normal",
-    })
-  end
-  local function factArchive(role, archivePath)
-    return { role = role, source = { kind = "rom_file", path = archivePath } }
-  end
-  local function factMember(role, archivePath, memberId)
-    return { role = role, source = { kind = "narc_member", path = archivePath, memberId = memberId, lz10 = "auto" } }
-  end
-  do
-    local alias = FieldUiAssets.namingScreen.alias
-    local cfg = FieldUiAssets.namingScreen
-    local facts = {
-      factMember(alias .. ":palette:" .. cfg.paletteMember, namingPath, cfg.paletteMember),
-      factMember(alias .. ":member:" .. cfg.charMember, namingPath, cfg.charMember),
-      factMember(alias .. ":member:" .. cfg.baseScreenMember, namingPath, cfg.baseScreenMember),
-    }
-    for _, key in ipairs({ "upper", "lower", "symbols" }) do
-      facts[#facts + 1] =
-        factMember(alias .. ":member:" .. cfg.pageScreenMembers[key], namingPath, cfg.pageScreenMembers[key])
-    end
-    facts[#facts + 1] = factArchive(alias .. ":narc", namingPath)
-    for _, memberId in ipairs({ cfg.objCharMember, cfg.objPaletteMember, cfg.objCellMember, cfg.objAnimMember }) do
-      facts[#facts + 1] = factMember(alias .. ":member:" .. memberId, namingPath, memberId)
-    end
-    fieldUiFactsLeaf("field-ui-source-facts-naming", facts)
-  end
-  do
-    local alias = FieldUiAssets.startMenu.alias
-    local cfg = FieldUiAssets.startMenu
-    local facts = {}
-    for _, memberId in ipairs({
-      cfg.backgroundCharMember,
-      cfg.backgroundScreenMember,
-      cfg.backgroundPaletteMember,
-      cfg.subBackgroundCharMember,
-      cfg.subBackgroundScreenMember,
-      cfg.subBackgroundPaletteMember,
-    }) do
-      facts[#facts + 1] = factMember(alias .. ":member:" .. memberId, startMenuPath, memberId)
-    end
-    for _, memberId in ipairs(cfg.iconCharMembers) do
-      facts[#facts + 1] = factMember(alias .. ":member:" .. memberId, startMenuPath, memberId)
-    end
-    for _, memberId in ipairs({
-      cfg.iconCellMember,
-      cfg.iconAnimMember,
-      cfg.iconPaletteMember,
-      cfg.runningShoes.charMember,
-      cfg.runningShoes.cellMember,
-      cfg.runningShoes.animMember,
-    }) do
-      facts[#facts + 1] = factMember(alias .. ":member:" .. memberId, startMenuPath, memberId)
-    end
-    assert(
-      cfg.runningShoes.paletteMember == cfg.subBackgroundPaletteMember,
-      "the Running Shoes palette is the SUB palette fact"
-    )
-    facts[#facts + 1] = factArchive(alias .. ":narc", startMenuPath)
-    fieldUiFactsLeaf("field-ui-source-facts-start-menu", facts)
-  end
-  do
-    local alias = FieldUiAssets.dialogueFrames.alias
-    local cfg = FieldUiAssets.dialogueFrames
-    local facts = {}
-    for frame = 0, cfg.frameCount - 1 do
-      facts[#facts + 1] =
-        factMember(alias .. ":member:" .. (cfg.firstFrameMember + frame), dialoguePath, cfg.firstFrameMember + frame)
-      facts[#facts + 1] = factMember(
-        alias .. ":palette:" .. (cfg.firstPaletteMember + frame),
-        dialoguePath,
-        cfg.firstPaletteMember + frame
-      )
-    end
-    facts[#facts + 1] =
-      factMember(alias .. ":member:" .. cfg.standardFrameMember, dialoguePath, cfg.standardFrameMember)
-    facts[#facts + 1] =
-      factMember(alias .. ":palette:" .. cfg.standardPaletteMember, dialoguePath, cfg.standardPaletteMember)
-    facts[#facts + 1] = factArchive(alias .. ":narc", dialoguePath)
-    facts[#facts + 1] =
-      factMember(alias .. ":member:" .. cfg.continueCursorMember, dialoguePath, cfg.continueCursorMember)
-    fieldUiFactsLeaf("field-ui-source-facts-dialogue", facts)
-  end
-  do
-    local alias = FieldUiAssets.signposts.alias
-    local facts = { factArchive(alias .. ":narc", signpostPath) }
-    for _, sourceType in ipairs(FieldUiAssets.signposts.sourceTypes) do
-      local spec = FieldUiAssets.signposts.wayfinding[sourceType]
-      if spec then
-        for _, map in ipairs(spec.maps) do
-          facts[#facts + 1] =
-            factMember(alias .. ":wayfinding:" .. sourceType .. "." .. map, signpostPath, spec.memberBase + map)
-        end
-      end
-    end
-    fieldUiFactsLeaf("field-ui-source-facts-signposts", facts)
-  end
-  do
-    local trainerPath = HgssArchives.resolve(FieldUiAssets.trainerCard.alias, version.id).path
-    fieldUiFactsLeaf(
-      "field-ui-source-facts-trainer",
-      { factArchive(FieldUiAssets.trainerCard.alias .. ":narc", trainerPath) }
-    )
-  end
-  do
-    local alias = FieldUiAssets.yesNoPrompt.alias
-    local cfg = FieldUiAssets.yesNoPrompt
-    local promptPath = HgssArchives.resolve(alias, version.id).path
-    local facts = {}
-    for _, state in ipairs({
-      { key = "yes.normal", member = cfg.yesNormalScreen },
-      { key = "yes.selected", member = cfg.yesSelectedScreen },
-      { key = "no.normal", member = cfg.noNormalScreen },
-      { key = "no.selected", member = cfg.noSelectedScreen },
-    }) do
-      facts[#facts + 1] = factMember(alias .. ":prompt:" .. state.key, promptPath, state.member)
-    end
-    facts[#facts + 1] = factArchive(alias .. ":narc", promptPath)
-    fieldUiFactsLeaf("field-ui-source-facts-yes-no", facts)
-  end
-  do
-    local resdatSymbol = OptionsSources.resdat.symbol
-    local archiveSymbol = OptionsSources.archive.symbol
-    local facts = {}
-    for _, memberId in ipairs({
-      OptionsSources.resdat.lists.animation,
-      OptionsSources.resdat.lists.cell,
-      OptionsSources.resdat.lists.char,
-      OptionsSources.resdat.lists.palette,
-      OptionsSources.resdat.headers,
-    }) do
-      facts[#facts + 1] = factMember(resdatSymbol .. ":member:" .. memberId, resdatPath, memberId)
-    end
-    facts[#facts + 1] = factArchive(resdatSymbol .. ":narc", resdatPath)
-    facts[#facts + 1] = factArchive(archiveSymbol .. ":narc", optionsPath)
-    for _, memberId in ipairs({
-      OptionsSources.members.facePalette,
-      OptionsSources.members.previewPalette,
-      OptionsSources.members.palettes[1],
-      OptionsSources.members.palettes[2],
-      OptionsSources.members.faceChar,
-      OptionsSources.members.previewChar,
-      OptionsSources.members.chars[1],
-      OptionsSources.members.chars[2],
-      OptionsSources.members.chars[3],
-      OptionsSources.members.cells[1],
-      OptionsSources.members.cells[2],
-      OptionsSources.members.cells[3],
-      OptionsSources.members.cells[4],
-      OptionsSources.members.animations[1],
-      OptionsSources.members.animations[2],
-      OptionsSources.members.animations[3],
-      OptionsSources.members.animations[4],
-      OptionsSources.members.faceScreen,
-      OptionsSources.members.previewScreen,
-      OptionsSources.selectionOverlayScreen,
-    }) do
-      facts[#facts + 1] = factMember(archiveSymbol .. ":member:" .. memberId, optionsPath, memberId)
-    end
-    facts[#facts + 1] = {
-      role = "messages:member:" .. OptionsSources.messageBank,
-      source = {
-        kind = "narc_member",
-        path = HgssArchives.resolve("messages", version.id).path,
-        memberId = OptionsSources.messageBank,
-        lz10 = "auto",
-      },
-    }
-    fieldUiFactsLeaf("field-ui-source-facts-options", facts)
-  end
-  do
-    local glyphArchivePath = HgssArchives.resolve(FieldUiAssets.inputGlyphs.archiveAlias, version.id).path
-    local glyphAlias = FieldUiAssets.inputGlyphs.archiveAlias
-    fieldUiFactsLeaf("field-ui-source-facts-input-glyphs", {
-      factMember(
-        glyphAlias .. ":member:" .. FieldUiAssets.inputGlyphs.charMember,
-        glyphArchivePath,
-        FieldUiAssets.inputGlyphs.charMember
-      ),
-      factMember(
-        glyphAlias .. ":member:" .. FieldUiAssets.inputGlyphs.paletteMember,
-        glyphArchivePath,
-        FieldUiAssets.inputGlyphs.paletteMember
-      ),
-      factArchive(glyphAlias .. ":narc", glyphArchivePath),
-    })
-  end
   addFieldUi({
     name = "field-ui",
     operation = "emit.bundle",
@@ -2656,8 +2285,6 @@ local function families(version, ctx)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = FieldUiAssetCache.manifestPath() },
-      provenance = { kind = "file", path = FieldUiAssetCache.provenancePath() },
-      marker = { kind = "file", path = FieldUiAssetCache.markerPath() },
     },
     size = "normal",
   })

@@ -1,6 +1,5 @@
--- FieldMoveCutInBannerAssetCache contract: strict paths, the
--- FORMAT:romSha1:depHash marker written last, isReady semantics (marker,
--- persisted manifest, and the indexed banner file), strict rejection of
+-- FieldMoveCutInBannerAssetCache contract: strict paths, isReady semantics
+-- (persisted manifest and the indexed banner file), strict rejection of
 -- malformed generated metadata, and loadManifest's borrowed validated
 -- manifest. The manifest is the single strict structural boundary: the
 -- banner key is semantic and the manifest never carries NARC/member ids.
@@ -55,12 +54,9 @@ local function validManifest()
   }
 end
 
-local MARKER = "field-move-cut-in-banner-cache-v2:rom-sha:dep-hash"
-
 local function publishedCache(manifest)
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua(FieldMoveCutInBannerAssetCache.manifestPath(), manifest or validManifest())
-  cache:write(FieldMoveCutInBannerAssetCache.markerPath(), MARKER)
   for _, entry in pairs((manifest or validManifest()).assets) do
     cache:write(entry.image, "png")
   end
@@ -68,9 +64,7 @@ local function publishedCache(manifest)
 end
 
 function T.contract_constants_flow_from_the_contract_owner()
-  Assert.equal(FieldMoveCutInBannerAssetCache.FORMAT, DerivedAssetContract.fieldMoveCutInBanner.cacheFormat)
   Assert.equal(FieldMoveCutInBannerAssetCache.SCHEMA, DerivedAssetContract.fieldMoveCutInBanner.schema)
-  Assert.equal(FieldMoveCutInBannerAssetCache.marker("abc", "def"), "field-move-cut-in-banner-cache-v2:abc:def")
   Assert.isTrue(
     FieldMoveCutInBannerAssetCache.manifestPath():match("^data/generated/field/cutin%-banner/") ~= nil,
     "the semantic manifest lives under the cut-in banner data root"
@@ -83,8 +77,7 @@ function T.a_valid_manifest_validates_and_reads_ready_after_publication()
   local ok, err = FieldMoveCutInBannerAssetCache.validateManifest(manifest)
   Assert.isTrue(ok, "a strict valid manifest validates: " .. tostring(err))
   local cache = publishedCache(manifest)
-  Assert.isTrue(FieldMoveCutInBannerAssetCache.isReady(cache, MARKER))
-  Assert.isFalse(FieldMoveCutInBannerAssetCache.isReady(cache, MARKER .. "-stale"), "the marker must match exactly")
+  Assert.isTrue(FieldMoveCutInBannerAssetCache.isReady(cache))
 end
 
 local function reject(mutate)
@@ -167,20 +160,15 @@ function T.palette_slot_pins_the_retail_hardware_slot()
   end)
 end
 
-function T.readiness_requires_the_marker_manifest_and_the_banner_file()
+function T.readiness_requires_the_manifest_and_the_banner_file()
   local cache = publishedCache()
-  Assert.isTrue(FieldMoveCutInBannerAssetCache.isReady(cache, MARKER))
-  cache:remove(FieldMoveCutInBannerAssetCache.markerPath())
-  Assert.isFalse(FieldMoveCutInBannerAssetCache.isReady(cache, MARKER), "an absent marker is not ready")
+  Assert.isTrue(FieldMoveCutInBannerAssetCache.isReady(cache))
   local missingFile = publishedCache()
   missingFile:remove(ASSET_DIR .. "/banner.g4im")
-  Assert.isFalse(FieldMoveCutInBannerAssetCache.isReady(missingFile, MARKER), "a missing banner file is not ready")
+  Assert.isFalse(FieldMoveCutInBannerAssetCache.isReady(missingFile), "a missing banner file is not ready")
   local wrongSchema = validManifest()
   wrongSchema.schema = "g4-field-move-cut-in-banner-v0"
-  Assert.isFalse(
-    FieldMoveCutInBannerAssetCache.isReady(publishedCache(wrongSchema), MARKER),
-    "a wrong schema is not ready"
-  )
+  Assert.isFalse(FieldMoveCutInBannerAssetCache.isReady(publishedCache(wrongSchema)), "a wrong schema is not ready")
 end
 
 function T.load_manifest_returns_the_validated_borrowed_manifest()

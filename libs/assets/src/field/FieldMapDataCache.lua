@@ -504,16 +504,6 @@ function FieldMapDataCache.spawnIndexPath()
   return FieldMapDataCache.spawnDir() .. "/spawns.lua"
 end
 
-function FieldMapDataCache.spawnIndexMarkerPath()
-  return FieldMapDataCache.spawnDir() .. "/complete"
-end
-
-function FieldMapDataCache.spawnIndexMarker(romSha1, dependencyHash)
-  assert(type(romSha1) == "string" and romSha1 ~= "", "spawn index marker needs the ROM identity")
-  assert(type(dependencyHash) == "string" and dependencyHash ~= "", "spawn index marker needs its content hash")
-  return string.format("%s:%s:%s", FieldMapDataCache.FORMAT, romSha1, dependencyHash)
-end
-
 -- The teleport landing index the current schema always carries: spawn
 -- keys to outdoor arrival maps plus destination-global tiles. Source
 -- carries no arrival facing; the planner stamps the standard arrival
@@ -658,12 +648,9 @@ function FieldMapDataCache.hasDeathWarpByMap(byMap)
   return count > 0
 end
 
--- True only if the marker is exact and the index loads with the current
--- schema and a valid destination table.
-function FieldMapDataCache.isSpawnIndexReady(cacheFs, expectedMarker)
-  if cacheFs:read(FieldMapDataCache.spawnIndexMarkerPath()) ~= expectedMarker then
-    return false
-  end
+-- True only if the index loads with the current schema and a valid
+-- destination table.
+function FieldMapDataCache.isSpawnIndexReady(cacheFs)
   local index = cacheFs:loadLua(FieldMapDataCache.spawnIndexPath()) ---@type table?
   if type(index) ~= "table" then
     return false

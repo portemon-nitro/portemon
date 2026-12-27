@@ -8,10 +8,6 @@ local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
 local T = {}
 
--- The marker always tracks the current cache contract: these suites pin the
--- inventory rule, while the format-migration suites own the version literal.
-local MARKER = FieldEffectAssetCache.FORMAT .. ":rom:dep"
-
 local function validModel()
   return {
     schema = ModelAsset.SCHEMA,
@@ -154,9 +150,6 @@ local function cacheWithoutTransition(extraEffect)
     }
   end
   return {
-    read = function(_, path)
-      return path == FieldEffectAssetCache.markerPath() and MARKER or nil
-    end,
     loadLua = function(_, path)
       if path == FieldEffectAssetCache.indexPath() then
         return index
@@ -194,14 +187,14 @@ function T.rejects_a_cache_without_the_transition_definition()
   Assert.isTrue(pcall(ModelAsset.validate, validModel()))
   Assert.isTrue(pcall(ModelAsset.validate, validDynamicModel()))
   Assert.isFalse(
-    FieldEffectAssetCache.isReady(cacheWithoutTransition(), MARKER),
+    FieldEffectAssetCache.isReady(cacheWithoutTransition()),
     "the previous four-effect inventory must not pass the transition-era contract"
   )
 end
 
 function T.rejects_an_effect_inventory_with_an_extra_entry()
   Assert.isFalse(
-    FieldEffectAssetCache.isReady(cacheWithoutTransition("bogus_effect"), MARKER),
+    FieldEffectAssetCache.isReady(cacheWithoutTransition("bogus_effect")),
     "an entry beyond the known inventory must never be ready"
   )
 end

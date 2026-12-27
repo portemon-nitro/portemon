@@ -1540,13 +1540,12 @@ local function portraitEntry(pageId)
 end
 
 -- Stages one portrait page exactly like the page worker would publish
--- it: the page marker plus complete decodable pixels and the exact CPU
+-- it: complete decodable pixels and the exact CPU
 -- source sidecars the copy operations read beside the raster.
 ---@param cache table isolated cache filesystem double under staging
 ---@param pageId integer zero-based portrait page identity under staging
 local function stagePortraitPage(cache, pageId)
   local MonCache = require("libs.assets.src.MonCache")
-  cache.files[MonCache.pageMarkerPath("portraits", pageId)] = "portrait-marker-" .. tostring(pageId)
   cache.files[MonCache.pageImagePath("portraits", pageId)] = solidPortraitPng(160, 80)
   cache.files[MonCache.portraitIndexPagePath(pageId)] = string.rep("\0", 160 * 80)
   cache.files[MonCache.portraitPalettePagePath(pageId)] = string.rep("\0", 32)
@@ -2445,9 +2444,7 @@ function T.selected_effect_demand_reaches_ready_only_through_staged_closure()
   })
   Assert.equal(owned:demandEffect("TACKLE"), false, "the unstaged effect polls pending without failing")
   host.answers["TACKLE"] = "ready"
-  Assert.equal(owned:demandEffect("TACKLE"), true, "a ready worker reads ready without preloading marker or payloads")
-  cache:write(BattlePresentationCache.effectMarkerPath("TACKLE"), "probe-marker")
-  Assert.equal(owned:demandEffect("TACKLE"), true, "the marked effect stays ready")
+  Assert.equal(owned:demandEffect("TACKLE"), true, "a ready worker reads ready without preloading payloads")
   cache:writeLua(texturePath, { width = 4, height = 4, rgba8888 = textureBytes })
   Assert.equal(owned:demandEffect("TACKLE"), true, "the closed staged effect reads ready")
   for _, ask in ipairs(host.asks) do

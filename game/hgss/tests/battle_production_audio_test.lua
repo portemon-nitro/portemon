@@ -454,8 +454,6 @@ local function stageBattlePresentation(cache)
     entries = entries,
     representative = { LEAD_SPECIES .. "/f0/male/plain/back" },
   })
-  cache:writeLua(MonCache.indexPath(), { portraitPages = { "portrait-marker-0" } })
-  cache:write(MonCache.pageMarkerPath("portraits", 0), "portrait-marker-0")
   cache:write(MonCache.pageImagePath("portraits", 0), solidPng(160, 80))
   cache:write(MonCache.portraitIndexPagePath(0), string.rep("\0", 160 * 80))
   cache:write(MonCache.portraitPalettePagePath(0), string.rep("\0", 32))

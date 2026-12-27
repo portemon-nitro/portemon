@@ -12,10 +12,6 @@ local MapCatalog = require("romdump.src.config.MapSources").catalog
 
 local FieldEntrySources = {}
 
-FieldEntrySources.provenance = {
-  repo = "retail ROM",
-}
-
 -- The four native time slots in selection order; a destination whose evening
 -- base equals its day base aliases the daytime graphic.
 FieldEntrySources.SLOTS = { "morning", "day", "evening", "night" }

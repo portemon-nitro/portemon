@@ -1,12 +1,9 @@
 -- Readiness and paths for the derived field-actor cache. Actor visuals are one
 -- of the three independently rebuildable derived classes (map geometry, actor
 -- visuals, messages/font): changing the actor compiler must not disturb the
--- raw ROM dump or any compiled map. A sprite is ready only when the completion
--- marker matches exactly and every visual definition and atlas it indexes is
--- present, so a partial build never reads as complete. The build pipeline
--- never invalidates the live actor roots: any change to the ROM, compiler, or
--- manifest changes the marker and the staged writer rebuilds the class. Paths
--- are cache-relative; all IO goes through a CacheFs.
+-- raw ROM dump or any compiled map. A sprite is ready only when every visual
+-- definition and atlas it indexes is present, so a partial build never reads
+-- as complete. Paths are cache-relative; all IO goes through a CacheFs.
 
 ---@class FieldActorCache
 local FieldActorCache = {}
@@ -125,12 +122,6 @@ end
 function FieldActorCache.indexPath()
   return DATA_DIR .. "/index.lua"
 end
-function FieldActorCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-function FieldActorCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
 
 function FieldActorCache.visualPath(spriteId)
   return string.format("%s/visuals/%04d.lua", DATA_DIR, spriteId)
@@ -138,10 +129,6 @@ end
 
 function FieldActorCache.atlasPath(spriteId)
   return string.format("%s/%04d.g4im", ASSET_DIR, spriteId)
-end
-
-function FieldActorCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", FieldActorCache.FORMAT, romSha1, depHash)
 end
 
 local function isFiniteNumber(value)
@@ -757,16 +744,13 @@ local function hasApricornTreeGestures(visual)
   return type(visual.gestures.apricorn_tree_wiggle) == "table" and type(visual.gestures.apricorn_tree_expel) == "table"
 end
 
--- True only if the marker is exact, the index loads with the expected schema,
+-- True only if the index loads with the expected schema,
 -- spriteIds is the required array of sprite ids, the runtime configuration
 -- block (avatars, variable-sprite policy, and source Apricorn identities) is
 -- present, and every indexed
 -- sprite's visual definition (with the expected schema, matching identity, and
 -- required normalized idle profile) and atlas is present.
-function FieldActorCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(FieldActorCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function FieldActorCache.isReady(cacheFs)
   local index = cacheFs:loadLua(FieldActorCache.indexPath()) ---@type table?
   if type(index) ~= "table" or index.schema ~= FieldActorCache.INDEX_SCHEMA then
     return false

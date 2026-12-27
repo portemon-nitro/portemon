@@ -97,8 +97,6 @@ local FAMILIES = {
   ["mon-summary"] = true,
   ["mon-icon-visual"] = true,
   ["mon-portrait-visual"] = true,
-  ["mon-icon-page.pack"] = true,
-  ["mon-portrait-page.pack"] = true,
   items = true,
   ["battle-data"] = true,
   trainers = true,
@@ -966,9 +964,8 @@ local function careLeafRefs(plan)
 end
 
 -- Field-entry is a two-phase Lua recipe with no prerequisites beyond its
--- own leaves and no source-plan gate: banner tiles/palette leaves and
--- the source-facts leaves project the facts the emit.bundle root
--- finalizer consumes. Preview screen leaves publish no consumed
+-- own leaves and no source-plan gate: banner tiles/palette leaves project
+-- the facts the emit.bundle root finalizer consumes. Preview screen leaves publish no consumed
 -- projection (their dimensions are the cache contract geometry), so
 -- they are not required results but remain finalizer dependencies.
 local FIELD_ENTRY_LEAF_NAMES = {}
@@ -982,22 +979,13 @@ end
 for position = 1, #FieldEntrySources.uniqueBases() do
   FIELD_ENTRY_LEAF_NAMES[#FIELD_ENTRY_LEAF_NAMES + 1] = "field-entry.preview-" .. (position - 1)
 end
-for _, factLeafName in ipairs({
-  "field-entry.source-facts-area",
-  "field-entry.source-facts-previews-1",
-  "field-entry.source-facts-previews-2",
-}) do
-  FIELD_ENTRY_LEAF_NAMES[#FIELD_ENTRY_LEAF_NAMES + 1] = factLeafName
-  FIELD_ENTRY_REQUIRED_NAMES[#FIELD_ENTRY_REQUIRED_NAMES + 1] = factLeafName
-end
 for _, fieldEntryLeafName in ipairs(FIELD_ENTRY_LEAF_NAMES) do
   FAMILIES[fieldEntryLeafName] = true
 end
 
 -- Cut-in banner is a two-phase Lua recipe with no prerequisites beyond
--- its own leaves and no source-plan gate: scroll animation leaves and
--- the source-facts leaf project the facts the emit.bundle root
--- finalizer consumes. The banner screen leaf publishes no consumed
+-- its own leaves and no source-plan gate: scroll animation leaves project
+-- the facts the emit.bundle root finalizer consumes. The banner screen leaf publishes no consumed
 -- projection (its dimensions are the cache contract geometry), so it
 -- is not a required result but remains a finalizer dependency.
 local CUT_IN_BANNER_LEAF_NAMES = { "field-move-cut-in-banner.banner" }
@@ -1007,8 +995,6 @@ for rowIndex = 1, #FieldMoveCutInBannerSources.SCROLL_SPRITES do
   CUT_IN_BANNER_LEAF_NAMES[#CUT_IN_BANNER_LEAF_NAMES + 1] = name
   CUT_IN_BANNER_REQUIRED_NAMES[#CUT_IN_BANNER_REQUIRED_NAMES + 1] = name
 end
-CUT_IN_BANNER_LEAF_NAMES[#CUT_IN_BANNER_LEAF_NAMES + 1] = "field-move-cut-in-banner.source-facts"
-CUT_IN_BANNER_REQUIRED_NAMES[#CUT_IN_BANNER_REQUIRED_NAMES + 1] = "field-move-cut-in-banner.source-facts"
 for _, cutInBannerLeafName in ipairs(CUT_IN_BANNER_LEAF_NAMES) do
   FAMILIES[cutInBannerLeafName] = true
 end
@@ -1192,18 +1178,6 @@ for slot = 0, 9 do
 end
 fieldUiLeaf("field-ui-options-chrome", true)
 fieldUiLeaf("field-ui-options-labels", true)
-for _, group in ipairs({
-  "naming",
-  "start-menu",
-  "dialogue",
-  "signposts",
-  "trainer",
-  "yes-no",
-  "options",
-  "input-glyphs",
-}) do
-  fieldUiLeaf("field-ui-source-facts-" .. group, true)
-end
 for _, fieldUiLeafName in ipairs(FIELD_UI_LEAF_NAMES) do
   FAMILIES[fieldUiLeafName] = true
 end
@@ -2201,8 +2175,6 @@ local function forcedRebuildRefs(plan, ref)
     leaves = { plan:reference("battle-scene.program", { sceneKey = selector.sceneKey }) }
   elseif family == "battle-effect" then
     leaves = { plan:reference("battle-effect.program", { effectKey = selector.effectKey }) }
-  elseif family == "mon-icon-page" or family == "mon-portrait-page" then
-    leaves = { plan:reference(family .. ".pack", { pageId = selector.pageId }) }
   elseif family == "actors" then
     leaves = { plan:reference(ACTORS_LEAF_NAME) }
   elseif family == "follower-interactions" then

@@ -1,15 +1,13 @@
 -- Builds the spawns emit.bundle finalize payload from the frozen
--- destination tables: the teleport landing index and its marker.
+-- destination tables: the teleport landing index.
 
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
 
 -- Builds the spawns finalize payload. The root is leafless: the index is
 -- a pure projection of the frozen FieldMoveSources destination tables,
--- so the payload is built at request time from `romSha1` (the verified
--- source identity from the frozen profile) with no adopted results.
-local function buildSpawnsFinalize(romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+-- so the payload is built at request time with no adopted results.
+local function buildSpawnsFinalize()
   local spawns = {}
   for key, entry in pairs(FieldMoveSources.SPAWN_DESTINATIONS) do
     assert(type(key) == "string" and key ~= "", "spawn destinations key on spawn names")
@@ -93,20 +91,9 @@ local function buildSpawnsFinalize(romSha1)
     FieldMapDataCache.hasDeathWarpByMap(index.deathWarpByMap),
     "compiled death-refresh reverse map satisfies the family record"
   )
-  local marker = FieldMapDataCache.spawnIndexMarker(
-    romSha1,
-    Hashing.hashLua({
-      spawns = spawns,
-      flypoints = flypoints,
-      blackoutSpawns = blackoutSpawns,
-      specialSpawns = specialSpawns,
-      deathWarpByMap = deathWarpByMap,
-    })
-  )
   return {
     records = {
       { role = "index", kind = "lua", value = index },
-      { role = "marker", kind = "bytes", value = marker },
     },
     references = {},
   }
@@ -121,7 +108,6 @@ local function families(_)
       parameters = {},
       outputs = {
         index = { kind = "file", path = FieldMapDataCache.spawnIndexPath() },
-        marker = { kind = "file", path = FieldMapDataCache.spawnIndexMarkerPath() },
       },
       size = "normal",
     },

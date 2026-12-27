@@ -8,7 +8,6 @@ local HoOhCinematicParts = require("libs.assets.src.field.HoOhCinematicParts")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
 local T = { tests = {} }
-local EXPECTED_MARKER = FieldEffectAssetCache.marker("rom", "dep")
 
 local function validModel()
   return {
@@ -517,7 +516,7 @@ local function lanceDepartureDefinition()
   }
 end
 
-local function cache(model, present, marker, omitLifecycle, omitPlacement, extra)
+local function cache(model, present, omitLifecycle, omitPlacement, extra)
   extra = extra or {}
   local index = {
     schema = extra.indexSchema or Contract.fieldEffects.indexSchema,
@@ -615,9 +614,6 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
   -- When extra.unknownLifecycleMode is set, keep the index unchanged;
   -- the definition will have the unknown mode.
   return {
-    read = function(_, path)
-      return path == FieldEffectAssetCache.markerPath() and (marker or EXPECTED_MARKER) or nil
-    end,
     loadLua = function(_, path)
       if path == FieldEffectAssetCache.indexPath() then
         return index
@@ -806,25 +802,18 @@ T.tests["field-move cache readiness includes every scripted and water-effect cli
     local valid, modelError = pcall(ModelAsset.validate, model)
     Assert.isTrue(valid, tostring(modelError))
   end
-  local ready, err = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, nil, nil, nil, { scriptMoveEffects = definition }),
-    EXPECTED_MARKER
-  )
+  local ready, err =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { scriptMoveEffects = definition }))
   Assert.isTrue(ready, tostring(err))
 
   local omittedNoTrackClip = validScriptMoveEffects()
   table.remove(omittedNoTrackClip.models[4].animations, 3)
-  ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, nil, nil, nil, { scriptMoveEffects = omittedNoTrackClip }),
-    EXPECTED_MARKER
-  )
+  ready =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { scriptMoveEffects = omittedNoTrackClip }))
   Assert.isTrue(ready, "a source animation without tracks may be omitted when the compiled duration is preserved")
 
   definition.models[4] = nil
-  ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, nil, nil, nil, { scriptMoveEffects = definition }),
-    EXPECTED_MARKER
-  )
+  ready = FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { scriptMoveEffects = definition }))
   Assert.isFalse(ready, "a compiled Sweet Scent model is required for production readiness")
 end
 
@@ -836,26 +825,18 @@ T.tests["requires all three Celebi clip selectors and their exact semantic bindi
     ["grass.mesh"] = true,
   }
   local definition = validCelebiDefinition()
-  local ready, err = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, nil, nil, nil, { celebiDefinition = definition }),
-    EXPECTED_MARKER
-  )
+  local ready, err =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { celebiDefinition = definition }))
   Assert.isTrue(ready, tostring(err))
 
   local missingSrt = validCelebiDefinition()
   missingSrt.model.animations[3] = nil
-  ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, nil, nil, nil, { celebiDefinition = missingSrt }),
-    EXPECTED_MARKER
-  )
+  ready = FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { celebiDefinition = missingSrt }))
   Assert.isFalse(ready)
 
   local wrongSemantic = validCelebiDefinition()
   wrongSemantic.model.animations[2].semanticNames[1] = "celebi.joint"
-  ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, nil, nil, nil, { celebiDefinition = wrongSemantic }),
-    EXPECTED_MARKER
-  )
+  ready = FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { celebiDefinition = wrongSemantic }))
   Assert.isFalse(ready)
 end
 
@@ -866,87 +847,60 @@ T.tests["requires the Lugia reveal models with their exact roles"] = function()
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local ready, err = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, nil, nil, nil, { lugiaDefinition = validLugiaDefinition() }),
-    EXPECTED_MARKER
-  )
+  local ready, err =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { lugiaDefinition = validLugiaDefinition() }))
   Assert.isTrue(ready, tostring(err))
 
-  local missing = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { omitKinds = { "lugia_appearance" } }),
-    EXPECTED_MARKER
-  )
+  local missing =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { omitKinds = { "lugia_appearance" } }))
   Assert.isFalse(missing, "a bundle without the Lugia index entry must not be ready")
 
   local wrongKey = validLugiaDefinition()
   wrongKey.models[2].key = "field-effect:lugia-appearance:cinematic.lugia.9"
   Assert.isFalse(
-    FieldEffectAssetCache.isReady(
-      cache(validModel(), present, nil, nil, nil, { lugiaDefinition = wrongKey }),
-      EXPECTED_MARKER
-    ),
+    FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { lugiaDefinition = wrongKey })),
     "a Lugia model with the wrong role must not be ready"
   )
 
   local wrongClips = validLugiaDefinition()
   wrongClips.models[1].animations[3] = nil
   Assert.isFalse(
-    FieldEffectAssetCache.isReady(
-      cache(validModel(), present, nil, nil, nil, { lugiaDefinition = wrongClips }),
-      EXPECTED_MARKER
-    ),
+    FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { lugiaDefinition = wrongClips })),
     "a Lugia model with the wrong clip count must not be ready"
   )
 end
 
-T.tests["accepts the current format and rejects the previous format"] = function()
+T.tests["accepts the current index schema and rejects the previous one"] = function()
   local present = {
     ["mesh-a"] = true,
     ["texture-a"] = true,
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local currentReady, currentErr = FieldEffectAssetCache.isReady(cache(validModel(), present), EXPECTED_MARKER)
+  local currentReady, currentErr = FieldEffectAssetCache.isReady(cache(validModel(), present))
   Assert.isTrue(currentReady, tostring(currentErr))
 
-  local staleReady = FieldEffectAssetCache.isReady(
-    cache(validModel(), {
-      ["mesh-a"] = true,
-      ["texture-a"] = true,
-      ["texture-variant"] = true,
-      ["grass.mesh"] = true,
-    }, "field-effect-cache-v14:rom:dep"),
-    EXPECTED_MARKER
-  )
-  Assert.isFalse(staleReady, "the pre-Lugia cache format must not be ready")
-  local oldIndexReady = FieldEffectAssetCache.isReady(
-    cache(validModel(), {
-      ["mesh-a"] = true,
-      ["texture-a"] = true,
-      ["texture-variant"] = true,
-      ["grass.mesh"] = true,
-    }, nil, false, false, { indexSchema = "g4-field-effect-index-v3" }),
-    EXPECTED_MARKER
-  )
+  local oldIndexReady = FieldEffectAssetCache.isReady(cache(validModel(), {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }, false, false, { indexSchema = "g4-field-effect-index-v3" }))
   Assert.isFalse(oldIndexReady)
 end
 
 T.tests["accepts a complete runtime definition without source metadata"] = function()
-  local ready, err = FieldEffectAssetCache.isReady(
-    cache(validModel(), {
-      ["mesh-a"] = true,
-      ["texture-a"] = true,
-      ["texture-variant"] = true,
-      ["grass.mesh"] = true,
-    }),
-    EXPECTED_MARKER
-  )
+  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }))
   Assert.isTrue(ready, tostring(err))
 end
 
 T.tests["rejects a missing referenced asset"] = function()
-  local ready =
-    FieldEffectAssetCache.isReady(cache(validModel(), { ["mesh-a"] = true, ["grass.mesh"] = true }), EXPECTED_MARKER)
+  local ready = FieldEffectAssetCache.isReady(cache(validModel(), { ["mesh-a"] = true, ["grass.mesh"] = true }))
   Assert.isFalse(ready)
 end
 
@@ -956,23 +910,12 @@ T.tests["requires each legendary channel's own duration"] = function()
   local present = { ["mesh-a"] = true, ["texture-a"] = true, ["texture-variant"] = true, ["grass.mesh"] = true }
   Assert.isTrue(
     FieldEffectAssetCache.isReady(
-      cache(
-        validModel(),
-        present,
-        EXPECTED_MARKER,
-        nil,
-        nil,
-        { legendDefinition = legendSceneDefinition("legend_wing") }
-      ),
-      EXPECTED_MARKER
+      cache(validModel(), present, nil, nil, { legendDefinition = legendSceneDefinition("legend_wing") })
     ),
     "the complete fixture is ready before the channel duration is removed"
   )
   Assert.isFalse(
-    FieldEffectAssetCache.isReady(
-      cache(validModel(), present, EXPECTED_MARKER, nil, nil, { legendDefinition = definition }),
-      EXPECTED_MARKER
-    ),
+    FieldEffectAssetCache.isReady(cache(validModel(), present, nil, nil, { legendDefinition = definition })),
     "a scene without per-channel durations cannot drive independent loop completion"
   )
 end
@@ -984,23 +927,18 @@ T.tests["requires static mechanism props without a source clip"] = function()
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), present), EXPECTED_MARKER)
+  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), present))
   Assert.isTrue(ready, tostring(err))
 
-  local dynamicProp = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, {
-      staticPropDefinition = { model = validDynamicModel() },
-    }),
-    EXPECTED_MARKER
-  )
+  local dynamicProp = FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, {
+    staticPropDefinition = { model = validDynamicModel() },
+  }))
   Assert.isFalse(dynamicProp, "a static mechanism prop must not carry a clipped model")
 
   local animatedProp = validStaticMechanismPropDefinition("blackthorn_gym_platform_wide")
   animatedProp.model.animations = { { id = "platform.clip" } }
-  local animatedReady = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { staticPropDefinition = animatedProp }),
-    EXPECTED_MARKER
-  )
+  local animatedReady =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { staticPropDefinition = animatedProp }))
   Assert.isFalse(animatedReady, "a static mechanism prop must not publish an animation list")
 end
 
@@ -1011,15 +949,13 @@ T.tests["requires every source clip of a script-driven trap"] = function()
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), present), EXPECTED_MARKER)
+  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), present))
   Assert.isTrue(ready, tostring(err))
 
   local clip = validTrapDefinition("rocket_trap_poison", TRAP_CLIP_KINDS.rocket_trap_poison)
   clip.model.animations = {}
-  local readyWithoutClips = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { trapDefinition = clip }),
-    EXPECTED_MARKER
-  )
+  local readyWithoutClips =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { trapDefinition = clip }))
   Assert.isFalse(readyWithoutClips, "a trap without its source clips must not read ready")
 end
 
@@ -1030,54 +966,40 @@ T.tests["requires all source reaction resources with matching semantic identitie
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local missing = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { omitReaction = true }),
-    EXPECTED_MARKER
-  )
+  local missing = FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { omitReaction = true }))
   Assert.isFalse(missing, "each compiled reaction must be indexed")
-  local malformed = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { malformedReaction = true }),
-    EXPECTED_MARKER
-  )
+  local malformed =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { malformedReaction = true }))
   Assert.isFalse(malformed, "reaction definition key must match its cache resource")
 end
 
 T.tests["rejects grass definitions missing lifecycle metadata"] = function()
-  local ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), {
-      ["mesh-a"] = true,
-      ["texture-a"] = true,
-      ["texture-variant"] = true,
-      ["grass.mesh"] = true,
-    }, EXPECTED_MARKER, true, false),
-    EXPECTED_MARKER
-  )
+  local ready = FieldEffectAssetCache.isReady(cache(validModel(), {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }, true, false))
   Assert.isFalse(ready)
 end
 
 T.tests["rejects grass definitions missing placement metadata"] = function()
-  local ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), {
-      ["mesh-a"] = true,
-      ["texture-a"] = true,
-      ["texture-variant"] = true,
-      ["grass.mesh"] = true,
-    }, EXPECTED_MARKER, false, true),
-    EXPECTED_MARKER
-  )
+  local ready = FieldEffectAssetCache.isReady(cache(validModel(), {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }, false, true))
   Assert.isFalse(ready)
 end
 
 T.tests["rejects missing trainer reveal"] = function()
-  local ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), {
-      ["mesh-a"] = true,
-      ["texture-a"] = true,
-      ["texture-variant"] = true,
-      ["grass.mesh"] = true,
-    }, EXPECTED_MARKER, false, false, { omitTrainerReveal = true }),
-    EXPECTED_MARKER
-  )
+  local ready = FieldEffectAssetCache.isReady(cache(validModel(), {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }, false, false, { omitTrainerReveal = true }))
   Assert.isFalse(ready)
 end
 
@@ -1100,8 +1022,7 @@ T.tests["rejects lance departure sequences missing or exclusive to sequence 3"] 
   end
   local function readyWith(definition, presentOverride)
     return FieldEffectAssetCache.isReady(
-      cache(validModel(), presentOverride or present, EXPECTED_MARKER, false, false, { lanceDefinition = definition }),
-      EXPECTED_MARKER
+      cache(validModel(), presentOverride or present, false, false, { lanceDefinition = definition })
     )
   end
   Assert.isFalse(readyWith(definitionWith(function(definition)
@@ -1132,28 +1053,22 @@ T.tests["rejects lance departure sequences missing or exclusive to sequence 3"] 
 end
 
 T.tests["rejects unknown lifecycle mode"] = function()
-  local ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), {
-      ["mesh-a"] = true,
-      ["texture-a"] = true,
-      ["texture-variant"] = true,
-      ["grass.mesh"] = true,
-    }, EXPECTED_MARKER, false, false, { unknownLifecycleMode = true }),
-    EXPECTED_MARKER
-  )
+  local ready = FieldEffectAssetCache.isReady(cache(validModel(), {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }, false, false, { unknownLifecycleMode = true }))
   Assert.isFalse(ready)
 end
 
 T.tests["rejects malformed one-shot frame count"] = function()
-  local ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), {
-      ["mesh-a"] = true,
-      ["texture-a"] = true,
-      ["texture-variant"] = true,
-      ["grass.mesh"] = true,
-    }, EXPECTED_MARKER, false, false, { malformedOnceFrameCount = true }),
-    EXPECTED_MARKER
-  )
+  local ready = FieldEffectAssetCache.isReady(cache(validModel(), {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }, false, false, { malformedOnceFrameCount = true }))
   Assert.isFalse(ready)
 end
 
@@ -1164,12 +1079,9 @@ T.tests["accepts trainer reveal with the normalized source placement"] = functio
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local ready, err = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, {
-      trainerPlacement = { x = 0, y = 0, z = 0.5 },
-    }),
-    EXPECTED_MARKER
-  )
+  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, {
+    trainerPlacement = { x = 0, y = 0, z = 0.5 },
+  }))
   Assert.isTrue(ready, tostring(err))
 end
 
@@ -1180,21 +1092,15 @@ T.tests["rejects trainer reveal with missing or malformed placement"] = function
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local missing = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { omitTrainerPlacement = true }),
-    EXPECTED_MARKER
-  )
+  local missing =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { omitTrainerPlacement = true }))
   Assert.isFalse(missing, "trainer reveal without placement must not be ready")
-  local malformed = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, {
-      trainerPlacement = { x = 0, y = 0, z = 0 / 0 },
-    }),
-    EXPECTED_MARKER
-  )
+  local malformed = FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, {
+    trainerPlacement = { x = 0, y = 0, z = 0 / 0 },
+  }))
   Assert.isFalse(malformed, "trainer reveal with non-finite placement must not be ready")
 end
 
-local SURF_MARKER = EXPECTED_MARKER
 local SURF_INDEX_SCHEMA = Contract.fieldEffects.indexSchema
 T.tests["requires the complete generated Pokémon Center healing definition"] = function()
   local present = {
@@ -1203,7 +1109,7 @@ T.tests["requires the complete generated Pokémon Center healing definition"] = 
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), present), EXPECTED_MARKER)
+  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), present))
   Assert.isTrue(ready, tostring(err))
 
   local incomplete = {
@@ -1220,17 +1126,13 @@ T.tests["requires the complete generated Pokémon Center healing definition"] = 
     placementSound = "SEQ_SE_DP_BOWA",
     fanfare = "SEQ_ME_ASA",
   }
-  local missingRole = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { healingDefinition = incomplete }),
-    EXPECTED_MARKER
-  )
+  local missingRole =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { healingDefinition = incomplete }))
   Assert.isFalse(missingRole, "healing readiness requires every ordered retail ball position")
 
   incomplete.sourceMemberId = 107
-  local sourceLeak = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { healingDefinition = incomplete }),
-    EXPECTED_MARKER
-  )
+  local sourceLeak =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { healingDefinition = incomplete }))
   Assert.isFalse(sourceLeak, "runtime definition must not publish physical source identities")
 end
 
@@ -1436,9 +1338,6 @@ local function surfCache(surfDefinition, mutateIndex)
     mutateIndex(index)
   end
   return {
-    read = function(_, path)
-      return path == FieldEffectAssetCache.markerPath() and SURF_MARKER or nil
-    end,
     loadLua = function(_, path)
       if path == FieldEffectAssetCache.indexPath() then
         return index
@@ -1564,26 +1463,23 @@ local function surfCache(surfDefinition, mutateIndex)
 end
 
 T.tests["requires the surf attachment with normalized presentation"] = function()
-  local ready, err = FieldEffectAssetCache.isReady(surfCache(validSurfDefinition()), SURF_MARKER)
+  local ready, err = FieldEffectAssetCache.isReady(surfCache(validSurfDefinition()))
   Assert.isTrue(ready, tostring(err))
 end
 
 T.tests["rejects a field-effect bundle without the surf attachment"] = function()
-  local missingEntry = FieldEffectAssetCache.isReady(
-    surfCache(validSurfDefinition(), function(index)
-      index.effects.surf_attachment = nil
-    end),
-    SURF_MARKER
-  )
+  local missingEntry = FieldEffectAssetCache.isReady(surfCache(validSurfDefinition(), function(index)
+    index.effects.surf_attachment = nil
+  end))
   Assert.isFalse(missingEntry, "a bundle without the surf index entry must not be ready")
-  local missingDefinition = FieldEffectAssetCache.isReady(surfCache(nil), SURF_MARKER)
+  local missingDefinition = FieldEffectAssetCache.isReady(surfCache(nil))
   Assert.isFalse(missingDefinition, "a bundle without the surf definition must not be ready")
 end
 
 T.tests["rejects a surf attachment without a static model"] = function()
   local definition = validSurfDefinition()
   definition.model.kind = "nitro-dynamic"
-  local ready = FieldEffectAssetCache.isReady(surfCache(definition), SURF_MARKER)
+  local ready = FieldEffectAssetCache.isReady(surfCache(definition))
   Assert.isFalse(ready, "surf attachment must be a static model")
 end
 
@@ -1591,7 +1487,7 @@ T.tests["rejects malformed surf oscillator bounds and steps"] = function()
   local function readyWithOscillator(oscillator)
     local definition = validSurfDefinition()
     definition.presentation.oscillator = oscillator
-    return FieldEffectAssetCache.isReady(surfCache(definition), SURF_MARKER)
+    return FieldEffectAssetCache.isReady(surfCache(definition))
   end
   Assert.isFalse(
     readyWithOscillator({ initialY = 1 / 16, minY = 1 / 16, maxY = 4 / 16, stepY = 0 }),
@@ -1614,7 +1510,7 @@ end
 T.tests["rejects a surf attachment with incomplete facing yaw"] = function()
   local definition = validSurfDefinition()
   definition.presentation.yawDegrees.east = nil
-  local ready = FieldEffectAssetCache.isReady(surfCache(definition), SURF_MARKER)
+  local ready = FieldEffectAssetCache.isReady(surfCache(definition))
   Assert.isFalse(ready, "surf attachment must yaw for all four facings")
 end
 
@@ -1622,13 +1518,13 @@ T.tests["rejects non-finite surf offsets"] = function()
   local notANumber = validSurfDefinition()
   notANumber.presentation.initialPlayerOffset.y = 0 / 0
   Assert.isFalse(
-    FieldEffectAssetCache.isReady(surfCache(notANumber), SURF_MARKER),
+    FieldEffectAssetCache.isReady(surfCache(notANumber)),
     "surf attachment with a NaN offset must not be ready"
   )
   local infinite = validSurfDefinition()
   infinite.presentation.attachmentBaseOffset.y = math.huge
   Assert.isFalse(
-    FieldEffectAssetCache.isReady(surfCache(infinite), SURF_MARKER),
+    FieldEffectAssetCache.isReady(surfCache(infinite)),
     "surf attachment with an infinite offset must not be ready"
   )
 end
@@ -1640,15 +1536,11 @@ T.tests["rejects the transition without lifecycle or placement metadata"] = func
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local missingLifecycle = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { omitTransitionLifecycle = true }),
-    EXPECTED_MARKER
-  )
+  local missingLifecycle =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { omitTransitionLifecycle = true }))
   Assert.isFalse(missingLifecycle, "the transition without lifecycle metadata must not be ready")
-  local missingPlacement = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { omitTransitionPlacement = true }),
-    EXPECTED_MARKER
-  )
+  local missingPlacement =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { omitTransitionPlacement = true }))
   Assert.isFalse(missingPlacement, "the transition without placement metadata must not be ready")
 end
 
@@ -1668,13 +1560,10 @@ T.tests["rejects individually omitted effect kinds without staging partial state
     "pokemon_center_heal",
   }
   for _, kind in ipairs(omitted) do
-    local ready = FieldEffectAssetCache.isReady(
-      cache(validModel(), present, EXPECTED_MARKER, false, false, { omitKinds = { kind } }),
-      EXPECTED_MARKER
-    )
+    local ready = FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { omitKinds = { kind } }))
     Assert.isFalse(ready, "omitting " .. kind .. " must not be ready")
   end
-  local restored, restoredErr = FieldEffectAssetCache.isReady(cache(validModel(), present), EXPECTED_MARKER)
+  local restored, restoredErr = FieldEffectAssetCache.isReady(cache(validModel(), present))
   Assert.isTrue(restored, tostring(restoredErr))
 end
 
@@ -1686,10 +1575,7 @@ T.tests["rejects a non-positive or non-finite warp lifetime"] = function()
     ["grass.mesh"] = true,
   }
   local function readyWithWarpLifetime(lifetime)
-    return FieldEffectAssetCache.isReady(
-      cache(validModel(), present, EXPECTED_MARKER, false, false, { warpLifetime = lifetime }),
-      EXPECTED_MARKER
-    )
+    return FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { warpLifetime = lifetime }))
   end
   Assert.isFalse(readyWithWarpLifetime(0), "a zero warp lifetime must not be ready")
   Assert.isFalse(readyWithWarpLifetime(-2), "a negative warp lifetime must not be ready")
@@ -1703,10 +1589,8 @@ T.tests["rejects an extra undeclared effect kind"] = function()
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local ready = FieldEffectAssetCache.isReady(
-    cache(validModel(), present, EXPECTED_MARKER, false, false, { extraKind = "follower_reaction_15" }),
-    EXPECTED_MARKER
-  )
+  local ready =
+    FieldEffectAssetCache.isReady(cache(validModel(), present, false, false, { extraKind = "follower_reaction_15" }))
   Assert.isFalse(ready, "a reaction beyond the published fourteen must not be ready")
 end
 
@@ -1719,8 +1603,7 @@ T.tests["rejects mismatched or duplicated index entries"] = function()
   }
   local function readyWithEntry(kind, entry)
     return FieldEffectAssetCache.isReady(
-      cache(validModel(), present, EXPECTED_MARKER, false, false, { entryOverrides = { [kind] = entry } }),
-      EXPECTED_MARKER
+      cache(validModel(), present, false, false, { entryOverrides = { [kind] = entry } })
     )
   end
   local function entryFor(kind, entryKind, definition, path)
@@ -1770,10 +1653,7 @@ local PRESENT = {
 }
 
 local function readyWithHoOhParts(parts)
-  return FieldEffectAssetCache.isReady(
-    cache(validModel(), PRESENT, nil, nil, nil, { hoOhParts = parts }),
-    EXPECTED_MARKER
-  )
+  return FieldEffectAssetCache.isReady(cache(validModel(), PRESENT, nil, nil, { hoOhParts = parts }))
 end
 
 T.tests["the published Ho-Oh parts make the cache ready"] = function()

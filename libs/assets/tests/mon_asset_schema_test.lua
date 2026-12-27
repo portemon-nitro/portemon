@@ -566,42 +566,34 @@ function T.manifests_require_entries_and_resolving_representatives()
   Assert.isFalse(MonAssetSchema.isValidPortraitManifest(manifest))
 end
 
-function T.index_binds_the_catalog_hash_to_one_marker_per_page()
+function T.index_binds_the_catalog_and_manifest_paths()
   local MonAssetSchema = schema()
   local index = {
     schema = "g4-mon-index-v2",
     version = { id = "heartgold", language = "english" },
-    catalogHash = string.rep("a", 40),
     catalog = "data/generated/mon/catalog.lua",
     iconManifest = "data/generated/mon/icons.lua",
     portraitManifest = "data/generated/mon/portraits.lua",
-    iconPages = { "icon-marker-0" },
-    portraitPages = { "portrait-marker-0" },
   }
   Assert.isTrue(MonAssetSchema.assertIndex(index))
   Assert.isTrue(MonAssetSchema.isValidIndex(index))
   local legacy = {
     schema = "g4-mon-index-v1",
     version = { id = "heartgold", language = "english" },
-    catalogHash = string.rep("a", 40),
+    catalog = "data/generated/mon/catalog.lua",
+    iconManifest = "data/generated/mon/icons.lua",
+    portraitManifest = "data/generated/mon/portraits.lua",
+  }
+  Assert.isFalse(MonAssetSchema.isValidIndex(legacy))
+  local withMarkers = {
+    schema = "g4-mon-index-v2",
+    version = { id = "heartgold", language = "english" },
     catalog = "data/generated/mon/catalog.lua",
     iconManifest = "data/generated/mon/icons.lua",
     portraitManifest = "data/generated/mon/portraits.lua",
     iconPages = { "icon-marker-0" },
-    portraitPages = { "portrait-marker-0" },
   }
-  Assert.isFalse(MonAssetSchema.isValidIndex(legacy))
-  local empty = {
-    schema = "g4-mon-index-v2",
-    version = { id = "heartgold", language = "english" },
-    catalogHash = string.rep("a", 40),
-    catalog = "data/generated/mon/catalog.lua",
-    iconManifest = "data/generated/mon/icons.lua",
-    portraitManifest = "data/generated/mon/portraits.lua",
-    iconPages = {},
-    portraitPages = { "portrait-marker-0" },
-  }
-  Assert.isFalse(MonAssetSchema.isValidIndex(empty))
+  Assert.isFalse(MonAssetSchema.isValidIndex(withMarkers))
 end
 
 function T.atlas_manifests_reject_broken_page_identity()

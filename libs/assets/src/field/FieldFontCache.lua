@@ -2,8 +2,8 @@
 -- of the independently rebuildable derived classes (map geometry, actor
 -- visuals, messages/font): changing the font compiler must not disturb the raw
 -- ROM dump, compiled maps, or message banks. A font is ready only when the
--- completion marker matches exactly and the definition, the glyph atlas, the
--- semantic glyph mask atlas, and the focus-indicator G4IM raster are present.
+-- definition, the glyph atlas, the semantic glyph mask atlas, and the
+-- focus-indicator G4IM raster are present.
 -- Paths are cache-relative; all IO goes
 -- through a CacheFs (canonical raster binaries live under the derived assets root).
 
@@ -31,7 +31,6 @@ local FOCUS_LAYER_COUNT = 4
 ---@field charmap table<string, integer>
 ---@field palette { r: integer, g: integer, b: integer }[]
 
-FieldFontCache.FORMAT = Contract.font.cacheFormat
 FieldFontCache.SCHEMA = Contract.font.schema
 FieldFontCache.REQUIRED_FONT_IDS = { 0, 1, 3, 4 }
 
@@ -67,16 +66,6 @@ end
 
 function FieldFontCache.focusIndicatorsPath(fontId)
   return string.format("%s/font-%d-focus-indicators.g4im", ASSET_DIR, fontId)
-end
-function FieldFontCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-function FieldFontCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
-function FieldFontCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", FieldFontCache.FORMAT, romSha1, depHash)
 end
 
 local function validateColorVariants(variants)
@@ -170,10 +159,7 @@ function FieldFontCache.validateDefinition(definition)
   return true
 end
 
-function FieldFontCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(FieldFontCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function FieldFontCache.isReady(cacheFs)
   for _, fontId in ipairs(FieldFontCache.REQUIRED_FONT_IDS) do
     if not cacheFs:exists(FieldFontCache.defPath(fontId), "file") then
       return false

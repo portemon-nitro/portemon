@@ -21,13 +21,12 @@ local function requireSources()
 end
 
 -- Production of the summary family lives in the native producer; the
--- surviving Lua owner is the recipes-support MonCacheWriter index and
--- marker builder the summary finalize consumes.
+-- surviving Lua owner is the recipes-support MonCacheWriter index builder
+-- the summary finalize consumes.
 local function requireStagingOwner()
   local ok, writer = pcall(require, "romdump.src.build.recipes.support.MonCacheWriter")
-  Assert.isTrue(ok, "the summary staging owner is missing: the family has no marker-last staging step")
+  Assert.isTrue(ok, "the summary staging owner is missing: the family has no index builder")
   Assert.equal(type(writer.buildIndex), "function", "the summary index owner exposes buildIndex")
-  Assert.equal(type(writer.summaryMarker), "function", "the summary index owner exposes summaryMarker")
   return writer
 end
 
@@ -45,9 +44,6 @@ local function requireCache()
     "dir",
     "assetDir",
     "manifestPath",
-    "provenancePath",
-    "markerPath",
-    "marker",
     "loadManifest",
     "referencedPaths",
     "isReady",
@@ -168,28 +164,12 @@ end
 
 -- The consumer cache owns the family roots: generated records live under
 -- the summary data root with pixels beside them under the summary asset
--- root, and the marker relationship stays exact.
+-- root.
 function T.consumer_cache_owns_the_family_roots()
   local cache = requireCache()
   Assert.equal(cache.dir(), "data/generated/summary", "the summary data root is owned by this family")
   Assert.equal(cache.assetDir(), "assets/generated/summary", "the summary asset root is owned by this family")
-  Assert.equal(
-    cache.markerPath(),
-    cache.dir() .. "/complete",
-    "readiness is the completion marker inside the family root"
-  )
   Assert.equal(cache.manifestPath(), cache.dir() .. "/manifest.lua", "the manifest lives inside the family root")
-  Assert.equal(
-    cache.provenancePath(),
-    cache.dir() .. "/provenance.lua",
-    "provenance lives beside the manifest inside the family root"
-  )
-end
-
-function T.consumer_marker_carries_the_family_format()
-  local cache = requireCache()
-  local marker = assert(cache.marker("abc", "dep"), "the summary cache issues a marker")
-  Assert.equal(marker:sub(1, #SUMMARY_FORMAT + 1), SUMMARY_FORMAT .. ":", "the marker names the family format")
 end
 
 local function groupShell()

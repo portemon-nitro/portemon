@@ -669,7 +669,6 @@ local function fullManifest()
       command = {
         kind = "menu-route",
         route = "command",
-        closureIdentity = string.rep("c", 40),
         resources = {},
         operations = { "menu-route" },
         messageEntries = {},
@@ -682,7 +681,6 @@ local function fullManifest()
       ["battle/script-message"] = {
         kind = "message-route",
         route = "battle/script-message",
-        closureIdentity = string.rep("d", 40),
         resources = { "message-bank/script-controller" },
         operations = { "message-route" },
         messageRoutes = { "battle/message-template" },
@@ -691,21 +689,18 @@ local function fullManifest()
       ["battle/message-template"] = {
         kind = "message-route",
         route = "battle/message-template",
-        closureIdentity = string.rep("9", 40),
         resources = { "message-bank/script-controller" },
         operations = { "message-route" },
       },
       ["battle/trainer-pair-speech"] = {
         kind = "message-route",
         route = "battle/trainer-pair-speech",
-        closureIdentity = string.rep("e", 40),
         resources = { "message-bank/script-controller", "trainer-message-index/offsets", "trainer-message-index/pairs" },
         operations = { "message-route" },
       },
       ["transition/trainer/red"] = {
         kind = "transition-route",
         route = "trainer/red",
-        closureIdentity = string.rep("b", 40),
         resources = { "menu/layout/bug-contest/palette" },
         operations = { "red-trainer-transition" },
       },

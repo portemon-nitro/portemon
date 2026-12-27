@@ -202,6 +202,5 @@ local cells = {
 }
 
 return {
-  sourceSha1 = "696644226f690f22a6b95d5c5210c934ecb0fa32",
   cells = cells,
 }

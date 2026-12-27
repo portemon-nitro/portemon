@@ -11,7 +11,6 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local PokemonCareAssetSchema = require("libs.assets.src.PokemonCareAssetSchema")
 
-PokemonCareCache.FORMAT = Contract.pokemonCare.cacheFormat
 PokemonCareCache.CATALOG_SCHEMA = Contract.pokemonCare.catalogSchema
 PokemonCareCache.HATCH_SCHEMA = Contract.pokemonCare.hatchSchema
 PokemonCareCache.TRADE_SCHEMA = Contract.pokemonCare.tradeSchema
@@ -224,24 +223,9 @@ function PokemonCareCache.referencedReminderPaths(manifest)
   return paths
 end
 
-function PokemonCareCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param versionRomSha1 string
----@param dependencyHash string
----@return string
-function PokemonCareCache.marker(versionRomSha1, dependencyHash)
-  return string.format("%s:%s:%s", PokemonCareCache.FORMAT, versionRomSha1, dependencyHash)
-end
-
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function PokemonCareCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or cacheFs:read(PokemonCareCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function PokemonCareCache.isReady(cacheFs)
   local ok, catalog = pcall(cacheFs.loadLua, cacheFs, PokemonCareCache.catalogPath())
   if not ok then
     return false

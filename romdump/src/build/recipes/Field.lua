@@ -116,15 +116,10 @@ local function fogCatalogPreset(preset)
 end
 
 -- Builds the field-weather emit.bundle finalize payload: the catalog
--- (fog presets plus ordered effective-weather rules), its provenance,
--- and the completion marker. The catalog is pure recipe data, so the
--- bundle has no leaves; `romSha1` is the verified source identity from
--- the frozen profile.
----@param _ table<string, unknown> leaf results (unused: the bundle has no leaves)
----@param romSha1 string verified source identity from the frozen profile
----@return table<string, unknown> finalize payload with catalog/provenance/marker records
-local function buildFieldWeatherFinalize(_, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+-- (fog presets plus ordered effective-weather rules). The catalog is pure
+-- recipe data, so the bundle has no leaves.
+---@return table<string, unknown> finalize payload with the catalog record
+local function buildFieldWeatherFinalize()
   local presets = {}
   for index, preset in ipairs(FOG_PRESETS) do
     presets[index - 1] = fogCatalogPreset(preset)
@@ -166,20 +161,9 @@ local function buildFieldWeatherFinalize(_, romSha1)
       },
     },
   }
-  local depHash = Hashing.hashLua(catalog)
-  local provenance = {
-    schema = "g4-field-weather-provenance-v1",
-    dependencies = {
-      { name = "HgssFieldFog", sha1 = Hashing.sha1hex("HgssFieldFog-v1") },
-      { name = "catalog", sha1 = depHash },
-    },
-  }
-  local marker = FieldWeatherCache.marker(romSha1, depHash)
   return {
     records = {
       { role = "catalog", kind = "lua", value = catalog },
-      { role = "provenance", kind = "lua", value = provenance },
-      { role = "marker", kind = "bytes", value = marker },
     },
     references = {},
   }
@@ -753,8 +737,6 @@ function Field.families(version, catalog)
       parameters = {},
       outputs = {
         catalog = { kind = "file", path = FieldWeatherCache.catalogPath() },
-        provenance = { kind = "file", path = FieldWeatherCache.provenancePath() },
-        marker = { kind = "file", path = FieldWeatherCache.markerPath() },
       },
       size = "normal",
     },
@@ -1221,14 +1203,18 @@ function Field.families(version, catalog)
   return families
 end
 
--- Explicit-audit helpers: the marker is self-read from the cache (payload
--- self-consistency is what an audit can prove; generation currency is the
--- native lookup's job), then the unchanged cache owner's reader walks the
--- payload. Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, markerPath, isReady)
-  local marker = cacheFs:read(markerPath)
-  if type(marker) ~= "string" or marker == "" then
-    return false, family .. " audit: marker is missing"
+-- Explicit-audit helpers: the cache owner's reader walks the payload
+-- (payload self-consistency is what an audit can prove; generation
+-- currency is the native lookup's job). The native-published families
+-- carry a marker their reader checks, self-read from the cache here.
+-- Returns true, or false plus a diagnostic.
+local function auditReady(cacheFs, family, isReady, markerPath)
+  local marker
+  if markerPath ~= nil then
+    marker = cacheFs:read(markerPath)
+    if type(marker) ~= "string" or marker == "" then
+      return false, family .. " audit: marker is missing"
+    end
   end
   local ok, ready = pcall(isReady, cacheFs, marker)
   if not ok then
@@ -1294,53 +1280,43 @@ local function validateFieldCell(cacheFs, selector)
 end
 
 local function validateFieldCamera(cacheFs)
-  return auditReady(cacheFs, "field-camera", FieldCameraCache.markerPath(), FieldCameraCache.isReady)
+  return auditReady(cacheFs, "field-camera", FieldCameraCache.isReady, FieldCameraCache.markerPath())
 end
 
 local function validateFieldWeather(cacheFs)
-  return auditReady(cacheFs, "field-weather", FieldWeatherCache.markerPath(), FieldWeatherCache.isReady)
+  return auditReady(cacheFs, "field-weather", FieldWeatherCache.isReady)
 end
 
 local function validateFieldEffects(cacheFs)
-  return auditReady(cacheFs, "field-effects", FieldEffectAssetCache.markerPath(), FieldEffectAssetCache.isReady)
+  return auditReady(cacheFs, "field-effects", FieldEffectAssetCache.isReady)
 end
 
 local function validateFieldEmotes(cacheFs)
-  return auditReady(cacheFs, "field-emotes", FieldEmoteAssetCache.markerPath(), FieldEmoteAssetCache.isReady)
+  return auditReady(cacheFs, "field-emotes", FieldEmoteAssetCache.isReady, FieldEmoteAssetCache.markerPath())
 end
 
 local function validateFollowerInteractions(cacheFs)
-  return auditReady(
-    cacheFs,
-    "follower-interactions",
-    FollowerInteractionCache.markerPath(),
-    FollowerInteractionCache.isReady
-  )
+  return auditReady(cacheFs, "follower-interactions", FollowerInteractionCache.isReady)
 end
 
 local function validateFieldUi(cacheFs)
-  return auditReady(cacheFs, "field-ui", FieldUiAssetCache.markerPath(), FieldUiAssetCache.isReady)
+  return auditReady(cacheFs, "field-ui", FieldUiAssetCache.isReady)
 end
 
 local function validateFieldEntry(cacheFs)
-  return auditReady(cacheFs, "field-entry", FieldEntryAssetCache.markerPath(), FieldEntryAssetCache.isReady)
+  return auditReady(cacheFs, "field-entry", FieldEntryAssetCache.isReady)
 end
 
 local function validateFieldMoveCutInBanner(cacheFs)
-  return auditReady(
-    cacheFs,
-    "field-move-cut-in-banner",
-    FieldMoveCutInBannerAssetCache.markerPath(),
-    FieldMoveCutInBannerAssetCache.isReady
-  )
+  return auditReady(cacheFs, "field-move-cut-in-banner", FieldMoveCutInBannerAssetCache.isReady)
 end
 
 local function validateFieldFont(cacheFs)
-  return auditReady(cacheFs, "field-font", FieldFontCache.markerPath(), FieldFontCache.isReady)
+  return auditReady(cacheFs, "field-font", FieldFontCache.isReady)
 end
 
 local function validateActors(cacheFs)
-  return auditReady(cacheFs, "actors", FieldActorCache.markerPath(), FieldActorCache.isReady)
+  return auditReady(cacheFs, "actors", FieldActorCache.isReady)
 end
 
 local function validateMapData(cacheFs, selector)
@@ -1389,7 +1365,7 @@ local function validateMessageSummary(cacheFs)
 end
 
 local function validateSpawns(cacheFs)
-  return auditReady(cacheFs, "spawns", FieldMapDataCache.spawnIndexMarkerPath(), FieldMapDataCache.isSpawnIndexReady)
+  return auditReady(cacheFs, "spawns", FieldMapDataCache.isSpawnIndexReady)
 end
 
 local function validateAudioCatalog(cacheFs)

@@ -12,10 +12,6 @@ local ItemSources = require("romdump.src.config.ItemSources")
 ---@class BattleSources
 local BattleSources = {}
 
-BattleSources.provenance = {
-  repo = "retail ROM",
-}
-
 -- One semantic binding per usable native move, keyed by the MonSources move
 -- key. Behavior keys stay per-move: the move-to-effect mapping lives in ROM,
 -- so effect families are resolved by the move-execution consumer, while this

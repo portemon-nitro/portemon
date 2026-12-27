@@ -17,7 +17,6 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 local MonAssetSchema = require("libs.assets.src.MonAssetSchema")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
-MonCache.FORMAT = Contract.mons.cacheFormat
 MonCache.CATALOG_SCHEMA = Contract.mons.catalogSchema
 MonCache.INDEX_SCHEMA = Contract.mons.indexSchema
 MonCache.ICON_MANIFEST_SCHEMA = Contract.mons.iconManifestSchema
@@ -81,29 +80,6 @@ end
 ---@return string cache-relative layout completion marker path
 function MonCache.layoutMarkerPath()
   return DATA_DIR .. "/layout.complete"
-end
-
----@param pageId integer zero-based icon page identity
----@return string cache-relative icon page marker path
-function MonCache.iconPageMarkerPath(pageId)
-  return DATA_DIR .. "/icon-pages/" .. checkPageId(pageId) .. ".complete"
-end
-
----@param pageId integer zero-based portrait page identity
----@return string cache-relative portrait page marker path
-function MonCache.portraitPageMarkerPath(pageId)
-  return DATA_DIR .. "/portrait-pages/" .. checkPageId(pageId) .. ".complete"
-end
-
----@param kind "icons"|"portraits" presentation kind
----@param pageId integer zero-based page identity
----@return string cache-relative page marker path
-function MonCache.pageMarkerPath(kind, pageId)
-  assert(kind == "icons" or kind == "portraits", "mon page kind must be icons or portraits")
-  if kind == "icons" then
-    return MonCache.iconPageMarkerPath(pageId)
-  end
-  return MonCache.portraitPageMarkerPath(pageId)
 end
 
 ---@param kind "icons"|"portraits" presentation kind
@@ -243,17 +219,6 @@ function MonCache.loadPortraitSource(cacheFs, manifest, selector)
   },
     nil
 end
-function MonCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-function MonCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
-function MonCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", MonCache.FORMAT, romSha1, depHash)
-end
-
 local ICON_SELECTORS = {}
 
 -- Canonical presentation selectors. Icon variants cover the default form
@@ -359,18 +324,13 @@ function MonCache.isLayoutReady(cacheFs, expectedMarker)
   return true
 end
 
--- True only when one page's marker is exact and its page image is a complete
--- canonical raster.
+-- True only when one page's image is a complete canonical raster.
 ---@param cacheFs CacheFs
 ---@param kind "icons"|"portraits" presentation kind
 ---@param pageId integer zero-based page identity
----@param expectedMarker string
 ---@return boolean
-function MonCache.isPageReady(cacheFs, kind, pageId, expectedMarker)
+function MonCache.isPageReady(cacheFs, kind, pageId)
   assert(kind == "icons" or kind == "portraits", "mon page kind must be icons or portraits")
-  if cacheFs:read(MonCache.pageMarkerPath(kind, pageId)) ~= expectedMarker then
-    return false
-  end
   local image = cacheFs:read(MonCache.pageImagePath(kind, pageId))
   local ok, raster = pcall(RasterImageFormat.read, image, function()
     return ""
@@ -409,45 +369,16 @@ function MonCache.isPageReady(cacheFs, kind, pageId, expectedMarker)
   return true
 end
 
--- True only when the layout manifest is loadable and every icon page it
--- declares is ready under its expected marker. Portrait coverage is never
--- required here: the icon set covers party-demanded pages without the portraits.
+-- True only when the page-inventory index loads with the expected schema,
+-- the catalog and both manifests are present, and every page the manifests
+-- declare is ready. Any partial page set reads as incomplete.
 ---@param cacheFs CacheFs
----@param expectedMarkers table<integer, string> expected marker by zero-based page id
 ---@return boolean
-function MonCache.isIconSetReady(cacheFs, expectedMarkers)
-  if type(expectedMarkers) ~= "table" then
-    return false
-  end
-  local manifest = cacheFs:loadLua(MonCache.iconManifestPath())
-  if not MonAssetSchema.isValidIconManifest(manifest) then
-    return false
-  end
-  assert(manifest ~= nil, "the icon manifest carries its page inventory")
-  for _, pageId in ipairs(manifest.pageIds) do
-    if not MonCache.isPageReady(cacheFs, "icons", pageId, expectedMarkers[pageId]) then
-      return false
-    end
-  end
-  return true
-end
-
--- True only when the summary marker is exact, the page-inventory index
--- loads with the expected schema, the catalog and both manifests are
--- present, and every page the index declares is ready under its indexed
--- marker. Any partial page set reads as incomplete.
----@param cacheFs CacheFs
----@param expectedMarker string
----@return boolean
-function MonCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(MonCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function MonCache.isReady(cacheFs)
   local index = cacheFs:loadLua(MonCache.indexPath())
   if not MonAssetSchema.isValidIndex(index) then
     return false
   end
-  assert(index ~= nil, "the mon index carries its page inventory")
   if not cacheFs:exists(MonCache.catalogPath(), "file") then
     return false
   end
@@ -460,16 +391,13 @@ function MonCache.isReady(cacheFs, expectedMarker)
     return false
   end
   assert(icons ~= nil and portraits ~= nil, "the mon manifests carry their page inventories")
-  if #index.iconPages ~= #icons.pageIds or #index.portraitPages ~= #portraits.pageIds then
-    return false
-  end
-  for position, marker in ipairs(index.iconPages) do
-    if not MonCache.isPageReady(cacheFs, "icons", position - 1, marker) then
+  for _, pageId in ipairs(icons.pageIds) do
+    if not MonCache.isPageReady(cacheFs, "icons", pageId) then
       return false
     end
   end
-  for position, marker in ipairs(index.portraitPages) do
-    if not MonCache.isPageReady(cacheFs, "portraits", position - 1, marker) then
+  for _, pageId in ipairs(portraits.pageIds) do
+    if not MonCache.isPageReady(cacheFs, "portraits", pageId) then
       return false
     end
   end

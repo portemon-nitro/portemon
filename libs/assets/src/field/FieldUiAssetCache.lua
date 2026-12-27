@@ -1,13 +1,12 @@
 -- Readiness, paths, and strict validation for the generated HGSS field-UI
 -- class: one manifest (`ui.lua`) carrying the semantic surfaces and the
 -- strict metadata sections, canonical G4IM raster assets
--- under the UI asset root, and a completion marker written last with the
--- ROM SHA-1 and producer dependency hash. The manifest is the single
+-- under the UI asset root. The manifest is the single
 -- mod-facing contract for the input-glyph badges, dialogue frames,
 -- signposts, the Start Menu, the Trainer Card, the normal naming chrome,
 -- and the two-row choice prompt; it never
--- carries NARC/member ids. A UI class is ready only when the marker matches
--- exactly and every indexed file exists. Paths are cache-relative; all IO
+-- carries NARC/member ids. A UI class is ready only when every indexed file
+-- exists. Paths are cache-relative; all IO
 -- goes through a CacheFs.
 
 local Errors = require("libs.errors.src.Errors")
@@ -57,7 +56,6 @@ local FieldUiAssetCache = {}
 ---@field yesNoPrompt FieldUiAssetCache.PromptSection
 ---@field [string] table<string, unknown>
 
-FieldUiAssetCache.FORMAT = Contract.fieldUi.cacheFormat
 FieldUiAssetCache.SCHEMA = Contract.fieldUi.schema
 
 -- The audited HGSS field-UI geometry is a generated-class invariant,
@@ -172,26 +170,12 @@ end
 function FieldUiAssetCache.manifestPath()
   return DATA_DIR .. "/ui.lua"
 end
-function FieldUiAssetCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-function FieldUiAssetCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
-function FieldUiAssetCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", FieldUiAssetCache.FORMAT, romSha1, depHash)
-end
-
 -- Every generated file the manifest indexes must exist for the class to be
--- ready. The marker must also match exactly and the persisted manifest must
--- still satisfy the current consumer-safe contract: publication proved the
+-- ready. The persisted manifest must also still satisfy the current
+-- consumer-safe contract: publication proved the
 -- staged bytes, not that the live files remain intact, so readiness
 -- revalidates the persisted structure before checking file closure.
-function FieldUiAssetCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(FieldUiAssetCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function FieldUiAssetCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(FieldUiAssetCache.manifestPath())
   if type(manifest) ~= "table" then
     return false

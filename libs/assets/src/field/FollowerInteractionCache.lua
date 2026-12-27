@@ -6,12 +6,10 @@ local Validate = require("libs.assets.src.Validate")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 
 local FollowerInteractionCache = {}
-FollowerInteractionCache.FORMAT = Contract.followerInteractions.cacheFormat
 FollowerInteractionCache.SCHEMA = Contract.followerInteractions.schema
 
 local ROOT = "data/generated/field/follower-interactions"
 local CATALOG = ROOT .. "/catalog.lua"
-local MARKER = ROOT .. "/complete"
 
 -- The generated contract is fixed to the native retail species domain; this
 -- producer-independent bound mirrors the retail lookup assertion.
@@ -364,22 +362,11 @@ function FollowerInteractionCache.catalogPath()
   return CATALOG
 end
 
-function FollowerInteractionCache.markerPath()
-  return MARKER
-end
-
 function FollowerInteractionCache.dir()
   return ROOT
 end
 
-function FollowerInteractionCache.marker(romSha1, dependencyHash)
-  return string.format("%s:%s:%s", FollowerInteractionCache.FORMAT, romSha1, dependencyHash)
-end
-
-function FollowerInteractionCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(MARKER) ~= expectedMarker then
-    return false
-  end
+function FollowerInteractionCache.isReady(cacheFs)
   local ok, catalog = pcall(cacheFs.loadLua, cacheFs, CATALOG)
   if not ok or type(catalog) ~= "table" then
     return false

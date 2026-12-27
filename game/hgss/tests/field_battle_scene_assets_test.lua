@@ -3228,7 +3228,6 @@ end
 function T.worker_ready_portrait_page_needs_no_page_recheck()
   local record = sceneRecord(SCENE_KEY)
   local baseCacheFs = stagedCacheFs(record)
-  local markerPath = MonCache.pageMarkerPath("portraits", 7)
   local imagePath = MonCache.pageImagePath("portraits", 7)
   local reads = {}
   local cacheFs = { versionId = baseCacheFs.versionId }
@@ -3262,7 +3261,6 @@ function T.worker_ready_portrait_page_needs_no_page_recheck()
     audio = { roles = {}, banks = {}, cries = {} },
   })
   Assert.isTrue(ready, "a worker-ready portrait page admits without a staged recheck: " .. tostring(failure))
-  Assert.equal(reads[markerPath] or 0, 0, "admission never reopens the attested page marker")
   Assert.equal(reads[imagePath] or 0, 0, "admission never rereads the attested page image")
   envelope:dispose()
 end

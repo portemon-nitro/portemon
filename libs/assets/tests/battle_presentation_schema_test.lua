@@ -440,10 +440,6 @@ function T.coverage_closes_each_transition_route_with_semantic_resources()
   unstaged.coverage["transition/trainer/red"].resources[1] = "transition/missing"
   Assert.isFalse(Schema.isValidManifest(unstaged), "transition admission cannot reference an unstaged resource")
 
-  local incomplete = manifest()
-  incomplete.coverage["transition/trainer/red"].closureIdentity = "not-a-content-identity"
-  Assert.isFalse(Schema.isValidManifest(incomplete), "transition admission requires a closure identity")
-
   local genericOperation = manifest()
   genericOperation.coverage["transition/trainer/red"].operations = { "transition-route" }
   Assert.isFalse(
@@ -601,7 +597,6 @@ function T.global_script_message_route_preserves_global_delivery_semantics()
   candidate.coverage["battle/global-script-message"] = {
     kind = "message-route",
     route = "battle/global-script-message",
-    closureIdentity = string.rep("f", 40),
     resources = { "message-bank/script-controller" },
     operations = { "message-route" },
     messageRoutes = { "battle/message-template" },
@@ -623,7 +618,6 @@ function T.global_script_message_route_preserves_global_delivery_semantics()
   missingDelivery.coverage["battle/global-script-message"] = {
     kind = "message-route",
     route = "battle/global-script-message",
-    closureIdentity = string.rep("f", 40),
     resources = { "message-bank/script-controller" },
     operations = { "message-route" },
     messageRoutes = { "battle/message-template" },
@@ -647,7 +641,6 @@ function T.global_script_message_route_preserves_global_delivery_semantics()
   wrongDelivery.coverage["battle/global-script-message"] = {
     kind = "message-route",
     route = "battle/global-script-message",
-    closureIdentity = string.rep("f", 40),
     resources = { "message-bank/script-controller" },
     operations = { "message-route" },
     messageRoutes = { "battle/message-template" },
@@ -764,7 +757,6 @@ function T.intro_music_requires_source_routes_without_audio_closures()
       bankKey = "audio/bank/content/" .. string.rep("a", 40),
       player = { volume = 100, channelPriority = 64, playerPriority = 64 },
       sampleKeys = { "audio/sample/content/" .. string.rep("b", 40) },
-      closureIdentity = string.rep("c", 40),
     },
   }
   Assert.isFalse(Schema.isValidManifest(withClosures), "compiled audio closures are rejected from the shared core")

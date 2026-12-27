@@ -4,7 +4,7 @@
 -- facts, trainer records, and encounter tables normalized from NARC
 -- members, message banks, and Lua-owned config tables. They carry no
 -- selectors (each family stages its whole semantic payload plus a
--- completion marker). Presentation leaves (trainer pictures, balls,
+-- native completion marker). Presentation leaves (trainer pictures, balls,
 -- scenes, effects) reuse distinct native pipelines and land as
 -- follow-up slices with their own oracle parity; the evolution leaf
 -- below is the first such slice.
@@ -325,16 +325,13 @@ end
 Battle.trainerPictureClassRows = trainerPictureClassRows
 
 -- Builds the battle-trainer-picture emit.bundle finalize payload from the
--- adopted frames/palette leaf projections. The record and marker mirror
--- the oracle leaf exactly: published sequences/frames with source-index
--- slot variants, palette words, backpic throw offsets, and the marker
--- hash over the entry plus per-file pixel/sidecar hashes the leaves
--- project. `selector` is {side, classKey}; romSha1/versionId are the
+-- adopted frames/palette leaf projections: published sequences/frames
+-- with source-index slot variants, palette words and backpic throw
+-- offsets. `selector` is {side, classKey}; romSha1/versionId are the
 -- frozen profile identities.
 function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, paletteResult, romSha1, versionId)
   local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
   local BattlePresentationSources = require("romdump.src.config.BattlePresentationSources")
-  local Hashing = require("romdump.src.build.Hashing")
   local row
   for _, candidate in ipairs(trainerPictureClassRows()) do
     if candidate.side == selector.side and candidate.classKey == selector.classKey then
@@ -347,7 +344,7 @@ function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, palett
   local drawablePrefix = "trainer:" .. selectorText
   local sequences = assert(framesResult.sequences, "trainer picture frames result carries no sequences")
   assert(#sequences > 0, "trainer picture frames result carries no sequences")
-  local imageHashes, sidecarHashes, references = {}, {}, {}
+  local references = {}
   local referenceSeen = {}
   local function addReference(path)
     if not referenceSeen[path] then
@@ -360,19 +357,11 @@ function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, palett
   for _, sequence in ipairs(sequences) do
     local publishedFrames = {}
     for _, frame in ipairs(sequence.frames) do
-      assert(
-        frame.pixelsSha1 ~= nil and frame.sourceIndices ~= nil,
-        "trainer picture frame result lacks its source-index projection"
-      )
-      if imageHashes[frame.path] == nil then
-        imageHashes[frame.path] = frame.pixelsSha1
-      end
-      assert(imageHashes[frame.path] == frame.pixelsSha1, "trainer picture frame hash disagrees for " .. frame.path)
+      assert(frame.sourceIndices ~= nil, "trainer picture frame result lacks its source-index projection")
       addReference(frame.path)
       local variants = {}
       for _, variant in ipairs(frame.sourceIndices) do
         variants["slot:" .. variant.firstSlot] = { path = variant.path, firstSlot = variant.firstSlot }
-        sidecarHashes[variant.path] = variant.sha1
         addReference(variant.path)
       end
       local drawableKey
@@ -459,20 +448,8 @@ function Battle.buildBattleTrainerPictureFinalize(selector, framesResult, palett
     entry = entry,
   }
   table.sort(references)
-  local marker = BattlePresentationCache.marker(
-    romSha1,
-    Hashing.hashLua({
-      selector = selectorText,
-      entry = entry,
-      images = imageHashes,
-      sourceIndices = sidecarHashes,
-    })
-  )
   return {
-    records = {
-      { role = "record", kind = "lua", value = record },
-      { role = "marker", kind = "bytes", value = marker },
-    },
+    records = { { role = "record", kind = "lua", value = record } },
     references = references,
   }
 end
@@ -529,12 +506,10 @@ Battle.ballRows = ballRows
 Battle.BALL_FADE_FAMILY = "battle-ball.fade-colors"
 
 -- Builds the battle-ball emit.bundle finalize payload from the adopted
--- throw/opening/palette/fade/particle leaf projections. The record and
--- marker mirror the oracle leaf exactly: throw and opening frames with
--- source-index slot variants, the overlay fade word, palette words,
--- optional particle sets, and the marker hash over the entry plus the
--- projected per-file pixel/sidecar/texture hashes. `selector` is
--- {itemKey}; romSha1/versionId are the frozen profile identities.
+-- throw/opening/palette/fade/particle leaf projections: throw and opening
+-- frames with source-index slot variants, the overlay fade word, palette
+-- words and optional particle sets. `selector` is {itemKey};
+-- romSha1/versionId are the frozen profile identities.
 function Battle.buildBattleBallFinalize(
   selector,
   throwResult,
@@ -548,7 +523,6 @@ function Battle.buildBattleBallFinalize(
   versionId
 )
   local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
-  local Hashing = require("romdump.src.build.Hashing")
   local row
   for _, candidate in ipairs(ballRows()) do
     if candidate.itemKey == selector.itemKey then
@@ -559,7 +533,7 @@ function Battle.buildBattleBallFinalize(
   assert(row ~= nil, "unknown battle-ball item")
   local itemKey = row.itemKey
   local selectorText = "ball:" .. itemKey
-  local imageHashes, sidecarHashes, rasterHashes, references = {}, {}, {}, {}
+  local references = {}
   local referenceSeen = {}
   local function addReference(path)
     if not referenceSeen[path] then
@@ -573,19 +547,11 @@ function Battle.buildBattleBallFinalize(
     local published = {}
     for index, frame in ipairs(frames) do
       assert(frame.frameId == index - 1, label .. " frames are out of order at " .. index)
-      assert(
-        frame.pixelsSha1 ~= nil and frame.sourceIndices ~= nil,
-        label .. " frame result lacks its source-index projection"
-      )
-      if imageHashes[frame.path] == nil then
-        imageHashes[frame.path] = frame.pixelsSha1
-      end
-      assert(imageHashes[frame.path] == frame.pixelsSha1, label .. " frame hash disagrees for " .. frame.path)
+      assert(frame.sourceIndices ~= nil, label .. " frame result lacks its source-index projection")
       addReference(frame.path)
       local variants = {}
       for _, variant in ipairs(frame.sourceIndices) do
         variants["slot:" .. variant.firstSlot] = { path = variant.path, firstSlot = variant.firstSlot }
-        sidecarHashes[variant.path] = variant.sha1
         addReference(variant.path)
       end
       published[#published + 1] = {
@@ -639,13 +605,8 @@ function Battle.buildBattleBallFinalize(
     assert(#openingFrames >= 3, "battle-ball opening animation reaches its third frame")
     local function particleSet(result, label)
       assert(result ~= nil, label .. " result is not adopted")
-      assert(
-        type(result.texturePaths) == "table" and type(result.textureSha1s) == "table",
-        label .. " result lacks its texture projection"
-      )
-      assert(#result.texturePaths == #result.textureSha1s, label .. " texture hashes disagree with its paths")
-      for index, path in ipairs(result.texturePaths) do
-        rasterHashes[path] = result.textureSha1s[index]
+      assert(type(result.texturePaths) == "table", label .. " result lacks its texture projection")
+      for _, path in ipairs(result.texturePaths) do
         addReference(path)
       end
       return { emitters = result.emitters, textures = result.textures }
@@ -670,21 +631,8 @@ function Battle.buildBattleBallFinalize(
     entry = entry,
   }
   table.sort(references)
-  local marker = BattlePresentationCache.marker(
-    romSha1,
-    Hashing.hashLua({
-      selector = selectorText,
-      entry = entry,
-      images = imageHashes,
-      rasterImages = rasterHashes,
-      sourceIndices = sidecarHashes,
-    })
-  )
   return {
-    records = {
-      { role = "record", kind = "lua", value = record },
-      { role = "marker", kind = "bytes", value = marker },
-    },
+    records = { { role = "record", kind = "lua", value = record } },
     references = references,
   }
 end
@@ -706,12 +654,10 @@ Battle.EVOLUTION_LEAF_NAMES = {
 }
 
 -- Builds the battle-evolution emit.bundle finalize payload from the
--- adopted leaf projections. The record and marker mirror the oracle
--- leaf exactly: the plain SPL particle set, the three 256x192 BG bakes,
--- the cursor idle/select animations (empty cells stage the pinned 1x1
--- transparent drawable at offset {0,0}), the sixteen menu text colors,
--- and the marker hash over the bundle plus the projected per-file
--- pixel/texture hashes.
+-- adopted leaf projections: the plain SPL particle set, the three 256x192
+-- BG bakes, the cursor idle/select animations (empty cells stage the
+-- pinned 1x1 transparent drawable at offset {0,0}) and the sixteen menu
+-- text colors.
 function Battle.buildBattleEvolutionFinalize(
   mainResult,
   subResult,
@@ -724,8 +670,7 @@ function Battle.buildBattleEvolutionFinalize(
   versionId
 )
   local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
-  local Hashing = require("romdump.src.build.Hashing")
-  local imageHashes, rasterHashes, references = {}, {}, {}
+  local references = {}
   local referenceSeen = {}
   local function addReference(path)
     if not referenceSeen[path] then
@@ -741,8 +686,6 @@ function Battle.buildBattleEvolutionFinalize(
       result.width == 256 and result.height == 192,
       "battle-evolution " .. layer .. " bake is not the visible 256x192 window"
     )
-    assert(result.pixelsSha1 ~= nil, "battle-evolution " .. layer .. " result lacks its pixel projection")
-    imageHashes[result.path] = result.pixelsSha1
     addReference(result.path)
     return { image = result.path, width = result.width, height = result.height }
   end
@@ -753,11 +696,6 @@ function Battle.buildBattleEvolutionFinalize(
     local published = {}
     for index, frame in ipairs(frames) do
       assert(frame.frameId == index - 1, "battle-evolution cursor frames are out of order at " .. index)
-      assert(frame.pixelsSha1 ~= nil, "battle-evolution cursor frame result lacks its pixel projection")
-      if imageHashes[frame.path] == nil then
-        imageHashes[frame.path] = frame.pixelsSha1
-      end
-      assert(imageHashes[frame.path] == frame.pixelsSha1, "battle-evolution cursor frame hash disagrees")
       addReference(frame.path)
       published[#published + 1] = {
         drawableKey = "battle:evolution-cursor:" .. role .. ":" .. (index - 1),
@@ -785,16 +723,8 @@ function Battle.buildBattleEvolutionFinalize(
     assert(entry.bank == 0 and entry.index == position - 1, "battle-evolution text palette entries are out of order")
     textColors[position] = { r = entry.r, g = entry.g, b = entry.b }
   end
-  assert(
-    type(particlesResult.texturePaths) == "table" and type(particlesResult.textureSha1s) == "table",
-    "battle-evolution particle result lacks its texture projection"
-  )
-  assert(
-    #particlesResult.texturePaths == #particlesResult.textureSha1s,
-    "battle-evolution particle texture hashes disagree with its paths"
-  )
-  for index, path in ipairs(particlesResult.texturePaths) do
-    rasterHashes[path] = particlesResult.textureSha1s[index]
+  assert(type(particlesResult.texturePaths) == "table", "battle-evolution particle result lacks its texture projection")
+  for _, path in ipairs(particlesResult.texturePaths) do
     addReference(path)
   end
   local particles = { emitters = particlesResult.emitters, textures = particlesResult.textures }
@@ -818,21 +748,8 @@ function Battle.buildBattleEvolutionFinalize(
     graphics = graphics,
   }
   table.sort(references)
-  local marker = BattlePresentationCache.marker(
-    romSha1,
-    Hashing.hashLua({
-      kind = "evolution",
-      particles = particles,
-      graphics = graphics,
-      images = imageHashes,
-      rasterImages = rasterHashes,
-    })
-  )
   return {
-    records = {
-      { role = "record", kind = "lua", value = record },
-      { role = "marker", kind = "bytes", value = marker },
-    },
+    records = { { role = "record", kind = "lua", value = record } },
     references = references,
   }
 end
@@ -923,51 +840,14 @@ end
 Battle.battleSceneParameters = battleSceneParameters
 
 -- Builds the battle-scene emit.bundle finalize payload from the adopted
--- scene leaf projection. The record is the leaf's staged record; the
--- marker mirrors the oracle sceneMarker exactly over the record plus
--- the leaf-projected payload hashes and tables. `selector` is
--- {sceneKey}; romSha1 is the frozen profile identity.
-function Battle.buildBattleSceneFinalize(selector, leafResult, romSha1, _)
-  local Hashing = require("romdump.src.build.Hashing")
+-- scene leaf projection. The record is the leaf's staged record.
+-- `selector` is {sceneKey}.
+function Battle.buildBattleSceneFinalize(selector, leafResult)
   local record = assert(leafResult.record, "battle-scene leaf result carries no record")
-  local markerInputs = assert(leafResult.marker, "battle-scene leaf result carries no marker inputs")
   assert(record.key == selector.sceneKey, "battle-scene leaf record names another scene")
-  local marker = BattlePresentationCache.marker(
-    romSha1,
-    Hashing.hashLua({
-      key = record.key,
-      canvasWidth = record.canvasWidth,
-      canvasHeight = record.canvasHeight,
-      viewport = record.viewport,
-      layers = record.layers,
-      introLayer = record.introLayer,
-      terrainSprites = record.terrainSprites,
-      paletteSource = record.paletteSource,
-      encounterParticles = record.encounterParticles,
-      encounterParticleImages = markerInputs.particleImageHashes,
-      image = markerInputs.imageSha1,
-      introImage = markerInputs.introImageSha1,
-      terrainSpritePixels = markerInputs.terrainSpritePixels,
-      terrainSpriteSourceIndexPixels = markerInputs.terrainSpriteSourceIndexPixels,
-      terrainSpriteSourceIndexSafariPixels = markerInputs.terrainSpriteSourceIndexSafariPixels,
-      paletteSourcePayload = markerInputs.paletteSourcePayload,
-      layerPayloads = {
-        {
-          characters = markerInputs.charactersSha1,
-          baseCharacters = markerInputs.baseCharactersSha1,
-          map = markerInputs.map,
-          palette = markerInputs.palette,
-        },
-      },
-      buildMetadata = markerInputs.buildMetadata,
-    })
-  )
   local references = assert(leafResult.paths, "battle-scene leaf result carries no payload paths")
   return {
-    records = {
-      { role = "record", kind = "lua", value = record },
-      { role = "marker", kind = "bytes", value = marker },
-    },
+    records = { { role = "record", kind = "lua", value = record } },
     references = references,
   }
 end
@@ -1088,36 +968,13 @@ Battle.battleEffectParameters = battleEffectParameters
 
 -- Builds the battle-effect emit.bundle finalize payload from the
 -- adopted effect leaf projection. The record is the leaf's staged
--- record; the marker mirrors the oracle effectMarker exactly over the
--- record fields plus per-payload hashes. `selector` is {effectKey};
--- romSha1 is the frozen profile identity.
-function Battle.buildBattleEffectFinalize(selector, leafResult, romSha1, _)
-  local Hashing = require("romdump.src.build.Hashing")
+-- record. `selector` is {effectKey}.
+function Battle.buildBattleEffectFinalize(selector, leafResult)
   local record = assert(leafResult.record, "battle-effect leaf result carries no record")
-  local payloads = assert(leafResult.payloads, "battle-effect leaf result carries no payloads")
   assert(record.key == selector.effectKey, "battle-effect leaf record names another effect")
-  local payloadHashes = {}
-  for path, payload in pairs(payloads) do
-    payloadHashes[path] = Hashing.hashLua(payload)
-  end
-  local marker = BattlePresentationCache.marker(
-    romSha1,
-    Hashing.hashLua({
-      key = record.key,
-      program = record.program,
-      dependencies = record.dependencies,
-      resources = record.resources,
-      requiredContext = record.requiredContext,
-      displayPolicy = record.displayPolicy,
-      payloads = payloadHashes,
-    })
-  )
   local references = assert(leafResult.paths, "battle-effect leaf result carries no payload paths")
   return {
-    records = {
-      { role = "record", kind = "lua", value = record },
-      { role = "marker", kind = "bytes", value = marker },
-    },
+    records = { { role = "record", kind = "lua", value = record } },
     references = references,
   }
 end
@@ -1168,7 +1025,6 @@ function Battle.families(version)
       parameters = {},
       outputs = {
         record = { kind = "id", directory = "data/generated/battle/trainer-pictures/", suffix = ".lua" },
-        marker = { kind = "id", directory = "data/generated/battle/trainer-pictures/", suffix = ".complete" },
       },
       size = "normal",
     },
@@ -1179,7 +1035,6 @@ function Battle.families(version)
       parameters = {},
       outputs = {
         record = { kind = "id", directory = "data/generated/battle/balls/", suffix = ".lua" },
-        marker = { kind = "id", directory = "data/generated/battle/balls/", suffix = ".complete" },
       },
       size = "normal",
     },
@@ -1190,7 +1045,6 @@ function Battle.families(version)
       parameters = {},
       outputs = {
         record = { kind = "file", path = BattlePresentationCache.evolutionPath() },
-        marker = { kind = "file", path = BattlePresentationCache.evolutionMarkerPath() },
       },
       size = "normal",
     },
@@ -1201,7 +1055,6 @@ function Battle.families(version)
       parameters = {},
       outputs = {
         record = { kind = "id", directory = "data/generated/battle/scenes/", suffix = ".lua" },
-        marker = { kind = "id", directory = "data/generated/battle/scenes/", suffix = ".complete" },
       },
       size = "normal",
     },
@@ -1248,7 +1101,6 @@ function Battle.families(version)
       parameters = {},
       outputs = {
         record = { kind = "id", directory = "data/generated/battle/effects/", suffix = ".lua" },
-        marker = { kind = "id", directory = "data/generated/battle/effects/", suffix = ".complete" },
       },
       size = "normal",
     },
@@ -1267,9 +1119,9 @@ function Battle.families(version)
       size = "normal",
     },
     -- The global root is the emit.bundle finalizer over the grouped
-    -- leaves declared by BattleGlobal; it emits only the manifest,
-    -- provenance, and marker records (leaves publish the images,
-    -- source indices, and resources at their final paths).
+    -- leaves declared by BattleGlobal; it emits only the manifest
+    -- record (leaves publish the images, source indices, and resources
+    -- at their final paths).
     {
       name = "battle-presentation",
       operation = "emit.bundle",
@@ -1277,8 +1129,6 @@ function Battle.families(version)
       parameters = {},
       outputs = {
         manifest = { kind = "file", path = BattlePresentationCache.manifestPath() },
-        provenance = { kind = "file", path = BattlePresentationCache.provenancePath() },
-        marker = { kind = "file", path = BattlePresentationCache.markerPath() },
       },
       size = "normal",
     },
@@ -1555,14 +1405,18 @@ end
 
 Battle.buildBattleGlobalFinalize = BattleGlobal.buildBattleGlobalFinalize
 
--- Explicit-audit helpers: the marker is self-read from the cache (payload
--- self-consistency is what an audit can prove; generation currency is the
--- native lookup's job), then the unchanged cache owner's reader walks the
--- payload. Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, markerPath, isReady)
-  local marker = cacheFs:read(markerPath)
-  if type(marker) ~= "string" or marker == "" then
-    return false, family .. " audit: marker is missing"
+-- Explicit-audit helpers: the cache owner's reader walks the payload
+-- (payload self-consistency is what an audit can prove; generation
+-- currency is the native lookup's job). The native-published families
+-- carry a marker their reader checks, self-read from the cache here.
+-- Returns true, or false plus a diagnostic.
+local function auditReady(cacheFs, family, isReady, markerPath)
+  local marker
+  if markerPath ~= nil then
+    marker = cacheFs:read(markerPath)
+    if type(marker) ~= "string" or marker == "" then
+      return false, family .. " audit: marker is missing"
+    end
   end
   local ok, ready = pcall(isReady, cacheFs, marker)
   if not ok then
@@ -1586,21 +1440,12 @@ local function auditSimple(_, family, run)
 end
 
 local function validateBattlePresentation(cacheFs)
-  return auditReady(
-    cacheFs,
-    "battle-presentation",
-    BattlePresentationCache.markerPath(),
-    BattlePresentationCache.isGlobalReady
-  )
+  return auditReady(cacheFs, "battle-presentation", BattlePresentationCache.isGlobalReady)
 end
 
 local function validateBattleScene(cacheFs, selector)
-  local marker = cacheFs:read(BattlePresentationCache.sceneMarkerPath(selector.sceneKey))
-  if type(marker) ~= "string" or marker == "" then
-    return false, "battle-scene audit: marker is missing"
-  end
   return auditSimple(cacheFs, "battle-scene", function()
-    return BattlePresentationCache.isSceneReady(cacheFs, selector.sceneKey, marker) == true
+    return BattlePresentationCache.isSceneReady(cacheFs, selector.sceneKey) == true
   end)
 end
 
@@ -1617,55 +1462,38 @@ local function validateBattleEffect(cacheFs, selector)
     if record.key ~= selector.effectKey then
       return false, "battle-effect audit: effect payload names another effect"
     end
-    local marker = cacheFs:read(BattlePresentationCache.effectMarkerPath(selector.effectKey))
-    if type(marker) ~= "string" or marker == "" then
-      return false, "battle-effect audit: marker is missing"
-    end
     return true
   end)
 end
 
 local function validateBattleTrainerPicture(cacheFs, selector)
   local semantic = selector.side .. ":" .. selector.classKey
-  local marker = cacheFs:read(BattlePresentationCache.trainerPictureMarkerPath(semantic))
-  if type(marker) ~= "string" or marker == "" then
-    return false, "battle-trainer-picture audit: marker is missing"
-  end
   return auditSimple(cacheFs, "battle-trainer-picture", function()
-    return BattlePresentationCache.isTrainerPictureReady(cacheFs, semantic, marker) == true
+    return BattlePresentationCache.isTrainerPictureReady(cacheFs, semantic) == true
   end)
 end
 
 local function validateBattleBall(cacheFs, selector)
   local semantic = "ball:" .. selector.itemKey
-  local marker = cacheFs:read(BattlePresentationCache.ballMarkerPath(semantic))
-  if type(marker) ~= "string" or marker == "" then
-    return false, "battle-ball audit: marker is missing"
-  end
   return auditSimple(cacheFs, "battle-ball", function()
-    return BattlePresentationCache.isBallReady(cacheFs, semantic, marker) == true
+    return BattlePresentationCache.isBallReady(cacheFs, semantic) == true
   end)
 end
 
 local function validateBattleEvolution(cacheFs)
-  return auditReady(
-    cacheFs,
-    "battle-evolution",
-    BattlePresentationCache.evolutionMarkerPath(),
-    BattlePresentationCache.isEvolutionReady
-  )
+  return auditReady(cacheFs, "battle-evolution", BattlePresentationCache.isEvolutionReady)
 end
 
 local function validateBattleData(cacheFs)
-  return auditReady(cacheFs, "battle-data", BattleDataCache.battleDataMarkerPath(), BattleDataCache.isBattleDataReady)
+  return auditReady(cacheFs, "battle-data", BattleDataCache.isBattleDataReady, BattleDataCache.battleDataMarkerPath())
 end
 
 local function validateTrainers(cacheFs)
-  return auditReady(cacheFs, "trainers", BattleDataCache.trainersMarkerPath(), BattleDataCache.isTrainersReady)
+  return auditReady(cacheFs, "trainers", BattleDataCache.isTrainersReady, BattleDataCache.trainersMarkerPath())
 end
 
 local function validateEncounters(cacheFs)
-  return auditReady(cacheFs, "encounters", BattleDataCache.encountersMarkerPath(), BattleDataCache.isEncountersReady)
+  return auditReady(cacheFs, "encounters", BattleDataCache.isEncountersReady, BattleDataCache.encountersMarkerPath())
 end
 
 Battle.validators = {

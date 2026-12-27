@@ -805,22 +805,9 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
   end
   Assert.isTrue(sourceFamily ~= nil, "ProductionPlan owns source discovery")
   Assert.isTrue(monFamilies["mon-catalog"] ~= nil, "ProductionPlan owns the mon catalog prerequisite for icon pages")
-  local function fakeMarker(suffix)
-    return "mon-cache-v5:" .. string.rep("b", 40) .. ":" .. suffix
-  end
   local layout = {
     iconPageIds = { 0, 7, 22 },
     portraitPageIds = { 0, 4, 13 },
-    iconPageMarkers = {
-      fakeMarker(string.rep("c", 40)),
-      fakeMarker(string.rep("d", 40)),
-      fakeMarker(string.rep("e", 40)),
-    },
-    portraitPageMarkers = {
-      fakeMarker(string.rep("f", 40)),
-      fakeMarker(string.rep("0", 40)),
-      fakeMarker(string.rep("1", 40)),
-    },
     iconPageCombos = {
       { { naix = 3, palette = 2 } },
       { { naix = 4, palette = 0 } },
@@ -1018,24 +1005,6 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
   Assert.isTrue(plan:adopt("mon-layout", emittedLayout), "a repeated mon-layout adoption is accepted")
   Assert.isTrue(plan.adopted["mon-layout"] == emittedLayout, "the first mon-layout adoption wins")
 
-  local iconPending, iconPrerequisites = plan:request("mon-icon-page", { pageId = 0 })
-  Assert.isNil(iconPending, "icon page waits for its adopted pack result")
-  Assert.deepEqual(
-    iconPrerequisites,
-    { plan:reference("mon-icon-page.pack", { pageId = 0 }) },
-    "icon page names exactly its pack prerequisite"
-  )
-  local adoptedPayloads = {
-    ["mon-icon-page.pack"] = { pageId = 0, width = 256, height = 128, portraits = false, paletteCount = 0 },
-    ["mon-catalog"] = { catalogHash = string.rep("a", 40) },
-  }
-  plan._payloadFetcher = function(ref)
-    return adoptedPayloads[ref.family]
-  end
-  Assert.isTrue(
-    plan:adoptCommitted(plan:reference("mon-icon-page.pack", { pageId = 0 })),
-    "pack result adopts for the page finalize"
-  )
   local iconRequest = assert(plan:request("mon-icon-page", { pageId = 0 }))
   local iconJobs = {}
   for _, job in ipairs(iconRequest.jobs) do
@@ -1052,26 +1021,20 @@ function T.production_plan_closes_native_discovery_and_mon_pages_into_scopes()
     "page zero layout depends on the catalog"
   )
   Assert.isNil(iconJobs["mon-icon-visual"], "page zero pack renders its combos directly, with no visual leaf")
-  Assert.isTrue(iconJobs["mon-icon-page.pack"].bundleMarker, "the adopted pack stands as a satisfied dependency")
-  Assert.deepEqual(iconJobs["mon-icon-page"].depends, {
-    plan:reference("mon-layout"),
-    plan:reference("mon-icon-page.pack", { pageId = 0 }),
-  }, "page zero root depends on layout and pack")
-  Assert.isTrue(iconJobs["mon-icon-page"].finalize ~= nil, "page zero root carries its marker finalize")
-  local summaryPending, summaryPrerequisites = plan:request("mon-summary", {})
-  Assert.isNil(summaryPending, "summary waits for the adopted catalog digest")
-  local summaryPageIds = {}
-  for _, prerequisite in ipairs(summaryPrerequisites) do
-    if prerequisite.family == "mon-icon-page" or prerequisite.family == "mon-portrait-page" then
-      summaryPageIds[prerequisite.family .. ":" .. prerequisite.selector.pageId] = true
-    end
-  end
-  Assert.isTrue(
-    plan:adoptCommitted(plan:reference("mon-catalog")),
-    "catalog digest adopts for the summary finalize"
+  Assert.deepEqual(
+    iconJobs["mon-icon-page"].depends,
+    { plan:reference("mon-layout") },
+    "page zero root is the pack operation over the layout"
   )
+  Assert.isNil(iconJobs["mon-icon-page"].finalize, "page roots publish through their native outputs")
   local monSummary = assert(plan:request("mon-summary", {}))
   Assert.isTrue(monSummary.jobs[#monSummary.jobs].finalize ~= nil, "summary root carries its bundle finalize")
+  local summaryPageIds = {}
+  for _, job in ipairs(monSummary.jobs) do
+    if job.family == "mon-icon-page" or job.family == "mon-portrait-page" then
+      summaryPageIds[job.family .. ":" .. job.selector.pageId] = true
+    end
+  end
   for _, pageId in ipairs(layout.iconPageIds) do
     Assert.isTrue(summaryPageIds["mon-icon-page:" .. pageId], "summary includes every sparse icon page")
   end
@@ -1530,12 +1493,8 @@ function T.field_effects_operation_publishes_the_current_asset_cache_contract()
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
   local cache = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
-  local marker = cache:read(FieldEffectAssetCache.markerPath())
   local index = assert(cache:loadLua(FieldEffectAssetCache.indexPath()))
-  Assert.isTrue(
-    FieldEffectAssetCache.isReady(cache, marker),
-    "the current field-effect cache reader accepts the bundle"
-  )
+  Assert.isTrue(FieldEffectAssetCache.isReady(cache), "the current field-effect cache reader accepts the bundle")
   Assert.equal(index.schema, require("libs.assets.src.DerivedAssetContract").fieldEffects.indexSchema)
   local lance = assert(cache:loadLua(FieldEffectAssetCache.definitionPath("lance_departure")))
   Assert.equal(lance.model.key, "field-effect:lance_departure")
@@ -1662,16 +1621,6 @@ function T.field_move_cut_in_banner_uses_edition_sources_and_publishes_reader_as
       BannerCache.manifestPath(),
       versionId .. " cut-in banner manifest binding is preserved"
     )
-    Assert.equal(
-      family.outputs.provenance.path,
-      BannerCache.provenancePath(),
-      versionId .. " cut-in banner provenance binding is preserved"
-    )
-    Assert.equal(
-      family.outputs.marker.path,
-      BannerCache.markerPath(),
-      versionId .. " cut-in banner marker binding is preserved"
-    )
     local members = BannerSources.bannerMembers(versionId)
     local banner = assert(byName["field-move-cut-in-banner.banner"], versionId .. " banner leaf is present")
     Assert.equal(
@@ -1704,17 +1653,12 @@ function T.field_move_cut_in_banner_uses_edition_sources_and_publishes_reader_as
       "nitro.g2d.animation",
       versionId .. " scroll rows render through the generic animation operation"
     )
-    Assert.equal(
-      byName["field-move-cut-in-banner.source-facts"].operation,
-      "hgss.source_facts",
-      versionId .. " provenance hashes project through the generic source-facts operation"
-    )
     local plan = ProductionPlan.create(versionId)
     local request, prerequisites = plan:request("field-move-cut-in-banner", {})
     Assert.isNil(request, versionId .. " cut-in banner waits for its leaf projections before finalizing")
     Assert.equal(
       #prerequisites,
-      1 + #BannerSources.SCROLL_SPRITES + 1,
+      1 + #BannerSources.SCROLL_SPRITES,
       versionId .. " cut-in banner has no undiscovered prerequisite"
     )
   end
@@ -1746,12 +1690,6 @@ function T.field_entry_recipe_publishes_the_current_reader_bundle()
     "the field-entry manifest binding is preserved"
   )
   Assert.equal(
-    family.outputs.provenance.path,
-    FieldEntryCache.provenancePath(),
-    "the field-entry provenance binding is preserved"
-  )
-  Assert.equal(family.outputs.marker.path, FieldEntryCache.markerPath(), "the field-entry marker binding is preserved")
-  Assert.equal(
     byName["field-entry.banner-0"].operation,
     "nitro.g2d.tiles",
     "banner skins render through the generic tiles operation"
@@ -1766,12 +1704,7 @@ function T.field_entry_recipe_publishes_the_current_reader_bundle()
     "nitro.g2d.screen",
     "previews render through the generic screen operation"
   )
-  Assert.equal(
-    byName["field-entry.source-facts-area"].operation,
-    "hgss.source_facts",
-    "provenance hashes project through the generic source-facts operation"
-  )
-  local leafCount = 18 + #FieldEntrySources.uniqueBases() + 3
+  local leafCount = 18 + #FieldEntrySources.uniqueBases()
   local plan = ProductionPlan.create("heartgold")
   local request, prerequisites = plan:request("field-entry", {})
   Assert.isNil(request, "field-entry waits for its leaf projections before finalizing")

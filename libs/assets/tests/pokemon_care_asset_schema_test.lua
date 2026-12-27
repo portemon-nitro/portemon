@@ -313,20 +313,14 @@ local function cacheFs(backend)
   return CacheFs.forVersion("heartgold", backend or FakeCache.new())
 end
 
-local function stage(cacheFsValue, payload, marker, hatch, trade, reminder)
+local function stage(cacheFsValue, payload, hatch, trade, reminder)
   cacheFsValue:writeLua(PokemonCareCache.catalogPath(), payload)
   cacheFsValue:writeLua(PokemonCareCache.hatchManifestPath(), hatch or hatchManifest())
   cacheFsValue:writeLua(PokemonCareCache.tradeManifestPath(), trade or tradeManifest())
   cacheFsValue:writeLua(PokemonCareCache.reminderManifestPath(), reminder or reminderManifest())
-  cacheFsValue:write(PokemonCareCache.markerPath(), marker)
-end
-
-local function markerFor(payload)
-  return PokemonCareCache.marker(string.rep("a", 40), tostring(#payload))
 end
 
 function T.cache_identity_comes_from_the_shared_contract()
-  Assert.equal(PokemonCareCache.FORMAT, DerivedAssetContract.pokemonCare.cacheFormat)
   Assert.equal(PokemonCareCache.CATALOG_SCHEMA, DerivedAssetContract.pokemonCare.catalogSchema)
 end
 
@@ -589,21 +583,18 @@ function T.trade_manifest_validation_rejects_unknown_fields_and_stale_schemas()
   )
 end
 
-function T.readiness_proves_the_marker_and_payload()
+function T.readiness_proves_the_payload()
   local fs = cacheFs()
   local payload = catalog()
-  local marker = markerFor(payload)
-  Assert.isFalse(PokemonCareCache.isReady(fs, marker), "a cold cache is not ready")
-  stage(fs, payload, marker)
-  Assert.isTrue(PokemonCareCache.isReady(fs, marker), "a staged payload behind its marker is ready")
+  Assert.isFalse(PokemonCareCache.isReady(fs), "a cold cache is not ready")
+  stage(fs, payload)
+  Assert.isTrue(PokemonCareCache.isReady(fs), "a staged payload is ready")
   Assert.equal(PokemonCareCache.loadCatalog(fs).schema, payload.schema, "the runtime load returns the payload")
-  Assert.isFalse(PokemonCareCache.isReady(fs, marker .. ":stale"), "a superseded marker is not ready")
 
   local invalid = catalog()
   invalid.incense = {}
-  local invalidMarker = markerFor("invalid")
-  stage(fs, invalid, invalidMarker)
-  Assert.isFalse(PokemonCareCache.isReady(fs, invalidMarker), "an invalid payload never reports ready")
+  stage(fs, invalid)
+  Assert.isFalse(PokemonCareCache.isReady(fs), "an invalid payload never reports ready")
 end
 
 function T.hatch_manifest_validation_rejects_unknown_fields_and_stale_schemas()
@@ -645,24 +636,22 @@ end
 function T.readiness_requires_the_hatch_presentation()
   local fs = cacheFs()
   local payload = catalog()
-  local marker = markerFor(payload)
-  stage(fs, payload, marker)
-  Assert.isTrue(PokemonCareCache.isReady(fs, marker), "a staged family is ready")
+  stage(fs, payload)
+  Assert.isTrue(PokemonCareCache.isReady(fs), "a staged family is ready")
   local stale = hatchManifest()
   stale.schema = "g4-pokemon-care-hatch-v1"
   local withoutHatch = cacheFs()
-  stage(withoutHatch, payload, marker, stale)
-  Assert.isFalse(PokemonCareCache.isReady(withoutHatch, marker), "a family without its hatch payload is not ready")
+  stage(withoutHatch, payload, stale)
+  Assert.isFalse(PokemonCareCache.isReady(withoutHatch), "a family without its hatch payload is not ready")
 end
 
 function T.readiness_requires_the_trade_presentation()
   local payload = catalog()
-  local marker = markerFor(payload)
   local stale = tradeManifest()
   stale.schema = "g4-pokemon-care-trade-v0"
   local withoutTrade = cacheFs()
-  stage(withoutTrade, payload, marker, nil, stale)
-  Assert.isFalse(PokemonCareCache.isReady(withoutTrade, marker), "a family without its trade payload is not ready")
+  stage(withoutTrade, payload, nil, stale)
+  Assert.isFalse(PokemonCareCache.isReady(withoutTrade), "a family without its trade payload is not ready")
   Assert.equal(
     #PokemonCareCache.referencedTradePaths(tradeManifest()),
     1,

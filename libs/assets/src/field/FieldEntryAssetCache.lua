@@ -2,12 +2,11 @@
 -- class: one manifest (`entry.lua`) carrying the nine map-name banner skins
 -- with their decoded text-palette roles, the native map-header banner
 -- selection, and the 25 selected destinations with their four time-slot
--- preview images; binary assets (G4IM rasters) under the entry asset root; and a
--- completion marker written last with the ROM SHA-1 and producer dependency
--- hash. The manifest is the single mod-facing contract: banner and preview
--- keys are semantic and the manifest never carries NARC/member ids. A class
--- is ready only when the marker matches exactly, the persisted manifest
--- still satisfies the consumer-safe contract, and every indexed file exists.
+-- preview images; binary assets (G4IM rasters) under the entry asset root.
+-- The manifest is the single mod-facing contract: banner and preview keys
+-- are semantic and the manifest never carries NARC/member ids. A class is
+-- ready only when the persisted manifest still satisfies the consumer-safe
+-- contract and every indexed file exists.
 -- Paths are cache-relative; all IO goes through a CacheFs.
 
 local Errors = require("libs.errors.src.Errors")
@@ -40,7 +39,6 @@ local FieldEntryAssetCache = {}
 ---@field bannerStyleByMapId table<integer, integer>
 ---@field previewByMapId table<integer, table<integer, string>>
 
-FieldEntryAssetCache.FORMAT = Contract.fieldEntry.cacheFormat
 FieldEntryAssetCache.SCHEMA = Contract.fieldEntry.schema
 
 -- The banner grid the source composes from its char member: a 17-column by
@@ -104,21 +102,6 @@ end
 
 function FieldEntryAssetCache.manifestPath()
   return DATA_DIR .. "/entry.lua"
-end
-
-function FieldEntryAssetCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function FieldEntryAssetCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param romSha1 string
----@param depHash string
----@return string
-function FieldEntryAssetCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", FieldEntryAssetCache.FORMAT, romSha1, depHash)
 end
 
 local function checkAssets(manifest)
@@ -316,17 +299,13 @@ function FieldEntryAssetCache.validateManifest(manifest)
 end
 
 -- Every generated file the manifest indexes must exist for the class to be
--- ready. The marker must also match exactly and the persisted manifest must
--- still satisfy the current consumer-safe contract: publication proved the
+-- ready. The persisted manifest must also still satisfy the current
+-- consumer-safe contract: publication proved the
 -- staged bytes, not that the live files remain intact, so readiness
 -- revalidates the persisted structure before checking file closure.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function FieldEntryAssetCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(FieldEntryAssetCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function FieldEntryAssetCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(FieldEntryAssetCache.manifestPath())
   if type(manifest) ~= "table" then
     return false

@@ -5,13 +5,9 @@ local HoOhCinematicParts = require("libs.assets.src.field.HoOhCinematicParts")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
 local FieldEffectAssetCache = {}
-FieldEffectAssetCache.FORMAT = Contract.fieldEffects.cacheFormat
 local DIR = "data/generated/field/effects"
 local INDEX = DIR .. "/index.lua"
-local MARKER = DIR .. "/complete"
 local ASSET_DIR = "assets/generated/field/effects"
-
-local MARKER_PREFIX = FieldEffectAssetCache.FORMAT .. ":"
 
 local function finiteNumber(value)
   return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
@@ -1197,9 +1193,6 @@ function FieldEffectAssetCache.definitionPath(kind)
   assert(type(kind) == "string" and kind ~= "", "field-effect kind required")
   return DIR .. "/" .. kind .. ".lua"
 end
-function FieldEffectAssetCache.markerPath()
-  return MARKER
-end
 
 ---@param cacheFs CacheFs
 ---@param kind string
@@ -1288,17 +1281,7 @@ function FieldEffectAssetCache.rewriteModelPaths(descriptor)
     end
   end
 end
-function FieldEffectAssetCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", FieldEffectAssetCache.FORMAT, romSha1, depHash)
-end
-
-function FieldEffectAssetCache.isReady(cacheFs, expectedMarker)
-  if type(expectedMarker) ~= "string" or expectedMarker:sub(1, #MARKER_PREFIX) ~= MARKER_PREFIX then
-    return false
-  end
-  if cacheFs:read(MARKER) ~= expectedMarker then
-    return false
-  end
+function FieldEffectAssetCache.isReady(cacheFs)
   local loaded, index = pcall(cacheFs.loadLua, cacheFs, INDEX)
   if not loaded or type(index) ~= "table" or index.schema ~= Contract.fieldEffects.indexSchema then
     return false

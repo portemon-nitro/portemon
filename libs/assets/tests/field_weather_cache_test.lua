@@ -3,12 +3,9 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 
 ---@class FieldWeatherTest.Cache
----@field FORMAT string
 ---@field SCHEMA string
----@field marker fun(romSha1: string, depHash: string): string
 ---@field catalogPath fun(): string
----@field markerPath fun(): string
----@field isReady fun(cacheFs: table, expectedMarker: string): boolean
+---@field isReady fun(cacheFs: table): boolean
 ---@field validateCatalog fun(catalog: FieldWeatherTest.Catalog): boolean, table?
 
 ---@return FieldWeatherTest.Cache
@@ -114,24 +111,17 @@ function T.contract_constants_flow_from_the_contract_owner()
   local FieldWeatherCache = requireCache()
   local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
   Assert.notNil(DerivedAssetContract.fieldWeather, "DerivedAssetContract must expose fieldWeather")
-  Assert.equal(FieldWeatherCache.FORMAT, DerivedAssetContract.fieldWeather.cacheFormat)
   Assert.equal(FieldWeatherCache.SCHEMA, DerivedAssetContract.fieldWeather.schema)
   Assert.equal(FieldWeatherCache.SCHEMA, "g4-field-weather-v1")
-  Assert.equal(FieldWeatherCache.FORMAT, "field-weather-cache-v1")
 end
 
-function T.ready_requires_matching_marker_and_valid_catalog_with_all_presets()
+function T.ready_requires_a_valid_catalog_with_all_presets()
   local FieldWeatherCache = requireCache()
   local c = cache()
   local catalog = validCatalog()
-  local marker = FieldWeatherCache.marker("rom-sha", "dep-hash")
-  -- missing marker
-  Assert.isFalse(FieldWeatherCache.isReady(c, marker))
+  Assert.isFalse(FieldWeatherCache.isReady(c))
   c:writeLua(FieldWeatherCache.catalogPath(), catalog)
-  Assert.isFalse(FieldWeatherCache.isReady(c, marker))
-  c:write(FieldWeatherCache.markerPath(), marker)
-  Assert.isTrue(FieldWeatherCache.isReady(c, marker))
-  Assert.isFalse(FieldWeatherCache.isReady(c, marker .. "-stale"))
+  Assert.isTrue(FieldWeatherCache.isReady(c))
 end
 
 function T.validation_rejects_incomplete_preset_range()

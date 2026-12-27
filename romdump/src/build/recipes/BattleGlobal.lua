@@ -1,7 +1,7 @@
 -- Battle-presentation global recipe: grouped leaves over the shared
 -- lower-screen/scene/message sources plus the emit.bundle root whose
--- finalize builder assembles the singleton manifest, provenance, and
--- marker from the adopted leaf projections. Selection tables live in
+-- finalize builder assembles the singleton manifest from the adopted leaf
+-- projections. Selection tables live in
 -- BattlePresentationSources; format mechanics stay in native ops.
 
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
@@ -892,26 +892,6 @@ function BattleGlobal.families(version)
     outputs = {},
     size = "normal",
   })
-  addLeaf({
-    name = "battle-global.shadow-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = {
-      facts = {
-        {
-          role = "character",
-          source = member(Sources.POKE_SHADOW.archive, Sources.POKE_SHADOW.characterMember),
-        },
-        {
-          role = "palette",
-          source = member(Sources.POKE_SHADOW.archive, Sources.POKE_SHADOW.paletteMember),
-        },
-      },
-    },
-    outputs = {},
-    size = "normal",
-  })
-
   -- Wild cell grid orders: a pure config payload at its semantic path.
   do
     local orders = Sources.WILD_CELL_GRID_ORDERS
@@ -1377,9 +1357,8 @@ end
 -- Pure normalization helpers shared with the oracle compiler: copied
 -- logic over frozen config tables and leaf projections (message and
 -- transition route normalization, semantic coverage closure, intro
--- music selection, provenance roles).
+-- music selection).
 local Errors = require("libs.errors.src.Errors")
-local Hashing = require("romdump.src.build.Hashing")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local TrainerCatalogCompiler = require("romdump.src.build.recipes.support.TrainerCatalogCompiler")
 
@@ -1388,7 +1367,6 @@ local TRANSITION_FAMILY_CONTEXT = Sources.TRANSITION_FAMILY_CONTEXT
 local TRANSITION_INTERNAL_KINDS = Sources.TRANSITION_INTERNAL_KINDS
 local TRANSITION_KIND_BY_ROLE = Sources.TRANSITION_KIND_BY_ROLE
 local MESSAGE_SOURCE_ROUTE_FIELDS = Sources.MESSAGE_SOURCE_ROUTE_FIELDS
-local MENU_FONT_IDS = Sources.MENU_FONT_IDS
 
 local function copyStrings(values)
   local copied = {}
@@ -1918,24 +1896,12 @@ local function compileTransitionSelection()
   return selection
 end
 
-local function transitionRouteCoverage(routes, resourceCatalog, messageEntries)
+local function transitionRouteCoverage(routes)
   local coverage = {}
   for routeKey, route in pairs(routes) do
-    local identityParts = { "transition-route", routeKey, route.role }
-    for _, input in ipairs(route.requiredContext) do
-      identityParts[#identityParts + 1] = "context=" .. input
-    end
-    for _, resourceKey in ipairs(route.resources) do
-      local descriptor = assert(resourceCatalog[resourceKey], "transition route resource is staged")
-      identityParts[#identityParts + 1] = resourceKey .. "=" .. descriptor.contentIdentity
-    end
-    for _, messageKey in ipairs(route.messages or {}) do
-      identityParts[#identityParts + 1] = messageKey .. "=" .. Hashing.hashLua(messageEntries[messageKey])
-    end
     coverage["transition/" .. routeKey] = {
       kind = "transition-route",
       route = routeKey,
-      closureIdentity = Hashing.sha1hex(table.concat(identityParts, "\n")),
       resources = route.resources,
       operations = { route.role },
     }
@@ -2037,38 +2003,12 @@ local function semanticRootClosure(sources, root)
   return routeValue, closure
 end
 
-local function semanticRootCoverage(sources, root, routeValue, closure)
+local function semanticRootCoverage(root, routeValue, closure)
   local resourceKeys = sortedSetValues(closure.resources)
-  local identityParts = { root.kind, root.key, Hashing.hashLua(routeValue) }
-  for _, resourceKey in ipairs(resourceKeys) do
-    identityParts[#identityParts + 1] = resourceKey .. "=" .. sources.resourceCatalog[resourceKey].contentIdentity
-  end
-  for messageKey in pairs(closure.messages) do
-    if sources.messageEntries[messageKey] ~= nil then
-      identityParts[#identityParts + 1] = messageKey .. "=" .. Hashing.hashLua(sources.messageEntries[messageKey])
-    end
-  end
-  for routeKey in pairs(closure.routes) do
-    local closureRoute = sources.normalizedMessageSourceRoutes[routeKey]
-      or sources.messageRoutes[routeKey]
-      or sources.dynamicMessageRoutes[routeKey]
-    if closureRoute ~= nil then
-      identityParts[#identityParts + 1] = routeKey .. "=" .. Hashing.hashLua(closureRoute)
-    end
-  end
   local isMenu = root.kind == "menu-route"
-  if isMenu then
-    for _, fontRole in ipairs(routeValue.fontRoles) do
-      identityParts[#identityParts + 1] = fontRole
-        .. "="
-        .. FieldFontCache.defPath(MENU_FONT_IDS[fontRole] or Sources.MENU_TEXT_FONT_ID)
-    end
-  end
-  table.sort(identityParts)
   return {
     kind = root.kind,
     route = root.key,
-    closureIdentity = Hashing.sha1hex(table.concat(identityParts, "\n")),
     resources = resourceKeys,
     operations = { root.kind },
     messageEntries = sortedSetValues(closure.messages),
@@ -2089,7 +2029,7 @@ local function closeSemanticRoots(sources, semanticRoots, coverage)
       if routeValue == nil then
         failures[#failures + 1] = root.key .. ": source semantic route is not normalized"
       else
-        coverage[root.key] = semanticRootCoverage(sources, root, routeValue, closure)
+        coverage[root.key] = semanticRootCoverage(root, routeValue, closure)
       end
     end
   end
@@ -2207,92 +2147,13 @@ local function compileIntroMusic()
   }
 end
 
-local function provenanceRoles()
-  local roles = {
-    lowerChars = { narc = Sources.LOWER_NARC, member = ROLES.lowerChars },
-    lowerPalette = { narc = Sources.LOWER_NARC, member = ROLES.lowerPalette },
-    hudPalette = { narc = Sources.SCENE_NARC, member = ROLES.hudPalette },
-    lowerObjPalette = { narc = Sources.SCENE_NARC, member = ROLES.lowerObjPalette },
-    backdropScreen = { narc = Sources.LOWER_NARC, member = ROLES.backdropScreen },
-    terrainCells0 = { narc = Sources.SCENE_NARC, member = ROLES.terrainCells0 },
-    terrainAnim0 = { narc = Sources.SCENE_NARC, member = ROLES.terrainAnim0 },
-    terrainCells1 = { narc = Sources.SCENE_NARC, member = ROLES.terrainCells1 },
-    terrainAnim1 = { narc = Sources.SCENE_NARC, member = ROLES.terrainAnim1 },
-    battleFont = { narc = "font", member = Sources.BATTLE_FONT_ID },
-  }
-  local function screenRoles(field, members, narc)
-    local list = {}
-    for _, memberId in ipairs(members) do
-      list[#list + 1] = { narc = narc, member = memberId }
-    end
-    roles[field] = list
-  end
-  screenRoles("commandScreens", ROLES.commandScreens, Sources.LOWER_NARC)
-  screenRoles("fightScreens", ROLES.fightScreens, Sources.LOWER_NARC)
-  screenRoles("targetScreens", ROLES.targetScreens, Sources.LOWER_NARC)
-  screenRoles("twoOptionScreens", ROLES.twoOptionScreens, Sources.LOWER_NARC)
-  local function tripleRoles(field, role)
-    roles[field] = {
-      nanr = { narc = Sources.SCENE_NARC, member = role.nanr },
-      ncer = { narc = Sources.SCENE_NARC, member = role.ncer },
-      ncgr = { narc = Sources.SCENE_NARC, member = role.ncgr },
-    }
-  end
-  tripleRoles("playerHud", ROLES.playerHud)
-  tripleRoles("enemyHud", ROLES.enemyHud)
-  roles.doublesHud = {
-    playerLeft = {
-      nanr = { narc = Sources.SCENE_NARC, member = ROLES.playerHudDoubleLeft.nanr },
-      ncer = { narc = Sources.SCENE_NARC, member = ROLES.playerHudDoubleLeft.ncer },
-      ncgr = { narc = Sources.SCENE_NARC, member = ROLES.playerHudDoubleLeft.ncgr },
-    },
-    playerRight = {
-      nanr = { narc = Sources.SCENE_NARC, member = ROLES.playerHudDoubleRight.nanr },
-      ncer = { narc = Sources.SCENE_NARC, member = ROLES.playerHudDoubleRight.ncer },
-      ncgr = { narc = Sources.SCENE_NARC, member = ROLES.playerHudDoubleRight.ncgr },
-    },
-    enemyLeft = {
-      nanr = { narc = Sources.SCENE_NARC, member = ROLES.enemyHudDoubleLeft.nanr },
-      ncer = { narc = Sources.SCENE_NARC, member = ROLES.enemyHudDoubleLeft.ncer },
-      ncgr = { narc = Sources.SCENE_NARC, member = ROLES.enemyHudDoubleLeft.ncgr },
-    },
-    enemyRight = {
-      nanr = { narc = Sources.SCENE_NARC, member = ROLES.enemyHudDoubleRight.nanr },
-      ncer = { narc = Sources.SCENE_NARC, member = ROLES.enemyHudDoubleRight.ncer },
-      ncgr = { narc = Sources.SCENE_NARC, member = ROLES.enemyHudDoubleRight.ncgr },
-    },
-  }
-  tripleRoles("arrow", ROLES.arrow)
-  tripleRoles("cursor", ROLES.cursor)
-  roles.gauges = {}
-  for _, family in ipairs(ROLES.gauges) do
-    roles.gauges[#roles.gauges + 1] = {
-      nanr = { narc = Sources.SCENE_NARC, member = family.nanr },
-      ncer = { narc = Sources.SCENE_NARC, member = family.ncer },
-      ncgr = { narc = Sources.SCENE_NARC, member = family.ncgr },
-    }
-  end
-  roles.baseChars = {}
-  roles.basePalettes = {}
-  for backgroundId = 0, 17 do
-    roles.baseChars[#roles.baseChars + 1] = { narc = Sources.LOWER_NARC, member = Sources.baseCharMember(backgroundId) }
-    local variants = backgroundId < Sources.OUTDOOR_BACKGROUNDS and 2 or 0
-    for variant = 0, variants do
-      roles.basePalettes[#roles.basePalettes + 1] =
-        { narc = Sources.LOWER_NARC, member = Sources.basePaletteMember(backgroundId, variant) }
-    end
-  end
-  return roles
-end
-
 local Rgb555 = require("libs.codec.src.Rgb555")
 local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
 local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
 
 -- Builds the battle-presentation emit.bundle finalize payload from the
--- adopted grouped-leaf projections. The manifest, provenance, and
--- marker mirror the oracle compileGlobal bundle field-for-field;
--- coverage blockers fail closed here so no ready root can publish.
+-- adopted grouped-leaf projections. Coverage blockers fail closed here
+-- so no ready root can publish.
 function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   local function result(name)
     return assert(results[name], "battle-global finalize needs the adopted leaf result for " .. name)
@@ -2307,24 +2168,14 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
     end
   end
   local images = {}
-  local function registerImage(path, width, height, pixelsSha1)
-    assert(
-      type(pixelsSha1) == "string" and #pixelsSha1 == 40,
-      "battle-global finalize image lacks its pixels sha1: " .. tostring(path)
-    )
+  local function registerImage(path, width, height)
     addReference(path)
     if images[path] == nil then
-      images[path] = { width = width, height = height, pixelsSha1 = pixelsSha1 }
+      images[path] = { width = width, height = height }
     end
   end
-  local rawFiles = {}
-  local function registerRaw(path, sha1)
-    addReference(path)
-    rawFiles[path] = sha1
-  end
   local resourceCatalog = {}
-  local resourcePayloads = {}
-  local function stageCatalogResource(resourceKey, descriptor, payload)
+  local function stageCatalogResource(resourceKey, descriptor)
     local path = BattlePresentationCache.globalResourcePath(resourceKey)
     resourceCatalog[resourceKey] = {
       kind = descriptor.kind,
@@ -2333,7 +2184,6 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       geometry = descriptor.geometry,
       path = path,
     }
-    resourcePayloads[path] = payload
     addReference(path)
   end
   local function payloadColors(payload)
@@ -2370,9 +2220,9 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
     local byKey = {}
     for _, entry in ipairs(result(leafName).renders) do
       byKey[entry.key] = entry
-      registerImage(entry.path, entry.width, entry.height, entry.pixelsSha1)
+      registerImage(entry.path, entry.width, entry.height)
       if entry.sourceIndexPath ~= nil then
-        registerRaw(entry.sourceIndexPath, entry.sourceIndexSha1)
+        addReference(entry.sourceIndexPath)
       end
     end
     return byKey
@@ -2388,13 +2238,13 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   -- Lower strip, shadow, and pulse slices.
   do
     local strip = result("battle-global.lower-strip")
-    registerImage(strip.path, strip.width, strip.height, strip.pixelsSha1)
+    registerImage(strip.path, strip.width, strip.height)
     local shadow = result("battle-global.shadow")
-    registerImage(shadow.path, shadow.width, shadow.height, shadow.pixelsSha1)
+    registerImage(shadow.path, shadow.width, shadow.height)
   end
   local lowerPaletteColors = paletteColors(result("battle-global.lower-palette"))
   local pulseResult = result("battle-global.pulse")
-  registerImage(pulseResult.maskPath, pulseResult.width, pulseResult.height, pulseResult.maskSha1)
+  registerImage(pulseResult.maskPath, pulseResult.width, pulseResult.height)
   addReference(pulseResult.path)
   local pulseMaskPath = pulseResult.maskPath
 
@@ -2411,7 +2261,6 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   end
 
   -- Menus, tilemap catalog, backgrounds, and feedback patches.
-  local menuTilemapProvenance = {}
   local menusByKey = rendersByKey("battle-global.menus")
   local variantsByKey = {}
   for _, entry in ipairs(result("battle-global.variants").renders) do
@@ -2420,17 +2269,15 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   do
     local tilemaps = catalogByKey("battle-global.catalog-tilemaps")
     for _, group in ipairs(MENU_GROUPS) do
-      for index, memberId in ipairs(group.members) do
+      for index in ipairs(group.members) do
         local name = group.names[index]
         local tilemapKey = menuTilemapKey(name)
         local entry = tilemaps[tilemapKey]
         assert(entry ~= nil, "menu tilemap catalog carries " .. tilemapKey)
         stageCatalogResource(
           tilemapKey,
-          { kind = "map", contentIdentity = entry.contentIdentity, format = entry.format, geometry = entry.geometry },
-          entry.payload
+          { kind = "map", contentIdentity = entry.contentIdentity, format = entry.format, geometry = entry.geometry }
         )
-        menuTilemapProvenance[tilemapKey] = { archive = LOWER, memberId = memberId }
       end
     end
   end
@@ -2457,13 +2304,13 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
         local dashed = background:gsub("_", "-")
         local variant = variantsByKey[name .. "-" .. dashed]
         if variant ~= nil and variant.pixelsSha1 ~= base.pixelsSha1 then
-          registerImage(variant.path, variant.width, variant.height, variant.pixelsSha1)
+          registerImage(variant.path, variant.width, variant.height)
           backgrounds = backgrounds or {}
           backgrounds[background] = variant.path
         end
         local touch = variantsByKey[name .. "-touch-" .. dashed]
         if touch ~= nil and touch.pixelsSha1 ~= base.pixelsSha1 then
-          registerImage(touch.path, touch.width, touch.height, touch.pixelsSha1)
+          registerImage(touch.path, touch.width, touch.height)
           touchBackgrounds = touchBackgrounds or {}
           touchBackgrounds[background] = touch.path
         end
@@ -2511,7 +2358,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
     local buttonSource = Sources.TARGET_BUTTONS
     local function patchRecord(key, rect)
       local patch = assert(menusByKey[key], "menu target patch carries " .. key)
-      registerImage(patch.path, patch.width, patch.height, patch.pixelsSha1)
+      registerImage(patch.path, patch.width, patch.height)
       return {
         image = patch.path,
         x = rect.left * 8,
@@ -2525,7 +2372,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       menusByKey[MENU_GROUPS[3].names[buttonSource.frameScreenIndex] .. "-cleared"],
       "menu target frame screen stages cleared"
     )
-    registerImage(cleared.path, cleared.width, cleared.height, cleared.pixelsSha1)
+    registerImage(cleared.path, cleared.width, cleared.height)
     local frameEntry = target.screens[buttonSource.frameScreenIndex]
     frameEntry.image = cleared.path
     frameEntry.sourceIndices = sourceIndexRecord(cleared, "subBg")
@@ -2632,20 +2479,11 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       end
     end
   end
-  local hudComponentBytes
-  do
-    local hex = Sources.HUD_COMPONENTS.hex
-    local parts = {}
-    for index = 1, #hex, 2 do
-      parts[#parts + 1] = string.char(tonumber(hex:sub(index, index + 1), 16))
-    end
-    hudComponentBytes = table.concat(parts)
-  end
   local function compileHudSprite(spec)
     local tiles = result("battle-global." .. spec.name)
-    registerImage(tiles.path, tiles.width, tiles.height, tiles.pixelsSha1)
+    registerImage(tiles.path, tiles.width, tiles.height)
     if tiles.sourceIndexPath ~= nil then
-      registerRaw(tiles.sourceIndexPath, tiles.sourceIndexSha1)
+      addReference(tiles.sourceIndexPath)
     end
     local palette = paletteColors(result("battle-global.palette-" .. spec.paletteLeaf))
     local cells = hudCellsByKey["hud-cells/" .. spec.name].payload.cells
@@ -2784,7 +2622,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       local leafResult = result("battle-global.safari-projectile-" .. projectileKey .. "-" .. clipName)
       local frames = {}
       for index, frame in ipairs(leafResult.frames) do
-        registerImage(frame.path, frame.width, frame.height, frame.pixelsSha1)
+        registerImage(frame.path, frame.width, frame.height)
         frames[index] = {
           drawableKey = "safari-projectile:" .. projectileKey .. ":" .. clipName .. ":" .. frame.frameId,
           image = frame.path,
@@ -2885,18 +2723,14 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   -- Messages: bank payloads staged by the bank leaves; entries and
   -- routes rebuilt from their token projections.
   local messageBanks = {}
-  local bankProvenance = {}
-  local messageDependencies = {}
   local bankEntriesByRole = {}
   for _, role in ipairs(sortedSetValues(Sources.MESSAGE_BANKS)) do
     local bankResult = result("battle-global.message-" .. role)
     local entriesById = {}
-    local records = {}
     local tokenCount = 0
-    for index, entry in ipairs(bankResult.entries) do
+    for _, entry in ipairs(bankResult.entries) do
       assert(entry.tokenRecords ~= nil, "message bank entry lacks token records: " .. role)
       entriesById[entry.id] = entry
-      records[index] = { tokens = entry.tokenRecords }
       tokenCount = tokenCount + #entry.tokenRecords
     end
     bankEntriesByRole[role] = entriesById
@@ -2907,23 +2741,12 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       contentIdentity = bankResult.bankSha1,
       format = "hgss-message-bank-tokens-v1",
       geometry = { recordCount = bankResult.bankEntryCount, tokenCount = tokenCount },
-    }, { format = "HGSS_MSG_BANK", records = records })
-    bankProvenance[role] = {
-      archive = Sources.MENU_MESSAGE_BANK,
-      memberId = Sources.MESSAGE_BANKS[role],
-      contentIdentity = bankResult.bankSha1,
-    }
-    messageDependencies[#messageDependencies + 1] = {
-      name = "messages:member:" .. Sources.MESSAGE_BANKS[role],
-      role = role,
-      sha1 = bankResult.bankSha1,
-    }
+    })
   end
 
   -- Trainer message index tables (offsets validated against pairs).
-  local trainerTableProvenance, trainerPairs
+  local trainerPairs
   do
-    local tables = Sources.TRAINER_MESSAGE_TABLES
     local offsetsEntry = catalogByKey("battle-global.catalog-trainer-offsets")["trainer-message-index/offsets"]
     local pairsEntry = catalogByKey("battle-global.catalog-trainer-pairs")["trainer-message-index/pairs"]
     stageCatalogResource("trainer-message-index/offsets", {
@@ -2931,13 +2754,13 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       contentIdentity = offsetsEntry.contentIdentity,
       format = offsetsEntry.format,
       geometry = offsetsEntry.geometry,
-    }, offsetsEntry.payload)
+    })
     stageCatalogResource("trainer-message-index/pairs", {
       kind = "message",
       contentIdentity = pairsEntry.contentIdentity,
       format = pairsEntry.format,
       geometry = pairsEntry.geometry,
-    }, pairsEntry.payload)
+    })
     local offsets = offsetsEntry.payload.offsets
     trainerPairs = pairsEntry.payload.records
     assert(
@@ -2951,49 +2774,25 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
         "trainer offset escapes its pair table at trainer index " .. (index - 1)
       )
     end
-    trainerTableProvenance = {
-      offsets = {
-        archive = tables.offsetsArchive,
-        memberId = tables.memberId,
-        contentIdentity = offsetsEntry.contentIdentity,
-        recordCount = offsetsEntry.geometry.recordCount,
-      },
-      pairs = {
-        archive = tables.pairsArchive,
-        memberId = tables.memberId,
-        contentIdentity = pairsEntry.contentIdentity,
-        recordCount = pairsEntry.geometry.recordCount,
-      },
-    }
   end
 
   local messageEntries = {}
-  local messageProvenance = {}
-  local evolutionProvenance = {}
   do
     local scriptEntries = bankEntriesByRole.scriptController
     for _, key in ipairs(sortedSetValues(Sources.MENU_MESSAGES)) do
       local messageId = Sources.MENU_MESSAGES[key]
       local entry = assert(scriptEntries[messageId], "menu message entry exists: " .. key)
       messageEntries[key] = { tokens = entry.tokenRecords }
-      messageProvenance[key] = messageId
     end
     for _, key in ipairs(sortedSetValues(Sources.MESSAGE_RECORDS)) do
       local source = Sources.MESSAGE_RECORDS[key]
       local entry = assert(bankEntriesByRole[source.bank][source.messageId], "message record entry exists: " .. key)
       messageEntries[key] = { tokens = entry.tokenRecords }
-      messageProvenance[key] = { bankRole = source.bank, messageId = source.messageId }
     end
     for _, messageId in ipairs(Sources.EVOLUTION_MESSAGE_IDS) do
       local key = "evolution/" .. tostring(messageId)
       local entry = assert(scriptEntries[messageId], "evolution message entry exists: " .. key)
       messageEntries[key] = { tokens = entry.tokenRecords }
-      evolutionProvenance[key] = {
-        bankRole = "scriptController",
-        memberId = Sources.MESSAGE_BANKS.scriptController,
-        messageId = messageId,
-      }
-      messageProvenance[key] = evolutionProvenance[key]
     end
     local battleSpeechKinds =
       { [1] = true, [4] = true, [8] = true, [13] = true, [14] = true, [15] = true, [16] = true, [20] = true }
@@ -3012,7 +2811,6 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
           "trainer battle speech record exists for pair " .. pairIndex
         )
         messageEntries[key] = { tokens = entry.tokenRecords }
-        messageProvenance[key] = { bankRole = "trainerPairLookup", messageId = messageId }
       end
     end
   end
@@ -3094,11 +2892,6 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
     }
   end
   local transitionNameKey = "transition/trainer-name"
-  local transitionMessageProvenance = {
-    archive = Sources.MENU_MESSAGE_BANK,
-    memberId = Sources.TRANSITION_MESSAGE_MEMBER,
-    messageId = Sources.TRANSITION_MESSAGE_ID,
-  }
   do
     local nameEntry =
       assert(bankEntriesByRole.transitionName[Sources.TRANSITION_MESSAGE_ID], "transition name text exists")
@@ -3133,7 +2926,6 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
 
   -- Menu layouts from catalog entries plus the two layout screens.
   local menuLayouts = {}
-  local menuLayoutProvenance = {}
   do
     local function stageLayout(layoutKey, resources, byKey)
       local keys = {}
@@ -3148,8 +2940,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
           contentIdentity = entry.contentIdentity,
           format = entry.format,
           geometry = entry.geometry,
-        }, entry.payload)
-        menuLayoutProvenance[resourceKey] = { archive = source.archive, memberId = source.memberId }
+        })
         keys[slot] = resourceKey
       end
       return keys
@@ -3157,7 +2948,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
     local lowerLayouts = catalogByKey("battle-global.catalog-layouts-lower")
     local frontierKeys = stageLayout("frontier", Sources.MENU_LAYOUT_RESOURCES.frontier, lowerLayouts)
     local frontierScreen = result("battle-global.menu-frontier")
-    registerImage(frontierScreen.path, frontierScreen.width, frontierScreen.height, frontierScreen.pixelsSha1)
+    registerImage(frontierScreen.path, frontierScreen.width, frontierScreen.height)
     menuLayouts.frontier = {
       image = BattlePresentationCache.globalImagePath("menu-frontier-layout"),
       character = frontierKeys.character,
@@ -3167,7 +2958,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
     }
     local vsKeys = stageLayout("vs-recorder", Sources.MENU_LAYOUT_RESOURCES.vsRecorder, lowerLayouts)
     local vsScreen = result("battle-global.menu-vs-recorder")
-    registerImage(vsScreen.path, vsScreen.width, vsScreen.height, vsScreen.pixelsSha1)
+    registerImage(vsScreen.path, vsScreen.width, vsScreen.height)
     menuLayouts.vsRecorder = {
       image = BattlePresentationCache.globalImagePath("menu-vs-recorder-layout"),
       tilemap = vsKeys.tilemap,
@@ -3183,7 +2974,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       local spriteResult = result("battle-global.bug-contest-sprite-" .. role)
       assert(#spriteResult.frames == 1, "bug contest " .. role .. " sequence carries its single source frame")
       local frame = spriteResult.frames[1]
-      registerImage(frame.path, frame.width, frame.height, frame.pixelsSha1)
+      registerImage(frame.path, frame.width, frame.height)
       bugContestSprites[role] = {
         x = spriteSource.x,
         y = spriteSource.y,
@@ -3205,7 +2996,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   end
 
   -- Battle bag assembly.
-  local bagSection, bagProvenanceEntry
+  local bagSection
   do
     local bagRenders = rendersByKey("battle-global.bag-screens")
     local function wordsBytes(leafName)
@@ -3304,7 +3095,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
     local tutorialFinger = signedPairs("battle-global.bag-finger-spots", Sources.BAG_TUTORIAL_FINGER.fingers.count)
     local fingerResult = result("battle-global.bag-finger")
     local fingerFrame = assert(fingerResult.frames[1], "battle finger stages its idle frame")
-    registerImage(fingerFrame.path, fingerFrame.width, fingerFrame.height, fingerFrame.pixelsSha1)
+    registerImage(fingerFrame.path, fingerFrame.width, fingerFrame.height)
     local finger = { image = fingerFrame.path, width = fingerFrame.width, height = fingerFrame.height }
     local cursorNames = { "tl", "tr", "bl", "br" }
     local cursorMeta = metaSequences("battle-global.bag-cursor-meta")
@@ -3312,7 +3103,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
     for corner = 1, 4 do
       local leafResult = result("battle-global.bag-cursor-" .. cursorNames[corner])
       local frame = assert(leafResult.frames[1], "battle cursor stages its corner frame")
-      registerImage(frame.path, frame.width, frame.height, frame.pixelsSha1)
+      registerImage(frame.path, frame.width, frame.height)
       local stagedFrames = {}
       for frameIndex, metaFrame in ipairs(cursorMeta[corner].frames) do
         stagedFrames[frameIndex] = {
@@ -3355,25 +3146,10 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       cursor = cursorCorners,
       buttons = bagFaces,
     }
-    bagProvenanceEntry = {
-      archive = Sources.BAG_SCREEN.archive,
-      character = Sources.BAG_SCREEN.character,
-      screen = Sources.BAG_SCREEN.screen,
-      palette = Sources.BAG_SCREEN.palette,
-      overlayId = Sources.BAG_WINDOWS.overlayId,
-      windows = Sources.BAG_WINDOWS,
-      hitboxes = Sources.BAG_HITBOXES,
-      entryIds = Sources.BAG_ITEM_ENTRY_IDS,
-      iconPositions = Sources.BAG_ICON_POSITIONS,
-      tutorialFinger = Sources.BAG_TUTORIAL_FINGER,
-      finger = Sources.BATTLE_FINGER,
-      cursor = Sources.BATTLE_CURSOR,
-      buttonFaces = Sources.BAG_BUTTON_FACES,
-    }
   end
 
   -- Battle party assembly.
-  local partySection, partyProvenanceEntry
+  local partySection
   do
     local partyRenders = rendersByKey("battle-global.party-screens")
     local partyPages = {}
@@ -3418,15 +3194,6 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       spritePositions = Sources.PARTY_SPRITE_POSITIONS,
       buttons = partyFaces,
       expTiles = partyExpTiles,
-    }
-    partyProvenanceEntry = {
-      archive = Sources.PARTY_SCREEN.archive,
-      character = Sources.PARTY_SCREEN.character,
-      palette = Sources.PARTY_SCREEN.palette,
-      buttonSmallScreen = Sources.PARTY_SCREEN.buttonSmallScreen,
-      buttonLargeScreen = Sources.PARTY_SCREEN.buttonLargeScreen,
-      pages = Sources.PARTY_SCREEN.pages,
-      buttonFaces = Sources.PARTY_BUTTON_FACES,
     }
   end
 
@@ -3578,7 +3345,6 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
 
   -- Menu routes, text sets, selectors, and contexts.
   local menuSelectors = {}
-  local menuSelectorProvenance = {}
   for routeKey, route in pairs(Sources.MENU_ROUTES) do
     menuSelectors[routeKey] = {
       screenGroup = route.screenGroup,
@@ -3586,7 +3352,6 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       mode = route.mode,
       phase = route.phase,
     }
-    menuSelectorProvenance[routeKey] = route.sourceSelector
   end
   local menuRuntimeContexts = {}
   for contextKey, route in pairs(Sources.MENU_RUNTIME_CONTEXTS) do
@@ -3619,11 +3384,8 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   -- routes, selection, and coverage.
   local transition = {
     resourceSets = {},
-    provenance = {},
     sourceResources = {},
-    resourceMembers = {},
     keySet = {},
-    particleMembers = {},
   }
   do
     local setsByKey = catalogByKey("battle-global.catalog-transition-sets")
@@ -3637,54 +3399,34 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
           contentIdentity = entry.contentIdentity,
           format = entry.format,
           geometry = entry.geometry,
-        }, entry.payload)
+        })
         resourceKeys[resource.key] = resourceKey
-        transition.provenance[resourceKey] = {
-          archive = Sources.TRANSITION_ARCHIVE,
-          memberId = resource.member,
-        }
       end
       transition.resourceSets[set.key] = resourceKeys
     end
     local typedByKey = catalogByKey("battle-global.catalog-transitions")
     for _, source in ipairs(Sources.TRANSITION_TYPED_RESOURCES) do
-      local provenanceKey = source.kind .. ":" .. source.memberId
-      if transition.sourceResources[provenanceKey] == nil then
-        local entry = assert(typedByKey[provenanceKey], "transition typed catalog carries " .. provenanceKey)
+      local sourceKey = source.kind .. ":" .. source.memberId
+      if transition.sourceResources[sourceKey] == nil then
+        local entry = assert(typedByKey[sourceKey], "transition typed catalog carries " .. sourceKey)
         local resourceKey = "transition/content/" .. source.kind .. "/" .. entry.contentIdentity
         stageCatalogResource(resourceKey, {
           kind = source.kind,
           contentIdentity = entry.contentIdentity,
           format = entry.format,
           geometry = entry.geometry,
-        }, entry.payload)
+        })
         transition.keySet[resourceKey] = true
-        if transition.resourceMembers[resourceKey] == nil then
-          transition.resourceMembers[resourceKey] = {
-            archive = Sources.TRANSITION_ARCHIVE,
-            members = {},
-          }
-        end
-        transition.sourceResources[provenanceKey] = resourceKey
-      end
-      local memberProvenance = transition.resourceMembers[transition.sourceResources[provenanceKey]]
-      for _, sourceSelector in ipairs(source.selectors) do
-        local sourceProvenance = memberProvenance.members[source.memberId]
-        if sourceProvenance == nil then
-          sourceProvenance = { selectors = {} }
-          memberProvenance.members[source.memberId] = sourceProvenance
-        end
-        sourceProvenance.selectors[sourceSelector] = true
+        transition.sourceResources[sourceKey] = resourceKey
       end
     end
-    local orders = Sources.WILD_CELL_GRID_ORDERS
     local orderKey = WILD_CELL_ORDERS_KEY
     stageCatalogResource(orderKey, {
       kind = "transition-data",
       contentIdentity = WILD_CELL_ORDERS_IDENTITY,
       format = "hgss-wild-cell-grid-orders-v1",
       geometry = { gridWidth = 8, gridHeight = 6, orderCount = 24 },
-    }, orders)
+    })
     transition.sourceResources["wild-cell-orders"] = orderKey
     transition.keySet[orderKey] = true
     for _, memberId in ipairs(Sources.TRANSITION_PARTICLE_MEMBERS) do
@@ -3695,13 +3437,9 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
         contentIdentity = entry.contentIdentity,
         format = entry.format,
         geometry = entry.geometry,
-      }, entry.payload)
+      })
       transition.keySet[resourceKey] = true
       transition.sourceResources["particle:" .. memberId] = resourceKey
-      transition.particleMembers[resourceKey] = {
-        archive = Sources.TRANSITION_ARCHIVE,
-        memberId = memberId,
-      }
     end
   end
   local transitionMessageRoutes = compileTransitionMessageRoutes(transitionNameKey, transition.sourceResources)
@@ -3709,7 +3447,7 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
   local transitionRoutes = compileTransitionRoutes(transition.sourceResources)
   local transitionSelection = compileTransitionSelection()
   local transitionCatalogKeys = sortedSetValues(transition.keySet)
-  local transitionCoverage = transitionRouteCoverage(transitionRoutes, resourceCatalog, messageEntries)
+  local transitionCoverage = transitionRouteCoverage(transitionRoutes)
   local introMusic = compileIntroMusic()
   local sourceMessageRouteKeys = {}
   for sourceName, sourceRoute in pairs(Sources.MESSAGE_SOURCE_ROUTES) do
@@ -3738,17 +3476,13 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
       0
     )
   end
-  local transitionSelectorFamilies = {}
-  for selector, family in pairs(Sources.TRANSITION_SELECTOR_FAMILIES) do
-    transitionSelectorFamilies[selector] = family
-  end
 
-  -- Manifest and provenance assembly.
+  -- Manifest assembly.
   local imageManifest = {}
   for path, image in pairs(images) do
     imageManifest[path] = { width = image.width, height = image.height }
   end
-  local menuLayers, menuLayerIndices = menuLayoutLayers()
+  local menuLayers = menuLayoutLayers()
   local narrationFont = FieldFontCache.defPath(Sources.BATTLE_FONT_ID)
   local shadowRaster = result("battle-global.shadow")
   local shadowRegions = {}
@@ -3911,95 +3645,11 @@ function BattleGlobal.buildBattleGlobalFinalize(results, romSha1, versionId)
     resources = resourceCatalog,
     coverage = transitionCoverage,
   }
-  local shadowFacts = {}
-  for _, fact in ipairs(result("battle-global.shadow-facts").facts) do
-    shadowFacts[fact.role] = fact
-  end
-  local provenance = {
-    source = Sources.provenance,
-    rom = { version = versionId, sha1 = romSha1 },
-    roles = provenanceRoles(),
-    menuSelectors = menuSelectorProvenance,
-    menuMessageIds = messageProvenance,
-    messageBanks = bankProvenance,
-    messageSourceResources = Sources.MESSAGE_SOURCE_ROUTES,
-    trainerMessageTables = trainerTableProvenance,
-    recorderFeedbackFlags = Sources.RECORDER_FEEDBACK_SOURCE_FLAGS,
-    recorderFeedbackUnreachableFlags = Sources.RECORDER_FEEDBACK_UNREACHABLE_FLAGS,
-    frontierTrainerMessageRoute = Sources.FRONTIER_TRAINER_MESSAGE_ROUTE,
-    transitionMessage = transitionMessageProvenance,
-    evolutionMessages = evolutionProvenance,
-    transitionMessageRoutes = Sources.TRANSITION_MESSAGE_SOURCE_ROUTES,
-    messageDependencies = messageDependencies,
-    transitionResources = transition.provenance,
-    wildCellGridOrders = {
-      file = "asm/encounter_effect_wild_data.s",
-      symbols = {
-        rows = "gWildEffectCellGridRows",
-        rowsReverse = "gWildEffectCellGridRowsReverse",
-        diagonalsA = "gWildEffectCellGridDiagonalsA",
-        diagonalsB = "gWildEffectCellGridDiagonalsB",
-      },
-    },
-    transitionSelectorFamilies = transitionSelectorFamilies,
-    transitionSelectorRoutes = Sources.TRANSITION_SELECTOR_ROUTES,
-    transitionPreselection = Sources.TRANSITION_PRESELECTION,
-    transitionSourceResources = transition.sourceResources,
-    transitionResourceMembers = transition.resourceMembers,
-    transitionParticleMembers = transition.particleMembers,
-    menuTilemaps = menuTilemapProvenance,
-    menuLayouts = menuLayoutProvenance,
-    menuLayerIndices = menuLayerIndices,
-    bag = bagProvenanceEntry,
-    party = partyProvenanceEntry,
-    hudComponents = {
-      source = Sources.HUD_COMPONENTS.source,
-      contentIdentity = Hashing.sha1hex(hudComponentBytes),
-    },
-    pokepicShadow = {
-      source = {
-        archive = Sources.POKE_SHADOW.archive,
-        characterMember = Sources.POKE_SHADOW.characterMember,
-        paletteMember = Sources.POKE_SHADOW.paletteMember,
-        file = "src/pokepic.c",
-        symbol = "PokepicManager_Create / PokepicManager_BufferPlttData / sPokepicShadowUVParams",
-      },
-      characterIdentity = assert(shadowFacts.character, "shadow character fact exists").sha1,
-      paletteIdentity = assert(shadowFacts.palette, "shadow palette fact exists").sha1,
-    },
-    introMusicSources = Sources.INTRO_MUSIC,
-  }
-
-  local imageHashes = {}
-  for path, image in pairs(images) do
-    local name = assert(path:match("([^/]+)%.g4im$"), "global image path names its slice: " .. path)
-    imageHashes[name] = image.pixelsSha1
-  end
-  local resourceHashes = {}
-  for path, payload in pairs(resourcePayloads) do
-    resourceHashes[path] = Hashing.hashLua(payload)
-  end
-  local marker = BattlePresentationCache.marker(
-    romSha1,
-    Hashing.hashLua({
-      manifest = manifest,
-      images = imageHashes,
-      rasterImages = {},
-      rawFiles = rawFiles,
-      resources = resourceHashes,
-    })
-  )
   table.sort(references)
   addReference(BattlePresentationCache.manifestPath())
-  addReference(BattlePresentationCache.provenancePath())
-  addReference(BattlePresentationCache.markerPath())
   table.sort(references)
   return {
-    records = {
-      { role = "manifest", kind = "lua", value = manifest },
-      { role = "provenance", kind = "lua", value = provenance },
-      { role = "marker", kind = "bytes", value = marker },
-    },
+    records = { { role = "manifest", kind = "lua", value = manifest } },
     references = references,
   }
 end

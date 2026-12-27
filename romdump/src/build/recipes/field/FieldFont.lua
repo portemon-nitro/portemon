@@ -1,5 +1,3 @@
--- Builds the field-font emit.bundle finalize payload from adopted leaf
-
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
@@ -7,20 +5,15 @@ local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local FieldFontDecoder = require("romdump.src.build.recipes.support.FieldFontDecoder")
 
 -- Builds the field-font emit.bundle finalize payload from adopted leaf
--- projections: per-font definitions, the provenance dependency record in
--- oracle order, and the completion marker.
--- `results` maps leaf family names to their typed projections;
--- `romSha1` is the verified source identity from the frozen profile.
-local function buildFieldFontFinalize(results, romSha1)
-  local Hashing = require("romdump.src.build.Hashing")
+-- projections: per-font definitions.
+-- `results` maps leaf family names to their typed projections.
+local function buildFieldFontFinalize(results)
   local function result(name)
     return assert(results[name], "field-font finalize needs adopted results for " .. name)
   end
   local slots = assert(FieldMessages.fontFocusPaletteSlots, "field-font focus palette slots are not configured")
   local records = {}
   local references = {}
-  local glyphMembers = {}
-  local first = nil
   for _, fontId in ipairs(FieldFontCache.REQUIRED_FONT_IDS) do
     local leaf = result("field-font.font-" .. fontId)
     assert(leaf.fontId == fontId, "field-font leaf result has the wrong font id: " .. fontId)
@@ -33,21 +26,6 @@ local function buildFieldFontFinalize(results, romSha1)
       leaf.focusIndicatorsPath == FieldFontCache.focusIndicatorsPath(fontId),
       "field-font focus path disagrees: " .. fontId
     )
-    if first == nil then
-      first = leaf
-    else
-      assert(leaf.archiveSha1 == first.archiveSha1, "field-font leaves disagree on the archive hash")
-      assert(leaf.archiveFileId == first.archiveFileId, "field-font leaves disagree on the archive file id")
-      assert(leaf.archiveSymbol == first.archiveSymbol, "field-font leaves disagree on the archive symbol")
-      assert(leaf.archiveAlias == first.archiveAlias, "field-font leaves disagree on the archive alias")
-      assert(leaf.archiveNarcId == first.archiveNarcId, "field-font leaves disagree on the archive id")
-      assert(leaf.archivePath == first.archivePath, "field-font leaves disagree on the archive path")
-      assert(
-        leaf.focusIndicatorMemberSha1 == first.focusIndicatorMemberSha1,
-        "field-font leaves disagree on the focus member hash"
-      )
-      assert(leaf.paletteMemberSha1 == first.paletteMemberSha1, "field-font leaves disagree on the palette hash")
-    end
     local glyphs = {}
     for _, glyph in ipairs(leaf.glyphs) do
       local record = {
@@ -116,38 +94,7 @@ local function buildFieldFontFinalize(results, romSha1)
     references[#references + 1] = leaf.atlasPath
     references[#references + 1] = leaf.maskAtlasPath
     references[#references + 1] = leaf.focusIndicatorsPath
-    glyphMembers[#glyphMembers + 1] = {
-      fontId = fontId,
-      memberId = leaf.memberId,
-      sha1 = leaf.sha1,
-      focusIndicatorMemberSha1 = leaf.focusIndicatorMemberSha1,
-      paletteMemberSha1 = leaf.paletteMemberSha1,
-    }
   end
-  first = assert(first, "field-font finalize needs at least one font leaf")
-  local dependencies = {
-    cacheFormat = FieldFontCache.FORMAT,
-    charmapVersion = FieldMessages.charmapVersion,
-    manifestSchema = FieldMessages.schema,
-    versionRomSha1 = romSha1,
-    fontNarc = {
-      symbol = first.archiveSymbol,
-      alias = first.archiveAlias,
-      narcId = first.archiveNarcId,
-      fileId = first.archiveFileId,
-      path = first.archivePath,
-      sha1 = first.archiveSha1,
-    },
-    glyphMembers = glyphMembers,
-    focusIndicatorMemberId = FieldMessages.fontFocusIndicatorMember,
-    focusIndicatorMemberSha1 = first.focusIndicatorMemberSha1,
-    paletteMemberId = FieldMessages.fontPaletteMember,
-    paletteMemberSha1 = first.paletteMemberSha1,
-  }
-  local marker = FieldFontCache.marker(romSha1, Hashing.hashLua(dependencies))
-  local provenance = { schema = "g4-field-font-provenance-v1", dependencies = dependencies }
-  records[#records + 1] = { role = "provenance", kind = "lua", value = provenance }
-  records[#records + 1] = { role = "marker", kind = "bytes", value = marker }
   table.sort(references)
   return { records = records, references = references }
 end
@@ -158,8 +105,8 @@ local function families(_, ctx)
   -- Field-font recipe: one native leaf per required font decodes the
   -- glyph member and renders the composited atlas, the categorical mask
   -- atlas and the focus-indicator mask, projecting the definition,
-  -- charmap, palette and source facts the emit.bundle root finalizes
-  -- into definitions, provenance and marker (buildFieldFontFinalize).
+  -- charmap and palette the emit.bundle root finalizes into definitions
+  -- (buildFieldFontFinalize).
   -- Font membership, glyph members, focus slots and atlas packing are
   -- selected here from the FieldMessages/FieldFontCache owners.
   local fieldFontRecipe = {}
@@ -199,10 +146,7 @@ local function families(_, ctx)
       size = "heavy",
     })
   end
-  local fieldFontRootOutputs = {
-    provenance = { kind = "file", path = FieldFontCache.provenancePath() },
-    marker = { kind = "file", path = FieldFontCache.markerPath() },
-  }
+  local fieldFontRootOutputs = {}
   for _, fontId in ipairs(FieldFontCache.REQUIRED_FONT_IDS) do
     fieldFontRootOutputs["def-" .. fontId] = { kind = "file", path = FieldFontCache.defPath(fontId) }
   end

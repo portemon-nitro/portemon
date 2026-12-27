@@ -1,58 +1,15 @@
--- Builds the field-move cut-in banner emit.bundle finalize payload from
-
 local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local FieldMoveCutInBannerSources = require("romdump.src.config.FieldMoveCutInBannerSources")
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 
 -- Builds the field-move cut-in banner emit.bundle finalize payload from
--- adopted leaf projections, in the oracle's dependency order: the asset
--- contract, the archive, the banner members, then the scroll-sprite
--- members in the configured hash order. `results` maps leaf family
--- names to their typed metadata; `romSha1` is the verified source
--- identity from the frozen profile. The banner screen leaf publishes
--- no projection; its dimensions are the cache contract geometry.
-local function buildFieldMoveCutInBannerFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.build.Hashing")
+-- adopted leaf projections. `results` maps leaf family names to their
+-- typed metadata. The banner screen leaf publishes no projection; its
+-- dimensions are the cache contract geometry.
+local function buildFieldMoveCutInBannerFinalize(results)
   local function result(name)
     return assert(results[name], "cut-in banner finalize needs adopted results for " .. name)
-  end
-  local shaByRole = {}
-  for _, fact in ipairs(result("field-move-cut-in-banner.source-facts").facts) do
-    assert(fact.sha1 ~= nil, "cut-in banner source fact is missing its hash: " .. fact.role)
-    shaByRole[fact.role] = fact.sha1
-  end
-  local function factSha1(role)
-    return assert(shaByRole[role], "cut-in banner source fact is absent: " .. role)
-  end
-  local alias = FieldMoveCutInBannerSources.ARCHIVE_ALIAS
-  local bannerMembers = FieldMoveCutInBannerSources.bannerMembers(versionId)
-  local dependencies = {
-    {
-      name = "assetContract",
-      sha1 = FieldMoveCutInBannerAssetCache.FORMAT .. ":" .. FieldMoveCutInBannerAssetCache.SCHEMA,
-    },
-    { name = alias .. ":narc", sha1 = factSha1("archive") },
-  }
-  for _, selection in ipairs({
-    { role = "banner-char", memberId = bannerMembers.char },
-    { role = "banner-screen", memberId = bannerMembers.screen },
-    { role = "banner-palette", memberId = bannerMembers.palette },
-  }) do
-    dependencies[#dependencies + 1] = {
-      archive = alias,
-      memberId = selection.memberId,
-      role = selection.role,
-      sha1 = factSha1(selection.role),
-    }
-  end
-  for _, role in ipairs(FieldMoveCutInBannerSources.SCROLL_SPRITE_HASH_ORDER) do
-    dependencies[#dependencies + 1] = {
-      archive = alias,
-      memberId = FieldMoveCutInBannerSources.SCROLL_SPRITE_MEMBERS[role],
-      role = "scroll-sprite",
-      sha1 = factSha1("scroll-sprite-" .. role),
-    }
   end
   local assets = {
     banner = {
@@ -106,9 +63,6 @@ local function buildFieldMoveCutInBannerFinalize(results, romSha1, versionId)
     banner = "banner",
     paletteSlot = FieldMoveCutInBannerSources.PALETTE_SLOT,
   }
-  local dependencyHash = Hashing.hashLua(dependencies)
-  local marker = FieldMoveCutInBannerAssetCache.marker(romSha1, dependencyHash)
-  local provenance = { schema = "g4-field-move-cut-in-banner-provenance-v1", dependencies = dependencies }
   local references = {}
   for _, entry in pairs(assets) do
     references[#references + 1] = entry.image
@@ -117,8 +71,6 @@ local function buildFieldMoveCutInBannerFinalize(results, romSha1, versionId)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
     },
     references = references,
   }
@@ -129,10 +81,8 @@ local function families(version, _)
   -- operations. One screen leaf renders the edition-selected BG3 banner
   -- with every tilemap entry rewritten to palette bank zero (the retail
   -- whole-tilemap rewrite); one animation leaf per scroll row renders
-  -- that row's selected sequence; one source-facts leaf hashes the
-  -- archive and every consumed member for provenance. The emit.bundle
-  -- root below carries the manifest, provenance and marker built by
-  -- buildFieldMoveCutInBannerFinalize.
+  -- that row's selected sequence. The emit.bundle root below carries the
+  -- manifest built by buildFieldMoveCutInBannerFinalize.
   local cutInBannerRecipe = {}
   local function addCutInBanner(family)
     cutInBannerRecipe[#cutInBannerRecipe + 1] = family
@@ -180,26 +130,6 @@ local function families(version, _)
       size = "normal",
     })
   end
-  local cutInBannerFacts = {
-    { role = "archive", source = { kind = "rom_file", path = cutInBannerPath } },
-    { role = "banner-char", source = cutInBannerMember(cutInBannerMembers.char) },
-    { role = "banner-screen", source = cutInBannerMember(cutInBannerMembers.screen) },
-    { role = "banner-palette", source = cutInBannerMember(cutInBannerMembers.palette) },
-  }
-  for _, role in ipairs(FieldMoveCutInBannerSources.SCROLL_SPRITE_HASH_ORDER) do
-    cutInBannerFacts[#cutInBannerFacts + 1] = {
-      role = "scroll-sprite-" .. role,
-      source = cutInBannerMember(cutInSpriteMembers[role]),
-    }
-  end
-  addCutInBanner({
-    name = "field-move-cut-in-banner.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = { facts = cutInBannerFacts },
-    outputs = {},
-    size = "normal",
-  })
   addCutInBanner({
     name = "field-move-cut-in-banner",
     operation = "emit.bundle",
@@ -207,8 +137,6 @@ local function families(version, _)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = FieldMoveCutInBannerAssetCache.manifestPath() },
-      provenance = { kind = "file", path = FieldMoveCutInBannerAssetCache.provenancePath() },
-      marker = { kind = "file", path = FieldMoveCutInBannerAssetCache.markerPath() },
     },
     size = "normal",
   })

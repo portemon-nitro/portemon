@@ -885,7 +885,6 @@ end
 local COVERAGE_ENTRY_FIELDS = {
   kind = true,
   route = true,
-  closureIdentity = true,
   resources = true,
   operations = true,
   messageEntries = true,
@@ -911,9 +910,6 @@ local function checkCoverageEntry(entry, manifest, context, code, record)
     checkMessageRouteCoverage(entry, manifest.messages, context, code, record)
   else
     fail(code, record .. ".kind must identify a source route or animation program", context)
-  end
-  if not isSha1Text(entry.closureIdentity) then
-    fail(code, record .. ".closureIdentity must be a SHA-1 identity", context)
   end
   if not Validate.isArray(entry.resources) then
     fail(code, record .. ".resources must enumerate its decoded resource closure", context)

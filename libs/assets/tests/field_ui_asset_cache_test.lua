@@ -1,6 +1,5 @@
--- FieldUiAssetCache contract: strict paths, the FORMAT:romSha1:depHash
--- marker written last, isReady semantics (marker + manifest + every indexed
--- file), and strict rejection of malformed generated metadata (missing
+-- FieldUiAssetCache contract: strict paths, isReady semantics (manifest +
+-- every indexed file), and strict rejection of malformed generated metadata (missing
 -- arrays, unknown values, non-finite/negative/out-of-atlas rectangles).
 
 local Assert = require("tests.support.Assert")
@@ -342,7 +341,6 @@ end
 local function publishedCache(manifest)
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua(FieldUiAssetCache.manifestPath(), manifest or validManifest())
-  cache:write(FieldUiAssetCache.markerPath(), FieldUiAssetCache.marker("rom-sha", "dep-hash"))
   for _, entry in pairs((manifest or validManifest()).assets) do
     cache:write(entry.image, "png")
   end
@@ -350,9 +348,7 @@ local function publishedCache(manifest)
 end
 
 function T.contract_constants_flow_from_the_contract_owner()
-  Assert.equal(FieldUiAssetCache.FORMAT, DerivedAssetContract.fieldUi.cacheFormat)
   Assert.equal(FieldUiAssetCache.SCHEMA, DerivedAssetContract.fieldUi.schema)
-  Assert.equal(FieldUiAssetCache.marker("abc", "def"), "field-ui-cache-v1:abc:def")
 end
 
 function T.standard_yes_no_frame_record_is_required_and_strict()
@@ -387,21 +383,12 @@ function T.standard_yes_no_frame_record_is_required_and_strict()
   end)
 end
 
-function T.ready_requires_marker_manifest_and_every_indexed_file()
+function T.ready_requires_manifest_and_every_indexed_file()
   local cache = publishedCache()
-  Assert.isTrue(FieldUiAssetCache.isReady(cache, FieldUiAssetCache.marker("rom-sha", "dep-hash")))
-  Assert.isFalse(
-    FieldUiAssetCache.isReady(cache, FieldUiAssetCache.marker("rom-sha", "stale")),
-    "marker must match exactly"
-  )
-  cache:remove(FieldUiAssetCache.markerPath())
-  Assert.isFalse(FieldUiAssetCache.isReady(cache, FieldUiAssetCache.marker("rom-sha", "dep-hash")))
+  Assert.isTrue(FieldUiAssetCache.isReady(cache))
   local cache2 = publishedCache()
   cache2:remove("assets/generated/field/ui/start-menu.g4im")
-  Assert.isFalse(
-    FieldUiAssetCache.isReady(cache2, FieldUiAssetCache.marker("rom-sha", "dep-hash")),
-    "a missing indexed file is not ready"
-  )
+  Assert.isFalse(FieldUiAssetCache.isReady(cache2), "a missing indexed file is not ready")
 end
 
 local function reject(mutate, code)
@@ -1302,7 +1289,7 @@ function T.valid_section_variants_remain_ready_as_one_published_manifest()
   manifest.namingScreen.pokemonSubject.frames[1].parts[1].offset = { x = -12, y = 4 }
 
   Assert.isTrue(FieldUiAssetCache.validateManifest(manifest))
-  Assert.isTrue(FieldUiAssetCache.isReady(publishedCache(manifest), FieldUiAssetCache.marker("rom-sha", "dep-hash")))
+  Assert.isTrue(FieldUiAssetCache.isReady(publishedCache(manifest)))
 end
 
 function T.start_menu_failure_precedes_naming_failure_and_repair_exposes_naming_error()
@@ -1325,40 +1312,33 @@ end
 function T.readiness_reports_ready_without_repeating_the_deep_contract_audit()
   local manifest = validManifest()
   manifest.dialogueFrames.continueCursor.framePrinterTicks = 12
-  local marker = FieldUiAssetCache.marker("rom-sha", "dep-hash")
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua(FieldUiAssetCache.manifestPath(), manifest)
-  cache:write(FieldUiAssetCache.markerPath(), marker)
   for _, entry in pairs(manifest.assets) do
     cache:write(entry.image, "png")
   end
-  Assert.isTrue(FieldUiAssetCache.isReady(cache, marker), "a published safe variant reads ready")
+  Assert.isTrue(FieldUiAssetCache.isReady(cache), "a published safe variant reads ready")
   cache:remove("assets/generated/field/ui/start-menu.g4im")
-  Assert.isFalse(FieldUiAssetCache.isReady(cache, marker), "a missing indexed file is not ready")
+  Assert.isFalse(FieldUiAssetCache.isReady(cache), "a missing indexed file is not ready")
   local wrongSchema = validManifest()
   wrongSchema.schema = "stale-schema"
   local cache2 = CacheFs.forVersion("heartgold", FakeCache.new())
   cache2:writeLua(FieldUiAssetCache.manifestPath(), wrongSchema)
-  cache2:write(FieldUiAssetCache.markerPath(), marker)
   for _, entry in pairs(wrongSchema.assets) do
     cache2:write(entry.image, "png")
   end
-  Assert.isFalse(FieldUiAssetCache.isReady(cache2, marker), "a wrong schema is not ready")
+  Assert.isFalse(FieldUiAssetCache.isReady(cache2), "a wrong schema is not ready")
 end
 
 function T.persisted_manifest_with_rejected_cursor_timing_is_not_ready()
-  local marker = FieldUiAssetCache.marker("rom-sha", "dep-hash")
   local cache = publishedCache()
-  Assert.isTrue(FieldUiAssetCache.isReady(cache, marker), "the published class reads ready before damage")
+  Assert.isTrue(FieldUiAssetCache.isReady(cache), "the published class reads ready before damage")
   local manifest = assert(cache:loadLua(FieldUiAssetCache.manifestPath()), "the persisted manifest reads back")
   Assert.isTrue(FieldUiAssetCache.validateManifest(manifest), "the persisted manifest validates before damage")
   manifest.dialogueFrames.continueCursor.framePrinterTicks = 0
   Assert.isFalse(FieldUiAssetCache.validateManifest(manifest), "the corrupted cursor timing is rejected")
   cache:writeLua(FieldUiAssetCache.manifestPath(), manifest)
-  Assert.isFalse(
-    FieldUiAssetCache.isReady(cache, marker),
-    "a persisted manifest with rejected cursor timing is not ready"
-  )
+  Assert.isFalse(FieldUiAssetCache.isReady(cache), "a persisted manifest with rejected cursor timing is not ready")
 end
 
 function T.continuation_cursor_cycle_accepts_any_four_phase_sequence()
@@ -1395,7 +1375,6 @@ end
 -- manifest is rejected by validation and reads not-ready, while restoring
 -- the valid manifest returns readiness.
 function T.persisted_malformed_manifests_are_not_ready_until_restored()
-  local marker = FieldUiAssetCache.marker("rom-sha", "dep-hash")
   local corruptions = {
     ["missing required section"] = function(m)
       m.dialogueFrames = nil
@@ -1417,15 +1396,9 @@ function T.persisted_malformed_manifests_are_not_ready_until_restored()
     Assert.isFalse(ok, "the corrupted manifest is rejected (" .. name .. ")")
     Assert.equal(assert(err).code, "FIELD_UI_MANIFEST_INVALID", "the owned error is reported (" .. name .. ")")
     local cache = publishedCache(manifest)
-    Assert.isFalse(
-      FieldUiAssetCache.isReady(cache, marker),
-      "the corrupted persisted manifest is not ready (" .. name .. ")"
-    )
+    Assert.isFalse(FieldUiAssetCache.isReady(cache), "the corrupted persisted manifest is not ready (" .. name .. ")")
     cache:writeLua(FieldUiAssetCache.manifestPath(), validManifest())
-    Assert.isTrue(
-      FieldUiAssetCache.isReady(cache, marker),
-      "restoring the valid manifest returns readiness (" .. name .. ")"
-    )
+    Assert.isTrue(FieldUiAssetCache.isReady(cache), "restoring the valid manifest returns readiness (" .. name .. ")")
   end
 end
 

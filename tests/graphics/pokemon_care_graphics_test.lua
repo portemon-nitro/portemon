@@ -50,8 +50,7 @@ local function readyVersion()
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) then
       local cacheFs = GeneratedCacheFixture.reader(versionId)
-      local marker = cacheFs:read(PokemonCareCache.markerPath())
-      if marker ~= nil and PokemonCareCache.isReady(cacheFs, marker) then
+      if PokemonCareCache.isReady(cacheFs) then
         return versionId
       end
     end

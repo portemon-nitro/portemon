@@ -1,11 +1,10 @@
 -- Readiness, paths, and strict validation for the generated field-weather
 -- class: the weather catalog carrying fourteen HGSS fog presets and the
 -- ordered effective-weather rule descriptors. The manifest lives at
--- data/generated/field/weather/catalog.lua and a completion marker is
--- written last with the ROM SHA-1 and producer dependency hash. A weather
--- class is ready only when the marker matches exactly and the catalog
--- loads with the expected schema and passes strict validation (fourteen
--- presets, 32-entry tables, renderer-compatible fields, four ordered rules).
+-- data/generated/field/weather/catalog.lua. A weather class is ready only
+-- when the catalog loads with the expected schema and passes strict
+-- validation (fourteen presets, 32-entry tables, renderer-compatible fields,
+-- four ordered rules).
 -- Paths are cache-relative; all IO goes through a CacheFs.
 
 local Errors = require("libs.errors.src.Errors")
@@ -26,7 +25,6 @@ local FieldWeatherCache = {}
 ---@field presets table<integer, FieldWeatherCache.Preset>
 ---@field rules table[]
 
-FieldWeatherCache.FORMAT = Contract.fieldWeather.cacheFormat
 FieldWeatherCache.SCHEMA = Contract.fieldWeather.schema
 
 local CATALOG_INVALID = "FIELD_WEATHER_CATALOG_INVALID"
@@ -39,18 +37,6 @@ end
 
 function FieldWeatherCache.catalogPath()
   return DATA_DIR .. "/catalog.lua"
-end
-
-function FieldWeatherCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function FieldWeatherCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
-function FieldWeatherCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", FieldWeatherCache.FORMAT, romSha1, depHash)
 end
 
 -- Internal preset shape check used by validateCatalog (nil, err on failure).
@@ -312,12 +298,9 @@ function FieldWeatherCache.hasCache(cacheFs)
   return FieldWeatherCache.validateCatalog(catalog) == true
 end
 
--- Readiness check matching nearby caches: marker must match exactly and the
--- catalog must exist and pass validation.
-function FieldWeatherCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(FieldWeatherCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+-- Readiness check matching nearby caches: the catalog must exist and pass
+-- validation.
+function FieldWeatherCache.isReady(cacheFs)
   local catalog = cacheFs:loadLua(FieldWeatherCache.catalogPath()) ---@type table?
   if type(catalog) ~= "table" then
     return false

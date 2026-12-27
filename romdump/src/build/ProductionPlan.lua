@@ -761,23 +761,10 @@ function Plan:request(kind, selector)
     return nil, { self:reference("source-plan") }
   end
   if
-    (
-      kind == "mon-icon-page"
-      or kind == "mon-portrait-page"
-      or kind == "mon-summary"
-      or kind == "mon-icon-page.pack"
-      or kind == "mon-portrait-page.pack"
-    ) and self.adopted["mon-layout"] == nil
+    (kind == "mon-icon-page" or kind == "mon-portrait-page" or kind == "mon-summary")
+    and self.adopted["mon-layout"] == nil
   then
     return nil, { self:reference("mon-layout") }
-  end
-  if kind == "mon-icon-page" or kind == "mon-portrait-page" then
-    -- Two-phase root: the pack leaf must commit (and its result be
-    -- adopted) before the emit.bundle marker finalizer is admitted.
-    local packRef = self:reference(kind .. ".pack", { pageId = selector.pageId })
-    if not self:hasAdoptedResult(packRef) then
-      return nil, { packRef }
-    end
   end
   if kind == "summary" and self.adopted["mon-layout"] == nil then
     return nil, { self:reference("mon-layout") }
@@ -796,21 +783,6 @@ function Plan:request(kind, selector)
     if not self:hasAdoptedResult(self:reference("mon-catalog")) then
       return nil, { self:reference("mon-catalog") }
     end
-  end
-  if kind == "mon-summary" and not self:hasAdoptedResult(self:reference("mon-catalog")) then
-    -- Two-phase root: page roots and the catalog fact (for its digest)
-    -- must commit before the emit.bundle finalizer is admitted.
-    local prerequisites = {}
-    for _, pageId in ipairs(self.adopted["mon-layout"].iconPageIds) do
-      prerequisites[#prerequisites + 1] = self:reference("mon-icon-page", { pageId = pageId })
-    end
-    for _, pageId in ipairs(self.adopted["mon-layout"].portraitPageIds) do
-      prerequisites[#prerequisites + 1] = self:reference("mon-portrait-page", { pageId = pageId })
-    end
-    prerequisites[#prerequisites + 1] = self:reference("mon-catalog")
-    prerequisites[#prerequisites + 1] = self:reference("mon-layout")
-    prerequisites[#prerequisites + 1] = self:reference("source-plan")
-    return nil, prerequisites
   end
   if kind == "mart" then
     local missing = false
@@ -1173,10 +1145,8 @@ function Plan:request(kind, selector)
   end
   if kind == "ending" then
     -- Two-phase root: every ending leaf must commit (and its result be
-    -- adopted) before the emit.bundle finalizer is admitted. The
-    -- message-bank list is a frozen fact in the provenance/marker, not
-    -- an adopted-result gate, and there is no source-plan gate,
-    -- matching the retired baseline job.
+    -- adopted) before the emit.bundle finalizer is admitted. There is
+    -- no source-plan gate.
     local missing = false
     for _, name in ipairs(ENDING_LEAF_NAMES) do
       if not self:hasAdoptedResult(self:reference(name)) then
@@ -1816,22 +1786,6 @@ function Plan:request(kind, selector)
         end
       end
       assert(found, "unknown mon page selector")
-      return {
-        self:reference("mon-layout"),
-        self:reference(refKind .. ".pack", { pageId = selection.pageId }),
-      }
-    end
-    if refKind == "mon-icon-page.pack" or refKind == "mon-portrait-page.pack" then
-      local layout = self.adopted["mon-layout"]
-      local portraits = refKind == "mon-portrait-page.pack"
-      local idField = portraits and "portraitPageIds" or "iconPageIds"
-      local position
-      for index, candidate in ipairs(layout[idField]) do
-        if candidate == selection.pageId then
-          position = index
-        end
-      end
-      assert(position ~= nil, "unknown mon page selector")
       return { self:reference("mon-layout") }
     end
     if refKind == "summary" then
@@ -1900,7 +1854,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "field-entry leaf result is not adopted: " .. name)
         end
-        job.finalize = Field.buildFieldEntryFinalize(results, self.version.sha1)
+        job.finalize = Field.buildFieldEntryFinalize(results)
       end
       if ref.family == "field-move-cut-in-banner" then
         local Field = require("romdump.src.build.recipes.Field")
@@ -1909,7 +1863,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "cut-in banner leaf result is not adopted: " .. name)
         end
-        job.finalize = Field.buildFieldMoveCutInBannerFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Field.buildFieldMoveCutInBannerFinalize(results)
       end
       if ref.family == "field-font" then
         -- Field-font is also a baseline prerequisite of other roots (pc):
@@ -1927,14 +1881,14 @@ function Plan:request(kind, selector)
           end
         end
         if adoptedAll then
-          job.finalize = Field.buildFieldFontFinalize(results, self.version.sha1)
+          job.finalize = Field.buildFieldFontFinalize(results)
         else
           job.bundleMarker = true
         end
       end
       if ref.family == "field-weather" then
         local Field = require("romdump.src.build.recipes.Field")
-        job.finalize = Field.buildFieldWeatherFinalize({}, self.version.sha1)
+        job.finalize = Field.buildFieldWeatherFinalize()
       end
       if ref.family == "field-effects" then
         -- As with field-font, attach the finalize only once every leaf is
@@ -1951,7 +1905,7 @@ function Plan:request(kind, selector)
           end
         end
         if adoptedAll then
-          job.finalize = Field.buildFieldEffectsFinalize(results, self.version.sha1, self.version.id)
+          job.finalize = Field.buildFieldEffectsFinalize(results, self.version.id)
         else
           job.bundleMarker = true
         end
@@ -1964,7 +1918,7 @@ function Plan:request(kind, selector)
             "follower-interactions leaf result is not adopted"
           ),
         }
-        job.finalize = Field.buildFollowerInteractionsFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Field.buildFollowerInteractionsFinalize(results)
       end
       if ref.family == "actors" then
         local Field = require("romdump.src.build.recipes.Field")
@@ -1974,7 +1928,7 @@ function Plan:request(kind, selector)
             "actors visuals leaf result is not adopted"
           ),
         }
-        job.finalize = Field.buildActorsFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Field.buildActorsFinalize(results)
       end
       if ref.family == "new-game-init" then
         local Startup = require("romdump.src.build.recipes.Startup")
@@ -2051,7 +2005,7 @@ function Plan:request(kind, selector)
         -- so the payload is built here at request time; there are no
         -- leaves to gate on and no dependencies to declare.
         local Field = require("romdump.src.build.recipes.Field")
-        job.finalize = Field.buildSpawnsFinalize(self.version.sha1)
+        job.finalize = Field.buildSpawnsFinalize()
       end
       if ref.family == "field-ui" then
         -- Field-ui is also a baseline prerequisite of other roots
@@ -2070,7 +2024,7 @@ function Plan:request(kind, selector)
           end
         end
         if adoptedAll then
-          job.finalize = Field.buildFieldUiFinalize(results, self.version.sha1)
+          job.finalize = Field.buildFieldUiFinalize(results)
         end
       end
       if ref.family == "move-icons" then
@@ -2189,7 +2143,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "pokemon-care leaf result is not adopted: " .. name)
         end
-        job.finalize = Items.buildPokemonCareFinalize(results, self.version.sha1, self.version)
+        job.finalize = Items.buildPokemonCareFinalize(results, self.version)
       end
       if ref.family == "battle-trainer-picture" then
         local Battle = require("romdump.src.build.recipes.Battle")
@@ -2236,9 +2190,7 @@ function Plan:request(kind, selector)
         local leafRef = self:reference("battle-effect.program", { effectKey = ref.selector.effectKey })
         job.finalize = Battle.buildBattleEffectFinalize(
           ref.selector,
-          assert(self:adoptedResult(leafRef), "battle-effect leaf result is not adopted: " .. leafRef.family),
-          self.version.sha1,
-          self.version.id
+          assert(self:adoptedResult(leafRef), "battle-effect leaf result is not adopted: " .. leafRef.family)
         )
       end
       if ref.family == "battle-scene" then
@@ -2246,9 +2198,7 @@ function Plan:request(kind, selector)
         local leafRef = self:reference("battle-scene.program", { sceneKey = ref.selector.sceneKey })
         job.finalize = Battle.buildBattleSceneFinalize(
           ref.selector,
-          assert(self:adoptedResult(leafRef), "battle-scene leaf result is not adopted: " .. leafRef.family),
-          self.version.sha1,
-          self.version.id
+          assert(self:adoptedResult(leafRef), "battle-scene leaf result is not adopted: " .. leafRef.family)
         )
       end
       if ref.family == "battle-evolution" then
@@ -2281,19 +2231,9 @@ function Plan:request(kind, selector)
         end
         job.finalize = Battle.buildBattleGlobalFinalize(results, self.version.sha1, self.version.id)
       end
-      if ref.family == "mon-icon-page" then
-        local Mons = require("romdump.src.build.recipes.Mons")
-        job.finalize = Mons.buildMonIconPageFinalize(self.adopted["mon-layout"], ref.selector.pageId)
-      end
-      if ref.family == "mon-portrait-page" then
-        local Mons = require("romdump.src.build.recipes.Mons")
-        job.finalize = Mons.buildMonPortraitPageFinalize(self.adopted["mon-layout"], ref.selector.pageId)
-      end
       if ref.family == "mon-summary" then
         local Mons = require("romdump.src.build.recipes.Mons")
-        local catalog =
-          assert(self:adoptedResult(self:reference("mon-catalog")), "mon-summary catalog digest is not adopted")
-        job.finalize = Mons.buildMonSummaryFinalize(catalog.catalogHash, self.adopted["mon-layout"], self.version.id)
+        job.finalize = Mons.buildMonSummaryFinalize(self.adopted["mon-layout"], self.version.id)
       end
       if ref.family == "summary" then
         local Mons = require("romdump.src.build.recipes.Mons")
@@ -2304,8 +2244,7 @@ function Plan:request(kind, selector)
         end
         local catalog =
           assert(self:adoptedResult(self:reference("mon-catalog")), "summary catalog projection is not adopted")
-        job.finalize =
-          Mons.buildSummaryFinalize(results, catalog, self.adopted["mon-layout"], self.version.sha1, self.version.id)
+        job.finalize = Mons.buildSummaryFinalize(results, catalog, self.adopted["mon-layout"])
       end
       if job.finalize ~= nil then
         if self._finalizeCache == nil then

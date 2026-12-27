@@ -10,10 +10,6 @@ local HgssArchives = {}
 
 HgssArchives.schema = 1
 
-HgssArchives.provenance = {
-  repo = "retail ROM",
-}
-
 -- Friendly alias -> source symbol. Each symbol has one primary
 -- alias; version-neutral aliases are resolved separately below.
 local ALIAS_TO_SYMBOL = {

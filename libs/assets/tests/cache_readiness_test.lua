@@ -89,7 +89,6 @@ local function writeActorIndex(c, spriteIds, apricorn)
       apricorn = apricorn,
     },
   })
-  c:write(FieldActorCache.markerPath(), "m")
 end
 
 local function validPose()
@@ -272,7 +271,6 @@ local function writeAvatarStateIndex(c, spriteIds, avatars, apricorn)
       apricorn = apricorn,
     },
   })
-  c:write(FieldActorCache.markerPath(), "m")
 end
 
 local function writeVisualsFor(c, spriteIds)
@@ -499,7 +497,7 @@ function T.actor_index_with_complete_avatar_state_maps_is_ready()
       displayOffset = { x = 0, y = 0, z = 0 },
     },
   }, 1)
-  Assert.isTrue(FieldActorCache.isReady(c, "m"), "complete gendered state maps must be ready")
+  Assert.isTrue(FieldActorCache.isReady(c), "complete gendered state maps must be ready")
 end
 
 -- The alternate standing pose a saved shiny subject stands in is validated
@@ -576,7 +574,7 @@ function T.actor_visual_with_wrong_identity_is_not_ready()
   writeApricornActorBundle(c, apricornMetadata(), true, { 0 })
   c:writeLua(FieldActorCache.visualPath(0), { schema = FieldActorCache.SCHEMA, spriteId = 7 })
   c:write(FieldActorCache.atlasPath(0), "atlas-bytes")
-  Assert.isFalse(FieldActorCache.isReady(c, "m"), "visual file identity must match its index entry")
+  Assert.isFalse(FieldActorCache.isReady(c), "visual file identity must match its index entry")
 end
 
 function T.actor_visual_with_malformed_idle_presentation_is_not_ready()
@@ -597,7 +595,7 @@ function T.actor_visual_with_malformed_idle_presentation_is_not_ready()
       directions = validDirections(),
     })
     c:write(FieldActorCache.atlasPath(0), "atlas-bytes")
-    Assert.isFalse(FieldActorCache.isReady(c, "m"), "malformed idle presentation must fail readiness")
+    Assert.isFalse(FieldActorCache.isReady(c), "malformed idle presentation must fail readiness")
   end
 end
 
@@ -607,7 +605,7 @@ function T.actor_visual_with_malformed_gesture_pose_is_not_ready()
   writeActorVisualWithGestures(c, 0, {
     give = { pose = { frames = {}, loop = false, durationTicks = 1 }, displayOffset = { x = 0, y = 0, z = 1 / 32 } },
   }, 1)
-  Assert.isFalse(FieldActorCache.isReady(c, "m"), "empty gesture pose must fail")
+  Assert.isFalse(FieldActorCache.isReady(c), "empty gesture pose must fail")
 
   c = cache()
   writeApricornActorBundle(c, apricornMetadata(), true, { 0 })
@@ -617,7 +615,7 @@ function T.actor_visual_with_malformed_gesture_pose_is_not_ready()
       displayOffset = { x = 0, y = 0, z = 0 },
     },
   }, 1)
-  Assert.isFalse(FieldActorCache.isReady(c, "m"), "out-of-range gesture frameIndex must fail")
+  Assert.isFalse(FieldActorCache.isReady(c), "out-of-range gesture frameIndex must fail")
 
   c = cache()
   writeApricornActorBundle(c, apricornMetadata(), true, { 0 })
@@ -627,7 +625,7 @@ function T.actor_visual_with_malformed_gesture_pose_is_not_ready()
       displayOffset = { x = 0, y = 0, z = 0 },
     },
   }, 1)
-  Assert.isFalse(FieldActorCache.isReady(c, "m"), "zero-tick gesture pose must fail")
+  Assert.isFalse(FieldActorCache.isReady(c), "zero-tick gesture pose must fail")
 
   c = cache()
   writeApricornActorBundle(c, apricornMetadata(), true, { 0 })
@@ -637,26 +635,26 @@ function T.actor_visual_with_malformed_gesture_pose_is_not_ready()
       displayOffset = { x = 0, y = 0, z = 0 },
     },
   }, 1)
-  Assert.isFalse(FieldActorCache.isReady(c, "m"), "duration-mismatch gesture pose must fail")
+  Assert.isFalse(FieldActorCache.isReady(c), "duration-mismatch gesture pose must fail")
 
   c = cache()
   writeApricornActorBundle(c, apricornMetadata(), true, { 0 })
   writeActorVisualWithGestures(c, 0, {
     give = { displayOffset = { x = 0, y = 0, z = 0 } },
   }, 1)
-  Assert.isFalse(FieldActorCache.isReady(c, "m"), "missing gesture pose must fail")
+  Assert.isFalse(FieldActorCache.isReady(c), "missing gesture pose must fail")
 end
 
 function T.apricorn_tree_visual_with_source_gestures_is_ready()
   local c = cache()
   writeApricornActorBundle(c, apricornMetadata(), true)
-  Assert.isTrue(FieldActorCache.isReady(c, "m"), "source Apricorn tree gestures are valid actor capabilities")
+  Assert.isTrue(FieldActorCache.isReady(c), "source Apricorn tree gestures are valid actor capabilities")
 end
 
 function T.apricorn_actor_index_requires_complete_semantic_sprite_metadata()
   local c = cache()
   writeApricornActorBundle(c, nil, true)
-  Assert.isFalse(FieldActorCache.isReady(c, "m"), "field actor readiness requires Apricorn source metadata")
+  Assert.isFalse(FieldActorCache.isReady(c), "field actor readiness requires Apricorn source metadata")
 
   local malformed = {
     apricornMetadata(),
@@ -673,19 +671,19 @@ function T.apricorn_actor_index_requires_complete_semantic_sprite_metadata()
   for _, metadata in ipairs(malformed) do
     c = cache()
     writeApricornActorBundle(c, metadata, true)
-    Assert.isFalse(FieldActorCache.isReady(c, "m"), "incomplete or invalid source sprite metadata fails readiness")
+    Assert.isFalse(FieldActorCache.isReady(c), "incomplete or invalid source sprite metadata fails readiness")
   end
 end
 
 function T.apricorn_actor_index_requires_source_sprite_files_and_tree_gestures()
   local valid = cache()
   writeApricornActorBundle(valid, apricornMetadata(), true)
-  Assert.isTrue(FieldActorCache.isReady(valid, "m"), "complete source Apricorn visuals are ready")
+  Assert.isTrue(FieldActorCache.isReady(valid), "complete source Apricorn visuals are ready")
 
   local missingVisual = cache()
   writeApricornActorBundle(missingVisual, apricornMetadata(), true)
   missingVisual:remove(FieldActorCache.visualPath(276))
-  Assert.isFalse(FieldActorCache.isReady(missingVisual, "m"), "every indexed Apricorn fruit visual is required")
+  Assert.isFalse(FieldActorCache.isReady(missingVisual), "every indexed Apricorn fruit visual is required")
 
   for _, gesture in ipairs({ "apricorn_tree_wiggle", "apricorn_tree_expel" }) do
     local missingGesture = cache()
@@ -693,10 +691,7 @@ function T.apricorn_actor_index_requires_source_sprite_files_and_tree_gestures()
     local treeVisual = assert(missingGesture:loadLua(FieldActorCache.visualPath(262)))
     treeVisual.gestures[gesture] = nil
     missingGesture:writeLua(FieldActorCache.visualPath(262), treeVisual)
-    Assert.isFalse(
-      FieldActorCache.isReady(missingGesture, "m"),
-      "the depleted tree requires its " .. gesture .. " clip"
-    )
+    Assert.isFalse(FieldActorCache.isReady(missingGesture), "the depleted tree requires its " .. gesture .. " clip")
   end
 end
 
@@ -989,14 +984,14 @@ function T.actor_valid_atlas_and_static_renders_are_ready()
   writeActorVisual(c, 0)
   local visual = c:loadLua(FieldActorCache.visualPath(0))
   Assert.isTrue(FieldActorCache.isValidVisual(visual, 0))
-  Assert.isTrue(FieldActorCache.isReady(c, "m"), "valid atlas with geometry/polygon/dimensions must be ready")
+  Assert.isTrue(FieldActorCache.isReady(c), "valid atlas with geometry/polygon/dimensions must be ready")
 
   c = cache()
   writeApricornActorBundle(c, apricornMetadata(), true, { 1 })
   writeStaticModelVisual(c, 1, {})
   visual = c:loadLua(FieldActorCache.visualPath(1))
   Assert.isTrue(FieldActorCache.isValidVisual(visual, 1))
-  Assert.isTrue(FieldActorCache.isReady(c, "m"), "valid static with parts/geometry/polygon must be ready")
+  Assert.isTrue(FieldActorCache.isReady(c), "valid static with parts/geometry/polygon must be ready")
 
   -- direct validation of helpers without cache
   Assert.isTrue(FieldActorCache.isValidVisual({
@@ -1033,7 +1028,7 @@ function T.actor_visual_with_malformed_static_render_is_not_ready()
     c:writeLua(FieldActorCache.visualPath(0), visual)
     c:write(FieldActorCache.atlasPath(0), "atlas-bytes")
     Assert.isFalse(FieldActorCache.isValidVisual(c:loadLua(FieldActorCache.visualPath(0)), 0), label .. " must fail")
-    Assert.isFalse(FieldActorCache.isReady(c, "m"), label .. " must fail readiness")
+    Assert.isFalse(FieldActorCache.isReady(c), label .. " must fail readiness")
   end
 
   mutateStatic(function(r)

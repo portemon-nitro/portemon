@@ -18,10 +18,6 @@
 
 local FieldMoveCutInBannerSources = {}
 
-FieldMoveCutInBannerSources.provenance = {
-  repo = "retail ROM",
-}
-
 -- Curated archive alias; the compiler opens it through the source reader.
 FieldMoveCutInBannerSources.ARCHIVE_ALIAS = "cut_in_banner"
 
@@ -65,7 +61,6 @@ FieldMoveCutInBannerSources.SCROLL_SPRITES = {
 -- animation are the NSprite priority and animation-sequence selectors.
 
 FieldMoveCutInBannerSources.SCROLL_SPRITE_MEMBERS = { char = 14, cell = 15, animation = 16, palette = 6 }
-FieldMoveCutInBannerSources.SCROLL_SPRITE_HASH_ORDER = { "char", "cell", "animation", "palette" }
 
 -- The zero-based banner members for one edition. Only the two shipped
 -- editions resolve; anything else is a source-selection defect, never a

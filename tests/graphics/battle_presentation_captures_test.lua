@@ -26,7 +26,6 @@ local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
 local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
-local Hashing = require("romdump.src.build.Hashing")
 local ItemCache = require("libs.assets.src.ItemCache")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local ItemIconAssetProvider = require("libs.hgss.src.presentation.ItemIconAssetProvider")
@@ -233,10 +232,7 @@ local function requirePage(cacheFs, kind, pageId, manifest, versionId, what)
     declared = declared or declaredPageId == pageId
   end
   Assert.isTrue(declared, what .. " appears in its staged page manifest")
-  local version = assert(GameVersion.info(versionId), what .. " has a known ROM identity")
-  local expectedMarker =
-    MonCache.marker(version.sha1, Hashing.hashLua({ kind = kind, pageId = pageId, manifest = manifest }))
-  Assert.isTrue(MonCache.isPageReady(cacheFs, kind, pageId, expectedMarker), what .. " has its complete staged page")
+  Assert.isTrue(MonCache.isPageReady(cacheFs, kind, pageId), what .. " has its complete staged page")
 end
 
 -- Mirrors the envelope's demand validation so the capture harness stages

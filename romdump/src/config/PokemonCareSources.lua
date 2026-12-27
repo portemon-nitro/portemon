@@ -7,10 +7,6 @@
 
 local PokemonCareSources = {}
 
-PokemonCareSources.provenance = {
-  repo = "retail ROM",
-}
-
 -- ReadFromPersonalPmsNarc (src/pokemon.c) opens "poketool/personal/pms.narc"
 -- as a flat byte file and reads the u16 at species * 2, so the member is the
 -- species table itself rather than a NARC member: entry N is the egg species

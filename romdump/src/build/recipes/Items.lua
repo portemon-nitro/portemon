@@ -765,7 +765,6 @@ local function carePresentationFamilies(version)
       hatch = { kind = "file", path = PokemonCareCache.hatchManifestPath() },
       trade = { kind = "file", path = PokemonCareCache.tradeManifestPath() },
       reminder = { kind = "file", path = PokemonCareCache.reminderManifestPath() },
-      marker = { kind = "file", path = PokemonCareCache.markerPath() },
     },
     size = "normal",
   })
@@ -932,10 +931,7 @@ end
 
 -- Builds the pokemon-care emit.bundle finalize payload from adopted leaf
 -- projections. `results` maps leaf family names to their typed metadata;
--- `romSha1` is the verified source identity from the frozen profile. The
--- catalog projection is consumed here for the marker hash and discarded.
-function Items.buildPokemonCareFinalize(results, romSha1, version)
-  local Hashing = require("romdump.src.build.Hashing")
+function Items.buildPokemonCareFinalize(results, version)
   local function result(name)
     return assert(results[name], "pokemon-care finalize needs adopted results for " .. name)
   end
@@ -988,8 +984,7 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
   end
 
   local heightValues = {}
-  local versionTable = version or { id = "heartgold" }
-  for _, entry in ipairs(careHeightEntries(versionTable)) do
+  for _, entry in ipairs(careHeightEntries(version)) do
     local chunkName = careHeightLeafName(math.floor((tonumber(entry.role:sub(2)) or 0) / CARE_HEIGHT_CHUNK))
     local metadata = result(chunkName)
     for _, fact in ipairs(metadata.facts) do
@@ -1000,7 +995,7 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
     end
   end
   local heights = {}
-  for _, entry in ipairs(careHeightEntries(versionTable)) do
+  for _, entry in ipairs(careHeightEntries(version)) do
     local values = heightValues[entry.role]
     assert(values ~= nil, "trade picture height fact is absent: " .. entry.role)
     if #values == 1 then
@@ -1358,18 +1353,6 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
     messages = reminderLines,
   }
 
-  local catalog = result("pokemon-care.catalog").catalog
-  assert(type(catalog) == "table", "care catalog projection is absent")
-  local marker = PokemonCareCache.marker(
-    romSha1,
-    Hashing.hashLua({
-      catalog = catalog,
-      hatch = hatch,
-      trade = trade,
-      reminder = reminder,
-    })
-  )
-  catalog = nil
   local references = {}
   local seenReference = {}
   local function addReferences(paths)
@@ -1389,7 +1372,6 @@ function Items.buildPokemonCareFinalize(results, romSha1, version)
       { role = "hatch", kind = "lua", value = hatch },
       { role = "trade", kind = "lua", value = trade },
       { role = "reminder", kind = "lua", value = reminder },
-      { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
   }
@@ -1442,14 +1424,17 @@ function Items.families(version)
   return families
 end
 
--- Explicit-audit helpers: the marker is self-read from the cache (payload
--- self-consistency is what an audit can prove; generation currency is the
--- native lookup's job), then the unchanged cache owner's reader walks the
--- payload. Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, markerPath, isReady)
-  local marker = cacheFs:read(markerPath)
-  if type(marker) ~= "string" or marker == "" then
-    return false, family .. " audit: marker is missing"
+-- Explicit-audit helpers: the native-published families self-read their
+-- marker from the cache (payload self-consistency is what an audit can
+-- prove; generation currency is the native lookup's job), then the cache
+-- owner's reader walks the payload. Returns true, or false plus a diagnostic.
+local function auditReady(cacheFs, family, isReady, markerPath)
+  local marker
+  if markerPath ~= nil then
+    marker = cacheFs:read(markerPath)
+    if type(marker) ~= "string" or marker == "" then
+      return false, family .. " audit: marker is missing"
+    end
   end
   local ok, ready = pcall(isReady, cacheFs, marker)
   if not ok then
@@ -1462,11 +1447,11 @@ local function auditReady(cacheFs, family, markerPath, isReady)
 end
 
 local function validateItems(cacheFs)
-  return auditReady(cacheFs, "items", ItemCache.markerPath(), ItemCache.isReady)
+  return auditReady(cacheFs, "items", ItemCache.isReady, ItemCache.markerPath())
 end
 
 local function validatePokemonCare(cacheFs)
-  return auditReady(cacheFs, "pokemon-care", PokemonCareCache.markerPath(), PokemonCareCache.isReady)
+  return auditReady(cacheFs, "pokemon-care", PokemonCareCache.isReady)
 end
 
 Items.validators = {

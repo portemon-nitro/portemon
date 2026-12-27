@@ -37,7 +37,7 @@ local function readyVersions()
       local cacheFs = GeneratedCacheFixture.reader(versionId)
       if
         PartyCache.isReady(cacheFs)
-        and MonCache.isReady(cacheFs, cacheFs:read(MonCache.markerPath()))
+        and MonCache.isReady(cacheFs)
         and cacheFs:read(FieldFontCache.atlasPath(0)) ~= nil
       then
         versions[#versions + 1] = versionId

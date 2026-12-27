@@ -1,14 +1,12 @@
 -- Follower-interactions family source bindings and catalog finalize:
 -- the native hgss.follower_interactions leaf decodes the interaction
 -- archives and name banks into a catalog projection; the emit.bundle
--- root publishes catalog, provenance and the marker whose dependency
--- hash covers the catalog itself (the preserved cache contract).
+-- root publishes the catalog.
 
 local Cache = require("libs.assets.src.field.FollowerInteractionCache")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local Sources = require("romdump.src.config.FollowerInteractionSources")
-local FieldEffects = require("romdump.src.config.FieldEffects")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local MonSources = require("romdump.src.config.MonSources")
 
@@ -95,8 +93,6 @@ local function families(version, ctx)
     parameters = {},
     outputs = {
       catalog = { kind = "file", path = Cache.catalogPath() },
-      provenance = { kind = "file", path = Cache.dir() .. "/provenance.lua" },
-      marker = { kind = "file", path = Cache.markerPath() },
     },
     size = "normal",
   }
@@ -104,40 +100,13 @@ local function families(version, ctx)
 end
 
 -- Builds the follower-interactions emit.bundle finalize payload from the
--- adopted catalog projection. The marker dependency fragment is copied
--- field-for-field from the retired Lua compiler; `references` names the
--- field-effects reaction definitions the catalog points at, satisfied by
--- the declared field-effects provider edge.
-local function buildFollowerInteractionsFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.build.Hashing")
+-- adopted catalog projection. `references` names the field-effects
+-- reaction definitions the catalog points at, satisfied by the declared
+-- field-effects provider edge.
+local function buildFollowerInteractionsFinalize(results)
   local result = assert(results[LEAF_NAME], "follower-interactions finalize needs the adopted catalog result")
   local catalog = result.catalog
   assert(type(catalog) == "table", "follower catalog projection is absent")
-  local provenance = {
-    source = "the retail ROM",
-    archives = {
-      rules = Sources.ARCHIVES.rules,
-      programs = Sources.ARCHIVES.programs,
-      motions = Sources.ARCHIVES.motions,
-      speciesClasses = Sources.ARCHIVES.speciesClasses,
-    },
-  }
-  local marker = Cache.marker(
-    romSha1,
-    Hashing.hashLua({
-      version = versionId,
-      provenance = provenance,
-      memberCounts = {
-        rules = Sources.MAP_SECTION_COUNT + 1,
-        programs = 1023,
-        motions = 108,
-        speciesClasses = 1,
-      },
-      nameBanks = result.nameBanks,
-      catalog = catalog,
-      fieldReactions = FieldEffects.followerReactions,
-    })
-  )
   local references = {}
   for _, definition in ipairs(reactionDefinitions()) do
     references[#references + 1] = definition.resourceKey
@@ -146,8 +115,6 @@ local function buildFollowerInteractionsFinalize(results, romSha1, versionId)
   return {
     records = {
       { role = "catalog", kind = "lua", value = catalog },
-      { role = "provenance", kind = "lua", value = provenance },
-      { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
   }

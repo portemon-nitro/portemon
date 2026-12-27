@@ -1,9 +1,7 @@
 -- Actors family source bindings and bundle finalize: the native
 -- hgss.field_actor_visuals leaf compiles every selected sprite (map actors
 -- plus remapped follower visuals) into visual definitions and atlases at
--- their final cache paths; the emit.bundle root publishes the index,
--- provenance and the marker whose dependency hash covers the actor inputs
--- and the follower inputs exactly as the retired Lua compilers built it.
+-- their final cache paths; the emit.bundle root publishes the index.
 
 local Cache = require("libs.assets.src.field.FieldActorCache")
 local HgssArchives = require("romdump.src.config.HgssArchives")
@@ -254,37 +252,20 @@ local function families(version, ctx)
     parameters = {},
     outputs = {
       index = { kind = "file", path = Cache.indexPath() },
-      provenance = { kind = "file", path = Cache.provenancePath() },
-      marker = { kind = "file", path = Cache.markerPath() },
     },
     size = "heavy",
   }
   return { leaf, root }
 end
 
-local function archiveFactTable(fact)
-  return {
-    symbol = fact.symbol,
-    alias = fact.alias,
-    narcId = fact.narcId,
-    fileId = fact.fileId,
-    path = fact.path,
-    sha1 = fact.sha1,
-  }
-end
-
 -- Builds the actors emit.bundle finalize payload from the adopted visuals
--- projection. The marker dependency fragments are copied field-for-field
--- from the retired Lua compilers (actor inputs plus the follower block);
--- the follower capability and collision contracts are asserted here over
--- the returned facts, mirroring the retired compiler's hard failures.
-local function buildActorsFinalize(results, romSha1, versionId)
-  local Hashing = require("romdump.src.build.Hashing")
+-- projection. The follower capability and collision contracts are
+-- asserted here over the returned facts, mirroring the retired
+-- compiler's hard failures.
+local function buildActorsFinalize(results)
   local result = assert(results[LEAF_NAME], "actors finalize needs the adopted visuals result")
   local index = result.index
-  local provenance = result.provenance
-  assert(type(index) == "table" and type(provenance) == "table", "actors projection is absent")
-  assert(versionId ~= nil, "actors finalize requires the frozen version")
+  assert(type(index) == "table", "actors projection is absent")
 
   local actorSet = {}
   for _, spriteId in ipairs(result.actorSpriteIds) do
@@ -307,51 +288,6 @@ local function buildActorsFinalize(results, romSha1, versionId)
     )
   end
 
-  local fragment = {
-    cacheFormat = Cache.FORMAT,
-    schema = Cache.SCHEMA,
-    manifestSchema = Manifest.schema,
-    versionRomSha1 = romSha1,
-    overlay = {
-      cpu = result.overlayCpu,
-      overlayId = result.overlayId,
-      ramAddress = result.ramAddress,
-      tableOffset = result.tableOffset,
-      spanBytes = result.spanBytes,
-      spanSha1 = result.overlaySpanSha1,
-      effectFlagsSha1 = result.effectFlagsSha1,
-    },
-    reflectionMembers = {
-      memberId = Manifest.reflection.memberId,
-      largeMemberId = Manifest.reflection.largeMemberId,
-    },
-    archive = archiveFactTable(result.archive),
-    staticArchive = archiveFactTable(result.staticArchive),
-  }
-  local dependencies = {}
-  for key, value in pairs(fragment) do
-    dependencies[key] = value
-  end
-  dependencies.mapCatalogVersion = MapCatalog.VERSION
-  local mergedSpriteIds = {}
-  for _, spriteId in ipairs(result.actorSpriteIds) do
-    mergedSpriteIds[#mergedSpriteIds + 1] = spriteId
-  end
-  for _, visualId in ipairs(result.followerVisualIds) do
-    mergedSpriteIds[#mergedSpriteIds + 1] = visualId
-  end
-  dependencies.spriteIds = mergedSpriteIds
-  dependencies.follower = {
-    cacheFormat = Cache.FORMAT,
-    schema = Cache.SCHEMA,
-    followerRangeBase = MonSources.FOLLOWER_VISUAL_ID_BASE,
-    spriteBase = MonSources.FOLLOWER_SPRITE_BASE,
-    paramIndexes = result.paramIndexes,
-    actorInputs = fragment,
-    followerParams = archiveFactTable(result.followerParams),
-  }
-  local marker = Cache.marker(romSha1, Hashing.hashLua(dependencies))
-
   local references = {}
   for _, path in ipairs(result.visualPaths) do
     references[#references + 1] = path
@@ -363,8 +299,6 @@ local function buildActorsFinalize(results, romSha1, versionId)
   return {
     records = {
       { role = "index", kind = "lua", value = index },
-      { role = "provenance", kind = "lua", value = provenance },
-      { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
   }

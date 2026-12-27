@@ -323,16 +323,6 @@ function BattlePresentationCache.manifestPath()
   return DATA_DIR .. "/battle_presentation.lua"
 end
 
----@return string cache-relative producer provenance path
-function BattlePresentationCache.provenancePath()
-  return DATA_DIR .. "/battle_presentation_provenance.lua"
-end
-
----@return string cache-relative global completion marker path
-function BattlePresentationCache.markerPath()
-  return DATA_DIR .. "/battle_presentation.complete"
-end
-
 ---@param name string staged slice name without extension
 ---@return string cache-relative staged slice image path
 function BattlePresentationCache.globalImagePath(name)
@@ -531,39 +521,12 @@ function BattlePresentationCache.sceneIntroCharactersPath(sceneKey)
   return DATA_DIR .. "/scenes/" .. sceneStem(sceneKey) .. "-intro.bg3.chars"
 end
 
----@param sceneKey string semantic scene key
----@return string cache-relative build provenance path
-function BattlePresentationCache.sceneProvenancePath(sceneKey)
-  return DATA_DIR .. "/provenance/scenes/" .. sceneStem(sceneKey) .. ".lua"
-end
-
----@param sceneKey string semantic scene key
----@return string cache-relative scene completion marker path
-function BattlePresentationCache.sceneMarkerPath(sceneKey)
-  return DATA_DIR .. "/scenes/" .. sceneStem(sceneKey) .. ".complete"
-end
-
 ---@param effectKey string semantic effect key without slashes
 ---@return string cache-relative staged effect record path
 function BattlePresentationCache.effectPath(effectKey)
   assert(type(effectKey) == "string" and effectKey ~= "", "effect keys are non-empty strings")
   assert(effectKey:find("/", 1, true) == nil, "effect keys stay flat: " .. effectKey)
   return DATA_DIR .. "/effects/" .. effectKey .. ".lua"
-end
-
----@param effectKey string semantic effect key without slashes
----@return string cache-relative effect completion marker path
-function BattlePresentationCache.effectMarkerPath(effectKey)
-  assert(type(effectKey) == "string" and effectKey ~= "", "effect keys are non-empty strings")
-  assert(effectKey:find("/", 1, true) == nil, "effect keys stay flat: " .. effectKey)
-  return DATA_DIR .. "/effects/" .. effectKey .. ".complete"
-end
-
----@param romSha1 string
----@param depHash string
----@return string
-function BattlePresentationCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", Contract.battlePresentation.cacheFormat, romSha1, depHash)
 end
 
 ---@param background string
@@ -775,14 +738,10 @@ function BattlePresentationCache.loadEvolutionGraphics(cacheFs)
   return record.graphics
 end
 
--- Checks the particle texture closure behind the evolution leaf marker.
+-- Checks the particle texture closure behind the evolution leaf record.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean ready
-function BattlePresentationCache.isEvolutionParticlesReady(cacheFs, expectedMarker)
-  if cacheFs:read(BattlePresentationCache.evolutionMarkerPath()) ~= expectedMarker then
-    return false
-  end
+function BattlePresentationCache.isEvolutionParticlesReady(cacheFs)
   local record = strictEvolutionRecord(cacheFs)
   if record == nil then
     return false
@@ -805,14 +764,10 @@ function BattlePresentationCache.isEvolutionParticlesReady(cacheFs, expectedMark
 end
 
 -- Checks the visible main, sub, and menu EvolutionScene BG images behind
--- the exact evolution leaf marker and validated leaf record.
+-- the validated evolution leaf record.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean ready
-function BattlePresentationCache.isEvolutionGraphicsReady(cacheFs, expectedMarker)
-  if cacheFs:read(BattlePresentationCache.evolutionMarkerPath()) ~= expectedMarker then
-    return false
-  end
+function BattlePresentationCache.isEvolutionGraphicsReady(cacheFs)
   local record = strictEvolutionRecord(cacheFs)
   if record == nil then
     return false
@@ -1352,18 +1307,12 @@ function BattlePresentationCache.isReady(cacheFs, demand)
     return false
   end
   assert(portraits ~= nil, "the staged portrait manifest carries its entries")
-  local index = cacheFs:loadLua(MonCache.indexPath())
-  if type(index) ~= "table" or not pcall(MonAssetSchema.assertIndex, index) then
-    return false
-  end
-  assert(index ~= nil, "the staged mon index carries its page markers")
   for _, selector in ipairs(demand.pages) do
     local entry = portraits.entries[selector]
     if type(entry) ~= "table" or type(entry.pageId) ~= "number" then
       return false
     end
-    local marker = index.portraitPages[entry.pageId + 1]
-    if type(marker) ~= "string" or not MonCache.isPageReady(cacheFs, "portraits", entry.pageId, marker) then
+    if not MonCache.isPageReady(cacheFs, "portraits", entry.pageId) then
       return false
     end
   end
@@ -1382,15 +1331,11 @@ function BattlePresentationCache.isReady(cacheFs, demand)
   return true
 end
 
--- True only when the global marker is exact and the staged manifest still
--- satisfies its schema. Page and scene stages never satisfy this alone.
+-- True only when the staged manifest still satisfies its schema. Page and
+-- scene stages never satisfy this alone.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function BattlePresentationCache.isGlobalReady(cacheFs, expectedMarker)
-  if cacheFs:read(BattlePresentationCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function BattlePresentationCache.isGlobalReady(cacheFs)
   local staged = cacheFs:loadLua(BattlePresentationCache.manifestPath())
   if type(staged) ~= "table" or not pcall(BattlePresentationSchema.assertManifest, staged) then
     return false
@@ -1458,16 +1403,12 @@ function BattlePresentationCache.isGlobalReady(cacheFs, expectedMarker)
   return true
 end
 
--- True only when the scene marker is exact and the staged scene record
--- names exactly the requested key with its complete staged image.
+-- True only when the staged scene record names exactly the requested key
+-- with its complete staged image.
 ---@param cacheFs CacheFs
 ---@param sceneKey string
----@param expectedMarker string
 ---@return boolean
-function BattlePresentationCache.isSceneReady(cacheFs, sceneKey, expectedMarker)
-  if cacheFs:read(BattlePresentationCache.sceneMarkerPath(sceneKey)) ~= expectedMarker then
-    return false
-  end
+function BattlePresentationCache.isSceneReady(cacheFs, sceneKey)
   local record = strictSceneRecord(cacheFs, sceneKey)
   if record == nil then
     return false
@@ -1482,8 +1423,7 @@ end
 
 -- Standalone leaf records: one trainer picture, one ball, and the
 -- evolution bundle stage apart from the shared core manifest. Each leaf
--- owns exactly its selector-scoped images under a versioned record path;
--- markers publish last, exactly like the global receipt.
+-- owns exactly its selector-scoped images under a versioned record path.
 local LEAF_TRAINER_DIR = DATA_DIR .. "/trainer-pictures"
 local LEAF_BALL_DIR = DATA_DIR .. "/balls"
 local LEAF_EVOLUTION_DIR = DATA_DIR .. "/evolution"
@@ -1505,12 +1445,6 @@ function BattlePresentationCache.trainerPicturePath(selector)
   return LEAF_TRAINER_DIR .. "/" .. trainerStem(selector) .. ".lua"
 end
 
----@param selector string `front:CLASS` or `back:CLASS` semantic trainer selector
----@return string cache-relative leaf completion marker path
-function BattlePresentationCache.trainerPictureMarkerPath(selector)
-  return LEAF_TRAINER_DIR .. "/" .. trainerStem(selector) .. ".complete"
-end
-
 ---@param selector string `ball:ITEM` semantic ball selector
 ---@return string file-safe leaf item key
 local function ballItemKey(selector)
@@ -1527,20 +1461,9 @@ function BattlePresentationCache.ballPath(selector)
   return LEAF_BALL_DIR .. "/" .. ballItemKey(selector) .. ".lua"
 end
 
----@param selector string `ball:ITEM` semantic ball selector
----@return string cache-relative leaf completion marker path
-function BattlePresentationCache.ballMarkerPath(selector)
-  return LEAF_BALL_DIR .. "/" .. ballItemKey(selector) .. ".complete"
-end
-
 ---@return string cache-relative staged evolution bundle record path
 function BattlePresentationCache.evolutionPath()
   return LEAF_EVOLUTION_DIR .. "/presentation.lua"
-end
-
----@return string cache-relative evolution completion marker path
-function BattlePresentationCache.evolutionMarkerPath()
-  return LEAF_EVOLUTION_DIR .. "/presentation.complete"
 end
 
 -- Trusted runtime load of one staged trainer picture leaf: any readable
@@ -1605,17 +1528,12 @@ function BattlePresentationCache.loadEvolution(cacheFs)
   return record
 end
 
--- True only when the trainer leaf marker is exact and the staged leaf
--- record names exactly the requested selector with its complete image
--- closure.
+-- True only when the staged leaf record names exactly the requested
+-- selector with its complete image closure.
 ---@param cacheFs CacheFs
 ---@param selector string
----@param expectedMarker string
 ---@return boolean
-function BattlePresentationCache.isTrainerPictureReady(cacheFs, selector, expectedMarker)
-  if cacheFs:read(BattlePresentationCache.trainerPictureMarkerPath(selector)) ~= expectedMarker then
-    return false
-  end
+function BattlePresentationCache.isTrainerPictureReady(cacheFs, selector)
   local record = strictTrainerPictureRecord(cacheFs, selector)
   if record == nil then
     return false
@@ -1623,16 +1541,12 @@ function BattlePresentationCache.isTrainerPictureReady(cacheFs, selector, expect
   return hasTrainerPictureImageClosure(cacheFs, record)
 end
 
--- True only when the ball leaf marker is exact and the staged leaf record
--- names exactly the requested selector with its complete image closure.
+-- True only when the staged leaf record names exactly the requested
+-- selector with its complete image closure.
 ---@param cacheFs CacheFs
 ---@param selector string
----@param expectedMarker string
 ---@return boolean
-function BattlePresentationCache.isBallReady(cacheFs, selector, expectedMarker)
-  if cacheFs:read(BattlePresentationCache.ballMarkerPath(selector)) ~= expectedMarker then
-    return false
-  end
+function BattlePresentationCache.isBallReady(cacheFs, selector)
   local record = strictBallRecord(cacheFs, selector)
   if record == nil then
     return false
@@ -1640,15 +1554,11 @@ function BattlePresentationCache.isBallReady(cacheFs, selector, expectedMarker)
   return hasBallImageClosure(cacheFs, record)
 end
 
--- True only when the evolution marker is exact and the staged bundle
--- record carries its complete screen and texture closure.
+-- True only when the staged bundle record carries its complete screen and
+-- texture closure.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function BattlePresentationCache.isEvolutionReady(cacheFs, expectedMarker)
-  if cacheFs:read(BattlePresentationCache.evolutionMarkerPath()) ~= expectedMarker then
-    return false
-  end
+function BattlePresentationCache.isEvolutionReady(cacheFs)
   local record = strictEvolutionRecord(cacheFs)
   if record == nil then
     return false
@@ -1694,10 +1604,6 @@ function BattlePresentationCache.isEffectReady(cacheFs, demand)
   end
   local record = strictEffectRecord(cacheFs, demand.key)
   if record == nil then
-    return false
-  end
-  local marker = cacheFs:read(BattlePresentationCache.effectMarkerPath(demand.key))
-  if type(marker) ~= "string" or marker == "" then
     return false
   end
   local dependencies = record.dependencies

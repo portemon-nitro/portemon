@@ -170,16 +170,10 @@ function T.effect_cache_paths_live_in_the_existing_family()
     type(Cache.effectPath) == "function",
     "the presentation cache addresses independently requested effect artifacts"
   )
-  Assert.isTrue(
-    type(Cache.effectMarkerPath) == "function",
-    "effect artifacts carry their own completion markers inside the existing family"
-  )
-  assert(Cache.effectPath ~= nil and Cache.effectMarkerPath ~= nil, "effect paths are available")
+  assert(Cache.effectPath ~= nil, "effect paths are available")
   local path = Cache.effectPath("synthetic-effect-probe")
   Assert.isTrue(type(path) == "string" and path ~= "", "effect paths resolve inside the existing family")
   Assert.isTrue(path:find("battle", 1, true) ~= nil, "effect artifacts never form a second asset root: " .. path)
-  local marker = Cache.effectMarkerPath("synthetic-effect-probe")
-  Assert.isTrue(marker ~= path, "effect markers stay beside their payload")
 end
 
 function T.generated_contract_mirrors_the_effect_schema_identity()

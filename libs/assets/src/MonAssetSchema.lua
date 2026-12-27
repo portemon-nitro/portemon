@@ -561,25 +561,17 @@ function MonAssetSchema.isValidCatalog(catalog)
   return pcall(MonAssetSchema.assertCatalog, catalog)
 end
 
-local function checkHash(value, context, code, field)
-  SchemaCheck.checkHash(value, context, code, field)
-end
-
--- Class index validation: schema identity, version, the catalog content
--- hash, cache-relative payload paths, and one marker per declared icon and
--- portrait page in ascending page order. The index binds the summary, never
--- the pixels: page images stay page-owned.
+-- Class index validation: schema identity, version and cache-relative
+-- payload paths. The index binds the summary, never the pixels: page images
+-- stay page-owned.
 function MonAssetSchema.assertIndex(index)
   local context = {}
   checkRecord(index, {
     schema = true,
     version = true,
-    catalogHash = true,
     catalog = true,
     iconManifest = true,
     portraitManifest = true,
-    iconPages = true,
-    portraitPages = true,
   }, context, "MON_INDEX_INVALID", "index")
   if index.schema ~= "g4-mon-index-v2" then
     fail("MON_INDEX_INVALID", "index schema must be g4-mon-index-v2", context)
@@ -587,21 +579,9 @@ function MonAssetSchema.assertIndex(index)
   checkRecord(index.version, { id = true, language = true }, context, "MON_INDEX_INVALID", "index version")
   checkNonEmptyString(index.version.id, context, "MON_INDEX_INVALID", "index version id")
   checkNonEmptyString(index.version.language, context, "MON_INDEX_INVALID", "index version language")
-  checkHash(index.catalogHash, context, "MON_INDEX_INVALID", "catalogHash")
   checkNonEmptyString(index.catalog, context, "MON_INDEX_INVALID", "catalog path")
   checkNonEmptyString(index.iconManifest, context, "MON_INDEX_INVALID", "iconManifest path")
   checkNonEmptyString(index.portraitManifest, context, "MON_INDEX_INVALID", "portraitManifest path")
-  for _, field in ipairs({ "iconPages", "portraitPages" }) do
-    local markers = index[field]
-    if not Validate.isArray(markers) or #markers == 0 then
-      fail("MON_INDEX_INVALID", field .. " must carry one marker per page", context)
-    end
-    for position, marker in ipairs(markers) do
-      if type(marker) ~= "string" or marker == "" then
-        fail("MON_INDEX_INVALID", field .. " marker " .. position .. " must be a non-empty string", context)
-      end
-    end
-  end
   return true
 end
 

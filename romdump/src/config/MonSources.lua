@@ -10,10 +10,6 @@
 
 local MonSources = {}
 
-MonSources.provenance = {
-  repo = "retail ROM",
-}
-
 MonSources.MAX_SPECIES = 493
 MonSources.EGG_SPECIES = 494
 MonSources.BAD_EGG_SPECIES = 495

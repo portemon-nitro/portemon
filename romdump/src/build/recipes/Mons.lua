@@ -10,7 +10,6 @@ local ItemSources = require("romdump.src.config.ItemSources")
 local MonLayoutPolicy = require("romdump.src.build.recipes.support.MonLayoutPolicy")
 local SummarySources = require("romdump.src.config.SummarySources")
 local SummaryCache = require("libs.assets.src.SummaryCache")
-local Hashing = require("romdump.src.build.Hashing")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 
 local Mons = {}
@@ -199,8 +198,7 @@ end
 
 -- Summary presentation recipe: Lua-owned composition over generic
 -- leaves, finalized by the emit.bundle root `summary`. Leaf results
--- carry only typed projections; the manifest, provenance (dependency
--- records in oracle read order) and marker are assembled here.
+-- carry only typed projections; the manifest is assembled here.
 
 local SUMMARY_ASSET_DIR = SummaryCache.assetDir()
 
@@ -235,83 +233,6 @@ local function summaryEggVisualPath(form)
   local selector = summaryEggSelector(form)
   local stem = selector.archiveId .. "-" .. selector.characterMemberId .. "-" .. selector.paletteMemberId
   return "assets/generated/mon/portrait-visuals/" .. stem .. "-0.g4im"
-end
-
--- Static source reads in oracle execution order, split into the three
--- segments the chrome resolution splices between: backgrounds/stamps/
--- ribbon art (a), resdat header and tables (b), balls/markings/texts/
--- level prefix (c). Labels mirror the oracle dependency names.
-local function summaryStaticFactReads()
-  local reads = {}
-  local ui = SummarySources.archives.ui.path
-  local shared = SummarySources.archives.shared.path
-  local resdat = SummarySources.archives.resdat.path
-  local messages = SummarySources.archives.messages.path
-  local function add(segment, label, path, memberId, role)
-    reads[#reads + 1] = { segment = segment, label = label, path = path, memberId = memberId, role = role }
-  end
-  local backgrounds = SummarySources.backgrounds
-  add("a", "summary", ui, backgrounds.mainChar, "main-char")
-  add("a", "summary", ui, backgrounds.subChar, "sub-char")
-  add("a", "summary", ui, backgrounds.palette, "main-palette")
-  add("a", "summary", ui, backgrounds.moveChar, "move-char")
-  local seenMaps = {}
-  for _, groupName in ipairs({ "info", "skills", "performance" }) do
-    local selection = SummarySources.groupMaps[groupName]
-    local maps = { selection.main, selection.sub }
-    if selection.restricted ~= nil then
-      maps[#maps + 1] = selection.restricted
-    end
-    if selection.lockedMain ~= nil then
-      maps[#maps + 1] = selection.lockedMain
-    end
-    for _, map in ipairs(maps) do
-      if not seenMaps[map] then
-        seenMaps[map] = true
-        add("a", "summary", ui, map, "backdrop-" .. map)
-      end
-    end
-  end
-  add("a", "summary", ui, backgrounds.detailBacking, "detail-backing")
-  add("a", "summary", ui, backgrounds.subChar, "sub-char")
-  for _, stamp in ipairs(SummarySources.stamps) do
-    add("a", "summary", ui, stamp.member, "stamp-" .. stamp.member)
-  end
-  add("a", "shared", shared, 136, "ribbon-palette")
-  for _, entry in ipairs(SummarySources.ribbons) do
-    add("a", "shared", shared, entry.art, "ribbon-" .. entry.key)
-  end
-  add("b", "resdat", resdat, SummarySources.resdat.header, "chrome-header")
-  for _, kind in ipairs({ "char", "palette", "cell", "animation" }) do
-    add("b", "resdat", resdat, SummarySources.resdat[kind .. "Table"], "chrome-" .. kind .. "-table")
-  end
-  local facts = SummarySources.ballIcons
-  add("c", "shared", shared, facts.cellMember, "ball-cell")
-  add("c", "shared", shared, facts.animationMember, "ball-animation")
-  for ballId = 1, #facts.paletteSlots do
-    local itemKey = summaryBallItemKey(ballId)
-    add("c", "summary", ui, facts.charBase + ballId, "ball-" .. itemKey .. "-char")
-    add("c", "summary", ui, facts.paletteBase + facts.paletteSlots[ballId], "ball-" .. itemKey .. "-palette")
-  end
-  local markings = SummarySources.markings
-  add("c", "summary", ui, markings.paletteMember, "marking-palette")
-  add("c", "shared", shared, markings.cellMember, "marking-cell")
-  add("c", "shared", shared, markings.animationMember, "marking-animation")
-  for index, charMember in ipairs(markings.charMembers) do
-    add("c", "shared", shared, charMember, "marking-" .. index .. "-char")
-  end
-  for _, bank in ipairs({
-    { id = SummarySources.textBanks.summary, role = "message-bank-302" },
-    { id = SummarySources.textBanks.ribbons, role = "message-bank-424" },
-    { id = SummarySources.textBanks.months, role = "message-bank-239" },
-    { id = SummarySources.textBanks.landmarks, role = "landmark-bank-279" },
-    { id = SummarySources.textBanks.giftLandmarks, role = "landmark-bank-281" },
-    { id = SummarySources.textBanks.externalLandmarks, role = "landmark-bank-280" },
-  }) do
-    add("c", "messages", messages, bank.id, bank.role)
-  end
-  add("c", "font", SummarySources.archives.font.path, SummarySources.levelPrefix.fontMember, "level-prefix")
-  return reads
 end
 
 local function summaryPerformanceMembers()
@@ -429,10 +350,6 @@ local function summaryLeafNames()
   add("summary.egg-f0")
   add("summary.egg-f1")
   add("summary.level-prefix")
-  local staticReads = summaryStaticFactReads()
-  for chunk = 0, math.floor((#staticReads - 1) / SUMMARY_FACTS_CHUNK) do
-    add("summary.facts-static-" .. chunk)
-  end
   local performanceMembers = summaryPerformanceMembers()
   for chunk = 0, math.floor((#performanceMembers - 1) / SUMMARY_FACTS_CHUNK) do
     add("summary.facts-performance-" .. chunk)
@@ -848,22 +765,6 @@ local function summaryFamilies(version)
     })
   end
 
-  local staticReads = summaryStaticFactReads()
-  for chunkStart = 1, #staticReads, SUMMARY_FACTS_CHUNK do
-    local selections = {}
-    for offset = 0, SUMMARY_FACTS_CHUNK - 1 do
-      local read = staticReads[chunkStart + offset]
-      if read == nil then
-        break
-      end
-      selections[#selections + 1] = {
-        role = "fact-" .. offset,
-        source = summaryMember(read.path, read.memberId),
-      }
-    end
-    factsFamily("summary.facts-static-" .. math.floor((chunkStart - 1) / SUMMARY_FACTS_CHUNK), selections)
-  end
-
   local performanceMembers = summaryPerformanceMembers()
   for chunkStart = 1, #performanceMembers, SUMMARY_FACTS_CHUNK do
     local selections = {}
@@ -966,7 +867,7 @@ function Mons.families(version)
       size = "normal",
     },
     {
-      name = "mon-icon-page.pack",
+      name = "mon-icon-page",
       operation = "hgss.mon_page_pack",
       sources = iconPageSources,
       parameters = { portraits = false },
@@ -976,7 +877,7 @@ function Mons.families(version)
       size = "jumbo",
     },
     {
-      name = "mon-portrait-page.pack",
+      name = "mon-portrait-page",
       operation = "hgss.mon_page_pack",
       sources = portraitPageSources,
       parameters = { portraits = true },
@@ -988,34 +889,12 @@ function Mons.families(version)
       size = "jumbo",
     },
     {
-      name = "mon-icon-page",
-      operation = "emit.bundle",
-      sources = {},
-      parameters = {},
-      outputs = {
-        marker = { kind = "id", directory = "data/generated/mon/icon-pages/", suffix = ".complete" },
-      },
-      size = "normal",
-    },
-    {
-      name = "mon-portrait-page",
-      operation = "emit.bundle",
-      sources = {},
-      parameters = {},
-      outputs = {
-        marker = { kind = "id", directory = "data/generated/mon/portrait-pages/", suffix = ".complete" },
-      },
-      size = "normal",
-    },
-    {
       name = "mon-summary",
       operation = "emit.bundle",
       sources = {},
       parameters = {},
       outputs = {
         index = { kind = "file", path = MonCache.indexPath() },
-        provenance = { kind = "file", path = MonCache.provenancePath() },
-        marker = { kind = "file", path = MonCache.markerPath() },
       },
       size = "normal",
     },
@@ -1030,8 +909,6 @@ function Mons.families(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = SummaryCache.manifestPath() },
-      provenance = { kind = "file", path = SummaryCache.provenancePath() },
-      marker = { kind = "file", path = SummaryCache.markerPath() },
     },
     size = "normal",
   }
@@ -1050,56 +927,11 @@ local function sortedReferences(paths)
   return references
 end
 
--- Page roots emit only their marker; the page image (and portrait
--- sidecars) are pack-leaf outputs referenced from the committed closure.
-local function pageMarker(markers, pageIds, pageId, kind)
-  for position, candidate in ipairs(pageIds) do
-    if candidate == pageId then
-      return assert(
-        markers[position],
-        "mon " .. kind .. " page marker is absent from the adopted layout: " .. tostring(pageId)
-      )
-    end
-  end
-  error("mon " .. kind .. " page is absent from the adopted layout: " .. tostring(pageId), 0)
-end
-
-function Mons.buildMonIconPageFinalize(layout, pageId)
-  local marker = pageMarker(layout.iconPageMarkers, layout.iconPageIds, pageId, "icon")
-  return {
-    records = { { role = "marker", kind = "bytes", value = marker } },
-    references = sortedReferences({ MonCache.iconPagePath(pageId) }),
-  }
-end
-
-function Mons.buildMonPortraitPageFinalize(layout, pageId)
-  local marker = pageMarker(layout.portraitPageMarkers, layout.portraitPageIds, pageId, "portrait")
-  return {
-    records = { { role = "marker", kind = "bytes", value = marker } },
-    references = sortedReferences({
-      MonCache.portraitPagePath(pageId),
-      MonCache.portraitIndexPagePath(pageId),
-      MonCache.portraitPalettePagePath(pageId),
-    }),
-  }
-end
-
-function Mons.buildMonSummaryFinalize(catalogHash, layout, versionId)
+function Mons.buildMonSummaryFinalize(layout, versionId)
   local MonCacheWriter = require("romdump.src.build.recipes.support.MonCacheWriter")
   local version = {
     id = versionId,
     language = assert(MonSources.versionLanguages[versionId], "mon summary version is unknown"),
-  }
-  local index = MonCacheWriter.buildIndex(version, catalogHash, layout.iconPageMarkers, layout.portraitPageMarkers)
-  local marker = MonCacheWriter.summaryMarker(index)
-  -- The ROM identity rides the page markers (the layout binds them to
-  -- the verified source), never the version table's catalogued sha1.
-  local firstMarker = layout.iconPageMarkers[1] or layout.portraitPageMarkers[1]
-  local romSha1 = assert(firstMarker:match("^[^:]+:([^:]+):.+"), "mon page markers carry no ROM identity")
-  local provenance = {
-    schema = "g4-mon-provenance-v1",
-    source = MonSources.provenance,
-    rom = { version = versionId, sha1 = romSha1 },
   }
   local references = {
     MonCache.catalogPath(),
@@ -1108,20 +940,14 @@ function Mons.buildMonSummaryFinalize(catalogHash, layout, versionId)
   }
   for _, pageId in ipairs(layout.iconPageIds) do
     references[#references + 1] = MonCache.iconPagePath(pageId)
-    references[#references + 1] = MonCache.iconPageMarkerPath(pageId)
   end
   for _, pageId in ipairs(layout.portraitPageIds) do
     references[#references + 1] = MonCache.portraitPagePath(pageId)
     references[#references + 1] = MonCache.portraitIndexPagePath(pageId)
     references[#references + 1] = MonCache.portraitPalettePagePath(pageId)
-    references[#references + 1] = MonCache.portraitPageMarkerPath(pageId)
   end
   return {
-    records = {
-      { role = "index", kind = "lua", value = index },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = provenance },
-    },
+    records = { { role = "index", kind = "lua", value = MonCacheWriter.buildIndex(version) } },
     references = sortedReferences(references),
   }
 end
@@ -1305,7 +1131,7 @@ local function summaryLowerWindowRow(row, ink)
   }
 end
 
-function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
+function Mons.buildSummaryFinalize(results, catalog, layout)
   local SummaryAssetSchema = require("libs.assets.src.SummaryAssetSchema")
   local function resultOf(name)
     return assert(results[name], "summary leaf result missing: " .. name)
@@ -1314,17 +1140,6 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
     local result = resultOf(name)
     return { image = result.path, width = result.width, height = result.height }
   end
-
-  -- Provenance facts in recipe read order.
-  local staticReads = summaryStaticFactReads()
-  local staticFacts = {}
-  for chunk = 0, math.floor((#staticReads - 1) / SUMMARY_FACTS_CHUNK) do
-    for offset, fact in ipairs(resultOf("summary.facts-static-" .. chunk).facts) do
-      assert(fact.role == "fact-" .. (offset - 1), "summary static facts are out of order")
-      staticFacts[#staticFacts + 1] = fact
-    end
-  end
-  assert(#staticFacts == #staticReads, "summary static facts do not cover the read inventory")
 
   local performanceFacts = {}
   for chunk = 0, math.floor((#summaryPerformanceMembers() - 1) / SUMMARY_FACTS_CHUNK) do
@@ -1520,20 +1335,6 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
   end
 
   -- Dynamic chrome from resdat leaves.
-  local chromeArchives = {
-    [HgssArchives.resolve(SummarySources.archives.ui.symbol, versionId).narcId] = "summary",
-    [HgssArchives.resolve(SummarySources.archives.shared.symbol, versionId).narcId] = "shared",
-  }
-  local chromeRoleLabels = {
-    primaryCursor = "primary cursor",
-    performance = "performance",
-    leaves = "leaves",
-    ribbonControls = "ribbon controls",
-    statusIcons = "status icons",
-    pokerusInfected = "pokerus",
-    shinyCured = "shiny markers",
-  }
-  local chromeDependencies = {}
   local animations = {}
   for _, roleKey in ipairs({
     "primaryCursor",
@@ -1545,17 +1346,6 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
     "shinyCured",
   }) do
     local result = resultOf("summary.chrome-" .. roleKey)
-    local roleLabel = chromeRoleLabels[roleKey]
-    for _, kind in ipairs({ "character", "palette", "cell", "animation" }) do
-      local record = result[kind]
-      local label = assert(chromeArchives[record.narcId], "chrome resource lives outside supported archives")
-      local oracleKind = kind == "character" and "char" or kind
-      chromeDependencies[#chromeDependencies + 1] = {
-        name = label .. ":member:" .. record.fileId,
-        role = roleLabel .. "-" .. oracleKind,
-        sha1 = record.sha1,
-      }
-    end
     local inventory = SummarySources.chromeResources[roleKey]
     local nameBySequence = {}
     for name, selection in pairs(inventory.sequences) do
@@ -1893,10 +1683,6 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
   for _, track in ipairs(pictureResult.tracks) do
     tracksByKey[track.key] = track
   end
-  local programSha1ById = {}
-  for _, entry in ipairs(pictureResult.programSha1s) do
-    programSha1ById[entry.programId] = entry.sha1
-  end
 
   local selections = {}
   for _, species in ipairs(catalog.species) do
@@ -1910,29 +1696,11 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
     return left.key < right.key
   end)
 
-  local usedPrograms = {}
-  local usedProgramSet = {}
   local pictures = {}
-  local pictureDependencies = {
-    { name = "picture metadata:member:0", sha1 = pictureResult.metadataSha1 },
-  }
-  local eggDependencies = {}
   for _, selection in ipairs(selections) do
     local track = assert(tracksByKey[selection.key], "picture closure drops its selection")
-    if not usedProgramSet[track.programId] then
-      usedProgramSet[track.programId] = true
-      usedPrograms[#usedPrograms + 1] = track.programId
-      pictureDependencies[#pictureDependencies + 1] = {
-        name = "motion programs:member:" .. track.programId,
-        sha1 = assert(programSha1ById[track.programId], "picture program hash is missing"),
-      }
-    end
     local record
     if selection.egg == true then
-      eggDependencies[#eggDependencies + 1] = {
-        name = "egg:front:" .. selection.form,
-        role = "egg art",
-      }
       record = {
         visual = SUMMARY_ASSET_DIR .. "/egg-f" .. selection.form .. ".g4im",
         cryDelayTicks = track.cryDelayTicks,
@@ -1955,7 +1723,6 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
     assert(record.terminal ~= nil or record.loopFrom ~= nil, "picture track ends nowhere")
     pictures[selection.key] = record
   end
-  table.sort(usedPrograms)
 
   -- Ribbons.
   local ribbonVisualByKey = {}
@@ -2003,10 +1770,8 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
   -- Performance + dex from fact values over the adopted catalog.
   local performanceForms = {}
   local performanceNames = {}
-  local performanceDependencies = {}
-  -- Dependency order is catalog order (ascending native id, forms
-  -- ascending): the bundle digest must not depend on process-local
-  -- pairs() iteration order, so iterate the sorted catalog directly.
+  -- Iterate the catalog in ascending native id order (forms ascending) so
+  -- the published forms never depend on pairs() iteration order.
   local orderedSpecies = {}
   for _, species in ipairs(catalog.species) do
     if species.key ~= "EGG" and species.key ~= "BAD_EGG" and species.key ~= "NONE" then
@@ -2033,11 +1798,6 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
       for _, formId in ipairs(formIds) do
         local memberId = baseMember + formId
         local fact = assert(performanceFacts["member-" .. memberId], "performance fact is missing")
-        performanceDependencies[#performanceDependencies + 1] = {
-          name = "performance:member:" .. memberId,
-          role = "performance " .. speciesKey,
-          sha1 = fact.sha1,
-        }
         local bytes = summaryFactBytes(fact)
         assert(#bytes == 20, "performance record has an unexpected size")
         local values = { string.byte(bytes, 1, 20) }
@@ -2267,65 +2027,24 @@ function Mons.buildSummaryFinalize(results, catalog, layout, romSha1, versionId)
     transitions = transitions,
   }
 
-  local dependencies = {
-    { name = "assetContract", sha1 = SummaryCache.FORMAT .. ":" .. SummaryCache.SCHEMA },
-  }
-  local function addFactsSegment(segment)
-    for index, read in ipairs(staticReads) do
-      if read.segment == segment then
-        dependencies[#dependencies + 1] = {
-          name = read.label .. ":member:" .. read.memberId,
-          role = read.role,
-          sha1 = staticFacts[index].sha1,
-        }
-      end
-    end
-  end
-  addFactsSegment("a")
-  addFactsSegment("b")
-  for _, dependency in ipairs(chromeDependencies) do
-    dependencies[#dependencies + 1] = dependency
-  end
-  addFactsSegment("c")
-  for _, dependency in ipairs(pictureDependencies) do
-    dependencies[#dependencies + 1] = dependency
-  end
-  for _, dependency in ipairs(eggDependencies) do
-    dependencies[#dependencies + 1] = dependency
-  end
-  for _, dependency in ipairs(performanceDependencies) do
-    dependencies[#dependencies + 1] = dependency
-  end
-  dependencies[#dependencies + 1] = { name = "dexOrder:member:0", role = "dex order", sha1 = dexFact.sha1 }
-
-  local dependencyRecord = {
-    cacheFormat = SummaryCache.FORMAT,
-    schema = SummaryCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    source = SummarySources.provenance,
-    selection = SummarySources,
-    dependencies = dependencies,
-    closure = { programs = usedPrograms },
-  }
-  local marker = SummaryCache.marker(romSha1, Hashing.hashLua(dependencyRecord))
   return {
-    records = {
-      { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
-      { role = "provenance", kind = "lua", value = dependencyRecord },
-    },
+    records = { { role = "manifest", kind = "lua", value = manifest } },
     references = sortedReferences(SummaryCache.referencedPaths(manifest)),
   }
 end
 
--- Explicit-audit helpers: the marker is self-read from the cache (payload
--- self-consistency is what an audit can prove; generation currency is the
--- native lookup's job), then the unchanged cache owner's reader walks the
--- payload. Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, markerPath, isReady)
-  local marker = cacheFs:read(markerPath)
-  if type(marker) ~= "string" or marker == "" then
-    return false, family .. " audit: marker is missing"
+-- Explicit-audit helpers: the cache owner's reader walks the payload
+-- (payload self-consistency is what an audit can prove; generation
+-- currency is the native lookup's job). The native-published families
+-- carry a marker their reader checks, self-read from the cache here.
+-- Returns true, or false plus a diagnostic.
+local function auditReady(cacheFs, family, isReady, markerPath)
+  local marker
+  if markerPath ~= nil then
+    marker = cacheFs:read(markerPath)
+    if type(marker) ~= "string" or marker == "" then
+      return false, family .. " audit: marker is missing"
+    end
   end
   local ok, ready = pcall(isReady, cacheFs, marker)
   if not ok then
@@ -2349,11 +2068,11 @@ local function auditSimple(_, family, run)
 end
 
 local function validateSummary(cacheFs)
-  return auditReady(cacheFs, "summary", SummaryCache.markerPath(), SummaryCache.isReady)
+  return auditReady(cacheFs, "summary", SummaryCache.isReady)
 end
 
 local function validateMonCatalog(cacheFs)
-  return auditReady(cacheFs, "mon-catalog", MonCache.catalogMarkerPath(), MonCache.isCatalogReady)
+  return auditReady(cacheFs, "mon-catalog", MonCache.isCatalogReady, MonCache.catalogMarkerPath())
 end
 
 local function validateMonLayout(cacheFs)
@@ -2365,46 +2084,24 @@ local function validateMonLayout(cacheFs)
     if not MonCache.isLayoutReady(cacheFs, marker) then
       return false, "mon-layout audit: layout manifests are not ready"
     end
-    -- Cross-check against the public summary index when it is published:
-    -- page counts must agree with both layout manifests.
-    local indexOk, index = pcall(MonCache.loadIndex, cacheFs)
-    if indexOk and type(index) == "table" then
-      local icons = cacheFs:loadLua(MonCache.iconManifestPath())
-      local portraits = cacheFs:loadLua(MonCache.portraitManifestPath())
-      if
-        type(icons) == "table"
-        and type(portraits) == "table"
-        and (#index.iconPages ~= #icons.pageIds or #index.portraitPages ~= #portraits.pageIds)
-      then
-        return false, "mon-layout audit: index and layout manifests disagree"
-      end
-    end
     return true
   end)
 end
 
 local function validateMonIconPage(cacheFs, selector)
-  local marker = cacheFs:read(MonCache.pageMarkerPath("icons", selector.pageId))
-  if type(marker) ~= "string" or marker == "" then
-    return false, "mon-icon-page audit: marker is missing"
-  end
   return auditSimple(cacheFs, "mon-icon-page", function()
-    return MonCache.isPageReady(cacheFs, "icons", selector.pageId, marker) == true
+    return MonCache.isPageReady(cacheFs, "icons", selector.pageId) == true
   end)
 end
 
 local function validateMonPortraitPage(cacheFs, selector)
-  local marker = cacheFs:read(MonCache.pageMarkerPath("portraits", selector.pageId))
-  if type(marker) ~= "string" or marker == "" then
-    return false, "mon-portrait-page audit: marker is missing"
-  end
   return auditSimple(cacheFs, "mon-portrait-page", function()
-    return MonCache.isPageReady(cacheFs, "portraits", selector.pageId, marker) == true
+    return MonCache.isPageReady(cacheFs, "portraits", selector.pageId) == true
   end)
 end
 
 local function validateMonSummary(cacheFs)
-  return auditReady(cacheFs, "mon-summary", MonCache.markerPath(), MonCache.isReady)
+  return auditReady(cacheFs, "mon-summary", MonCache.isReady)
 end
 
 Mons.validators = {

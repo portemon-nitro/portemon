@@ -12,10 +12,6 @@ local BattlePresentationSources = {}
 local BattleSources = require("romdump.src.config.BattleSources")
 local MonSources = require("romdump.src.config.MonSources")
 
-BattlePresentationSources.provenance = {
-  repo = "retail ROM",
-}
-
 -- Version-filesystem NARC symbols behind the two battle archives. The
 -- symbols resolve through the version's ROM filesystem; no physical file
 -- identity is assumed here or anywhere downstream.

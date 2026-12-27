@@ -21,8 +21,7 @@ function SummaryAcceptanceFixture.readySummaryVersions()
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       local cacheFs = GeneratedCacheFixture.reader(versionId)
-      local marker = cacheFs:read(SummaryCache.markerPath())
-      if marker ~= nil and SummaryCache.isReady(cacheFs, marker) then
+      if SummaryCache.isReady(cacheFs) then
         versions[#versions + 1] = versionId
       end
     end

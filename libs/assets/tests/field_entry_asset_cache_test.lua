@@ -1,6 +1,5 @@
--- FieldEntryAssetCache contract: strict paths, the
--- FORMAT:romSha1:depHash marker written last, isReady semantics (marker,
--- persisted manifest, every indexed file, and referential closure), strict
+-- FieldEntryAssetCache contract: strict paths, isReady semantics (persisted
+-- manifest, every indexed file, and referential closure), strict
 -- rejection of malformed generated metadata, and loadManifest's borrowed
 -- validated manifest. Asset keys are semantic; the cache validates
 -- referential integrity and file closure, never source archive or member
@@ -94,12 +93,9 @@ local function validManifest()
   }
 end
 
-local MARKER = "field-entry-cache-v1:rom-sha:dep-hash"
-
 local function publishedCache(manifest)
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua(FieldEntryAssetCache.manifestPath(), manifest or validManifest())
-  cache:write(FieldEntryAssetCache.markerPath(), MARKER)
   for _, entry in pairs((manifest or validManifest()).assets) do
     cache:write(entry.image, "png")
   end
@@ -117,9 +113,7 @@ local function firstBannerMapId(manifest)
 end
 
 function T.contract_constants_flow_from_the_contract_owner()
-  Assert.equal(FieldEntryAssetCache.FORMAT, DerivedAssetContract.fieldEntry.cacheFormat)
   Assert.equal(FieldEntryAssetCache.SCHEMA, DerivedAssetContract.fieldEntry.schema)
-  Assert.equal(FieldEntryAssetCache.marker("abc", "def"), "field-entry-cache-v1:abc:def")
   Assert.isTrue(
     FieldEntryAssetCache.manifestPath():match("^data/generated/field/entry/") ~= nil,
     "the semantic manifest lives under the field-entry data root"
@@ -132,8 +126,7 @@ function T.a_valid_manifest_validates_and_reads_ready_after_publication()
   local ok, err = FieldEntryAssetCache.validateManifest(manifest)
   Assert.isTrue(ok, "a strict valid manifest validates: " .. tostring(err))
   local cache = publishedCache(manifest)
-  Assert.isTrue(FieldEntryAssetCache.isReady(cache, MARKER))
-  Assert.isFalse(FieldEntryAssetCache.isReady(cache, MARKER .. "-stale"), "the marker must match exactly")
+  Assert.isTrue(FieldEntryAssetCache.isReady(cache))
 end
 
 local function reject(mutate)
@@ -239,17 +232,15 @@ function T.preview_destinations_require_four_source_backed_slots()
   end)
 end
 
-function T.readiness_requires_the_marker_manifest_and_every_indexed_file()
+function T.readiness_requires_the_manifest_and_every_indexed_file()
   local cache = publishedCache()
-  Assert.isTrue(FieldEntryAssetCache.isReady(cache, MARKER))
-  cache:remove(FieldEntryAssetCache.markerPath())
-  Assert.isFalse(FieldEntryAssetCache.isReady(cache, MARKER), "an absent marker is not ready")
+  Assert.isTrue(FieldEntryAssetCache.isReady(cache))
   local missingFile = publishedCache()
   missingFile:remove(ASSET_DIR .. "/banner-0.g4im")
-  Assert.isFalse(FieldEntryAssetCache.isReady(missingFile, MARKER), "a missing indexed file is not ready")
+  Assert.isFalse(FieldEntryAssetCache.isReady(missingFile), "a missing indexed file is not ready")
   local wrongSchema = validManifest()
   wrongSchema.schema = "g4-field-entry-v0"
-  Assert.isFalse(FieldEntryAssetCache.isReady(publishedCache(wrongSchema), MARKER), "a wrong schema is not ready")
+  Assert.isFalse(FieldEntryAssetCache.isReady(publishedCache(wrongSchema)), "a wrong schema is not ready")
 end
 
 function T.load_manifest_returns_the_validated_borrowed_manifest()

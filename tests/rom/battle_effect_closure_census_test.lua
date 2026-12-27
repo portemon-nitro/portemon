@@ -83,10 +83,6 @@ function T.every_semantic_root_closes_through_its_effect_job(context)
         if not valid then
           failures[#failures + 1] = versionId .. ": " .. root.key .. ": schema: " .. tostring(err)
         end
-        local marker = cacheFs:read(BattlePresentationCache.effectMarkerPath(root.key))
-        if type(marker) ~= "string" or marker == "" then
-          failures[#failures + 1] = versionId .. ": " .. root.key .. ": effect marker is missing"
-        end
         for _, taskKind in ipairs(record.program.taskKinds or {}) do
           if not BattleEffectTasks.supportsKind(taskKind) then
             failures[#failures + 1] =
@@ -126,10 +122,7 @@ function T.one_scene_per_background_is_ready_and_publishes_the_safari_palette(co
   for _, handle in ipairs(readyCaches(context)) do
     local versionId, cacheFs = handle.versionId, handle.cache
     for _, sceneKey in ipairs(keys) do
-      local marker = cacheFs:read(BattlePresentationCache.sceneMarkerPath(sceneKey))
-      if type(marker) ~= "string" or marker == "" then
-        failures[#failures + 1] = versionId .. ": " .. sceneKey .. ": scene marker is missing"
-      elseif not BattlePresentationCache.isSceneReady(cacheFs, sceneKey, marker) then
+      if not BattlePresentationCache.isSceneReady(cacheFs, sceneKey) then
         failures[#failures + 1] = versionId .. ": " .. sceneKey .. ": scene is not ready"
       else
         local record = cacheFs:loadLua(BattlePresentationCache.scenePath(sceneKey))

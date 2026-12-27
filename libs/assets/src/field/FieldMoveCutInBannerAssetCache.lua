@@ -2,15 +2,13 @@
 -- field-move cut-in banner class: one manifest (`banner.lua`) carrying the
 -- single semantic banner key with its 256x256 BG3 surface and the hardware
 -- palette slot the composition was built against; the canonical G4IM raster
--- asset under the banner asset root; and a completion marker written last with
--- the ROM SHA-1 and producer dependency hash. The manifest is the single
+-- asset under the banner asset root. The manifest is the single
 -- mod-facing contract: the banner key is semantic and the manifest never
 -- carries NARC/member ids. The cache is per game version, so one banner
 -- image per versioned cache; the compiler pins the edition through its
--- source selection instead. A class is ready only when the marker matches
--- exactly, the persisted manifest still satisfies the consumer-safe
--- contract, and the indexed file exists. Paths are cache-relative; all IO
--- goes through a CacheFs.
+-- source selection instead. A class is ready only when the persisted
+-- manifest still satisfies the consumer-safe contract and the indexed file
+-- exists. Paths are cache-relative; all IO goes through a CacheFs.
 
 local Errors = require("libs.errors.src.Errors")
 local Contract = require("libs.assets.src.DerivedAssetContract")
@@ -48,7 +46,6 @@ local FieldMoveCutInBannerAssetCache = {}
 ---@field layer "rear"|"front"
 ---@field frames FieldMoveCutInBannerAssetCache.SpriteFrame[]
 
-FieldMoveCutInBannerAssetCache.FORMAT = Contract.fieldMoveCutInBanner.cacheFormat
 FieldMoveCutInBannerAssetCache.SCHEMA = Contract.fieldMoveCutInBanner.schema
 
 -- The BG3 tilemap the retail rewrite covers: a 32x32-tile (256x256-pixel)
@@ -120,21 +117,6 @@ end
 
 function FieldMoveCutInBannerAssetCache.manifestPath()
   return DATA_DIR .. "/banner.lua"
-end
-
-function FieldMoveCutInBannerAssetCache.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-
-function FieldMoveCutInBannerAssetCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param romSha1 string
----@param depHash string
----@return string
-function FieldMoveCutInBannerAssetCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", FieldMoveCutInBannerAssetCache.FORMAT, romSha1, depHash)
 end
 
 local function checkManifest(manifest)
@@ -281,17 +263,13 @@ function FieldMoveCutInBannerAssetCache.validateManifest(manifest)
 end
 
 -- Every generated file the manifest indexes must exist for the class to be
--- ready. The marker must also match exactly and the persisted manifest must
--- still satisfy the current consumer-safe contract: publication proved the
+-- ready. The persisted manifest must also still satisfy the current
+-- consumer-safe contract: publication proved the
 -- staged bytes, not that the live files remain intact, so readiness
 -- revalidates the persisted structure before checking file closure.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function FieldMoveCutInBannerAssetCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(FieldMoveCutInBannerAssetCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function FieldMoveCutInBannerAssetCache.isReady(cacheFs)
   local manifest = cacheFs:loadLua(FieldMoveCutInBannerAssetCache.manifestPath())
   if type(manifest) ~= "table" then
     return false

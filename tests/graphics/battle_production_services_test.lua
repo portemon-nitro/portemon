@@ -356,13 +356,11 @@ local function stagedPortraitSelector(cacheFs, species, facing)
     local entry = entries[selector]
     local isBack = selector:sub(-5) == "/back"
     local pageId = type(entry) == "table" and entry.pageId or nil
-    local marker = type(pageId) == "number" and cacheFs:read(MonCache.portraitPageMarkerPath(pageId)) or nil
     if
       selector:sub(1, #species + 1) == species .. "/"
       and ((facing == "back") == isBack)
       and type(pageId) == "number"
-      and type(marker) == "string"
-      and MonCache.isPageReady(cacheFs, "portraits", pageId, marker)
+      and MonCache.isPageReady(cacheFs, "portraits", pageId)
     then
       if selector:find("/male/plain", 1, true) ~= nil then
         return selector
@@ -1372,7 +1370,6 @@ function T.effect_textures_build_from_packed_bytes_and_share_one_live_entry()
   local identity = Hashing.sha1hex(bytes)
   local function writeEffect(key, resources)
     cache:writeLua(BattlePresentationCache.effectPath(key), EffectStagingFixture.effectRecord(key, resources))
-    cache:write(BattlePresentationCache.effectMarkerPath(key), "probe-marker")
   end
   writeEffect("SPARK_A", {
     { key = "probe:spark", kind = "texture", payload = "effects/spark.lua", contentIdentity = identity },
