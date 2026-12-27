@@ -9,7 +9,6 @@ namespace portemon::runtime::producer::field_data {
 compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vector<JobRef> depends,
                  const rom::SourceOwner& source,
                  const std::shared_ptr<storage::ByteAccounting>& accounting,
-                 const MapSelector& selector, std::string_view producer_fingerprint,
-                 std::string_view version_id);
+                 const MapSelector& selector);
 
 } // namespace portemon::runtime::producer::field_data

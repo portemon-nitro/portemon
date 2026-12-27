@@ -1,11 +1,7 @@
--- Readiness for the derived map-asset cache. This cache has its own format
--- version, fully independent of the raw ROM dump: changing it may rebuild
--- derived maps but must never disturb the raw-dump completion marker,
--- romfs/, or the raw dump indexes. A map is ready only when its completion
--- marker matches exactly and every artifact it references is present and
--- loadable, so a partial or stale build never reads as complete. Paths are
--- cache-relative; all IO goes through a CacheFs (which confines every write
--- to the version subtree).
+-- Readiness for the derived map-asset cache. A map is ready only when every
+-- artifact it references is present and loadable, so a partial build never
+-- reads as complete. Paths are cache-relative; all IO goes through a CacheFs
+-- (which confines every write to the version subtree).
 
 local MapAssetCache = {}
 
@@ -35,7 +31,6 @@ local CompiledNsbtaClip = require("libs.assets.src.model.CompiledNsbtaClip")
 local Contract = require("libs.assets.src.DerivedAssetContract")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
-MapAssetCache.FORMAT = Contract.map.cacheFormat
 MapAssetCache.SCENE_SCHEMA = Contract.map.sceneSchema
 MapAssetCache.TERRAIN_SCHEMA = Contract.map.terrainSchema
 
@@ -166,10 +161,6 @@ end
 function MapAssetCache.modelPath(modelKey)
   -- Model keys embed ':' (archive:member:hash); keep them filesystem-safe.
   return string.format("%s/models/%s.lua", DERIVED_DATA, (modelKey:gsub(":", "_")))
-end
-
-function MapAssetCache.marker(romSha1, mapId, depHash)
-  return string.format("%s:%s:%d:%s", MapAssetCache.FORMAT, romSha1, mapId, depHash)
 end
 
 -- ---- terrain-animation subset validation ----
@@ -608,22 +599,17 @@ local function validCollision(cacheFs, path)
   return grid ~= nil
 end
 
--- True only if the marker is exact, the scene carries the current identity
--- (schema and mapId), scene/dependencies/terrain load, the collision asset
--- decodes (magic/version/dimensions/blocked bytes are all validated), every
--- model descriptor opens, and every referenced asset exists. A malformed
--- scene shape reports not ready rather than raising.
+-- True only if the scene carries the current identity (schema and mapId),
+-- scene/terrain load, the collision asset decodes (magic/version/dimensions/
+-- blocked bytes are all validated), every model descriptor opens, and every
+-- referenced asset exists. A malformed scene shape reports not ready rather
+-- than raising.
 ---@param cacheFs CacheFs?
 ---@param mapId integer
----@param expectedMarker string
 ---@return boolean
-function MapAssetCache.isReady(cacheFs, mapId, expectedMarker)
+function MapAssetCache.isReady(cacheFs, mapId)
   cacheFs = assert(cacheFs)
   local dir = MapAssetCache.mapDir(mapId)
-  local marker = cacheFs:read(dir .. "/complete")
-  if marker ~= expectedMarker then
-    return false
-  end
 
   local scene = cacheFs:loadLua(dir .. "/scene.lua")
   if type(scene) ~= "table" then
@@ -633,10 +619,6 @@ function MapAssetCache.isReady(cacheFs, mapId, expectedMarker)
     return false
   end
   ---@cast scene MapAssetCache.Scene
-  local dependencies = cacheFs:loadLua(dir .. "/dependencies.lua")
-  if type(dependencies) ~= "table" then
-    return false
-  end
   if scene.type == "outdoor" then
     if
       type(scene.collision) ~= "table"
@@ -690,16 +672,6 @@ function MapAssetCache.isReady(cacheFs, mapId, expectedMarker)
     end
   end
   return true
-end
-
----@param cacheFs CacheFs?
----@param mapId integer
----@return table<string, unknown>
-function MapAssetCache.dependencies(cacheFs, mapId)
-  cacheFs = assert(cacheFs)
-  local dependencies = cacheFs:loadLua(MapAssetCache.mapDir(mapId) .. "/dependencies.lua")
-  assert(type(dependencies) == "table", "map dependencies must be a table")
-  return dependencies
 end
 
 return MapAssetCache

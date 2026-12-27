@@ -466,7 +466,7 @@ void operation_decode_field_cell_tests(const InputValue& cell_outputs,
         const auto& decoded_cell = std::get<producer::FieldCellOperation>(field_cell.value());
         PORTEMON_CHECK(decoded_cell.cell.directory == "data/generated/field/cells");
         PORTEMON_CHECK(decoded_cell.cell.suffix == "/cell.lua");
-        PORTEMON_CHECK(decoded_cell.marker.suffix == "/complete");
+        PORTEMON_CHECK(decoded_cell.terrain.suffix == "/terrain.lua");
     }
     auto extra_cell_source = table({std::string("mapMatrices"), std::string("extra")}, [&] {
         std::vector<InputValue> values;
@@ -480,15 +480,12 @@ void operation_decode_field_cell_tests(const InputValue& cell_outputs,
     mismatched_outputs.push_back(output_id("data/generated/field/cells/other", "/cell.lua"));
     mismatched_outputs.push_back(output_id("data/generated/field/cells", "/collision.g4collision"));
     mismatched_outputs.push_back(output_id("data/generated/field/cells", "/terrain.lua"));
-    mismatched_outputs.push_back(output_id("data/generated/field/cells", "/dependencies.lua"));
-    mismatched_outputs.push_back(output_id("data/generated/field/cells", "/complete"));
     mismatched_outputs.push_back(output_key("assets/generated/maps/models/", ".g4gx"));
     mismatched_outputs.push_back(output_key("assets/generated/maps/texture-banks/", ".g4tx"));
     mismatched_outputs.push_back(output_key("data/generated/models/", ".lua"));
     auto mismatched_cell_outputs =
         table({std::string("cell"), std::string("collision"), std::string("terrain"),
-               std::string("dependencies"), std::string("marker"), std::string("modelBank"),
-               std::string("textureBank"), std::string("model")},
+               std::string("modelBank"), std::string("textureBank"), std::string("model")},
               std::move(mismatched_outputs));
     PORTEMON_CHECK(!producer::decode_operation("hgss.field_cell", cell_sources, cell_parameters,
                                                mismatched_cell_outputs));
@@ -739,14 +736,11 @@ void operation_decode_camera_weather_tests(const InputValue& world_outputs, cons
                   values.push_back(number(0x02206478));
                   return values;
               }());
-    auto camera_outputs =
-        table({std::string("profiles"), std::string("provenance"), std::string("marker")}, [&] {
-            std::vector<InputValue> values;
-            values.push_back(output_file("data/generated/field/camera/profiles.lua"));
-            values.push_back(output_file("data/generated/field/camera/provenance.lua"));
-            values.push_back(output_file("data/generated/field/camera/complete"));
-            return values;
-        }());
+    auto camera_outputs = table({std::string("profiles")}, [&] {
+        std::vector<InputValue> values;
+        values.push_back(output_file("data/generated/field/camera/profiles.lua"));
+        return values;
+    }());
     auto camera_operation = producer::decode_operation("hgss.field_camera", camera_sources,
                                                        camera_parameters, camera_outputs);
     PORTEMON_CHECK(camera_operation);
@@ -976,15 +970,12 @@ void operation_decode_tests() {
     cell_output_values.push_back(output_id("data/generated/field/cells", "/cell.lua"));
     cell_output_values.push_back(output_id("data/generated/field/cells", "/collision.g4collision"));
     cell_output_values.push_back(output_id("data/generated/field/cells", "/terrain.lua"));
-    cell_output_values.push_back(output_id("data/generated/field/cells", "/dependencies.lua"));
-    cell_output_values.push_back(output_id("data/generated/field/cells", "/complete"));
     cell_output_values.push_back(output_key("assets/generated/maps/models/", ".g4gx"));
     cell_output_values.push_back(output_key("assets/generated/maps/texture-banks/", ".g4tx"));
     cell_output_values.push_back(output_key("data/generated/models/", ".lua"));
     auto cell_outputs =
         table({std::string("cell"), std::string("collision"), std::string("terrain"),
-               std::string("dependencies"), std::string("marker"), std::string("modelBank"),
-               std::string("textureBank"), std::string("model")},
+               std::string("modelBank"), std::string("textureBank"), std::string("model")},
               std::move(cell_output_values));
     operation_decode_field_cell_tests(cell_outputs, cell_parameters, cell_sources, number,
                                       output_id, output_key, rom_source);

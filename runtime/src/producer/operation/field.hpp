@@ -25,15 +25,12 @@ struct FieldCameraOperation final {
     std::uint32_t record_size;
     std::uint32_t expected_table_ram_address;
     FileOutput profiles;
-    FileOutput provenance;
-    FileOutput marker;
 };
 
 struct FieldEmotesOperation final {
     std::string field_static_models_path;
     std::uint32_t exclamation_member_id;
     FileOutput model;
-    FileOutput marker;
     SelectorIdOutput geometry;
     SelectorIdOutput textures;
 };

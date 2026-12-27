@@ -48,8 +48,6 @@ struct FieldCellOperation final {
     SelectorIdOutput cell;
     SelectorIdOutput collision;
     SelectorIdOutput terrain;
-    SelectorIdOutput dependencies;
-    SelectorIdOutput marker;
     std::string model_directory;
     std::string model_suffix;
     std::string texture_bank_directory;
@@ -243,15 +241,8 @@ struct MapDataRockSmashTable final {
     std::array<std::string, 8> items;
 };
 
-struct MapDataArchiveIdentity final {
-    std::string symbol;
-    std::string alias;
-    std::uint32_t narc_id;
-};
-
 struct MapDataOperation final {
     std::array<std::string, 7> source_paths;
-    std::array<MapDataArchiveIdentity, 7> archives;
     std::vector<MapCatalogRecord> map_catalog;
     std::vector<MapDataTrainerRange> trainer_ranges;
     std::vector<MapDataSightType> trainer_sight_types;
@@ -268,8 +259,6 @@ struct MapDataOperation final {
     std::array<std::uint32_t, 6> headbutt_slot_weights;
     std::vector<FogPreset> fog_presets;
     SelectorIdOutput field;
-    SelectorIdOutput dependencies;
-    SelectorIdOutput marker;
 };
 struct SourceCellSelector final {
     std::uint32_t matrix_member_id;

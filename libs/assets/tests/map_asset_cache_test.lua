@@ -1,5 +1,4 @@
--- MapAssetCache: path shapes, and readiness gated on an exact marker plus
--- present artifacts.
+-- MapAssetCache: path shapes, and readiness gated on present artifacts.
 
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
@@ -25,7 +24,7 @@ local function cache()
   return CacheFs.forVersion("heartgold", FakeCache.new())
 end
 
-local function writeReadyMap(c, marker)
+local function writeReadyMap(c)
   local dir = MapAssetCache.mapDir(61)
   c:write(
     dir .. "/scene.lua",
@@ -35,10 +34,8 @@ local function writeReadyMap(c, marker)
       MapAssetCache.terrainPath(61)
     )
   )
-  c:write(dir .. "/dependencies.lua", "return {}\n")
   c:write(MapAssetCache.terrainPath(61), "return { schema = 'g4-terrain-surfaces-v1' }\n")
   c:write(MapAssetCache.collisionPath(61), CollisionFixture.asset(32, 32))
-  c:write(dir .. "/complete", marker)
 end
 
 function T.map_dir_is_zero_padded()
@@ -51,30 +48,18 @@ function T.model_path_is_filesystem_safe()
 end
 
 function T.not_ready_without_files()
-  Assert.isTrue(not MapAssetCache.isReady(cache(), 61, MapAssetCache.marker("x", 61, "y")), "no files")
+  Assert.isTrue(not MapAssetCache.isReady(cache(), 61), "no files")
 end
 
-function T.ready_only_with_exact_marker_and_files()
+function T.ready_only_with_its_files()
   local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
-  writeReadyMap(c, marker)
-  Assert.isTrue(MapAssetCache.isReady(c, 61, marker), "ready")
-  Assert.isTrue(not MapAssetCache.isReady(c, 61, "different-marker"), "stale marker not ready")
-end
-
-function T.not_ready_with_non_table_dependencies()
-  local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
-  writeReadyMap(c, marker)
-  c:write(MapAssetCache.mapDir(61) .. "/dependencies.lua", "return true\n")
-
-  Assert.isFalse(MapAssetCache.isReady(c, 61, marker), "non-table dependencies -> not ready")
+  writeReadyMap(c)
+  Assert.isTrue(MapAssetCache.isReady(c, 61), "ready")
 end
 
 function T.outdoor_canonical_scene_uses_its_physical_cell_artifacts()
   local c = cache()
   local mapId = 61
-  local marker = MapAssetCache.marker("romsha", mapId, "dep")
   local matrixMemberId, cellIndex = 3, 4
   local collisionPath = FieldCellCache.collisionPath(matrixMemberId, cellIndex)
   local terrainPath = FieldCellCache.terrainPath(matrixMemberId, cellIndex)
@@ -89,12 +74,10 @@ function T.outdoor_canonical_scene_uses_its_physical_cell_artifacts()
       terrainPath
     )
   )
-  c:write(dir .. "/dependencies.lua", "return {}\n")
   c:write(collisionPath, CollisionFixture.asset(32, 32))
   c:write(terrainPath, "return { schema = 'g4-terrain-surfaces-v1' }\n")
-  c:write(dir .. "/complete", marker)
 
-  Assert.isTrue(MapAssetCache.isReady(c, mapId, marker), "canonical outdoor maps use physical cell artifacts")
+  Assert.isTrue(MapAssetCache.isReady(c, mapId), "canonical outdoor maps use physical cell artifacts")
   Assert.isFalse(
     c:exists(MapAssetCache.collisionPath(mapId), "file"),
     "canonical maps do not need a map collision copy"
@@ -104,7 +87,6 @@ end
 
 function T.not_ready_when_referenced_asset_missing()
   local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
   local dir = MapAssetCache.mapDir(61)
   c:write(
     dir .. "/scene.lua",
@@ -113,23 +95,19 @@ function T.not_ready_when_referenced_asset_missing()
       MapAssetCache.SCENE_SCHEMA
     )
   )
-  c:write(dir .. "/dependencies.lua", "return {}\n")
   c:write(dir .. "/collision.g4collision", CollisionFixture.asset(32, 32))
-  c:write(dir .. "/complete", marker)
-  Assert.isTrue(not MapAssetCache.isReady(c, 61, marker), "missing mesh -> not ready")
+  Assert.isTrue(not MapAssetCache.isReady(c, 61), "missing mesh -> not ready")
 end
 
 function T.not_ready_with_malformed_collision_asset()
   local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
-  writeReadyMap(c, marker)
+  writeReadyMap(c)
   c:write(MapAssetCache.collisionPath(61), string.rep("\0", 100))
-  Assert.isTrue(not MapAssetCache.isReady(c, 61, marker), "wrong collision bytes -> not ready")
+  Assert.isTrue(not MapAssetCache.isReady(c, 61), "wrong collision bytes -> not ready")
 end
 
 function T.not_ready_when_model_descriptor_references_missing_asset()
   local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
   local dir = MapAssetCache.mapDir(61)
   local modelKey = "indoor:1:abc"
   local modelPath = MapAssetCache.modelPath(modelKey)
@@ -152,13 +130,11 @@ function T.not_ready_when_model_descriptor_references_missing_asset()
       meshPath
     )
   )
-  c:write(dir .. "/complete", marker)
-  Assert.isTrue(not MapAssetCache.isReady(c, 61, marker), "missing model-internal geometry -> not ready")
+  Assert.isTrue(not MapAssetCache.isReady(c, 61), "missing model-internal geometry -> not ready")
 end
 
 function T.not_ready_when_model_descriptor_has_the_wrong_kind()
   local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
   local dir = MapAssetCache.mapDir(61)
   local modelKey = "indoor:1:abc"
   local modelPath = MapAssetCache.modelPath(modelKey)
@@ -170,17 +146,14 @@ function T.not_ready_when_model_descriptor_has_the_wrong_kind()
       modelKey
     )
   )
-  c:write(dir .. "/dependencies.lua", "return {}\n")
   c:write(dir .. "/collision.g4collision", CollisionFixture.asset(32, 32))
   -- A descriptor without the explicit schema/kind must not read as ready.
   c:write(modelPath, "return { batches = {}, materials = {} }\n")
-  c:write(dir .. "/complete", marker)
-  Assert.isTrue(not MapAssetCache.isReady(c, 61, marker), "schema-less descriptor -> not ready")
+  Assert.isTrue(not MapAssetCache.isReady(c, 61), "schema-less descriptor -> not ready")
 end
 
 function T.not_ready_when_a_variant_texture_is_missing()
   local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
   local dir = MapAssetCache.mapDir(61)
   local modelKey = "indoor:1:abc"
   local modelPath = MapAssetCache.modelPath(modelKey)
@@ -195,7 +168,6 @@ function T.not_ready_when_a_variant_texture_is_missing()
       modelKey
     )
   )
-  c:write(dir .. "/dependencies.lua", "return {}\n")
   c:write(dir .. "/collision.g4collision", CollisionFixture.asset(32, 32))
   c:write(MapAssetCache.terrainPath(61), "return { schema = 'g4-terrain-surfaces-v1' }\n")
   c:write(
@@ -209,10 +181,9 @@ function T.not_ready_when_a_variant_texture_is_missing()
     )
   )
   c:write(baseTexture, "png")
-  c:write(dir .. "/complete", marker)
-  Assert.isTrue(not MapAssetCache.isReady(c, 61, marker), "missing variant texture -> not ready")
+  Assert.isTrue(not MapAssetCache.isReady(c, 61), "missing variant texture -> not ready")
   c:write(variantTexture, "png")
-  Assert.isTrue(MapAssetCache.isReady(c, 61, marker), "with the variant present the map is ready")
+  Assert.isTrue(MapAssetCache.isReady(c, 61), "with the variant present the map is ready")
 end
 
 local function contains(list, value)
@@ -574,16 +545,14 @@ end
 -- Write a full ready map for `scene`, with exactly the given extra image
 -- paths present (written explicitly, never derived from the traversal under
 -- test).
-local function writeSceneArtifacts(c, scene, marker, imagePaths)
+local function writeSceneArtifacts(c, scene, imagePaths)
   local dir = MapAssetCache.mapDir(scene.mapId)
   c:writeLua(dir .. "/scene.lua", scene)
-  c:write(dir .. "/dependencies.lua", "return {}\n")
   c:write(MapAssetCache.terrainPath(scene.mapId), "return { schema = 'g4-terrain-surfaces-v1' }\n")
   c:write(MapAssetCache.collisionPath(scene.mapId), CollisionFixture.asset(32, 32))
   for _, path in ipairs(imagePaths or {}) do
     c:write(path, "png")
   end
-  c:write(dir .. "/complete", marker)
 end
 
 -- Mutator helpers for the malformed material/swap batteries below.
@@ -656,11 +625,10 @@ end
 
 function T.a_valid_false_clip_is_accepted()
   local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
   local s = baseScene()
   s.terrain = { file = MapAssetCache.terrainPath(61) }
-  writeSceneArtifacts(c, s, marker)
-  Assert.isTrue(MapAssetCache.isReady(c, 61, marker), "textureSrt = false is a valid scene")
+  writeSceneArtifacts(c, s)
+  Assert.isTrue(MapAssetCache.isReady(c, 61), "textureSrt = false is a valid scene")
 end
 
 -- A full valid scene: a clip, a central swap, and a neighbor cell sharing
@@ -668,7 +636,6 @@ end
 -- cells compile the same animation against their own texture packs).
 function T.valid_clip_and_texture_swap_shapes_are_accepted()
   local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
   local s = baseScene()
   s.terrain = { file = MapAssetCache.terrainPath(61) }
   s.terrainAnimations = { textureSrt = srtClip() }
@@ -692,8 +659,8 @@ function T.valid_clip_and_texture_swap_shapes_are_accepted()
       },
     },
   }
-  writeSceneArtifacts(c, s, marker, { BASE_TEX, ALT1_TEX })
-  Assert.isTrue(MapAssetCache.isReady(c, 61, marker), "a valid clip and textureSwap records are accepted")
+  writeSceneArtifacts(c, s, { BASE_TEX, ALT1_TEX })
+  Assert.isTrue(MapAssetCache.isReady(c, 61), "a valid clip and textureSwap records are accepted")
 end
 
 function T.referenced_paths_includes_every_swap_step_texture()
@@ -734,7 +701,6 @@ end
 
 function T.a_missing_swap_step_image_makes_is_ready_false()
   local c = cache()
-  local marker = MapAssetCache.marker("romsha", 61, "dep")
   local s = baseScene()
   s.terrain = { file = MapAssetCache.terrainPath(61) }
   s.materials = {
@@ -743,10 +709,10 @@ function T.a_missing_swap_step_image_makes_is_ready_false()
       { texture = ALT1_TEX, durationTicks = 18 },
     }),
   }
-  writeSceneArtifacts(c, s, marker, { BASE_TEX })
-  Assert.isFalse(MapAssetCache.isReady(c, 61, marker), "the missing step image keeps the map not ready")
+  writeSceneArtifacts(c, s, { BASE_TEX })
+  Assert.isFalse(MapAssetCache.isReady(c, 61), "the missing step image keeps the map not ready")
   c:write(ALT1_TEX, "png")
-  Assert.isTrue(MapAssetCache.isReady(c, 61, marker), "with the step image present the map is ready")
+  Assert.isTrue(MapAssetCache.isReady(c, 61), "with the step image present the map is ready")
 end
 
 -- One malformed-clip case through the MAP_CACHE_SCENE_INVALID boundary: the

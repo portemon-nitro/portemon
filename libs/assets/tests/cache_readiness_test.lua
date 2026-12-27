@@ -332,9 +332,7 @@ end
 local function writeMapScene(c, mapId, scene)
   c:writeLua(MapAssetCache.mapDir(mapId) .. "/scene.lua", scene or mapScene(mapId))
   c:writeLua(MapAssetCache.terrainPath(mapId), { schema = "g4-terrain-surfaces-v1" })
-  c:write(MapAssetCache.mapDir(mapId) .. "/dependencies.lua", "return {}\n")
   c:write(MapAssetCache.collisionPath(mapId), CollisionFixture.asset(32, 32))
-  c:write(MapAssetCache.mapDir(mapId) .. "/complete", "m")
 end
 
 -- The generated render-environment record every current field record
@@ -409,8 +407,6 @@ local function writeFieldRecord(c, mapId, events, audioPolicy, schema)
     soundplates = audioPolicy.soundplates,
     initScripts = {},
   })
-  c:writeLua(FieldMapDataCache.dependenciesPath(mapId), { cacheFormat = FieldMapDataCache.FORMAT })
-  c:write(FieldMapDataCache.markerPath(mapId), "m")
 end
 
 local function writeCurrentFieldRecord(c, mapId, transitionEnvironment)
@@ -812,7 +808,7 @@ function T.map_scene_with_wrong_schema_is_not_ready()
   local scene = mapScene(61)
   scene.schema = "g4-map-scene-v2"
   writeMapScene(c, 61, scene)
-  Assert.isFalse(MapAssetCache.isReady(c, 61, "m"), "scene identity must carry the expected schema")
+  Assert.isFalse(MapAssetCache.isReady(c, 61), "scene identity must carry the expected schema")
 end
 
 function T.map_batch_without_geometry_is_not_ready()
@@ -820,7 +816,7 @@ function T.map_batch_without_geometry_is_not_ready()
   local scene = mapScene(61)
   scene.mapBatches = { { material = 0 } }
   writeMapScene(c, 61, scene)
-  Assert.isFalse(MapAssetCache.isReady(c, 61, "m"), "every batch must reference a geometry path")
+  Assert.isFalse(MapAssetCache.isReady(c, 61), "every batch must reference a geometry path")
 end
 
 function T.map_neighbor_cell_without_batches_is_not_ready()
@@ -828,13 +824,13 @@ function T.map_neighbor_cell_without_batches_is_not_ready()
   local scene = mapScene(61)
   scene.neighbors = { { offsetTilesX = 0, offsetTilesY = 0, offsetTilesZ = 32, materials = {} } }
   writeMapScene(c, 61, scene)
-  Assert.isFalse(MapAssetCache.isReady(c, 61, "m"), "neighbor cells must carry batches and materials arrays")
+  Assert.isFalse(MapAssetCache.isReady(c, 61), "neighbor cells must carry batches and materials arrays")
 end
 
 function T.map_valid_artifact_is_ready()
   local c = cache()
   writeMapScene(c, 61)
-  Assert.isTrue(MapAssetCache.isReady(c, 61, "m"))
+  Assert.isTrue(MapAssetCache.isReady(c, 61))
 end
 
 -- Field-map record collections
@@ -843,20 +839,20 @@ function T.current_field_data_requires_a_valid_transition_environment()
   for _, environment in ipairs({ "cave", "outdoors", "building" }) do
     local c = cache()
     writeCurrentFieldRecord(c, 60, environment)
-    Assert.isTrue(FieldMapDataCache.isReady(c, 60, "m"), environment)
+    Assert.isTrue(FieldMapDataCache.isReady(c, 60), environment)
   end
 
   for _, case in ipairs({ { value = nil }, { value = "unknown" } }) do
     local c = cache()
     writeCurrentFieldRecord(c, 60, case.value)
-    Assert.isFalse(FieldMapDataCache.isReady(c, 60, "m"), "invalid transition environment")
+    Assert.isFalse(FieldMapDataCache.isReady(c, 60), "invalid transition environment")
   end
 end
 
 function T.field_data_with_partial_events_is_not_ready()
   local c = cache()
   writeFieldRecord(c, 60, { background = {}, objects = {} })
-  Assert.isFalse(FieldMapDataCache.isReady(c, 60, "m"), "all four event collections are required")
+  Assert.isFalse(FieldMapDataCache.isReady(c, 60), "all four event collections are required")
 end
 
 function T.field_data_rejects_objects_without_semantic_movement_types()
@@ -870,14 +866,14 @@ function T.field_data_rejects_objects_without_semantic_movement_types()
   for _, object in ipairs(cases) do
     local c = cache()
     writeFieldObjectRecord(c, object)
-    Assert.isFalse(FieldMapDataCache.isReady(c, 60, "m"), "object movement type must be a known semantic string")
+    Assert.isFalse(FieldMapDataCache.isReady(c, 60), "object movement type must be a known semantic string")
   end
 end
 
 function T.field_data_valid_artifact_is_ready()
   local c = cache()
   writeFieldRecord(c, 60, { background = {}, objects = {}, warps = {}, coordinates = {} })
-  Assert.isTrue(FieldMapDataCache.isReady(c, 60, "m"))
+  Assert.isTrue(FieldMapDataCache.isReady(c, 60))
 end
 
 function T.field_data_rejects_malformed_init_descriptor_union()
@@ -886,7 +882,7 @@ function T.field_data_rejects_malformed_init_descriptor_union()
   local field = assert(c:loadLua(FieldMapDataCache.fieldPath(60)))
   field.initScripts = { { type = "on_resume", scriptId = "vanilla.hgss.scr_seq.0001.script_000", extra = true } }
   c:writeLua(FieldMapDataCache.fieldPath(60), field)
-  Assert.isFalse(FieldMapDataCache.isReady(c, 60, "m"))
+  Assert.isFalse(FieldMapDataCache.isReady(c, 60))
 end
 
 function T.script_selection_with_wrong_marker_is_not_ready()

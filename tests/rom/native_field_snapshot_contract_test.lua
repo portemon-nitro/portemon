@@ -7,7 +7,6 @@ local AnimationFixture = require("tests.support.AnimationFixture")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local NativeAssetContract = require("libs.assets.src.NativeAssetContract")
 local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
-local Hashing = require("romdump.src.build.Hashing")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 local MapRomFixture = require("tests.support.MapRomFixture")
@@ -164,8 +163,6 @@ local function profile(runtime, sha1, map, includeScripts)
     cell = cellOutput("/cell.lua"),
     collision = cellOutput("/collision.g4collision"),
     terrain = cellOutput("/terrain.lua"),
-    dependencies = cellOutput("/dependencies.lua"),
-    marker = cellOutput("/complete"),
     modelBank = { kind = "key", directory = "assets/generated/maps/models/", suffix = ".g4gx" },
     textureBank = { kind = "key", directory = "assets/generated/maps/texture-banks/", suffix = ".g4tx" },
     model = { kind = "key", directory = "data/generated/models/", suffix = ".lua" },
@@ -832,8 +829,7 @@ local function run_restored_field_cell_map(matrix, areaTypeRaw, dynamicTextureTy
     end
   end
   Assert.equal(#scene.neighbors, expectedNeighborCount, "map scene carries the selected neighbor projections")
-  Assert.isTrue(MapAssetCache.isReady(MapAssetCacheFs, MapRomFixture.MAP_ID,
-    assert(MapAssetCacheFs:read(MapAssetCache.mapDir(MapRomFixture.MAP_ID) .. "/complete"))),
+  Assert.isTrue(MapAssetCache.isReady(MapAssetCacheFs, MapRomFixture.MAP_ID),
     "the full MapAssetCache reader accepts the published scene and its reference closure")
   Assert.isTrue(#scene.lighting.records > 0, "map scene carries parsed field-light records")
   Assert.equal(#scene.edgeColors, 8, "map scene carries the selected edge-color table")
@@ -1179,32 +1175,6 @@ function T.field_cell_compiles_from_native_source_plan_and_index_results()
   Assert.isTrue(FieldCellCache.validateCell(cache, storedCell, descriptor),
     "current physical-cell reader validates native projection")
   Assert.isTrue(#storedCell.batches > 0, "native physical cell retains generated geometry")
-  local identity = session:status().identity
-  local expectedDependencyHash = Hashing.hashLua({
-    producerFingerprint = identity.producerId,
-    cacheFormat = FieldCellCache.FORMAT,
-    indexSchema = FieldCellCache.INDEX_SCHEMA,
-    cellSchema = FieldCellCache.CELL_SCHEMA,
-    descriptor = {
-      matrixMemberId = descriptor.matrixMemberId,
-      index = descriptor.index,
-      x = descriptor.x,
-      z = descriptor.z,
-      mapHeaderId = descriptor.mapHeaderId,
-      altitude = descriptor.altitude,
-      landDataMemberId = descriptor.landDataMemberId,
-      areaDataMemberId = descriptor.areaDataMemberId,
-    },
-  })
-  local dependencies = assert(cache:loadLua(FieldCellCache.dependenciesPath(
-    descriptor.matrixMemberId, descriptor.index)), "FieldCellCache reads cell dependency record")
-  Assert.equal(dependencies.dependencyHash, expectedDependencyHash,
-    "native dependency hash matches the selected generation and descriptor")
-  Assert.equal(dependencies.marker,
-    FieldCellCache.cellMarker(sha1, descriptor.matrixMemberId, descriptor.index, expectedDependencyHash),
-    "native cell marker matches the current Lua recipe")
-  Assert.equal(cache:read(FieldCellCache.cellMarkerPath(descriptor.matrixMemberId, descriptor.index)),
-    dependencies.marker, "native completion marker is committed with the cell")
   producer:shutdown()
 end
 

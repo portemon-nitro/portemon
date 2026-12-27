@@ -138,21 +138,6 @@ local function presentationCell()
     },
     terrainAnimations = { textureSrt = false },
     calibration = { modelExtentTilesX = 32, modelExtentTilesZ = 32, posScale = 1 },
-    dependencies = {
-      marker = "marker",
-      matrixMemberId = 4,
-      index = 1,
-      descriptor = {
-        matrixMemberId = 4,
-        index = 1,
-        x = 0,
-        z = 0,
-        mapHeaderId = 60,
-        altitude = 0,
-        landDataMemberId = 7,
-        areaDataMemberId = 2,
-      },
-    },
   }
 end
 
@@ -189,12 +174,6 @@ local function presentationCache(present)
   }
   return {
     read = function(_, path)
-      if path == FieldCellCache.markerPath() then
-        return "marker"
-      end
-      if path == FieldCellCache.cellMarkerPath(4, 1) then
-        return "marker"
-      end
       if path == cell.collision.file then
         return collisionBytes()
       end
@@ -206,9 +185,6 @@ local function presentationCache(present)
       end
       if path == cell.file then
         return cell
-      end
-      if path == FieldCellCache.dependenciesPath(4, 1) then
-        return cell.dependencies
       end
       if path == paths.model and present.model then
         return completeModel()
@@ -254,9 +230,6 @@ function T.rejects_duplicate_coordinates()
   duplicate.index = 2
   value.matrices[1].cells[2] = duplicate
   local fs = {
-    read = function()
-      return "marker"
-    end,
     loadLua = function(_, path)
       if path == FieldCellCache.indexPath() then
         return value
@@ -264,7 +237,7 @@ function T.rejects_duplicate_coordinates()
       return nil
     end,
   }
-  Assert.isFalse(FieldCellCache.isReady(fs, "marker"))
+  Assert.isFalse(FieldCellCache.isReady(fs))
 end
 
 function T.rejects_malformed_collision_bytes_without_raising()
@@ -286,10 +259,7 @@ function T.rejects_malformed_collision_bytes_without_raising()
     buildingInstances = {},
   }
   local fs = {
-    read = function(_, path)
-      if path == FieldCellCache.markerPath() then
-        return "marker"
-      end
+    read = function()
       return "not-a-g4collision"
     end,
     loadLua = function(_, path)
@@ -305,7 +275,7 @@ function T.rejects_malformed_collision_bytes_without_raising()
       return path == cell.collision.file or path == cell.terrain.file
     end,
   }
-  local ok, ready = pcall(FieldCellCache.isReady, fs, "marker")
+  local ok, ready = pcall(FieldCellCache.isReady, fs)
   Assert.isTrue(ok, "malformed collision data must be an invalid cache, not an exception")
   Assert.isFalse(ready)
 end
@@ -318,7 +288,7 @@ function T.rejects_missing_presentation_references()
   }
   for _, case in ipairs(cases) do
     Assert.isFalse(
-      FieldCellCache.isReady(presentationCache(case.present), "marker"),
+      FieldCellCache.isReady(presentationCache(case.present)),
       "missing " .. case.name .. " must invalidate the field-cell class"
     )
   end
@@ -331,18 +301,18 @@ function T.rejects_cells_carrying_the_previous_payload_schema()
   local cell = assert(cache:loadLua(FieldCellCache.cellPath(4, 1)))
   Assert.equal(cell.schema, FieldCellCache.CELL_SCHEMA, "the published cell carries the current payload schema")
   cell.schema = "g4-field-cell-v3"
-  Assert.isFalse(FieldCellCache.isReady(cache, "marker"), "a previous-schema cell must rebuild")
+  Assert.isFalse(FieldCellCache.isReady(cache), "a previous-schema cell must rebuild")
 end
 
 function T.accepts_finite_half_tile_origin_and_rejects_non_finite_origin()
   local finite = presentationCache({ geometry = true, texture = true, model = true })
   local cell = assert(finite:loadLua(FieldCellCache.cellPath(4, 1)))
   cell.origin.y = 0.5
-  Assert.isTrue(FieldCellCache.isReady(finite, "marker"), "half-tile origin is valid")
+  Assert.isTrue(FieldCellCache.isReady(finite), "half-tile origin is valid")
 
   for _, value in ipairs({ 0 / 0, math.huge, -math.huge }) do
     cell.origin.y = value
-    Assert.isFalse(FieldCellCache.isReady(finite, "marker"), "non-finite origin is invalid")
+    Assert.isFalse(FieldCellCache.isReady(finite), "non-finite origin is invalid")
   end
 end
 
@@ -350,9 +320,6 @@ function T.rejects_out_of_range_cell_coordinates()
   local value = index()
   value.matrices[1].cells[1].x = value.matrices[1].width
   local fs = {
-    read = function()
-      return "marker"
-    end,
     loadLua = function(_, path)
       if path == FieldCellCache.indexPath() then
         return value
@@ -360,14 +327,14 @@ function T.rejects_out_of_range_cell_coordinates()
       return nil
     end,
   }
-  Assert.isFalse(FieldCellCache.isReady(fs, "marker"))
+  Assert.isFalse(FieldCellCache.isReady(fs))
 end
 
 function T.rejects_a_cell_that_does_not_match_its_index_descriptor()
   local cache = presentationCache({ geometry = true, texture = true, model = true })
   local cell = assert(cache:loadLua(FieldCellCache.cellPath(4, 1)))
   cell.mapHeaderId = 61
-  Assert.isFalse(FieldCellCache.isReady(cache, "marker"))
+  Assert.isFalse(FieldCellCache.isReady(cache))
 end
 
 function T.rejects_a_non_table_expected_descriptor()
@@ -380,7 +347,7 @@ function T.rejects_loaded_cell_record_as_readiness_descriptor()
   local cache = presentationCache({ geometry = true, texture = true, model = true })
   local value = assert(cache:loadLua(FieldCellCache.indexPath()))
   local descriptor = assert(FieldCellCache.find(value, 4, 0, 0))
-  Assert.isTrue(FieldCellCache.isCellReady(cache, descriptor, "marker"))
+  Assert.isTrue(FieldCellCache.isCellReady(cache, descriptor))
 
   local cell = assert(cache:loadLua(FieldCellCache.cellPath(4, 1)))
   local loadedCellShape = {}
@@ -390,7 +357,7 @@ function T.rejects_loaded_cell_record_as_readiness_descriptor()
     end
   end
   Assert.isFalse(
-    FieldCellCache.isCellReady(cache, loadedCellShape, "marker"),
+    FieldCellCache.isCellReady(cache, loadedCellShape),
     "a loaded cell record without its canonical file is not a readiness descriptor"
   )
 end
@@ -416,77 +383,7 @@ function T.validates_static_and_dynamic_building_references()
   end
   local cell = assert(cache:loadLua(FieldCellCache.cellPath(4, 1)))
   cell.buildingInstances[1].modelKey = "outdoor:22:dynamic"
-  Assert.isTrue(FieldCellCache.isReady(cache, "marker"), "dynamic model reference is valid")
-end
-
-function T.exposes_independent_cell_markers_without_weakening_corpus_readiness()
-  Assert.equal(
-    FieldCellCache.cellMarkerPath(4, 1),
-    "data/generated/field/cells/4/1/complete",
-    "each cell owns its completion marker"
-  )
-  Assert.equal(
-    FieldCellCache.dependenciesPath(4, 1),
-    "data/generated/field/cells/4/1/dependencies.lua",
-    "each cell owns its dependency record"
-  )
-  local cache = presentationCache({ geometry = true, texture = true, model = true })
-  local cell = assert(cache:loadLua(FieldCellCache.cellPath(4, 1)))
-  local descriptor = {
-    matrixMemberId = 4,
-    index = 1,
-    x = 0,
-    z = 0,
-    mapHeaderId = 60,
-    altitude = 0,
-    landDataMemberId = 7,
-    areaDataMemberId = 2,
-    file = FieldCellCache.cellPath(4, 1),
-  }
-  cell.dependencies = {
-    marker = "cell-marker",
-    descriptor = {
-      matrixMemberId = 4,
-      index = 1,
-      x = 0,
-      z = 0,
-      mapHeaderId = 60,
-      altitude = 0,
-      landDataMemberId = 7,
-      areaDataMemberId = 2,
-    },
-  }
-  cell.dependencies.matrixMemberId = 4
-  cell.dependencies.index = 1
-  cache.read = function(_, path)
-    if path == FieldCellCache.markerPath() then
-      return "corpus-marker"
-    end
-    if path == FieldCellCache.cellMarkerPath(4, 1) then
-      return "cell-marker"
-    end
-    return collisionBytes()
-  end
-  cache.loadLua = function(_, path)
-    if path == FieldCellCache.cellPath(4, 1) then
-      return cell
-    end
-    if path == FieldCellCache.dependenciesPath(4, 1) then
-      return cell.dependencies
-    end
-    if path == FieldCellCache.indexPath() then
-      return index()
-    end
-    if path == cell.terrain.file then
-      return { schema = MapAssetCache.TERRAIN_SCHEMA }
-    end
-    if path == MapAssetCache.modelPath("outdoor:21:complete") then
-      return completeModel()
-    end
-    return nil
-  end
-  Assert.isTrue(FieldCellCache.isCellReady(cache, descriptor, "cell-marker"))
-  Assert.isFalse(FieldCellCache.isReady(cache, "cell-marker"), "a cell marker cannot attest the corpus")
+  Assert.isTrue(FieldCellCache.isReady(cache), "dynamic model reference is valid")
 end
 
 -- A published index is trusted at runtime: loading reads the exact
@@ -501,9 +398,6 @@ function T.trusted_load_returns_the_published_index_without_revalidating_cells()
   duplicate.index = 2
   value.matrices[1].cells[2] = duplicate
   local fs = {
-    read = function()
-      return "marker"
-    end,
     loadLua = function(_, path)
       if path == FieldCellCache.indexPath() then
         return value
@@ -511,7 +405,7 @@ function T.trusted_load_returns_the_published_index_without_revalidating_cells()
       return nil
     end,
   }
-  Assert.isFalse(FieldCellCache.isReady(fs, "marker"), "the readiness gate still rejects the corrupted index")
+  Assert.isFalse(FieldCellCache.isReady(fs), "the readiness gate still rejects the corrupted index")
   local loaded = FieldCellCache.loadIndex(fs)
   Assert.isTrue(loaded == value, "the trusted runtime read returns the published index record")
   Assert.equal(loaded.schema, FieldCellCache.INDEX_SCHEMA, "the published index carries the current schema")

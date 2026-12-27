@@ -392,32 +392,6 @@ static Result<std::monostate> decode_map_catalog_records(const InputValue& param
     return Result<std::monostate>::success();
 }
 
-static Result<std::monostate> decode_map_archives(const InputValue& parameters,
-                                                  MapDataOperation& operation) {
-    constexpr std::array<std::string_view, 7> map_data_aliases{
-        "zone_events", "field_script_headers", "map_matrices",       "land_data",
-        "area_data",   "rock_smash_items",     "headbutt_encounters"};
-    std::vector<const InputValue*> archive_records;
-    if (!input_array(field(parameters.as_table(), "archives"), archive_records) ||
-        archive_records.size() != map_data_aliases.size())
-        return Result<std::monostate>::failure(invalid("map-data archive identities are invalid"));
-    for (std::size_t index = 0; index < map_data_aliases.size(); ++index) {
-        const InputValue* value = archive_records[index];
-        if (!exact_fields(*value, {"symbol", "alias", "narcId"}))
-            return Result<std::monostate>::failure(
-                invalid("map-data archive identity has invalid fields"));
-        const auto& entry = value->as_table();
-        MapDataArchiveIdentity identity{};
-        if (!input_string(field(entry, "symbol"), identity.symbol) ||
-            !input_string(field(entry, "alias"), identity.alias) ||
-            identity.alias != map_data_aliases[index] ||
-            !input_u32(field(entry, "narcId"), identity.narc_id))
-            return Result<std::monostate>::failure(invalid("map-data archive identity is invalid"));
-        operation.archives[index] = std::move(identity);
-    }
-    return Result<std::monostate>::success();
-}
-
 static Result<std::monostate> decode_map_trainer_ranges(const InputValue& parameters,
                                                         MapDataOperation& operation) {
     std::vector<const InputValue*> trainer_ranges;
@@ -1090,25 +1064,13 @@ Result<Operation> decode_map_data(const InputValue& sources, const InputValue& p
     constexpr std::array<std::string_view, 7> map_data_sources{
         "zoneEvents", "scriptHeaders", "mapMatrices", "landData",
         "areaData",   "rockSmash",     "headbutt"};
-    constexpr std::array<std::string_view, 16> map_data_parameters{"mapCatalog",
-                                                                   "archives",
-                                                                   "trainerRanges",
-                                                                   "trainerSightTypes",
-                                                                   "transitionEnvironments",
-                                                                   "battleBackgrounds",
-                                                                   "fieldMovePolicy",
-                                                                   "obstacleKinds",
-                                                                   "apricorn",
-                                                                   "movementTypes",
-                                                                   "stdScripts",
-                                                                   "monSpeciesKeys",
-                                                                   "audio",
-                                                                   "rockSmashTables",
-                                                                   "headbuttSlotWeights",
-                                                                   "fogPresets"};
+    constexpr std::array<std::string_view, 15> map_data_parameters{
+        "mapCatalog",        "trainerRanges",       "trainerSightTypes", "transitionEnvironments",
+        "battleBackgrounds", "fieldMovePolicy",     "obstacleKinds",     "apricorn",
+        "movementTypes",     "stdScripts",          "monSpeciesKeys",    "audio",
+        "rockSmashTables",   "headbuttSlotWeights", "fogPresets"};
     if (!exact_fields(sources, map_data_sources) ||
-        !exact_fields(parameters, map_data_parameters) ||
-        !exact_fields(outputs, {"field", "dependencies", "marker"}))
+        !exact_fields(parameters, map_data_parameters) || !exact_fields(outputs, {"field"}))
         return Result<Operation>::failure(invalid("map-data profile bindings are invalid"));
     MapDataOperation operation{};
     for (std::size_t index = 0; index < map_data_sources.size(); ++index) {
@@ -1121,9 +1083,6 @@ Result<Operation> decode_map_data(const InputValue& sources, const InputValue& p
 
     if (!decode_fog_presets(field(parameters.as_table(), "fogPresets"), operation.fog_presets))
         return Result<Operation>::failure(invalid("map-data fog presets are invalid"));
-    if (auto step = decode_map_archives(parameters, operation); !step)
-        return Result<Operation>::failure(step.error());
-
     if (auto step = decode_map_trainer_ranges(parameters, operation); !step)
         return Result<Operation>::failure(step.error());
 
@@ -1163,10 +1122,7 @@ Result<Operation> decode_map_data(const InputValue& sources, const InputValue& p
     if (auto step = decode_map_slot_weights(parameters, operation); !step)
         return Result<Operation>::failure(step.error());
 
-    if (!read_map_data_id_output(outputs, "field", "/field.lua", operation.field) ||
-        !read_map_data_id_output(outputs, "dependencies", "/dependencies.lua",
-                                 operation.dependencies) ||
-        !read_map_data_id_output(outputs, "marker", "/complete", operation.marker))
+    if (!read_map_data_id_output(outputs, "field", "/field.lua", operation.field))
         return Result<Operation>::failure(invalid("map-data output bindings are invalid"));
     return Result<Operation>::success(Operation{std::move(operation)});
 }
@@ -1188,8 +1144,8 @@ Result<Operation> decode_field_cell(const InputValue& sources, const InputValue&
         !optional_fields(parameters,
                          {"mapCatalog", "starterLab", "terminalModels", "extraClipBindings"},
                          {"mapCatalog"}) ||
-        !exact_fields(outputs, {"cell", "collision", "terrain", "dependencies", "marker",
-                                "modelBank", "textureBank", "model"}))
+        !exact_fields(outputs,
+                      {"cell", "collision", "terrain", "modelBank", "textureBank", "model"}))
         return Result<Operation>::failure(invalid("field-cell profile bindings are invalid"));
     FieldCellOperation operation{};
     for (std::size_t index = 0; index < source_names.size(); ++index) {
@@ -1214,10 +1170,6 @@ Result<Operation> decode_field_cell(const InputValue& sources, const InputValue&
         !read_field_cell_output(outputs, "collision", "/collision.g4collision", operation.collision,
                                 cell_output_directory) ||
         !read_field_cell_output(outputs, "terrain", "/terrain.lua", operation.terrain,
-                                cell_output_directory) ||
-        !read_field_cell_output(outputs, "dependencies", "/dependencies.lua",
-                                operation.dependencies, cell_output_directory) ||
-        !read_field_cell_output(outputs, "marker", "/complete", operation.marker,
                                 cell_output_directory))
         return Result<Operation>::failure(invalid("field-cell file outputs are invalid"));
     if (!read_field_cell_key(outputs, "modelBank", operation.model_directory,
@@ -1628,7 +1580,6 @@ struct BuiltBuildingModel final {
     std::string key;
     std::string descriptor_path;
     std::vector<std::byte> descriptor_bytes;
-    std::string source_sha1;
     std::map<std::string, std::vector<std::byte>> model_banks;
     std::map<std::string, std::string> texture_banks;
 };
@@ -1706,12 +1657,10 @@ Result<BuiltBuildingModel> compile_static_building_model(
         return Result<BuiltBuildingModel>::success(BuiltBuildingModel{
             member_id, compiled.value().identity_key, dynamic_path,
             std::vector<std::byte>(encoded_span.begin(), encoded_span.end()),
-            compiled.value().model_sha1, std::move(compiled.value().geometry_banks),
-            std::move(compiled.value().texture_banks)});
+            std::move(compiled.value().geometry_banks), std::move(compiled.value().texture_banks)});
     }
     const bool outdoor = source_cell.area.area_type_raw == 1;
     auto projection = Result<model::StaticModelProjection>::success(std::move(*static_projection));
-    const std::string source_sha1 = compiled.value().model_sha1;
     std::vector<LiteralValue> batches;
     batches.reserve(projection.value().batches.size());
     for (const FieldCellBatch& batch : projection.value().batches)
@@ -1750,8 +1699,7 @@ Result<BuiltBuildingModel> compile_static_building_model(
     }() + operation.model_descriptor_suffix;
     return Result<BuiltBuildingModel>::success(BuiltBuildingModel{
         member_id, key, path, std::vector<std::byte>(encoded_span.begin(), encoded_span.end()),
-        source_sha1, std::move(projection.value().model_banks),
-        std::move(projection.value().texture_banks)});
+        std::move(projection.value().model_banks), std::move(projection.value().texture_banks)});
 }
 
 LiteralValue literal_field_cell_batch(const FieldCellBatch& batch) {
@@ -1996,23 +1944,6 @@ LiteralValue building_instance_literal(const FieldCellBuildingInstance& building
     return literal_record(std::move(fields));
 }
 
-LiteralValue cell_identity_literal(const SourceCellDescriptor& descriptor,
-                                   std::string_view producer_fingerprint) {
-    return literal_record(
-        {{"producerFingerprint", literal_string(std::string(producer_fingerprint))},
-         {"cacheFormat", literal_string("field-cell-cache-v4")},
-         {"indexSchema", literal_string("g4-field-cell-index-v3")},
-         {"cellSchema", literal_string("g4-field-cell-v5")},
-         {"descriptor",
-          literal_record({{"matrixMemberId", literal_number(descriptor.selector.matrix_member_id)},
-                          {"index", literal_number(descriptor.selector.index)},
-                          {"x", literal_number(descriptor.x)},
-                          {"z", literal_number(descriptor.z)},
-                          {"mapHeaderId", literal_number(descriptor.map_header_id)},
-                          {"altitude", literal_number(descriptor.altitude)},
-                          {"landDataMemberId", literal_number(descriptor.land_data_member_id)},
-                          {"areaDataMemberId", literal_number(descriptor.area_data_member_id)}})}});
-}
 Result<FieldCellSource>
 read_field_cell_source(const FieldCellOperation& operation, const rom::SourceOwner& source,
                        const SourceCellSelector& selector,
@@ -2130,8 +2061,7 @@ Result<PreparedArtifact> execute_map_data(const MapDataOperation& map_data_opera
     if (selected_map == nullptr)
         return Result<PreparedArtifact>::failure(invalid("map-data selector is required"));
     return field_data::compile_map_data(map_data_operation, context.job, std::move(context.depends),
-                                        context.source_owner, context.accounting, *selected_map,
-                                        context.producer_fingerprint, context.version_id);
+                                        context.source_owner, context.accounting, *selected_map);
 }
 
 struct TextureSwapRecord final {
@@ -2412,8 +2342,7 @@ static Result<std::monostate> assemble_field_cell_files(
     const FieldCellOperation& field_cell_operation, const FieldCellSource& source_cell,
     model::StaticModelProjection& central_model,
     std::map<std::uint32_t, BuiltBuildingModel>& building_models, FieldCellResult& cell,
-    std::map<std::string, std::vector<std::byte>>& generated_files,
-    std::vector<LiteralValue>& model_shas) {
+    std::map<std::string, std::vector<std::byte>>& generated_files) {
     const auto add_file = [&generated_files](std::string path, std::vector<std::byte> bytes) {
         const auto found = generated_files.find(path);
         if (found != generated_files.end())
@@ -2449,8 +2378,6 @@ static Result<std::monostate> assemble_field_cell_files(
                     is_terminal ? std::optional<std::string>("pc_terminal") : std::nullopt});
             }
         }
-        model_shas.push_back(literal_record({{"memberId", literal_number(member_id)},
-                                             {"sha1", literal_string(building.source_sha1)}}));
         if (!add_file(building.descriptor_path, std::move(building.descriptor_bytes)))
             return Result<std::monostate>::failure(
                 invalid("duplicate field-cell model descriptor path"));
@@ -2469,9 +2396,7 @@ static Result<std::monostate> assemble_field_cell_files(
 Result<PreparedArtifact> static finish_field_cell_artifact(
     OperationExecutionContext context, FieldCellResult cell, const FieldCellSource& source_cell,
     std::map<std::string, std::vector<std::byte>> generated_files, const std::string& cell_path,
-    const std::string& collision_path, const std::string& terrain_path,
-    const std::string& dependencies_path, const std::string& marker_path,
-    std::vector<LiteralValue> model_shas) {
+    const std::string& collision_path, const std::string& terrain_path) {
     const auto add_file = [&generated_files](std::string path, std::vector<std::byte> bytes) {
         const auto found = generated_files.find(path);
         if (found != generated_files.end())
@@ -2491,41 +2416,16 @@ Result<PreparedArtifact> static finish_field_cell_artifact(
     if (!encoded_terrain)
         return Result<PreparedArtifact>::failure(encoded_terrain.error());
 
-    const SourceCellDescriptor& descriptor = source_cell.descriptor;
-    LiteralValue dependency_identity =
-        cell_identity_literal(descriptor, context.producer_fingerprint);
-    auto encoded_dependency_identity = codec::encode_lua_data(dependency_identity);
-    if (!encoded_dependency_identity)
-        return Result<PreparedArtifact>::failure(encoded_dependency_identity.error());
-    const std::string dependency_hash = codec::sha1_hex(std::as_bytes(std::span(
-        encoded_dependency_identity.value().data(), encoded_dependency_identity.value().size())));
-    const std::string marker = "field-cell-cache-v4:" + context.source_owner->sha1() + ":" +
-                               std::to_string(descriptor.selector.matrix_member_id) + ":" +
-                               std::to_string(descriptor.selector.index) + ":" + dependency_hash;
     auto encoded_cell = codec::encode_lua_data(literal_field_cell_result(cell));
     if (!encoded_cell)
         return Result<PreparedArtifact>::failure(encoded_cell.error());
-    auto encoded_dependencies = codec::encode_lua_data(
-        literal_record({{"marker", literal_string(marker)},
-                        {"dependencyHash", literal_string(dependency_hash)},
-                        {"matrixMemberId", literal_number(descriptor.selector.matrix_member_id)},
-                        {"index", literal_number(descriptor.selector.index)},
-                        {"descriptor", std::move(dependency_identity)},
-                        {"mapHeaderId", literal_number(descriptor.map_header_id)},
-                        {"landDataMemberId", literal_number(descriptor.land_data_member_id)},
-                        {"areaDataMemberId", literal_number(descriptor.area_data_member_id)},
-                        {"buildingModelShas", literal_array(std::move(model_shas))}}));
-    if (!encoded_dependencies)
-        return Result<PreparedArtifact>::failure(encoded_dependencies.error());
     const auto as_bytes = [](std::string_view value) {
         const auto bytes = std::as_bytes(std::span(value));
         return std::vector<std::byte>(bytes.begin(), bytes.end());
     };
     if (!add_file(cell_path, as_bytes(encoded_cell.value())) ||
         !add_file(collision_path, std::move(collision_bytes).value()) ||
-        !add_file(terrain_path, as_bytes(encoded_terrain.value())) ||
-        !add_file(dependencies_path, as_bytes(encoded_dependencies.value())) ||
-        !add_file(marker_path, as_bytes(marker)))
+        !add_file(terrain_path, as_bytes(encoded_terrain.value())))
         return Result<PreparedArtifact>::failure(invalid("field-cell output paths collide"));
 
     std::vector<PreparedOutput> outputs;
@@ -2555,7 +2455,7 @@ Result<PreparedArtifact> static finish_field_cell_artifact(
 Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell_operation,
                                             OperationExecutionContext context) {
     const auto* selected_cell = std::get_if<SourceCellSelector>(&context.selector);
-    if (selected_cell == nullptr || context.producer_fingerprint.empty())
+    if (selected_cell == nullptr)
         return Result<PreparedArtifact>::failure(invalid("field-cell selector is required"));
     auto source_cell =
         read_field_cell_source(field_cell_operation, context.source_owner, *selected_cell,
@@ -2593,8 +2493,6 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
     const std::string cell_path = selected_cell_file(field_cell_operation.cell);
     const std::string collision_path = selected_cell_file(field_cell_operation.collision);
     const std::string terrain_path = selected_cell_file(field_cell_operation.terrain);
-    const std::string dependencies_path = selected_cell_file(field_cell_operation.dependencies);
-    const std::string marker_path = selected_cell_file(field_cell_operation.marker);
 
     FieldCellResult cell{
         "g4-field-cell-v5",
@@ -2621,26 +2519,20 @@ Result<PreparedArtifact> execute_field_cell(const FieldCellOperation& field_cell
                              central_model.value().position_scale},
         {}};
     std::map<std::string, std::vector<std::byte>> generated_files;
-    std::vector<LiteralValue> model_shas;
     if (auto step = assemble_field_cell_files(field_cell_operation, source_cell.value(),
                                               central_model.value(), building_models, cell,
-                                              generated_files, model_shas);
+                                              generated_files);
         !step)
         return Result<PreparedArtifact>::failure(step.error());
 
     return finish_field_cell_artifact(std::move(context), std::move(cell), source_cell.value(),
                                       std::move(generated_files), cell_path, collision_path,
-                                      terrain_path, dependencies_path, marker_path,
-                                      std::move(model_shas));
+                                      terrain_path);
 }
 struct MapAreaLighting final {
     map::AreaData area;
-    std::uint8_t light_profile = 0;
     LiteralValue light_records;
     std::optional<LiteralValue> second_dungeon_records;
-    std::string second_light_sha1;
-    std::string light_source_sha1;
-    std::string area_member_sha1;
 };
 Result<std::pair<
     const SourceInventory*,
@@ -2687,60 +2579,19 @@ static Result<MapAreaLighting> decode_map_area_lighting(const MapOperation& map_
     // Dungeon areas (raw light type 2) also carry the second dungeon
     // profile records for the lighthouse light switch.
     std::optional<LiteralValue> second_dungeon_records;
-    std::string second_light_sha1;
     if (area.value().light_type_raw == 2) {
         auto second_bytes = rom::read_file(
             context.source_owner, std::string(map::light_profile_path_for(4)), context.accounting);
         if (!second_bytes)
             return Result<MapAreaLighting>::failure(second_bytes.error());
-        second_light_sha1 = codec::sha1_hex(second_bytes.value()->bytes());
         auto second_records = map::parse_light_profile_text(second_bytes.value()->bytes());
         if (!second_records)
             return Result<MapAreaLighting>::failure(second_records.error());
         second_dungeon_records = std::move(second_records).value();
     }
-    return Result<MapAreaLighting>::success(
-        MapAreaLighting{std::move(area).value(), light_profile, std::move(light_records).value(),
-                        std::move(second_dungeon_records), second_light_sha1,
-                        codec::sha1_hex(light_bytes.value()->bytes()),
-                        codec::sha1_hex(area_member.value()->bytes())});
-}
-
-static LiteralValue map_catalog_record_value(const MapCatalogRecord& record) {
-    return literal_record(
-        {{"id", literal_number(record.id)},
-         {"symbol", literal_string(record.symbol)},
-         {"mapCode", literal_string(record.map_code)},
-         {"wildEncounterMemberId", literal_number(record.wild_encounter_member_id)},
-         {"areaDataMemberId", literal_number(record.area_data_member_id)},
-         {"moveModelBank", literal_number(record.move_model_bank)},
-         {"worldMapX", literal_number(record.world_map_x)},
-         {"worldMapY", literal_number(record.world_map_y)},
-         {"matrixMemberId", literal_number(record.matrix_member_id)},
-         {"scriptsMemberId", literal_number(record.scripts_member_id)},
-         {"scriptHeaderMemberId", literal_number(record.script_header_member_id)},
-         {"messageMemberId", literal_number(record.message_member_id)},
-         {"dayMusic", literal_string(record.day_music)},
-         {"nightMusic", literal_string(record.night_music)},
-         {"eventMemberId", literal_number(record.event_member_id)},
-         {"mapSection", literal_string(record.map_section)},
-         {"mapSectionNativeId",
-          literal_number(static_cast<std::uint32_t>(record.map_section_native_id))},
-         {"areaIcon", literal_number(record.area_icon)},
-         {"momCallIntroParam", literal_number(record.mom_call_intro_param)},
-         {"region", literal_string(record.region)},
-         {"weather", literal_number(record.weather)},
-         {"mapType", literal_string(record.map_type)},
-         {"cameraType", literal_number(record.camera_type)},
-         {"followMode", literal_string(record.follow_mode)},
-         {"battleBackground", literal_string(record.battle_background)},
-         {"bikeAllowed", literal_boolean(record.bike_allowed)},
-         {"runningAllowedUnused", literal_boolean(record.running_allowed_unused)},
-         {"escapeRopeAllowed", literal_boolean(record.escape_rope_allowed)},
-         {"flyAllowed", literal_boolean(record.fly_allowed)},
-         {"outgoingCalls", literal_boolean(record.outgoing_calls)},
-         {"incomingCalls", literal_boolean(record.incoming_calls)},
-         {"radioSignal", literal_boolean(record.radio_signal)}});
+    return Result<MapAreaLighting>::success(MapAreaLighting{std::move(area).value(),
+                                                            std::move(light_records).value(),
+                                                            std::move(second_dungeon_records)});
 }
 
 std::tuple<std::vector<LiteralValue>, std::vector<LiteralValue>,
@@ -2803,53 +2654,21 @@ std::vector<LiteralValue> static assemble_map_neighbor_values(
     return neighbor_values;
 }
 
-Result<std::vector<LiteralValue>> static assemble_map_cell_dependencies(
-    std::span<const map::SceneCell> cells, const OperationExecutionContext& context) {
-    std::vector<LiteralValue> cell_dependencies;
-    for (const auto& placement : cells) {
-        const SourceCellDescriptor& descriptor = placement.descriptor;
-        LiteralValue identity = cell_identity_literal(descriptor, context.producer_fingerprint);
-        auto identity_bytes = codec::encode_lua_data(identity);
-        if (!identity_bytes)
-            return Result<std::vector<LiteralValue>>::failure(identity_bytes.error());
-        const std::string cell_hash = codec::sha1_hex(
-            std::as_bytes(std::span(identity_bytes.value().data(), identity_bytes.value().size())));
-        const std::string cell_marker = "field-cell-cache-v4:" + context.source_owner->sha1() +
-                                        ":" + std::to_string(descriptor.selector.matrix_member_id) +
-                                        ":" + std::to_string(descriptor.selector.index) + ":" +
-                                        cell_hash;
-        cell_dependencies.push_back(literal_record(
-            {{"matrixMemberId", literal_number(descriptor.selector.matrix_member_id)},
-             {"index", literal_number(descriptor.selector.index)},
-             {"marker", literal_string(cell_marker)}}));
-    }
-    return Result<std::vector<LiteralValue>>::success(std::move(cell_dependencies));
-}
-
-Result<std::pair<
-    std::optional<LiteralValue>,
-    std::optional<LiteralValue>>> static decode_map_starter_runtime(const MapOperation&
-                                                                        map_operation,
-                                                                    const MapCatalogRecord&
-                                                                        profile_map,
-                                                                    const FieldCellResult& central,
-                                                                    std::uint32_t x,
-                                                                    std::uint32_t z) {
+Result<std::optional<LiteralValue>> static decode_map_starter_runtime(
+    const MapOperation& map_operation, const MapCatalogRecord& profile_map,
+    const FieldCellResult& central, std::uint32_t x, std::uint32_t z) {
     std::optional<LiteralValue> starter_runtime_props;
-    std::optional<LiteralValue> starter_dependency;
     if (map_operation.starter_lab && profile_map.symbol == map_operation.starter_lab->symbol) {
         const auto& starter = *map_operation.starter_lab;
         const auto model_key = central.model_key_of.find(starter.model_member_id);
         if (model_key == central.model_key_of.end())
-            return Result<std::pair<std::optional<LiteralValue>, std::optional<LiteralValue>>>::
-                failure(invalid("starter-lab model is absent from the central cell"));
+            return Result<std::optional<LiteralValue>>::failure(
+                invalid("starter-lab model is absent from the central cell"));
         constexpr double half_cell_tiles = 16.0;
         const double origin_x = static_cast<double>(x * 32U) - half_cell_tiles;
         const double origin_z = static_cast<double>(z * 32U) - half_cell_tiles;
         std::vector<LiteralValue> placements;
-        std::vector<LiteralValue> dependency_positions;
         placements.reserve(starter.positions.size());
-        dependency_positions.reserve(starter.positions.size());
         for (const auto& position : starter.positions) {
             std::vector<LiteralValue> transform{
                 literal_number(1.0),
@@ -2870,81 +2689,25 @@ Result<std::pair<
                 literal_number(1.0)};
             placements.push_back(
                 literal_record({{"transform", literal_array(std::move(transform))}}));
-            dependency_positions.push_back(literal_record({{"x", literal_number(position[0])},
-                                                           {"y", literal_number(position[1])},
-                                                           {"z", literal_number(position[2])}}));
         }
         starter_runtime_props = literal_record(
             {{"starter_balls",
               literal_record({{"model", literal_string(model_key->second)},
                               {"placements", literal_array(std::move(placements))}})}});
-        starter_dependency = literal_record(
-            {{"starter_balls",
-              literal_record(
-                  {{"modelMemberId", literal_number(starter.model_member_id)},
-                   {"positions", literal_array(std::move(dependency_positions))},
-                   {"sceneOrigin", literal_record({{"x", literal_number(origin_x)},
-                                                   {"y", literal_number(0.0)},
-                                                   {"z", literal_number(origin_z)}})}})}});
     }
-    return Result<std::pair<std::optional<LiteralValue>, std::optional<LiteralValue>>>::success(
-        {std::move(starter_runtime_props), std::move(starter_dependency)});
+    return Result<std::optional<LiteralValue>>::success(std::move(starter_runtime_props));
 }
 
 static Result<PreparedArtifact> finish_map_artifact(
     OperationExecutionContext context, const MapCatalogRecord& profile_map,
     MapAreaLighting area_section, const FieldCellResult& central,
-    const map::SceneTopology& topology, LiteralValue cell_dependency_value,
-    std::optional<LiteralValue> starter_runtime_props,
-    std::optional<LiteralValue> starter_dependency, std::vector<LiteralValue> batch_values,
-    std::vector<LiteralValue> material_values, std::vector<LiteralValue> building_values,
-    std::vector<LiteralValue> neighbor_values, LiteralValue fog, LiteralValue scene_texture_srt,
-    std::vector<LiteralValue> edge_colors, const std::string& scene_path,
-    const std::string& dependencies_path, const std::string& marker_path,
-    const std::string& map_directory, const DependencyArtifact& central_artifact, std::uint32_t x,
-    std::uint32_t z, std::uint32_t selected_map_id) {
-    std::vector<std::pair<std::string, LiteralValue>> dependency_fields{
-        {"cacheFormat", literal_string("map-cache-v8")},
-        {"sceneSchemaVersion", literal_string("g4-map-scene-v15")},
-        {"coordinateConventionVersion", literal_string("nsbmd-sbc-matrix-16-tile-v3")},
-        {"vertexFormatVersion", literal_number(std::uint32_t{2})},
-        {"versionRomSha1", literal_string(context.source_owner->sha1())},
-        {"producerFingerprint", literal_string(std::string(context.producer_fingerprint))},
-        {"mapCatalogRecord", map_catalog_record_value(profile_map)},
-        {"fieldLightSourcePath",
-         literal_string(std::string(map::light_profile_path_for(area_section.light_profile)))},
-        {"fieldLightSourceSha1", literal_string(area_section.light_source_sha1)},
-        {"cells", cell_dependency_value},
-        {"areaDataMemberId", literal_number(profile_map.area_data_member_id)},
-        {"areaDataMemberSha1", literal_string(area_section.area_member_sha1)}};
-    if (area_section.area.light_type_raw == 2) {
-        dependency_fields.emplace_back("secondDungeonFieldLightSourcePath",
-                                       literal_string(std::string(map::light_profile_path_for(4))));
-        dependency_fields.emplace_back("secondDungeonFieldLightSourceSha1",
-                                       literal_string(area_section.second_light_sha1));
-    }
-    if (starter_dependency)
-        dependency_fields.emplace_back("runtimeProps", std::move(*starter_dependency));
-    LiteralValue dependencies = literal_record(std::move(dependency_fields));
-    auto encoded_dependencies = codec::encode_lua_data(dependencies);
-    if (!encoded_dependencies)
-        return Result<PreparedArtifact>::failure(encoded_dependencies.error());
-    LiteralValue plan_identity = literal_record(
-        {{"cacheFormat", literal_string("map-cache-v8")},
-         {"romSha1", literal_string(context.source_owner->sha1())},
-         {"producerFingerprint", literal_string(std::string(context.producer_fingerprint))},
-         {"mapId", literal_number(selected_map_id)},
-         {"mapCatalogRecord", map_catalog_record_value(profile_map)},
-         {"matrixMemberId", literal_number(central.matrix_member_id)},
-         {"matrixIndex", literal_number(central.index)},
-         {"cells", cell_dependency_value}});
-    auto encoded_plan_identity = codec::encode_lua_data(plan_identity);
-    if (!encoded_plan_identity)
-        return Result<PreparedArtifact>::failure(encoded_plan_identity.error());
-    const std::string dependency_hash = codec::sha1_hex(std::as_bytes(
-        std::span(encoded_plan_identity.value().data(), encoded_plan_identity.value().size())));
-    const std::string marker = "map-cache-v8:" + context.source_owner->sha1() + ":" +
-                               std::to_string(selected_map_id) + ":" + dependency_hash;
+    const map::SceneTopology& topology, std::optional<LiteralValue> starter_runtime_props,
+    std::vector<LiteralValue> batch_values, std::vector<LiteralValue> material_values,
+    std::vector<LiteralValue> building_values, std::vector<LiteralValue> neighbor_values,
+    LiteralValue fog, LiteralValue scene_texture_srt, std::vector<LiteralValue> edge_colors,
+    const std::string& scene_path, const std::string& map_directory,
+    const DependencyArtifact& central_artifact, std::uint32_t x, std::uint32_t z,
+    std::uint32_t selected_map_id) {
     std::vector<std::pair<std::string, LiteralValue>> scene_fields{
         {"schema", literal_string("g4-map-scene-v15")},
         {"versionId", literal_string(std::string(context.version_id))},
@@ -2997,8 +2760,6 @@ static Result<PreparedArtifact> finish_map_artifact(
     };
     std::map<std::string, std::vector<std::byte>> files;
     files.emplace(scene_path, as_bytes(encoded_scene.value()));
-    files.emplace(dependencies_path, as_bytes(encoded_dependencies.value()));
-    files.emplace(marker_path, as_bytes(marker));
     if (area_section.area.area_type_raw == 0) {
         const auto copy_dependency_output =
             [&](const std::string& source_path,
@@ -3051,8 +2812,7 @@ static Result<PreparedArtifact> finish_map_artifact(
 Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
                                      OperationExecutionContext context) {
     const auto* selected = std::get_if<MapSelector>(&context.selector);
-    if (selected == nullptr || context.source_owner == nullptr || context.version_id.empty() ||
-        context.producer_fingerprint.empty())
+    if (selected == nullptr || context.source_owner == nullptr || context.version_id.empty())
         return Result<PreparedArtifact>::failure(invalid("map execution context is incomplete"));
     const auto profile_map =
         std::find_if(map_operation.map_catalog.begin(), map_operation.map_catalog.end(),
@@ -3118,8 +2878,6 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     const std::string map_directory =
         map_operation.map_directory.directory + map_id_text + map_operation.map_directory.suffix;
     const std::string scene_path = map_directory + "/scene.lua";
-    const std::string dependencies_path = map_directory + "/dependencies.lua";
-    const std::string marker_path = map_directory + "/complete";
     if (profile_map->weather > 13)
         return Result<PreparedArtifact>::failure(invalid("map weather is outside HGSS presets"));
     const FogPreset& fog_preset = map_operation.fog_presets[profile_map->weather];
@@ -3142,26 +2900,17 @@ Result<PreparedArtifact> execute_map(const MapOperation& map_operation,
     edge_colors.reserve(8);
     for (std::uint32_t index = 0; index < 8; ++index)
         edge_colors.push_back(literal_number(index == 0 && !second_edge_table ? 0U : 4228U));
-    auto cell_deps_result = assemble_map_cell_dependencies(topology.value().cells, context);
-    if (!cell_deps_result)
-        return Result<PreparedArtifact>::failure(cell_deps_result.error());
-    LiteralValue cell_dependency_value = literal_array(std::move(cell_deps_result).value());
-
-    // Starter-lab runtime props: only the
-    // catalogued starter-lab map carries them; every other map's scene and
-    // dependencies stay byte-identical.
     auto starter_result = decode_map_starter_runtime(map_operation, *profile_map, *central, x, z);
     if (!starter_result)
         return Result<PreparedArtifact>::failure(starter_result.error());
-    auto [starter_runtime_props, starter_dependency] = std::move(starter_result).value();
+    auto starter_runtime_props = std::move(starter_result).value();
 
-    return finish_map_artifact(
-        std::move(context), *profile_map, std::move(area_section), *central, topology.value(),
-        std::move(cell_dependency_value), std::move(starter_runtime_props),
-        std::move(starter_dependency), std::move(batch_values), std::move(material_values),
-        std::move(building_values), std::move(neighbor_values), fog, std::move(scene_texture_srt),
-        std::move(edge_colors), scene_path, dependencies_path, marker_path, map_directory,
-        *central_artifact, x, z, selected->map_id);
+    return finish_map_artifact(std::move(context), *profile_map, std::move(area_section), *central,
+                               topology.value(), std::move(starter_runtime_props),
+                               std::move(batch_values), std::move(material_values),
+                               std::move(building_values), std::move(neighbor_values), fog,
+                               std::move(scene_texture_srt), std::move(edge_colors), scene_path,
+                               map_directory, *central_artifact, x, z, selected->map_id);
 }
 
 } // namespace portemon::runtime::producer::operation_detail

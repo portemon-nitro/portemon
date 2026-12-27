@@ -14,7 +14,6 @@ local AssetErrors = require("libs.assets.src.errors")
 ---@field loadLua fun(self: FieldCellCache.FileSystem, path: string): table<string, unknown>?
 
 local FieldCellCache = {}
-FieldCellCache.FORMAT = Contract.fieldCells.cacheFormat
 FieldCellCache.INDEX_SCHEMA = Contract.fieldCells.indexSchema
 FieldCellCache.CELL_SCHEMA = Contract.fieldCells.cellSchema
 
@@ -25,12 +24,6 @@ function FieldCellCache.dir()
 end
 function FieldCellCache.indexPath()
   return ROOT .. "/index.lua"
-end
-function FieldCellCache.markerPath()
-  return ROOT .. "/complete"
-end
-function FieldCellCache.indexMarkerPath()
-  return ROOT .. "/index.complete"
 end
 function FieldCellCache.cellDir(matrixMemberId, index)
   return string.format("%s/%d/%d", ROOT, matrixMemberId, index)
@@ -43,21 +36,6 @@ function FieldCellCache.collisionPath(matrixMemberId, index)
 end
 function FieldCellCache.terrainPath(matrixMemberId, index)
   return FieldCellCache.cellDir(matrixMemberId, index) .. "/terrain.lua"
-end
-function FieldCellCache.dependenciesPath(matrixMemberId, index)
-  return FieldCellCache.cellDir(matrixMemberId, index) .. "/dependencies.lua"
-end
-function FieldCellCache.cellMarkerPath(matrixMemberId, index)
-  return FieldCellCache.cellDir(matrixMemberId, index) .. "/complete"
-end
-function FieldCellCache.marker(romSha1, dependencyHash)
-  return string.format("%s:%s:%s", FieldCellCache.FORMAT, romSha1, dependencyHash)
-end
-function FieldCellCache.indexMarker(romSha1, dependencyHash)
-  return string.format("%s:index:%s:%s", FieldCellCache.FORMAT, romSha1, dependencyHash)
-end
-function FieldCellCache.cellMarker(romSha1, matrixMemberId, index, dependencyHash)
-  return string.format("%s:%s:%d:%d:%s", FieldCellCache.FORMAT, romSha1, matrixMemberId, index, dependencyHash)
 end
 
 local function validId(value)
@@ -403,46 +381,22 @@ function FieldCellCache.validateCell(cacheFs, cell, expected)
   return validateReferencedPaths(cacheFs, cell)
 end
 
-function FieldCellCache.isCellReady(cacheFs, descriptor, expectedMarker)
-  if type(descriptor) ~= "table" or type(expectedMarker) ~= "string" or type(descriptor.file) ~= "string" then
-    return false
-  end
-  if cacheFs:read(FieldCellCache.cellMarkerPath(descriptor.matrixMemberId, descriptor.index)) ~= expectedMarker then
+function FieldCellCache.isCellReady(cacheFs, descriptor)
+  if type(descriptor) ~= "table" or type(descriptor.file) ~= "string" then
     return false
   end
   local cell = cacheFs:loadLua(descriptor.file)
-  if not FieldCellCache.validateCell(cacheFs, cell, descriptor) then
-    return false
-  end
-  local dependencies = cacheFs:loadLua(FieldCellCache.dependenciesPath(descriptor.matrixMemberId, descriptor.index))
-  local identity = type(dependencies) == "table" and dependencies.descriptor
-  return type(dependencies) == "table"
-    and type(identity) == "table"
-    and dependencies.marker == expectedMarker
-    and dependencies.matrixMemberId == descriptor.matrixMemberId
-    and dependencies.index == descriptor.index
-    and identity.matrixMemberId == descriptor.matrixMemberId
-    and identity.index == descriptor.index
-    and identity.x == descriptor.x
-    and identity.z == descriptor.z
-    and identity.mapHeaderId == descriptor.mapHeaderId
-    and identity.altitude == descriptor.altitude
-    and identity.landDataMemberId == descriptor.landDataMemberId
-    and identity.areaDataMemberId == descriptor.areaDataMemberId
+  return FieldCellCache.validateCell(cacheFs, cell, descriptor)
 end
 
-function FieldCellCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(FieldCellCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function FieldCellCache.isReady(cacheFs)
   local index = cacheFs:loadLua(FieldCellCache.indexPath())
   if not validateIndex(index) then
     return false
   end
   local function entriesReady(entries)
     for _, entry in ipairs(entries) do
-      local cellMarker = cacheFs:read(FieldCellCache.cellMarkerPath(entry.matrixMemberId, entry.index))
-      if not FieldCellCache.isCellReady(cacheFs, entry, cellMarker) then
+      if not FieldCellCache.isCellReady(cacheFs, entry) then
         return false
       end
     end

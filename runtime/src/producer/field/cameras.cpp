@@ -1,7 +1,6 @@
 // HGSS field-camera table discovery, projection and cache output.
 #include "runtime/src/producer/field/cameras.hpp"
 
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 
 #include <bit>
@@ -29,15 +28,6 @@ LiteralValue record(std::vector<std::pair<std::string, LiteralValue>> fields) {
     table->entries.reserve(fields.size());
     for (auto& [key, value] : fields)
         table->entries.push_back({LiteralKey{std::move(key)}, std::move(value)});
-    return LiteralValue{LiteralValue::TableOwner(std::move(table))};
-}
-
-LiteralValue array(std::vector<LiteralValue> values) {
-    auto table = std::make_shared<LiteralValue::Table>();
-    table->entries.reserve(values.size());
-    for (std::size_t index = 0; index < values.size(); ++index)
-        table->entries.push_back(
-            {LiteralKey{static_cast<std::int64_t>(index + 1)}, std::move(values[index])});
     return LiteralValue{LiteralValue::TableOwner(std::move(table))};
 }
 
@@ -193,7 +183,6 @@ compile_cameras(const FieldCameraOperation& operation, const JobRef& job,
     auto decoded = project_records(operation, overlay, table_offset);
     if (!decoded)
         return Result<PreparedArtifact>::failure(decoded.error());
-    const std::string overlay_sha1 = codec::sha1_hex(overlay);
     std::vector<std::pair<std::uint32_t, LiteralValue>> indexed_records;
     indexed_records.reserve(decoded.value().size());
     for (std::size_t index = 0; index < decoded.value().size(); ++index)
@@ -204,42 +193,14 @@ compile_cameras(const FieldCameraOperation& operation, const JobRef& job,
         {"recordCount", number_value(operation.record_count)},
         {"profiles", numeric_record(std::move(indexed_records))},
     });
-    std::vector<LiteralValue> pointer_offsets;
-    pointer_offsets.reserve(operation.pointer_file_offsets.size());
-    for (const std::uint32_t offset : operation.pointer_file_offsets)
-        pointer_offsets.push_back(number_value(offset));
-    LiteralValue provenance = record({
-        {"cpu", string_value(operation.cpu)},
-        {"overlayId", number_value(operation.overlay_id)},
-        {"fileId", number_value(info.value().record.file_id)},
-        {"path", string_value(info.value().path)},
-        {"pointerFileOffsets", array(std::move(pointer_offsets))},
-        {"tableRamAddress", number_value(*table_ram_address)},
-        {"tableFileOffset", number_value(static_cast<double>(table_offset))},
-        {"recordSize", number_value(operation.record_size)},
-        {"recordCount", number_value(operation.record_count)},
-        {"overlaySha1", string_value(overlay_sha1)},
-    });
     auto profiles_source = codec::encode_lua_data(profiles);
-    auto provenance_source = codec::encode_lua_data(provenance);
     if (!profiles_source)
         return Result<PreparedArtifact>::failure(profiles_source.error());
-    if (!provenance_source)
-        return Result<PreparedArtifact>::failure(provenance_source.error());
-    const std::string marker = "g4-field-camera-cache-v1:" + source->sha1() + ":" + overlay_sha1;
     auto profiles_blob = pack(profiles_source.value(), accounting);
-    auto provenance_blob = pack(provenance_source.value(), accounting);
-    auto marker_blob = pack(marker, accounting);
     if (!profiles_blob)
         return Result<PreparedArtifact>::failure(profiles_blob.error());
-    if (!provenance_blob)
-        return Result<PreparedArtifact>::failure(provenance_blob.error());
-    if (!marker_blob)
-        return Result<PreparedArtifact>::failure(marker_blob.error());
     std::vector<PreparedOutput> outputs;
     outputs.push_back({operation.profiles.path, std::move(profiles_blob).value()});
-    outputs.push_back({operation.provenance.path, std::move(provenance_blob).value()});
-    outputs.push_back({operation.marker.path, std::move(marker_blob).value()});
     return Result<PreparedArtifact>::success(PreparedArtifact{
         job, std::move(depends), std::move(outputs), OperationResult{std::monostate{}}});
 }

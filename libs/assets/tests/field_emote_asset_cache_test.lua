@@ -10,9 +10,7 @@ local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
 local T = { tests = {} }
 
-local FORMAT = "field-emotes-cache-v4"
 local SCHEMA = "g4-field-emote-v3"
-local MARKER = FORMAT .. ":rom:dep"
 
 local function model()
   return {
@@ -58,15 +56,13 @@ local function cacheWith(value)
   cache:writeLua(FieldEmoteAssetCache.exclamationDescriptorPath(), value)
   cache:write(FieldEmoteAssetCache.geometryPath("mesh-key"), "mesh")
   cache:write(FieldEmoteAssetCache.texturePath("texture-key"), "texture")
-  cache:write(FieldEmoteAssetCache.markerPath(), MARKER)
   return cache
 end
 
 function T.tests.current_descriptor_is_ready()
   local cache = cacheWith(descriptor())
-  Assert.equal(FieldEmoteAssetCache.FORMAT, FORMAT)
   Assert.isTrue(FieldEmoteAssetCache.validateDescriptor(descriptor()))
-  Assert.isTrue(FieldEmoteAssetCache.isReady(cache, MARKER), "the current field-emote descriptor must be ready")
+  Assert.isTrue(FieldEmoteAssetCache.isReady(cache), "the current field-emote descriptor must be ready")
 
   local loaded = assert(cache:loadLua(FieldEmoteAssetCache.exclamationDescriptorPath()))
   Assert.equal(loaded.schema, SCHEMA)
@@ -96,7 +92,7 @@ function T.tests.bare_models_and_malformed_descriptors_are_not_ready()
     end
 
     Assert.isFalse(
-      FieldEmoteAssetCache.isReady(cacheWith(case.value), MARKER),
+      FieldEmoteAssetCache.isReady(cacheWith(case.value)),
       case.name .. " must not pass field-emote readiness"
     )
   end

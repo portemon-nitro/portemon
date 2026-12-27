@@ -1,6 +1,5 @@
 // Field camera/emotes operation decode arms.
 #include "runtime/src/producer/field/field_operation.hpp"
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/nitro/g3d.hpp"
 #include "runtime/src/producer/field/cameras.hpp"
@@ -24,7 +23,7 @@ Result<Operation> decode_field_camera(const InputValue& sources, const InputValu
     if (!exact_fields(sources, {"overlay"}) ||
         !exact_fields(parameters, {"pointerFileOffsets", "recordCount", "recordSize",
                                    "expectedTableRamAddress"}) ||
-        !exact_fields(outputs, {"profiles", "provenance", "marker"}))
+        !exact_fields(outputs, {"profiles"}))
         return Result<Operation>::failure(invalid("field-camera profile is invalid"));
     const InputValue* overlay = field(sources.as_table(), "overlay");
     if (overlay == nullptr || !exact_fields(*overlay, {"kind", "cpu", "overlayId"}))
@@ -71,10 +70,7 @@ Result<Operation> decode_field_camera(const InputValue& sources, const InputValu
         return true;
     };
     if (!read_camera_output("profiles", "data/generated/field/camera/profiles.lua",
-                            operation.profiles) ||
-        !read_camera_output("provenance", "data/generated/field/camera/provenance.lua",
-                            operation.provenance) ||
-        !read_camera_output("marker", "data/generated/field/camera/complete", operation.marker))
+                            operation.profiles))
         return Result<Operation>::failure(invalid("field-camera outputs are invalid"));
     return Result<Operation>::success(Operation{std::move(operation)});
 }
@@ -83,7 +79,7 @@ Result<Operation> decode_field_emotes(const InputValue& sources, const InputValu
                                       const InputValue& outputs) {
     if (!exact_fields(sources, {"fieldStaticModels"}) ||
         !exact_fields(parameters, {"exclamationMemberId"}) ||
-        !exact_fields(outputs, {"model", "marker", "geometry", "textures"}))
+        !exact_fields(outputs, {"model", "geometry", "textures"}))
         return Result<Operation>::failure(invalid("field-emotes profile is invalid"));
     FieldEmotesOperation operation{};
     if (!input_source_path(field(sources.as_table(), "fieldStaticModels"),
@@ -122,7 +118,6 @@ Result<Operation> decode_field_emotes(const InputValue& sources, const InputValu
         return true;
     };
     if (!read_file("model", "data/generated/field/emotes/exclamation_model.lua", operation.model) ||
-        !read_file("marker", "data/generated/field/emotes/complete", operation.marker) ||
         !read_key("geometry", "assets/generated/field/emotes/geometry/", ".g4gx",
                   operation.geometry) ||
         !read_key("textures", "assets/generated/field/emotes/textures/", ".g4tx",
@@ -165,13 +160,6 @@ Result<PreparedArtifact> execute_field_emotes(const FieldEmotesOperation& emotes
         literal_record({{"schema", literal_string("g4-field-emote-v3")}, {"model", descriptor}}));
     if (!descriptor_source)
         return Result<PreparedArtifact>::failure(descriptor_source.error());
-    const std::string member_sha1 = codec::sha1_hex(member.value()->bytes());
-    auto identity_source = codec::encode_lua_data(
-        literal_record({{"memberSha1", literal_string(member_sha1)}, {"model", descriptor}}));
-    if (!identity_source)
-        return Result<PreparedArtifact>::failure(identity_source.error());
-    const std::string marker = "field-emotes-cache-v4:" + context.source_owner->sha1() + ":" +
-                               codec::sha1_hex(std::as_bytes(std::span(identity_source.value())));
 
     std::set<std::string> model_paths;
     for (const auto& [path, _] : projection.value().model_banks)
@@ -228,9 +216,6 @@ Result<PreparedArtifact> execute_field_emotes(const FieldEmotesOperation& emotes
         if (!added)
             return Result<PreparedArtifact>::failure(added.error());
     }
-    added = add_output(emotes_operation.marker.path, marker);
-    if (!added)
-        return Result<PreparedArtifact>::failure(added.error());
     return Result<PreparedArtifact>::success(
         PreparedArtifact{context.job, std::move(context.depends), std::move(outputs),
                          OperationResult{std::monostate{}}});

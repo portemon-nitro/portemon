@@ -3,7 +3,6 @@
 // and the semantic field record validated by FieldMapDataCache.
 #include "runtime/src/producer/field/data.hpp"
 
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/codec/reader.hpp"
 #include "runtime/src/producer/map/cells.hpp"
@@ -761,8 +760,6 @@ struct MapDataZoneData final {
     ZoneEvents zone_events;
     std::vector<InitScript> init_scripts;
     std::map<std::uint32_t, HiddenItem> hidden_items;
-    std::string zone_member_sha1;
-    std::string header_member_sha1;
 };
 
 struct MapBackgroundEvent final {
@@ -790,30 +787,21 @@ struct MapNormalizedEvents final {
 struct MapMatrixSection final {
     MatrixChoice choice;
     std::vector<LiteralValue> soundplate_values;
-    std::optional<std::uint32_t> land_member_id;
-    std::optional<std::string> land_member_sha1;
-    std::string matrix_member_sha1;
 };
 
 struct MapAreaSection final {
     map::AreaData area;
-    std::uint8_t light_profile = 0;
-    std::string area_member_sha1;
-    std::string light_source_sha1;
     LiteralValue render_environment;
     std::string environment;
     std::string battle_background;
-    std::string second_light_source_sha1;
 };
 
 struct MapRockSmash final {
     LiteralValue rock_smash;
-    std::string rock_member_sha1;
 };
 
 struct MapHeadbutt final {
     LiteralValue headbutt;
-    std::string headbutt_member_sha1;
 };
 
 Result<MapDataLookups> build_map_data_lookups(const MapDataOperation& operation,
@@ -890,10 +878,8 @@ decode_map_zone_data(const rom::SourceOwner& source, const MapDataOperation& ope
             return Result<MapDataZoneData>::failure(loaded.error());
         hidden_items = std::move(loaded).value();
     }
-    return Result<MapDataZoneData>::success(
-        MapDataZoneData{std::move(zone_events).value(), std::move(init_scripts).value(),
-                        std::move(hidden_items), codec::sha1_hex(zone_member.value()->bytes()),
-                        codec::sha1_hex(header_member.value()->bytes())});
+    return Result<MapDataZoneData>::success(MapDataZoneData{
+        std::move(zone_events).value(), std::move(init_scripts).value(), std::move(hidden_items)});
 }
 
 Result<MapNormalizedEvents>
@@ -1097,21 +1083,16 @@ decode_map_matrix_section(const rom::SourceOwner& source, const MapDataOperation
         map_read_member(source, operation, accounting, 2U, profile_map.matrix_member_id);
     if (!matrix_member)
         return Result<MapMatrixSection>::failure(matrix_member.error());
-    const std::string matrix_member_sha1 = codec::sha1_hex(matrix_member.value()->bytes());
     auto matrix = map::decode_map_matrix(matrix_member.value()->bytes(), profile_map.id);
     if (!matrix)
         return Result<MapMatrixSection>::failure(matrix.error());
     const MatrixChoice choice = analyze_matrix(matrix.value(), profile_map.id);
 
     std::vector<LiteralValue> soundplate_values;
-    std::optional<std::uint32_t> land_member_id;
-    std::optional<std::string> land_member_sha1;
     if (choice.resolved) {
         auto land_member = map_read_member(source, operation, accounting, 3U, choice.land_member);
         if (!land_member)
             return Result<MapMatrixSection>::failure(land_member.error());
-        land_member_sha1 = codec::sha1_hex(land_member.value()->bytes());
-        land_member_id = choice.land_member;
         auto land = map::decode_land_data(land_member.value()->bytes());
         if (!land)
             return Result<MapMatrixSection>::failure(land.error());
@@ -1163,9 +1144,8 @@ decode_map_matrix_section(const rom::SourceOwner& source, const MapDataOperation
             }
         }
     }
-    return Result<MapMatrixSection>::success(MapMatrixSection{choice, std::move(soundplate_values),
-                                                              land_member_id, land_member_sha1,
-                                                              matrix_member_sha1});
+    return Result<MapMatrixSection>::success(
+        MapMatrixSection{choice, std::move(soundplate_values)});
 }
 
 Result<MapAreaSection>
@@ -1176,7 +1156,6 @@ decode_map_area_section(const rom::SourceOwner& source, const MapDataOperation& 
         map_read_member(source, operation, accounting, 4U, profile_map.area_data_member_id);
     if (!area_member)
         return Result<MapAreaSection>::failure(area_member.error());
-    const std::string area_member_sha1 = codec::sha1_hex(area_member.value()->bytes());
     auto area = map::decode_area_data(area_member.value()->bytes());
     if (!area)
         return Result<MapAreaSection>::failure(area.error());
@@ -1185,7 +1164,6 @@ decode_map_area_section(const rom::SourceOwner& source, const MapDataOperation& 
         rom::read_file(source, std::string(map::light_profile_path_for(light_profile)), accounting);
     if (!light_bytes)
         return Result<MapAreaSection>::failure(light_bytes.error());
-    const std::string light_source_sha1 = codec::sha1_hex(light_bytes.value()->bytes());
     auto light_records = map::parse_light_profile_text(light_bytes.value()->bytes());
     if (!light_records)
         return Result<MapAreaSection>::failure(light_records.error());
@@ -1193,13 +1171,11 @@ decode_map_area_section(const rom::SourceOwner& source, const MapDataOperation& 
     // profile (dun20_02) beside the selected first profile: the
     // lighthouse light switch swaps it in for the visit.
     std::optional<LiteralValue> second_dungeon_records;
-    std::string second_light_source_sha1;
     if (area.value().light_type_raw == 2) {
         auto second_bytes =
             rom::read_file(source, std::string(map::light_profile_path_for(4)), accounting);
         if (!second_bytes)
             return Result<MapAreaSection>::failure(second_bytes.error());
-        second_light_source_sha1 = codec::sha1_hex(second_bytes.value()->bytes());
         auto second_records = map::parse_light_profile_text(second_bytes.value()->bytes());
         if (!second_records)
             return Result<MapAreaSection>::failure(second_records.error());
@@ -1241,8 +1217,7 @@ decode_map_area_section(const rom::SourceOwner& source, const MapDataOperation& 
         return Result<MapAreaSection>::failure(
             invalid_data("map battle background has no runtime scene key"));
     return Result<MapAreaSection>::success(MapAreaSection{
-        std::move(area).value(), light_profile, area_member_sha1, light_source_sha1,
-        std::move(render_environment), environment, battle_background, second_light_source_sha1});
+        std::move(area).value(), std::move(render_environment), environment, battle_background});
 }
 
 Result<MapRockSmash>
@@ -1252,7 +1227,6 @@ decode_map_rock_smash(const rom::SourceOwner& source, const MapDataOperation& op
     auto rock_member = map_read_member(source, operation, accounting, 5U, profile_map.id);
     if (!rock_member)
         return Result<MapRockSmash>::failure(rock_member.error());
-    const std::string rock_member_sha1 = codec::sha1_hex(rock_member.value()->bytes());
     const std::span<const std::byte> rock_bytes = rock_member.value()->bytes();
     if (rock_bytes.size() != 4U)
         return Result<MapRockSmash>::failure(invalid_data("rock smash member is invalid"));
@@ -1280,7 +1254,7 @@ decode_map_rock_smash(const rom::SourceOwner& source, const MapDataOperation& op
     LiteralValue rock_smash =
         data_record({{"odds", data_number(static_cast<std::uint32_t>(rock_odds.value()))},
                      {"items", data_array(std::move(rock_item_values))}});
-    return Result<MapRockSmash>::success(MapRockSmash{std::move(rock_smash), rock_member_sha1});
+    return Result<MapRockSmash>::success(MapRockSmash{std::move(rock_smash)});
 }
 
 Result<MapHeadbutt> decode_map_headbutt(const rom::SourceOwner& source,
@@ -1291,7 +1265,6 @@ Result<MapHeadbutt> decode_map_headbutt(const rom::SourceOwner& source,
     auto headbutt_member = map_read_member(source, operation, accounting, 6U, profile_map.id);
     if (!headbutt_member)
         return Result<MapHeadbutt>::failure(headbutt_member.error());
-    const std::string headbutt_member_sha1 = codec::sha1_hex(headbutt_member.value()->bytes());
     const std::span<const std::byte> headbutt_bytes = headbutt_member.value()->bytes();
     if (headbutt_bytes.size() < 4U)
         return Result<MapHeadbutt>::failure(invalid_data("headbutt member is invalid"));
@@ -1376,7 +1349,7 @@ Result<MapHeadbutt> decode_map_headbutt(const rom::SourceOwner& source,
     LiteralValue headbutt = data_record({{"regularTrees", data_array(std::move(regular_trees))},
                                          {"secretTrees", data_array(std::move(secret_trees))},
                                          {"slots", std::move(headbutt_slots)}});
-    return Result<MapHeadbutt>::success(MapHeadbutt{std::move(headbutt), headbutt_member_sha1});
+    return Result<MapHeadbutt>::success(MapHeadbutt{std::move(headbutt)});
 }
 
 std::vector<LiteralValue> assemble_map_init_scripts(std::span<const InitScript> init_scripts) {
@@ -1401,121 +1374,28 @@ std::vector<LiteralValue> assemble_map_init_scripts(std::span<const InitScript> 
     return init_values;
 }
 
-Result<PreparedArtifact> finish_map_data_artifact(
-    const MapDataOperation& operation, const JobRef& job, std::vector<JobRef> depends,
-    const rom::SourceOwner& source, const std::shared_ptr<storage::ByteAccounting>& accounting,
-    const MapSelector& selector, const LiteralValue& field, const MapCatalogRecord& profile_map,
-    const std::string& zone_member_sha1, const std::string& header_member_sha1,
-    const std::string& matrix_member_sha1, const std::optional<std::uint32_t>& land_member_id,
-    const std::optional<std::string>& land_member_sha1, const std::string& area_member_sha1,
-    std::uint8_t light_profile, const std::string& light_source_sha1,
-    const std::string& second_light_source_sha1, bool second_dungeon,
-    const std::string& rock_member_sha1, const std::string& headbutt_member_sha1) {
-    // Only the event and script-header archives (0 and 1) are recorded
-    // as dependencies; hashing the remaining archives (land data alone
-    // is ~19 MB) per map job bought nothing. The two digests come from
-    // the session-cached rom::file_sha1 over the pinned cartridge
-    // bytes, so each archive is hashed once per session, not per map.
-    std::array<std::string, 7> archive_bytes_sha1;
-    std::array<std::uint32_t, 7> archive_file_ids{};
-    for (std::size_t index = 0; index < 2; ++index) {
-        auto file_id = rom::file_id_for_path(source, operation.source_paths[index]);
-        if (!file_id)
-            return Result<PreparedArtifact>::failure(file_id.error());
-        archive_file_ids[index] = file_id.value();
-        auto digest = rom::file_sha1(source, file_id.value());
-        if (!digest)
-            return Result<PreparedArtifact>::failure(digest.error());
-        archive_bytes_sha1[index] = std::move(digest).value();
-    }
-    const auto archive_record = [&](std::size_t index) {
-        const MapDataArchiveIdentity& identity = operation.archives[index];
-        return data_record({{"symbol", data_string(identity.symbol)},
-                            {"alias", data_string(identity.alias)},
-                            {"narcId", data_number(identity.narc_id)},
-                            {"fileId", data_number(archive_file_ids[index])},
-                            {"path", data_string(operation.source_paths[index])},
-                            {"sha1", data_string(archive_bytes_sha1[index])}});
-    };
-    std::vector<std::pair<std::string, LiteralValue>> dependency_entries{
-        {"cacheFormat", data_string("g4-field-map-cache-v2")},
-        {"mapCatalogVersion", data_string("hgss-map-catalog-v1")},
-        {"versionRomSha1", data_string(source->sha1())},
-        {"eventNarc", archive_record(0U)},
-        {"eventMemberId", data_number(profile_map.event_member_id)},
-        {"eventMemberSha1", data_string(zone_member_sha1)},
-        {"scriptHeaderMemberId", data_number(profile_map.script_header_member_id)},
-        {"scriptHeaderMemberSha1", data_string(header_member_sha1)},
-        {"scriptHeaderNarc", archive_record(1U)},
-        {"matrixMemberSha1", data_string(matrix_member_sha1)},
-    };
-    if (land_member_id && land_member_sha1) {
-        dependency_entries.emplace_back("landDataMemberId", data_number(*land_member_id));
-        dependency_entries.emplace_back("landDataMemberSha1", data_string(*land_member_sha1));
-    }
-    dependency_entries.emplace_back("areaDataMemberId",
-                                    data_number(profile_map.area_data_member_id));
-    dependency_entries.emplace_back("areaDataMemberSha1", data_string(area_member_sha1));
-    dependency_entries.emplace_back(
-        "fieldLightSourcePath",
-        data_string(std::string(map::light_profile_path_for(light_profile))));
-    dependency_entries.emplace_back("fieldLightSourceSha1", data_string(light_source_sha1));
-    if (second_dungeon) {
-        dependency_entries.emplace_back("secondDungeonFieldLightSourcePath",
-                                        data_string(std::string(map::light_profile_path_for(4))));
-        dependency_entries.emplace_back("secondDungeonFieldLightSourceSha1",
-                                        data_string(second_light_source_sha1));
-    }
-    dependency_entries.emplace_back("rockSmashMemberSha1", data_string(rock_member_sha1));
-    dependency_entries.emplace_back("headbuttMemberSha1", data_string(headbutt_member_sha1));
-    LiteralValue dependencies = data_record(std::move(dependency_entries));
-
-    auto encoded_dependencies = codec::encode_lua_data(dependencies);
-    if (!encoded_dependencies)
-        return Result<PreparedArtifact>::failure(encoded_dependencies.error());
-    const std::string dependency_hash = codec::sha1_hex(std::as_bytes(
-        std::span(encoded_dependencies.value().data(), encoded_dependencies.value().size())));
-    const std::string marker = "g4-field-map-cache-v2:" + source->sha1() + ":" +
-                               std::to_string(selector.map_id) + ":" + dependency_hash;
+Result<PreparedArtifact>
+finish_map_data_artifact(const MapDataOperation& operation, const JobRef& job,
+                         std::vector<JobRef> depends,
+                         const std::shared_ptr<storage::ByteAccounting>& accounting,
+                         const MapSelector& selector, const LiteralValue& field) {
     auto encoded_field = codec::encode_lua_data(field);
     if (!encoded_field)
         return Result<PreparedArtifact>::failure(encoded_field.error());
 
-    const auto resolve_id = [&](const SelectorIdOutput& binding) {
-        std::string id = std::to_string(selector.map_id);
-        if (id.size() < 4U)
-            id.insert(0, 4U - id.size(), '0');
-        return binding.directory + id + binding.suffix;
-    };
-    const std::string field_path = resolve_id(operation.field);
-    const std::string dependencies_path = resolve_id(operation.dependencies);
-    const std::string marker_path = resolve_id(operation.marker);
-    if (!valid_map_data_path(field_path) || !valid_map_data_path(dependencies_path) ||
-        !valid_map_data_path(marker_path) || field_path == dependencies_path ||
-        field_path == marker_path || dependencies_path == marker_path)
-        return Result<PreparedArtifact>::failure(
-            invalid_data("map-data output paths are invalid or duplicated"));
+    std::string id = std::to_string(selector.map_id);
+    if (id.size() < 4U)
+        id.insert(0, 4U - id.size(), '0');
+    const std::string field_path = operation.field.directory + id + operation.field.suffix;
+    if (!valid_map_data_path(field_path))
+        return Result<PreparedArtifact>::failure(invalid_data("map-data output path is invalid"));
+    auto packed = data_pack(encoded_field.value(), accounting);
+    if (!packed)
+        return Result<PreparedArtifact>::failure(packed.error());
     std::vector<PreparedOutput> outputs;
-    const auto add_output = [&](const std::string& path,
-                                std::string_view bytes) -> Result<std::monostate> {
-        auto packed = data_pack(bytes, accounting);
-        if (!packed)
-            return Result<std::monostate>::failure(packed.error());
-        outputs.push_back(PreparedOutput{path, std::move(packed).value()});
-        return Result<std::monostate>::success();
-    };
-    auto added = add_output(field_path, encoded_field.value());
-    if (!added)
-        return Result<PreparedArtifact>::failure(added.error());
-    added = add_output(dependencies_path, encoded_dependencies.value());
-    if (!added)
-        return Result<PreparedArtifact>::failure(added.error());
-    added = add_output(marker_path, marker);
-    if (!added)
-        return Result<PreparedArtifact>::failure(added.error());
-    std::vector<std::string> output_paths{field_path, dependencies_path, marker_path};
+    outputs.push_back(PreparedOutput{field_path, std::move(packed).value()});
     auto paths_valid =
-        validate_operation_result_paths(OperationResult{std::monostate{}}, output_paths);
+        validate_operation_result_paths(OperationResult{std::monostate{}}, {field_path});
     if (!paths_valid)
         return Result<PreparedArtifact>::failure(paths_valid.error());
     return Result<PreparedArtifact>::success(PreparedArtifact{
@@ -1528,9 +1408,8 @@ Result<PreparedArtifact>
 compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vector<JobRef> depends,
                  const rom::SourceOwner& source,
                  const std::shared_ptr<storage::ByteAccounting>& accounting,
-                 const MapSelector& selector, std::string_view producer_fingerprint,
-                 std::string_view version_id) {
-    if (source == nullptr || version_id.empty() || producer_fingerprint.empty())
+                 const MapSelector& selector) {
+    if (source == nullptr)
         return Result<PreparedArtifact>::failure(
             invalid_data("map-data execution context is incomplete"));
     auto lookups_result = build_map_data_lookups(operation, selector);
@@ -1660,13 +1539,8 @@ compile_map_data(const MapDataOperation& operation, const JobRef& job, std::vect
     field_entries.emplace_back("renderEnvironment", std::move(render_environment));
     LiteralValue field = data_record(std::move(field_entries));
 
-    return finish_map_data_artifact(
-        operation, job, std::move(depends), source, accounting, selector, field, *profile_map,
-        zone_data.zone_member_sha1, zone_data.header_member_sha1, matrix_section.matrix_member_sha1,
-        matrix_section.land_member_id, matrix_section.land_member_sha1,
-        area_section.area_member_sha1, area_section.light_profile, area_section.light_source_sha1,
-        area_section.second_light_source_sha1, area_section.area.light_type_raw == 2,
-        rock_section.rock_member_sha1, headbutt_section.headbutt_member_sha1);
+    return finish_map_data_artifact(operation, job, std::move(depends), accounting, selector,
+                                    field);
 }
 
 } // namespace portemon::runtime::producer::field_data

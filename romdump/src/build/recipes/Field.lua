@@ -698,13 +698,6 @@ function Field.families(version, catalog)
           minDigits = 0,
         },
         terrain = { kind = "id", directory = FieldCellCache.dir(), suffix = "/terrain.lua", minDigits = 0 },
-        dependencies = {
-          kind = "id",
-          directory = FieldCellCache.dir(),
-          suffix = "/dependencies.lua",
-          minDigits = 0,
-        },
-        marker = { kind = "id", directory = FieldCellCache.dir(), suffix = "/complete", minDigits = 0 },
         modelBank = keyBinding(MapAssetCache.modelBankPath(model_bank_key), model_bank_key, ".g4gx"),
         textureBank = keyBinding(MapAssetCache.textureBankPath(texture_bank_key), texture_bank_key, ".g4tx"),
         model = keyBinding(MapAssetCache.modelPath(model_key), model_key, ".lua"),
@@ -725,8 +718,6 @@ function Field.families(version, catalog)
       },
       outputs = {
         profiles = { kind = "file", path = FieldCameraCache.profilesPath() },
-        provenance = { kind = "file", path = FieldCameraCache.provenancePath() },
-        marker = { kind = "file", path = FieldCameraCache.markerPath() },
       },
       size = "heavy",
     },
@@ -752,7 +743,6 @@ function Field.families(version, catalog)
       parameters = { exclamationMemberId = FieldActors.emotes.exclamationMemberId },
       outputs = {
         model = { kind = "file", path = FieldEmoteAssetCache.exclamationDescriptorPath() },
-        marker = { kind = "file", path = FieldEmoteAssetCache.markerPath() },
         geometry = effectKeyBinding(
           FieldEmoteAssetCache.geometryPath("field-emote-output-key"),
           "field-emote-output-key",
@@ -1050,22 +1040,6 @@ function Field.families(version, catalog)
       parameters = {
         mapCatalog = mapDataCatalog,
         fogPresets = FOG_PRESETS,
-        archives = (function()
-          local identities = {}
-          for _, alias in ipairs({
-            "zone_events",
-            "field_script_headers",
-            "map_matrices",
-            "land_data",
-            "area_data",
-            "rock_smash_items",
-            "headbutt_encounters",
-          }) do
-            local info = HgssArchives.resolve(alias, version.id)
-            identities[#identities + 1] = { symbol = info.symbol, alias = info.alias, narcId = info.narcId }
-          end
-          return identities
-        end)(),
         trainerRanges = mapDataTrainerRanges,
         trainerSightTypes = mapDataSightTypes,
         transitionEnvironments = mapDataTransitionEnvironments,
@@ -1104,13 +1078,6 @@ function Field.families(version, catalog)
       },
       outputs = {
         field = { kind = "id", directory = "data/generated/field/maps/", suffix = "/field.lua", minDigits = 4 },
-        dependencies = {
-          kind = "id",
-          directory = "data/generated/field/maps/",
-          suffix = "/dependencies.lua",
-          minDigits = 4,
-        },
-        marker = { kind = "id", directory = "data/generated/field/maps/", suffix = "/complete", minDigits = 4 },
       },
       size = "jumbo",
     },
@@ -1205,18 +1172,10 @@ end
 
 -- Explicit-audit helpers: the cache owner's reader walks the payload
 -- (payload self-consistency is what an audit can prove; generation
--- currency is the native lookup's job). The native-published families
--- carry a marker their reader checks, self-read from the cache here.
--- Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, isReady, markerPath)
-  local marker
-  if markerPath ~= nil then
-    marker = cacheFs:read(markerPath)
-    if type(marker) ~= "string" or marker == "" then
-      return false, family .. " audit: marker is missing"
-    end
-  end
-  local ok, ready = pcall(isReady, cacheFs, marker)
+-- currency is the native lookup's job). Returns true, or false plus a
+-- diagnostic.
+local function auditReady(cacheFs, family, isReady)
+  local ok, ready = pcall(isReady, cacheFs)
   if not ok then
     return false, family .. " audit: " .. tostring(ready)
   end
@@ -1245,10 +1204,6 @@ local function validateWorldCatalog(cacheFs)
 end
 
 local function validateFieldCellIndex(cacheFs)
-  local marker = cacheFs:read(FieldCellCache.indexMarkerPath())
-  if type(marker) ~= "string" or marker == "" then
-    return false, "field-cell-index audit: marker is missing"
-  end
   return auditSimple(cacheFs, "field-cell-index", function()
     local index = cacheFs:loadLua(FieldCellCache.indexPath())
     return FieldCellCache.validateIndex(index) == true
@@ -1271,16 +1226,12 @@ local function validateFieldCell(cacheFs, selector)
     if descriptor == nil then
       return false, "field-cell audit: cell is not in the published index"
     end
-    local marker = cacheFs:read(FieldCellCache.cellMarkerPath(selector.matrixMemberId, selector.index))
-    if type(marker) ~= "string" or marker == "" then
-      return false, "field-cell audit: marker is missing"
-    end
-    return FieldCellCache.isCellReady(cacheFs, descriptor, marker) == true
+    return FieldCellCache.isCellReady(cacheFs, descriptor) == true
   end)
 end
 
 local function validateFieldCamera(cacheFs)
-  return auditReady(cacheFs, "field-camera", FieldCameraCache.isReady, FieldCameraCache.markerPath())
+  return auditReady(cacheFs, "field-camera", FieldCameraCache.isReady)
 end
 
 local function validateFieldWeather(cacheFs)
@@ -1292,7 +1243,7 @@ local function validateFieldEffects(cacheFs)
 end
 
 local function validateFieldEmotes(cacheFs)
-  return auditReady(cacheFs, "field-emotes", FieldEmoteAssetCache.isReady, FieldEmoteAssetCache.markerPath())
+  return auditReady(cacheFs, "field-emotes", FieldEmoteAssetCache.isReady)
 end
 
 local function validateFollowerInteractions(cacheFs)
@@ -1320,22 +1271,14 @@ local function validateActors(cacheFs)
 end
 
 local function validateMapData(cacheFs, selector)
-  local marker = cacheFs:read(FieldMapDataCache.markerPath(selector.mapId))
-  if type(marker) ~= "string" or marker == "" then
-    return false, "map-data audit: marker is missing"
-  end
   return auditSimple(cacheFs, "map-data", function()
-    return FieldMapDataCache.isReady(cacheFs, selector.mapId, marker) == true
+    return FieldMapDataCache.isReady(cacheFs, selector.mapId) == true
   end)
 end
 
 local function validateMap(cacheFs, selector)
-  local marker = cacheFs:read(MapAssetCache.mapDir(selector.mapId) .. "/complete")
-  if type(marker) ~= "string" or marker == "" then
-    return false, "map audit: marker is missing"
-  end
   return auditSimple(cacheFs, "map", function()
-    return MapAssetCache.isReady(cacheFs, selector.mapId, marker) == true
+    return MapAssetCache.isReady(cacheFs, selector.mapId) == true
   end)
 end
 

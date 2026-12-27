@@ -62,17 +62,10 @@ T.tests["canonical cell is independently ready"] = function()
       FieldCellCache.find(coverage.index, coverage.matrixMemberId, coverage.anchorX, coverage.anchorZ),
       "the committed central cell has its canonical index descriptor"
     )
-    Assert.equal(type(FieldCellCache.cellMarkerPath), "function", "per-cell completion owns a marker path")
     Assert.equal(type(FieldCellCache.isCellReady), "function", "per-cell readiness is a cache boundary")
-    local markerPath = FieldCellCache.cellMarkerPath(descriptor.matrixMemberId, descriptor.index)
-    local marker = assert(cacheFs:read(markerPath), "the committed central cell has its own completion marker")
     Assert.isTrue(
-      FieldCellCache.isCellReady(cacheFs, descriptor, marker),
+      FieldCellCache.isCellReady(cacheFs, descriptor),
       "the production-loaded central cell is independently ready"
-    )
-    Assert.isFalse(
-      FieldCellCache.isReady(cacheFs, marker),
-      "a cell marker must not be accepted as the complete-corpus marker"
     )
   end)
 end

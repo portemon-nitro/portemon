@@ -18,7 +18,6 @@ local Errors = require("libs.errors.src.Errors")
 
 local SPAWN_INDEX_INVALID = "FIELD_MAP_DATA_SPAWN_INDEX_INVALID"
 
-FieldMapDataCache.FORMAT = Contract.fieldMapData.cacheFormat
 FieldMapDataCache.FIELD_SCHEMA = Contract.fieldMapData.fieldSchema
 FieldMapDataCache.SPAWN_INDEX_SCHEMA = Contract.fieldMapData.spawnIndexSchema
 FieldMapDataCache.TRANSITION_ENVIRONMENTS = { cave = true, outdoors = true, building = true }
@@ -484,14 +483,6 @@ function FieldMapDataCache.fieldPath(mapId)
   return FieldMapDataCache.mapDir(mapId) .. "/field.lua"
 end
 
-function FieldMapDataCache.dependenciesPath(mapId)
-  return FieldMapDataCache.mapDir(mapId) .. "/dependencies.lua"
-end
-
-function FieldMapDataCache.markerPath(mapId)
-  return FieldMapDataCache.mapDir(mapId) .. "/complete"
-end
-
 -- Family-level teleport landing index: one record for the whole ROM,
 -- published beside the per-map directories through the same staged
 -- publication discipline. Runtime return planning reads it; producer
@@ -835,10 +826,6 @@ function FieldMapDataCache.flypointDestination(cacheFs, flypointKey)
   }
 end
 
-function FieldMapDataCache.marker(romSha1, mapId, dependencyHash)
-  return string.format("%s:%s:%d:%s", FieldMapDataCache.FORMAT, romSha1, mapId, dependencyHash)
-end
-
 -- The semantic battle background the current field-map schema always
 -- carries: the lowered runtime scene key backing presented-battle scene
 -- selection. Key membership is enforced at compile time; readiness only
@@ -861,22 +848,12 @@ function FieldMapDataCache.hasEncounterMember(wildEncounterMemberId)
   return type(wildEncounterMemberId) == "number" and wildEncounterMemberId % 1 == 0
 end
 
--- True only if the marker is exact, the record carries the current identity
--- (schema and mapId), dependencies load, and every required event collection,
--- the audio policy (music record, soundplates array), and the normalized
--- render environment are present.
-function FieldMapDataCache.isReady(cacheFs, mapId, expectedMarker)
-  if cacheFs:read(FieldMapDataCache.markerPath(mapId)) ~= expectedMarker then
-    return false
-  end
+-- True only if the record carries the current identity (schema and mapId)
+-- and every required event collection, the audio policy (music record,
+-- soundplates array), and the normalized render environment are present.
+function FieldMapDataCache.isReady(cacheFs, mapId)
   local field = cacheFs:loadLua(FieldMapDataCache.fieldPath(mapId)) ---@type table?
-  local dependencies = cacheFs:loadLua(FieldMapDataCache.dependenciesPath(mapId)) ---@type table?
-  if
-    type(field) ~= "table"
-    or field.schema ~= FieldMapDataCache.FIELD_SCHEMA
-    or field.mapId ~= mapId
-    or type(dependencies) ~= "table"
-  then
+  if type(field) ~= "table" or field.schema ~= FieldMapDataCache.FIELD_SCHEMA or field.mapId ~= mapId then
     return false
   end
   local events = field.events

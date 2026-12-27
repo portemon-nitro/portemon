@@ -7,28 +7,20 @@ local Errors = require("libs.errors.src.Errors")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
 local FieldEmoteAssetCache = {}
-FieldEmoteAssetCache.FORMAT = Contract.fieldEmotes.cacheFormat
 FieldEmoteAssetCache.SCHEMA = Contract.fieldEmotes.schema
 FieldEmoteAssetCache.ERROR_INVALID = "FIELD_EMOTE_DESC_INVALID"
 local DIR = "data/generated/field/emotes"
 local EXCLAMATION_DESCRIPTOR = DIR .. "/exclamation_model.lua"
-local MARKER = DIR .. "/complete"
 local ASSET_DIR = "assets/generated/field/emotes"
 
 function FieldEmoteAssetCache.exclamationDescriptorPath()
   return EXCLAMATION_DESCRIPTOR
-end
-function FieldEmoteAssetCache.markerPath()
-  return MARKER
 end
 function FieldEmoteAssetCache.geometryPath(sha1)
   return ASSET_DIR .. "/geometry/" .. sha1 .. ".g4gx"
 end
 function FieldEmoteAssetCache.texturePath(sha1)
   return ASSET_DIR .. "/textures/" .. sha1 .. ".g4tx"
-end
-function FieldEmoteAssetCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", FieldEmoteAssetCache.FORMAT, romSha1, depHash)
 end
 
 local function invalid(reason)
@@ -75,10 +67,7 @@ function FieldEmoteAssetCache.validateDescriptor(descriptor)
   return true
 end
 
-function FieldEmoteAssetCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(MARKER) ~= expectedMarker then
-    return false
-  end
+function FieldEmoteAssetCache.isReady(cacheFs)
   local loaded, descriptor = pcall(cacheFs.loadLua, cacheFs, EXCLAMATION_DESCRIPTOR)
   if not loaded or type(descriptor) ~= "table" then
     return false

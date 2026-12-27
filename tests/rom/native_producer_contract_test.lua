@@ -218,8 +218,6 @@ local function cameraFamily(cache)
     },
     outputs = {
       profiles = { kind = "file", path = cache.profilesPath() },
-      provenance = { kind = "file", path = cache.provenancePath() },
-      marker = { kind = "file", path = cache.markerPath() },
     },
     size = "heavy",
   }
@@ -1235,14 +1233,11 @@ function T.field_camera_operation_publishes_cache_reader_profiles()
   local ResidentCache = require("libs.storage.src.ResidentCache")
   local cache = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
   local profiles = assert(cache:loadLua(FieldCameraCache.profilesPath()))
-  local provenance = assert(cache:loadLua(FieldCameraCache.provenancePath()))
   Assert.equal(profiles.schema, FieldCameraCache.SCHEMA)
   Assert.equal(profiles.recordCount, 17)
   Assert.equal(profiles.profiles[0].cameraType, 0)
   Assert.equal(profiles.profiles[0].projection, "perspective")
-  Assert.equal(provenance.fileId, 1)
-  Assert.equal(provenance.tableRamAddress, tableAddress)
-  Assert.isTrue(FieldCameraCache.isReady(cache, cache:read(FieldCameraCache.markerPath())))
+  Assert.isTrue(FieldCameraCache.isReady(cache))
   producer:shutdown()
 end
 
@@ -1296,7 +1291,6 @@ function T.field_camera_operation_rejects_bad_pointer_and_truncated_table_withou
     Assert.equal(observation.state, "failed", label .. " rejects malformed camera source")
     local cache = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
     Assert.isFalse(cache:exists(FieldCameraCache.profilesPath(), "file"), label .. " publishes no profiles")
-    Assert.isFalse(cache:exists(FieldCameraCache.markerPath(), "file"), label .. " publishes no marker")
     producer:shutdown()
   end
 
@@ -1468,7 +1462,7 @@ function T.field_emotes_operation_publishes_a_current_cache_reader_descriptor()
   )
   Assert.equal(descriptor.schema, FieldEmoteAssetCache.SCHEMA)
   Assert.equal(descriptor.model.key, "field-emote:exclamation")
-  Assert.isTrue(FieldEmoteAssetCache.isReady(cache, cache:read(FieldEmoteAssetCache.markerPath())))
+  Assert.isTrue(FieldEmoteAssetCache.isReady(cache))
   producer:shutdown()
 end
 
