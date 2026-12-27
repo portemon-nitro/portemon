@@ -1,12 +1,11 @@
 -- Shared structural-guard primitives for the generated/mod-facing asset
 -- schemas (Mon, Party, Bag, Item). Every schema owns its own field
 -- vocabulary and domain rules; this module owns only the identical
--- unknown-field, record-shape, bounded-integer, non-empty-string, and
--- hash-shape checks that each schema previously reimplemented. Callers
+-- unknown-field, record-shape, bounded-integer, and non-empty-string checks
+-- that each schema previously reimplemented. Callers
 -- supply their own error code so rejections keep each schema's identity.
 
 local Errors = require("libs.errors.src.Errors")
-local Validate = require("libs.assets.src.Validate")
 
 local SchemaCheck = {}
 
@@ -89,17 +88,6 @@ end
 function SchemaCheck.checkNonEmptyString(value, context, code, field)
   if type(value) ~= "string" or value == "" then
     SchemaCheck.fail(code, field .. " must be a non-empty string", context)
-  end
-end
-
--- A content-address key: 40 lowercase hex characters (sha1 shape).
----@param value unknown
----@param context table<string, unknown>?
----@param code string
----@param field string
-function SchemaCheck.checkHash(value, context, code, field)
-  if not Validate.isSha1Key(value) then
-    SchemaCheck.fail(code, field .. " must be a 40-character hex digest", context)
   end
 end
 

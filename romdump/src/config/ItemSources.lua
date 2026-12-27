@@ -9,10 +9,6 @@
 
 local ItemSources = {}
 
-ItemSources.provenance = {
-  repo = "retail ROM",
-}
-
 -- Native identity of the full restore (ITEM_FULL_RESTORE in
 -- the retail ROM). The native trainer selector serves it only
 -- for a living holder below quarter health, so the item projection marks

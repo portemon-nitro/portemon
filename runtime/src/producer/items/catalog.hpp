@@ -28,9 +28,6 @@ struct ItemMemberLists final {
 [[nodiscard]] Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
                                                     const ItemMemberLists& members);
 
-[[nodiscard]] Result<LiteralValue> assemble_provenance(const ItemsOperation& operation,
-                                                       std::string_view rom_sha1);
-
 struct ItemIconsResult final {
     LiteralValue manifest;
     raster::Image image;

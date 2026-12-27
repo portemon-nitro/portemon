@@ -1022,17 +1022,15 @@ void extended_variant_round_trip_tests_b() {
         producer::MonCatalogResult result;
         result.version_id = "heartgold";
         result.language = "en";
-        result.catalog_digest = sha1_a;
         producer::MonCatalogSpecies species;
         species.key = "fixture-mon";
         species.native_id = 1U;
         species.gender_ratio = 0U;
         species.form_ids = {0U};
         result.species = {species};
-        extended_variant_round_trip(
-            producer::JobRef{"fixture.mon-catalog", ""},
-            {"data/generated/mon/catalog.complete", "data/generated/mon/catalog.lua"},
-            producer::OperationResult{std::move(result)});
+        extended_variant_round_trip(producer::JobRef{"fixture.mon-catalog", ""},
+                                    {"data/generated/mon/catalog.lua"},
+                                    producer::OperationResult{std::move(result)});
     }
 }
 
@@ -1061,9 +1059,6 @@ void extended_variant_round_trip_tests_c() {
     {
         producer::MonLayoutResult result;
         result.version_id = "heartgold";
-        result.marker = "fixture-layout";
-        result.icon_manifest_digest = sha1_a;
-        result.portrait_manifest_digest = sha1_b;
         result.icon_page_ids = {0U};
         result.portrait_page_ids = {0U};
         producer::MonLayoutPagePlan icon_plan;
@@ -1079,8 +1074,6 @@ void extended_variant_round_trip_tests_c() {
         portrait_plan.cell = 32U;
         portrait_plan.portraits = true;
         result.page_plans = {icon_plan, portrait_plan};
-        result.icon_page_markers = {"icon"};
-        result.portrait_page_markers = {"portrait"};
         extended_variant_round_trip(producer::JobRef{"fixture.mon-layout", ""}, {},
                                     producer::OperationResult{std::move(result)});
     }
@@ -1570,19 +1563,13 @@ void snapshot_layout_and_dependency_tests(const storage::SnapshotCut& identity_c
         layout_cut.revision = identity_cut.revision;
         const producer::MonLayoutResult expected{
             "heartgold",
-            "mon-cache-v5:" + std::string(40, 'a') + ":" + std::string(40, 'b'),
-            std::string(40, 'c'),
-            std::string(40, 'd'),
             {0U},
             {0U},
             {{0U, 256U, 128U, 32U, false, {{0U, 0U, false, 0U, 0U, {"icon:NONE:0"}}}},
-             {0U, 640U, 320U, 80U, true, {{0U, 0U, false, 0U, 0U, {"portrait:NONE:0:male"}}}}},
-            {"mon-cache-v5:" + std::string(40, 'a') + ":" + std::string(40, 'b')},
-            {"mon-cache-v5:" + std::string(40, 'a') + ":" + std::string(40, 'b')}};
+             {0U, 640U, 320U, 80U, true, {{0U, 0U, false, 0U, 0U, {"portrait:NONE:0:male"}}}}}};
         const producer::JobRef job{"mon-layout", ""};
         const std::vector<std::string> paths{"data/generated/mon/icons.lua",
-                                             "data/generated/mon/portraits.lua",
-                                             "data/generated/mon/layout.complete"};
+                                             "data/generated/mon/portraits.lua"};
         for (const std::string& path : paths)
             layout_cut.entries.push_back(storage::StoreEntry{path, stored(path)});
         layout_cut.facts.push_back(

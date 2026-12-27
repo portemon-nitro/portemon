@@ -1,6 +1,5 @@
 // Items and pokemon-care operation arms.
 #include "runtime/src/producer/items/items_operation.hpp"
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/producer/items/catalog.hpp"
 #include "runtime/src/producer/mons/care.hpp"
@@ -88,15 +87,14 @@ static bool read_items_file_output(const InputValue& outputs, std::string_view r
 }
 static bool items_profile_valid(const InputValue& sources, const InputValue& parameters,
                                 const InputValue& outputs, bool& has_icons) {
-    constexpr std::array<std::string_view, 29> parameter_names{
+    constexpr std::array<std::string_view, 28> parameter_names{
         "versionId",           "language",       "itemKeys",     "typeKeys",
         "messageBanks",        "messageCounts",  "pocketKeys",   "machineRange",
         "berryRange",          "mailRange",      "holdEffects",  "fullRestoreId",
         "griseousOrbId",       "plateRange",     "machineMoves", "ballIds",
         "johtoBallIds",        "heldBindings",   "moodByKey",    "directUse",
         "iconRepresentatives", "formChangeKeys", "pocketSpecs",  "dataMembers",
-        "restoreSentinels",    "bitfield",       "layout",       "charmap",
-        "provenanceRepo"};
+        "restoreSentinels",    "bitfield",       "layout",       "charmap"};
     has_icons = field(sources.as_table(), "itemIcons") != nullptr;
     std::vector<std::string_view> expected_parameters(parameter_names.begin(),
                                                       parameter_names.end());
@@ -118,12 +116,11 @@ static bool items_profile_valid(const InputValue& sources, const InputValue& par
         }
         return true;
     }();
-    const bool outputs_valid = exact_fields(outputs, {"catalog", "provenance", "index",
-                                                      "iconManifest", "icons", "marker"}) ||
-                               exact_fields(outputs, {"catalog", "provenance"});
+    const bool outputs_valid =
+        exact_fields(outputs, {"catalog", "index", "iconManifest", "icons"}) ||
+        exact_fields(outputs, {"catalog"});
     const bool outputs_match_icons =
-        has_icons == exact_fields(outputs, {"catalog", "provenance", "index", "iconManifest",
-                                            "icons", "marker"});
+        has_icons == exact_fields(outputs, {"catalog", "index", "iconManifest", "icons"});
     return sources_valid && parameters_valid && outputs_valid && outputs_match_icons;
 }
 
@@ -630,9 +627,7 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
     if (!input_string(field(parameter_table, "versionId"), operation.version_id) ||
         (operation.version_id != "heartgold" && operation.version_id != "soulsilver") ||
         !input_string(field(parameter_table, "language"), operation.language) ||
-        operation.language.empty() ||
-        !input_string(field(parameter_table, "provenanceRepo"), operation.provenance_repo) ||
-        operation.provenance_repo.empty())
+        operation.language.empty())
         return Result<Operation>::failure(invalid("items version is invalid"));
     if (!read_items_keys(parameter_table, "itemKeys", operation.item_keys, true) ||
         !read_items_keys(parameter_table, "typeKeys", operation.type_keys, true) ||
@@ -704,9 +699,7 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
         return Result<Operation>::failure(step.error());
 
     if (!read_items_file_output(outputs, "catalog", "data/generated/item/catalog.lua",
-                                operation.catalog) ||
-        !read_items_file_output(outputs, "provenance", "data/generated/item/provenance.lua",
-                                operation.provenance))
+                                operation.catalog))
         return Result<Operation>::failure(invalid("items outputs are invalid"));
     if (operation.item_icons.has_value() &&
         (!read_items_file_output(outputs, "index", "data/generated/item/index.lua",
@@ -714,9 +707,7 @@ Result<Operation> decode_items(const InputValue& sources, const InputValue& para
          !read_items_file_output(outputs, "iconManifest", "data/generated/item/icons.lua",
                                  operation.icon_manifest) ||
          !read_items_file_output(outputs, "icons", "assets/generated/item/icons.g4im",
-                                 operation.icons) ||
-         !read_items_file_output(outputs, "marker", "data/generated/item/complete",
-                                 operation.marker)))
+                                 operation.icons)))
         return Result<Operation>::failure(invalid("items icon outputs are invalid"));
     return Result<Operation>::success(Operation{std::move(operation)});
 }
@@ -857,17 +848,11 @@ Result<PreparedArtifact> execute_items(const ItemsOperation& items_operation,
     auto catalog = items::assemble_catalog(items_operation, members);
     if (!catalog)
         return Result<PreparedArtifact>::failure(catalog.error());
-    auto provenance = items::assemble_provenance(items_operation, context.source_owner->sha1());
-    if (!provenance)
-        return Result<PreparedArtifact>::failure(provenance.error());
     auto catalog_bytes = codec::encode_lua_data(catalog.value());
-    auto provenance_bytes = codec::encode_lua_data(provenance.value());
-    if (!catalog_bytes || !provenance_bytes)
-        return Result<PreparedArtifact>::failure(!catalog_bytes ? catalog_bytes.error()
-                                                                : provenance_bytes.error());
+    if (!catalog_bytes)
+        return Result<PreparedArtifact>::failure(catalog_bytes.error());
     std::vector<std::pair<std::string, std::string>> named_outputs;
     named_outputs.emplace_back(items_operation.catalog.path, catalog_bytes.value());
-    named_outputs.emplace_back(items_operation.provenance.path, provenance_bytes.value());
     if (items_operation.item_icons) {
         auto icon_members = archive_member_views(context, *items_operation.item_icons);
         if (!icon_members)
@@ -883,29 +868,10 @@ Result<PreparedArtifact> execute_items(const ItemsOperation& items_operation,
         if (!manifest_bytes || !g4im_bytes)
             return Result<PreparedArtifact>::failure(!manifest_bytes ? manifest_bytes.error()
                                                                      : g4im_bytes.error());
-        const std::string catalog_hash =
-            codec::sha1_hex(std::as_bytes(std::span(catalog_bytes.value())));
-        const std::string icon_hash =
-            codec::sha1_hex(std::as_bytes(std::span(icons.value().image.pixels)));
-        const std::string manifest_hash =
-            codec::sha1_hex(std::as_bytes(std::span(manifest_bytes.value())));
-        auto dependency_bytes = codec::encode_lua_data(
-            literal_record({{"catalog", literal_string(catalog_hash)},
-                            {"icons", literal_string(icon_hash)},
-                            {"iconManifest", literal_string(manifest_hash)}}));
-        if (!dependency_bytes)
-            return Result<PreparedArtifact>::failure(dependency_bytes.error());
-        const std::string dependency_hash =
-            codec::sha1_hex(std::as_bytes(std::span(dependency_bytes.value())));
-        const std::string marker = std::string(schema_ids::item_cache_format) + ":" +
-                                   std::string(context.source_owner->sha1()) + ":" +
-                                   dependency_hash;
         auto index_bytes = codec::encode_lua_data(literal_record(
             {{"schema", literal_string(std::string(schema_ids::item_index_schema))},
              {"version", literal_record({{"id", literal_string(items_operation.version_id)},
                                          {"language", literal_string(items_operation.language)}})},
-             {"catalogHash", literal_string(catalog_hash)},
-             {"iconHash", literal_string(icon_hash)},
              {"catalog", literal_string(items_operation.catalog.path)},
              {"icons", literal_string(items_operation.icons.path)},
              {"iconManifest", literal_string(items_operation.icon_manifest.path)}}));
@@ -914,7 +880,6 @@ Result<PreparedArtifact> execute_items(const ItemsOperation& items_operation,
         named_outputs.emplace_back(items_operation.index.path, std::move(index_bytes).value());
         named_outputs.emplace_back(items_operation.icon_manifest.path, manifest_bytes.value());
         named_outputs.emplace_back(items_operation.icons.path, std::move(g4im_bytes).value());
-        named_outputs.emplace_back(items_operation.marker.path, marker);
     }
     std::vector<PreparedOutput> outputs;
     std::vector<std::string> output_paths;

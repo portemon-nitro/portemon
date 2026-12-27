@@ -1,6 +1,6 @@
 -- Item + pokemon-care family source bindings for the production plan.
 -- The items operation carries the catalog plus the compiled icon atlas
--- bundle (index, icon manifest, G4IM atlas and completion marker) over
+-- bundle (index, icon manifest and G4IM atlas) over
 -- NARC members, message banks and Lua-owned config tables.
 
 local BattleSources = require("romdump.src.config.BattleSources")
@@ -194,7 +194,6 @@ local function itemsParameters(version)
       glyphs = glyphs,
       controlNames = controls,
     },
-    provenanceRepo = ItemSources.provenance.repo,
     iconGraphics = (function()
       local rows = {}
       for nativeId = 0, 536 do
@@ -1393,11 +1392,9 @@ function Items.families(version)
       parameters = itemsParameters(version),
       outputs = {
         catalog = { kind = "file", path = ItemCache.catalogPath() },
-        provenance = { kind = "file", path = ItemCache.provenancePath() },
         index = { kind = "file", path = ItemCache.indexPath() },
         iconManifest = { kind = "file", path = ItemCache.iconManifestPath() },
         icons = { kind = "file", path = ItemCache.iconImagePath() },
-        marker = { kind = "file", path = ItemCache.markerPath() },
       },
       size = "normal",
     },
@@ -1424,19 +1421,11 @@ function Items.families(version)
   return families
 end
 
--- Explicit-audit helpers: the native-published families self-read their
--- marker from the cache (payload self-consistency is what an audit can
--- prove; generation currency is the native lookup's job), then the cache
--- owner's reader walks the payload. Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, isReady, markerPath)
-  local marker
-  if markerPath ~= nil then
-    marker = cacheFs:read(markerPath)
-    if type(marker) ~= "string" or marker == "" then
-      return false, family .. " audit: marker is missing"
-    end
-  end
-  local ok, ready = pcall(isReady, cacheFs, marker)
+-- Explicit-audit helpers: the cache owner's reader walks the payload
+-- (payload self-consistency is what an audit can prove; generation currency
+-- is the native lookup's job). Returns true, or false plus a diagnostic.
+local function auditReady(cacheFs, family, isReady)
+  local ok, ready = pcall(isReady, cacheFs)
   if not ok then
     return false, family .. " audit: " .. tostring(ready)
   end
@@ -1447,7 +1436,7 @@ local function auditReady(cacheFs, family, isReady, markerPath)
 end
 
 local function validateItems(cacheFs)
-  return auditReady(cacheFs, "items", ItemCache.isReady, ItemCache.markerPath())
+  return auditReady(cacheFs, "items", ItemCache.isReady)
 end
 
 local function validatePokemonCare(cacheFs)

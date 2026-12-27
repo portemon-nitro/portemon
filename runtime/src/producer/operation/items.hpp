@@ -137,14 +137,11 @@ struct ItemsOperation final {
     std::string charmap_version;
     std::vector<ItemsGlyph> glyphs;
     std::vector<ItemsTextControl> text_controls;
-    std::string provenance_repo;
     std::vector<ItemsIconGraphic> icon_graphics;
     FileOutput catalog;
-    FileOutput provenance;
     FileOutput index;
     FileOutput icon_manifest;
     FileOutput icons;
-    FileOutput marker;
 };
 
 } // namespace portemon::runtime::producer

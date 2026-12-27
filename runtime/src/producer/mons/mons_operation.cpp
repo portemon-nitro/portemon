@@ -1,7 +1,6 @@
 // Mon catalog/layout/visual and page-pack operation arms.
 #include "runtime/src/producer/mons/mons_operation.hpp"
 
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/nitro/g2d.hpp"
 #include "runtime/src/producer/model/catalog.hpp"
@@ -381,7 +380,7 @@ Result<Operation> decode_mon_catalog(const InputValue& sources, const InputValue
         "weights"};
     if (!exact_fields(sources, source_names) ||
         !exact_fields(parameters, {"versionId", "sourceConfig"}) ||
-        !exact_fields(outputs, {"catalog", "marker"}))
+        !exact_fields(outputs, {"catalog"}))
         return Result<Operation>::failure(invalid("mon-catalog profile is invalid"));
     MonCatalogOperation operation{};
     if (!input_string(field(parameters.as_table(), "versionId"), operation.version_id) ||
@@ -439,8 +438,7 @@ Result<Operation> decode_mon_catalog(const InputValue& sources, const InputValue
                                operation.source_paths[index]))
             return Result<Operation>::failure(invalid("mon-catalog source path is invalid"));
     }
-    if (!read_mon_catalog_file_output(outputs, "catalog", operation.catalog) ||
-        !read_mon_catalog_file_output(outputs, "marker", operation.marker))
+    if (!read_mon_catalog_file_output(outputs, "catalog", operation.catalog))
         return Result<Operation>::failure(invalid("mon-catalog outputs are invalid"));
     return Result<Operation>::success(Operation{std::move(operation)});
 }
@@ -449,7 +447,7 @@ Result<Operation> decode_mon_layout(const InputValue& sources, const InputValue&
                                     const InputValue& outputs) {
     if (!exact_fields(sources, {"pokemonIcons", "pokemonGraphics", "pokemonGraphicsOther"}) ||
         !exact_fields(parameters, {"versionId", "sourceConfig"}) ||
-        !exact_fields(outputs, {"icons", "portraits", "marker"}))
+        !exact_fields(outputs, {"icons", "portraits"}))
         return Result<Operation>::failure(invalid("mon-layout profile is invalid"));
     MonLayoutOperation operation{};
     if (!input_string(field(parameters.as_table(), "versionId"), operation.version_id) ||
@@ -508,9 +506,7 @@ Result<Operation> decode_mon_layout(const InputValue& sources, const InputValue&
             return Result<Operation>::failure(invalid("mon-layout source path is invalid"));
     if (!read_mon_layout_file(outputs, "icons", "data/generated/mon/icons.lua", operation.icons) ||
         !read_mon_layout_file(outputs, "portraits", "data/generated/mon/portraits.lua",
-                              operation.portraits) ||
-        !read_mon_layout_file(outputs, "marker", "data/generated/mon/layout.complete",
-                              operation.marker))
+                              operation.portraits))
         return Result<Operation>::failure(invalid("mon-layout outputs are invalid"));
     return Result<Operation>::success(Operation{std::move(operation)});
 }
@@ -709,8 +705,7 @@ Result<std::monostate> validate_mon_indexed_portrait_result(const MonIndexedPort
 Result<std::monostate> validate_mon_catalog_result(const MonCatalogOperation&,
                                                    const OperationResult& result) {
     const auto* catalog_result = std::get_if<MonCatalogResult>(&result);
-    bool valid = catalog_result != nullptr && !catalog_result->species.empty() &&
-                 catalog_result->catalog_digest.size() == 40U;
+    bool valid = catalog_result != nullptr && !catalog_result->species.empty();
     if (valid) {
         std::optional<std::uint32_t> previous_id;
         for (const auto& species : catalog_result->species) {
@@ -728,14 +723,9 @@ Result<std::monostate> validate_mon_catalog_result(const MonCatalogOperation&,
 Result<std::monostate> validate_mon_layout_result(const MonLayoutOperation&,
                                                   const OperationResult& result) {
     const auto* layout_result = std::get_if<MonLayoutResult>(&result);
-    bool valid =
-        layout_result != nullptr && !layout_result->version_id.empty() &&
-        !layout_result->marker.empty() && !layout_result->icon_manifest_digest.empty() &&
-        !layout_result->portrait_manifest_digest.empty() &&
-        layout_result->page_plans.size() ==
-            layout_result->icon_page_ids.size() + layout_result->portrait_page_ids.size() &&
-        layout_result->icon_page_markers.size() == layout_result->icon_page_ids.size() &&
-        layout_result->portrait_page_markers.size() == layout_result->portrait_page_ids.size();
+    bool valid = layout_result != nullptr && !layout_result->version_id.empty() &&
+                 layout_result->page_plans.size() ==
+                     layout_result->icon_page_ids.size() + layout_result->portrait_page_ids.size();
     if (valid) {
         for (const auto& plan : layout_result->page_plans) {
             if (plan.cell == 0U || plan.width % plan.cell != 0U || plan.height % plan.cell != 0U ||
@@ -815,8 +805,7 @@ Result<std::monostate> validate_mon_catalog_layout_selected_result(
 Result<std::monostate>
 validate_mon_catalog_result_paths(const OperationResult&,
                                   const std::vector<std::string>& output_paths) {
-    const std::vector<std::string> required{"data/generated/mon/catalog.lua",
-                                            "data/generated/mon/catalog.complete"};
+    const std::vector<std::string> required{"data/generated/mon/catalog.lua"};
     const std::set<std::string> actual(output_paths.begin(), output_paths.end());
     return output_paths.size() == required.size() && actual.size() == required.size() &&
                    std::all_of(required.begin(), required.end(),
@@ -1577,8 +1566,6 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
     auto encoded_catalog = codec::encode_lua_data(catalog);
     if (!encoded_catalog)
         return Result<PreparedArtifact>::failure(encoded_catalog.error());
-    const std::string catalog_digest = codec::sha1_hex(
-        std::as_bytes(std::span(encoded_catalog.value().data(), encoded_catalog.value().size())));
     std::vector<MonCatalogSpecies> projected_species;
     projected_species.reserve(species_projection.size());
     for (auto& [_, species] : species_projection)
@@ -1587,12 +1574,10 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
               [](const MonCatalogSpecies& left, const MonCatalogSpecies& right) {
                   return left.native_id < right.native_id;
               });
-    MonCatalogResult catalog_result{mon_operation.version_id, config.language, catalog_digest,
+    MonCatalogResult catalog_result{mon_operation.version_id, config.language,
                                     std::move(projected_species)};
     OperationResult operation_result{catalog_result};
 
-    const std::string marker = std::string(schema_ids::mon_cache_format) + ":" +
-                               context.source_owner->sha1() + ":" + catalog_digest;
     auto catalog_buffer = make_buffer(encoded_catalog.value(), context.accounting);
     if (!catalog_buffer)
         return Result<PreparedArtifact>::failure(catalog_buffer.error());
@@ -1600,16 +1585,8 @@ Result<PreparedArtifact> execute_mon_catalog(const MonCatalogOperation& mon_oper
         storage::StoredBlob::pack(std::move(catalog_buffer).value(), context.accounting);
     if (!catalog_blob)
         return Result<PreparedArtifact>::failure(catalog_blob.error());
-    auto marker_buffer = make_buffer(marker, context.accounting);
-    if (!marker_buffer)
-        return Result<PreparedArtifact>::failure(marker_buffer.error());
-    auto marker_blob =
-        storage::StoredBlob::pack(std::move(marker_buffer).value(), context.accounting);
-    if (!marker_blob)
-        return Result<PreparedArtifact>::failure(marker_blob.error());
     std::vector<PreparedOutput> outputs;
     outputs.push_back({mon_operation.catalog.path, std::move(catalog_blob).value()});
-    outputs.push_back({mon_operation.marker.path, std::move(marker_blob).value()});
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(operation_result)});
 }
@@ -1619,33 +1596,6 @@ static const MonCatalogSpecies* find_mon_species_by_key(const MonCatalogResult& 
     const auto found = std::find_if(catalog.species.begin(), catalog.species.end(),
                                     [key](const auto& species) { return species.key == key; });
     return found == catalog.species.end() ? nullptr : &*found;
-}
-
-static Result<std::string> mon_layout_digest(const LiteralValue& value) {
-    auto encoded = codec::encode_lua_data(value);
-    if (!encoded)
-        return Result<std::string>::failure(encoded.error());
-    return Result<std::string>::success(
-        codec::sha1_hex(std::as_bytes(std::span(encoded.value().data(), encoded.value().size()))));
-}
-
-static Result<std::vector<std::string>> mon_page_markers(std::string_view kind,
-                                                         const std::vector<std::uint32_t>& page_ids,
-                                                         const std::string& manifest_digest,
-                                                         const std::string& source_sha1) {
-    std::vector<std::string> markers;
-    markers.reserve(page_ids.size());
-    for (std::uint32_t page_id : page_ids) {
-        auto page_digest = mon_layout_digest(
-            literal_record({{"kind", literal_string(std::string(kind))},
-                            {"pageId", literal_number(page_id)},
-                            {"manifestDigest", literal_string(manifest_digest)}}));
-        if (!page_digest)
-            return Result<std::vector<std::string>>::failure(page_digest.error());
-        markers.push_back(std::string(schema_ids::mon_cache_format) + ":" + source_sha1 + ":" +
-                          page_digest.value());
-    }
-    return Result<std::vector<std::string>>::success(std::move(markers));
 }
 
 Result<std::monostate> static pack_mon_generated_outputs(
@@ -1989,33 +1939,6 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
     if (!portrait_plan)
         return Result<PreparedArtifact>::failure(portrait_plan.error());
 
-    auto icon_digest = mon_layout_digest(icons_manifest);
-    auto portrait_digest = mon_layout_digest(portraits_manifest);
-    auto combined_digest = mon_layout_digest(
-        literal_record({{"icons", icons_manifest}, {"portraits", portraits_manifest}}));
-    if (!icon_digest)
-        return Result<PreparedArtifact>::failure(icon_digest.error());
-    if (!portrait_digest)
-        return Result<PreparedArtifact>::failure(portrait_digest.error());
-    if (!combined_digest)
-        return Result<PreparedArtifact>::failure(combined_digest.error());
-    layout_result.icon_manifest_digest = icon_digest.value();
-    layout_result.portrait_manifest_digest = portrait_digest.value();
-    layout_result.marker = std::string(schema_ids::mon_cache_format) + ":" +
-                           context.source_owner->sha1() + ":" + combined_digest.value();
-    auto icon_markers =
-        mon_page_markers("icons", layout_result.icon_page_ids, layout_result.icon_manifest_digest,
-                         context.source_owner->sha1());
-    if (!icon_markers)
-        return Result<PreparedArtifact>::failure(icon_markers.error());
-    layout_result.icon_page_markers = std::move(icon_markers).value();
-    auto portrait_markers =
-        mon_page_markers("portraits", layout_result.portrait_page_ids,
-                         layout_result.portrait_manifest_digest, context.source_owner->sha1());
-    if (!portrait_markers)
-        return Result<PreparedArtifact>::failure(portrait_markers.error());
-    layout_result.portrait_page_markers = std::move(portrait_markers).value();
-
     const auto serialize = [](const LiteralValue& value) -> Result<std::string> {
         return codec::encode_lua_data(value);
     };
@@ -2031,8 +1954,6 @@ Result<PreparedArtifact> execute_mon_layout(const MonLayoutOperation& layout_ope
         return Result<PreparedArtifact>::failure(invalid("mon layout manifest staging failed"));
     if (!insert_literal(layout_operation.portraits.path, portraits_manifest))
         return Result<PreparedArtifact>::failure(invalid("mon layout manifest staging failed"));
-    if (!generated.emplace(layout_operation.marker.path, layout_result.marker).second)
-        return Result<PreparedArtifact>::failure(invalid("mon layout marker path collides"));
     std::vector<std::string> output_paths;
     std::vector<PreparedOutput> outputs;
     if (auto step =

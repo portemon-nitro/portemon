@@ -82,7 +82,6 @@ struct MonCatalogOperation final {
     std::string version_id;
     MonCatalogConfig config;
     FileOutput catalog;
-    FileOutput marker;
 };
 
 struct MonLayoutIconSelection final {
@@ -130,7 +129,6 @@ struct MonLayoutOperation final {
     MonLayoutConfig config;
     FileOutput icons;
     FileOutput portraits;
-    FileOutput marker;
 };
 
 // One icon visual decoded from the shared icon archive: the character
@@ -200,7 +198,6 @@ struct MonCatalogSpecies final {
 struct MonCatalogResult final {
     std::string version_id;
     std::string language;
-    std::string catalog_digest;
     std::vector<MonCatalogSpecies> species;
     friend bool operator==(const MonCatalogResult&, const MonCatalogResult&) = default;
 };
@@ -226,14 +223,9 @@ struct MonLayoutPagePlan final {
 
 struct MonLayoutResult final {
     std::string version_id;
-    std::string marker;
-    std::string icon_manifest_digest;
-    std::string portrait_manifest_digest;
     std::vector<std::uint32_t> icon_page_ids;
     std::vector<std::uint32_t> portrait_page_ids;
     std::vector<MonLayoutPagePlan> page_plans;
-    std::vector<std::string> icon_page_markers;
-    std::vector<std::string> portrait_page_markers;
     friend bool operator==(const MonLayoutResult&, const MonLayoutResult&) = default;
 };
 

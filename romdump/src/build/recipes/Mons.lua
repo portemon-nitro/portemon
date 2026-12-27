@@ -829,7 +829,6 @@ function Mons.families(version)
       parameters = { versionId = version.id, sourceConfig = catalogConfig(version) },
       outputs = {
         catalog = { kind = "file", path = MonCache.catalogPath() },
-        marker = { kind = "file", path = MonCache.catalogMarkerPath() },
       },
       size = "jumbo",
     },
@@ -841,7 +840,6 @@ function Mons.families(version)
       outputs = {
         icons = { kind = "file", path = MonCache.iconManifestPath() },
         portraits = { kind = "file", path = MonCache.portraitManifestPath() },
-        marker = { kind = "file", path = MonCache.layoutMarkerPath() },
       },
       size = "jumbo",
     },
@@ -2055,18 +2053,10 @@ end
 
 -- Explicit-audit helpers: the cache owner's reader walks the payload
 -- (payload self-consistency is what an audit can prove; generation
--- currency is the native lookup's job). The native-published families
--- carry a marker their reader checks, self-read from the cache here.
--- Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, isReady, markerPath)
-  local marker
-  if markerPath ~= nil then
-    marker = cacheFs:read(markerPath)
-    if type(marker) ~= "string" or marker == "" then
-      return false, family .. " audit: marker is missing"
-    end
-  end
-  local ok, ready = pcall(isReady, cacheFs, marker)
+-- currency is the native lookup's job). Returns true, or false plus a
+-- diagnostic.
+local function auditReady(cacheFs, family, isReady)
+  local ok, ready = pcall(isReady, cacheFs)
   if not ok then
     return false, family .. " audit: " .. tostring(ready)
   end
@@ -2092,16 +2082,12 @@ local function validateSummary(cacheFs)
 end
 
 local function validateMonCatalog(cacheFs)
-  return auditReady(cacheFs, "mon-catalog", MonCache.isCatalogReady, MonCache.catalogMarkerPath())
+  return auditReady(cacheFs, "mon-catalog", MonCache.isCatalogReady)
 end
 
 local function validateMonLayout(cacheFs)
   return auditSimple(cacheFs, "mon-layout", function()
-    local marker = cacheFs:read(MonCache.layoutMarkerPath())
-    if type(marker) ~= "string" or marker == "" then
-      return false, "mon-layout audit: marker is missing"
-    end
-    if not MonCache.isLayoutReady(cacheFs, marker) then
+    if not MonCache.isLayoutReady(cacheFs) then
       return false, "mon-layout audit: layout manifests are not ready"
     end
     return true

@@ -72,16 +72,6 @@ function MonCache.portraitPagePath(pageId)
   return ASSET_DIR .. "/portraits/" .. checkPageId(pageId) .. ".g4im"
 end
 
----@return string cache-relative catalog completion marker path
-function MonCache.catalogMarkerPath()
-  return DATA_DIR .. "/catalog.complete"
-end
-
----@return string cache-relative layout completion marker path
-function MonCache.layoutMarkerPath()
-  return DATA_DIR .. "/layout.complete"
-end
-
 ---@param kind "icons"|"portraits" presentation kind
 ---@param pageId integer zero-based page identity
 ---@return string cache-relative page image path
@@ -289,30 +279,21 @@ function MonCache.portraitSelector(speciesKey, form, gender, shiny, facing)
   return base
 end
 
--- True only when the catalog stage marker is exact and the catalog payload
--- is present. Pixel or page stages never satisfy this on their own.
+-- True only when the catalog payload is present. Pixel or page stages never
+-- satisfy this on their own.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function MonCache.isCatalogReady(cacheFs, expectedMarker)
-  if cacheFs:read(MonCache.catalogMarkerPath()) ~= expectedMarker then
-    return false
-  end
+function MonCache.isCatalogReady(cacheFs)
   return cacheFs:exists(MonCache.catalogPath(), "file")
 end
 
--- True only when the layout stage marker is exact and both persisted
--- selector manifests still satisfy their current consumer-safe contracts.
--- Publication proved the staged bytes, not that the live files remain
--- intact, so readiness revalidates both manifests. Manifest presence alone
--- never reads as page readiness.
+-- True only when both persisted selector manifests still satisfy their
+-- current consumer-safe contracts. Publication proved the staged bytes, not
+-- that the live files remain intact, so readiness revalidates both
+-- manifests. Manifest presence alone never reads as page readiness.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function MonCache.isLayoutReady(cacheFs, expectedMarker)
-  if cacheFs:read(MonCache.layoutMarkerPath()) ~= expectedMarker then
-    return false
-  end
+function MonCache.isLayoutReady(cacheFs)
   local icons = cacheFs:loadLua(MonCache.iconManifestPath())
   if not MonAssetSchema.isValidIconManifest(icons) then
     return false

@@ -261,7 +261,6 @@ LiteralValue project(const std::monostate&) { return nil(); }
 
 LiteralValue project(const MonCatalogResult& catalog) {
     TableBuilder result;
-    result.set("catalogHash", str(catalog.catalog_digest));
     result.set("species", sequence(catalog.species, [](const MonCatalogSpecies& species) {
                    TableBuilder entry;
                    entry.set("key", str(species.key));
@@ -299,8 +298,6 @@ LiteralValue project(const MonLayoutResult& layout) {
     TableBuilder result;
     result.set("iconPageIds", number_sequence(layout.icon_page_ids));
     result.set("portraitPageIds", number_sequence(layout.portrait_page_ids));
-    result.set("iconPageMarkers", c_string_sequence(layout.icon_page_markers));
-    result.set("portraitPageMarkers", c_string_sequence(layout.portrait_page_markers));
     result.set("iconPageCombos", project_page_combos(layout, false));
     result.set("portraitPageCombos", project_page_combos(layout, true));
     return result.finish();

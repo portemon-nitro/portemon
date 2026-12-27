@@ -668,12 +668,7 @@ function ItemAssetSchema.isValidIconManifest(manifest)
   return pcall(ItemAssetSchema.assertIconManifest, manifest)
 end
 
-local function checkHash(value, context, field)
-  SchemaCheck.checkHash(value, context, "ITEM_INDEX_INVALID", field)
-end
-
--- Class index validation: schema identity, version, content hashes, and
--- cache-relative paths.
+-- Class index validation: schema identity, version, and cache-relative paths.
 function ItemAssetSchema.assertIndex(index)
   local context = {}
   if type(index) ~= "table" then
@@ -682,8 +677,6 @@ function ItemAssetSchema.assertIndex(index)
   checkKeys(index, {
     schema = true,
     version = true,
-    catalogHash = true,
-    iconHash = true,
     catalog = true,
     icons = true,
     iconManifest = true,
@@ -697,8 +690,6 @@ function ItemAssetSchema.assertIndex(index)
   checkKeys(index.version, { id = true, language = true }, context, "ITEM_INDEX_INVALID")
   checkNonEmptyString(index.version.id, context, "ITEM_INDEX_INVALID", "index version id")
   checkNonEmptyString(index.version.language, context, "ITEM_INDEX_INVALID", "index version language")
-  checkHash(index.catalogHash, context, "catalogHash")
-  checkHash(index.iconHash, context, "iconHash")
   checkNonEmptyString(index.catalog, context, "ITEM_INDEX_INVALID", "catalog path")
   checkNonEmptyString(index.icons, context, "ITEM_INDEX_INVALID", "icons path")
   checkNonEmptyString(index.iconManifest, context, "ITEM_INDEX_INVALID", "iconManifest path")

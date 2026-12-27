@@ -15,9 +15,7 @@ function T.items_bundle_is_ready_and_every_icon_resolves()
     return
   end
   local cacheFs = GeneratedCacheFixture.reader("heartgold")
-  local marker = cacheFs:read(ItemCache.markerPath())
-  Assert.notNil(marker, "the items bundle marker is present")
-  Assert.isTrue(ItemCache.isReady(cacheFs, marker), "the items bundle validates as ready")
+  Assert.isTrue(ItemCache.isReady(cacheFs), "the items bundle validates as ready")
   local manifest = cacheFs:loadLua(ItemCache.iconManifestPath())
   ItemAssetSchema.assertIconManifest(manifest)
   local catalog = cacheFs:loadLua(ItemCache.catalogPath())

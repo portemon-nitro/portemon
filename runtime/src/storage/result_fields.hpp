@@ -521,7 +521,6 @@ PORTEMON_RESULT_FIELDS(producer::MessageEntryResult,
 PORTEMON_RESULT_FIELDS(producer::MonCatalogResult,
                        (version_id, "versionId"),
                        (language, "language"),
-                       (catalog_digest, "catalogHash"),
                        (species, "species"))
 PORTEMON_RESULT_FIELDS(producer::MonCatalogSpecies,
                        (key, "key"),
@@ -563,14 +562,9 @@ PORTEMON_RESULT_FIELDS(producer::MonLayoutPagePlan::Combo,
                        (selectors, "selectors"))
 PORTEMON_RESULT_FIELDS(producer::MonLayoutResult,
                        (version_id, "versionId"),
-                       (marker, "marker"),
-                       (icon_manifest_digest, "iconManifestDigest"),
-                       (portrait_manifest_digest, "portraitManifestDigest"),
                        (icon_page_ids, "iconPageIds"),
                        (portrait_page_ids, "portraitPageIds"),
-                       (page_plans, "pagePlans"),
-                       (icon_page_markers, "iconPageMarkers"),
-                       (portrait_page_markers, "portraitPageMarkers"))
+                       (page_plans, "pagePlans"))
 PORTEMON_RESULT_FIELDS(producer::MonPagePackResult,
                        (page_id, "pageId"),
                        (width, "width"),

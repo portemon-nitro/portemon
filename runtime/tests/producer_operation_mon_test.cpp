@@ -138,11 +138,9 @@ void mon_catalog_operation_uses_closed_source_and_output_bindings() {
     auto parameters = record({std::string("versionId"), std::string("sourceConfig")},
                              InputValue::string("heartgold"), std::move(source_config));
     auto outputs =
-        record({std::string("catalog"), std::string("marker")},
+        record({std::string("catalog")},
                record({std::string("kind"), std::string("path")}, InputValue::string("file"),
-                      InputValue::string("data/generated/mon/catalog.lua")),
-               record({std::string("kind"), std::string("path")}, InputValue::string("file"),
-                      InputValue::string("data/generated/mon/catalog.complete")));
+                      InputValue::string("data/generated/mon/catalog.lua")));
 
     const auto operation =
         producer::decode_operation("hgss.mon_catalog", sources, parameters, outputs);
@@ -182,17 +180,14 @@ void mon_catalog_operation_uses_closed_source_and_output_bindings() {
                InputValue::string("heartgold"), std::move(unknown_species_config));
     PORTEMON_CHECK(!producer::decode_operation("hgss.mon_catalog", sources,
                                                unknown_species_parameters, outputs));
-    producer::MonCatalogResult result{"heartgold",
-                                      "english",
-                                      std::string(40, 'a'),
-                                      {{"BULBASAUR", 1U, 31U, {0U}}, {"EGG", 494U, 255U, {0U}}}};
+    producer::MonCatalogResult result{
+        "heartgold", "english", {{"BULBASAUR", 1U, 31U, {0U}}, {"EGG", 494U, 255U, {0U}}}};
     const producer::OperationResult operation_result{result};
     PORTEMON_CHECK(producer::validate_operation_result(operation.value(), operation_result));
-    PORTEMON_CHECK(producer::validate_operation_result_paths(
-        operation_result,
-        {"data/generated/mon/catalog.lua", "data/generated/mon/catalog.complete"}));
-    PORTEMON_CHECK(!producer::validate_operation_result_paths(operation_result,
-                                                              {"data/generated/mon/catalog.lua"}));
+    PORTEMON_CHECK(producer::validate_operation_result_paths(operation_result,
+                                                             {"data/generated/mon/catalog.lua"}));
+    PORTEMON_CHECK(!producer::validate_operation_result_paths(
+        operation_result, {"data/generated/mon/catalog.lua", "data/generated/mon/extra.lua"}));
 }
 
 void mon_layout_operation_uses_closed_source_and_output_bindings() {
@@ -262,13 +257,11 @@ void mon_layout_operation_uses_closed_source_and_output_bindings() {
     auto parameters = record({std::string("versionId"), std::string("sourceConfig")},
                              InputValue::string("heartgold"), std::move(config));
     auto outputs =
-        record({std::string("icons"), std::string("portraits"), std::string("marker")},
+        record({std::string("icons"), std::string("portraits")},
                record({std::string("kind"), std::string("path")}, InputValue::string("file"),
                       InputValue::string("data/generated/mon/icons.lua")),
                record({std::string("kind"), std::string("path")}, InputValue::string("file"),
-                      InputValue::string("data/generated/mon/portraits.lua")),
-               record({std::string("kind"), std::string("path")}, InputValue::string("file"),
-                      InputValue::string("data/generated/mon/layout.complete")));
+                      InputValue::string("data/generated/mon/portraits.lua")));
     const auto operation =
         producer::decode_operation("hgss.mon_layout", sources, parameters, outputs);
     if (!operation)
@@ -284,17 +277,11 @@ void mon_layout_operation_uses_closed_source_and_output_bindings() {
         (std::vector<std::vector<std::array<std::uint32_t, 3>>>{{{15U, 27U, 30U}}}));
     producer::MonLayoutResult layout_result;
     layout_result.version_id = "heartgold";
-    layout_result.marker = "mon-cache-v5:" + std::string(40, 'a') + ":" + std::string(40, 'b');
-    layout_result.icon_manifest_digest = std::string(40, 'c');
-    layout_result.portrait_manifest_digest = std::string(40, 'd');
     layout_result.icon_page_ids = {0U};
     layout_result.portrait_page_ids = {0U};
     layout_result.page_plans = {
         {0U, 256U, 128U, 32U, false, {{0U, 0U, false, 0U, 0U, {"icon:NONE:0"}}}},
         {0U, 640U, 320U, 80U, true, {{0U, 0U, false, 0U, 0U, {"portrait:NONE:0:male"}}}}};
-    layout_result.icon_page_markers = {"mon-cache-v5:" + std::string(40, 'a') + ":" +
-                                       std::string(40, 'b')};
-    layout_result.portrait_page_markers = layout_result.icon_page_markers;
     PORTEMON_CHECK(producer::validate_operation_result(operation.value(),
                                                        producer::OperationResult{layout_result}));
 }

@@ -775,15 +775,6 @@ Result<LiteralValue> assemble_catalog(const ItemsOperation& operation,
          {"pocketNames", literal_record(std::move(pocket_name_entries))}}));
 }
 
-Result<LiteralValue> assemble_provenance(const ItemsOperation& operation,
-                                         std::string_view rom_sha1) {
-    return Result<LiteralValue>::success(literal_record(
-        {{"schema", literal_string(std::string(schema_ids::item_provenance_schema))},
-         {"source", literal_record({{"repo", literal_string(operation.provenance_repo)}})},
-         {"rom", literal_record({{"version", literal_string(operation.version_id)},
-                                 {"sha1", literal_string(std::string(rom_sha1))}})}}));
-}
-
 namespace {
 
 // Member unwrap mirrors the oracle loader envelope rule: an 0x10/0x11 lead
