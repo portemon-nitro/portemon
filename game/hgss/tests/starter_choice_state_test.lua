@@ -268,14 +268,13 @@ local function semanticManifest()
 end
 
 -- A ready semantic cache behind the headless host: the validated manifest,
--- every referenced payload, the mon portrait entries for the fixture trio,
--- and the completion marker. The current host ignores it outside draw; the
+-- every referenced payload and the mon portrait entries for the fixture trio.
+-- The current host ignores it outside draw; the
 -- retail host boots from it and fails loudly without it.
 local function readyCacheFs()
   local cacheModule = assert(require(CACHE_MODULE))
   local manifest = semanticManifest()
   Assert.isTrue(cacheModule.validateManifest(manifest), "the semantic fixture validates")
-  local marker = cacheModule.marker("deadbeef", "feedface")
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   cacheFs:writeLua(cacheModule.manifestPath(), manifest)
   for _, path in ipairs(cacheModule.referencedPaths(manifest)) do
@@ -307,7 +306,6 @@ local function readyCacheFs()
     entries = portraitEntries,
     representative = { MonCache.portraitSelector("CHIKORITA", 0, "male", false) },
   })
-  cacheFs:write(cacheModule.markerPath(), marker)
   return cacheFs
 end
 

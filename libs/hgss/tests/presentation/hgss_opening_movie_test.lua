@@ -65,7 +65,6 @@ local function layer(bgSlot, image, width, height, priority, initialVisible)
     variants = {},
     width = width,
     height = height,
-    sourceHash = string.rep("c", 40),
     initialVisible = initialVisible ~= false,
   }
 end
@@ -365,7 +364,6 @@ local function manifestFor(sceneNumber, buildEmitters)
         width = 16,
         height = 16,
         image = root .. "particles/texture" .. id .. ".g4im",
-        sourceHash = string.rep("d", 40),
       }
       manifest.assets[root .. "particles/texture" .. id .. ".g4im"] = true
     end
@@ -1431,7 +1429,6 @@ function T.full_native_extents_swap_atomically_and_tick_without_draws()
           variants = { { image = altImage, width = 256, height = 192 } },
           width = 512,
           height = 512,
-          sourceHash = string.rep("c", 40),
           initialVisible = true,
         },
       },
@@ -1944,7 +1941,6 @@ function T.step_events_apply_in_listed_order()
           },
           width = 256,
           height = 192,
-          sourceHash = string.rep("c", 40),
           initialVisible = true,
         },
       },
@@ -2848,7 +2844,6 @@ local function particleScene(steps, events)
       width = 16,
       height = 16,
       image = root .. "particles/texture" .. id .. ".g4im",
-      sourceHash = string.rep("d", 40),
     }
     assets[root .. "particles/texture" .. id .. ".g4im"] = true
   end
@@ -5467,7 +5462,6 @@ function T.background_wrap_draws_issue_no_new_quads_across_repeats_and_pans()
           variants = { { image = altImage, width = 256, height = 192 } },
           width = 512,
           height = 512,
-          sourceHash = string.rep("c", 40),
           initialVisible = true,
         },
         layer(1, tallImage, 256, 192),

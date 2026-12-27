@@ -107,13 +107,10 @@ local function validateTitleSurfaces(cacheFs, surfaces)
     local surface = surfaces[role]
     if
       type(surface) ~= "table"
-      or not onlyKeys(surface, { image = true, width = true, height = true, sourceHash = true })
+      or not onlyKeys(surface, { image = true, width = true, height = true })
       or surface.width ~= 256
       or surface.height ~= 192
       or not generatedPath(surface.image, "title")
-      or type(surface.sourceHash) ~= "string"
-      or #surface.sourceHash ~= 40
-      or surface.sourceHash:find("[^0-9a-f]") ~= nil
     then
       return false, "title surface " .. role .. " is malformed"
     end
@@ -680,10 +677,6 @@ local function checkOpeningAssetPath(cacheFs, path, sceneNumber, role)
   return true
 end
 
-local function isHexHash(value)
-  return type(value) == "string" and #value == 40 and value:find("[^0-9a-f]") == nil
-end
-
 local function isInteger(value)
   return type(value) == "number" and value % 1 == 0 and value ~= math.huge
 end
@@ -703,7 +696,6 @@ local function validateOpeningLayer(layer, sceneNumber, role)
       variants = true,
       width = true,
       height = true,
-      sourceHash = true,
       initialVisible = true,
     })
     or type(layer.initialVisible) ~= "boolean"
@@ -717,7 +709,6 @@ local function validateOpeningLayer(layer, sceneNumber, role)
     or layer.width < 256
     or not isNonnegativeInteger(layer.height)
     or layer.height < 192
-    or not isHexHash(layer.sourceHash)
   then
     return nil, invalid("opening scene " .. role .. " layer is malformed", path)
   end

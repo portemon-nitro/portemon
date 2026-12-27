@@ -866,7 +866,6 @@ local STARTUP_LOADER_LEAF_NAME = "startup-loader.visuals"
 FAMILIES[STARTUP_LOADER_LEAF_NAME] = true
 
 local INTRO_LEAF_NAMES = {
-  "intro.source-facts",
   "intro.background",
   "intro.oak",
   "intro.male",

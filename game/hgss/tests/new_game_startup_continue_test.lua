@@ -183,7 +183,6 @@ local function withSpies(fn)
           symbol = "FLAG_HIDE_NEW_BARK_FRIEND",
         },
       },
-      sourceDependency = { standardScriptMember = 0, sha1 = "0000000000000000000000000000000000000000" },
       initialLocation = {
         mapSymbol = "MAP_NEW_BARK_PLAYER_HOUSE_2F",
         fieldX = 6,

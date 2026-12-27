@@ -177,7 +177,7 @@ end
 -- Opens the modal on the task cursor with the three pre-created candidates.
 -- The records are borrowed read-only for presentation; the task owns
 -- publication authority. A cold application cache fails loudly here on the
--- marker/manifest presence gate; there is no fallback presentation.
+-- manifest presence gate; there is no fallback presentation.
 ---@param cursor integer zero-based opening candidate
 ---@param candidates table[] three complete semantic mon records
 function StarterChoiceState:open(cursor, candidates)
@@ -194,13 +194,13 @@ function StarterChoiceState:open(cursor, candidates)
     names[index] = definition.name
   end
   local cacheFs = assert(self._cacheFs, "starter choice requires the generated-asset filesystem")
-  local marker = cacheFs:read(StarterChoiceAssetCache.markerPath())
-  assert(marker ~= nil, "starter application cache is cold -- run `scripts/buildcache.sh` first")
-  -- The manifest is a trusted published artifact: marker presence plus the
+  -- The manifest is a trusted published artifact: presence plus the
   -- current schema identity is sufficient, and the producer pipeline plus
   -- explicit audit own whole-manifest validation.
-  local manifest =
-    assert(cacheFs:loadLua(StarterChoiceAssetCache.manifestPath()), "starter application cache carries no manifest")
+  local manifest = assert(
+    cacheFs:loadLua(StarterChoiceAssetCache.manifestPath()),
+    "starter application cache is cold -- run `scripts/buildcache.sh` first"
+  )
   assert(
     type(manifest) == "table" and manifest.schema == StarterChoiceAssetCache.SCHEMA,
     "starter application manifest is unavailable"

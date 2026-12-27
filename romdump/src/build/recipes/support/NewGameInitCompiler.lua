@@ -7,7 +7,6 @@
 
 local Errors = require("libs.errors.src.Errors")
 local NewGameInitCache = require("libs.assets.src.newgame.NewGameInitCache")
-local Hashing = require("romdump.src.build.Hashing")
 local MapCatalog = require("romdump.src.build.recipes.support.MapCatalog")
 local NewGameFacts = require("romdump.src.catalog.hgss.new_game")
 
@@ -22,7 +21,6 @@ NewGameInitCompiler.ERROR = {
 function NewGameInitCompiler.compile(input)
   assert(type(input) == "table", "compile requires an input table")
   assert(type(input.versionId) == "string", "compile requires a versionId")
-  assert(type(input.standardScriptMember) == "number", "compile requires the standard script member id")
   assert(type(input.instructions) == "table", "compile requires decoded instructions")
   assert(type(input.symbolTable) == "table", "compile requires the flag symbol table")
   local variableSymbols = input.variableSymbols or input.variableTable
@@ -103,10 +101,6 @@ function NewGameInitCompiler.compile(input)
     schema = NewGameInitCache.SCHEMA,
     versionId = input.versionId,
     operations = operations,
-    sourceDependency = {
-      standardScriptMember = input.standardScriptMember,
-      sha1 = input.sourceSha1 or "",
-    },
     initialLocation = {
       mapSymbol = playerRoom.mapSymbol,
       fieldX = playerRoom.fieldX,
@@ -126,9 +120,7 @@ local function standardInitMember(stdCatalog)
   error("standard-script catalog has no 'init' group")
 end
 
-function NewGameInitCompiler.compileFromRom(romFs, sha1hex, hashLua)
-  sha1hex = sha1hex or Hashing.sha1hex
-  hashLua = hashLua or Hashing.hashLua
+function NewGameInitCompiler.compileFromRom(romFs)
   local ok, result = pcall(function()
     assert(
       romFs and romFs.read and romFs.openNarc and romFs.resolvedNarc,
@@ -165,20 +157,14 @@ function NewGameInitCompiler.compileFromRom(romFs, sha1hex, hashLua)
     end
 
     local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
-    local sourceBytes = assert(archive:readMember(member))
     local artifact = NewGameInitCompiler.compile({
       versionId = romFs:version(),
-      standardScriptMember = member,
       instructions = instructions,
       symbolTable = FieldScriptSymbols.flagsByName,
       variableSymbols = FieldScriptSymbols.variablesByName,
-      sourceSha1 = sha1hex(sourceBytes),
     })
 
-    local depHash = hashLua(artifact)
-    local romSha1 = romFs:metadata().sha1
-    local marker = NewGameInitCache.marker(romSha1, depHash)
-    return { artifact = artifact, marker = marker, romSha1 = romSha1, depHash = depHash }
+    return artifact
   end)
   if ok then
     return result

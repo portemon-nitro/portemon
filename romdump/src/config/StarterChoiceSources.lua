@@ -114,7 +114,6 @@ StarterChoiceSources.INFO_PORTRAIT = { x = 88, y = 56, width = 80, height = 80 }
 -- owner for the plan registries and the recipe.
 function StarterChoiceSources.leafNames()
   return {
-    "starter-choice.source-facts",
     "starter-choice.model-tabletop",
     "starter-choice.model-turntable",
     "starter-choice.model-ball",

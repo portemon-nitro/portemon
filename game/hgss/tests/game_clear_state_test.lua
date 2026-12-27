@@ -26,7 +26,6 @@ local function bundle()
     heights = { [0] = { male = 40, female = 40 } },
   }
   return {
-    signature = "ending-cache-v1:rom:deps",
     registration = {
       messageBank = 180,
       monTracks = tracks,

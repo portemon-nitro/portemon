@@ -1984,7 +1984,7 @@ function Plan:request(kind, selector)
             "new-game-init source leaf result is not adopted"
           ),
         }
-        job.finalize = Startup.buildNewGameInitFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Startup.buildNewGameInitFinalize(results, self.version.id)
       end
       if ref.family == "startup-loader" then
         local Startup = require("romdump.src.build.recipes.Startup")
@@ -2002,7 +2002,7 @@ function Plan:request(kind, selector)
         for _, name in ipairs(INTRO_LEAF_NAMES) do
           results[name] = assert(self:adoptedResult(self:reference(name)), "intro leaf result is not adopted: " .. name)
         end
-        job.finalize = Startup.buildIntroFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Startup.buildIntroFinalize(results, self.version.id)
       end
       if ref.family == "ending" then
         local Startup = require("romdump.src.build.recipes.Startup")
@@ -2011,7 +2011,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "ending leaf result is not adopted: " .. name)
         end
-        job.finalize = Startup.buildEndingFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Startup.buildEndingFinalize(results)
       end
       if ref.family == "starter-choice" then
         local Startup = require("romdump.src.build.recipes.Startup")
@@ -2020,7 +2020,7 @@ function Plan:request(kind, selector)
           results[name] =
             assert(self:adoptedResult(self:reference(name)), "starter-choice leaf result is not adopted: " .. name)
         end
-        job.finalize = Startup.buildStarterChoiceFinalize(results, self.version.sha1, self.version.id)
+        job.finalize = Startup.buildStarterChoiceFinalize(results)
       end
       if ref.family == "startup-title" then
         local Startup = require("romdump.src.build.recipes.Startup")

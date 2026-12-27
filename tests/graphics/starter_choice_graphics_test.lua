@@ -695,9 +695,7 @@ function T.retail_scene_realizes_generated_assets_and_changes_across_choice_flow
 
   for _, versionId in ipairs(versions) do
     local cacheFs = GeneratedCacheFixture.reader(versionId)
-    local marker = cacheFs:read(cacheModule.markerPath())
-    Assert.notNil(marker, versionId .. " publishes the starter application marker")
-    Assert.isTrue(cacheModule.isReady(cacheFs, marker), versionId .. " starter cache is ready")
+    Assert.isTrue(cacheModule.isReady(cacheFs), versionId .. " starter cache is ready")
     local manifest = loadManifest(cacheModule, cacheFs)
     Assert.isNil(manifest.backgrounds.host, versionId .. " the generated chooser contains no synthetic host backdrop")
 
@@ -972,10 +970,7 @@ function T.actual_topology_replaces_fabricated_screens_with_usable_machine_pane(
 
   for _, versionId in ipairs(versions) do
     local cacheFs = GeneratedCacheFixture.reader(versionId)
-    Assert.isTrue(
-      cacheModule.isReady(cacheFs, cacheFs:read(cacheModule.markerPath())),
-      versionId .. " starter cache is ready"
-    )
+    Assert.isTrue(cacheModule.isReady(cacheFs), versionId .. " starter cache is ready")
     local cell = { box = wideBox() }
     local function measure()
       return cell.box
@@ -1117,10 +1112,7 @@ function T.native_like_inspect_shows_the_machine_derived_chooser(scope, context)
   local cacheModule = requireModule(CACHE_MODULE, "the starter cache owns the normalized scene")
   for _, versionId in ipairs(versions) do
     local cacheFs = GeneratedCacheFixture.reader(versionId)
-    Assert.isTrue(
-      cacheModule.isReady(cacheFs, cacheFs:read(cacheModule.markerPath())),
-      versionId .. " starter cache is ready"
-    )
+    Assert.isTrue(cacheModule.isReady(cacheFs), versionId .. " starter cache is ready")
     local cell = { box = nativeLikeBox() }
     local host = openProductionChoice(versionId, cacheFs, nil, function()
       return cell.box

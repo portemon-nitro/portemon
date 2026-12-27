@@ -15,7 +15,6 @@ local MUSIC_BOX_WAIT = 380
 
 local function bundle()
   return {
-    signature = "ending-cache-v1:rom:deps",
     registration = {
       messageBank = 180,
     },
@@ -264,7 +263,6 @@ function T.tests.prepared_registration_draws_congratulations_party()
     }
   end
   local bundle = {
-    signature = "ending-cache-v1:rom:deps",
     registration = {
       messageBank = 180,
       bgIndiv = { { path = "bg0", sha1 = "aa" }, { path = "bg1", sha1 = "bb" }, { path = "bg2", sha1 = "cc" } },

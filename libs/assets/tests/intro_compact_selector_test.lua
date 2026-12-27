@@ -50,7 +50,6 @@ local function compactManifest()
       anchor = { x = 16, y = 32 },
       sourceBounds = { x = 0, y = 0, width = 32, height = 32 },
       sampling = "nearest",
-      provenance = { rule = "alpha-crop" },
       frames = { frame(path, 32, 32, 4) },
     }
   end
@@ -76,7 +75,6 @@ local function compactManifest()
       width = 1,
       height = 192,
       sampling = "linear",
-      provenance = { charMember = 0, screenMember = 3, paletteMember = 1 },
     },
     genderSelector = {
       defaultTone = { r = 123, g = 45, b = 67 },
@@ -93,7 +91,6 @@ function T.tests.compact_selector_manifest_validates_with_naming_subjects()
   Assert.equal(Contract.intro.cacheFormat, "intro-cache-v14")
   Assert.equal(Contract.intro.schema, "g4-intro-assets-v14")
   Assert.equal(Cache.SCHEMA, "g4-intro-assets-v14")
-  Assert.equal(Cache.FORMAT, "intro-cache-v14")
   local manifest = compactManifest()
   Assert.isTrue(Cache.validateManifest(manifest), "the compact selector manifest must validate")
   Assert.notNil(manifest.widgets.naming_male)

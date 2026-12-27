@@ -15,7 +15,6 @@ local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local Validate = require("libs.assets.src.Validate")
 
 local M = {
-  FORMAT = Contract.starterChoice.cacheFormat,
   SCHEMA = Contract.starterChoice.schema,
   MANIFEST_ERROR = "STARTER_CHOICE_MANIFEST_INVALID",
 }
@@ -71,18 +70,6 @@ end
 ---@return string
 function M.manifestPath()
   return DATA_DIR .. "/starter_choice.lua"
-end
-
----@return string
-function M.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
----@param romSha1 string
----@param dependencyHash string
----@return string
-function M.marker(romSha1, dependencyHash)
-  return string.format("%s:%s:%s", M.FORMAT, romSha1, dependencyHash)
 end
 
 ---@param desc table<string, unknown>
@@ -759,10 +746,7 @@ function M.referencedPaths(manifest)
   return paths
 end
 
-function M.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(M.markerPath()) ~= expectedMarker then
-    return false
-  end
+function M.isReady(cacheFs)
   local manifest = cacheFs:loadLua(M.manifestPath())
   if type(manifest) ~= "table" or manifest.schema ~= M.SCHEMA then
     return false

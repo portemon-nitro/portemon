@@ -1,15 +1,14 @@
 -- Cache schema, path, and strict validator for the generated fresh-game
 -- startup event initializer. Schema v3 carries the source-grounded initial
--- player-room location alongside the ordered `operations` array plus the
--- source dependency; eventOperations / nonFieldEffects are rejected and
--- unknown operations fail strictly.
+-- player-room location alongside the ordered `operations` array;
+-- eventOperations / nonFieldEffects are rejected and unknown operations
+-- fail strictly.
 
 local Errors = require("libs.errors.src.Errors")
 local Contract = require("libs.assets.src.DerivedAssetContract")
 
 local NewGameInitCache = {}
 
-NewGameInitCache.FORMAT = Contract.newGameInit.cacheFormat
 NewGameInitCache.SCHEMA = Contract.newGameInit.schema
 
 local ARTIFACT_INVALID = "NEW_GAME_INIT_ARTIFACT_INVALID"
@@ -22,14 +21,6 @@ end
 
 function NewGameInitCache.path()
   return DATA_DIR .. "/init.lua"
-end
-
-function NewGameInitCache.markerPath()
-  return DATA_DIR .. "/complete"
-end
-
-function NewGameInitCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", NewGameInitCache.FORMAT, romSha1, depHash)
 end
 
 local function strictTableKeys(value, allowed, label)
@@ -146,8 +137,7 @@ function NewGameInitCache.validate(artifact)
   if artifact.eventOperations ~= nil or artifact.nonFieldEffects ~= nil then
     return false, Errors.new(ARTIFACT_INVALID, "artifact contains stale v1 fields", {})
   end
-  local topAllowed =
-    { schema = true, versionId = true, operations = true, sourceDependency = true, initialLocation = true }
+  local topAllowed = { schema = true, versionId = true, operations = true, initialLocation = true }
   local ok, err = strictTableKeys(artifact, topAllowed, "artifact")
   if not ok then
     return false, err
@@ -178,23 +168,6 @@ function NewGameInitCache.validate(artifact)
       return false, opErr
     end
   end
-  if type(artifact.sourceDependency) ~= "table" then
-    return false, Errors.new(ARTIFACT_INVALID, "artifact sourceDependency must be a table", {})
-  end
-  local depAllowed = { standardScriptMember = true, sha1 = true }
-  local depOk, depErr = strictTableKeys(artifact.sourceDependency, depAllowed, "sourceDependency")
-  if not depOk then
-    return false, depErr
-  end
-  local member = artifact.sourceDependency.standardScriptMember
-  if type(member) ~= "number" or member ~= math.floor(member) or member < 0 then
-    return false,
-      Errors.new(ARTIFACT_INVALID, "artifact sourceDependency.standardScriptMember must be a non-negative integer", {})
-  end
-  local sha1 = artifact.sourceDependency.sha1
-  if type(sha1) ~= "string" or sha1 == "" then
-    return false, Errors.new(ARTIFACT_INVALID, "artifact sourceDependency.sha1 must be a non-empty string", {})
-  end
   local locationOk, locationErr = validateLocation(artifact.initialLocation)
   if not locationOk then
     return false, locationErr
@@ -202,10 +175,7 @@ function NewGameInitCache.validate(artifact)
   return true
 end
 
-function NewGameInitCache.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(NewGameInitCache.markerPath()) ~= expectedMarker then
-    return false
-  end
+function NewGameInitCache.isReady(cacheFs)
   local artifact = cacheFs:loadLua(NewGameInitCache.path())
   if type(artifact) ~= "table" then
     return false

@@ -49,7 +49,6 @@ local function v3Artifact(overrides)
       },
       { op = "set_flag", id = flags.FLAG_HIDE_NEW_BARK_FRIEND, symbol = "FLAG_HIDE_NEW_BARK_FRIEND" },
     },
-    sourceDependency = { standardScriptMember = 149, sha1 = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" },
     initialLocation = initialLocation(),
   }
   if overrides then
@@ -349,7 +348,6 @@ function T.initial_location_rejects_stale_artifacts()
     schema = "g4-new-game-init-v2",
     versionId = "heartgold",
     operations = v3Artifact().operations,
-    sourceDependency = v3Artifact().sourceDependency,
   }, function(cacheFs)
     Assert.throws(function()
       NewGameInitialization.initialLocation(cacheFs)

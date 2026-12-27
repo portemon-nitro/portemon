@@ -1,5 +1,5 @@
 -- Byte-backed acceptance for the new-game-init split: the source-facts
--- leaf plus the emit.bundle root must publish the initializer and marker
+-- leaf plus the emit.bundle root must publish the initializer
 -- deep-equal to NewGameInitCompiler.compileFromRom over a synthetic
 -- cartridge, through the current NewGameInitCache reader. The root is
 -- two-phase (leaf adoption gates the finalizer) with no source-plan gate,
@@ -177,7 +177,7 @@ local function newGameInitFamilies()
   return families
 end
 
-function T.new_game_init_recipe_publishes_the_oracle_initializer_and_marker()
+function T.new_game_init_recipe_publishes_the_oracle_initializer()
   local ProductionPlan = require("romdump.src.build.ProductionPlan")
   local NewGameInitCache = require("libs.assets.src.newgame.NewGameInitCache")
   local NewGameInitCompiler = require("romdump.src.build.recipes.support.NewGameInitCompiler")
@@ -185,7 +185,7 @@ function T.new_game_init_recipe_publishes_the_oracle_initializer_and_marker()
   local oracleFs, sha1 = openOracleRom(romBytes)
   local oracle = assert(NewGameInitCompiler.compileFromRom(oracleFs))
   oracleFs:close()
-  Assert.equal(#oracle.artifact.operations, 3, "oracle decodes flag, lottery and flag operations")
+  Assert.equal(#oracle.operations, 3, "oracle decodes flag, lottery and flag operations")
 
   local runtime = require("portemon.runtime")
   local producer = runtime.newProducer()
@@ -248,14 +248,10 @@ function T.new_game_init_recipe_publishes_the_oracle_initializer_and_marker()
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
   local cache = CacheFs.fromStore(ResidentCache.fromNative(session:store()))
-  local marker = cache:read(NewGameInitCache.markerPath())
-  Assert.equal(marker, oracle.marker, "new-game-init marker matches the current Lua compiler")
-  Assert.deepEqual(cache:loadLua(NewGameInitCache.path()), oracle.artifact,
+  Assert.deepEqual(cache:loadLua(NewGameInitCache.path()), oracle,
     "new-game-init initializer matches the current Lua compiler")
-  Assert.isTrue(NewGameInitCache.isReady(cache, oracle.marker),
+  Assert.isTrue(NewGameInitCache.isReady(cache),
     "published initializer passes the current readiness reader")
-  Assert.isFalse(NewGameInitCache.isReady(cache, "stale-marker"),
-    "a stale marker never reads as ready")
   producer:shutdown()
 end
 
@@ -277,8 +273,7 @@ function T.production_plan_registers_the_new_game_init_recipe()
   Assert.equal(root.size, "normal")
   Assert.deepEqual(root.outputs, {
     init = { kind = "file", path = NewGameInitCache.path() },
-    marker = { kind = "file", path = NewGameInitCache.markerPath() },
-  }, "new-game-init root owns the initializer and its marker")
+  }, "new-game-init root owns the initializer")
   Assert.equal(leaf.operation, "hgss.source_facts")
   Assert.deepEqual(leaf.sources, {}, "the source leaf selects through parameters")
   Assert.deepEqual(leaf.outputs, {}, "the source leaf publishes only its result projection")

@@ -40,8 +40,6 @@ EndingSources.SCREEN_FLIP_TIMINGS = { 890, 1780, 2615, 3030, 4295 }
 
 EndingSources.CREDIT_SPRITE_RESOURCES = { charMember = 1, paletteMember = 0, cellMember = 2, animMember = 3 }
 
-EndingSources.CUTSCENE_RESOURCES = { charBaseMember = 20, paletteMember = 149, count = 16 }
-
 EndingSources.CUTSCENE_SPRITE_FILE_IDS = {
   { paletteMember = 150, charMember = 23, cellMember = 24, animMember = 25 },
   { paletteMember = 151, charMember = 26, cellMember = 27, animMember = 28 },
@@ -692,12 +690,6 @@ EndingSources.CREDIT_LINES = {
   { page = 42, x = 20, y = 80, message = 251 },
   { page = 42, x = 40, y = 96, message = 252 },
 }
-
--- The bundle's message-bank dependency facts, in hash order:
--- registration, showcase, credits, then the drawn-alongside
--- banks (save-status window 40, species/move names 237/750,
--- month abbrev 239). Identifiers only; no bank content is read.
-EndingSources.MESSAGE_BANK_DEPENDENCIES = { 180, 181, 440, 40, 237, 750, 239 }
 
 -- Player-gender char/palette donors: sprite slot 5 (player)
 -- uses slot 7's file ids for female players, slot 7 (friend)

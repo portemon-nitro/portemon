@@ -11,7 +11,6 @@ local T = { tests = {} }
 
 local function presentation()
   return HallOfFamePresentation.new({
-    signature = "test",
     registration = { messageBank = 180, memberFrames = 84 },
     showcase = { messageBank = 181 },
     credits = {

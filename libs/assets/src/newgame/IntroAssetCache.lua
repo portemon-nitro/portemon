@@ -4,12 +4,9 @@ local Errors = require("libs.errors.src.Errors")
 local Contract = require("libs.assets.src.DerivedAssetContract")
 
 local M = {
-  FORMAT = Contract.intro.cacheFormat,
   SCHEMA = Contract.intro.schema,
   SCHEMA_VERSION = 14,
-  PROVENANCE_SCHEMA = Contract.intro.provenanceSchema,
   MANIFEST_ERROR = "INTRO_MANIFEST_INVALID",
-  PROVENANCE_ERROR = "INTRO_PROVENANCE_INVALID",
 }
 
 local DATA_DIR, ASSET_DIR = "data/generated/intro", "assets/generated/intro"
@@ -40,15 +37,6 @@ function M.assetDir()
 end
 function M.manifestPath()
   return DATA_DIR .. "/intro.lua"
-end
-function M.provenancePath()
-  return DATA_DIR .. "/provenance.lua"
-end
-function M.markerPath()
-  return DATA_DIR .. "/complete"
-end
-function M.marker(romSha1, dependencyHash)
-  return string.format("%s:%s:%s", M.FORMAT, romSha1, dependencyHash)
 end
 
 local function invalid(message, context)
@@ -387,30 +375,10 @@ function M.validateManifest(manifest)
   return true
 end
 
-function M.validateProvenance(value)
-  if
-    type(value) ~= "table"
-    or value.schema ~= M.PROVENANCE_SCHEMA
-    or type(value.source) ~= "table"
-    or type(value.dependencies) ~= "table"
-  then
-    return false, Errors.new(M.PROVENANCE_ERROR, "intro provenance is invalid")
-  end
-  return true
-end
-
-function M.isReady(cacheFs, expectedMarker)
-  if cacheFs:read(M.markerPath()) ~= expectedMarker then
-    return false
-  end
+function M.isReady(cacheFs)
   local manifest = cacheFs:loadLua(M.manifestPath())
   local ok = type(manifest) == "table" and M.validateManifest(manifest)
   if not ok then
-    return false
-  end
-  local provenance = cacheFs:loadLua(M.provenancePath())
-  local provenanceOk = type(provenance) == "table" and M.validateProvenance(provenance)
-  if not provenanceOk then
     return false
   end
   if not cacheFs:exists(manifest.background.image, "file") then

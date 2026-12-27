@@ -31,10 +31,6 @@ local function operations()
   }
 end
 
-local function sourceDependency()
-  return { standardScriptMember = 149, sha1 = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" }
-end
-
 local function initialLocation(overrides)
   local location = {
     mapSymbol = "MAP_NEW_BARK_PLAYER_HOUSE_2F",
@@ -55,7 +51,6 @@ local function v3Artifact(locationOverrides)
     schema = "g4-new-game-init-v3",
     versionId = "heartgold",
     operations = operations(),
-    sourceDependency = sourceDependency(),
     initialLocation = initialLocation(locationOverrides),
   }
 end
@@ -70,7 +65,6 @@ function T.stale_v2_artifacts_are_not_current()
     schema = "g4-new-game-init-v2",
     versionId = "heartgold",
     operations = operations(),
-    sourceDependency = sourceDependency(),
   })
 end
 
@@ -118,22 +112,17 @@ end
 function T.readiness_requires_a_current_v3_artifact()
   local backend = FakeCache.new()
   local cacheFs = CacheFs.forVersion("heartgold", backend)
-  local marker = NewGameInitCache.marker("rom-sha", "dep-hash")
   cacheFs:writeLua(NewGameInitCache.path(), v3Artifact())
-  cacheFs:write(NewGameInitCache.markerPath(), marker)
-  Assert.isTrue(NewGameInitCache.isReady(cacheFs, marker))
+  Assert.isTrue(NewGameInitCache.isReady(cacheFs))
 
   local staleBackend = FakeCache.new()
   local staleFs = CacheFs.forVersion("heartgold", staleBackend)
-  local staleMarker = NewGameInitCache.marker("rom-sha", "old-hash")
   staleFs:writeLua(NewGameInitCache.path(), {
     schema = "g4-new-game-init-v2",
     versionId = "heartgold",
     operations = operations(),
-    sourceDependency = sourceDependency(),
   })
-  staleFs:write(NewGameInitCache.markerPath(), staleMarker)
-  Assert.isFalse(NewGameInitCache.isReady(staleFs, staleMarker))
+  Assert.isFalse(NewGameInitCache.isReady(staleFs))
 end
 
 return { tests = T }

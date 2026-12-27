@@ -460,7 +460,6 @@ local function compositeLayer(bgSlot, path, width, height, initialVisible, prior
     variants = {},
     width = width,
     height = height,
-    sourceHash = string.rep("c", 40),
     initialVisible = initialVisible ~= false,
   }
 end
@@ -603,7 +602,6 @@ local function fillerScene(sceneNumber)
         width = 16,
         height = 16,
         image = root .. "particles/texture" .. id .. ".g4im",
-        sourceHash = string.rep("d", 40),
       }
     end
   end
@@ -929,7 +927,6 @@ local function native_viewports_wrap_across_source_extents(scope)
           variants = {},
           width = 512,
           height = 512,
-          sourceHash = string.rep("c", 40),
           initialVisible = true,
         },
       },
@@ -1004,7 +1001,6 @@ local function swapped_viewports_follow_the_active_image_extents(scope)
           variants = { { image = altImage, width = 256, height = 192 } },
           width = 512,
           height = 512,
-          sourceHash = string.rep("c", 40),
           initialVisible = true,
         },
       },
@@ -1089,7 +1085,6 @@ local function fillerRomScene(versionId, generationId, sceneNumber, art)
         width = 16,
         height = 16,
         image = textureImage,
-        sourceHash = string.rep("d", 40),
       }
       art[textureImage] = solidPng(16, 16, 128, 128, 128)
     end
@@ -1965,7 +1960,6 @@ local function pairedFlipScene()
       width = 16,
       height = 16,
       image = root .. "particles/texture" .. id .. ".g4im",
-      sourceHash = string.rep("d", 40),
     }
   end
   local scene = compositeScene(
@@ -5242,7 +5236,6 @@ local function swapped_alternates_and_window_sliced_pans_keep_wrap_pixels_withou
           variants = { { image = altImage, width = 256, height = 192 } },
           width = 256,
           height = 512,
-          sourceHash = string.rep("c", 40),
           initialVisible = true,
         },
       },

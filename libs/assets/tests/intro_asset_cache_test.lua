@@ -1,6 +1,6 @@
 -- Contract scenarios for strict validation of the generated Oak intro class.
 -- These fixtures model the public schema only; ROM identities belong to the
--- producer provenance and are intentionally absent here.
+-- producer and are intentionally absent here.
 
 local Assert = require("tests.support.Assert")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
@@ -48,7 +48,6 @@ local function validManifest()
       anchor = { x = 16, y = 32 },
       sourceBounds = { x = 0, y = 0, width = 32, height = 32 },
       sampling = "nearest",
-      provenance = { rule = "alpha-crop" },
       frames = { frame(path, 32, 32, 4) },
     }
   end
@@ -78,7 +77,6 @@ local function validManifest()
       width = 1,
       height = 192,
       sampling = "linear",
-      provenance = { charMember = 0, screenMember = 3, paletteMember = 1 },
     },
     genderSelector = {
       defaultTone = { r = 123, g = 45, b = 67 },
@@ -106,8 +104,6 @@ end
 function T.complete_schema_manifest_loads_and_declares_closed_inventory()
   local cache = require("libs.assets.src.newgame.IntroAssetCache")
   Assert.equal(cache.SCHEMA, "g4-intro-assets-v14")
-  Assert.equal(cache.FORMAT, "intro-cache-v14")
-  Assert.equal(cache.FORMAT, DerivedAssetContract.intro.cacheFormat)
   local manifest = validManifest()
   Assert.isTrue(cache.validateManifest(manifest))
   Assert.keySet(
@@ -233,33 +229,13 @@ function T.reveal_playback_policy_is_required_and_bounded()
   end, "loop start outside the frame table")
 end
 
-function T.predecessor_marker_and_manifest_are_not_ready()
+function T.predecessor_manifest_is_rejected()
   local cache = require("libs.assets.src.newgame.IntroAssetCache")
-  local CacheFs = require("libs.storage.src.CacheFs")
-  local FakeCache = require("tests.support.FakeCache")
-  Assert.equal(cache.marker("sha", "hash"), "intro-cache-v14:sha:hash")
   local predecessor = validManifest()
   predecessor.schemaVersion = 10
   local ok, err = cache.validateManifest(predecessor)
   Assert.isFalse(ok, "the predecessor numeric manifest must be rejected")
   Assert.equal(assert(err).code, "INTRO_MANIFEST_INVALID", "predecessor rejection has a typed error")
-  local backend = FakeCache.new()
-  local cacheFs = CacheFs.forVersion("heartgold", backend)
-  local current = validManifest()
-  backend:write(cacheFs:resolve(cache.markerPath()), "intro-cache-v10:sha:hash")
-  cacheFs.loadLua = function(_, path)
-    if path == cache.manifestPath() then
-      return current
-    end
-    return { schema = cache.PROVENANCE_SCHEMA, source = {}, dependencies = {} }
-  end
-  cacheFs.exists = function(_, path)
-    return path:find("assets/generated/intro/", 1, true) == 1
-  end
-  Assert.isFalse(
-    cache.isReady(cacheFs, "intro-cache-v14:sha:hash"),
-    "a predecessor completion marker never reads ready under the current marker"
-  )
 end
 
 function T.semantic_records_do_not_add_files_to_cache_readiness()
@@ -269,21 +245,18 @@ function T.semantic_records_do_not_add_files_to_cache_readiness()
   local backend = FakeCache.new()
   local cacheFs = CacheFs.forVersion("heartgold", backend)
   local manifest = validManifest()
-  backend:write(cacheFs:resolve(cache.markerPath()), "ready")
   cacheFs.loadLua = function(_, path)
-    if path == cache.manifestPath() then
-      return manifest
-    end
-    return { schema = cache.PROVENANCE_SCHEMA, source = {}, dependencies = {} }
+    assert(path == cache.manifestPath(), "readiness loads only the manifest")
+    return manifest
   end
   cacheFs.exists = function(_, path)
     return path:find("assets/generated/intro/", 1, true) == 1
   end
-  Assert.isTrue(cache.isReady(cacheFs, "ready"), "semantic geometry does not require persisted files")
+  Assert.isTrue(cache.isReady(cacheFs), "semantic geometry does not require persisted files")
   cacheFs.exists = function(_, path)
     return path ~= "assets/generated/intro/ball_open.g4im"
   end
-  Assert.isFalse(cache.isReady(cacheFs, "ready"), "missing widget files are not ready")
+  Assert.isFalse(cache.isReady(cacheFs), "missing widget files are not ready")
 end
 
 return { tests = T }

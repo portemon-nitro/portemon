@@ -1,7 +1,6 @@
 -- HGSS source mapping for the Professor Oak/profile presentation. Physical
 -- archive and member identities are producer-only facts; the compiler turns
--- these records into semantic runtime assets and copies the facts only into
--- dependency provenance.
+-- these records into semantic runtime assets.
 
 local resourceResolution = {
   archive = "NARC_data_resdat",
@@ -15,9 +14,6 @@ local resourceResolution = {
 
 local IntroAssets = {
   schema = 3,
-  provenance = {
-    repo = "retail ROM",
-  },
   archive = "intro",
   background = {
     char = 0,

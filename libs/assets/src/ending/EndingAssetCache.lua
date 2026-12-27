@@ -15,10 +15,8 @@ local EndingAssetCache = {}
 
 local DIR = "data/generated/ending"
 local INDEX = DIR .. "/index.lua"
-local MARKER = DIR .. "/marker"
 
 EndingAssetCache.DIR = DIR
-EndingAssetCache.FORMAT = Contract.ending.format
 EndingAssetCache.SCHEMA = Contract.ending.indexSchema
 
 ---@param message string
@@ -38,24 +36,12 @@ function EndingAssetCache.indexPath()
   return INDEX
 end
 
----@return string
-function EndingAssetCache.markerPath()
-  return MARKER
-end
-
 -- One rasterized source image inside the bundle's own asset root.
 ---@param sha1 string
 ---@return string
 function EndingAssetCache.imagePath(sha1)
   assert(type(sha1) == "string" and sha1:match("^%x+$") ~= nil, "an ending image is addressed by its content digest")
   return DIR .. "/images/" .. sha1 .. ".g4im"
-end
-
----@param romSha1 string
----@param depHash string
----@return string
-function EndingAssetCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", Contract.ending.format, romSha1, depHash)
 end
 
 ---@param value unknown
@@ -486,12 +472,8 @@ local function checkShowcase(section)
 end
 
 ---@param cacheFs table<string, unknown>
----@param expectedMarker string|nil
 ---@return boolean ready
-function EndingAssetCache.isReady(cacheFs, expectedMarker)
-  if expectedMarker ~= nil and cacheFs:read(MARKER) ~= expectedMarker then
-    return false
-  end
+function EndingAssetCache.isReady(cacheFs)
   local loaded, index = pcall(cacheFs.loadLua, cacheFs, INDEX)
   if not loaded or type(index) ~= "table" or index.schema ~= EndingAssetCache.SCHEMA then
     return false
@@ -573,7 +555,6 @@ function EndingAssetCache.load(cacheFs)
     return assert(value)
   end
   return {
-    signature = assert(index.marker, "the bundle names its source signature"),
     registration = checkRegistration(section("registration")),
     showcase = checkShowcase(section("showcase")),
     credits = checkCredits(section("credits")),

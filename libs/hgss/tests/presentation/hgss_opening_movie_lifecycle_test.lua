@@ -41,7 +41,6 @@ local function layer(bgSlot, image)
     variants = {},
     width = 256,
     height = 192,
-    sourceHash = string.rep("c", 40),
     initialVisible = true,
   }
 end
@@ -319,7 +318,6 @@ local function manifestFor(sceneNumber)
         width = 16,
         height = 16,
         image = root .. "particles/texture" .. id .. ".g4im",
-        sourceHash = string.rep("d", 40),
       }
       manifest.assets[root .. "particles/texture" .. id .. ".g4im"] = true
     end

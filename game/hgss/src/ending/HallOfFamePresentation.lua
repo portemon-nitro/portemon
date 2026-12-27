@@ -14,7 +14,6 @@ local Errors = require("libs.errors.src.Errors")
 
 ---@class HallOfFamePresentation
 ---@field private sections table<string, unknown>?
----@field private signature string?
 ---@field private disposed boolean
 ---@field private _silhouettes table<string, { image: love.Image }>?
 ---@field private _quads table<string, unknown>?
@@ -61,7 +60,7 @@ end
 ---@param bundle table<string, unknown>|nil the loaded ending asset sections
 ---@return HallOfFamePresentation
 function HallOfFamePresentation.new(bundle)
-  local presentation = setmetatable({ sections = nil, signature = nil, disposed = false }, HallOfFamePresentation)
+  local presentation = setmetatable({ sections = nil, disposed = false }, HallOfFamePresentation)
   if bundle ~= nil then
     presentation:prepare(bundle)
   end
@@ -75,7 +74,6 @@ end
 function HallOfFamePresentation:prepare(bundle)
   assert(not self.disposed, "disposed Hall of Fame presentation cannot prepare")
   assert(type(bundle) == "table", "the ending presentation needs its generated bundle")
-  local signature = assert(bundle.signature, "the ending presentation bundle names its source signature")
   for _, section in ipairs(HallOfFamePresentation.SECTIONS) do
     assert(type(bundle[section]) == "table", "the ending presentation bundle carries its " .. section .. " section")
   end
@@ -121,7 +119,6 @@ function HallOfFamePresentation:prepare(bundle)
   self._memoLandmarks = nil
   self._headerAdmitted = false
   self._saveResultAdmitted = false
-  self.signature = signature
   self.sections = bundle
 end
 

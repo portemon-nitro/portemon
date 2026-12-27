@@ -261,7 +261,6 @@ end
 -- message entries. The emit.bundle root finalizes from these.
 function StartupSources.titleLeafNames()
   return {
-    "startup-title.source-facts",
     "startup-title.model",
     "startup-title.sparkle",
     "startup-title.surface-editionLogo",

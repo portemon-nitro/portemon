@@ -503,40 +503,32 @@ end
 local function readyCache()
   local module = cache()
   local manifest = validV7Manifest()
-  local marker = module.marker("deadbeef", "feedface")
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   cacheFs:writeLua(module.manifestPath(), manifest)
   for _, path in ipairs(module.referencedPaths(manifest)) do
     cacheFs:write(path, "payload")
   end
-  cacheFs:write(module.markerPath(), marker)
-  return cacheFs, marker
+  return cacheFs
 end
 
 function T.complete_publication_reads_ready()
   local module = cache()
-  local cacheFs, marker = readyCache()
-  Assert.isTrue(module.isReady(cacheFs, marker))
-end
-
-function T.stale_markers_are_not_ready()
-  local module = cache()
-  local cacheFs, _ = readyCache()
-  Assert.isFalse(module.isReady(cacheFs, "stale-marker"))
+  local cacheFs = readyCache()
+  Assert.isTrue(module.isReady(cacheFs))
 end
 
 function T.missing_referenced_files_are_not_ready()
   local module = cache()
-  local cacheFs, marker = readyCache()
+  local cacheFs = readyCache()
   cacheFs:remove("assets/generated/starter_choice/info-base.g4im")
-  Assert.isFalse(module.isReady(cacheFs, marker))
+  Assert.isFalse(module.isReady(cacheFs))
 end
 
 function T.missing_manifests_are_not_ready()
   local module = cache()
-  local cacheFs, marker = readyCache()
+  local cacheFs = readyCache()
   cacheFs:remove(module.manifestPath())
-  Assert.isFalse(module.isReady(cacheFs, marker))
+  Assert.isFalse(module.isReady(cacheFs))
 end
 
 local function rejectManifest(mutate, label)
@@ -551,7 +543,6 @@ function T.complete_normalized_manifest_is_accepted()
   local module = cache()
   Assert.equal(module.SCHEMA, "g4-starter-choice-v8")
   Assert.equal(module.SCHEMA, DerivedAssetContract.starterChoice.schema)
-  Assert.equal(module.FORMAT, DerivedAssetContract.starterChoice.cacheFormat)
   Assert.isTrue(module.validateManifest(validV7Manifest()))
 end
 
@@ -735,16 +726,14 @@ end
 function T.missing_normalized_images_are_not_ready()
   local module = cache()
   local manifest = validV7Manifest()
-  local marker = module.marker("deadbeef", "feedface")
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   cacheFs:writeLua(module.manifestPath(), manifest)
   for _, path in ipairs(module.referencedPaths(manifest)) do
     cacheFs:write(path, "payload")
   end
-  cacheFs:write(module.markerPath(), marker)
-  Assert.isTrue(module.isReady(cacheFs, marker))
+  Assert.isTrue(module.isReady(cacheFs))
   cacheFs:remove("assets/generated/starter_choice/machine-background.g4im")
-  Assert.isFalse(module.isReady(cacheFs, marker), "a missing machine image is not ready")
+  Assert.isFalse(module.isReady(cacheFs), "a missing machine image is not ready")
 end
 
 function T.manifest_without_chooser_text_colors_is_rejected()
@@ -809,13 +798,7 @@ function T.starter_contract_carries_the_inspect_pivot_and_rejects_the_previous_s
   Assert.isFalse(ok, "a manifest without the inspect pivot must be rejected")
   Assert.equal(assert(err).code, "STARTER_CHOICE_MANIFEST_INVALID", "the missing pivot has a typed error")
   Assert.equal(module.SCHEMA, "g4-starter-choice-v8", "the starter schema carries the current contract")
-  Assert.equal(module.FORMAT, "starter-choice-cache-v8", "the starter cache format carries the current contract")
   Assert.equal(module.SCHEMA, DerivedAssetContract.starterChoice.schema, "the cache schema follows the shared contract")
-  Assert.equal(
-    module.FORMAT,
-    DerivedAssetContract.starterChoice.cacheFormat,
-    "the cache format follows the shared contract"
-  )
   local current = validV7Manifest()
   current.schema = "g4-starter-choice-v8"
   current.scene.ballLayout.inspectPivotYOffsetY = 13.453 / 16

@@ -46,16 +46,14 @@ local function standardInitMember()
 end
 
 -- Builds the new-game-init emit.bundle finalize payload from the adopted
--- source fact. The leaf carries the standard-init member's stored bytes
--- and their sha1; the payload decodes that one member (through the
--- extracted scr_seq decoder shared with the retired compiler), compiles
--- the ordered operations, and stamps the marker exactly as the oracle
--- did: hashLua over the whole artifact under the profile romSha1.
-function Startup.buildNewGameInitFinalize(results, romSha1, versionId)
+-- source fact. The leaf carries the standard-init member's stored bytes;
+-- the payload decodes that one member (through the extracted scr_seq
+-- decoder shared with the retired compiler) and compiles the ordered
+-- operations.
+function Startup.buildNewGameInitFinalize(results, versionId)
   local metadata = assert(results[LEAF_NAME], "new-game-init finalize needs the adopted source leaf result")
   local fact = assert(metadata.facts and metadata.facts[1], "new-game-init source fact is absent")
   assert(fact.role == LEAF_ROLE, "new-game-init source fact role mismatch: " .. tostring(fact.role))
-  assert(type(fact.sha1) == "string" and fact.sha1 ~= "", "new-game-init source fact carries no sha1")
   assert(type(fact.values) == "table", "new-game-init source fact carries no member values")
   local parts = {}
   for i, byte in ipairs(fact.values) do
@@ -88,19 +86,14 @@ function Startup.buildNewGameInitFinalize(results, romSha1, versionId)
   local NewGameInitCompiler = require("romdump.src.build.recipes.support.NewGameInitCompiler")
   local artifact = NewGameInitCompiler.compile({
     versionId = versionId,
-    standardScriptMember = member,
     instructions = instructions,
     symbolTable = FieldScriptSymbols.flagsByName,
     variableSymbols = FieldScriptSymbols.variablesByName,
-    sourceSha1 = fact.sha1,
   })
 
-  local Hashing = require("romdump.src.build.Hashing")
-  local marker = NewGameInitCache.marker(romSha1, Hashing.hashLua(artifact))
   return {
     records = {
       { role = "init", kind = "lua", value = artifact },
-      { role = "marker", kind = "bytes", value = marker },
     },
     references = {},
   }
@@ -256,8 +249,7 @@ end
 -- derived deterministically from the adopted facts under the profile
 -- romSha1: the reader requires a non-empty generation identity and the
 -- runtime consumer compares it only against its own adopted stamp, so
--- identical facts always restamp identically. No marker is published:
--- loader readiness is the catalog reader plus its generation.
+-- identical facts always restamp identically.
 function Startup.buildStartupLoaderFinalize(results, romSha1, versionId)
   local result = assert(results[LOADER_LEAF_NAME], "startup-loader finalize needs the adopted visuals result")
   local subjects = assert(result.subjects, "startup-loader visuals projection is absent")
@@ -321,12 +313,10 @@ function Startup.buildStartupLoaderFinalize(results, romSha1, versionId)
   }
 end
 
-local INTRO_FACTS_LEAF = "intro.source-facts"
 local INTRO_BACKGROUND_LEAF = "intro.background"
 local INTRO_TONE_LEAF = "intro.gender-selector-tone"
 
 local INTRO_LEAF_NAMES = {
-  INTRO_FACTS_LEAF,
   INTRO_BACKGROUND_LEAF,
   "intro.oak",
   "intro.male",
@@ -371,58 +361,6 @@ local function introFamilies(version)
   local function add(family)
     families[#families + 1] = family
   end
-
-  local facts = {}
-  local function fact(role, path, memberId)
-    facts[#facts + 1] = { role = role, source = introMember(path, memberId) }
-  end
-  fact("intro-palette-layout", resdatPath, res.paletteTable)
-  fact("background:char", introPath, cfg.background.char)
-  fact("background:palette", introPath, variantMember)
-  fact("background:screen", introPath, cfg.background.screen)
-  for _, entry in ipairs({
-    { "oak", cfg.oak },
-    { "male", cfg.gender.male },
-    { "female", cfg.gender.female },
-  }) do
-    local id, spec = entry[1], entry[2]
-    fact(id .. ":char", introPath, spec.char)
-    fact(id .. ":palette", introPath, spec.palette)
-    fact(id .. ":screen", introPath, spec.screen)
-  end
-  fact("gender-selector:char", introPath, cfg.genderBackground.char)
-  fact("gender-selector:palette", introPath, genderBgPalette)
-  for _, gender in ipairs({ "male", "female" }) do
-    local spec = cfg.shrink[gender]
-    local prefix = "shrink_" .. gender
-    fact(prefix .. ":screen", introPath, spec.screen)
-    fact(prefix .. ":palette", introPath, spec.palette)
-    for index, charMember in ipairs(spec.chars) do
-      fact(prefix .. ":char:" .. index, introPath, charMember)
-    end
-  end
-  for _, gender in ipairs({ "male", "female" }) do
-    local prefix = "naming-" .. gender
-    fact(prefix .. ":char", namingPath, cfg.naming.char)
-    fact(prefix .. ":palette", namingPath, cfg.naming.palette)
-    fact(prefix .. ":cell", namingPath, cfg.naming.cell)
-    fact(prefix .. ":animation", namingPath, cfg.naming.animation)
-  end
-  for _, id in ipairs({ "gender_male", "gender_female", "ball_open", "marill_appear", "marill" }) do
-    fact(id .. ":resdat-header", resdatPath, res.header)
-    fact(id .. ":resdat-char-table", resdatPath, res.charTable)
-    fact(id .. ":resdat-palette-table", resdatPath, res.paletteTable)
-    fact(id .. ":resdat-cell-table", resdatPath, res.cellTable)
-    fact(id .. ":resdat-animation-table", resdatPath, res.animationTable)
-  end
-  add({
-    name = INTRO_FACTS_LEAF,
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = { facts = facts },
-    outputs = {},
-    size = "normal",
-  })
 
   add({
     name = INTRO_BACKGROUND_LEAF,
@@ -547,8 +485,6 @@ local function introFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = IntroAssetCache.manifestPath() },
-      provenance = { kind = "file", path = IntroAssetCache.provenancePath() },
-      marker = { kind = "file", path = IntroAssetCache.markerPath() },
     },
     size = "normal",
   })
@@ -560,93 +496,18 @@ local function clamp(value, low, high)
 end
 
 -- Builds the intro emit.bundle finalize payload from the adopted leaf
--- projections. The dependency list, widget assembly and marker mirror
--- the retired compiler field-for-field; the palette layout is rebuilt
--- in Lua over the projected resdat records and cross-checked against
--- each rendering leaf's absolute-palette projection.
-function Startup.buildIntroFinalize(results, romSha1, versionId)
+-- projections. The widget assembly mirrors the retired compiler
+-- field-for-field; the palette layout is rebuilt in Lua over the
+-- projected resdat records and cross-checked against each rendering
+-- leaf's absolute-palette projection.
+function Startup.buildIntroFinalize(results, versionId)
   local cfg = IntroAssets
   local res = cfg.ball_open.resourceResolution
-  local Hashing = require("romdump.src.build.Hashing")
   local IntroObjPaletteResolver = require("romdump.src.build.recipes.support.IntroObjPaletteResolver")
 
   local function result(name)
     return assert(results[name], "intro finalize needs the adopted leaf result for " .. name)
   end
-  local factSha = {}
-  for _, fact in ipairs(assert(result(INTRO_FACTS_LEAF).facts, "intro source facts are absent")) do
-    assert(
-      type(fact.sha1) == "string" and fact.sha1 ~= "",
-      "intro source fact carries no sha1: " .. tostring(fact.role)
-    )
-    factSha[fact.role] = fact.sha1
-  end
-  local function shaOf(role)
-    return assert(factSha[role], "intro source fact is absent: " .. role)
-  end
-
-  local variantMember = cfg.variant(versionId)
-  local genderBgPalette = cfg.genderBackground.palettes[versionId]
-  local dependencies = {}
-  local function dep(archive, memberId, role, sha1)
-    dependencies[#dependencies + 1] = { archive = archive, memberId = memberId, role = role, sha1 = sha1 }
-  end
-  dep(res.archive, res.paletteTable, "intro-palette-layout", shaOf("intro-palette-layout"))
-  dep(cfg.archive, cfg.background.char, "background:char", shaOf("background:char"))
-  dep(cfg.archive, variantMember, "background:palette", shaOf("background:palette"))
-  dep(cfg.archive, cfg.background.screen, "background:screen", shaOf("background:screen"))
-  for _, entry in ipairs({
-    { "oak", cfg.oak },
-    { "male", cfg.gender.male },
-    { "female", cfg.gender.female },
-  }) do
-    local id, spec = entry[1], entry[2]
-    dep(cfg.archive, spec.char, id .. ":char", shaOf(id .. ":char"))
-    dep(cfg.archive, spec.palette, id .. ":palette", shaOf(id .. ":palette"))
-    dep(cfg.archive, spec.screen, id .. ":screen", shaOf(id .. ":screen"))
-  end
-  dep(cfg.archive, cfg.genderBackground.char, "gender-selector:char", shaOf("gender-selector:char"))
-  dep(cfg.archive, genderBgPalette, "gender-selector:palette", shaOf("gender-selector:palette"))
-
-  local function resolveDeps(id)
-    dep(res.archive, res.header, id .. ":resdat-header", shaOf(id .. ":resdat-header"))
-    dep(res.archive, res.charTable, id .. ":resdat-char-table", shaOf(id .. ":resdat-char-table"))
-    dep(res.archive, res.paletteTable, id .. ":resdat-palette-table", shaOf(id .. ":resdat-palette-table"))
-    dep(res.archive, res.cellTable, id .. ":resdat-cell-table", shaOf(id .. ":resdat-cell-table"))
-    dep(res.archive, res.animationTable, id .. ":resdat-animation-table", shaOf(id .. ":resdat-animation-table"))
-  end
-  local function cellAnimDeps(id, specArchive, leafResult)
-    local dash = id:gsub("_", "-")
-    dep(specArchive, leafResult.character.fileId, dash .. ":char", leafResult.character.decodedSha1)
-    dep(specArchive, leafResult.absolutePalette.fileId, dash .. ":palette", leafResult.absolutePalette.decodedSha1)
-    dep(specArchive, leafResult.cell.fileId, dash .. ":cell", leafResult.cell.decodedSha1)
-    dep(specArchive, leafResult.animation.fileId, dash .. ":animation", leafResult.animation.decodedSha1)
-  end
-  resolveDeps("gender_male")
-  cellAnimDeps("gender_male", cfg.genderSelectors.male.archive, result("intro.gender_male"))
-  resolveDeps("gender_female")
-  cellAnimDeps("gender_female", cfg.genderSelectors.female.archive, result("intro.gender_female"))
-  for _, gender in ipairs({ "male", "female" }) do
-    local spec = cfg.shrink[gender]
-    local prefix = "shrink_" .. gender
-    dep(cfg.archive, spec.screen, prefix .. ":screen", shaOf(prefix .. ":screen"))
-    dep(cfg.archive, spec.palette, prefix .. ":palette", shaOf(prefix .. ":palette"))
-    for index, charMember in ipairs(spec.chars) do
-      dep(cfg.archive, charMember, prefix .. ":char:" .. index, shaOf(prefix .. ":char:" .. index))
-    end
-  end
-  for _, gender in ipairs({ "male", "female" }) do
-    local prefix = "naming-" .. gender
-    dep(cfg.naming.archive, cfg.naming.char, prefix .. ":char", shaOf(prefix .. ":char"))
-    dep(cfg.naming.archive, cfg.naming.palette, prefix .. ":palette", shaOf(prefix .. ":palette"))
-    dep(cfg.naming.archive, cfg.naming.cell, prefix .. ":cell", shaOf(prefix .. ":cell"))
-    dep(cfg.naming.archive, cfg.naming.animation, prefix .. ":animation", shaOf(prefix .. ":animation"))
-  end
-  for _, id in ipairs({ "ball_open", "marill_appear", "marill" }) do
-    resolveDeps(id)
-    cellAnimDeps(id, cfg[id].archive, result("intro." .. id))
-  end
-
   -- Lua palette layout over the projected palette records, cross-checked
   -- against every rendering leaf's native absolute-palette projection
   -- and the header-resolved object ids.
@@ -696,7 +557,7 @@ function Startup.buildIntroFinalize(results, romSha1, versionId)
     references[#references + 1] = path
   end
 
-  local function screenWidget(leafName, duration, provenance)
+  local function screenWidget(leafName, duration)
     local leafResult = result(leafName)
     local frames = assert(leafResult.frames, "intro screen frames are absent: " .. leafName)
     local first = assert(frames[1], "intro screen has no frames: " .. leafName)
@@ -711,7 +572,6 @@ function Startup.buildIntroFinalize(results, romSha1, versionId)
       anchor = anchor,
       sourceBounds = { x = first.originX, y = first.originY, width = first.width, height = first.height },
       sampling = "nearest",
-      provenance = provenance,
       frames = {},
     }
     for index, frame in ipairs(frames) do
@@ -733,7 +593,7 @@ function Startup.buildIntroFinalize(results, romSha1, versionId)
     return widget
   end
 
-  local function animationWidget(leafName, provenance, sourceCenter, metadataLeafName)
+  local function animationWidget(leafName, sourceCenter, metadataLeafName)
     local leafResult = result(leafName)
     local sequence = (leafResult.sequences and leafResult.sequences[1]) or leafResult
     assert(sequence.frames, "intro animation sequence is absent: " .. leafName)
@@ -760,7 +620,6 @@ function Startup.buildIntroFinalize(results, romSha1, versionId)
       anchor = anchor,
       sourceBounds = { x = first.originX, y = first.originY, width = first.width, height = first.height },
       sampling = "nearest",
-      provenance = provenance,
       playMode = sequence.playMode,
       loopStartFrameIdx = sequence.loopStartFrameIdx,
       frames = {},
@@ -803,50 +662,19 @@ function Startup.buildIntroFinalize(results, romSha1, versionId)
     buttons[gender] = { bounds = { x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height } }
   end
 
-  local function resdatProvenance(spec)
-    return { resourceSet = spec.resourceSet, paletteNumber = spec.paletteNumber, rule = "stable-oam-origin" }
-  end
   local widgets = {
-    oak = screenWidget("intro.oak", 1, { rule = "alpha-crop-bottom-center" }),
-    male = screenWidget("intro.male", 1, { rule = "alpha-crop-bottom-center" }),
-    female = screenWidget("intro.female", 1, { rule = "alpha-crop-bottom-center" }),
-    shrink_male = screenWidget("intro.shrink_male", 9, {
-      rule = "portrait-screen-alpha-union",
-      screenMember = cfg.shrink.male.screen,
-      paletteMember = cfg.shrink.male.palette,
-    }),
-    shrink_female = screenWidget("intro.shrink_female", 9, {
-      rule = "portrait-screen-alpha-union",
-      screenMember = cfg.shrink.female.screen,
-      paletteMember = cfg.shrink.female.palette,
-    }),
-    gender_male = animationWidget(
-      "intro.gender_male",
-      resdatProvenance(cfg.genderSelectors.male),
-      cfg.genderSelectors.male.sourceCenter
-    ),
-    gender_female = animationWidget(
-      "intro.gender_female",
-      resdatProvenance(cfg.genderSelectors.female),
-      cfg.genderSelectors.female.sourceCenter
-    ),
-    ball_open = animationWidget("intro.ball_open", resdatProvenance(cfg.ball_open), cfg.ball_open.sourceCenter),
-    marill_appear = animationWidget(
-      "intro.marill_appear",
-      resdatProvenance(cfg.marill_appear),
-      cfg.marill_appear.sourceCenter
-    ),
-    marill = animationWidget("intro.marill", resdatProvenance(cfg.marill), cfg.marill.sourceCenter),
-    naming_male = animationWidget("intro.naming_male", {
-      animationSequence = cfg.naming.animationIndexes.male,
-      paletteMember = cfg.naming.palette,
-      rule = "naming-source-animation",
-    }, nil, "intro.naming_male.metadata"),
-    naming_female = animationWidget("intro.naming_female", {
-      animationSequence = cfg.naming.animationIndexes.female,
-      paletteMember = cfg.naming.palette,
-      rule = "naming-source-animation",
-    }, nil, "intro.naming_female.metadata"),
+    oak = screenWidget("intro.oak", 1),
+    male = screenWidget("intro.male", 1),
+    female = screenWidget("intro.female", 1),
+    shrink_male = screenWidget("intro.shrink_male", 9),
+    shrink_female = screenWidget("intro.shrink_female", 9),
+    gender_male = animationWidget("intro.gender_male", cfg.genderSelectors.male.sourceCenter),
+    gender_female = animationWidget("intro.gender_female", cfg.genderSelectors.female.sourceCenter),
+    ball_open = animationWidget("intro.ball_open", cfg.ball_open.sourceCenter),
+    marill_appear = animationWidget("intro.marill_appear", cfg.marill_appear.sourceCenter),
+    marill = animationWidget("intro.marill", cfg.marill.sourceCenter),
+    naming_male = animationWidget("intro.naming_male", nil, "intro.naming_male.metadata"),
+    naming_female = animationWidget("intro.naming_female", nil, "intro.naming_female.metadata"),
   }
 
   local manifest = {
@@ -858,11 +686,6 @@ function Startup.buildIntroFinalize(results, romSha1, versionId)
       width = 1,
       height = 192,
       sampling = "linear",
-      provenance = {
-        charMember = cfg.background.char,
-        screenMember = cfg.background.screen,
-        paletteMember = variantMember,
-      },
     },
     genderSelector = {
       defaultTone = { r = toneEntry.r, g = toneEntry.g, b = toneEntry.b },
@@ -871,18 +694,10 @@ function Startup.buildIntroFinalize(results, romSha1, versionId)
     widgets = widgets,
   }
 
-  local provenance = {
-    schema = "g4-intro-provenance-v1",
-    source = cfg.provenance,
-    dependencies = dependencies,
-  }
-
   table.sort(references)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "provenance", kind = "lua", value = provenance },
-      { role = "marker", kind = "bytes", value = IntroAssetCache.marker(romSha1, Hashing.hashLua(dependencies)) },
     },
     references = references,
   }
@@ -1163,7 +978,6 @@ local function endingFamilies(version)
       showcase = { kind = "file", path = EndingAssetCache.DIR .. "/showcase.lua" },
       credits = { kind = "file", path = EndingAssetCache.DIR .. "/credits.lua" },
       index = { kind = "file", path = EndingAssetCache.indexPath() },
-      marker = { kind = "file", path = EndingAssetCache.markerPath() },
     },
     size = "normal",
   })
@@ -1171,15 +985,13 @@ local function endingFamilies(version)
 end
 
 -- Builds the ending emit.bundle finalize payload from the adopted leaf
--- projections. Sections, provenance and marker mirror the retired
--- compiler field-for-field: screens are content-addressed image
--- records, sprite groups are realized sequences (blank cells carry
--- only their mark and duration), mon tracks join the projected raw
--- picture scripts with the per-form/gender height bytes, and the
--- dependency list is the frozen message-bank fact list.
-function Startup.buildEndingFinalize(results, romSha1, versionId)
+-- projections. Sections mirror the retired compiler field-for-field:
+-- screens are content-addressed image records, sprite groups are
+-- realized sequences (blank cells carry only their mark and duration),
+-- and mon tracks join the projected raw picture scripts with the
+-- per-form/gender height bytes.
+function Startup.buildEndingFinalize(results)
   local cfg = EndingSources
-  local Hashing = require("romdump.src.build.Hashing")
   local MonSources = require("romdump.src.config.MonSources")
   local references = {}
   local seenReferences = {}
@@ -1414,107 +1226,13 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
     shadow = { [0] = sequenceRecord("ending.shadow") },
   }
 
-  local dependencies = {}
-  for _, bankId in ipairs(cfg.MESSAGE_BANK_DEPENDENCIES) do
-    dependencies[#dependencies + 1] = { kind = "message-bank", key = tostring(bankId) }
-  end
-  local function resolved(symbol)
-    return HgssArchives.resolve(symbol, versionId)
-  end
-  local creditsInfo = resolved(cfg.creditArchive.symbol)
-  -- Mirrors the oracle constructor exactly: its mid-list unpack calls
-  -- contribute only their first screen member each.
-  local backgroundMembers = {
-    cfg.REGISTRATION_INDIV_SCREENS[1],
-    cfg.REGISTRATION_INDIV_CHAR,
-    cfg.REGISTRATION_INDIV_PALETTE,
-    cfg.REGISTRATION_WHOLE_SCREENS[1],
-    cfg.REGISTRATION_WHOLE_CHAR,
-  }
-  backgroundMembers[#backgroundMembers + 1] = cfg.REGISTRATION_WHOLE_PALETTE
-  backgroundMembers[#backgroundMembers + 1] = cfg.REGISTRATION_TWINKLE.charMember
-  backgroundMembers[#backgroundMembers + 1] = cfg.REGISTRATION_TWINKLE.cellMember
-  backgroundMembers[#backgroundMembers + 1] = cfg.REGISTRATION_TWINKLE.animMember
-  backgroundMembers[#backgroundMembers + 1] = cfg.REGISTRATION_TWINKLE.paletteMember
-  local provenance = {
-    cacheFormat = EndingAssetCache.FORMAT,
-    schema = EndingAssetCache.SCHEMA,
-    versionRomSha1 = romSha1,
-    dependencyHash = Hashing.hashLua(dependencies),
-    source = {
-      credits = {
-        alias = cfg.creditArchive.symbol,
-        narcId = creditsInfo.narcId,
-        path = creditsInfo.path,
-      },
-      registrationArt = {
-        backgroundArchive = cfg.REGISTRATION_ARCHIVE.symbol,
-        backgroundMembers = backgroundMembers,
-        backgroundNarcId = resolved(cfg.REGISTRATION_ARCHIVE.symbol).narcId,
-        spriteArchive = cfg.REGISTRATION_SPRITE_ARCHIVE.symbol,
-        spriteMembers = {
-          cfg.REGISTRATION_SHADOW.charMember,
-          cfg.REGISTRATION_SHADOW.cellMember,
-          cfg.REGISTRATION_SHADOW.animMember,
-          cfg.REGISTRATION_SHADOW.paletteMember,
-        },
-        spriteNarcId = resolved(cfg.REGISTRATION_SPRITE_ARCHIVE.symbol).narcId,
-        overworldMembers = {
-          cfg.REGISTRATION_OW_SMALL.charMember,
-          cfg.REGISTRATION_OW_SMALL.cellMember,
-          cfg.REGISTRATION_OW_SMALL.animMember,
-          cfg.REGISTRATION_OW_LARGE.charMember,
-          cfg.REGISTRATION_OW_LARGE.cellMember,
-          cfg.REGISTRATION_OW_LARGE.animMember,
-          cfg.REGISTRATION_OW_SMALL.paletteMember,
-        },
-        followerModelArchive = cfg.MMODEL_ARCHIVE,
-        followerParamArchive = cfg.TP_PARAM_ARCHIVE,
-        animArchive = cfg.REGISTRATION_ANIM_ARCHIVE.symbol,
-        animNarcId = resolved(cfg.REGISTRATION_ANIM_ARCHIVE.symbol).narcId,
-        trainerArchive = cfg.REGISTRATION_TRAINER_ARCHIVE.symbol,
-        trainerNarcId = resolved(cfg.REGISTRATION_TRAINER_ARCHIVE.symbol).narcId,
-      },
-      showcaseArt = {
-        backgroundArchive = cfg.SHOWCASE_BACKGROUND_ARCHIVE,
-        backgroundMembers = { 0, 1, 2, 3, 4, 5 },
-        spriteMembers = {
-          cfg.SHOWCASE_CURSOR_GROUP.charMember,
-          cfg.SHOWCASE_CURSOR_GROUP.cellMember,
-          cfg.SHOWCASE_CURSOR_GROUP.animMember,
-          cfg.SHOWCASE_CURSOR_GROUP.paletteMember,
-          cfg.SHOWCASE_ICON_SMALL.charMember,
-          cfg.SHOWCASE_ICON_SMALL.cellMember,
-          cfg.SHOWCASE_ICON_SMALL.animMember,
-          cfg.SHOWCASE_ICON_LARGE.charMember,
-          cfg.SHOWCASE_ICON_LARGE.cellMember,
-          cfg.SHOWCASE_ICON_LARGE.animMember,
-        },
-        shadowArchive = cfg.REGISTRATION_SPRITE_ARCHIVE.symbol,
-        shadowMembers = {
-          cfg.REGISTRATION_SHADOW.paletteMember,
-          cfg.REGISTRATION_SHADOW.charMember,
-          cfg.REGISTRATION_SHADOW.cellMember,
-          cfg.REGISTRATION_SHADOW.animMember,
-        },
-        followerModelArchive = cfg.MMODEL_ARCHIVE,
-        followerParamArchive = cfg.TP_PARAM_ARCHIVE,
-      },
-      creditSprites = cfg.CREDIT_SPRITE_RESOURCES,
-      creditCutscenes = cfg.CUTSCENE_RESOURCES,
-    },
-    dependencies = dependencies,
-  }
-  local marker = EndingAssetCache.marker(romSha1, Hashing.hashLua(dependencies))
   local index = {
     schema = EndingAssetCache.SCHEMA,
-    marker = marker,
     sections = {
       registration = EndingAssetCache.DIR .. "/registration.lua",
       showcase = EndingAssetCache.DIR .. "/showcase.lua",
       credits = EndingAssetCache.DIR .. "/credits.lua",
     },
-    provenance = provenance,
   }
   -- Validate the built bundle with the runtime's own contract checker
   -- before anything publishes: a missing follower/icon/cursor part
@@ -1539,7 +1257,6 @@ function Startup.buildEndingFinalize(results, romSha1, versionId)
       { role = "showcase", kind = "lua", value = showcase },
       { role = "credits", kind = "lua", value = credits },
       { role = "index", kind = "lua", value = index },
-      { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
   }
@@ -1692,37 +1409,6 @@ local function starterChoiceFamilies(version)
     families[#families + 1] = family
   end
 
-  local facts = {}
-  local function fact(role, source)
-    facts[#facts + 1] = { role = role, source = source }
-  end
-  for _, role in ipairs({ "tabletop", "turntable", "ball", "ballEffect" }) do
-    fact("model:" .. role, starterMember(mainPath, cfg.MODEL_MEMBERS[role]))
-  end
-  for _, role in ipairs({ "effect", "open", "rock", "turntable" }) do
-    fact("animation:" .. role, starterMember(mainPath, cfg.ANIM_MEMBERS[role]))
-  end
-  fact("message-archive", { kind = "rom_file", path = messagesPath })
-  fact("message-bank", starterMember(messagesPath, cfg.MESSAGE_BANK))
-  fact("chooser-text-palette", starterMember(mainPath, cfg.CHOOSER_WINDOW_PALETTE_MEMBER))
-  for _, bg in ipairs({
-    { "info-base", cfg.INFO_BG_BASE },
-    { "info-overlay", cfg.INFO_BG_OVERLAY },
-    { "machine", cfg.MACHINE_BG },
-  }) do
-    fact("background:" .. bg[1] .. ":char", starterMember(mainPath, bg[2].char))
-    fact("background:" .. bg[1] .. ":screen", starterMember(mainPath, bg[2].screen))
-    fact("background:" .. bg[1] .. ":palette", starterMember(mainPath, bg[2].palette))
-  end
-  add({
-    name = "starter-choice.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = { facts = facts },
-    outputs = {},
-    size = "normal",
-  })
-
   local geometryDir = starterBankDir(MapAssetCache.modelBankPath("probe"), "probe", ".g4gx")
   local textureDir = starterBankDir(MapAssetCache.textureBankPath("probe"), "probe", ".g4tx")
   local function clip(id, memberId)
@@ -1827,7 +1513,6 @@ local function starterChoiceFamilies(version)
     parameters = {},
     outputs = {
       manifest = { kind = "file", path = StarterChoiceAssetCache.manifestPath() },
-      marker = { kind = "file", path = StarterChoiceAssetCache.markerPath() },
     },
     size = "normal",
   })
@@ -1835,58 +1520,16 @@ local function starterChoiceFamilies(version)
 end
 
 -- Builds the starter-choice emit.bundle finalize payload from the
--- adopted leaf projections. The manifest, dependency record, and
--- marker mirror the retired compiler field-for-field: model
--- descriptors shed their projection identity, the ball descriptor
--- serves all three slots, scene lengths cross the single
--- model-units boundary in Lua, prepared messages normalize the
--- adopted token streams, and the dependency hash covers the stored
--- member hashes in the oracle read order.
-function Startup.buildStarterChoiceFinalize(results, romSha1, _)
+-- adopted leaf projections. The manifest mirrors the retired compiler
+-- field-for-field: model descriptors shed their projection identity,
+-- the ball descriptor serves all three slots, scene lengths cross the
+-- single model-units boundary in Lua, and prepared messages normalize
+-- the adopted token streams.
+function Startup.buildStarterChoiceFinalize(results)
   local cfg = StarterChoiceSources
-  local Hashing = require("romdump.src.build.Hashing")
   local MapUnits = require("romdump.src.build.recipes.support.MapUnits")
   local function result(name)
     return assert(results[name], "starter-choice finalize needs the adopted leaf result for " .. name)
-  end
-
-  local factSha = {}
-  for _, fact in ipairs(assert(result("starter-choice.source-facts").facts, "starter-choice source facts are absent")) do
-    assert(
-      type(fact.sha1) == "string" and fact.sha1 ~= "",
-      "starter-choice source fact carries no sha1: " .. tostring(fact.role)
-    )
-    factSha[fact.role] = fact.sha1
-  end
-  local function shaOf(role)
-    return assert(factSha[role], "starter-choice source fact is absent: " .. role)
-  end
-  local dependencies = {}
-  local function dep(archive, memberId, role, sha1)
-    dependencies[#dependencies + 1] = { archive = archive, memberId = memberId, role = role, sha1 = sha1 }
-  end
-  for _, role in ipairs({ "tabletop", "turntable", "ball", "ballEffect" }) do
-    dep(cfg.MAIN_ARCHIVE, cfg.MODEL_MEMBERS[role], "model:" .. role, shaOf("model:" .. role))
-  end
-  for _, role in ipairs({ "effect", "open", "rock", "turntable" }) do
-    dep(cfg.MAIN_ARCHIVE, cfg.ANIM_MEMBERS[role], "animation:" .. role, shaOf("animation:" .. role))
-  end
-  dep("messages", -1, "message-archive", shaOf("message-archive"))
-  dep("messages", cfg.MESSAGE_BANK, "message-bank", shaOf("message-bank"))
-  dep(cfg.MAIN_ARCHIVE, cfg.CHOOSER_WINDOW_PALETTE_MEMBER, "chooser-text-palette", shaOf("chooser-text-palette"))
-  for _, bg in ipairs({
-    { "info-base", cfg.INFO_BG_BASE },
-    { "info-overlay", cfg.INFO_BG_OVERLAY },
-    { "machine", cfg.MACHINE_BG },
-  }) do
-    dep(cfg.MAIN_ARCHIVE, bg[2].char, "background:" .. bg[1] .. ":char", shaOf("background:" .. bg[1] .. ":char"))
-    dep(cfg.MAIN_ARCHIVE, bg[2].screen, "background:" .. bg[1] .. ":screen", shaOf("background:" .. bg[1] .. ":screen"))
-    dep(
-      cfg.MAIN_ARCHIVE,
-      bg[2].palette,
-      "background:" .. bg[1] .. ":palette",
-      shaOf("background:" .. bg[1] .. ":palette")
-    )
   end
 
   local function descriptorOf(leafName)
@@ -2043,41 +1686,6 @@ function Startup.buildStarterChoiceFinalize(results, romSha1, _)
     textColors = textColors,
   }
 
-  local dependencyRecord = {
-    cacheFormat = StarterChoiceAssetCache.FORMAT,
-    schema = StarterChoiceAssetCache.SCHEMA,
-    modelSchema = ModelAsset.SCHEMA,
-    charmapVersion = FieldMessages.charmapVersion,
-    versionRomSha1 = romSha1,
-    sceneConstants = {
-      camera = cfg.CAMERA,
-      cameraClipping = cfg.CAMERA_CLIP,
-      ballLayout = cfg.BALL_LAYOUT,
-      turntable = cfg.TURNTABLE,
-      timing = cfg.TIMING,
-    },
-    presentationConstants = {
-      machineClear = cfg.MACHINE_CLEAR,
-      overlayBlend = cfg.INFO_BLEND,
-      machinePrompt = cfg.MACHINE_PROMPT,
-      infoMessage = cfg.INFO_MESSAGE,
-      infoPortrait = cfg.INFO_PORTRAIT,
-      infoBackgrounds = { base = cfg.INFO_BG_BASE, overlay = cfg.INFO_BG_OVERLAY },
-      machineBackground = cfg.MACHINE_BG,
-    },
-    messageSelection = {
-      bank = cfg.MESSAGE_BANK,
-      topInitial = cfg.MESSAGE_TOP_INITIAL,
-      inspect = cfg.MESSAGE_INSPECT,
-      confirm = cfg.MESSAGE_CONFIRM,
-      bottomNormal = cfg.MESSAGE_BOTTOM_NORMAL,
-      bottomConfirm = cfg.MESSAGE_BOTTOM_CONFIRM,
-    },
-    unresolvedMaterials = {},
-    dependencies = dependencies,
-  }
-  local marker = StarterChoiceAssetCache.marker(romSha1, Hashing.hashLua(dependencyRecord))
-
   local references = {}
   local seenReferences = {}
   for _, path in ipairs(StarterChoiceAssetCache.referencedPaths(manifest)) do
@@ -2090,7 +1698,6 @@ function Startup.buildStarterChoiceFinalize(results, romSha1, _)
   return {
     records = {
       { role = "manifest", kind = "lua", value = manifest },
-      { role = "marker", kind = "bytes", value = marker },
     },
     references = references,
   }
@@ -2163,33 +1770,6 @@ local function titleFamilies(version)
   local function add(family)
     families[#families + 1] = family
   end
-
-  local facts = {}
-  local function fact(role, source)
-    facts[#facts + 1] = { role = role, source = source }
-  end
-  fact("title-model", titleMember(titlePath, resources.model))
-  for _, spec in ipairs(cfg.TITLE_CLIPS) do
-    fact("title-" .. spec.field, titleMember(titlePath, resources.clips[spec.field]))
-  end
-  fact("title-sparkle-model", titleMember(titlePath, resources.sparkle.model))
-  fact("title-sparkle-joint", titleMember(titlePath, resources.sparkle.joint))
-  fact("title-sparkle-pattern", titleMember(titlePath, resources.sparkle.pattern))
-  for _, role in ipairs({ "editionLogo", "subscreenLower" }) do
-    local spec = resources.surfaces[role]
-    fact(role .. "-characters", titleMember(titlePath, spec.char))
-    fact(role .. "-screen", titleMember(titlePath, spec.screen))
-    fact(role .. "-palette", titleMember(titlePath, spec.palette))
-  end
-  fact("touch-to-start-message", titleMember(messagesPath, cfg.TITLE_MESSAGE_BANK))
-  add({
-    name = "startup-title.source-facts",
-    operation = "hgss.source_facts",
-    sources = {},
-    parameters = { facts = facts },
-    outputs = {},
-    size = "normal",
-  })
 
   local function clip(field, dropEmpty)
     local bound = {
@@ -2309,31 +1889,17 @@ end
 -- field-for-field: model descriptors shed their projection identity,
 -- animation channels are the descriptor clips (the main pattern
 -- channel survives only when it carries targets, exactly as the
--- oracle omitted a trackless pattern channel), surface records carry
--- the stored-byte source hash, and the prompt tokens render the
--- retail centered instruction. The generation stamp is derived
+-- oracle omitted a trackless pattern channel), and the prompt tokens
+-- render the retail centered instruction. The generation stamp is derived
 -- deterministically from the manifest under the profile romSha1 (the
 -- oracle writer stamped the session generation; the reader requires
--- only a non-empty identity). No marker is published: title
--- readiness is the loadTitle reader itself.
+-- only a non-empty identity).
 function Startup.buildStartupTitleFinalize(results, romSha1, versionId)
   local cfg = StartupSources
   local resources = assert(cfg.TITLE_RESOURCES[versionId], "startup-title has no resources for this edition")
   local Hashing = require("romdump.src.build.Hashing")
   local function result(name)
     return assert(results[name], "startup-title finalize needs the adopted leaf result for " .. name)
-  end
-
-  local factSha = {}
-  for _, fact in ipairs(assert(result("startup-title.source-facts").facts, "startup-title source facts are absent")) do
-    assert(
-      type(fact.sha1) == "string" and fact.sha1 ~= "",
-      "startup-title source fact carries no sha1: " .. tostring(fact.role)
-    )
-    factSha[fact.role] = fact.sha1
-  end
-  local function shaOf(role)
-    return assert(factSha[role], "startup-title source fact is absent: " .. role)
   end
 
   local function descriptorOf(leafName)
@@ -2397,11 +1963,6 @@ function Startup.buildStartupTitleFinalize(results, romSha1, versionId)
       width = leafResult.width,
       height = leafResult.height,
       image = path,
-      sourceHash = Hashing.hashLua({
-        characters = shaOf(role .. "-characters"),
-        screen = shaOf(role .. "-screen"),
-        palette = shaOf(role .. "-palette"),
-      }),
     }
   end
 
@@ -2611,10 +2172,9 @@ end
 -- selected scene from its adopted leaf projections. Layers, sprite
 -- clips, town models, and the particle set mirror the retired
 -- compiler field-for-field; steps/events come from the shared
--- authored program builders. No marker is published (the oracle
--- writer published the manifest only, generation-stamped with the
--- epoch generation, supplied here by the coordinator through the
--- plan; direct callers without one keep the per-scene content hash).
+-- authored program builders. The manifest is generation-stamped with
+-- the epoch generation supplied here by the coordinator through the
+-- plan; direct callers without one keep the per-scene content hash.
 function Startup.buildOpeningSceneFinalize(results, romSha1, versionId, sceneNumber, generationId)
   local cfg = OpeningMovieSources
   local Hashing = require("romdump.src.build.Hashing")
@@ -2649,9 +2209,6 @@ function Startup.buildOpeningSceneFinalize(results, romSha1, versionId, sceneNum
       variants = variants,
       width = leaf.width,
       height = leaf.height,
-      sourceHash = Hashing.sha1hex(
-        tostring(background.char) .. tostring(background.screen) .. tostring(background.palette)
-      ),
       initialVisible = cfg.initialVisible(sceneNumber, background.engine, background.bgSlot),
     }
     addAsset(image)
@@ -2825,7 +2382,6 @@ function Startup.families(version)
       parameters = {},
       outputs = {
         init = { kind = "file", path = NewGameInitCache.path() },
-        marker = { kind = "file", path = NewGameInitCache.markerPath() },
       },
       size = "normal",
     },
@@ -2872,16 +2428,12 @@ Startup.OPENING_SCENE_LEAF_NAMES = {
   OpeningMovieSources.leafNames(5),
 }
 
--- Explicit-audit helpers: the marker is self-read from the cache (payload
--- self-consistency is what an audit can prove; generation currency is the
--- native lookup's job), then the unchanged cache owner's reader walks the
--- payload. Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, markerPath, isReady)
-  local marker = cacheFs:read(markerPath)
-  if type(marker) ~= "string" or marker == "" then
-    return false, family .. " audit: marker is missing"
-  end
-  local ok, ready = pcall(isReady, cacheFs, marker)
+-- Explicit-audit helpers: the cache owner's reader walks the payload
+-- (payload self-consistency is what an audit can prove; generation
+-- currency is the native lookup's job). Returns true, or false plus a
+-- diagnostic.
+local function auditReady(cacheFs, family, isReady)
+  local ok, ready = pcall(isReady, cacheFs)
   if not ok then
     return false, family .. " audit: " .. tostring(ready)
   end
@@ -2903,19 +2455,19 @@ local function auditSimple(_, family, run)
 end
 
 local function validateEnding(cacheFs)
-  return auditReady(cacheFs, "ending", EndingAssetCache.markerPath(), EndingAssetCache.isReady)
+  return auditReady(cacheFs, "ending", EndingAssetCache.isReady)
 end
 
 local function validateIntro(cacheFs)
-  return auditReady(cacheFs, "intro", IntroAssetCache.markerPath(), IntroAssetCache.isReady)
+  return auditReady(cacheFs, "intro", IntroAssetCache.isReady)
 end
 
 local function validateNewGameInit(cacheFs)
-  return auditReady(cacheFs, "new-game-init", NewGameInitCache.markerPath(), NewGameInitCache.isReady)
+  return auditReady(cacheFs, "new-game-init", NewGameInitCache.isReady)
 end
 
 local function validateStarterChoice(cacheFs)
-  return auditReady(cacheFs, "starter-choice", StarterChoiceAssetCache.markerPath(), StarterChoiceAssetCache.isReady)
+  return auditReady(cacheFs, "starter-choice", StarterChoiceAssetCache.isReady)
 end
 
 local function validateStartupLoader(cacheFs, _, versionId)

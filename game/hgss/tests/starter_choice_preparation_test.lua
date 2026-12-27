@@ -356,7 +356,6 @@ local function readyHeadlessCache()
   local cacheModule = requireModule(CACHE_MODULE, "the starter cache owns the application manifest")
   local manifest = semanticManifest()
   Assert.isTrue(cacheModule.validateManifest(manifest), "the semantic fixture validates")
-  local marker = cacheModule.marker("deadbeef", "feedface")
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   cacheFs:writeLua(cacheModule.manifestPath(), manifest)
   for _, path in ipairs(cacheModule.referencedPaths(manifest)) do
@@ -388,7 +387,6 @@ local function readyHeadlessCache()
     entries = portraitEntries,
     representative = { MonCache.portraitSelector("CHIKORITA", 0, "male", false) },
   })
-  cacheFs:write(cacheModule.markerPath(), marker)
   -- The generated field-UI manifest the presentation window requires, with
   -- real frame-strip bytes behind it: readiness must prove the full finish
   -- path, never a stand-in window.
