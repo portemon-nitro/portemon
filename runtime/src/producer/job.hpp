@@ -87,8 +87,6 @@ validate_dependency_artifacts(const std::vector<JobRef>& declared,
 void collect_asset_refs(const Operation& operation, std::vector<AssetRef>& refs);
 [[nodiscard]] Result<storage::ImmutableBuffer>
 resolve_asset_ref(const std::vector<DependencyArtifact>& dependencies, const AssetRef& ref);
-[[nodiscard]] std::string bundle_definition_digest(const std::vector<JobRef>& depends,
-                                                   const BundleFinalize& finalize);
 
 struct PreparedArtifact final {
     JobRef job;

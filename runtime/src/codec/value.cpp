@@ -26,6 +26,15 @@ bool operator==(const LiteralValue& left, const LiteralValue& right) {
             return true;
         return (*left_table)->entries == (*right_table)->entries;
     }
+    if (const auto* leaf = std::get_if<LiteralValue::LeafOwner>(&left.value)) {
+        const auto& other = std::get<LiteralValue::LeafOwner>(right.value);
+        if ((leaf->get() == nullptr) != (other.get() == nullptr))
+            return false;
+        if (leaf->get() == nullptr)
+            return true;
+        return (*leaf)->family == other->family && (*leaf)->selector == other->selector &&
+               (*leaf)->path == other->path;
+    }
     if (const auto* number = std::get_if<double>(&left.value))
         return *number == std::get<double>(right.value);
     if (const auto* text = std::get_if<std::string>(&left.value))

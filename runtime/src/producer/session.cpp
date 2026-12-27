@@ -694,15 +694,6 @@ SessionStatus Session::status() const noexcept {
     return result;
 }
 
-namespace {
-
-bool finalize_digest_conflicts(const JobDefinition& other, const std::string& digest) {
-    return other.finalize.has_value() &&
-           bundle_definition_digest(other.depends, other.finalize.value()) != digest;
-}
-
-} // namespace
-
 Result<std::map<JobRef, JobDefinition>>
 Session::collect_request_definitions(const RequestPlan& plan) {
     std::map<JobRef, JobDefinition> definitions;
@@ -717,28 +708,6 @@ Session::collect_request_definitions(const RequestPlan& plan) {
             (fact != nullptr && fact->depends != definition.depends))
             return Result<std::map<JobRef, JobDefinition>>::failure(
                 Error{ErrorCode::conflict, "request definition conflicts with existing job"});
-        if (definition.finalize.has_value()) {
-            const std::string digest =
-                bundle_definition_digest(definition.depends, definition.finalize.value());
-            if ((!inserted && finalize_digest_conflicts(found->second, digest)) ||
-                (existing != definitions_.end() &&
-                 finalize_digest_conflicts(existing->second, digest)))
-                return Result<std::map<JobRef, JobDefinition>>::failure(
-                    Error{ErrorCode::conflict, "request finalize definition conflicts"});
-            if (fact != nullptr) {
-                auto decoded_fact = fact->result();
-                if (!decoded_fact)
-                    return Result<std::map<JobRef, JobDefinition>>::failure(decoded_fact.error());
-                const auto* restored =
-                    std::get_if<BundleDefinitionResult>(decoded_fact.value().get());
-                if (restored == nullptr || restored->definition_digest != digest)
-                    return Result<std::map<JobRef, JobDefinition>>::failure(
-                        Error{ErrorCode::conflict, "request finalize definition conflicts"});
-            }
-        } else if (!inserted && found->second.finalize.has_value()) {
-            return Result<std::map<JobRef, JobDefinition>>::failure(
-                Error{ErrorCode::conflict, "request finalize definition conflicts"});
-        }
     }
     return Result<std::map<JobRef, JobDefinition>>::success(std::move(definitions));
 }
@@ -772,11 +741,18 @@ Session::validate_request_definitions(const RequestPlan& plan,
         auto selector = validate_selector(family->operation, selector_input.value());
         if (!selector)
             return Result<std::monostate>::failure(selector.error());
+        // The first definition of a job wins: one that is already registered
+        // or committed keeps it, and a repeated finalize payload is ignored.
+        const bool known =
+            definitions_.contains(definition.ref) || store_.lookup(definition.ref) != nullptr;
         const bool is_bundle = std::holds_alternative<EmitBundle>(family->operation);
-        if (definition.finalize.has_value() != is_bundle)
+        if (definition.finalize.has_value() && !is_bundle)
             return Result<std::monostate>::failure(
                 Error{ErrorCode::invalid_input, "finalize is required only for emit.bundle"});
-        if (is_bundle) {
+        if (!known && is_bundle && !definition.finalize.has_value())
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "finalize is required only for emit.bundle"});
+        if (is_bundle && !known) {
             auto bundle_valid = validate_bundle_finalize(std::get<EmitBundle>(family->operation),
                                                          definition, store_);
             if (!bundle_valid)
@@ -912,32 +888,19 @@ Session::initial_request_observation(const RequestPlan& plan,
         }
         return nullptr;
     };
-    Observation observation{"pending", std::nullopt, nullptr};
+    Observation observation{"pending", std::nullopt};
     for (const JobRef& root : plan.roots) {
         if (const Error* error = closure_error(closure_error, root); error != nullptr) {
-            observation = Observation{"failed", *error, nullptr};
+            observation = Observation{"failed", *error};
             break;
         }
     }
     if (observation.state == "pending" && terminal_error_)
-        observation = Observation{"failed", terminal_error_, nullptr};
+        observation = Observation{"failed", terminal_error_};
     if (observation.state == "pending" &&
         std::all_of(plan.roots.begin(), plan.roots.end(),
                     [this](const JobRef& root) { return store_.lookup(root) != nullptr; })) {
         observation.state = "ready";
-        if (plan.roots.size() == 1) {
-            auto fact = store_.lookup_owner(plan.roots.front());
-            if (fact != nullptr && fact->has_metadata()) {
-                auto decoded = fact->result();
-                if (!decoded) {
-                    observation.state = "failed";
-                    observation.error = decoded.error();
-                    observation.metadata = nullptr;
-                } else {
-                    observation.metadata = std::move(decoded).value();
-                }
-            }
-        }
     }
     return observation;
 }
@@ -1238,8 +1201,7 @@ void Session::complete_job(JobRef job, Result<PreparedArtifact> result) {
             update_ticket_states();
             return;
         } else {
-            // The committed fact holds the definition digest, which is all
-            // a repeated request is compared with.
+            // The committed outputs replace the finalize payload.
             if (const auto definition = definitions_.find(job); definition != definitions_.end())
                 definition->second.finalize.reset();
             if (scope_tracker_ready_) {
@@ -1284,12 +1246,10 @@ void Session::update_ticket_states() noexcept {
         std::uint64_t id = 0;
         std::string state;
         std::optional<Error> error;
-        std::shared_ptr<const storage::ArtifactFact> fact;
-        std::shared_ptr<const OperationResult> metadata;
     };
     std::vector<Decision> decisions;
     std::vector<std::uint64_t> settled;
-    std::unique_lock lock(mutex_);
+    std::lock_guard lock(mutex_);
     {
         // With no recorded job failure the closure walk can only
         // answer "no failure"; skip it entirely on the commit path.
@@ -1311,12 +1271,12 @@ void Session::update_ticket_states() noexcept {
                 }
             }
             if (closure_error != nullptr) {
-                decisions.push_back(Decision{id, "failed", *closure_error, nullptr, nullptr});
+                decisions.push_back(Decision{id, "failed", *closure_error});
                 settled.push_back(id);
                 continue;
             }
             if (terminal_error_) {
-                decisions.push_back(Decision{id, "failed", terminal_error_, nullptr, nullptr});
+                decisions.push_back(Decision{id, "failed", terminal_error_});
                 settled.push_back(id);
                 continue;
             }
@@ -1324,42 +1284,11 @@ void Session::update_ticket_states() noexcept {
                 return store_.lookup(root) != nullptr;
             });
             if (ready) {
-                Decision decision;
-                decision.id = id;
-                decision.state = "ready";
-                if (roots.size() == 1) {
-                    auto fact = store_.lookup_owner(roots.front());
-                    if (fact != nullptr && fact->has_metadata())
-                        decision.fact = std::move(fact);
-                }
-                decisions.push_back(std::move(decision));
+                decisions.push_back(Decision{id, "ready", std::nullopt});
                 settled.push_back(id);
             }
         }
     }
-    lock.unlock();
-    // Decode single-root metadata outside the lock, then apply.
-    for (Decision& decision : decisions) {
-        if (decision.fact == nullptr)
-            continue;
-        try {
-            auto decoded = decision.fact->result();
-            if (!decoded) {
-                decision.state = "failed";
-                decision.error = decoded.error();
-                decision.fact = nullptr;
-            } else {
-                decision.metadata = std::move(decoded).value();
-            }
-        } catch (const std::bad_alloc&) {
-            allocation_fatal();
-        } catch (...) {
-            decision.state = "failed";
-            decision.error = Error{ErrorCode::terminal, "ticket metadata decode failed"};
-            decision.fact = nullptr;
-        }
-    }
-    lock.lock();
     for (Decision& decision : decisions) {
         const auto pending = pending_observations_.find(decision.id);
         if (pending == pending_observations_.end())
@@ -1369,7 +1298,6 @@ void Session::update_ticket_states() noexcept {
             continue;
         record->state = std::move(decision.state);
         record->error = std::move(decision.error);
-        record->metadata = std::move(decision.metadata);
     }
     for (const std::uint64_t id : settled) {
         ticket_roots_.erase(id);
@@ -1465,7 +1393,7 @@ Observation Session::observe(const Ticket& ticket) const {
     // ticket record, so a held ticket remains observable after the
     // session has retired its pending interest at settlement.
     if (!ticket.belongs_to(barrier_owner_) || ticket.record() == nullptr)
-        return Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"}, nullptr};
+        return Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"}};
     std::lock_guard lock(mutex_);
     return *ticket.record();
 }
@@ -1817,7 +1745,6 @@ Result<Barrier> Session::retire() {
             if (auto record = pending.lock(); record != nullptr && record->state == "pending") {
                 record->state = "cancelled";
                 record->error = Error{ErrorCode::cancelled, "session is retired"};
-                record->metadata = nullptr;
             }
         }
         pending_observations_.clear();

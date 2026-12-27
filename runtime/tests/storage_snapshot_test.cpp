@@ -339,9 +339,8 @@ class SnapshotHost final : public producer::HostIo {
     std::vector<Pending> requests_;
 };
 
-void bundle_definition_snapshot_tests() {
-    const std::string digest(64, 'b');
-    const auto make_cut = [&digest] {
+void bundle_snapshot_tests() {
+    const auto make_cut = [] {
         storage::SnapshotCut cut;
         cut.identity.version_id = "bundle-version";
         cut.identity.rom_sha1 = "bundle-rom";
@@ -358,7 +357,7 @@ void bundle_definition_snapshot_tests() {
             producer::JobRef{"fixture.bundle", ""},
             {},
             {"data/generated/bundle/manifest.lua", "data/generated/bundle/complete"},
-            producer::OperationResult{producer::BundleDefinitionResult{digest}}});
+            producer::OperationResult{}});
         return cut;
     };
     const auto identity = make_cut().identity;
@@ -376,15 +375,8 @@ void bundle_definition_snapshot_tests() {
         const auto* fact = hydrated.value().store.lookup(producer::JobRef{"fixture.bundle", ""});
         PORTEMON_CHECK(fact != nullptr);
         if (fact != nullptr) {
-            auto decoded_result = fact->result();
-            PORTEMON_CHECK(decoded_result);
-            const auto* result =
-                decoded_result
-                    ? std::get_if<producer::BundleDefinitionResult>(decoded_result.value().get())
-                    : nullptr;
-            PORTEMON_CHECK(result != nullptr);
-            if (result != nullptr)
-                PORTEMON_CHECK(result->definition_digest == digest);
+            PORTEMON_CHECK(!fact->has_metadata());
+            PORTEMON_CHECK(fact->paths.size() == 2);
         }
     }
     expect_hydrate_error(rebuilt_archive(valid_archive,
@@ -1917,7 +1909,7 @@ void snapshot_corrupt_result_tests(const storage::SnapshotCut& identity_cut) {
 void storage_snapshot_tests() {
     raster_result_snapshot_tests();
     g2d_extension_result_snapshot_tests();
-    bundle_definition_snapshot_tests();
+    bundle_snapshot_tests();
     extended_result_snapshot_tests();
     snapshot_freeze_tests();
     snapshot_write_tests();

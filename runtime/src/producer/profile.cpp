@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <set>
 #include <string_view>
 #include <type_traits>
@@ -649,6 +650,9 @@ void hash_literal(codec::Sha256& context, const LiteralValue& literal) {
                 context.update_u64(std::bit_cast<std::uint64_t>(normalized));
             } else if constexpr (std::is_same_v<T, std::string>) {
                 context.update_string(value);
+            } else if constexpr (std::is_same_v<T, LiteralValue::LeafOwner>) {
+                // Leaf references never occur in hashed definitions.
+                assert(value == nullptr);
             } else {
                 context.update_u64(value == nullptr ? 0U : value->entries.size());
                 if (value == nullptr)

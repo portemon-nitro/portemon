@@ -154,16 +154,15 @@ using OperationResult = std::variant<
     std::monostate, SourceInventory, FieldCellResult, AudioCatalogResult, MonCatalogResult,
     MonLayoutResult, MonIconVisualResult, MonPortraitVisualResult, MonIndexedPortraitResult,
     MonFootprintAtlasResult, MonPagePackResult, AudioSummaryResult, ScriptMemberResult,
-    ScriptSummaryResult, BundleDefinitionResult, RasterComposeResult, RasterMetricsResult,
-    G2dCellResult, G2dCellBankResult, G2dArchiveScanResult, G2dTilesResult, G2dAnimationResult,
-    G2dPaletteResult, MessageEntriesResult, SourceFactsResult, G2dAnimationMetadataResult,
-    G2dAnimationBankResult, PhonebookResult, ResdatValidateResult, RasterPackResult,
-    ResdatFramesResult, G3dModelResult, PatternModelResult, BuildingModelResult,
-    RasterIndexedHighlightsResult, SplParticlesResult, PokemonCareCatalogResult,
-    FollowerInteractionsCatalogResult, FieldActorVisualsResult, FieldActorLoaderVisualsResult,
-    G2dScreenResult, G2dScreenRendersResult, OverlayWordsResult, FieldFontResult,
-    PictureTracksResult, PokedexResult, G2dCatalogResourcesResult, BattleSceneResult,
-    BattleEffectResult, FollowerModelTexturesResult>;
+    ScriptSummaryResult, RasterComposeResult, RasterMetricsResult, G2dCellResult, G2dCellBankResult,
+    G2dArchiveScanResult, G2dTilesResult, G2dAnimationResult, G2dPaletteResult,
+    MessageEntriesResult, SourceFactsResult, G2dAnimationMetadataResult, G2dAnimationBankResult,
+    PhonebookResult, ResdatValidateResult, RasterPackResult, ResdatFramesResult, G3dModelResult,
+    PatternModelResult, BuildingModelResult, RasterIndexedHighlightsResult, SplParticlesResult,
+    PokemonCareCatalogResult, FollowerInteractionsCatalogResult, FieldActorVisualsResult,
+    FieldActorLoaderVisualsResult, G2dScreenResult, G2dScreenRendersResult, OverlayWordsResult,
+    FieldFontResult, PictureTracksResult, PokedexResult, G2dCatalogResourcesResult,
+    BattleSceneResult, BattleEffectResult, FollowerModelTexturesResult>;
 
 [[nodiscard]] Result<std::monostate> validate_source_inventory(const SourceInventory& inventory);
 [[nodiscard]] Result<std::monostate> validate_field_cell_result(const FieldCellResult& result);

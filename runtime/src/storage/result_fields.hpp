@@ -125,7 +125,6 @@ PORTEMON_RESULT_FIELDS(producer::BuildingSelectionResult,
                        (placement_indices, "placementIndices"),
                        (source_hashes, "sourceHashes"))
 PORTEMON_RESULT_FIELDS(producer::BuildingSourceHashResult, (member_id, "memberId"), (sha1, "sha1"))
-PORTEMON_RESULT_FIELDS(producer::BundleDefinitionResult, (definition_digest, "definitionDigest"))
 PORTEMON_RESULT_FIELDS(producer::FieldActorArchiveFact,
                        (symbol, "symbol"),
                        (alias, "alias"),

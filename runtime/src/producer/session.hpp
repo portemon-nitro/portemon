@@ -119,7 +119,6 @@ class Barrier final {
 struct Observation final {
     std::string state = "pending";
     std::optional<Error> error;
-    std::shared_ptr<const OperationResult> metadata;
 };
 
 struct LookupFact final {
@@ -235,11 +234,16 @@ class Session final : public std::enable_shared_from_this<Session> {
     Session& operator=(Session&&) = delete;
     ~Session();
     [[nodiscard]] SessionStatus status() const noexcept;
+    // Identifies this session for handles (leaf references, prebuilt
+    // literals) that must not be used with another session.
+    [[nodiscard]] const std::shared_ptr<const void>& handle_owner() const noexcept {
+        return barrier_owner_;
+    }
     [[nodiscard]] Result<Ticket> request(RequestPlan plan, Urgency urgency);
     [[nodiscard]] Observation observe(const Ticket& ticket) const;
     [[nodiscard]] Result<LookupResult> lookup(const JobRef& ref) const;
     // Presence-only committed check for Lua readiness polls: unlike
-    // lookup it never decodes the result or projects metadata.
+    // lookup it never decodes the result.
     [[nodiscard]] bool committed(const JobRef& ref) const;
     [[nodiscard]] std::shared_ptr<storage::StoreHandle> store() const;
     [[nodiscard]] Result<std::monostate> seal_scopes(ScopePlan scopes);
@@ -272,8 +276,7 @@ class Session final : public std::enable_shared_from_this<Session> {
     // Requires mutex_ held.
     void fail_job(const JobRef& job, const Error* error, ErrorCode code,
                   std::string_view context) noexcept;
-    // Locks mutex_ itself (callers must not hold it); decodes
-    // ticket metadata with the lock dropped.
+    // Locks mutex_ itself (callers must not hold it).
     void update_ticket_states() noexcept;
     // Drop resident-store ownership once no physical source task
     // remains; callers hold mutex_. Independently retained bodies

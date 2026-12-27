@@ -11,6 +11,7 @@
 #include "runtime/src/producer/field/effects.hpp"
 #include "runtime/src/producer/field/field_operation.hpp"
 #include "runtime/src/producer/job.hpp"
+#include "runtime/src/producer/leaf_resolve.hpp"
 #include "runtime/src/producer/ui/easy_chat_data.hpp"
 #include "runtime/src/producer/ui/follower_model_textures.hpp"
 #include "runtime/src/producer/ui/fonts.hpp"
@@ -604,10 +605,9 @@ Result<OperationSelector> validate_selector(const Operation& operation,
 
 namespace {
 
-Result<std::monostate> validate_bundle_definition_result(const OperationResult& result) {
-    const auto* bundle_result = std::get_if<BundleDefinitionResult>(&result);
-    if (bundle_result == nullptr || !is_lower_hex(bundle_result->definition_digest, 64U))
-        return Result<std::monostate>::failure(invalid("bundle definition result is required"));
+Result<std::monostate> validate_bundle_result(const OperationResult& result) {
+    if (!std::holds_alternative<std::monostate>(result))
+        return Result<std::monostate>::failure(invalid("bundle result must be empty"));
     return Result<std::monostate>::success();
 }
 
@@ -653,7 +653,7 @@ validate_operation_result_primary(const Operation& operation, const OperationRes
         return validate_script_summary_result(result);
     }
     if (std::holds_alternative<EmitBundle>(operation)) {
-        return validate_bundle_definition_result(result);
+        return validate_bundle_result(result);
     }
     if (std::holds_alternative<PokemonCareOperation>(operation)) {
         return validate_pokemon_care_result(std::get<PokemonCareOperation>(operation), result);
@@ -1229,18 +1229,6 @@ struct ResultPathValidator final {
     Result<std::monostate> operator()(const ScriptSummaryResult&) const {
         return validate_script_summary_result_paths(result, output_paths);
     }
-    Result<std::monostate> operator()(const BundleDefinitionResult&) const {
-        if (output_paths.empty())
-            return Result<std::monostate>::failure(
-                invalid("bundle definition output paths are invalid"));
-        std::set<std::string> seen;
-        for (const std::string& path : output_paths) {
-            if (!valid_generated_file_path(path) || !seen.insert(path).second)
-                return Result<std::monostate>::failure(
-                    invalid("bundle definition output paths are invalid"));
-        }
-        return Result<std::monostate>::success();
-    }
     Result<std::monostate> operator()(const RasterComposeResult&) const {
         return validate_raster_compose_result_paths(result, output_paths);
     }
@@ -1458,12 +1446,16 @@ struct OperationExecutor final {
                 invalid("emit.bundle records do not match the frozen output roles"));
         std::vector<PreparedOutput> outputs;
         outputs.reserve(finalize_->records.size());
+        LeafResolver leaves(dependency_artifacts_);
         for (const BundleRecord& record : finalize_->records) {
             storage::ImmutableBuffer logical;
             if (record.bytes_kind) {
                 logical = record.bytes;
             } else {
-                auto encoded = codec::encode_lua_data(record.literal);
+                auto resolved = leaves.resolve(record.literal);
+                if (!resolved)
+                    return Result<PreparedArtifact>::failure(resolved.error());
+                auto encoded = codec::encode_lua_data(resolved.value());
                 if (!encoded)
                     return Result<PreparedArtifact>::failure(encoded.error());
                 auto generated = make_buffer(encoded.value(), accounting_);
@@ -1476,13 +1468,16 @@ struct OperationExecutor final {
                 return Result<PreparedArtifact>::failure(blob.error());
             outputs.push_back({path_by_role.at(record.role), std::move(blob).value()});
         }
-        OperationResult bundle_result{
-            BundleDefinitionResult{bundle_definition_digest(depends_, *finalize_)}};
-        auto valid_result = validate_operation_result(operation_, bundle_result);
-        if (!valid_result)
-            return Result<PreparedArtifact>::failure(valid_result.error());
-        return Result<PreparedArtifact>::success(PreparedArtifact{
-            job_, std::move(depends_), std::move(outputs), std::move(bundle_result)});
+        std::set<std::string> output_paths;
+        for (const PreparedOutput& output : outputs) {
+            if (!valid_generated_file_path(output.path) || !output_paths.insert(output.path).second)
+                return Result<PreparedArtifact>::failure(
+                    invalid("bundle output paths are invalid"));
+        }
+        if (outputs.empty())
+            return Result<PreparedArtifact>::failure(invalid("bundle output paths are invalid"));
+        return Result<PreparedArtifact>::success(
+            PreparedArtifact{job_, std::move(depends_), std::move(outputs), OperationResult{}});
     }
 
     [[nodiscard]] Result<PreparedArtifact> operator()(const SplParticlesOperation& spl_operation) {

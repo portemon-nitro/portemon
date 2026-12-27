@@ -1,9 +1,7 @@
 // Bounded computation workers and their single completion coordinator.
 #include "runtime/src/producer/job.hpp"
 
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/producer/input_value.hpp"
-#include "runtime/src/producer/profile.hpp"
 
 #include <algorithm>
 #include <new>
@@ -157,44 +155,6 @@ resolve_asset_ref(const std::vector<DependencyArtifact>& dependencies, const Ass
     }
     return Result<storage::ImmutableBuffer>::failure(
         Error{ErrorCode::invalid_input, "asset reference names no committed dependency file"});
-}
-
-std::string bundle_definition_digest(const std::vector<JobRef>& depends,
-                                     const BundleFinalize& finalize) {
-    codec::Sha256 context("portemon-bundle-definition-v1");
-    std::vector<JobRef> sorted_depends = depends;
-    std::sort(sorted_depends.begin(), sorted_depends.end());
-    context.update_u64(static_cast<std::uint64_t>(sorted_depends.size()));
-    for (const JobRef& dependency : sorted_depends) {
-        context.update_string(dependency.family);
-        context.update_string(dependency.selector);
-    }
-    std::vector<const BundleRecord*> records;
-    records.reserve(finalize.records.size());
-    for (const BundleRecord& record : finalize.records)
-        records.push_back(&record);
-    std::sort(records.begin(), records.end(),
-              [](const BundleRecord* left, const BundleRecord* right) {
-                  return left->role < right->role;
-              });
-    context.update_u64(static_cast<std::uint64_t>(records.size()));
-    for (const BundleRecord* record : records) {
-        context.update_string(record->role);
-        context.update_u64(record->bytes_kind ? 1U : 0U);
-        if (record->bytes_kind) {
-            context.update_u64(record->bytes != nullptr ? record->bytes->size() : 0U);
-            if (record->bytes != nullptr)
-                context.update_bytes(record->bytes->bytes());
-        } else {
-            hash_literal(context, record->literal);
-        }
-    }
-    std::vector<std::string> sorted_references = finalize.references;
-    std::sort(sorted_references.begin(), sorted_references.end());
-    context.update_u64(static_cast<std::uint64_t>(sorted_references.size()));
-    for (const std::string& reference : sorted_references)
-        context.update_string(reference);
-    return context.finish_hex();
 }
 
 Result<const DependencyArtifact*>

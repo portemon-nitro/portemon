@@ -97,34 +97,4 @@ struct BundleSelector final {
     friend bool operator==(const BundleSelector&, const BundleSelector&) = default;
 };
 
-// How stored G2D source bytes that may be LZ10-wrapped are treated at
-// resolution: raw as stored, strictly LZ10-decoded, or auto-detected
-// by the 0x10 lead byte (the retail loader/oracle unwrap rule).
-
-// Canonical record order: the eight singles (title, textSpeed, battleScene,
-// battleStyle, soundMode, textFrame, confirm, quit), the eight offered
-// values (textSpeed mid/fast, battleScene on/off, battleStyle shift/set,
-// soundMode stereo/mono), the frame values, then the previews carry in the
-// separate previews vector. The order mirrors OptionsSources.messages keys
-// and the generated options section layout.
-
-// The Start Menu icon atlas: one packed row of every sprite-row visual
-// (normal plus selection-bank selected, with the Bag female pair), the
-// Running Shoes button/indicator off and on frames, and the two
-// registered-item tab frames. Rows carry their packed rects and
-// compositor offsets; the shake tracks carry uniform per-frame icon
-// shifts; the shoe/tab visuals are single-frame records.
-
-// The Start Menu incoming-call ringing atlas: the Pokegear icon char
-// rendered through every frame of the shared ringing animation, packed
-// left to right in source order with the animation playback record.
-
-// The Start Menu caller bubble: the SUB char set cut through the frame
-// palette bank with background-slot keying, packed into the 40x32 atlas
-// with the left/right/top/bottom rects plus the plate and name colors.
-struct BundleDefinitionResult final {
-    std::string definition_digest;
-    friend bool operator==(const BundleDefinitionResult&, const BundleDefinitionResult&) = default;
-};
-
 } // namespace portemon::runtime::producer

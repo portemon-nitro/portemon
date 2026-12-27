@@ -87,6 +87,9 @@ class Writer final {
             return std::visit([&](const auto& item) { return put(item); }, value);
         } else if constexpr (std::same_as<T, LiteralValue>) {
             return put(value.value);
+        } else if constexpr (std::same_as<T, LiteralValue::LeafOwner>) {
+            // Leaf references exist only inside unresolved finalize records.
+            return false;
         } else if constexpr (std::same_as<T, LiteralValue::TableOwner>) {
             if (value == nullptr || depth_ >= maximum_depth)
                 return false;
@@ -210,6 +213,8 @@ class Reader final {
                    alternative(value, raw, std::make_index_sequence<std::variant_size_v<T>>{});
         } else if constexpr (std::same_as<T, LiteralValue>) {
             return take(value.value);
+        } else if constexpr (std::same_as<T, LiteralValue::LeafOwner>) {
+            return false;
         } else if constexpr (std::same_as<T, LiteralValue::TableOwner>) {
             if (depth_ >= maximum_depth)
                 return false;

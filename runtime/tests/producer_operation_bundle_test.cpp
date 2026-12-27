@@ -19,6 +19,7 @@
 #include "runtime/src/producer/model/model.hpp"
 #include "runtime/src/producer/producer.hpp"
 #include "runtime/src/producer/profile.hpp"
+#include "runtime/src/producer/result_projection.hpp"
 #include "runtime/src/producer/selector.hpp"
 #include "runtime/src/producer/ui/easy_chat_data.hpp"
 #include "runtime/src/producer/ui/fonts.hpp"
@@ -40,9 +41,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <new>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -141,9 +145,7 @@ producer::Operation bundle_decode_tests() {
                 if (scene != nullptr)
                     PORTEMON_CHECK(scene->scene_number == static_cast<std::uint32_t>(valid));
                 PORTEMON_CHECK(producer::validate_operation_result(
-                    bundle_operation, selected.value(),
-                    producer::OperationResult{
-                        producer::BundleDefinitionResult{std::string(64, 'a')}}));
+                    bundle_operation, selected.value(), producer::OperationResult{}));
             }
         }
         for (const double invalid_value : {0.0, 6.0, 2.5, -1.0}) {
@@ -185,29 +187,11 @@ producer::Operation bundle_decode_tests() {
     return bundle_operation;
 }
 
-void bundle_digest_tests(const producer::Operation& bundle_operation) {
-    const std::string digest(64, 'a');
-    PORTEMON_CHECK(producer::validate_operation_result(
-        bundle_operation, producer::OperationResult{producer::BundleDefinitionResult{digest}}));
+void bundle_profile_tests(const producer::Operation& bundle_operation) {
     PORTEMON_CHECK(
-        !producer::validate_operation_result(bundle_operation, producer::OperationResult{}));
-    const std::array<std::string, 4> bad_digests{std::string(63, 'a'), std::string(64, 'A'),
-                                                 std::string(64, 'g'), std::string(65, 'a')};
-    for (const std::string& bad : bad_digests) {
-        PORTEMON_CHECK(!producer::validate_operation_result(
-            bundle_operation, producer::OperationResult{producer::BundleDefinitionResult{bad}}));
-    }
+        producer::validate_operation_result(bundle_operation, producer::OperationResult{}));
     PORTEMON_CHECK(!producer::validate_operation_result(
-        producer::Operation{byte_operation(bytes("x"))},
-        producer::OperationResult{producer::BundleDefinitionResult{digest}}));
-    PORTEMON_CHECK(producer::validate_operation_result_paths(
-        producer::OperationResult{producer::BundleDefinitionResult{digest}},
-        {"data/generated/bundle/complete", "data/generated/bundle/manifest.lua"}));
-    PORTEMON_CHECK(!producer::validate_operation_result_paths(
-        producer::OperationResult{producer::BundleDefinitionResult{digest}}, {}));
-    PORTEMON_CHECK(!producer::validate_operation_result_paths(
-        producer::OperationResult{producer::BundleDefinitionResult{digest}},
-        {"data/generated/bundle/complete", "data/generated/bundle/complete"}));
+        bundle_operation, producer::OperationResult{producer::MessageEntriesResult{}}));
 
     PORTEMON_CHECK(producer::validate_profile(profile_with(bundle_operation)));
     PORTEMON_CHECK(!producer::validate_profile(profile_with(
@@ -267,12 +251,7 @@ void bundle_finalize_tests(const producer::Operation& bundle_operation) {
                                 body.size()) == "bundle-complete");
             }
         }
-        const auto* result =
-            std::get_if<producer::BundleDefinitionResult>(&artifact.value().result);
-        PORTEMON_CHECK(result != nullptr);
-        if (result != nullptr)
-            PORTEMON_CHECK(result->definition_digest ==
-                           producer::bundle_definition_digest({}, finalize));
+        PORTEMON_CHECK(std::holds_alternative<std::monostate>(artifact.value().result));
     }
     PORTEMON_CHECK(!producer::execute_operation(bundle_operation,
                                                 producer::JobRef{"fixture.bundle", ""}, {}, nullptr,
@@ -300,6 +279,197 @@ void bundle_finalize_tests(const producer::Operation& bundle_operation) {
                                                     producer::JobRef{"fixture.bundle", ""}, {},
                                                     nullptr, {}, nullptr, {}, {}, "", &wrong_role));
     }
+}
+
+producer::LiteralValue leaf_literal(const producer::JobRef& job,
+                                    std::vector<producer::LiteralKey> path) {
+    return producer::LiteralValue{
+        producer::LiteralValue::LeafOwner(std::make_shared<const producer::LeafRef>(
+            producer::LeafRef{job.family, job.selector, std::move(path)}))};
+}
+
+// Table whose values may hold leaf references, flagged the way the
+// request reader flags them.
+producer::LiteralValue leafy_table(std::vector<producer::LiteralEntry> entries) {
+    auto owner = std::make_shared<producer::LiteralValue::Table>();
+    owner->entries = std::move(entries);
+    std::sort(owner->entries.begin(), owner->entries.end(),
+              [](const auto& left, const auto& right) { return left.key.value < right.key.value; });
+    owner->has_leaves = true;
+    return producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(owner))};
+}
+
+std::vector<producer::JobRef>
+dependency_jobs(const std::vector<producer::DependencyArtifact>& artifacts) {
+    std::vector<producer::JobRef> jobs;
+    jobs.reserve(artifacts.size());
+    std::transform(artifacts.begin(), artifacts.end(), std::back_inserter(jobs),
+                   [](const producer::DependencyArtifact& artifact) { return artifact.job; });
+    return jobs;
+}
+
+std::string text_of(const storage::ImmutableBuffer& body) {
+    const auto bytes_view = body->bytes();
+    return std::string(static_cast<const char*>(static_cast<const void*>(bytes_view.data())),
+                       bytes_view.size());
+}
+
+std::optional<std::string>
+bundle_manifest_text(const producer::Operation& bundle_operation,
+                     const producer::LiteralValue& manifest,
+                     std::vector<producer::DependencyArtifact> artifacts) {
+    producer::BundleFinalize finalize;
+    finalize.records.push_back(producer::BundleRecord{"manifest", false, manifest, {}});
+    finalize.records.push_back(producer::BundleRecord{"complete", true, {}, bytes("done")});
+    std::vector<producer::JobRef> depends = dependency_jobs(artifacts);
+    auto artifact = producer::execute_operation(
+        bundle_operation, producer::JobRef{"fixture.bundle", ""}, std::move(depends), nullptr,
+        std::move(artifacts), nullptr, {}, {}, "", &finalize);
+    if (!artifact || artifact.value().outputs.size() != 2)
+        return std::nullopt;
+    auto body = artifact.value().outputs[0].blob.materialize();
+    if (!body)
+        return std::nullopt;
+    return text_of(body.value());
+}
+
+void bundle_leaf_tests(const producer::Operation& bundle_operation) {
+    const producer::JobRef messages_job{"fixture.messages", "bank"};
+    producer::MessageEntriesResult messages;
+    messages.entries.push_back(producer::MessageEntryResult{7, "hello", {1, 2}, false, {}});
+    messages.entries.push_back(producer::MessageEntryResult{8, "world", {}, false, {}});
+    messages.bank_sha1 = "feedface";
+    messages.bank_size = 12;
+    messages.bank_entry_count = 2;
+    const auto dependency = [&](const producer::JobRef& job) {
+        return producer::DependencyArtifact{
+            job, std::make_shared<const producer::OperationResult>(messages), {}};
+    };
+    const auto key = [](const char* text) { return producer::LiteralKey{std::string(text)}; };
+    const auto index = [](std::int64_t value) { return producer::LiteralKey{value}; };
+    const auto entry = [](const char* name, producer::LiteralValue value) {
+        return producer::LiteralEntry{producer::LiteralKey{std::string(name)}, std::move(value)};
+    };
+
+    // Leaves at several depths encode exactly the bytes the inline values would.
+    const auto inline_manifest = literal_table(
+        {entry("bank", producer::LiteralValue{std::string("feedface")}),
+         entry("first", producer::LiteralValue{7.0}),
+         entry("nested",
+               literal_table(
+                   {entry("text", producer::LiteralValue{std::string("world")}),
+                    entry("tokens", literal_table({{index(1), producer::LiteralValue{1.0}},
+                                                   {index(2), producer::LiteralValue{2.0}}}))}))});
+    const auto leaf_manifest = leafy_table(
+        {entry("bank", leaf_literal(messages_job, {key("bankSha1")})),
+         entry("first", leaf_literal(messages_job, {key("entries"), index(1), key("id")})),
+         entry("nested",
+               leafy_table({entry("text", leaf_literal(messages_job,
+                                                       {key("entries"), index(2), key("text")})),
+                            entry("tokens", leaf_literal(messages_job, {key("entries"), index(1),
+                                                                        key("tokens")}))}))});
+    const auto expected = bundle_manifest_text(bundle_operation, inline_manifest, {});
+    const auto resolved =
+        bundle_manifest_text(bundle_operation, leaf_manifest, {dependency(messages_job)});
+    PORTEMON_CHECK(expected.has_value() && resolved.has_value());
+    if (expected && resolved)
+        PORTEMON_CHECK(*expected == *resolved);
+
+    // An empty path names the whole projected result.
+    const auto whole = bundle_manifest_text(
+        bundle_operation, leafy_table({entry("all", leaf_literal(messages_job, {}))}),
+        {dependency(messages_job)});
+    PORTEMON_CHECK(whole.has_value());
+    if (whole)
+        PORTEMON_CHECK(whole->find("feedface") != std::string::npos &&
+                       whole->find("hello") != std::string::npos);
+
+    // An undeclared dependency or an absent path fails the job naming both.
+    const auto failure_text = [&](const producer::LiteralValue& manifest,
+                                  std::vector<producer::DependencyArtifact> artifacts) {
+        producer::BundleFinalize finalize;
+        finalize.records.push_back(producer::BundleRecord{"manifest", false, manifest, {}});
+        finalize.records.push_back(producer::BundleRecord{"complete", true, {}, bytes("done")});
+        std::vector<producer::JobRef> depends = dependency_jobs(artifacts);
+        auto artifact = producer::execute_operation(
+            bundle_operation, producer::JobRef{"fixture.bundle", ""}, std::move(depends), nullptr,
+            std::move(artifacts), nullptr, {}, {}, "", &finalize);
+        PORTEMON_CHECK(!artifact);
+        return artifact ? std::string() : artifact.error().context;
+    };
+    const auto undeclared = failure_text(
+        leafy_table({entry("x", leaf_literal(producer::JobRef{"fixture.other", "z"}, {}))}),
+        {dependency(messages_job)});
+    PORTEMON_CHECK(undeclared.find("fixture.other") != std::string::npos);
+    const auto absent = failure_text(
+        leafy_table(
+            {entry("x", leaf_literal(messages_job, {key("entries"), index(1), key("nope")}))}),
+        {dependency(messages_job)});
+    PORTEMON_CHECK(absent.find("fixture.messages") != std::string::npos &&
+                   absent.find("nope") != std::string::npos);
+    const auto beyond = failure_text(
+        leafy_table({entry("x", leaf_literal(messages_job, {key("bankSize"), key("deeper")}))}),
+        {dependency(messages_job)});
+    PORTEMON_CHECK(beyond.find("deeper") != std::string::npos);
+}
+
+// The Lua-visible result shape: camelCase keys, one-based sequences, absent
+// optionals and bank-only fields omitted, nothing projected for results Lua
+// never reads.
+void result_projection_tests() {
+    producer::MessageEntriesResult messages;
+    messages.entries.push_back(producer::MessageEntryResult{7, "hello", {1, 2}, false, {}});
+    messages.entries.push_back(
+        producer::MessageEntryResult{8, "world", {}, true, producer::LiteralValue{true}});
+    auto bankless = producer::project_result(producer::OperationResult{messages});
+    PORTEMON_CHECK(bankless);
+    if (bankless) {
+        const auto* entries = literal_field(bankless.value(), "entries");
+        PORTEMON_CHECK(entries != nullptr);
+        PORTEMON_CHECK(literal_field(bankless.value(), "bankSha1") == nullptr);
+        PORTEMON_CHECK(literal_field(bankless.value(), "bankSize") == nullptr);
+        const auto* table = entries == nullptr
+                                ? nullptr
+                                : std::get_if<producer::LiteralValue::TableOwner>(&entries->value);
+        PORTEMON_CHECK(table != nullptr && *table != nullptr && (*table)->entries.size() == 2);
+        if (table != nullptr && *table != nullptr && (*table)->entries.size() == 2) {
+            PORTEMON_CHECK((*table)->entries[0].key == producer::LiteralKey{std::int64_t{1}});
+            PORTEMON_CHECK((*table)->entries[1].key == producer::LiteralKey{std::int64_t{2}});
+            const auto& first = (*table)->entries[0].value;
+            const auto& second = (*table)->entries[1].value;
+            PORTEMON_CHECK(literal_field(first, "id") != nullptr &&
+                           literal_field(first, "id")->value == producer::LiteralValue{7.0}.value);
+            PORTEMON_CHECK(literal_field(first, "tokenRecords") == nullptr);
+            PORTEMON_CHECK(literal_field(second, "tokenRecords") != nullptr);
+            const auto* tokens = literal_field(first, "tokens");
+            const auto* token_table =
+                tokens == nullptr ? nullptr
+                                  : std::get_if<producer::LiteralValue::TableOwner>(&tokens->value);
+            PORTEMON_CHECK(token_table != nullptr && *token_table != nullptr &&
+                           (*token_table)->entries.size() == 2 &&
+                           (*token_table)->entries[0].key == producer::LiteralKey{std::int64_t{1}});
+        }
+    }
+    messages.bank_sha1 = "feedface";
+    messages.bank_size = 12;
+    messages.bank_entry_count = 2;
+    auto banked = producer::project_result(producer::OperationResult{messages});
+    PORTEMON_CHECK(banked);
+    if (banked) {
+        const auto* sha1 = literal_field(banked.value(), "bankSha1");
+        PORTEMON_CHECK(sha1 != nullptr && std::get_if<std::string>(&sha1->value) != nullptr &&
+                       *std::get_if<std::string>(&sha1->value) == "feedface");
+        PORTEMON_CHECK(literal_field(banked.value(), "bankEntryCount") != nullptr);
+    }
+
+    auto nothing = producer::project_result(producer::OperationResult{});
+    PORTEMON_CHECK(nothing && std::holds_alternative<std::monostate>(nothing.value().value));
+
+    // A non-finite number never reaches Lua or an encoded bundle.
+    producer::MessageEntriesResult unencodable;
+    unencodable.entries.push_back(producer::MessageEntryResult{
+        1, "x", {}, true, producer::LiteralValue{std::numeric_limits<double>::quiet_NaN()}});
+    PORTEMON_CHECK(!producer::project_result(producer::OperationResult{unencodable}));
 }
 
 void bundle_asset_ref_tests() {
@@ -370,8 +540,10 @@ void bundle_asset_ref_tests() {
 
 void bundle_operation_tests() {
     const auto bundle_operation = bundle_decode_tests();
-    bundle_digest_tests(bundle_operation);
+    bundle_profile_tests(bundle_operation);
     bundle_finalize_tests(bundle_operation);
+    bundle_leaf_tests(bundle_operation);
+    result_projection_tests();
     bundle_asset_ref_tests();
 }
 

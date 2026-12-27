@@ -1,6 +1,7 @@
 // One owned, temporary representation for protected Lua value admission.
 #pragma once
 
+#include "runtime/src/codec/value.hpp"
 #include "runtime/src/error.hpp"
 #include "runtime/src/storage/buffer.hpp"
 
@@ -24,7 +25,10 @@ class InputValue final {
         std::vector<InputValue> values;
     };
 
-    using Storage = std::variant<bool, double, std::string, Table, storage::ImmutableBuffer>;
+    // A literal tree read straight from Lua: the finalize record values the
+    // request reader admits without building a second tree.
+    using Storage =
+        std::variant<bool, double, std::string, Table, storage::ImmutableBuffer, LiteralValue>;
 
     InputValue(InputValue&&) noexcept = default;
     InputValue& operator=(InputValue&&) noexcept = default;
@@ -63,6 +67,10 @@ class InputValue final {
         return Result<InputValue>::success(InputValue(Storage(std::move(value))));
     }
 
+    [[nodiscard]] static InputValue literal(LiteralValue value) {
+        return InputValue(Storage(std::move(value)));
+    }
+
     [[nodiscard]] bool as_boolean() const {
         assert(std::holds_alternative<bool>(value_));
         return std::get<bool>(value_);
@@ -88,6 +96,11 @@ class InputValue final {
         return std::get<storage::ImmutableBuffer>(value_);
     }
 
+    [[nodiscard]] const LiteralValue& as_literal() const {
+        assert(std::holds_alternative<LiteralValue>(value_));
+        return std::get<LiteralValue>(value_);
+    }
+
     [[nodiscard]] bool is_table() const noexcept { return std::holds_alternative<Table>(value_); }
     [[nodiscard]] bool is_string() const noexcept {
         return std::holds_alternative<std::string>(value_);
@@ -96,6 +109,9 @@ class InputValue final {
     [[nodiscard]] bool is_number() const noexcept { return std::holds_alternative<double>(value_); }
     [[nodiscard]] bool is_bytes() const noexcept {
         return std::holds_alternative<storage::ImmutableBuffer>(value_);
+    }
+    [[nodiscard]] bool is_literal() const noexcept {
+        return std::holds_alternative<LiteralValue>(value_);
     }
 
   private:

@@ -2626,19 +2626,13 @@ void bundle_finalizer_rejection_tests(const producer::JobRef& leaf, const produc
         if (root_ticket) {
             auto observation = await_ready(root_ticket.value());
             PORTEMON_CHECK(observation.state == "ready");
-            const auto* digest =
-                observation.metadata == nullptr
-                    ? nullptr
-                    : std::get_if<producer::BundleDefinitionResult>(observation.metadata.get());
-            PORTEMON_CHECK(digest != nullptr);
-            if (digest != nullptr)
-                PORTEMON_CHECK(digest->definition_digest ==
-                               producer::bundle_definition_digest({leaf}, finalize));
             auto lookup = session->lookup(root);
             PORTEMON_CHECK(lookup && lookup.value().fact.has_value());
+            std::vector<std::string> committed_paths;
             if (lookup) {
                 const auto& fact = lookup.value().fact;
                 if (fact) {
+                    committed_paths = fact->paths;
                     auto paths = fact->paths;
                     std::sort(paths.begin(), paths.end());
                     const std::vector<std::string> expected_paths{
@@ -2650,9 +2644,18 @@ void bundle_finalizer_rejection_tests(const producer::JobRef& leaf, const produc
             PORTEMON_CHECK(repeated);
             if (repeated)
                 PORTEMON_CHECK(await_ready(repeated.value()).state == "ready");
-            PORTEMON_CHECK(!request_root(make_finalize("synthetic-bundle-v2")));
-            auto lookup_after_conflict = session->lookup(root);
-            PORTEMON_CHECK(lookup_after_conflict && lookup_after_conflict.value().fact.has_value());
+            // A finalize arriving for a committed job is ignored: the first wins.
+            auto later = request_root(make_finalize("synthetic-bundle-v2"));
+            PORTEMON_CHECK(later);
+            if (later)
+                PORTEMON_CHECK(await_ready(later.value()).state == "ready");
+            auto lookup_after_later = session->lookup(root);
+            PORTEMON_CHECK(lookup_after_later && lookup_after_later.value().fact.has_value());
+            if (lookup_after_later) {
+                const auto& later_fact = lookup_after_later.value().fact;
+                if (later_fact)
+                    PORTEMON_CHECK(later_fact->paths == committed_paths);
+            }
         }
         PORTEMON_CHECK(producer.shutdown());
     }
@@ -2668,8 +2671,6 @@ void bundle_finalizer_restore_tests(const producer::JobRef& leaf, const producer
         PORTEMON_CHECK(identity);
         if (!identity)
             return;
-        auto finalize = make_finalize("synthetic-bundle-v1");
-        const std::string digest = producer::bundle_definition_digest({leaf}, finalize);
         storage::GenerationStore store;
         PORTEMON_CHECK(store.commit(producer::PreparedArtifact{
             leaf,
@@ -2681,7 +2682,7 @@ void bundle_finalizer_restore_tests(const producer::JobRef& leaf, const producer
             {leaf},
             {producer::PreparedOutput{"data/generated/bundle/manifest.lua", packed("manifest")},
              producer::PreparedOutput{"data/generated/bundle/complete", packed("complete")}},
-            producer::OperationResult{producer::BundleDefinitionResult{digest}}}));
+            producer::OperationResult{}}));
         storage::SnapshotCut cut;
         {
             auto frozen = store.freeze();
@@ -2713,10 +2714,8 @@ void bundle_finalizer_restore_tests(const producer::JobRef& leaf, const producer
         producer::JobDefinition definition;
         definition.ref = root;
         definition.depends = {leaf};
+        // The restored job keeps its committed outputs whatever finalize arrives later.
         definition.finalize = make_finalize("synthetic-bundle-v2");
-        PORTEMON_CHECK(!session->request(producer::RequestPlan{{root}, {definition}},
-                                         producer::Urgency::required));
-        definition.finalize = make_finalize("synthetic-bundle-v1");
         auto repeated = session->request(producer::RequestPlan{{root}, {definition}},
                                          producer::Urgency::required);
         PORTEMON_CHECK(repeated);

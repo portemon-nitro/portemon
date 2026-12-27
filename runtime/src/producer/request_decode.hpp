@@ -18,6 +18,9 @@ namespace portemon::runtime::producer {
 decode_profile(const InputValue& value, const std::shared_ptr<storage::ByteAccounting>& accounting);
 [[nodiscard]] Result<JobRef> decode_job_ref(const InputValue& value);
 [[nodiscard]] Result<std::vector<JobRef>> decode_job_refs(const InputValue& value);
+// A leaf reference to the value at `path` (a sequence of string or integer
+// keys) inside the projected result of the job `ref` names.
+[[nodiscard]] Result<LeafRef> decode_leaf_ref(const InputValue& ref, const InputValue& path);
 [[nodiscard]] Result<Restore> decode_restore(const InputValue& value);
 [[nodiscard]] Result<BundleFinalize> decode_finalize(const InputValue& value);
 [[nodiscard]] Result<RequestPlan> decode_request_plan(const InputValue& value);

@@ -4,6 +4,7 @@
 #include "runtime/src/bridge/lua_value.hpp"
 #include "runtime/src/bridge/runtime_data.hpp"
 #include "runtime/src/producer/host.hpp"
+#include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/storage/buffer.hpp"
 #include "runtime/tests/test_support.hpp"
 
@@ -24,12 +25,14 @@ int luaopen_portemon_runtime(lua_State* state);
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -706,9 +709,137 @@ void host_bridge_close_tests(const std::shared_ptr<HostIo>& host, CompletionQueu
     }
 }
 
+// Literal handles (leaf references and prebuilt literals) read straight into
+// literal trees: node budget, splicing, foreign-session refusal, and the one
+// request position that accepts them.
+void literal_reader_tests() {
+    lua_State* state = luaL_newstate();
+    PORTEMON_CHECK(state != nullptr);
+    if (state == nullptr)
+        return;
+    luaL_openlibs(state);
+    luaopen_portemon_runtime(state);
+    lua_setglobal(state, "RT");
+    const auto own = std::make_shared<const std::uint8_t>(0);
+    const auto foreign = std::make_shared<const std::uint8_t>(0);
+    const auto leaf_value = producer::LiteralValue{
+        producer::LiteralValue::LeafOwner(std::make_shared<const producer::LeafRef>(
+            producer::LeafRef{"family", "selector", {producer::LiteralKey{std::string("k")}}}))};
+    const auto set_handle = [&state](const char* name, const std::shared_ptr<const void>& owner,
+                                     producer::LiteralValue value) {
+        void* memory = lua_newuserdata(state, sizeof(bridge::LiteralHandle));
+        new (memory) bridge::LiteralHandle{owner, std::move(value)};
+        luaL_getmetatable(state, bridge::literal_handle_metatable);
+        lua_setmetatable(state, -2);
+        lua_setglobal(state, name);
+    };
+    set_handle("LEAF", own, leaf_value);
+    set_handle("FOREIGN", foreign, leaf_value);
+    set_handle("PREBUILT", own, producer::LiteralValue{std::string("prebuilt")});
+    const auto read = [&](const char* chunk, std::size_t max_nodes) {
+        PORTEMON_CHECK(luaL_loadstring(state, chunk) == 0 && lua_pcall(state, 0, 1, 0) == 0);
+        const int top = lua_gettop(state);
+        auto result = bridge::LuaReader::read_literal(state, -1, own.get(), max_nodes);
+        PORTEMON_CHECK(lua_gettop(state) == top);
+        lua_pop(state, 1);
+        return result;
+    };
+    const auto table_of = [](const producer::LiteralValue& value) {
+        const auto* table = std::get_if<producer::LiteralValue::TableOwner>(&value.value);
+        return table == nullptr ? nullptr : table->get();
+    };
+
+    // Five nodes: the root, two fields, and the two elements of b.
+    const char* tree = "return {a = 1, b = {true, 'x'}}";
+    auto fits = read(tree, 5);
+    const auto& fitted = fits ? fits.value() : std::optional<producer::LiteralValue>{};
+    PORTEMON_CHECK(fitted.has_value());
+    if (fitted) {
+        const auto* table = table_of(*fitted);
+        PORTEMON_CHECK(table != nullptr && table->entries.size() == 2 && !table->has_leaves);
+        if (table != nullptr && table->entries.size() == 2)
+            PORTEMON_CHECK(table->entries[0].key == producer::LiteralKey{std::string("a")});
+    }
+    auto exceeded = read(tree, 4);
+    PORTEMON_CHECK(exceeded && !exceeded.value().has_value());
+
+    // Handles splice in at any depth and count as one node each.
+    auto spliced = read("return {LEAF, deep = {PREBUILT, {LEAF}}}", 7);
+    const auto& splice_value = spliced ? spliced.value() : std::optional<producer::LiteralValue>{};
+    PORTEMON_CHECK(splice_value.has_value());
+    if (splice_value) {
+        const auto* table = table_of(*splice_value);
+        PORTEMON_CHECK(table != nullptr && table->has_leaves);
+        const auto* deep = table == nullptr ? nullptr : table_of(table->entries[0].value);
+        PORTEMON_CHECK(deep != nullptr && deep->entries.size() == 2);
+        if (deep != nullptr && deep->entries.size() == 2) {
+            PORTEMON_CHECK(deep->entries[0].value.value ==
+                           producer::LiteralValue{std::string("prebuilt")}.value);
+            const auto* inner = table_of(deep->entries[1].value);
+            PORTEMON_CHECK(inner != nullptr && inner->has_leaves);
+        }
+    }
+    auto handle_budget = read("return {LEAF, PREBUILT}", 2);
+    PORTEMON_CHECK(handle_budget && !handle_budget.value().has_value());
+
+    // Foreign handles, other userdata, cycles, metatables, functions and
+    // non-finite numbers are refused rather than truncated.
+    for (const char* bad :
+         {"return {FOREIGN}", "return {newproxy(true)}", "local t = {} t[1] = t return t",
+          "return setmetatable({}, {})", "return {print}", "return {0/0}", "return {[1.5] = 1}"}) {
+        auto refused = read(bad, 100);
+        PORTEMON_CHECK(!refused);
+    }
+
+    // A finalize record value is the one request position that reads as a
+    // literal; elsewhere a handle is not data.
+    const auto read_plan = [&](const char* chunk) {
+        PORTEMON_CHECK(luaL_loadstring(state, chunk) == 0 && lua_pcall(state, 0, 1, 0) == 0);
+        auto result = bridge::LuaReader::read_request(state, -1, own.get());
+        lua_pop(state, 1);
+        return result;
+    };
+    auto plan = read_plan("return {roots = {}, jobs = {{finalize = {references = {}, records = {"
+                          "{role = 'manifest', kind = 'lua', value = {LEAF, {PREBUILT}}}}}}}}");
+    PORTEMON_CHECK(plan);
+    if (plan) {
+        const auto* jobs = producer::operation_detail::field(plan.value().as_table(), "jobs");
+        const auto* finalize =
+            jobs != nullptr && jobs->is_table() && !jobs->as_table().values.empty()
+                ? producer::operation_detail::field(jobs->as_table().values[0].as_table(),
+                                                    "finalize")
+                : nullptr;
+        const auto* records =
+            finalize == nullptr
+                ? nullptr
+                : producer::operation_detail::field(finalize->as_table(), "records");
+        const auto* record =
+            records != nullptr && records->is_table() && !records->as_table().values.empty()
+                ? &records->as_table().values[0]
+                : nullptr;
+        const auto* value = record == nullptr
+                                ? nullptr
+                                : producer::operation_detail::field(record->as_table(), "value");
+        PORTEMON_CHECK(value != nullptr && value->is_literal());
+        if (value != nullptr && value->is_literal()) {
+            const auto* table = table_of(value->as_literal());
+            PORTEMON_CHECK(table != nullptr && table->has_leaves);
+        }
+    }
+    PORTEMON_CHECK(!read_plan("return {roots = {LEAF}, jobs = {}}"));
+    PORTEMON_CHECK(
+        !read_plan("return {roots = {}, jobs = {{finalize = {references = {}, records = {"
+                   "{role = 'manifest', kind = 'lua', value = {FOREIGN}}}}}}}"));
+    PORTEMON_CHECK(
+        !read_plan("return {roots = {}, jobs = {{finalize = {references = {}, records = {"
+                   "{role = 'manifest', kind = 'lua', value = {{0/0}}}}}}}}"));
+    lua_close(state);
+}
+
 void host_bridge_tests() {
     lua_value_tests();
     producer_bridge_tests();
+    literal_reader_tests();
     auto* filesystem =
         love::Module::getInstance<love::filesystem::Filesystem>(love::Module::M_FILESYSTEM);
     auto* image = love::Module::getInstance<love::image::Image>(love::Module::M_IMAGE);

@@ -247,6 +247,29 @@ Result<std::vector<JobRef>> decode_job_refs(const InputValue& value) {
     return Result<std::vector<JobRef>>::success(std::move(result));
 }
 
+Result<LeafRef> decode_leaf_ref(const InputValue& ref, const InputValue& path) {
+    auto job = decode_job_ref(ref);
+    if (!job)
+        return Result<LeafRef>::failure(job.error());
+    auto items = request_sequence(path, "leaf path");
+    if (!items)
+        return Result<LeafRef>::failure(items.error());
+    LeafRef leaf{std::move(job.value().family), std::move(job.value().selector), {}};
+    leaf.path.reserve(items.value().size());
+    for (const InputValue* item : items.value()) {
+        if (item->is_string()) {
+            leaf.path.push_back(LiteralKey{item->as_string()});
+        } else if (item->is_number() && std::trunc(item->as_number()) == item->as_number() &&
+                   std::fabs(item->as_number()) < 9007199254740992.0) {
+            leaf.path.push_back(LiteralKey{static_cast<std::int64_t>(item->as_number())});
+        } else {
+            return Result<LeafRef>::failure(
+                Error{ErrorCode::invalid_input, "leaf path keys must be strings or integers"});
+        }
+    }
+    return Result<LeafRef>::success(std::move(leaf));
+}
+
 Result<Restore> decode_restore(const InputValue& value) {
     if (!request_exact_fields(value, {"omit"}))
         return Result<Restore>::failure(
@@ -291,10 +314,14 @@ Result<BundleFinalize> decode_finalize(const InputValue& value) {
         BundleRecord record;
         record.role = role->as_string();
         if (kind->as_string() == "lua") {
-            auto literal = decode_plain_literal(*payload);
-            if (!literal)
-                return Result<BundleFinalize>::failure(literal.error());
-            record.literal = std::move(literal).value();
+            if (payload->is_literal()) {
+                record.literal = payload->as_literal();
+            } else {
+                auto literal = decode_plain_literal(*payload);
+                if (!literal)
+                    return Result<BundleFinalize>::failure(literal.error());
+                record.literal = std::move(literal).value();
+            }
         } else if (kind->as_string() == "bytes") {
             record.bytes_kind = true;
             if (payload->is_bytes()) {

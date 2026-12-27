@@ -14,12 +14,23 @@ class InputValue;
 
 struct LiteralKey final {
     std::variant<std::string, std::int64_t> value;
+    friend bool operator==(const LiteralKey&, const LiteralKey&) = default;
+};
+
+// Names one value inside the projected result of a dependency job. It exists
+// only inside finalize records, where the bundle job substitutes the value
+// before encoding; the empty path names the whole result.
+struct LeafRef final {
+    std::string family;
+    std::string selector;
+    std::vector<LiteralKey> path;
 };
 
 struct LiteralValue final {
     struct Table;
     using TableOwner = std::shared_ptr<const Table>;
-    using Value = std::variant<std::monostate, bool, double, std::string, TableOwner>;
+    using LeafOwner = std::shared_ptr<const LeafRef>;
+    using Value = std::variant<std::monostate, bool, double, std::string, TableOwner, LeafOwner>;
     Value value;
 };
 
@@ -35,6 +46,8 @@ struct LiteralEntry final {
 
 struct LiteralValue::Table final {
     std::vector<LiteralEntry> entries;
+    // True when a leaf reference occurs anywhere below this table.
+    bool has_leaves = false;
 };
 
 [[nodiscard]] Result<LiteralValue> decode_plain_literal(const InputValue& value);

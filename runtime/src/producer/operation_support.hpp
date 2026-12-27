@@ -103,10 +103,6 @@ bool input_array(const InputValue* value, std::vector<const InputValue*>& output
 bool input_i32(const InputValue* value, std::int32_t& output);
 bool input_u32_array(const InputValue* value, std::vector<std::uint32_t>& output);
 bool input_string_array(const InputValue* value, std::vector<std::string>& output);
-// True when every character is a lowercase hex digit. The sized
-// overload additionally requires exactly `length` characters.
-bool is_lower_hex(std::string_view value) noexcept;
-bool is_lower_hex(std::string_view value, std::size_t length) noexcept;
 
 // Field-naming reader for one input table: shape checks and typed
 // field reads record the first failing field so decode errors name

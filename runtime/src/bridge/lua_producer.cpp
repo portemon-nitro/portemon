@@ -10,6 +10,7 @@
 #include "runtime/src/producer/operation_support.hpp"
 #include "runtime/src/producer/producer.hpp"
 #include "runtime/src/producer/request_decode.hpp"
+#include "runtime/src/producer/result_projection.hpp"
 
 #include "common/Module.h"
 #include "common/runtime.h"
@@ -21,8 +22,6 @@ extern "C" {
 #include "lauxlib.h"
 #include "lua.h"
 }
-
-#include "runtime/src/bridge/lua_result_push.hpp"
 
 #include <algorithm>
 #include <array>
@@ -396,172 +395,6 @@ void push_error_field(lua_State* state, int table, const char* name,
     }
 }
 
-// Metadata projection is a std::visit over an overload set: adding a
-// result type without a push overload fails to compile instead of
-// silently projecting nil. BundleDefinitionResult, FieldCellResult
-// and MonPortraitVisualResult intentionally project nil (Lua treats
-// nil metadata as "committed, no projection"); the explicit
-// overloads record that decision per type.
-void push_result_metadata(lua_State* state, const producer::SourceInventory& result) {
-    lua_producer_detail::push_source_inventory_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::FieldCellResult&) {
-    lua_pushnil(state);
-}
-void push_result_metadata(lua_State* state, const producer::AudioCatalogResult& result) {
-    lua_producer_detail::push_audio_catalog_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::MonCatalogResult& result) {
-    lua_producer_detail::push_mon_catalog_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::MonLayoutResult& result) {
-    lua_producer_detail::push_mon_layout_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::MonIconVisualResult& result) {
-    lua_producer_detail::push_mon_icon_visual_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::MonPortraitVisualResult&) {
-    lua_pushnil(state);
-}
-void push_result_metadata(lua_State* state, const producer::MonIndexedPortraitResult& result) {
-    lua_producer_detail::push_mon_indexed_portrait_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::MonFootprintAtlasResult& result) {
-    lua_producer_detail::push_mon_footprint_atlas_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::MonPagePackResult& result) {
-    lua_producer_detail::push_mon_page_pack_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::AudioSummaryResult& result) {
-    lua_producer_detail::push_audio_summary_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::ScriptMemberResult& result) {
-    lua_producer_detail::push_script_member_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::ScriptSummaryResult& result) {
-    lua_producer_detail::push_script_summary_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::BundleDefinitionResult&) {
-    lua_pushnil(state);
-}
-void push_result_metadata(lua_State* state, const producer::RasterComposeResult& result) {
-    lua_producer_detail::push_raster_compose_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::RasterMetricsResult& result) {
-    lua_producer_detail::push_raster_metrics_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dCellResult& result) {
-    lua_producer_detail::push_g2d_cell_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dCellBankResult& result) {
-    lua_producer_detail::push_g2d_cell_bank_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dArchiveScanResult& result) {
-    lua_producer_detail::push_g2d_archive_scan_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dTilesResult& result) {
-    lua_producer_detail::push_g2d_tiles_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dAnimationResult& result) {
-    lua_producer_detail::push_g2d_animation_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dPaletteResult& result) {
-    lua_producer_detail::push_g2d_palette_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::MessageEntriesResult& result) {
-    lua_producer_detail::push_message_entries_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::SourceFactsResult& result) {
-    lua_producer_detail::push_source_facts_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dAnimationMetadataResult& result) {
-    lua_producer_detail::push_g2d_animation_metadata_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dAnimationBankResult& result) {
-    lua_producer_detail::push_g2d_animation_bank_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::PhonebookResult& result) {
-    lua_producer_detail::push_phonebook_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::ResdatValidateResult& result) {
-    lua_producer_detail::push_resdat_validate_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::RasterPackResult& result) {
-    lua_producer_detail::push_raster_pack_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::ResdatFramesResult& result) {
-    lua_producer_detail::push_g2d_resdat_frames_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G3dModelResult& result) {
-    lua_producer_detail::push_g3d_model_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::PatternModelResult& result) {
-    lua_producer_detail::push_pattern_model_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::BuildingModelResult& result) {
-    lua_producer_detail::push_building_model_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::RasterIndexedHighlightsResult& result) {
-    lua_producer_detail::push_raster_indexed_highlights_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::SplParticlesResult& spl) {
-    lua_producer_detail::push_fields_table(state, spl);
-}
-void push_result_metadata(lua_State* state, const producer::PokemonCareCatalogResult& result) {
-    lua_producer_detail::push_pokemon_care_catalog_metadata(state, result);
-}
-void push_result_metadata(lua_State* state,
-                          const producer::FollowerInteractionsCatalogResult& result) {
-    lua_producer_detail::push_follower_interactions_catalog_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::FieldActorVisualsResult& result) {
-    lua_producer_detail::push_field_actor_visuals_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::FieldActorLoaderVisualsResult& result) {
-    lua_producer_detail::push_field_actor_loader_visuals_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dScreenResult& result) {
-    lua_producer_detail::push_g2d_screen_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dScreenRendersResult& result) {
-    lua_producer_detail::push_g2d_screen_renders_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::OverlayWordsResult& result) {
-    lua_producer_detail::push_overlay_words_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::FieldFontResult& result) {
-    lua_producer_detail::push_field_font_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::PictureTracksResult& result) {
-    lua_producer_detail::push_picture_tracks_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::FollowerModelTexturesResult& result) {
-    lua_producer_detail::push_follower_model_textures_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::PokedexResult& result) {
-    lua_producer_detail::push_pokedex_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::G2dCatalogResourcesResult& result) {
-    lua_producer_detail::push_g2d_catalog_resources_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::BattleSceneResult& result) {
-    lua_producer_detail::push_battle_scene_metadata(state, result);
-}
-void push_result_metadata(lua_State* state, const producer::BattleEffectResult& result) {
-    lua_producer_detail::push_battle_effect_metadata(state, result);
-}
-
-void push_result_metadata(lua_State* state, const std::monostate&) { lua_pushnil(state); }
-
-void push_operation_metadata(lua_State* state,
-                             const std::shared_ptr<const producer::OperationResult>& metadata) {
-    if (metadata == nullptr) {
-        lua_pushnil(state);
-        return;
-    }
-    std::visit([state](const auto& result) { push_result_metadata(state, result); }, *metadata);
-}
-
 // Raise a Lua error from a non-owning frame as the same
 // {code, message} table status objects carry. The message is copied
 // into a scratch buffer and the owning string released before
@@ -774,7 +607,7 @@ int session_request(lua_State* state) {
     lua_setmetatable(state, -2);
     std::optional<Error> failure;
     {
-        auto value = LuaReader::read(state, 2);
+        auto value = LuaReader::read_request(state, 2, userdata->value->handle_owner().get());
         if (!value) {
             failure = value.error();
         } else {
@@ -800,8 +633,6 @@ int observe_emit(lua_State* state, void* data) {
     lua_createtable(state, 0, 2);
     push_string_field(state, -1, "state", observation.state);
     push_error_field(state, -1, "error", observation.error);
-    push_operation_metadata(state, observation.metadata);
-    lua_setfield(state, -2, "metadata");
     return 1;
 }
 
@@ -818,8 +649,48 @@ int session_observe(lua_State* state) {
     return 1;
 }
 
+// Pushes one literal tree as plain Lua values. Fails without raising when the
+// tree holds an unresolved leaf reference or the Lua stack cannot take one
+// more nesting level.
+bool push_literal_value(lua_State* state, const producer::LiteralValue& value) {
+    if (std::holds_alternative<std::monostate>(value.value)) {
+        lua_pushnil(state);
+        return true;
+    }
+    if (const auto* boolean = std::get_if<bool>(&value.value)) {
+        lua_pushboolean(state, *boolean ? 1 : 0);
+        return true;
+    }
+    if (const auto* number = std::get_if<double>(&value.value)) {
+        lua_pushnumber(state, *number);
+        return true;
+    }
+    if (const auto* text = std::get_if<std::string>(&value.value)) {
+        lua_pushlstring(state, text->data(), text->size());
+        return true;
+    }
+    const auto* table = std::get_if<producer::LiteralValue::TableOwner>(&value.value);
+    if (table == nullptr || lua_checkstack(state, 4) == 0)
+        return false;
+    lua_createtable(state, 0, 0);
+    if (!*table)
+        return true;
+    for (const producer::LiteralEntry& entry : (*table)->entries) {
+        if (const auto* key_text = std::get_if<std::string>(&entry.key.value))
+            lua_pushlstring(state, key_text->data(), key_text->size());
+        else
+            lua_pushinteger(state,
+                            static_cast<lua_Integer>(std::get<std::int64_t>(entry.key.value)));
+        if (!push_literal_value(state, entry.value))
+            return false;
+        lua_rawset(state, -3);
+    }
+    return true;
+}
+
 struct LookupEmitData final {
     const producer::LookupResult* result = nullptr;
+    const producer::LiteralValue* metadata = nullptr;
     EmitContext* context = nullptr;
 };
 
@@ -858,7 +729,14 @@ int lookup_emit(lua_State* state, void* data) {
         lua_pushnil(state);
         lua_setfield(state, -2, "fact");
     }
-    push_operation_metadata(state, current.metadata);
+    if (emit->metadata == nullptr || !push_literal_value(state, *emit->metadata)) {
+        if (emit->metadata != nullptr) {
+            emit->context->failure = "lookup result is too deeply nested for the Lua stack";
+            emit->context->failed = true;
+            return 0;
+        }
+        lua_pushnil(state);
+    }
     lua_setfield(state, -2, "metadata");
     return 1;
 }
@@ -882,7 +760,8 @@ int session_lookup(lua_State* state) {
     SessionUserdata* session = check_session(state, 1);
     std::optional<Error> failure;
     std::unique_ptr<producer::LookupResult> holder;
-    LookupEmitData emit_data{nullptr, nullptr};
+    std::unique_ptr<producer::LiteralValue> projected;
+    LookupEmitData emit_data{nullptr, nullptr, nullptr};
     EmitContext context{&lookup_emit, &emit_data, {}, false};
     emit_data.context = &context;
     stage_protected_emit(state, context);
@@ -896,9 +775,17 @@ int session_lookup(lua_State* state) {
                 failure = ref.error();
             } else {
                 auto result = session->value->lookup(ref.value());
-                if (!result)
+                if (!result) {
                     failure = result.error();
-                else
+                } else if (result.value().metadata != nullptr) {
+                    auto value = producer::project_result(*result.value().metadata);
+                    if (!value)
+                        failure = value.error();
+                    else
+                        projected =
+                            std::make_unique<producer::LiteralValue>(std::move(value).value());
+                }
+                if (!failure)
                     holder = std::make_unique<producer::LookupResult>(std::move(result).value());
             }
         }
@@ -908,7 +795,9 @@ int session_lookup(lua_State* state) {
         return raise_error(state, std::move(*failure));
     }
     emit_data.result = holder.get();
+    emit_data.metadata = projected.get();
     if (!run_protected_emit(state, context)) {
+        projected.reset();
         holder.reset();
         return raise_message(state, std::move(context.failure));
     }
@@ -1196,6 +1085,84 @@ int source_ticket_gc(lua_State* state) {
 
 int import_permit_gc(lua_State* state) {
     return finalize_userdata<ImportPermitUserdata>(state, import_permit_metatable);
+}
+
+// Allocates an empty literal handle userdata on the Lua stack before any
+// owning object exists, so a later raise never crosses a live C++ object.
+LiteralHandle* stage_literal_handle(lua_State* state) {
+    void* memory = lua_newuserdata(state, sizeof(LiteralHandle));
+    new (memory) LiteralHandle{};
+    luaL_getmetatable(state, literal_handle_metatable);
+    lua_setmetatable(state, -2);
+    return static_cast<LiteralHandle*>(memory);
+}
+
+int session_leaf(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    LiteralHandle* handle = stage_literal_handle(state);
+    std::optional<Error> failure;
+    {
+        auto ref = LuaReader::read(state, 2);
+        auto path = LuaReader::read(state, 3);
+        if (!ref) {
+            failure = ref.error();
+        } else if (!path) {
+            failure = path.error();
+        } else {
+            auto leaf = producer::decode_leaf_ref(ref.value(), path.value());
+            if (!leaf) {
+                failure = leaf.error();
+            } else {
+                handle->owner = session->value->handle_owner();
+                handle->value = producer::LiteralValue{producer::LiteralValue::LeafOwner(
+                    std::make_shared<const producer::LeafRef>(std::move(leaf).value()))};
+            }
+        }
+    }
+    if (failure)
+        return raise_error(state, std::move(*failure));
+    return 1;
+}
+
+int session_literal(lua_State* state) {
+    SessionUserdata* session = check_session(state, 1);
+    const lua_Integer max_nodes = luaL_checkinteger(state, 3);
+    if (max_nodes < 0)
+        return luaL_error(state, "literal node limit must not be negative");
+    LiteralHandle* handle = stage_literal_handle(state);
+    std::optional<Error> failure;
+    bool exceeded = false;
+    {
+        auto read = LuaReader::read_literal(state, 2, session->value->handle_owner().get(),
+                                            static_cast<std::size_t>(max_nodes));
+        if (!read) {
+            failure = read.error();
+        } else {
+            auto literal = std::move(read).value();
+            if (!literal) {
+                exceeded = true;
+            } else {
+                handle->owner = session->value->handle_owner();
+                handle->value = std::move(*literal);
+            }
+        }
+    }
+    if (failure)
+        return raise_error(state, std::move(*failure));
+    if (exceeded) {
+        lua_pop(state, 1);
+        lua_pushnil(state);
+    }
+    return 1;
+}
+
+// Resetting both members makes a second __gc call (deliberate Lua misuse)
+// a no-op.
+int literal_gc(lua_State* state) {
+    auto* handle = static_cast<LiteralHandle*>(luaL_checkudata(state, 1, literal_handle_metatable));
+    handle->owner.reset();
+    handle->value = producer::LiteralValue{};
+    return 0;
 }
 
 int source_ticket_status_emit(lua_State* state, void* data) {
@@ -2278,6 +2245,8 @@ const luaL_Reg session_methods[] = {
     {"observe", session_observe},
     {"committed", session_committed},
     {"lookup", session_lookup},
+    {"leaf", session_leaf},
+    {"literal", session_literal},
     {"store", session_store},
     {"statistics", session_statistics},
     {"sealScopes", session_seal_scopes},
@@ -2418,6 +2387,11 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
     lua_setfield(state, -2, "__index");
     lua_pop(state, 1);
 
+    luaL_newmetatable(state, literal_handle_metatable);
+    lua_pushcfunction(state, literal_gc);
+    lua_setfield(state, -2, "__gc");
+    lua_pop(state, 1);
+
     luaL_newmetatable(state, import_permit_metatable);
     lua_pushcfunction(state, import_permit_gc);
     lua_setfield(state, -2, "__gc");
@@ -2455,106 +2429,10 @@ void register_producer_binding(lua_State* state, int runtime_table_index) {
 }
 
 namespace lua_producer_detail {
-void push_id_sequence(lua_State* state, const std::vector<std::uint32_t>& ids) {
-    lua_createtable(state, lua_array_length(ids.size()), 0);
-    for (std::size_t index = 0; index < ids.size(); ++index) {
-        // Through double: exact for every uint32 and safe where
-        // lua_Integer is 32 bits.
-        lua_pushnumber(state, static_cast<double>(ids[index]));
-        lua_rawseti(state, -2, lua_array_index(index));
-    }
-}
-
-void set_field(lua_State* state, int table, const char* name, const std::string& value) {
-    push_string_field(state, table, name, value);
-}
-
-void set_field(lua_State* state, int table, const char* name, bool value) {
-    table = absolute_lua_index(state, table);
-    lua_pushboolean(state, value ? 1 : 0);
-    lua_setfield(state, table, name);
-}
-
-void set_field(lua_State* state, int table, const char* name, double value) {
-    table = absolute_lua_index(state, table);
-    lua_pushnumber(state, value);
-    lua_setfield(state, table, name);
-}
-
-void set_field(lua_State* state, int table, const char* name, std::int64_t value) {
-    table = absolute_lua_index(state, table);
-    // Through double: exact for the id/counter magnitudes projected
-    // here and safe where lua_Integer is 32 bits (armeabi-v7a).
-    lua_pushnumber(state, static_cast<double>(value));
-    lua_setfield(state, table, name);
-}
-
-void set_field(lua_State* state, int table, const char* name, std::uint32_t value) {
-    // Widened through double: exact for every uint32 and safe where
-    // lua_Integer is 32 bits.
-    set_field(state, table, name, static_cast<double>(value));
-}
-
-void set_field(lua_State* state, int table, const char* name,
-               const std::optional<std::string>& value) {
-    if (value) {
-        push_string_field(state, table, name, *value);
-        return;
-    }
-    table = absolute_lua_index(state, table);
-    lua_pushnil(state);
-    lua_setfield(state, table, name);
-}
-
-void set_field(lua_State* state, int table, const char* name, const producer::LiteralValue& value) {
-    table = absolute_lua_index(state, table);
-    push_literal_value(state, value);
-    lua_setfield(state, table, name);
-}
-
-void set_field(lua_State* state, int table, const char* name,
-               const std::vector<std::uint32_t>& value) {
-    table = absolute_lua_index(state, table);
-    push_id_sequence(state, value);
-    lua_setfield(state, table, name);
-}
-
 void push_string_field(lua_State* state, int table, const char* name, const std::string& value) {
     table = absolute_lua_index(state, table);
     lua_pushlstring(state, value.data(), value.size());
     lua_setfield(state, table, name);
-}
-
-void push_literal_value(lua_State* state, const producer::LiteralValue& value) {
-    if (std::holds_alternative<std::monostate>(value.value)) {
-        lua_pushnil(state);
-        return;
-    }
-    if (const auto* boolean = std::get_if<bool>(&value.value)) {
-        lua_pushboolean(state, *boolean ? 1 : 0);
-        return;
-    }
-    if (const auto* number = std::get_if<double>(&value.value)) {
-        lua_pushnumber(state, *number);
-        return;
-    }
-    if (const auto* text = std::get_if<std::string>(&value.value)) {
-        lua_pushlstring(state, text->data(), text->size());
-        return;
-    }
-    const auto* table = std::get_if<producer::LiteralValue::TableOwner>(&value.value);
-    lua_createtable(state, 0, 0);
-    if (table == nullptr || !*table)
-        return;
-    for (const producer::LiteralEntry& entry : (*table)->entries) {
-        if (const auto* key_text = std::get_if<std::string>(&entry.key.value))
-            lua_pushlstring(state, key_text->data(), key_text->size());
-        else
-            lua_pushinteger(state,
-                            static_cast<lua_Integer>(std::get<std::int64_t>(entry.key.value)));
-        push_literal_value(state, entry.value);
-        lua_rawset(state, -3);
-    }
 }
 
 } // namespace lua_producer_detail

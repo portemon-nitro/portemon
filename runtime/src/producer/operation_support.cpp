@@ -49,16 +49,6 @@ bool valid_relative_path(std::string_view path) noexcept {
 
 bool valid_rom_file_path(std::string_view path) noexcept { return valid_relative_path(path); }
 
-bool is_lower_hex(std::string_view value) noexcept {
-    return std::all_of(value.begin(), value.end(), [](char character) {
-        return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
-    });
-}
-
-bool is_lower_hex(std::string_view value, std::size_t length) noexcept {
-    return value.size() == length && is_lower_hex(value);
-}
-
 const InputValue* field(const InputValue::Table& table, std::string_view name) {
     for (std::size_t index = 0; index < table.keys.size(); ++index) {
         const auto* key = std::get_if<std::string>(&table.keys[index]);

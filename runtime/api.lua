@@ -178,7 +178,6 @@ function inspectionTicket:take() end
 ---@class PortemonRuntimeObservation
 ---@field state 'pending'|'ready'|'failed'|'cancelled'
 ---@field error PortemonRuntimeError|nil
----@field metadata table|nil
 
 ---@class PortemonRuntimeLookup
 ---@field state 'absent'|'ready'
@@ -235,6 +234,22 @@ function session:committed(jobRef) end
 ---@param jobRef PortemonRuntimeJobRef
 ---@return PortemonRuntimeLookup result
 function session:lookup(jobRef) end
+
+--- Names the value at `path` (string or integer keys, empty for the whole
+--- result) inside the projected result of a dependency job. Usable anywhere
+--- inside a finalize record value; resolved when the bundle is emitted.
+---@param jobRef PortemonRuntimeJobRef
+---@param path (string|integer)[]
+---@return userdata leaf
+function session:leaf(jobRef, path) end
+
+--- Converts a Lua value (which may hold leaf references and other prebuilt
+--- literals) once, for reuse inside finalize record values. Returns nil, not
+--- an error, when the value has more than `maxNodes` nodes.
+---@param value any
+---@param maxNodes integer
+---@return userdata|nil literal
+function session:literal(value, maxNodes) end
 
 ---@return PortemonRuntimeStore|nil store
 function session:store() end
