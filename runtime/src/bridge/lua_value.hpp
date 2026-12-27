@@ -6,6 +6,7 @@
 #include "runtime/src/producer/operation.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 
@@ -39,16 +40,22 @@ struct ResultHandle final {
 };
 inline constexpr const char* result_handle_metatable = "portemon.runtime.Result";
 
+// Which finalize record values a request read turns into literal trees.
+enum class RequestShape : std::uint8_t { none, plan, payload };
+
 class LuaReader final {
   public:
     [[nodiscard]] static Result<producer::InputValue> read(lua_State* state, int index);
 
-    // Reads a request plan. The value of every finalize record
-    // (jobs[*].finalize.records[*].value) is read straight into a literal
-    // tree, where leaf references and prebuilt literals are accepted.
-    // Handles created by another session than `owner` are rejected.
-    [[nodiscard]] static Result<producer::InputValue> read_request(lua_State* state, int index,
-                                                                   const void* owner);
+    // Reads a request plan (`RequestShape::plan`) or a finalizer build
+    // payload (`RequestShape::payload`). The value of every finalize record
+    // (jobs[*].finalize.records[*].value, or records[*].value of a payload)
+    // is read straight into a literal tree, where leaf references and
+    // prebuilt literals are accepted. Handles created by another session
+    // than `owner` are rejected.
+    [[nodiscard]] static Result<producer::InputValue>
+    read_request(lua_State* state, int index, const void* owner,
+                 RequestShape shape = RequestShape::plan);
 
     // Reads a literal tree; leaf references and prebuilt literals count as
     // one node each. Yields nullopt, not an error, once the tree exceeds

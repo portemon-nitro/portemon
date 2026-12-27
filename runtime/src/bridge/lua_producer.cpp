@@ -1092,8 +1092,8 @@ int session_finalize(lua_State* state) {
         if (!ref) {
             failure = ref.error();
         } else {
-            auto payload_value =
-                LuaReader::read_request(state, 3, session->value->handle_owner().get());
+            auto payload_value = LuaReader::read_request(
+                state, 3, session->value->handle_owner().get(), RequestShape::payload);
             auto payload = payload_value
                                ? producer::decode_finalize(payload_value.value())
                                : Result<producer::BundleFinalize>::failure(payload_value.error());
