@@ -273,4 +273,56 @@ function T.stream_is_lossless_through_eos()
   Assert.deepEqual(rebuilt, units)
 end
 
+-- The native message-entries word stream frames every token with 0xFFFF and a
+-- kind; rebuilding it must give back exactly what the unit tokenizer yields.
+function T.word_stream_rebuilds_the_lossless_tokens()
+  local units = {
+    0x0141,
+    0xE000,
+    0xFFFE,
+    0x0101,
+    1,
+    7,
+    0x25BC,
+    0x25BD,
+    FieldMessageText.TRNAME,
+    0x592B,
+    0x0FFC,
+    0xE123,
+    0xFFFF,
+  }
+  local words = {
+    0x0141,
+    0xFFFF,
+    2,
+    0xFFFF,
+    5,
+    0x0101,
+    1,
+    7,
+    0xFFFF,
+    3,
+    0xFFFF,
+    4,
+    0xFFFF,
+    6,
+    3,
+    FieldMessageText.TRNAME,
+    0x592B,
+    0x0FFC,
+    0xFFFF,
+    7,
+    0xE123,
+    0xFFFF,
+    1,
+  }
+  Assert.deepEqual(Tokenizer.tokenizeWords(words, charmap), tokenize(units))
+end
+
+function T.word_stream_rejects_truncated_and_unknown_tokens()
+  Assert.isFalse(pcall(Tokenizer.tokenizeWords, { 0xFFFF }, charmap))
+  Assert.isFalse(pcall(Tokenizer.tokenizeWords, { 0xFFFF, 9 }, charmap))
+  Assert.isFalse(pcall(Tokenizer.tokenizeWords, { 0xFFFF, 5, 0x0101, 2, 1 }, charmap))
+end
+
 return { tests = T }

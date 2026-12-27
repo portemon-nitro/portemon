@@ -12,6 +12,7 @@ local MonLayoutPolicy = require("romdump.src.build.recipes.support.MonLayoutPoli
 local SummarySources = require("romdump.src.config.SummarySources")
 local SummaryCache = require("libs.assets.src.SummaryCache")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
 
 local Mons = {}
 
@@ -951,65 +952,6 @@ function Mons.buildMonSummaryFinalize(layout, versionId)
   }
 end
 
--- Reconstructs oracle tokenizer records from one normalized
--- message_entries word stream (same reconstruction the menu recipes use).
-local function summaryTokenize(words)
-  local tokens = {}
-  local index = 1
-  while index <= #words do
-    local word = words[index]
-    if word == 0xFFFF then
-      local kind = assert(words[index + 1], "summary message token is truncated")
-      if kind == 1 then
-        tokens[#tokens + 1] = { kind = "eos" }
-        index = index + 2
-      elseif kind == 2 then
-        tokens[#tokens + 1] = { kind = "line_break" }
-        index = index + 2
-      elseif kind == 3 then
-        tokens[#tokens + 1] = { kind = "prompt_break" }
-        index = index + 2
-      elseif kind == 4 then
-        tokens[#tokens + 1] = { kind = "page_break" }
-        index = index + 2
-      elseif kind == 5 then
-        local control = assert(words[index + 2], "summary message control is truncated")
-        local argumentCount = assert(words[index + 3], "summary message control is truncated")
-        local args = {}
-        for offset = 1, argumentCount do
-          args[offset] = assert(words[index + 3 + offset], "summary message argument is truncated")
-        end
-        tokens[#tokens + 1] = {
-          kind = FieldMessageText.controlKind(control),
-          control = control,
-          name = FieldMessageText.controlName(control),
-          args = args,
-        }
-        index = index + 4 + argumentCount
-      elseif kind == 6 then
-        local length = assert(words[index + 2], "summary trainer name is truncated")
-        tokens[#tokens + 1] = { kind = "substitution", control = FieldMessageText.TRNAME, name = "TRNAME", args = {} }
-        index = index + 3 + length
-      elseif kind == 7 then
-        tokens[#tokens + 1] = {
-          kind = "unsupported_control",
-          control = assert(words[index + 2], "summary message control is truncated"),
-          args = {},
-        }
-        index = index + 3
-      else
-        error("summary message token kind is unknown: " .. tostring(kind))
-      end
-    else
-      local text = charmap.glyphs[word]
-      assert(text ~= nil, "summary message glyph is absent from the charmap")
-      tokens[#tokens + 1] = { kind = "glyph", code = word, text = text }
-      index = index + 1
-    end
-  end
-  return tokens
-end
-
 local function summaryLowerMessage(tokens, _, _)
   local segments = {}
   local pending = {}
@@ -1542,7 +1484,7 @@ function Mons.buildSummaryFinalize(leaves, catalog, layout)
     local streams = {}
     local count = 0
     for _, entry in ipairs(resultOf("summary.messages-" .. bankId).entries) do
-      streams[entry.id + 1] = summaryTokenize(entry.tokens)
+      streams[entry.id + 1] = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
       count = math.max(count, entry.id + 1)
     end
     assert(#streams == count, "summary message bank ids are not contiguous")

@@ -4,6 +4,8 @@ local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local MartCache = require("libs.assets.src.MartCache")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 local MartSources = require("romdump.src.config.MartSources")
 local ItemSources = require("romdump.src.config.ItemSources")
 
@@ -40,7 +42,6 @@ local function martScreenLayer(character, palette, screen)
 end
 
 local function martMessageCharmap()
-  local charmap = require("romdump.src.catalog.hgss.charmap")
   local glyphs = {}
   for code, text in pairs(charmap.glyphs) do
     glyphs[#glyphs + 1] = { id = code, value = text }
@@ -312,7 +313,7 @@ local function martFamilies(version)
     size = "normal",
   })
 
-  local charmap = martMessageCharmap()
+  local charmapParameter = martMessageCharmap()
   local function messageFamily(name, bankId, messageIds)
     add({
       name = name,
@@ -321,7 +322,7 @@ local function martFamilies(version)
       parameters = {
         messageIds = messageIds,
         charmapVersion = FieldMessages.charmapVersion,
-        charmap = charmap,
+        charmap = charmapParameter,
       },
       outputs = {},
       size = "normal",
@@ -352,66 +353,6 @@ local function martFamilies(version)
     size = "normal",
   })
   return families
-end
-
--- Decodes one normalized message word stream (the message_entries
--- projection) into token records mirroring the field tokenizer kinds.
-local function martTokenize(words)
-  local charmap = require("romdump.src.catalog.hgss.charmap")
-  local tokens = {}
-  local index = 1
-  while index <= #words do
-    local word = words[index]
-    if word == 0xFFFF then
-      local kind = assert(words[index + 1], "mart message token is truncated")
-      if kind == 1 then
-        tokens[#tokens + 1] = { kind = "eos" }
-        index = index + 2
-      elseif kind == 2 then
-        tokens[#tokens + 1] = { kind = "line_break" }
-        index = index + 2
-      elseif kind == 3 then
-        tokens[#tokens + 1] = { kind = "prompt_break" }
-        index = index + 2
-      elseif kind == 4 then
-        tokens[#tokens + 1] = { kind = "page_break" }
-        index = index + 2
-      elseif kind == 5 then
-        local control = assert(words[index + 2], "mart message control is truncated")
-        local argumentCount = assert(words[index + 3], "mart message control is truncated")
-        local args = {}
-        for offset = 1, argumentCount do
-          args[offset] = assert(words[index + 3 + offset], "mart message control argument is truncated")
-        end
-        tokens[#tokens + 1] = {
-          kind = FieldMessageText.controlKind(control),
-          control = control,
-          name = FieldMessageText.controlName(control),
-          args = args,
-        }
-        index = index + 4 + argumentCount
-      elseif kind == 6 then
-        local length = assert(words[index + 2], "mart message trainer name is truncated")
-        tokens[#tokens + 1] = { kind = "substitution", control = FieldMessageText.TRNAME, name = "TRNAME", args = {} }
-        index = index + 3 + length
-      elseif kind == 7 then
-        tokens[#tokens + 1] = {
-          kind = "unsupported_control",
-          control = assert(words[index + 2], "mart message control is truncated"),
-          args = {},
-        }
-        index = index + 3
-      else
-        error("mart message token kind is unknown: " .. tostring(kind))
-      end
-    else
-      local text = charmap.glyphs[word]
-      assert(text ~= nil, "mart message glyph is absent from the charmap")
-      tokens[#tokens + 1] = { kind = "glyph", code = word, text = text }
-      index = index + 1
-    end
-  end
-  return tokens
 end
 
 local function martSameArguments(actual, expected)
@@ -565,7 +506,7 @@ local function martCatalog(results)
     assert(entry ~= nil, "mart " .. kind .. " description entry is absent")
     return {
       displayItemKey = displayItemKey,
-      description = martDescriptionText(martTokenize(entry.tokens), kind .. ":" .. key),
+      description = martDescriptionText(FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap), kind .. ":" .. key),
     }
   end
   for _, sealList in ipairs(source.sealStocks) do
@@ -632,7 +573,7 @@ local function buildMartFinalize(results)
   local templates, labels = {}, {}
   for role, messageId in pairs(MartSources.messages.roles) do
     local entry = assert(messageEntries[messageId], "mart message role is absent: " .. role)
-    local tokens = martTokenize(entry.tokens)
+    local tokens = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
     templates[role] = martCompileProgram(tokens, role)
     labels[role] = FieldMessageText.tokensToText(tokens)
   end
@@ -735,5 +676,4 @@ return {
   martNarcMember = martNarcMember,
   martScreenLayer = martScreenLayer,
   martMessageCharmap = martMessageCharmap,
-  martTokenize = martTokenize,
 }

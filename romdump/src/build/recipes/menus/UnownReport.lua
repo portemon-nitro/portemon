@@ -14,7 +14,8 @@ local UnownReportSources = require("romdump.src.config.UnownReportSources")
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local SCREEN_STEMS = {
   main = "main",
@@ -263,7 +264,7 @@ local function buildUnownReportFinalize(results)
   end
   local messagesById = {}
   for _, entry in ipairs(result("unown-report.messages").entries) do
-    messagesById[entry.id] = martTokenize(entry.tokens)
+    messagesById[entry.id] = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   end
   for _, messageId in ipairs(UnownReportSources.messages.messageIds) do
     assert(messagesById[messageId] ~= nil, "unown-report projection is missing message " .. messageId)

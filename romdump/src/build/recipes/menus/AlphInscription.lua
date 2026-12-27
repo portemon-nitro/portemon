@@ -12,7 +12,8 @@ local AlphInscriptionSources = require("romdump.src.config.AlphInscriptionSource
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martScreenLayer = require("romdump.src.build.recipes.menus.Mart").martScreenLayer
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local function alphInscriptionFamilies(version)
   local archive = HgssArchives.resolve(AlphInscriptionSources.archive.symbol, version.id)
@@ -106,7 +107,7 @@ local function buildAlphInscriptionFinalize(results)
 
   local messages = {}
   for _, entry in ipairs(assert(result("alph-inscription.messages").entries, "inscription message entries are missing")) do
-    messages[entry.id] = martTokenize(entry.tokens)
+    messages[entry.id] = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   end
   for _, messageId in ipairs(AlphInscriptionSources.messages.messageIds) do
     assert(messages[messageId] ~= nil, "inscription messages are incomplete: " .. messageId)

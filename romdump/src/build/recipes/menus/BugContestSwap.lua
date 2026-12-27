@@ -13,7 +13,8 @@ local BugContestSwapSources = require("romdump.src.config.BugContestSwapSources"
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local function bugContestSwapFamilies(version)
   local archive = HgssArchives.resolve(BugContestSwapSources.archive.alias, version.id)
@@ -277,7 +278,7 @@ local function buildBugContestSwapFinalize(results, versionId)
   }
   local messagesById = {}
   for _, entry in ipairs(result("bug-contest-swap.messages").entries) do
-    messagesById[entry.id] = martTokenize(entry.tokens)
+    messagesById[entry.id] = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   end
   local messages = {}
   for messageId = BugContestSwapSources.messages.firstId, BugContestSwapSources.messages.lastId do

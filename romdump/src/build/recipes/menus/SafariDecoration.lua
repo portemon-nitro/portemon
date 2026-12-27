@@ -11,7 +11,8 @@ local SafariDecorationSources = require("romdump.src.config.SafariDecorationSour
 
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local SafariDecoration = {}
 
@@ -184,7 +185,7 @@ function SafariDecoration.buildSafariDecorationFinalize(results)
 
   local messages = {}
   for _, entry in ipairs(assert(result("safari-decoration.messages").entries, "decoration messages are missing")) do
-    messages[entry.id] = martTokenize(entry.tokens)
+    messages[entry.id] = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   end
   for _, messageId in ipairs(SafariDecorationSources.messages.messageIds) do
     assert(messages[messageId] ~= nil, "decoration messages are incomplete: " .. messageId)

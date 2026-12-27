@@ -13,7 +13,8 @@ local AlphPuzzleSources = require("romdump.src.config.AlphPuzzleSources")
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local SCREEN_ROLES = {
   { role = "main", stem = "main" },
@@ -326,7 +327,7 @@ local function buildAlphPuzzleFinalize(results)
   }
   local messagesById = {}
   for _, entry in ipairs(result("alph-puzzle.messages").entries) do
-    messagesById[entry.id] = martTokenize(entry.tokens)
+    messagesById[entry.id] = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   end
   for _, messageId in ipairs(AlphPuzzleSources.messages.messageIds) do
     assert(messagesById[messageId] ~= nil, "puzzle projection is missing message " .. messageId)

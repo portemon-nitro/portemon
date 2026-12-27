@@ -10,7 +10,8 @@ local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local function bankDir(examplePath, key, suffix)
   local stem = examplePath:gsub(key:gsub("%W", "%%%1") .. suffix:gsub("%W", "%%%1") .. "$", "")
@@ -603,7 +604,7 @@ local function buildBagFinalize(results)
   local function tokensFor(selector, what)
     local bank = assert(selector.bank, "bag message selector names its bank: " .. what)
     local entry = assert(entriesByBankId[bank .. ":" .. selector.index], "bag message entry is absent: " .. what)
-    return martTokenize(entry.tokens)
+    return FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   end
   local function lowerLabel(selector, what)
     local parts = {}

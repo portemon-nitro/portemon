@@ -3,6 +3,7 @@ local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldUiAssets = require("romdump.src.config.FieldUiAssets")
 local OptionsSources = require("romdump.src.config.OptionsSources")
 local charmap = require("romdump.src.catalog.hgss.charmap")
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
 
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
@@ -867,84 +868,13 @@ local function buildFieldUiFinalize(results)
   local unselectedSmall = faceSequence(0)
   local unselectedWide = faceSequence(1)
   assert(chromeCursorX == chromePack.width, "options chrome pack width disagrees with its sequence leaves")
-  local function fieldUiTokenize(words)
-    local tokens = {}
-    local index = 1
-    while index <= #words do
-      local word = words[index]
-      if word == 0xFFFF then
-        local kind = assert(words[index + 1], "options label token is truncated")
-        if kind == 1 then
-          tokens[#tokens + 1] = { kind = "eos", raw = { 0xFFFF } }
-          index = index + 2
-        elseif kind == 2 then
-          tokens[#tokens + 1] = { kind = "line_break", raw = { 0xE000 } }
-          index = index + 2
-        elseif kind == 3 then
-          tokens[#tokens + 1] = { kind = "prompt_break", raw = { 0x25BC } }
-          index = index + 2
-        elseif kind == 4 then
-          tokens[#tokens + 1] = { kind = "page_break", raw = { 0x25BD } }
-          index = index + 2
-        elseif kind == 5 then
-          local control = assert(words[index + 2], "options label control is truncated")
-          local argumentCount = assert(words[index + 3], "options label control is truncated")
-          local args, raw = {}, { 0xFFFE, control, argumentCount }
-          for offset = 1, argumentCount do
-            local argument = assert(words[index + 3 + offset], "options label argument is truncated")
-            args[offset] = argument
-            raw[#raw + 1] = argument
-          end
-          tokens[#tokens + 1] = {
-            kind = FieldMessageText.controlKind(control),
-            control = control,
-            name = FieldMessageText.controlName(control),
-            args = args,
-            raw = raw,
-          }
-          index = index + 4 + argumentCount
-        elseif kind == 6 then
-          local length = assert(words[index + 2], "options label trainer name is truncated")
-          local raw = {}
-          for offset = 2, length do
-            raw[#raw + 1] = assert(words[index + 2 + offset], "options label trainer name payload is truncated")
-          end
-          tokens[#tokens + 1] = {
-            kind = "substitution",
-            control = FieldMessageText.TRNAME,
-            name = "TRNAME",
-            args = {},
-            raw = raw,
-          }
-          index = index + 3 + length
-        elseif kind == 7 then
-          local control = assert(words[index + 2], "options label unsupported control is truncated")
-          tokens[#tokens + 1] = {
-            kind = "unsupported_control",
-            control = control,
-            args = {},
-            raw = { control },
-          }
-          index = index + 3
-        else
-          error("options label token kind is unknown: " .. tostring(kind), 0)
-        end
-      else
-        local text = charmap.glyphs[word]
-        assert(text ~= nil, "options label glyph is absent from the charmap")
-        tokens[#tokens + 1] = { kind = "glyph", code = word, text = text, raw = { word } }
-        index = index + 1
-      end
-    end
-    return tokens
-  end
   local labelEntries = {}
   for _, entry in ipairs(result("field-ui-options-labels").entries) do
     labelEntries[entry.id] = entry
   end
   local function lowerLabel(messageId)
     local entry = assert(labelEntries[messageId], "options label entry is missing: " .. messageId)
-    local tokens = fieldUiTokenize(entry.tokens)
+    local tokens = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
     return { text = FieldMessageText.tokensToText(tokens), tokens = tokens }
   end
   local slots = OptionsSources.messages

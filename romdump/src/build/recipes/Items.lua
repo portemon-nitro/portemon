@@ -11,6 +11,7 @@ local ItemSources = require("romdump.src.config.ItemSources")
 local MonSources = require("romdump.src.config.MonSources")
 local MonCache = require("libs.assets.src.MonCache")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local PokemonCareAssetSchema = require("libs.assets.src.PokemonCareAssetSchema")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
@@ -781,65 +782,6 @@ local function careCopy(value)
   return result
 end
 
--- Decodes one normalized message word stream (the message_entries
--- projection) into token records mirroring the field tokenizer kinds.
-local function careTokenize(words)
-  local tokens = {}
-  local index = 1
-  while index <= #words do
-    local word = words[index]
-    if word == 0xFFFF then
-      local kind = assert(words[index + 1], "care message token is truncated")
-      if kind == 1 then
-        tokens[#tokens + 1] = { kind = "eos" }
-        index = index + 2
-      elseif kind == 2 then
-        tokens[#tokens + 1] = { kind = "line_break" }
-        index = index + 2
-      elseif kind == 3 then
-        tokens[#tokens + 1] = { kind = "prompt_break" }
-        index = index + 2
-      elseif kind == 4 then
-        tokens[#tokens + 1] = { kind = "page_break" }
-        index = index + 2
-      elseif kind == 5 then
-        local control = assert(words[index + 2], "care message control is truncated")
-        local argumentCount = assert(words[index + 3], "care message control is truncated")
-        local args = {}
-        for offset = 1, argumentCount do
-          args[offset] = assert(words[index + 3 + offset], "care message control argument is truncated")
-        end
-        tokens[#tokens + 1] = {
-          kind = FieldMessageText.controlKind(control),
-          control = control,
-          name = FieldMessageText.controlName(control),
-          args = args,
-        }
-        index = index + 4 + argumentCount
-      elseif kind == 6 then
-        local length = assert(words[index + 2], "care message trainer name is truncated")
-        tokens[#tokens + 1] = { kind = "substitution", control = FieldMessageText.TRNAME, name = "TRNAME", args = {} }
-        index = index + 3 + length
-      elseif kind == 7 then
-        tokens[#tokens + 1] = {
-          kind = "unsupported_control",
-          control = assert(words[index + 2], "care message control is truncated"),
-          args = {},
-        }
-        index = index + 3
-      else
-        error("care message token kind is unknown: " .. tostring(kind))
-      end
-    else
-      local text = charmap.glyphs[word]
-      assert(text ~= nil, "care message glyph is absent from the charmap")
-      tokens[#tokens + 1] = { kind = "glyph", code = word, text = text }
-      index = index + 1
-    end
-  end
-  return tokens
-end
-
 local CARE_REMINDER_MON_MARKER = "{mon}"
 local CARE_REMINDER_MOVE_MARKER = "{move}"
 local CARE_REMINDER_MOVE_CONTROLS = { [0x0106] = true, [0x0107] = true }
@@ -971,8 +913,14 @@ function Items.buildPokemonCareFinalize(results, version)
       end
       error("care message entry is absent: " .. tostring(messageId))
     end
-    local ok, line =
-      pcall(careLowerLine, careTokenize(entry.tokens), messageId, markerFor, allowEmpty, isReminder == true)
+    local ok, line = pcall(
+      careLowerLine,
+      FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap),
+      messageId,
+      markerFor,
+      allowEmpty,
+      isReminder == true
+    )
     if not ok then
       if allowEmpty then
         return nil
@@ -1074,7 +1022,7 @@ function Items.buildPokemonCareFinalize(results, version)
   local function hatchText(key)
     local id = assert(PokemonCareSources.hatchMessages[key], "hatch message role has an id: " .. key)
     local entry = assert(hatchEntryById[id], "hatch message projection carries " .. key)
-    return { id = id, tokens = careTokenize(entry.tokens) }
+    return { id = id, tokens = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap) }
   end
   local hatchPictureTracks = result("pokemon-care.hatch-pictures")
   local hatchAnimations = {}

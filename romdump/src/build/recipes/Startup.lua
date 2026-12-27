@@ -25,6 +25,8 @@ local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local StarterChoiceAssetCache = require("libs.assets.src.StarterChoiceAssetCache")
 local StarterChoiceSources = require("romdump.src.config.StarterChoiceSources")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 
 local Startup = {}
@@ -1251,7 +1253,6 @@ local function starterBankDir(examplePath, key, suffix)
 end
 
 local function starterCharmap()
-  local charmap = require("romdump.src.catalog.hgss.charmap")
   local glyphs = {}
   for code, text in pairs(charmap.glyphs) do
     glyphs[#glyphs + 1] = { id = code, value = text }
@@ -1267,63 +1268,6 @@ local function starterCharmap()
     return a.id < b.id
   end)
   return { schema = 1, glyphs = glyphs, controlNames = controls }
-end
-
--- Decodes one normalized message word stream (the message-entries
--- projection) into token records mirroring the field tokenizer kinds.
-local function starterTokenize(words)
-  local tokens = {}
-  local index = 1
-  while index <= #words do
-    local word = words[index]
-    if word == 0xFFFF then
-      local kind = assert(words[index + 1], "starter-choice message token is truncated")
-      if kind == 1 then
-        tokens[#tokens + 1] = { kind = "eos" }
-        index = index + 2
-      elseif kind == 2 then
-        tokens[#tokens + 1] = { kind = "line_break" }
-        index = index + 2
-      elseif kind == 3 then
-        tokens[#tokens + 1] = { kind = "prompt_break" }
-        index = index + 2
-      elseif kind == 4 then
-        tokens[#tokens + 1] = { kind = "page_break" }
-        index = index + 2
-      elseif kind == 5 then
-        local control = assert(words[index + 2], "starter-choice message control is truncated")
-        local argumentCount = assert(words[index + 3], "starter-choice message control is truncated")
-        local args = {}
-        for offset = 1, argumentCount do
-          args[offset] = assert(words[index + 3 + offset], "starter-choice message control argument is truncated")
-        end
-        tokens[#tokens + 1] = {
-          kind = FieldMessageText.controlKind(control),
-          control = control,
-          name = FieldMessageText.controlName(control),
-          args = args,
-        }
-        index = index + 4 + argumentCount
-      elseif kind == 6 then
-        local length = assert(words[index + 2], "starter-choice message trainer name is truncated")
-        tokens[#tokens + 1] = { kind = "substitution", control = FieldMessageText.TRNAME, name = "TRNAME", args = {} }
-        index = index + 3 + length
-      elseif kind == 7 then
-        tokens[#tokens + 1] = {
-          kind = "unsupported_control",
-          control = assert(words[index + 2], "starter-choice message control is truncated"),
-          args = {},
-        }
-        index = index + 3
-      else
-        error("starter-choice message token kind is unknown: " .. tostring(kind))
-      end
-    else
-      tokens[#tokens + 1] = { kind = "glyph", code = word }
-      index = index + 1
-    end
-  end
-  return tokens
 end
 
 -- The prepared-message normalization the retired compiler applied over
@@ -1514,7 +1458,7 @@ function Startup.buildStarterChoiceFinalize(results)
   end
   local function prepared(index, role)
     local entry = assert(entriesById[index], "starter-choice message entry is absent: " .. role)
-    return starterPreparedMessage(starterTokenize(entry.tokens), role)
+    return starterPreparedMessage(FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap), role)
   end
   local inspect, confirm = {}, {}
   for slot = 1, 3 do
@@ -1672,60 +1616,6 @@ end
 
 local function titleMember(path, memberId)
   return { kind = "narc_member", path = path, memberId = memberId, lz10 = "auto" }
-end
-
--- Rebuilds the prompt token stream from the message-entries word
--- stream in the oracle tokenizer's lossless shape (glyph text and raw
--- code units ride along), so the stored prompt renders exactly the
--- retail centered instruction it was compiled from.
-local function titleTokenize(words)
-  local charmap = require("romdump.src.catalog.hgss.charmap")
-  local tokens = {}
-  local index = 1
-  while index <= #words do
-    local word = words[index]
-    if word == 0xFFFF then
-      local kind = assert(words[index + 1], "startup-title prompt token is truncated")
-      if kind == 1 then
-        tokens[#tokens + 1] = { kind = "eos", raw = { FieldMessageText.EOS } }
-        index = index + 2
-      elseif kind == 2 then
-        tokens[#tokens + 1] = { kind = "line_break", raw = { FieldMessageText.CHAR_LF } }
-        index = index + 2
-      elseif kind == 3 then
-        tokens[#tokens + 1] = { kind = "prompt_break", raw = { FieldMessageText.PROMPT_BREAK } }
-        index = index + 2
-      elseif kind == 4 then
-        tokens[#tokens + 1] = { kind = "page_break", raw = { FieldMessageText.PAGE_BREAK } }
-        index = index + 2
-      elseif kind == 5 then
-        local control = assert(words[index + 2], "startup-title prompt control is truncated")
-        local argumentCount = assert(words[index + 3], "startup-title prompt control is truncated")
-        local args = {}
-        local raw = { FieldMessageText.EXT_CTRL_CODE_BEGIN, control, argumentCount }
-        for offset = 1, argumentCount do
-          local argument = assert(words[index + 3 + offset], "startup-title prompt control argument is truncated")
-          args[offset] = argument
-          raw[#raw + 1] = argument
-        end
-        tokens[#tokens + 1] = {
-          kind = FieldMessageText.controlKind(control),
-          control = control,
-          name = FieldMessageText.controlName(control),
-          args = args,
-          raw = raw,
-        }
-        index = index + 4 + argumentCount
-      else
-        error("startup-title prompt token kind is unknown: " .. tostring(kind))
-      end
-    else
-      local text = assert(charmap.glyphs[word], "startup-title prompt glyph is unmapped: " .. tostring(word))
-      tokens[#tokens + 1] = { kind = "glyph", code = word, text = text, raw = { word } }
-      index = index + 1
-    end
-  end
-  return tokens
 end
 
 local function titleFamilies(version)
@@ -1935,7 +1825,8 @@ function Startup.buildStartupTitleFinalize(results, versionId)
 
   local entries = assert(result("startup-title.prompt").entries, "startup-title prompt entries are absent")
   local promptEntry = assert(entries[1], "startup-title prompt entry is absent")
-  local tokens = titleTokenize(assert(promptEntry.tokens, "startup-title prompt tokens are absent"))
+  local tokens =
+    FieldMessageTokenizer.tokenizeWords(assert(promptEntry.tokens, "startup-title prompt tokens are absent"), charmap)
   local parsedText = FieldMessageText.tokensToText(tokens)
   assert(
     parsedText == "{ALN_CENTER}TOUCH TO START",

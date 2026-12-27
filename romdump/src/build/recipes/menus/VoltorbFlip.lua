@@ -12,7 +12,8 @@ local VoltorbFlipSources = require("romdump.src.config.VoltorbFlipSources")
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local SCREEN_ROLES = {
   { role = "board", engine = "main", screen = "boardScreen" },
@@ -444,7 +445,7 @@ local function buildVoltorbFlipFinalize(results, versionId)
   end
   local messagesById = {}
   for _, entry in ipairs(result("voltorb-flip.messages").entries) do
-    messagesById[entry.id] = martTokenize(entry.tokens)
+    messagesById[entry.id] = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   end
   local messages = {}
   for messageId = VoltorbFlipSources.messages.firstId, VoltorbFlipSources.messages.lastId do

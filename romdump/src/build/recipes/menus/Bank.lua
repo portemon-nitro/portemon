@@ -11,7 +11,8 @@ local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martScreenLayer = require("romdump.src.build.recipes.menus.Mart").martScreenLayer
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 -- Bank recipe: Lua-owned composition over generic operations. Leaf
 -- jobs render the keypad layer and the sprite first frames, pack the
@@ -230,7 +231,7 @@ local function buildBankFinalize(results)
   local labels = {}
   for role, messageId in pairs(BankSources.messages.roles) do
     local entry = assert(messageEntries[messageId], "bank button label is absent: " .. role)
-    local text = FieldMessageText.tokensToText(martTokenize(entry.tokens))
+    local text = FieldMessageText.tokensToText(FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap))
     assert(type(text) == "string" and text ~= "", "bank button label has no text: " .. role)
     labels[role] = text
   end

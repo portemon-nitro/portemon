@@ -13,7 +13,8 @@ local ItemSources = require("romdump.src.config.ItemSources")
 
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 local SCREEN_ROLES = {
   top = { stem = "background-top", palette = "topPalette", character = "topCharacter", screen = "topScreen" },
@@ -297,7 +298,7 @@ local function buildBerryPotsFinalize(results, versionId)
   end
   local messagesById = {}
   for _, entry in ipairs(result("berry-pots.messages").entries) do
-    messagesById[entry.id] = martTokenize(entry.tokens)
+    messagesById[entry.id] = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   end
   local messages = {}
   for position, role in ipairs(BerryPotsSources.messages.roles) do

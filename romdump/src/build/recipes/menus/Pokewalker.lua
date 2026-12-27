@@ -20,7 +20,7 @@ local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldFontDecoder = require("romdump.src.build.recipes.support.FieldFontDecoder")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
 
 local Pokewalker = {}
@@ -581,7 +581,7 @@ function Pokewalker.buildPokewalkerFinalize(results, versionId, fingerprints)
 
   local tokensByMessageId = {}
   for _, entry in ipairs(result("pokewalker.course-text").entries or {}) do
-    tokensByMessageId[entry.id] = martTokenize(entry.tokens)
+    tokensByMessageId[entry.id] = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   end
 
   local courses = {}

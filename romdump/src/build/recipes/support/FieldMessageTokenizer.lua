@@ -160,6 +160,74 @@ function FieldMessageTokenizer.tokenize(units, charmap, _)
   error(result)
 end
 
+-- Rebuilds the lossless token stream of one message from the native
+-- message-entries word stream: a glyph is its own word, every other token is
+-- 0xFFFF, a kind (1 eos, 2 line break, 3 prompt break, 4 page break,
+-- 5 extended control, 6 packed trainer name, 7 unsupported control) and its
+-- payload. Raises on a truncated stream or an unknown kind.
+---@param words integer[]
+---@param charmap { glyphs: table<integer, string> } frozen charmap reference
+---@return FieldMessageText.Token[]
+function FieldMessageTokenizer.tokenizeWords(words, charmap)
+  local tokens = {}
+  local index = 1
+  local function word(at)
+    return assert(words[at], "message word stream is truncated")
+  end
+  local simple = {
+    [1] = { "eos", FieldMessageText.EOS },
+    [2] = { "line_break", FieldMessageText.CHAR_LF },
+    [3] = { "prompt_break", FieldMessageText.PROMPT_BREAK },
+    [4] = { "page_break", FieldMessageText.PAGE_BREAK },
+  }
+  while index <= #words do
+    local value = words[index]
+    if value ~= FieldMessageText.EOS then
+      local text = assert(charmap.glyphs[value], "message glyph is absent from the charmap")
+      tokens[#tokens + 1] = { kind = "glyph", code = value, text = text, raw = { value } }
+      index = index + 1
+    else
+      local kind = word(index + 1)
+      if simple[kind] ~= nil then
+        tokens[#tokens + 1] = { kind = simple[kind][1], raw = { simple[kind][2] } }
+        index = index + 2
+      elseif kind == 5 then
+        local control = word(index + 2)
+        local argumentCount = word(index + 3)
+        local args, raw = {}, { FieldMessageText.EXT_CTRL_CODE_BEGIN, control, argumentCount }
+        for offset = 1, argumentCount do
+          args[offset] = word(index + 3 + offset)
+          raw[#raw + 1] = args[offset]
+        end
+        tokens[#tokens + 1] = {
+          kind = FieldMessageText.controlKind(control),
+          control = control,
+          name = FieldMessageText.controlName(control),
+          args = args,
+          raw = raw,
+        }
+        index = index + 4 + argumentCount
+      elseif kind == 6 then
+        local length = word(index + 2)
+        local raw = {}
+        for offset = 1, length do
+          raw[offset] = word(index + 2 + offset)
+        end
+        tokens[#tokens + 1] =
+          { kind = "substitution", control = FieldMessageText.TRNAME, name = "TRNAME", args = {}, raw = raw }
+        index = index + 3 + length
+      elseif kind == 7 then
+        local control = word(index + 2)
+        tokens[#tokens + 1] = { kind = "unsupported_control", control = control, args = {}, raw = { control } }
+        index = index + 3
+      else
+        error("message word stream token kind is unknown: " .. tostring(kind), 0)
+      end
+    end
+  end
+  return tokens
+end
+
 -- Unpacks one TRNAME substitution into the glyph tokens it prints
 -- (String_Cat_HandleTrainerName): 9-bit character codes packed into 15-bit
 -- units until the 0x1FF terminator. A message EOS the token stopped before

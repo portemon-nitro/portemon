@@ -9,7 +9,8 @@ local PartyAssetSchema = require("libs.assets.src.PartyAssetSchema")
 local martCopy = require("romdump.src.build.recipes.menus.Mart").martCopy
 local martNarcMember = require("romdump.src.build.recipes.menus.Mart").martNarcMember
 local martMessageCharmap = require("romdump.src.build.recipes.menus.Mart").martMessageCharmap
-local martTokenize = require("romdump.src.build.recipes.menus.Mart").martTokenize
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 
 -- Party recipe: Lua-owned composition over generic operations. Leaf jobs
 -- render the backdrops, panels, sprite sequences, glyphs and frames and
@@ -680,7 +681,7 @@ local function partyLowerSegments(results, messageId, role, allowFlow)
     end
   end
   entry = assert(entry, "party message role is absent: " .. role)
-  local tokens = martTokenize(entry.tokens)
+  local tokens = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
   local segments, pending = {}, {}
   local function flush()
     if #pending > 0 then

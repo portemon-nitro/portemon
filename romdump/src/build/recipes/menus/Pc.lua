@@ -3,6 +3,8 @@
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local FieldMessages = require("romdump.src.config.FieldMessages")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldMessageTokenizer = require("romdump.src.build.recipes.support.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 local PcCache = require("libs.assets.src.PcCache")
 local PcSources = require("romdump.src.config.PcSources")
 
@@ -165,7 +167,6 @@ local function pcScreenLayer(spec)
 end
 
 local function pcCharmap()
-  local charmap = require("romdump.src.catalog.hgss.charmap")
   local glyphs = {}
   for code, text in pairs(charmap.glyphs) do
     glyphs[#glyphs + 1] = { id = code, value = text }
@@ -181,81 +182,6 @@ local function pcCharmap()
     return left.id < right.id
   end)
   return { schema = 1, glyphs = glyphs, controlNames = controls }
-end
-
--- Reconstructs the oracle tokenizer records (with raw code units) from
--- one normalized message_entries word stream.
-local function pcTokenize(words)
-  local charmap = require("romdump.src.catalog.hgss.charmap")
-  local tokens = {}
-  local index = 1
-  while index <= #words do
-    local word = words[index]
-    if word == 0xFFFF then
-      local kind = assert(words[index + 1], "pc message token is truncated")
-      if kind == 1 then
-        tokens[#tokens + 1] = { kind = "eos", raw = { 0xFFFF } }
-        index = index + 2
-      elseif kind == 2 then
-        tokens[#tokens + 1] = { kind = "line_break", raw = { 0xE000 } }
-        index = index + 2
-      elseif kind == 3 then
-        tokens[#tokens + 1] = { kind = "prompt_break", raw = { 0x25BC } }
-        index = index + 2
-      elseif kind == 4 then
-        tokens[#tokens + 1] = { kind = "page_break", raw = { 0x25BD } }
-        index = index + 2
-      elseif kind == 5 then
-        local control = assert(words[index + 2], "pc message control is truncated")
-        local argumentCount = assert(words[index + 3], "pc message control is truncated")
-        local args, raw = {}, { 0xFFFE, control, argumentCount }
-        for offset = 1, argumentCount do
-          local argument = assert(words[index + 3 + offset], "pc message argument is truncated")
-          args[offset] = argument
-          raw[#raw + 1] = argument
-        end
-        tokens[#tokens + 1] = {
-          kind = FieldMessageText.controlKind(control),
-          control = control,
-          name = FieldMessageText.controlName(control),
-          args = args,
-          raw = raw,
-        }
-        index = index + 4 + argumentCount
-      elseif kind == 6 then
-        local length = assert(words[index + 2], "pc trainer name is truncated")
-        local raw = {}
-        for offset = 2, length do
-          raw[#raw + 1] = assert(words[index + 2 + offset], "pc trainer name payload is truncated")
-        end
-        tokens[#tokens + 1] = {
-          kind = "substitution",
-          control = FieldMessageText.TRNAME,
-          name = "TRNAME",
-          args = {},
-          raw = raw,
-        }
-        index = index + 3 + length
-      elseif kind == 7 then
-        local control = assert(words[index + 2], "pc unsupported control is truncated")
-        tokens[#tokens + 1] = {
-          kind = "unsupported_control",
-          control = control,
-          args = {},
-          raw = { control },
-        }
-        index = index + 3
-      else
-        error("pc message token kind is unknown: " .. tostring(kind))
-      end
-    else
-      local text = charmap.glyphs[word]
-      assert(text ~= nil, "pc message glyph is absent from the charmap")
-      tokens[#tokens + 1] = { kind = "glyph", code = word, text = text, raw = { word } }
-      index = index + 1
-    end
-  end
-  return tokens
 end
 
 local function pcFamilies(version)
@@ -963,7 +889,7 @@ local function pcFamilies(version)
   })
 
   -- Message banks: every message of each chrome bank.
-  local charmap = pcCharmap()
+  local charmapParameter = pcCharmap()
   local bankIds = {
     PcSources.mailText.albumBank,
     PcSources.mailText.landmarkBank,
@@ -982,7 +908,7 @@ local function pcFamilies(version)
       parameters = {
         bankId = bankId,
         charmapVersion = FieldMessages.charmapVersion,
-        charmap = charmap,
+        charmap = charmapParameter,
       },
       outputs = {},
       size = "normal",
@@ -1427,7 +1353,7 @@ local function buildPcFinalize(results, sourcePlan)
     for _, bankId in ipairs(bankIds) do
       local output = {}
       for _, entry in ipairs(resultOf("pc.messages-" .. bankId).entries) do
-        local tokens = pcTokenize(entry.tokens)
+        local tokens = FieldMessageTokenizer.tokenizeWords(entry.tokens, charmap)
         local textParts = {}
         for _, token in ipairs(tokens) do
           if token.kind == "glyph" then
