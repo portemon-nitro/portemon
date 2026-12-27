@@ -419,8 +419,6 @@ LiteralValue project(const G2dCellResult& cell) {
     result.set("height", num(cell.height));
     result.set("originX", num(cell.origin_x));
     result.set("originY", num(cell.origin_y));
-    if (!cell.bytes_sha1.empty())
-        result.set("bytesSha1", str(cell.bytes_sha1));
     return result.finish();
 }
 
@@ -455,10 +453,8 @@ LiteralValue project(const G2dTilesResult& tiles) {
     result.set("path", str(tiles.path));
     result.set("width", num(tiles.width));
     result.set("height", num(tiles.height));
-    if (!tiles.source_index_path.empty()) {
+    if (!tiles.source_index_path.empty())
         result.set("sourceIndexPath", str(tiles.source_index_path));
-        result.set("sourceIndexSha1", str(tiles.source_index_sha1));
-    }
     if (!tiles.pixels_sha1.empty())
         result.set("pixelsSha1", str(tiles.pixels_sha1));
     return result.finish();
@@ -469,7 +465,6 @@ template <class Variant> LiteralValue project_source_indices(const std::vector<V
         TableBuilder entry;
         entry.set("firstSlot", num(variant.first_slot));
         entry.set("path", str(variant.path));
-        entry.set("sha1", str(variant.sha1));
         return entry.finish();
     });
 }
@@ -489,8 +484,6 @@ LiteralValue project(const G2dAnimationResult& animation) {
                    entry.set("duration", num(frame.duration));
                    entry.set("emptyCell", flag(static_cast<bool>(frame.empty_cell ? 1 : 0)));
                    entry.set("userAttr", num(frame.user_attr));
-                   if (!frame.bytes_sha1.empty())
-                       entry.set("bytesSha1", str(frame.bytes_sha1));
                    if (!frame.mask_path.empty())
                        entry.set("maskPath", str(frame.mask_path));
                    if (!frame.pixels_sha1.empty()) {
@@ -582,14 +575,7 @@ LiteralValue project_picture_header(const PictureHeaderResult& header) {
 
 LiteralValue project(const PictureTracksResult& tracks) {
     TableBuilder result;
-    result.set("metadataSha1", str(tracks.metadata_sha1));
     result.set("programsUsed", number_sequence(tracks.programs_used));
-    result.set("programSha1s", sequence(tracks.program_sha1s, [](const auto& program) {
-                   TableBuilder entry;
-                   entry.set("programId", num(program.program_id));
-                   entry.set("sha1", str(program.sha1));
-                   return entry.finish();
-               }));
     result.set("tracks", sequence(tracks.tracks, [](const PictureTrackResultEntry& track) {
                    TableBuilder entry;
                    entry.set("key", str(track.key));
@@ -704,16 +690,10 @@ LiteralValue project(const G2dScreenResult& screen) {
         result.set("indicesPath", str(screen.indices_path));
     if (!screen.pixels_sha1.empty())
         result.set("pixelsSha1", str(screen.pixels_sha1));
-    if (!screen.bytes_sha1.empty())
-        result.set("bytesSha1", str(screen.bytes_sha1));
-    if (!screen.source_index_path.empty()) {
+    if (!screen.source_index_path.empty())
         result.set("sourceIndexPath", str(screen.source_index_path));
-        result.set("sourceIndexSha1", str(screen.source_index_sha1));
-    }
-    if (!screen.mask_path.empty()) {
+    if (!screen.mask_path.empty())
         result.set("maskPath", str(screen.mask_path));
-        result.set("maskSha1", str(screen.mask_sha1));
-    }
     if (!screen.frames.empty()) {
         result.set("frames", sequence(screen.frames, [](const auto& frame) {
                        TableBuilder entry;
@@ -741,10 +721,8 @@ LiteralValue project(const G2dScreenRendersResult& renders) {
                    entry.set("height", num(entry_result.height));
                    if (!entry_result.pixels_sha1.empty())
                        entry.set("pixelsSha1", str(entry_result.pixels_sha1));
-                   if (!entry_result.source_index_path.empty()) {
+                   if (!entry_result.source_index_path.empty())
                        entry.set("sourceIndexPath", str(entry_result.source_index_path));
-                       entry.set("sourceIndexSha1", str(entry_result.source_index_sha1));
-                   }
                    return entry.finish();
                }));
     return result.finish();
@@ -838,14 +816,7 @@ LiteralValue project(const G3dModelResult& model) {
     result.set("descriptor", model.descriptor);
     result.set("geometryPaths", string_sequence(model.geometry_paths));
     result.set("texturePaths", string_sequence(model.texture_paths));
-    result.set("modelSha1", str(model.model_sha1));
     result.set("modelName", str(model.model_name));
-    result.set("clipSha1s", sequence(model.clip_sha1s, [](const auto& hash) {
-                   TableBuilder entry;
-                   entry.set("memberId", num(hash.member_id));
-                   entry.set("sha1", str(hash.sha1));
-                   return entry.finish();
-               }));
     if (!model.dropped_clips.empty()) {
         result.set("droppedClips", sequence(model.dropped_clips, [](const auto& dropped) {
                        TableBuilder entry;
@@ -863,11 +834,6 @@ LiteralValue project(const PatternModelResult& pattern) {
     result.set("descriptor", pattern.descriptor);
     result.set("geometryPaths", string_sequence(pattern.geometry_paths));
     result.set("texturePaths", string_sequence(pattern.texture_paths));
-    result.set("modelSha1", str(pattern.model_sha1));
-    if (!pattern.texture_pack_sha1.empty())
-        result.set("texturePackSha1", str(pattern.texture_pack_sha1));
-    if (!pattern.selector_pack_sha1.empty())
-        result.set("selectorPackSha1", str(pattern.selector_pack_sha1));
     result.set("clipFrameCount", num(pattern.clip_frame_count));
     return result.finish();
 }
@@ -875,7 +841,6 @@ LiteralValue project(const PatternModelResult& pattern) {
 LiteralValue project(const BuildingModelResult& building) {
     TableBuilder result;
     result.set("texturePackMemberId", num(building.texture_pack_member_id));
-    result.set("texturePackSha1", str(building.texture_pack_sha1));
     result.set("selections", sequence(building.selections, [](const auto& selection) {
                    TableBuilder entry;
                    entry.set("modelMemberId", num(selection.model_member_id));
@@ -887,15 +852,6 @@ LiteralValue project(const BuildingModelResult& building) {
                                  clip_entry.set("name", str(clip.name));
                                  clip_entry.set("frameCount", num(clip.frame_count));
                                  return clip_entry.finish();
-                             }));
-                   entry.set("modelSha1", str(selection.model_sha1));
-                   entry.set("animListSha1", str(selection.anim_list_sha1));
-                   entry.set("sourceHashes",
-                             sequence(selection.source_hashes, [](const auto& hash) {
-                                 TableBuilder hash_entry;
-                                 hash_entry.set("memberId", num(hash.member_id));
-                                 hash_entry.set("sha1", str(hash.sha1));
-                                 return hash_entry.finish();
                              }));
                    entry.set("placementIndices", number_sequence(selection.placement_indices));
                    return entry.finish();
@@ -937,10 +893,6 @@ LiteralValue project(const RasterIndexedHighlightsResult& highlights) {
 LiteralValue project(const FollowerInteractionsCatalogResult& result) {
     TableBuilder table;
     table.set("catalog", result.catalog);
-    TableBuilder banks;
-    for (const auto& [bank_id, digest] : result.name_banks)
-        banks.put(static_cast<std::int64_t>(bank_id), str(digest));
-    table.set("nameBanks", banks.finish());
     return table.finish();
 }
 
@@ -968,10 +920,7 @@ LiteralValue project(const SourceFactsResult& facts) {
     result.set("facts", sequence(facts.facts, [](const auto& fact) {
                    TableBuilder entry;
                    entry.set("role", str(fact.role));
-                   entry.set("sha1", str(fact.sha1));
                    entry.set("size", num(fact.size));
-                   if (fact.file_id)
-                       entry.set("fileId", num(*fact.file_id));
                    if (fact.member_count)
                        entry.set("memberCount", num(*fact.member_count));
                    if (fact.values)
@@ -1012,15 +961,6 @@ LiteralValue project(const FieldFontResult& font) {
     TableBuilder result;
     result.set("fontId", num(font.font_id));
     result.set("memberId", num(font.member_id));
-    result.set("sha1", str(font.sha1));
-    result.set("focusIndicatorMemberSha1", str(font.focus_indicator_member_sha1));
-    result.set("paletteMemberSha1", str(font.palette_member_sha1));
-    result.set("archiveSha1", str(font.archive_sha1));
-    result.set("archiveFileId", num(font.archive_file_id));
-    result.set("archiveSymbol", str(font.archive_symbol));
-    result.set("archiveAlias", str(font.archive_alias));
-    result.set("archiveNarcId", num(font.archive_narc_id));
-    result.set("archivePath", str(font.archive_path));
     result.set("lineHeight", num(font.line_height));
     result.set("glyphCount", num(font.glyph_count));
     result.set("fallbackCode", num(font.fallback_code));
@@ -1102,7 +1042,6 @@ LiteralValue project_texture_sequence(const FollowerModelTextureSequenceResult& 
                    entry.set("originY", num(frame.origin_y));
                    entry.set("duration", num(frame.duration));
                    entry.set("emptyCell", flag(static_cast<bool>(frame.empty_cell ? 1 : 0)));
-                   entry.set("bytesSha1", str(frame.bytes_sha1));
                    return entry.finish();
                }));
     return result.finish();

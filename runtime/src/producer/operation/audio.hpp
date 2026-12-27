@@ -31,11 +31,9 @@ struct AudioCatalogOperation final {
 };
 struct AudioSummaryOperation final {};
 struct AudioCatalogResult final {
-    std::string marker;
     friend bool operator==(const AudioCatalogResult&, const AudioCatalogResult&) = default;
 };
 struct AudioSummaryResult final {
-    std::string marker;
     std::vector<std::uint32_t> covered_bank_ids;
     friend bool operator==(const AudioSummaryResult&, const AudioSummaryResult&) = default;
 };

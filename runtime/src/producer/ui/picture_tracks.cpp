@@ -1410,8 +1410,7 @@ struct MotionOnlyResult final {
     std::span<const std::byte> metadata_member, std::uint32_t motion_member_count,
     const std::function<Result<std::vector<std::byte>>(std::uint32_t)>& resolve_program,
     const Selection& selection, bool project_headers,
-    std::map<std::uint32_t, std::vector<i32>>& programs,
-    std::map<std::uint32_t, std::string>& program_sha1s, std::set<std::uint32_t>& used) {
+    std::map<std::uint32_t, std::vector<i32>>& programs, std::set<std::uint32_t>& used) {
     auto record = decode_record(metadata_member, selection.species);
     if (!record)
         return Result<Track>::failure(record.error());
@@ -1425,7 +1424,6 @@ struct MotionOnlyResult final {
         auto member = resolve_program(static_cast<std::uint32_t>(program_id));
         if (!member)
             return Result<Track>::failure(member.error());
-        program_sha1s[static_cast<std::uint32_t>(program_id)] = codec::sha1_hex(member.value());
         auto words = read_words(member.value());
         if (!words)
             return Result<Track>::failure(words.error());
@@ -1470,8 +1468,6 @@ struct MotionOnlyResult final {
             auto member = resolve_program(static_cast<std::uint32_t>(back_program));
             if (!member)
                 return Result<Track>::failure(member.error());
-            program_sha1s[static_cast<std::uint32_t>(back_program)] =
-                codec::sha1_hex(member.value());
             auto words = read_words(member.value());
             if (!words)
                 return Result<Track>::failure(words.error());
@@ -1503,12 +1499,10 @@ compile(std::span<const std::byte> metadata_member, std::uint32_t motion_member_
         const std::vector<Selection>& selections, bool project_headers) {
     CompileResult result;
     std::map<std::uint32_t, std::vector<i32>> programs;
-    std::map<std::uint32_t, std::string> program_sha1s;
     std::set<std::uint32_t> used;
     for (const Selection& selection : selections) {
-        auto track =
-            compile_selection_track(metadata_member, motion_member_count, resolve_program,
-                                    selection, project_headers, programs, program_sha1s, used);
+        auto track = compile_selection_track(metadata_member, motion_member_count, resolve_program,
+                                             selection, project_headers, programs, used);
         if (!track)
             return Result<CompileResult>::failure(track.error());
         result.tracks.push_back(std::move(track).value());
@@ -1523,8 +1517,6 @@ compile(std::span<const std::byte> metadata_member, std::uint32_t motion_member_
         }
     }
     result.programs_used.assign(used.begin(), used.end());
-    for (const auto& [program_id, sha1] : program_sha1s)
-        result.program_sha1s.emplace_back(program_id, sha1);
     return Result<CompileResult>::success(std::move(result));
 }
 

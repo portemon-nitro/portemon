@@ -29,7 +29,7 @@ struct BattleEffectArchivePath final {
 // and BattlePresentationSources.lua); archive selection likewise
 // arrives as frozen Lua parameters. The leaf publishes every staged
 // resource payload; the selector-scoped emit.bundle root writes the
-// record and marker from the result projection. No audio-bank edge
+// record from the result projection. No audio-bank edge
 // exists anywhere in this shape: sounds stay semantic symbols.
 struct BattleEffectOperation final {
     std::vector<BattleEffectArchivePath> archive_paths;

@@ -1425,8 +1425,7 @@ void picture_terminal_track_tests(const std::array<StepSpec, 10>& inactive_steps
         if (result) {
             const CompileResult& compiled = result.value();
             PORTEMON_CHECK(compiled.tracks.size() == 1U && compiled.programs_used.size() == 1U &&
-                           compiled.programs_used[0] == 0U && compiled.program_sha1s.size() == 1U &&
-                           compiled.program_sha1s[0].second == codec::sha1_hex(programs.at(0U)));
+                           compiled.programs_used[0] == 0U);
             if (compiled.tracks.size() == 1U) {
                 const Track& track = compiled.tracks[0];
                 PORTEMON_CHECK(track.key == "SEVEN" && track.program_id == 0U &&

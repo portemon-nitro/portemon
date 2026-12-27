@@ -1,8 +1,7 @@
 // Battle-effect operation arms: closed lowering plus source-input
 // staging for one effect. Mirrors BattlePresentationCompiler
-// compileEffect/stageEffect (minus the record/marker, which the
-// selector-scoped emit.bundle root owns, and minus the audio closure
-// provenance, which the oracle never stages or hashes).
+// compileEffect/stageEffect (minus the record, which the
+// selector-scoped emit.bundle root owns).
 #include "runtime/src/producer/battle/effect_operation.hpp"
 
 #include "runtime/src/producer/battle/effect_detail.hpp"

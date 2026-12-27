@@ -153,7 +153,7 @@ struct G2dScreen final {
     // (the retail whole-tilemap palette rewrite).
     bool force_palette_zero = false;
     // When true, the result projects the SHA-1 of the rendered RGBA
-    // pixels for a Lua finalizer reproducing a marker hash.
+    // pixels.
     bool project_pixels_sha1 = false;
     // When true, a 512-wide two-byte text screen reads its entries in
     // hardware 32x32-tile block order instead of linear row-major.
@@ -620,7 +620,6 @@ struct G2dScreenRenderResultEntry final {
     std::uint32_t width = 0U;
     std::uint32_t height = 0U;
     std::string source_index_path{};
-    std::string source_index_sha1{};
     std::string pixels_sha1{};
     friend bool operator==(const G2dScreenRenderResultEntry&,
                            const G2dScreenRenderResultEntry&) = default;
@@ -642,17 +641,12 @@ struct G2dScreenResult final {
     // SHA-1 of the rendered RGBA pixels; populated only when the
     // operation requests the projection, empty otherwise.
     std::string pixels_sha1{};
-    // SHA-1 of the encoded file bytes; populated only for the
-    // content-keyed (sha1_file) output form, empty otherwise.
-    std::string bytes_sha1{};
-    // Source-index sidecar path and its raw-bytes SHA-1; populated only
-    // when the operation requests the sidecar, empty otherwise.
+    // Source-index sidecar path; populated only when the operation
+    // requests the sidecar, empty otherwise.
     std::string source_index_path{};
-    std::string source_index_sha1{};
     // Mask image path; populated only when the operation requests the
     // mask sidecar, empty otherwise.
     std::string mask_path{};
-    std::string mask_sha1{};
     friend bool operator==(const G2dScreenResult&, const G2dScreenResult&) = default;
 };
 
@@ -667,9 +661,6 @@ struct G2dCellResult final {
     std::uint32_t height = 0;
     std::int32_t origin_x = 0;
     std::int32_t origin_y = 0;
-    // SHA-1 of the encoded file bytes; populated only for the
-    // content-keyed (sha1_file) output form, empty otherwise.
-    std::string bytes_sha1{};
     friend bool operator==(const G2dCellResult&, const G2dCellResult&) = default;
 };
 
@@ -677,10 +668,9 @@ struct G2dTilesResult final {
     std::string path;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
-    // Source-index sidecar path and its raw-bytes SHA-1; populated only
-    // when the operation requests the sidecar, empty otherwise.
+    // Source-index sidecar path; populated only when the operation
+    // requests the sidecar, empty otherwise.
     std::string source_index_path{};
-    std::string source_index_sha1{};
     // SHA-1 of the rendered RGBA pixels; populated only when the
     // operation requests the projection, empty otherwise.
     std::string pixels_sha1{};
@@ -691,7 +681,6 @@ struct G2dTilesResult final {
 struct G2dAnimationSourceIndexResult final {
     std::uint32_t first_slot = 0;
     std::string path;
-    std::string sha1;
     friend bool operator==(const G2dAnimationSourceIndexResult&,
                            const G2dAnimationSourceIndexResult&) = default;
 };
@@ -707,12 +696,9 @@ struct G2dAnimationFrameResult final {
     // True when the frame's cell carried no objects and the published
     // image is the realized 1x1 transparent pixel.
     bool empty_cell = false;
-    // SHA-1 of the frame's decoded RGBA pixels and its source-index
-    // variants; populated only by source-index banks, empty otherwise.
+    // SHA-1 of the frame's decoded RGBA pixels; populated only by
+    // source-index banks, empty otherwise.
     std::string pixels_sha1{};
-    // SHA-1 of the encoded frame bytes; populated only for the
-    // content-keyed (sha1_file) frames form, empty otherwise.
-    std::string bytes_sha1{};
     // Alpha-mask sidecar path when the operation declared frame masks.
     std::string mask_path{};
     std::vector<G2dAnimationSourceIndexResult> source_indices{};

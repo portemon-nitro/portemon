@@ -245,8 +245,7 @@ Result<std::vector<MotionRecord>> decode_motion(std::span<const std::byte> bytes
 
 Result<const std::vector<std::string>*> static follower_bank_texts(
     std::uint32_t bank_id, const FollowerInteractionsOperation& operation,
-    const MemberLists& members, std::map<std::uint32_t, std::vector<std::string>>& banks,
-    std::map<std::uint32_t, std::string>& bank_hashes) {
+    const MemberLists& members, std::map<std::uint32_t, std::vector<std::string>>& banks) {
     const auto cached = banks.find(bank_id);
     if (cached != banks.end())
         return Result<const std::vector<std::string>*>::success(&cached->second);
@@ -265,7 +264,6 @@ Result<const std::vector<std::string>*> static follower_bank_texts(
     auto texts = messages::decode_text_bank(member, glyphs, controls);
     if (!texts)
         return Result<const std::vector<std::string>*>::failure(texts.error());
-    bank_hashes.emplace(bank_id, codec::sha1_hex(member));
     const auto found = banks.emplace(bank_id, std::move(texts).value()).first;
     return Result<const std::vector<std::string>*>::success(&found->second);
 }
@@ -273,9 +271,8 @@ Result<const std::vector<std::string>*> static follower_bank_texts(
 static Result<std::monostate>
 follower_name_at(std::uint32_t bank_id, std::uint32_t message_id, std::string& output,
                  const FollowerInteractionsOperation& operation, const MemberLists& members,
-                 std::map<std::uint32_t, std::vector<std::string>>& banks,
-                 std::map<std::uint32_t, std::string>& bank_hashes) {
-    auto texts = follower_bank_texts(bank_id, operation, members, banks, bank_hashes);
+                 std::map<std::uint32_t, std::vector<std::string>>& banks) {
+    auto texts = follower_bank_texts(bank_id, operation, members, banks);
     if (!texts)
         return Result<std::monostate>::failure(texts.error());
     if (message_id >= texts.value()->size() || texts.value()->at(message_id).empty())
@@ -421,20 +418,19 @@ Result<std::vector<std::pair<std::uint32_t, LiteralValue>>> static assemble_foll
 
 Result<std::vector<std::pair<std::uint32_t, LiteralValue>>> static assemble_follower_fashion_names(
     const FollowerInteractionsOperation& operation, const MemberLists& members,
-    std::map<std::uint32_t, std::vector<std::string>>& banks,
-    std::map<std::uint32_t, std::string>& bank_hashes) {
+    std::map<std::uint32_t, std::vector<std::string>>& banks) {
     std::vector<std::pair<std::uint32_t, LiteralValue>> fashion_rows;
     for (std::uint32_t accessory_id = 0U; accessory_id < operation.accessory_count;
          ++accessory_id) {
         std::string name;
         std::string name_with_article;
         auto plain = follower_name_at(operation.plain_accessory_bank, accessory_id, name, operation,
-                                      members, banks, bank_hashes);
+                                      members, banks);
         if (!plain)
             return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
                 plain.error());
         auto article = follower_name_at(operation.article_accessory_bank, accessory_id,
-                                        name_with_article, operation, members, banks, bank_hashes);
+                                        name_with_article, operation, members, banks);
         if (!article)
             return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
                 article.error());
@@ -449,16 +445,14 @@ Result<std::vector<std::pair<std::uint32_t, LiteralValue>>> static assemble_foll
 
 Result<std::vector<std::pair<std::uint32_t, LiteralValue>>> static assemble_follower_location_names(
     const FollowerInteractionsOperation& operation, const MemberLists& members,
-    std::map<std::uint32_t, std::vector<std::string>>& banks,
-    std::map<std::uint32_t, std::string>& bank_hashes) {
+    std::map<std::uint32_t, std::vector<std::string>>& banks) {
     std::vector<std::pair<std::uint32_t, LiteralValue>> location_rows;
     for (const std::uint32_t section_id : operation.section_ids) {
         const std::uint32_t bank_id =
             section_id == 0U ? operation.origin_location_bank : operation.location_bank;
         const std::uint32_t message_id = section_id == 0U ? 0U : section_id;
         std::string name;
-        auto decoded =
-            follower_name_at(bank_id, message_id, name, operation, members, banks, bank_hashes);
+        auto decoded = follower_name_at(bank_id, message_id, name, operation, members, banks);
         if (!decoded)
             return Result<std::vector<std::pair<std::uint32_t, LiteralValue>>>::failure(
                 decoded.error());
@@ -518,16 +512,13 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
 
     // Names: fashion banks plus location banks for the selected sections.
     std::map<std::uint32_t, std::vector<std::string>> banks;
-    std::map<std::uint32_t, std::string> bank_hashes;
 
-    auto fashion_rows_result =
-        assemble_follower_fashion_names(operation, members, banks, bank_hashes);
+    auto fashion_rows_result = assemble_follower_fashion_names(operation, members, banks);
     if (!fashion_rows_result)
         return Result<FollowerInteractionsCatalogResult>::failure(fashion_rows_result.error());
     auto fashion_rows = std::move(fashion_rows_result).value();
 
-    auto location_rows_result =
-        assemble_follower_location_names(operation, members, banks, bank_hashes);
+    auto location_rows_result = assemble_follower_location_names(operation, members, banks);
     if (!location_rows_result)
         return Result<FollowerInteractionsCatalogResult>::failure(location_rows_result.error());
     auto location_rows = std::move(location_rows_result).value();
@@ -544,8 +535,6 @@ assemble_catalog(const FollowerInteractionsOperation& operation, const MemberLis
         {"locationNames", literal_numeric_map(std::move(location_rows))},
         {"fashionNames", literal_numeric_map(std::move(fashion_rows))},
     });
-    for (const auto& [bank_id, digest] : bank_hashes)
-        result.name_banks.push_back({bank_id, digest});
     return Result<FollowerInteractionsCatalogResult>::success(std::move(result));
 }
 
@@ -740,20 +729,6 @@ Result<std::monostate> validate_follower_interactions_result(const FollowerInter
     if (valid) {
         const auto* table = std::get_if<LiteralValue::TableOwner>(&follower_result->catalog.value);
         valid = table != nullptr && *table != nullptr && !(*table)->entries.empty();
-    }
-    if (valid) {
-        const auto is_hex_sha1 = [](const std::string& digest) {
-            return digest.size() == 40U &&
-                   std::all_of(digest.begin(), digest.end(), [](unsigned char character) {
-                       return (character >= '0' && character <= '9') ||
-                              (character >= 'a' && character <= 'f');
-                   });
-        };
-        for (std::size_t index = 0U; index < follower_result->name_banks.size() && valid; ++index) {
-            valid = is_hex_sha1(follower_result->name_banks[index].second) &&
-                    (index == 0U || follower_result->name_banks[index - 1U].first <
-                                        follower_result->name_banks[index].first);
-        }
     }
     if (!valid)
         return Result<std::monostate>::failure(

@@ -568,8 +568,7 @@ std::vector<std::byte> s1_btx0_fixture() {
 
 template <typename BasePatternOperation, typename ByteBuffer, typename ExecutePattern,
           typename PatternBytes>
-void s2_pattern_embedded_form_tests(const std::vector<std::byte>& model_bytes,
-                                    const std::vector<std::byte>& tall_pattern,
+void s2_pattern_embedded_form_tests(const std::vector<std::byte>& tall_pattern,
                                     const std::string& tall_sha1,
                                     const BasePatternOperation& base_pattern_operation,
                                     const ByteBuffer& byte_buffer,
@@ -587,10 +586,7 @@ void s2_pattern_embedded_form_tests(const std::vector<std::byte>& model_bytes,
                 std::get_if<producer::PatternModelResult>(&artifact.value().result);
             PORTEMON_CHECK(result != nullptr);
             if (result != nullptr) {
-                PORTEMON_CHECK(result->clip_frame_count == 4U &&
-                               result->model_sha1 == codec::sha1_hex(model_bytes) &&
-                               result->texture_pack_sha1.empty() &&
-                               result->selector_pack_sha1.empty());
+                PORTEMON_CHECK(result->clip_frame_count == 4U);
                 const auto* animations = literal_field(result->descriptor, "animations");
                 const auto* rows =
                     animations == nullptr
@@ -697,11 +693,7 @@ void s2_pattern_reaction_form_tests(const std::vector<std::byte>& pack_bytes,
         if (artifact) {
             const auto* result =
                 std::get_if<producer::PatternModelResult>(&artifact.value().result);
-            const std::string pack_sha1 = codec::sha1_hex(
-                std::as_bytes(std::span<const std::byte>(pack_bytes.data(), pack_bytes.size())));
-            PORTEMON_CHECK(result != nullptr && result->texture_pack_sha1 == pack_sha1 &&
-                           result->selector_pack_sha1 == pack_sha1 &&
-                           result->clip_frame_count == 3U);
+            PORTEMON_CHECK(result != nullptr && result->clip_frame_count == 3U);
             if (result != nullptr) {
                 const auto* materials = literal_field(result->descriptor, "materials");
                 const auto* material_rows =
@@ -879,17 +871,15 @@ void s2_pattern_model_operation_tests() {
         operation.texture_banks = {"assets/generated/field/effects/textures/", ".g4tx"};
         return operation;
     };
-    s2_pattern_embedded_form_tests(model_bytes, tall_pattern, tall_sha1, base_pattern_operation,
-                                   byte_buffer, execute_pattern, pattern_bytes);
+    s2_pattern_embedded_form_tests(tall_pattern, tall_sha1, base_pattern_operation, byte_buffer,
+                                   execute_pattern, pattern_bytes);
     s2_pattern_reaction_form_tests(pack_bytes, base_pattern_operation, byte_buffer, execute_pattern,
                                    pattern_bytes);
     s2_pattern_decode_tests();
 }
 
 template <typename BaseBuildingOperation, typename ExecuteBuilding>
-void s2_building_model_exec_tests(const std::vector<std::byte>& model_bytes,
-                                  const std::vector<std::byte>& static_list,
-                                  const BaseBuildingOperation& base_building_operation,
+void s2_building_model_exec_tests(const BaseBuildingOperation& base_building_operation,
                                   const ExecuteBuilding& execute_building) {
     {
         auto operation = base_building_operation();
@@ -907,8 +897,6 @@ void s2_building_model_exec_tests(const std::vector<std::byte>& model_bytes,
                 const auto* prop_key = literal_field(prop.descriptor, "key");
                 PORTEMON_CHECK(prop.identity_key.starts_with("indoor:17:") && prop_key != nullptr &&
                                std::get<std::string>(prop_key->value) == "field-effect:test_prop" &&
-                               prop.model_sha1 == codec::sha1_hex(model_bytes) &&
-                               prop.anim_list_sha1 == codec::sha1_hex(static_list) &&
                                prop.placement_indices == std::vector<std::int64_t>{0} &&
                                prop.clip_frame_counts.empty());
                 const auto& dynamic = result->selections[1];
@@ -920,8 +908,7 @@ void s2_building_model_exec_tests(const std::vector<std::byte>& model_bytes,
                 PORTEMON_CHECK(dynamic.clip_frame_counts.size() == 1U &&
                                dynamic.clip_frame_counts.front().name == "field_clip" &&
                                dynamic.clip_frame_counts.front().frame_count == 7U);
-                PORTEMON_CHECK(result->texture_pack_member_id == 0U &&
-                               result->texture_pack_sha1 == codec::sha1_hex(s1_btx0_fixture()));
+                PORTEMON_CHECK(result->texture_pack_member_id == 0U);
             }
             PORTEMON_CHECK(producer::validate_operation_result(producer::Operation{operation},
                                                                artifact.value().result));
@@ -1064,8 +1051,6 @@ std::vector<std::byte> s2_building_make_narc(const std::vector<std::vector<std::
 
 struct S2BuildingFixture {
     Result<rom::VerifiedCartridge> verified;
-    std::vector<std::byte> model_bytes;
-    std::vector<std::byte> static_list;
 };
 
 std::optional<S2BuildingFixture> s2_building_fixture() {
@@ -1189,7 +1174,7 @@ std::optional<S2BuildingFixture> s2_building_fixture() {
     PORTEMON_CHECK(verified);
     if (!verified)
         return std::nullopt;
-    return S2BuildingFixture{std::move(verified), model_bytes, static_list};
+    return S2BuildingFixture{std::move(verified)};
 }
 
 void s2_building_model_operation_tests() {
@@ -1197,8 +1182,6 @@ void s2_building_model_operation_tests() {
     if (!fixture)
         return;
     auto& verified = fixture->verified;
-    const auto& model_bytes = fixture->model_bytes;
-    const auto& static_list = fixture->static_list;
     const auto execute_building = [&](const producer::BuildingModelOperation& operation) {
         return producer::execute_operation(producer::Operation{operation},
                                            producer::JobRef{"fixture.building", ""}, {},
@@ -1214,8 +1197,7 @@ void s2_building_model_operation_tests() {
         operation.texture_banks = {"assets/generated/field/effects/textures/", ".g4tx"};
         return operation;
     };
-    s2_building_model_exec_tests(model_bytes, static_list, base_building_operation,
-                                 execute_building);
+    s2_building_model_exec_tests(base_building_operation, execute_building);
     s2_building_decode_rejects_tests();
 }
 

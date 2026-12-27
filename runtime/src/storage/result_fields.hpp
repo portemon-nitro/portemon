@@ -17,6 +17,7 @@ template <class T, class U>
 concept Is = std::same_as<std::remove_const_t<T>, U>;
 
 inline void fields(auto&, Is<std::monostate> auto&) {}
+inline void fields(auto&, Is<producer::AudioCatalogResult> auto&) {}
 
 // clang-format off: the variadic FOR_EACH macros must stay on one logical
 // line each (clang-format drops continuation backslashes in their bodies),
@@ -96,8 +97,7 @@ PORTEMON_RESULT_FIELDS(producer::raster::Color,
                        (r, "r"),
                        (g, "g"),
                        (b, "b"))
-PORTEMON_RESULT_FIELDS(producer::AudioCatalogResult, (marker, "marker"))
-PORTEMON_RESULT_FIELDS(producer::AudioSummaryResult, (marker, "marker"), (covered_bank_ids, "coveredBankIds"))
+PORTEMON_RESULT_FIELDS(producer::AudioSummaryResult, (covered_bank_ids, "coveredBankIds"))
 PORTEMON_RESULT_FIELDS(producer::BattleEffectResult,
                        (effect_key, "effectKey"),
                        (record, "record"),
@@ -111,7 +111,6 @@ PORTEMON_RESULT_FIELDS(producer::BuildingClipFrameCountResult, (name, "name"), (
 PORTEMON_RESULT_FIELDS(producer::BuildingModelResult,
                        (selections, "selections"),
                        (texture_pack_member_id, "texturePackMemberId"),
-                       (texture_pack_sha1, "texturePackSha1"),
                        (geometry_paths, "geometryPaths"),
                        (texture_paths, "texturePaths"))
 PORTEMON_RESULT_FIELDS(producer::BuildingSelectionResult,
@@ -119,18 +118,7 @@ PORTEMON_RESULT_FIELDS(producer::BuildingSelectionResult,
                        (identity_key, "identityKey"),
                        (descriptor, "descriptor"),
                        (clip_frame_counts, "clipFrameCounts"),
-                       (model_sha1, "modelSha1"),
-                       (anim_list_sha1, "animListSha1"),
-                       (placement_indices, "placementIndices"),
-                       (source_hashes, "sourceHashes"))
-PORTEMON_RESULT_FIELDS(producer::BuildingSourceHashResult, (member_id, "memberId"), (sha1, "sha1"))
-PORTEMON_RESULT_FIELDS(producer::FieldActorArchiveFact,
-                       (symbol, "symbol"),
-                       (alias, "alias"),
-                       (narc_id, "narcId"),
-                       (file_id, "fileId"),
-                       (path, "path"),
-                       (sha1, "sha1"))
+                       (placement_indices, "placementIndices"))
 PORTEMON_RESULT_FIELDS(producer::FieldActorFollowerFact,
                        (visual_id, "visualId"),
                        (sprite_id, "spriteId"),
@@ -146,28 +134,12 @@ PORTEMON_RESULT_FIELDS(producer::FieldActorLoaderSubjectFact,
                        (frame_width, "frameWidth"),
                        (frame_height, "frameHeight"),
                        (frame_count, "frameCount"),
-                       (east_walk, "eastWalk"),
-                       (atlas_sha1, "atlasSha1"))
+                       (east_walk, "eastWalk"))
 PORTEMON_RESULT_FIELDS(producer::FieldActorLoaderVisualsResult,
                        (subjects, "subjects"),
-                       (atlas_paths, "atlasPaths"),
-                       (overlay_span_sha1, "overlaySpanSha1"),
-                       (effect_flags_sha1, "effectFlagsSha1"),
-                       (archive, "archive"),
-                       (static_archive, "staticArchive"))
+                       (atlas_paths, "atlasPaths"))
 PORTEMON_RESULT_FIELDS(producer::FieldActorVisualsResult,
                        (index, "index"),
-                       (provenance, "provenance"),
-                       (overlay_cpu, "overlayCpu"),
-                       (overlay_id, "overlayId"),
-                       (ram_address, "ramAddress"),
-                       (table_offset, "tableOffset"),
-                       (span_bytes, "spanBytes"),
-                       (overlay_span_sha1, "overlaySpanSha1"),
-                       (effect_flags_sha1, "effectFlagsSha1"),
-                       (archive, "archive"),
-                       (static_archive, "staticArchive"),
-                       (follower_params, "followerParams"),
                        (actor_sprite_ids, "actorSpriteIds"),
                        (follower_visual_ids, "followerVisualIds"),
                        (param_indexes, "paramIndexes"),
@@ -314,15 +286,6 @@ PORTEMON_RESULT_FIELDS(producer::FieldFontPaletteResult,
 PORTEMON_RESULT_FIELDS(producer::FieldFontResult,
                        (font_id, "fontId"),
                        (member_id, "memberId"),
-                       (sha1, "sha1"),
-                       (focus_indicator_member_sha1, "focusIndicatorMemberSha1"),
-                       (palette_member_sha1, "paletteMemberSha1"),
-                       (archive_sha1, "archiveSha1"),
-                       (archive_file_id, "archiveFileId"),
-                       (archive_symbol, "archiveSymbol"),
-                       (archive_alias, "archiveAlias"),
-                       (archive_narc_id, "archiveNarcId"),
-                       (archive_path, "archivePath"),
                        (line_height, "lineHeight"),
                        (glyph_count, "glyphCount"),
                        (fallback_code, "fallbackCode"),
@@ -338,7 +301,7 @@ PORTEMON_RESULT_FIELDS(producer::FieldFontResult,
                        (glyphs, "glyphs"),
                        (charmap, "charmap"),
                        (palette, "palette"))
-PORTEMON_RESULT_FIELDS(producer::FollowerInteractionsCatalogResult, (catalog, "catalog"), (name_banks, "nameBanks"))
+PORTEMON_RESULT_FIELDS(producer::FollowerInteractionsCatalogResult, (catalog, "catalog"))
 PORTEMON_RESULT_FIELDS(producer::FollowerModelTextureEntryResult,
                        (key, "key"),
                        (species, "species"),
@@ -356,8 +319,7 @@ PORTEMON_RESULT_FIELDS(producer::FollowerModelTextureFrameResult,
                        (origin_x, "originX"),
                        (origin_y, "originY"),
                        (duration, "duration"),
-                       (empty_cell, "emptyCell"),
-                       (bytes_sha1, "bytesSha1"))
+                       (empty_cell, "emptyCell"))
 PORTEMON_RESULT_FIELDS(producer::FollowerModelTextureSequenceResult,
                        (play_mode, "playMode"),
                        (loop_start_frame_idx, "loopStartFrameIdx"),
@@ -379,7 +341,6 @@ PORTEMON_RESULT_FIELDS(producer::G2dAnimationFrameResult,
                        (duration, "duration"),
                        (empty_cell, "emptyCell"),
                        (pixels_sha1, "pixelsSha1"),
-                       (bytes_sha1, "bytesSha1"),
                        (mask_path, "maskPath"),
                        (source_indices, "sourceIndices"),
                        (user_attr, "userAttr"))
@@ -421,8 +382,7 @@ PORTEMON_RESULT_FIELDS(producer::G2dAnimationResult,
                        (frames, "frames"))
 PORTEMON_RESULT_FIELDS(producer::G2dAnimationSourceIndexResult,
                        (first_slot, "firstSlot"),
-                       (path, "path"),
-                       (sha1, "sha1"))
+                       (path, "path"))
 PORTEMON_RESULT_FIELDS(producer::G2dArchiveScanMemberResult,
                        (id, "id"),
                        (kind, "kind"),
@@ -448,8 +408,7 @@ PORTEMON_RESULT_FIELDS(producer::G2dCellResult,
                        (width, "width"),
                        (height, "height"),
                        (origin_x, "originX"),
-                       (origin_y, "originY"),
-                       (bytes_sha1, "bytesSha1"))
+                       (origin_y, "originY"))
 PORTEMON_RESULT_FIELDS(producer::G2dPaletteEntryResult,
                        (bank, "bank"),
                        (index, "index"),
@@ -472,7 +431,6 @@ PORTEMON_RESULT_FIELDS(producer::G2dScreenRenderResultEntry,
                        (width, "width"),
                        (height, "height"),
                        (source_index_path, "sourceIndexPath"),
-                       (source_index_sha1, "sourceIndexSha1"),
                        (pixels_sha1, "pixelsSha1"))
 PORTEMON_RESULT_FIELDS(producer::G2dScreenRendersResult, (renders, "renders"))
 PORTEMON_RESULT_FIELDS(producer::G2dScreenResult,
@@ -482,19 +440,14 @@ PORTEMON_RESULT_FIELDS(producer::G2dScreenResult,
                        (indices_path, "indicesPath"),
                        (frames, "frames"),
                        (pixels_sha1, "pixelsSha1"),
-                       (bytes_sha1, "bytesSha1"),
                        (source_index_path, "sourceIndexPath"),
-                       (source_index_sha1, "sourceIndexSha1"),
-                       (mask_path, "maskPath"),
-                       (mask_sha1, "maskSha1"))
+                       (mask_path, "maskPath"))
 PORTEMON_RESULT_FIELDS(producer::G2dTilesResult,
                        (path, "path"),
                        (width, "width"),
                        (height, "height"),
                        (source_index_path, "sourceIndexPath"),
-                       (source_index_sha1, "sourceIndexSha1"),
                        (pixels_sha1, "pixelsSha1"))
-PORTEMON_RESULT_FIELDS(producer::G3dModelClipHash, (member_id, "memberId"), (sha1, "sha1"))
 PORTEMON_RESULT_FIELDS(producer::G3dModelDroppedClip,
                        (id, "id"),
                        (name, "name"),
@@ -504,9 +457,7 @@ PORTEMON_RESULT_FIELDS(producer::G3dModelResult,
                        (geometry_paths, "geometryPaths"),
                        (texture_paths, "texturePaths"),
                        (dropped_clips, "droppedClips"),
-                       (model_sha1, "modelSha1"),
-                       (model_name, "modelName"),
-                       (clip_sha1s, "clipSha1s"))
+                       (model_name, "modelName"))
 PORTEMON_RESULT_FIELDS(producer::MessageEntriesResult,
                        (entries, "entries"),
                        (bank_sha1, "bankSha1"),
@@ -580,9 +531,6 @@ PORTEMON_RESULT_FIELDS(producer::PatternModelResult,
                        (descriptor, "descriptor"),
                        (geometry_paths, "geometryPaths"),
                        (texture_paths, "texturePaths"),
-                       (model_sha1, "modelSha1"),
-                       (texture_pack_sha1, "texturePackSha1"),
-                       (selector_pack_sha1, "selectorPackSha1"),
                        (clip_frame_count, "clipFrameCount"))
 PORTEMON_RESULT_FIELDS(producer::PhonebookRecordResult,
                        (id, "id"),
@@ -603,7 +551,6 @@ PORTEMON_RESULT_FIELDS(producer::PictureHeaderResult,
                        (delay, "delay"),
                        (cry_delay, "cryDelay"),
                        (total_ticks, "totalTicks"))
-PORTEMON_RESULT_FIELDS(producer::PictureProgramHashResult, (program_id, "programId"), (sha1, "sha1"))
 PORTEMON_RESULT_FIELDS(producer::PictureProgramSamplesResult, (program_id, "programId"), (samples, "samples"))
 PORTEMON_RESULT_FIELDS(producer::PictureScriptResult, (cry_delay, "cryDelay"), (steps, "steps"))
 PORTEMON_RESULT_FIELDS(producer::PictureScriptStepResult,
@@ -646,8 +593,6 @@ PORTEMON_RESULT_FIELDS(producer::PictureTrackSampleResult,
 PORTEMON_RESULT_FIELDS(producer::PictureTracksResult,
                        (tracks, "tracks"),
                        (programs_used, "programsUsed"),
-                       (metadata_sha1, "metadataSha1"),
-                       (program_sha1s, "programSha1s"),
                        (header_programs, "headerPrograms"))
 PORTEMON_RESULT_FIELDS(producer::PokedexBackYOffsetResult,
                        (key, "key"),
@@ -829,9 +774,7 @@ PORTEMON_RESULT_FIELDS(producer::SourceCellSelector, (matrix_member_id, "matrixM
 PORTEMON_RESULT_FIELDS(producer::SourceExcludedMap, (map_id, "mapId"), (reason, "reason"))
 PORTEMON_RESULT_FIELDS(producer::SourceFactResult,
                        (role, "role"),
-                       (sha1, "sha1"),
                        (size, "size"),
-                       (file_id, "fileId"),
                        (member_count, "memberCount"),
                        (values, "values"))
 PORTEMON_RESULT_FIELDS(producer::SourceFactsResult, (facts, "facts"))
@@ -857,8 +800,7 @@ PORTEMON_RESULT_FIELDS(producer::SourceScriptResource, (script_index, "scriptInd
 PORTEMON_RESULT_FIELDS(producer::SplParticlesResult,
                        (emitters, "emitters"),
                        (textures, "textures"),
-                       (texture_paths, "texturePaths"),
-                       (texture_sha1s, "textureSha1s"))
+                       (texture_paths, "texturePaths"))
 
 // clang-format on
 

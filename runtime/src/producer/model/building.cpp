@@ -206,13 +206,11 @@ Result<std::monostate> static resolve_building_textures(
     const rom::SourceOwner& source, const BuildingArchives& archives, const map::AreaData& area,
     std::uint32_t model_member_id, bool embedded_only, std::span<const std::byte> model_bytes,
     const BuildingTexturePack* area_texture_pack,
-    const std::shared_ptr<storage::ByteAccounting>& accounting, std::string& texture_pack_sha1,
+    const std::shared_ptr<storage::ByteAccounting>& accounting,
     nitro::g3d::TexturePack& textures_out,
     std::optional<storage::ImmutableBuffer>& texture_member_out) {
     std::optional<storage::ImmutableBuffer> texture_member;
-    if (!embedded_only && area_texture_pack != nullptr && model_member_id != 0U) {
-        texture_pack_sha1 = area_texture_pack->sha1;
-    } else if (!embedded_only) {
+    if (!embedded_only && (area_texture_pack == nullptr || model_member_id == 0U)) {
         const std::string& pack_path =
             archives.explicit_texture_pack.value_or(archives.building_textures);
         const std::uint32_t pack_member_id =
@@ -220,7 +218,6 @@ Result<std::monostate> static resolve_building_textures(
         auto member = rom::read_narc_member(source, pack_path, pack_member_id, accounting);
         if (!member)
             return Result<std::monostate>::failure(member.error());
-        texture_pack_sha1 = codec::sha1_hex(member.value()->bytes());
         texture_member = std::move(member).value();
     }
     // The dummy box (member 0) carries its own embedded TEX0 pack;
@@ -331,8 +328,7 @@ static Result<std::monostate> compile_building_clips(
     const rom::SourceOwner& source, const BuildingArchives& archives,
     std::span<const std::uint32_t> anim_resource_ids, bool ordinary_policy, bool banded,
     const std::shared_ptr<storage::ByteAccounting>& accounting, std::vector<LiteralValue>& clips,
-    std::vector<BuildingClipFrameCount>& clip_frame_counts,
-    std::vector<field_effects::SourceMemberHash>& source_hashes, bool& has_door_clips) {
+    std::vector<BuildingClipFrameCount>& clip_frame_counts, bool& has_door_clips) {
     clips.reserve(anim_resource_ids.size());
     for (const std::uint32_t resource_id : anim_resource_ids) {
         auto resource = rom::read_narc_member(source, archives.build_anim, resource_id, accounting);
@@ -376,7 +372,6 @@ static Result<std::monostate> compile_building_clips(
                                           LiteralValue{std::string(bands[clips.size()])});
         }
         clips.push_back(std::move(clip));
-        source_hashes.push_back({resource_id, sha1});
     }
     return Result<std::monostate>::success();
 }
@@ -388,8 +383,7 @@ static Result<std::monostate> apply_building_extra_clips(
     const std::shared_ptr<storage::ByteAccounting>& accounting,
     const BuildingTexturePack* area_texture_pack,
     std::span<const BuildingExtraClipBinding*> applicable_bindings,
-    std::vector<LiteralValue>& clips, std::vector<BuildingClipFrameCount>& clip_frame_counts,
-    std::vector<field_effects::SourceMemberHash>& source_hashes) {
+    std::vector<LiteralValue>& clips, std::vector<BuildingClipFrameCount>& clip_frame_counts) {
     for (const BuildingExtraClipBinding* binding : applicable_bindings) {
         if (binding->first_clip_only) {
             if (clips.empty())
@@ -436,8 +430,6 @@ static Result<std::monostate> apply_building_extra_clips(
         }
         for (const BuildingClipFrameCount& frame_count : source_compiled.value().clip_frame_counts)
             clip_frame_counts.push_back(frame_count);
-        for (const field_effects::SourceMemberHash& hash : source_compiled.value().source_hashes)
-            source_hashes.push_back(hash);
     }
     return Result<std::monostate>::success();
 }
@@ -492,20 +484,15 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
     // Explicit-archive mode without a texture pack binds textures only
     // from the model's embedded pack (the Safari preview closure).
     const bool embedded_only = archives.explicit_model && !archives.explicit_texture_pack;
-    std::string texture_pack_sha1;
     nitro::g3d::TexturePack textures;
     std::optional<storage::ImmutableBuffer> texture_member_owner;
     if (auto step = resolve_building_textures(
             source, archives, area, model_member_id, embedded_only, model_member.value()->bytes(),
-            area_texture_pack, accounting, texture_pack_sha1, textures, texture_member_owner);
+            area_texture_pack, accounting, textures, texture_member_owner);
         !step)
         return Result<BuiltBuildingModelCore>::failure(step.error());
 
     BuiltBuildingModelCore result;
-    result.model_sha1 = codec::sha1_hex(model_member.value()->bytes());
-    result.anim_list_sha1 = codec::sha1_hex(animation_member.value()->bytes());
-    result.source_hashes.push_back({model_member_id, result.model_sha1});
-    result.source_hashes.push_back({model_member_id, result.anim_list_sha1});
     if (land != nullptr) {
         for (const map::BuildingPlacement& placement : land->buildings) {
             if (placement.model_member_id == model_member_id)
@@ -539,16 +526,16 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
         result.texture_banks = std::move(projection.value().texture_banks);
     } else {
         std::vector<LiteralValue> clips;
-        if (auto step = compile_building_clips(
-                source, archives, anim_resource_ids, ordinary_policy, anim_list.value().banded,
-                accounting, clips, result.clip_frame_counts, result.source_hashes, has_door_clips);
+        if (auto step = compile_building_clips(source, archives, anim_resource_ids, ordinary_policy,
+                                               anim_list.value().banded, accounting, clips,
+                                               result.clip_frame_counts, has_door_clips);
             !step)
             return Result<BuiltBuildingModelCore>::failure(step.error());
 
         if (auto step = apply_building_extra_clips(
                 source, archives, area, geometry_directory, geometry_suffix, texture_directory,
                 texture_suffix, accounting, area_texture_pack, applicable_bindings, clips,
-                result.clip_frame_counts, result.source_hashes);
+                result.clip_frame_counts);
             !step)
             return Result<BuiltBuildingModelCore>::failure(step.error());
 
@@ -561,8 +548,6 @@ compile_building_model(const rom::SourceOwner& source, const BuildingArchives& a
         result.geometry_banks = std::move(projection.value().geometry_banks);
         result.texture_banks = std::move(projection.value().texture_banks);
     }
-    result.source_hashes.push_back(
-        {area.building_texture_pack_id, embedded_only ? result.model_sha1 : texture_pack_sha1});
     if (has_door_clips) {
         if (door_sound_type < 1U || door_sound_type > 4U)
             return Result<BuiltBuildingModelCore>::failure(Error{

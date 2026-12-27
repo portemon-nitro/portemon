@@ -13,13 +13,6 @@
 
 namespace portemon::runtime::producer {
 
-struct FieldActorArchiveInfo final {
-    std::string symbol;
-    std::string alias;
-    std::uint32_t narc_id = 0;
-    friend bool operator==(const FieldActorArchiveInfo&, const FieldActorArchiveInfo&) = default;
-};
-
 struct FieldActorIdleMode final {
     std::uint32_t family = 0;
     std::string mode;
@@ -72,8 +65,7 @@ struct FieldActorApricornPair final {
 // every selected sprite (map actors plus remapped follower visuals) into
 // one visual definition and one RGBA atlas per sprite, published through
 // id-bound outputs at their final cache paths. The result carries the
-// index/provenance literals and the dependency-fact projection the Lua
-// finalizer needs to reproduce the preserved marker and to assert the
+// index literal and the facts the Lua finalizer needs to assert the
 // follower capability and collision contracts over the published set.
 struct FieldActorVisualsOperation final {
     std::string overlay_cpu;
@@ -82,9 +74,6 @@ struct FieldActorVisualsOperation final {
     std::string statics_path;
     std::string follower_params_path;
     std::string zone_events_path;
-    FieldActorArchiveInfo models_info;
-    FieldActorArchiveInfo statics_info;
-    FieldActorArchiveInfo follower_params_info;
     std::uint32_t graphics_address = 0;
     std::uint32_t expected_record_count = 0;
     std::uint32_t expected_terminator_offset = 0;
@@ -102,13 +91,8 @@ struct FieldActorVisualsOperation final {
     std::uint32_t no_visual_sprite_id = 0;
     std::uint32_t variable_first = 0;
     std::uint32_t variable_last = 0;
-    std::uint32_t manifest_schema = 0;
-    std::string provenance_repo;
-    std::string cache_format;
-    std::string map_catalog_version;
     std::string visual_schema;
     std::string index_schema;
-    std::string provenance_schema;
     std::string rom_version_id;
     std::vector<std::string> direction_order;
     double pivot_x = 0.0;
@@ -142,16 +126,6 @@ struct FieldActorVisualsOperation final {
     IdOutput atlases_output;
 };
 
-struct FieldActorArchiveFact final {
-    std::string symbol;
-    std::string alias;
-    std::uint32_t narc_id = 0;
-    std::uint32_t file_id = 0;
-    std::string path;
-    std::string sha1;
-    friend bool operator==(const FieldActorArchiveFact&, const FieldActorArchiveFact&) = default;
-};
-
 // One explicitly selected loader subject: the Lua recipe names the
 // atlas key (heroes/ethan, followers/<speciesId>) and the source sprite.
 struct FieldActorLoaderSubject final {
@@ -172,8 +146,6 @@ struct FieldActorLoaderVisualsOperation final {
     std::uint32_t overlay_id = 0;
     std::string models_path;
     std::string statics_path;
-    FieldActorArchiveInfo models_info;
-    FieldActorArchiveInfo statics_info;
     std::uint32_t graphics_address = 0;
     std::uint32_t expected_record_count = 0;
     std::uint32_t expected_terminator_offset = 0;
@@ -218,7 +190,6 @@ struct FieldActorLoaderSubjectFact final {
     std::uint32_t frame_height = 0;
     std::uint32_t frame_count = 0;
     std::optional<LiteralValue> east_walk;
-    std::string atlas_sha1;
     friend bool operator==(const FieldActorLoaderSubjectFact&,
                            const FieldActorLoaderSubjectFact&) = default;
 };
@@ -226,10 +197,6 @@ struct FieldActorLoaderSubjectFact final {
 struct FieldActorLoaderVisualsResult final {
     std::vector<FieldActorLoaderSubjectFact> subjects;
     std::vector<std::string> atlas_paths;
-    std::string overlay_span_sha1;
-    std::string effect_flags_sha1;
-    FieldActorArchiveFact archive;
-    FieldActorArchiveFact static_archive;
     friend bool operator==(const FieldActorLoaderVisualsResult&,
                            const FieldActorLoaderVisualsResult&) = default;
 };
@@ -246,17 +213,6 @@ struct FieldActorFollowerFact final {
 
 struct FieldActorVisualsResult final {
     LiteralValue index;
-    LiteralValue provenance;
-    std::string overlay_cpu;
-    std::uint32_t overlay_id = 0;
-    std::uint32_t ram_address = 0;
-    std::uint32_t table_offset = 0;
-    std::uint32_t span_bytes = 0;
-    std::string overlay_span_sha1;
-    std::string effect_flags_sha1;
-    FieldActorArchiveFact archive;
-    FieldActorArchiveFact static_archive;
-    FieldActorArchiveFact follower_params;
     std::vector<std::uint32_t> actor_sprite_ids;
     std::vector<std::uint32_t> follower_visual_ids;
     std::vector<std::uint32_t> param_indexes;

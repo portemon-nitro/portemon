@@ -615,8 +615,6 @@ Result<std::monostate> validate_spl_particles_result(const OperationResult& resu
     const auto* spl_result = std::get_if<SplParticlesResult>(&result);
     bool valid =
         spl_result != nullptr &&
-        (spl_result->texture_sha1s.empty() ||
-         spl_result->texture_sha1s.size() == spl_result->texture_paths.size()) &&
         std::all_of(spl_result->texture_paths.begin(), spl_result->texture_paths.end(),
                     [](const std::string& path) { return valid_generated_file_path(path); });
     if (!valid)
@@ -1498,8 +1496,6 @@ struct OperationExecutor final {
             auto blob = storage::StoredBlob::pack(std::move(buffer).value(), accounting_);
             if (!blob)
                 return Result<PreparedArtifact>::failure(blob.error());
-            spl_result.texture_sha1s.push_back(
-                codec::sha1_hex(std::as_bytes(std::span<const char>(bytes.data(), bytes.size()))));
             spl_result.texture_paths.push_back(path);
             outputs.push_back(PreparedOutput{path, std::move(blob).value()});
         }

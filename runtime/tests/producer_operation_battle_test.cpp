@@ -616,7 +616,6 @@ void battle_screen_renders_direct_tests(const storage::ImmutableBuffer& palette,
                                result->renders[2].path == "assets/generated/battle/plain.g4im" &&
                                result->renders[3].source_index_path ==
                                    "assets/generated/battle/indexed.source-index.rgba8" &&
-                               result->renders[3].source_index_sha1.size() == 40U &&
                                result->renders[0].width == 16U && result->renders[0].height == 16U);
                 // plain + edited images + the indexed sidecar; the
                 // deduped duplicate and the pixel-identical indexed
@@ -780,7 +779,6 @@ void battle_screen_source_index_sidecar_tests(const storage::ImmutableBuffer& pa
             if (result != nullptr)
                 PORTEMON_CHECK(result->source_index_path ==
                                    "assets/generated/battle/screen.source-index.rgba8" &&
-                               result->source_index_sha1.size() == 40U &&
                                result->mask_path.empty());
             PORTEMON_CHECK(
                 producer::validate_profile(profile_with(producer::Operation{operation})));
@@ -795,9 +793,6 @@ void battle_screen_source_index_sidecar_tests(const storage::ImmutableBuffer& pa
                     PORTEMON_CHECK(byte(0U) == 1U && byte(1U) == 0U && byte(3U) == 255U);
                     PORTEMON_CHECK(byte(std::size_t{8U} * 4U) == 2U &&
                                    byte(std::size_t{8U} * 4U + 3U) == 255U);
-                    PORTEMON_CHECK(result != nullptr &&
-                                   result->source_index_sha1 ==
-                                       codec::sha1_hex(std::as_bytes(std::span(raw))));
                 }
             }
         }

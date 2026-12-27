@@ -454,20 +454,6 @@ Result<std::monostate> validate_g3d_model_result(const G3dModelOperation& model_
         const auto* table = std::get_if<LiteralValue::TableOwner>(&model_result->descriptor.value);
         valid = table != nullptr && *table != nullptr && !(*table)->entries.empty();
     }
-    if (valid && model_result != nullptr) {
-        const auto sha1_valid = [](std::string_view value) {
-            return value.size() == 40U &&
-                   std::all_of(value.begin(), value.end(), [](unsigned char character) {
-                       return (character >= '0' && character <= '9') ||
-                              (character >= 'a' && character <= 'f');
-                   });
-        };
-        if (!sha1_valid(model_result->model_sha1) || model_result->clip_sha1s.size() > 64U ||
-            std::any_of(
-                model_result->clip_sha1s.begin(), model_result->clip_sha1s.end(),
-                [&sha1_valid](const G3dModelClipHash& hash) { return !sha1_valid(hash.sha1); }))
-            valid = false;
-    }
     if (valid) {
         std::set<std::string> dropped_ids;
         for (const G3dModelDroppedClip& dropped : model_result->dropped_clips) {
@@ -491,13 +477,6 @@ Result<std::monostate> validate_g3d_model_result(const G3dModelOperation& model_
 Result<std::monostate> validate_pattern_model_result(const PatternModelOperation& pattern_operation,
                                                      const OperationResult& result) {
     const auto* pattern_result = std::get_if<PatternModelResult>(&result);
-    const auto sha1_valid = [](std::string_view value) {
-        return value.size() == 40U &&
-               std::all_of(value.begin(), value.end(), [](unsigned char character) {
-                   return (character >= '0' && character <= '9') ||
-                          (character >= 'a' && character <= 'f');
-               });
-    };
     bool valid =
         pattern_result != nullptr && !pattern_result->geometry_paths.empty() &&
         pattern_result->geometry_paths.size() <= 4096U &&
@@ -505,12 +484,7 @@ Result<std::monostate> validate_pattern_model_result(const PatternModelOperation
         (pattern_operation.base_pattern.has_value() || pattern_operation.num_frame_mode == "fixed"
              ? pattern_operation.base_pattern.has_value() ||
                    pattern_result->clip_frame_count == pattern_operation.num_frame
-             : pattern_result->clip_frame_count >= pattern_operation.hold_frame + 1U) &&
-        sha1_valid(pattern_result->model_sha1) &&
-        (pattern_operation.texture_pack ? sha1_valid(pattern_result->texture_pack_sha1)
-                                        : pattern_result->texture_pack_sha1.empty()) &&
-        (pattern_operation.selector_pack ? sha1_valid(pattern_result->selector_pack_sha1)
-                                         : pattern_result->selector_pack_sha1.empty());
+             : pattern_result->clip_frame_count >= pattern_operation.hold_frame + 1U);
     if (valid) {
         const auto* table =
             std::get_if<LiteralValue::TableOwner>(&pattern_result->descriptor.value);
@@ -525,31 +499,17 @@ Result<std::monostate>
 validate_building_model_result(const BuildingModelOperation& building_operation,
                                const OperationResult& result) {
     const auto* building_result = std::get_if<BuildingModelResult>(&result);
-    const auto sha1_valid = [](std::string_view value) {
-        return value.size() == 40U &&
-               std::all_of(value.begin(), value.end(), [](unsigned char character) {
-                   return (character >= '0' && character <= '9') ||
-                          (character >= 'a' && character <= 'f');
-               });
-    };
     bool valid = building_result != nullptr &&
                  building_result->selections.size() == building_operation.selections.size() &&
                  !building_result->selections.empty() &&
                  building_result->geometry_paths.size() <= 4096U &&
-                 building_result->texture_paths.size() <= 4096U &&
-                 sha1_valid(building_result->texture_pack_sha1);
+                 building_result->texture_paths.size() <= 4096U;
     if (valid) {
         for (std::size_t index = 0; index < building_result->selections.size(); ++index) {
             const BuildingSelectionResult& selection = building_result->selections[index];
             const auto* table = std::get_if<LiteralValue::TableOwner>(&selection.descriptor.value);
             if (selection.model_member_id != building_operation.selections[index].model_member_id ||
-                selection.identity_key.empty() || !sha1_valid(selection.model_sha1) ||
-                selection.source_hashes.size() < 3U ||
-                std::any_of(selection.source_hashes.begin(), selection.source_hashes.end(),
-                            [&sha1_valid](const BuildingSourceHashResult& hash) {
-                                return !sha1_valid(hash.sha1);
-                            }) ||
-                !sha1_valid(selection.anim_list_sha1) || table == nullptr || !*table ||
+                selection.identity_key.empty() || table == nullptr || !*table ||
                 (*table)->entries.empty() ||
                 std::any_of(selection.clip_frame_counts.begin(), selection.clip_frame_counts.end(),
                             [](const BuildingClipFrameCountResult& clip) {
@@ -665,8 +625,7 @@ static Result<PreparedArtifact> execute_static_g3d_model(const G3dModelOperation
                                                          OperationExecutionContext context,
                                                          std::span<const std::byte> model_data,
                                                          const nitro::g3d::TexturePack& pack,
-                                                         const std::string& model_name,
-                                                         const std::string& model_sha1) {
+                                                         const std::string& model_name) {
     auto projection = model::compile_static_model_projection(
         model_data, pack, model_operation.geometry_banks.directory,
         model_operation.geometry_banks.suffix, model_operation.texture_banks.directory,
@@ -675,7 +634,6 @@ static Result<PreparedArtifact> execute_static_g3d_model(const G3dModelOperation
         return Result<PreparedArtifact>::failure(projection.error());
     std::vector<PreparedOutput> outputs;
     G3dModelResult model_result;
-    model_result.model_sha1 = model_sha1;
     model_result.model_name = model_name;
     model_result.descriptor =
         model::static_model_descriptor(model_operation.key, projection.value(), false);
@@ -817,8 +775,7 @@ static Result<LiteralValue> stamp_g3d_clip(const LiteralValue& compiled_clip, bo
 static Result<std::monostate>
 compile_g3d_model_clips(const G3dModelOperation& model_operation,
                         const OperationExecutionContext& context, std::vector<LiteralValue>& clips,
-                        std::vector<G3dModelDroppedClip>& dropped_clips,
-                        std::vector<G3dModelClipHash>& clip_sha1s) {
+                        std::vector<G3dModelDroppedClip>& dropped_clips) {
     clips.reserve(model_operation.clips.size());
     for (const G3dModelClip& clip : model_operation.clips) {
         std::vector<std::byte> clip_storage;
@@ -845,7 +802,6 @@ compile_g3d_model_clips(const G3dModelOperation& model_operation,
             dropped_clips.push_back(G3dModelDroppedClip{clip.id, effective_name, decoded_frames});
             continue;
         }
-        clip_sha1s.push_back(G3dModelClipHash{clip.member_id, clip_raw_sha1});
         // Stamp the semantic clip identity over the shared compiled
         // shape: name is the clip id, semanticNames carries the one
         // recipe-selected name, source keeps type/format only (the
@@ -902,17 +858,13 @@ Result<PreparedArtifact> execute_g3d_model(const G3dModelOperation& model_operat
         pack = std::move(*texture_pack_value);
     }
     if (model_operation.static_model) {
-        const std::string model_sha1 = codec::sha1_hex(model_bytes.value()->bytes());
         return execute_static_g3d_model(model_operation, std::move(context), model_data, pack,
-                                        models.value().front().name, model_sha1);
+                                        models.value().front().name);
     }
 
     std::vector<LiteralValue> clips;
     std::vector<G3dModelDroppedClip> dropped_clips;
-    std::vector<G3dModelClipHash> clip_sha1s;
-    if (auto step =
-            compile_g3d_model_clips(model_operation, context, clips, dropped_clips, clip_sha1s);
-        !step)
+    if (auto step = compile_g3d_model_clips(model_operation, context, clips, dropped_clips); !step)
         return Result<PreparedArtifact>::failure(step.error());
 
     auto projection = model::compile_dynamic_model_projection(
@@ -925,9 +877,7 @@ Result<PreparedArtifact> execute_g3d_model(const G3dModelOperation& model_operat
     G3dModelResult model_result;
     model_result.descriptor = std::move(projection.value().descriptor);
     model_result.dropped_clips = std::move(dropped_clips);
-    model_result.model_sha1 = codec::sha1_hex(model_bytes.value()->bytes());
     model_result.model_name = models.value().front().name;
-    model_result.clip_sha1s = std::move(clip_sha1s);
     if (auto step = pack_geometry_outputs(projection.value().geometry_banks,
                                           model_result.geometry_paths, outputs, context.accounting);
         !step)
@@ -942,11 +892,9 @@ Result<PreparedArtifact> execute_g3d_model(const G3dModelOperation& model_operat
 static Result<std::monostate> resolve_pattern_pack(const RasterSourceInput& input,
                                                    const OperationExecutionContext& context,
                                                    nitro::g3d::TexturePack& pack_out,
-                                                   std::string& sha1_out,
                                                    storage::ImmutableBuffer& pack_bytes_out) {
     storage::ImmutableBuffer& pack_bytes_buffer = pack_bytes_out;
     nitro::g3d::TexturePack texture_pack_local;
-    std::string texture_pack_sha1_local;
     auto pack_bytes = resolve_raster_source(input, context.source_owner, context.accounting);
     if (!pack_bytes)
         return Result<std::monostate>::failure(pack_bytes.error());
@@ -955,9 +903,7 @@ static Result<std::monostate> resolve_pattern_pack(const RasterSourceInput& inpu
     if (!decoded)
         return Result<std::monostate>::failure(decoded.error());
     texture_pack_local = std::move(decoded).value();
-    texture_pack_sha1_local = codec::sha1_hex(pack_bytes_buffer->bytes());
     pack_out = std::move(texture_pack_local);
-    sha1_out = texture_pack_sha1_local;
     return Result<std::monostate>::success();
 }
 static Result<std::monostate>
@@ -1102,10 +1048,9 @@ Result<PreparedArtifact> execute_pattern_model(const PatternModelOperation& patt
     const std::string& material_name = materials.value()[pattern_operation.material_index].name;
     nitro::g3d::TexturePack texture_pack;
     storage::ImmutableBuffer texture_pack_bytes;
-    std::string texture_pack_sha1;
     if (pattern_operation.texture_pack) {
         if (auto step = resolve_pattern_pack(*pattern_operation.texture_pack, context, texture_pack,
-                                             texture_pack_sha1, texture_pack_bytes);
+                                             texture_pack_bytes);
             !step)
             return Result<PreparedArtifact>::failure(step.error());
     } else {
@@ -1120,11 +1065,9 @@ Result<PreparedArtifact> execute_pattern_model(const PatternModelOperation& patt
     }
     nitro::g3d::TexturePack selector_pack;
     storage::ImmutableBuffer selector_pack_bytes;
-    std::string selector_pack_sha1;
     if (pattern_operation.selector_pack) {
-        if (auto step =
-                resolve_pattern_pack(*pattern_operation.selector_pack, context, selector_pack,
-                                     selector_pack_sha1, selector_pack_bytes);
+        if (auto step = resolve_pattern_pack(*pattern_operation.selector_pack, context,
+                                             selector_pack, selector_pack_bytes);
             !step)
             return Result<PreparedArtifact>::failure(step.error());
     }
@@ -1167,9 +1110,6 @@ Result<PreparedArtifact> execute_pattern_model(const PatternModelOperation& patt
         return Result<PreparedArtifact>::failure(projection.error());
     PatternModelResult pattern_result;
     pattern_result.descriptor = projection.value().descriptor;
-    pattern_result.model_sha1 = codec::sha1_hex(model_bytes.value()->bytes());
-    pattern_result.texture_pack_sha1 = texture_pack_sha1;
-    pattern_result.selector_pack_sha1 = selector_pack_sha1;
     pattern_result.clip_frame_count = animation.frame_count;
     if (pattern_operation.selector_pack) {
         auto variants_applied = apply_pattern_selector_variants(
@@ -1235,7 +1175,7 @@ Result<PreparedArtifact> execute_building_model(const BuildingModelOperation& bu
             building_context.value().area.building_texture_pack_id);
     std::map<std::string, std::vector<std::byte>> geometry_banks;
     std::map<std::string, std::string> texture_banks;
-    // The area texture pack is read, hashed and decoded once for the
+    // The area texture pack is read and decoded once for the
     // whole area instead of once per building.
     std::optional<model::BuildingTexturePack> shared_pack;
     const bool embedded_only = archives.explicit_model && !archives.explicit_texture_pack;
@@ -1252,7 +1192,6 @@ Result<PreparedArtifact> execute_building_model(const BuildingModelOperation& bu
         if (!decoded)
             return Result<PreparedArtifact>::failure(decoded.error());
         model::BuildingTexturePack pack;
-        pack.sha1 = codec::sha1_hex(member.value()->bytes());
         pack.buffer = member.value();
         pack.pack = std::move(decoded).value();
         shared_pack = std::move(pack);
@@ -1279,8 +1218,6 @@ Result<PreparedArtifact> execute_building_model(const BuildingModelOperation& bu
                 return Result<PreparedArtifact>::failure(
                     invalid("building model texture bank path collision"));
         }
-        if (building_result.texture_pack_sha1.empty())
-            building_result.texture_pack_sha1 = compiled.value().source_hashes.back().sha1;
         BuildingSelectionResult selection_result;
         selection_result.model_member_id = selection.model_member_id;
         selection_result.identity_key = compiled.value().identity_key;
@@ -1288,12 +1225,7 @@ Result<PreparedArtifact> execute_building_model(const BuildingModelOperation& bu
         for (const model::BuildingClipFrameCount& clip : compiled.value().clip_frame_counts)
             selection_result.clip_frame_counts.push_back(
                 BuildingClipFrameCountResult{clip.name, clip.frame_count});
-        selection_result.model_sha1 = compiled.value().model_sha1;
-        selection_result.anim_list_sha1 = compiled.value().anim_list_sha1;
         selection_result.placement_indices = compiled.value().placement_indices;
-        for (const auto& hash : compiled.value().source_hashes)
-            selection_result.source_hashes.push_back(
-                BuildingSourceHashResult{hash.member_id, hash.sha1});
         building_result.selections.push_back(std::move(selection_result));
     }
     std::vector<PreparedOutput> outputs;

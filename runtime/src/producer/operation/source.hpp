@@ -196,10 +196,6 @@ struct SplParticlesResult final {
     LiteralValue emitters;
     LiteralValue textures;
     std::vector<std::string> texture_paths;
-    // SHA-1 of each staged texture file, parallel to texture_paths; the
-    // consumer is a Lua finalizer reproducing a marker hash over the
-    // staged bytes it cannot read itself.
-    std::vector<std::string> texture_sha1s;
     friend bool operator==(const SplParticlesResult&, const SplParticlesResult&) = default;
 };
 
@@ -224,9 +220,8 @@ struct OverlayWordsResult final {
 };
 
 // hgss.pokemon_care result projection: the assembled catalog value itself.
-// The sole consumer is the Lua family finalizer, which needs the catalog
-// table to reproduce the family marker dependency hash exactly; the
-// published catalog file bytes are unchanged.
+// The sole consumer is the Lua family finalizer, which emits it as the
+// catalog file.
 struct ScriptUnsupported final {
     std::uint32_t opcode;
     std::string original_name;
@@ -290,10 +285,7 @@ struct ScriptSummaryResult final {
 };
 struct SourceFactResult final {
     std::string role;
-    std::string sha1;
     std::uint32_t size = 0;
-    // ROM file identity, present only for whole-file sources.
-    std::optional<std::uint32_t> file_id;
     // NARC member count, present only for whole-archive sources whose
     // stored bytes parse as a NARC container.
     std::optional<std::uint32_t> member_count = std::nullopt;
@@ -305,8 +297,5 @@ struct SourceFactsResult final {
     std::vector<SourceFactResult> facts;
     friend bool operator==(const SourceFactsResult&, const SourceFactsResult&) = default;
 };
-
-// One resource record resolved from a resdat list/header selection,
-// carrying the stored member hash the recipe provenance records.
 
 } // namespace portemon::runtime::producer

@@ -75,9 +75,6 @@ struct MessageEntriesOperation final {
     std::vector<FieldMessageControlName> control_names;
 };
 
-// Selected raw source facts for provenance: each selection names one ROM
-// file or NARC member (or literal bytes) whose stored bytes are hashed
-// natively; the result carries only role, SHA-1 and size per selection.
 struct FieldFontGlyph final {
     std::uint16_t code;
     std::string text;
@@ -86,13 +83,10 @@ struct FieldFontGlyph final {
 // One native field-font leaf: decode one selected font's glyph member
 // and render its three images. Which fonts exist, their glyph members,
 // focus palette slots and atlas packing are Lua recipe selections; the
-// definition/provenance/marker assembly over the projected result is
-// Lua finalizer policy (see FieldFontResult).
+// definition assembly over the projected result is Lua finalizer policy
+// (see FieldFontResult).
 struct FieldFontOperation final {
     std::string archive_path;
-    std::string archive_symbol;
-    std::string archive_alias;
-    std::uint32_t archive_narc_id;
     std::uint32_t font_id;
     std::uint32_t member_id;
     std::uint32_t focus_indicator_member_id;
@@ -135,22 +129,12 @@ struct FieldFontPaletteResult final {
 };
 
 // Detached facts one field-font leaf computed that the Lua finalizer
-// needs to assemble the font definition and provenance record: glyph
-// definitions, single-character charmap, decoded palette, atlas
-// geometry and the source member/archive hashes. The three rendered
+// needs to assemble the font definition: glyph definitions,
+// single-character charmap, decoded palette and atlas geometry. The three rendered
 // images are the leaf's committed files at the recorded paths.
 struct FieldFontResult final {
     std::uint32_t font_id = 0;
     std::uint32_t member_id = 0;
-    std::string sha1;
-    std::string focus_indicator_member_sha1;
-    std::string palette_member_sha1;
-    std::string archive_sha1;
-    std::uint32_t archive_file_id = 0;
-    std::string archive_symbol;
-    std::string archive_alias;
-    std::uint32_t archive_narc_id = 0;
-    std::string archive_path;
     std::uint32_t line_height = 0;
     std::uint32_t glyph_count = 0;
     std::uint32_t fallback_code = 0;

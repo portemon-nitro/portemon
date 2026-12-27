@@ -100,11 +100,6 @@ function Startup.buildNewGameInitFinalize(results, versionId)
   }
 end
 
-local function archiveInfo(alias, versionId)
-  local resolved = HgssArchives.resolve(alias, versionId)
-  return { symbol = resolved.symbol, alias = resolved.alias, narcId = resolved.narcId }
-end
-
 local function archivePath(alias, versionId)
   return HgssArchives.resolve(alias, versionId).path
 end
@@ -209,8 +204,6 @@ local function loaderLeaf(version)
       facingShiftsLarge = facingShifts(Manifest.facingShiftUnits.large),
       facingShiftsStandard = facingShifts(Manifest.facingShiftUnits.standard),
       subjects = loaderSubjects(),
-      modelsInfo = archiveInfo(Manifest.archive.alias, version.id),
-      staticsInfo = archiveInfo(Manifest.staticModels.archive.alias, version.id),
     },
     outputs = {
       atlases = {

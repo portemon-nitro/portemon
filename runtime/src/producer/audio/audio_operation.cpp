@@ -83,19 +83,19 @@ Result<OperationSelector> validate_audio_bank_selector(const InputValue& selecto
 Result<std::monostate> validate_audio_catalog_result(const AudioCatalogOperation&,
                                                      const OperationResult& result) {
     const auto* catalog = std::get_if<AudioCatalogResult>(&result);
-    if (catalog == nullptr || catalog->marker.empty())
-        return Result<std::monostate>::failure(invalid("audio-catalog marker result is required"));
+    if (catalog == nullptr)
+        return Result<std::monostate>::failure(invalid("audio-catalog result is required"));
     return Result<std::monostate>::success();
 }
 
 Result<std::monostate> validate_audio_summary_result(const AudioSummaryOperation&,
                                                      const OperationResult& result) {
     const auto* summary = std::get_if<AudioSummaryResult>(&result);
-    if (summary == nullptr || summary->marker.empty() ||
+    if (summary == nullptr ||
         !std::is_sorted(summary->covered_bank_ids.begin(), summary->covered_bank_ids.end()) ||
         std::adjacent_find(summary->covered_bank_ids.begin(), summary->covered_bank_ids.end()) !=
             summary->covered_bank_ids.end())
-        return Result<std::monostate>::failure(invalid("audio-summary marker result is invalid"));
+        return Result<std::monostate>::failure(invalid("audio-summary result is invalid"));
     return Result<std::monostate>::success();
 }
 
@@ -432,22 +432,7 @@ Result<PreparedArtifact> execute_audio_catalog(const AudioCatalogOperation& cata
     auto index = audio_catalog_index(archive.value()->bytes(), *inventory, context.version_id);
     if (!index)
         return Result<PreparedArtifact>::failure(index.error());
-    auto sound_file_id = rom::file_id_for_path(context.source_owner, catalog_operation.sound_path);
-    if (!sound_file_id)
-        return Result<PreparedArtifact>::failure(sound_file_id.error());
-    const std::string archive_sha1 = codec::sha1_hex(archive.value()->bytes());
-    auto marker_payload = literal_record(
-        {{"cacheFormat", literal_string("g4-audio-cache-v1")},
-         {"versionRomSha1", literal_string(context.source_owner->sha1())},
-         {"soundArchive", literal_record({{"fileId", literal_number(sound_file_id.value())},
-                                          {"sha1", literal_string(archive_sha1)}})},
-         {"index", index.value()}});
-    auto marker_bytes = codec::encode_lua_data(marker_payload);
-    if (!marker_bytes)
-        return Result<PreparedArtifact>::failure(marker_bytes.error());
-    const std::string marker = "g4-audio-cache-v1:" + context.source_owner->sha1() + ":" +
-                               codec::sha1_hex(std::as_bytes(std::span(marker_bytes.value())));
-    OperationResult catalog_result{AudioCatalogResult{marker}};
+    OperationResult catalog_result{AudioCatalogResult{}};
     auto encoded = codec::encode_lua_data(index.value());
     if (!encoded)
         return Result<PreparedArtifact>::failure(encoded.error());
@@ -521,7 +506,7 @@ collect_audio_summary_dependencies(const OperationExecutionContext& context) {
         }
     }
     if (source_plan_count != 1U || catalog_count != 1U || collected.inventory == nullptr ||
-        collected.catalog == nullptr || collected.catalog->marker.empty())
+        collected.catalog == nullptr)
         return fail("audio-summary requires SourcePlan and catalog results");
     return Result<AudioSummaryDependencies>::success(std::move(collected));
 }
@@ -576,7 +561,6 @@ Result<PreparedArtifact> execute_audio_summary(const AudioSummaryOperation&,
     if (!collected)
         return Result<PreparedArtifact>::failure(collected.error());
     const SourceInventory* inventory = collected.value().inventory;
-    const AudioCatalogResult* catalog = collected.value().catalog;
     if (collected.value().banks.size() != inventory->audio_bank_ids.size())
         return Result<PreparedArtifact>::failure(
             invalid("audio-summary bank coverage is incomplete"));
@@ -594,20 +578,7 @@ Result<PreparedArtifact> execute_audio_summary(const AudioSummaryOperation&,
             context.depends.end())
             return Result<PreparedArtifact>::failure(
                 invalid("audio-summary dependency roster is incomplete"));
-    auto payload = literal_record({{"cacheFormat", literal_string("g4-audio-cache-v1")},
-                                   {"coveredBankIds", literal_array([&] {
-                                        std::vector<LiteralValue> ids;
-                                        ids.reserve(inventory->audio_bank_ids.size());
-                                        for (const std::uint32_t id : inventory->audio_bank_ids)
-                                            ids.push_back(literal_number(id));
-                                        return ids;
-                                    }())},
-                                   {"catalogMarker", literal_string(catalog->marker)}});
-    auto encoded_marker = codec::encode_lua_data(payload);
-    if (!encoded_marker)
-        return Result<PreparedArtifact>::failure(encoded_marker.error());
-    AudioSummaryResult result{codec::sha1_hex(std::as_bytes(std::span(encoded_marker.value()))),
-                              inventory->audio_bank_ids};
+    AudioSummaryResult result{inventory->audio_bank_ids};
     OperationResult summary_result{std::move(result)};
     auto paths_valid = validate_operation_result_paths(summary_result, output_paths);
     if (!paths_valid)

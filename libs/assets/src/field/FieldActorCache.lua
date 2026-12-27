@@ -106,7 +106,6 @@ local Validate = require("libs.assets.src.Validate")
 local Contract = require("libs.assets.src.DerivedAssetContract")
 local PolygonState = require("libs.assets.src.model.PolygonState")
 
-FieldActorCache.FORMAT = Contract.fieldActors.cacheFormat
 FieldActorCache.SCHEMA = Contract.fieldActors.schema
 FieldActorCache.INDEX_SCHEMA = Contract.fieldActors.indexSchema
 

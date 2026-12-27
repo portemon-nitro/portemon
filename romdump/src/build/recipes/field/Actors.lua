@@ -7,16 +7,10 @@ local Cache = require("libs.assets.src.field.FieldActorCache")
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local Manifest = require("romdump.src.config.FieldActors")
 local MonSources = require("romdump.src.config.MonSources")
-local MapCatalog = require("romdump.src.config.MapSources").catalog
 local PlayerAvatar = require("romdump.src.catalog.hgss.player_avatar")
 local ApricornSources = require("romdump.src.config.ApricornSources")
 
 local LEAF_NAME = "actors.visuals"
-
-local function archiveInfo(alias, versionId)
-  local resolved = HgssArchives.resolve(alias, versionId)
-  return { symbol = resolved.symbol, alias = resolved.alias, narcId = resolved.narcId }
-end
 
 local function archivePath(alias, versionId)
   return HgssArchives.resolve(alias, versionId).path
@@ -172,14 +166,9 @@ local function families(version, ctx)
       zoneEvents = { kind = "rom_file", path = archivePath("zone_events", version.id) },
     },
     parameters = {
-      cacheFormat = Cache.FORMAT,
-      mapCatalogVersion = MapCatalog.VERSION,
       visualSchema = Cache.SCHEMA,
       indexSchema = Cache.INDEX_SCHEMA,
-      provenanceSchema = "g4-field-actor-provenance-v1",
-      provenanceRepo = Manifest.provenance.repo,
       romVersionId = version.id,
-      manifestSchema = Manifest.schema,
       graphicsAddress = tables.graphics.address,
       expectedRecordCount = tables.graphics.expectedRecordCount,
       expectedTerminatorOffset = tables.graphics.expectedTerminatorOffset,
@@ -225,9 +214,6 @@ local function families(version, ctx)
       apricornDepletedTreeSpriteId = ApricornSources.depletedTreeSpriteId,
       apricornTreePairs = apricornPairs(ApricornSources.treeSpriteIdByKey),
       apricornFruitPairs = apricornPairs(ApricornSources.fruitSpriteIdByKey),
-      modelsInfo = archiveInfo(Manifest.archive.alias, version.id),
-      staticsInfo = archiveInfo(Manifest.staticModels.archive.alias, version.id),
-      followerParamsInfo = archiveInfo("follower_params", version.id),
     },
     outputs = {
       visuals = {

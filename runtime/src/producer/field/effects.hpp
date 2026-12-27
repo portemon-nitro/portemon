@@ -18,16 +18,6 @@ struct PatternAnimationKey final {
     std::uint8_t palette_index;
 };
 
-struct SourceMemberHash final {
-    std::uint32_t member_id{};
-    std::string sha1;
-    std::string archive;
-
-    SourceMemberHash() = default;
-    SourceMemberHash(std::uint32_t member, std::string digest, std::string archive_alias = {})
-        : member_id(member), sha1(std::move(digest)), archive(std::move(archive_alias)) {}
-};
-
 [[nodiscard]] Result<std::vector<PatternAnimationKey>>
 decode_pattern_animation(std::span<const std::byte> bytes);
 

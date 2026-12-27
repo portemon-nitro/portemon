@@ -77,11 +77,7 @@ struct BuiltBuildingModelCore final {
     std::string identity_key;
     std::map<std::string, std::vector<std::byte>> geometry_banks;
     std::map<std::string, std::string> texture_banks;
-    // Ordered [model, anim list, build_anim clips..., texture pack].
-    std::vector<field_effects::SourceMemberHash> source_hashes;
     std::vector<BuildingClipFrameCount> clip_frame_counts;
-    std::string model_sha1;
-    std::string anim_list_sha1;
     std::optional<StaticModelProjection> static_projection;
     std::vector<std::int64_t> placement_indices;
 };
@@ -96,7 +92,6 @@ struct BuiltBuildingModelCore final {
 struct BuildingTexturePack final {
     storage::ImmutableBuffer buffer;
     nitro::g3d::TexturePack pack;
-    std::string sha1;
 };
 
 // Compiles one build model (static when its anim list carries no

@@ -95,7 +95,6 @@ struct Track final {
 struct CompileResult final {
     std::vector<Track> tracks;
     std::vector<std::uint32_t> programs_used;
-    std::vector<std::pair<std::uint32_t, std::string>> program_sha1s;
     std::vector<ProgramSamples> header_programs;
     friend bool operator==(const CompileResult&, const CompileResult&) = default;
 };

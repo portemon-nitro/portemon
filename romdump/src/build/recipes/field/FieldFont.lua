@@ -119,11 +119,6 @@ local function families(_, ctx)
       operation = "hgss.field_font",
       sources = { font = { kind = "rom_file", path = fontArchiveInfo.path } },
       parameters = {
-        archive = {
-          symbol = fontArchiveInfo.symbol,
-          alias = fontArchiveInfo.alias,
-          narcId = fontArchiveInfo.narcId,
-        },
         fontId = fontId,
         glyphMemberId = assert(FieldMessages.fontGlyphMembers[fontId], "field font glyph member is not configured"),
         focusIndicatorMemberId = FieldMessages.fontFocusIndicatorMember,

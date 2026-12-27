@@ -756,7 +756,6 @@ void g2d_extension_round_trip_tests_b() {
         producer::G3dModelResult model_result;
         model_result.descriptor =
             producer::LiteralValue{producer::LiteralValue::TableOwner(descriptor_table)};
-        model_result.model_sha1 = std::string(40, 'a');
         model_result.model_name = "fixture-model";
         model_result.geometry_paths = {"assets/generated/model-bank/ab.g4gx"};
         model_result.texture_paths = {"assets/generated/texture-bank/cd.g4tx"};
@@ -824,14 +823,10 @@ void extended_variant_round_trip(const producer::JobRef& job, const std::vector<
 }
 
 void extended_variant_round_trip_tests_a() {
-    const std::string sha1_a(40, 'a');
-    const std::string sha1_b(40, 'b');
-    extended_variant_round_trip(
-        producer::JobRef{"fixture.audio-catalog", ""}, {},
-        producer::OperationResult{producer::AudioCatalogResult{"fixture-audio-catalog"}});
-    extended_variant_round_trip(
-        producer::JobRef{"fixture.audio-summary", ""}, {},
-        producer::OperationResult{producer::AudioSummaryResult{"fixture-audio-summary", {1U, 2U}}});
+    extended_variant_round_trip(producer::JobRef{"fixture.audio-catalog", ""}, {},
+                                producer::OperationResult{producer::AudioCatalogResult{}});
+    extended_variant_round_trip(producer::JobRef{"fixture.audio-summary", ""}, {},
+                                producer::OperationResult{producer::AudioSummaryResult{{1U, 2U}}});
     {
         producer::BattleEffectResult result;
         result.effect_key = "fixture-effect";
@@ -850,13 +845,9 @@ void extended_variant_round_trip_tests_a() {
     }
     {
         producer::BuildingModelResult result;
-        result.texture_pack_sha1 = sha1_a;
         producer::BuildingSelectionResult selection;
         selection.model_member_id = 1U;
         selection.identity_key = "fixture-building";
-        selection.model_sha1 = sha1_b;
-        selection.anim_list_sha1 = sha1_b;
-        selection.source_hashes = {{0U, sha1_a}, {1U, sha1_a}, {2U, sha1_a}};
         result.selections = {std::move(selection)};
         result.geometry_paths = {"assets/generated/building/model.g4gx"};
         extended_variant_round_trip(producer::JobRef{"fixture.building-model", ""},
@@ -866,23 +857,8 @@ void extended_variant_round_trip_tests_a() {
     extended_variant_round_trip(
         producer::JobRef{"fixture.actor-loader-visuals", ""}, {},
         producer::OperationResult{producer::FieldActorLoaderVisualsResult{}});
-    {
-        producer::FieldActorVisualsResult result;
-        producer::FieldActorArchiveFact archive;
-        archive.symbol = "fixture-symbol";
-        archive.alias = "fixture-alias";
-        archive.narc_id = 81U;
-        archive.file_id = 210U;
-        archive.path = "a/0/8/1";
-        archive.sha1 = sha1_a;
-        result.archive = archive;
-        result.static_archive = archive;
-        result.follower_params = archive;
-        result.overlay_span_sha1 = sha1_a;
-        result.effect_flags_sha1 = sha1_a;
-        extended_variant_round_trip(producer::JobRef{"fixture.actor-visuals", ""}, {},
-                                    producer::OperationResult{std::move(result)});
-    }
+    extended_variant_round_trip(producer::JobRef{"fixture.actor-visuals", ""}, {},
+                                producer::OperationResult{producer::FieldActorVisualsResult{}});
     {
         producer::FieldCellResult result;
         result.schema = "g4-field-cell-v5";
@@ -907,13 +883,6 @@ void extended_variant_round_trip_tests_a() {
     }
     {
         producer::FieldFontResult result;
-        result.sha1 = sha1_a;
-        result.focus_indicator_member_sha1 = sha1_a;
-        result.palette_member_sha1 = sha1_a;
-        result.archive_sha1 = sha1_a;
-        result.archive_symbol = "fixture-symbol";
-        result.archive_alias = "fixture-alias";
-        result.archive_path = "fixture/path.narc";
         result.glyph_count = 1U;
         result.atlas_width = 1U;
         result.atlas_height = 1U;
@@ -1034,7 +1003,6 @@ void extended_variant_round_trip_tests_b() {
 }
 
 void extended_variant_round_trip_tests_c() {
-    const std::string sha1_a(40, 'a');
     {
         producer::MonFootprintAtlasResult result;
         result.path = "assets/generated/mon/footprints.g4im";
@@ -1087,7 +1055,6 @@ void extended_variant_round_trip_tests_c() {
     {
         producer::PatternModelResult result;
         result.geometry_paths = {"assets/generated/pattern/model.g4gx"};
-        result.model_sha1 = sha1_a;
         result.clip_frame_count = 1U;
         extended_variant_round_trip(producer::JobRef{"fixture.pattern-model", ""},
                                     {"assets/generated/pattern/model.g4gx"},
@@ -1097,7 +1064,6 @@ void extended_variant_round_trip_tests_c() {
                                 producer::OperationResult{producer::PhonebookResult{}});
     {
         producer::PictureTracksResult result;
-        result.metadata_sha1 = sha1_a;
         producer::PictureTrackResultEntry track;
         track.key = "fixture";
         track.terminal = true;
@@ -1128,7 +1094,6 @@ void extended_variant_round_trip_tests_c() {
 }
 
 void extended_variant_round_trip_tests_d() {
-    const std::string sha1_a(40, 'a');
     extended_variant_round_trip(producer::JobRef{"fixture.pokemon-care", ""}, {},
                                 producer::OperationResult{producer::PokemonCareCatalogResult{}});
     {
@@ -1184,7 +1149,6 @@ void extended_variant_round_trip_tests_d() {
         producer::SourceFactsResult result;
         producer::SourceFactResult fact;
         fact.role = "fixture-role";
-        fact.sha1 = sha1_a;
         result.facts = {fact};
         extended_variant_round_trip(producer::JobRef{"fixture.source-facts", ""}, {},
                                     producer::OperationResult{std::move(result)});
@@ -1192,7 +1156,6 @@ void extended_variant_round_trip_tests_d() {
     {
         producer::SplParticlesResult result;
         result.texture_paths = {"assets/generated/spl/texture.g4tx"};
-        result.texture_sha1s = {sha1_a};
         extended_variant_round_trip(producer::JobRef{"fixture.spl-particles", ""},
                                     {"assets/generated/spl/texture.g4tx"},
                                     producer::OperationResult{std::move(result)});
@@ -1492,11 +1455,11 @@ void snapshot_audio_summary_tests(const storage::SnapshotCut& identity_cut) {
             storage::ArtifactFact{source_plan_job, {}, {}, producer::OperationResult{inventory}});
         audio_cut.entries.push_back(
             storage::StoreEntry{"data/generated/audio/index.lua", stored("index")});
-        audio_cut.facts.push_back(storage::ArtifactFact{
-            catalog_job,
-            {source_plan_job},
-            {"data/generated/audio/index.lua"},
-            producer::OperationResult{producer::AudioCatalogResult{"catalog-marker"}}});
+        audio_cut.facts.push_back(
+            storage::ArtifactFact{catalog_job,
+                                  {source_plan_job},
+                                  {"data/generated/audio/index.lua"},
+                                  producer::OperationResult{producer::AudioCatalogResult{}}});
         std::vector<producer::JobRef> summary_dependencies{source_plan_job, catalog_job};
         if (!bank_ids.empty()) {
             const producer::JobRef bank_job{"audio-bank",
@@ -1516,7 +1479,7 @@ void snapshot_audio_summary_tests(const storage::SnapshotCut& identity_cut) {
         std::sort(catalog_record->depends.begin(), catalog_record->depends.end());
         for (auto& fact : audio_cut.facts)
             std::sort(fact.depends.begin(), fact.depends.end());
-        const producer::AudioSummaryResult expected{"summary-marker", std::move(bank_ids)};
+        const producer::AudioSummaryResult expected{std::move(bank_ids)};
         audio_cut.facts.push_back(storage::ArtifactFact{
             summary_job, std::move(summary_dependencies), {}, producer::OperationResult{expected}});
         auto archive = archive_from(std::move(audio_cut));
@@ -1534,7 +1497,8 @@ void snapshot_audio_summary_tests(const storage::SnapshotCut& identity_cut) {
                                                    decoded_projection.value().get())
                                              : nullptr;
                 PORTEMON_CHECK(projection != nullptr);
-                PORTEMON_CHECK(projection != nullptr && projection->marker == "catalog-marker");
+                PORTEMON_CHECK(projection != nullptr &&
+                               *projection == producer::AudioCatalogResult{});
             }
             const auto summary_fact = restored.value().store.lookup_owner(summary_job);
             PORTEMON_CHECK(summary_fact != nullptr);

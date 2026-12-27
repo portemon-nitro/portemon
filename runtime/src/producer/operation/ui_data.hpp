@@ -386,18 +386,9 @@ struct PictureProgramSamplesResult final {
                            const PictureProgramSamplesResult&) = default;
 };
 
-struct PictureProgramHashResult final {
-    std::uint32_t program_id = 0;
-    std::string sha1;
-    friend bool operator==(const PictureProgramHashResult&,
-                           const PictureProgramHashResult&) = default;
-};
-
 struct PictureTracksResult final {
     std::vector<PictureTrackResultEntry> tracks;
     std::vector<std::uint32_t> programs_used;
-    std::string metadata_sha1;
-    std::vector<PictureProgramHashResult> program_sha1s;
     std::vector<PictureProgramSamplesResult> header_programs;
     friend bool operator==(const PictureTracksResult&, const PictureTracksResult&) = default;
 };
@@ -458,7 +449,6 @@ struct FollowerModelTextureFrameResult final {
     std::int32_t origin_y = 0;
     std::uint32_t duration = 0;
     bool empty_cell = false;
-    std::string bytes_sha1;
     friend bool operator==(const FollowerModelTextureFrameResult&,
                            const FollowerModelTextureFrameResult&) = default;
 };

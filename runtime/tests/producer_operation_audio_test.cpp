@@ -139,10 +139,10 @@ void audio_summary_requires_catalog_and_complete_bank_closures() {
     PORTEMON_CHECK(catalog_body && bank_body && sequence_body);
     if (!catalog_body || !bank_body || !sequence_body)
         return;
-    artifacts.push_back({catalog_job,
-                         std::make_shared<const producer::OperationResult>(
-                             producer::AudioCatalogResult{"g4-audio-cache-v1:rom:catalog"}),
-                         {{"data/generated/audio/index.lua", std::move(catalog_body).value()}}});
+    artifacts.push_back(
+        {catalog_job,
+         std::make_shared<const producer::OperationResult>(producer::AudioCatalogResult{}),
+         {{"data/generated/audio/index.lua", std::move(catalog_body).value()}}});
     artifacts.push_back(
         {bank_job,
          std::make_shared<const producer::OperationResult>(std::monostate{}),
@@ -196,27 +196,13 @@ void audio_summary_requires_catalog_and_complete_bank_closures() {
     if (summary == nullptr)
         return;
     PORTEMON_CHECK(summary->covered_bank_ids == std::vector<std::uint32_t>{17});
-    auto expected_payload =
-        literal_table({{producer::LiteralKey{std::string("cacheFormat")},
-                        producer::LiteralValue{std::string("g4-audio-cache-v1")}},
-                       {producer::LiteralKey{std::string("coveredBankIds")},
-                        literal_array({producer::LiteralValue{17.0}})},
-                       {producer::LiteralKey{std::string("catalogMarker")},
-                        producer::LiteralValue{std::string("g4-audio-cache-v1:rom:catalog")}}});
-    auto expected_bytes = codec::encode_lua_data(expected_payload);
-    PORTEMON_CHECK(expected_bytes);
-    if (expected_bytes)
-        PORTEMON_CHECK(summary->marker ==
-                       codec::sha1_hex(std::as_bytes(std::span(expected_bytes.value().data(),
-                                                               expected_bytes.value().size()))));
 
     std::vector<producer::DependencyArtifact> empty_artifacts{
         {source_plan,
          std::make_shared<const producer::OperationResult>(producer::SourceInventory{}),
          {}},
         {catalog_job,
-         std::make_shared<const producer::OperationResult>(
-             producer::AudioCatalogResult{"g4-audio-cache-v1:rom:catalog"}),
+         std::make_shared<const producer::OperationResult>(producer::AudioCatalogResult{}),
          {{"data/generated/audio/index.lua",
            storage::StoredBlob::pack(bytes("catalog-index")).value()}}},
     };

@@ -132,11 +132,9 @@ Result<std::monostate> decode_actor_graphics_records(const Locator& locator,
         GraphicsRecord record;
         record.sprite_id = sprite_id;
         record.map_model_id = u16(overlay, offset + 2U);
-        record.packed = packed;
         record.effect_flags_index = packed % 32U;
         record.actor_family = (packed / 32U) % 32U;
         record.visual_descriptor = packed / 1024U;
-        record.offset = static_cast<std::uint32_t>(offset - graphics_base.value());
         tables.by_sprite_id.emplace(sprite_id, tables.records.size());
         tables.records.push_back(record);
         offset += k_record_size;
@@ -153,8 +151,6 @@ Result<std::monostate> decode_actor_graphics_records(const Locator& locator,
         terminator_offset != operation.expected_terminator_offset)
         return Result<std::monostate>::failure(
             invalid("field-actor graphics terminator sits at an unexpected offset"));
-    tables.table_offset = static_cast<std::uint32_t>(graphics_base.value());
-    tables.span_bytes = static_cast<std::uint32_t>(terminator_offset + k_record_size);
     return Result<std::monostate>::success();
 }
 
@@ -174,7 +170,6 @@ Result<std::monostate> decode_actor_descriptors(const Locator& locator,
                 invalid("field-actor descriptor exceeds the overlay"));
         Descriptor descriptor;
         descriptor.index = index;
-        descriptor.reserved = {byte_at(overlay, base), byte_at(overlay, base + 1U)};
         descriptor.model_key = byte_at(overlay, base + 2U);
         descriptor.timeline_key = byte_at(overlay, base + 3U);
         descriptor.ranges_address = u32(overlay, base + 4U);
@@ -260,8 +255,6 @@ Result<std::monostate> decode_actor_effect_flags(const Locator& locator,
     if (flags_base.value() + flags_span > overlay.size())
         return Result<std::monostate>::failure(
             invalid("field-actor effect-flags table exceeds the overlay"));
-    tables.effect_flags_offset = static_cast<std::uint32_t>(flags_base.value());
-    tables.effect_flags_span_bytes = static_cast<std::uint32_t>(flags_span);
     for (GraphicsRecord& record : tables.records) {
         if (record.effect_flags_index >= operation.effect_flags_count)
             return Result<std::monostate>::failure(
@@ -1947,77 +1940,6 @@ LiteralValue visual_literal(const FieldActorVisualsOperation& operation, const V
     });
 }
 
-LiteralValue archive_fact_literal(const FieldActorArchiveFact& fact) {
-    return literal_record({
-        {"symbol", literal_string(fact.symbol)},
-        {"alias", literal_string(fact.alias)},
-        {"narcId", literal_number(fact.narc_id)},
-        {"fileId", literal_number(fact.file_id)},
-        {"path", literal_string(fact.path)},
-        {"sha1", literal_string(fact.sha1)},
-    });
-}
-
-LiteralValue dependencies_literal(
-    const FieldActorVisualsOperation& operation, const std::string& rom_sha1,
-    const std::string& overlay_cpu, std::uint32_t overlay_id, std::uint32_t ram_address,
-    const GraphicsTables& graphics, const std::string& overlay_span_sha1,
-    const std::string& effect_flags_sha1, const FieldActorArchiveFact& archive,
-    const FieldActorArchiveFact& static_archive, bool merged,
-    const std::vector<std::uint32_t>& actor_sprite_ids,
-    const std::vector<std::uint32_t>& param_indexes, const FieldActorArchiveFact& follower_params) {
-    auto fragment = [&]() {
-        return std::vector<std::pair<std::string, LiteralValue>>{
-            {"cacheFormat", literal_string(operation.cache_format)},
-            {"schema", literal_string(operation.visual_schema)},
-            {"manifestSchema", literal_number(operation.manifest_schema)},
-            {"versionRomSha1", literal_string(rom_sha1)},
-            {"overlay", literal_record({{"cpu", literal_string(overlay_cpu)},
-                                        {"overlayId", literal_number(overlay_id)},
-                                        {"ramAddress", literal_number(ram_address)},
-                                        {"tableOffset", literal_number(graphics.table_offset)},
-                                        {"spanBytes", literal_number(graphics.span_bytes)},
-                                        {"spanSha1", literal_string(overlay_span_sha1)},
-                                        {"effectFlagsSha1", literal_string(effect_flags_sha1)}})},
-            {"reflectionMembers",
-             literal_record(
-                 {{"memberId", literal_number(operation.reflection_member_id)},
-                  {"largeMemberId", literal_number(operation.large_reflection_member_id)}})},
-            {"archive", archive_fact_literal(archive)},
-            {"staticArchive", archive_fact_literal(static_archive)},
-        };
-    };
-    if (!merged)
-        return literal_record(fragment());
-    std::vector<LiteralValue> sprite_ids;
-    sprite_ids.reserve(actor_sprite_ids.size() + param_indexes.size());
-    for (const std::uint32_t sprite_id : actor_sprite_ids)
-        sprite_ids.push_back(literal_number(sprite_id));
-    // The retired compiler aliased the index sprite list into the
-    // dependencies fragment, so the merged marker covers the follower
-    // visual ids appended after the actor ids.
-    for (const std::uint32_t param_index : param_indexes)
-        sprite_ids.push_back(literal_number(operation.follower_visual_base + param_index));
-    std::vector<LiteralValue> params;
-    params.reserve(param_indexes.size());
-    for (const std::uint32_t param_index : param_indexes)
-        params.push_back(literal_number(param_index));
-    auto fields = fragment();
-    fields.emplace_back("mapCatalogVersion", literal_string(operation.map_catalog_version));
-    fields.emplace_back("spriteIds", literal_array(std::move(sprite_ids)));
-    fields.emplace_back("follower",
-                        literal_record({
-                            {"cacheFormat", literal_string(operation.cache_format)},
-                            {"schema", literal_string(operation.visual_schema)},
-                            {"followerRangeBase", literal_number(operation.follower_visual_base)},
-                            {"spriteBase", literal_number(operation.follower_sprite_base)},
-                            {"paramIndexes", literal_array(std::move(params))},
-                            {"actorInputs", literal_record(fragment())},
-                            {"followerParams", archive_fact_literal(follower_params)},
-                        }));
-    return literal_record(std::move(fields));
-}
-
 } // namespace
 } // namespace portemon::runtime::producer::actors
 
@@ -2045,13 +1967,6 @@ bool input_double(const InputValue* value, double& output) {
     return true;
 }
 
-bool read_archive_info(const InputValue* value, FieldActorArchiveInfo& info) {
-    return value != nullptr && exact_fields(*value, {"symbol", "alias", "narcId"}) &&
-           input_string(field(value->as_table(), "symbol"), info.symbol) && !info.symbol.empty() &&
-           input_string(field(value->as_table(), "alias"), info.alias) && !info.alias.empty() &&
-           input_u32(field(value->as_table(), "narcId"), info.narc_id);
-}
-
 bool read_id_output(const InputValue& outputs, std::string_view role, std::string_view directory,
                     std::string_view suffix, IdOutput& output) {
     const InputValue* binding = field(outputs.as_table(), role);
@@ -2076,14 +1991,6 @@ bool strictly_ascending(const std::vector<std::uint32_t>& values) {
         if (values[index - 1U] >= values[index])
             return false;
     return true;
-}
-
-bool is_hex_sha1(const std::string& digest) {
-    return digest.size() == 40U &&
-           std::all_of(digest.begin(), digest.end(), [](unsigned char character) {
-               return (character >= '0' && character <= '9') ||
-                      (character >= 'a' && character <= 'f');
-           });
 }
 
 } // namespace
@@ -2139,15 +2046,10 @@ static Result<std::monostate> decode_actor_visuals_layout(const InputValue& para
         return input_double(field(table, name), output);
     };
     bool layout_ok =
-        read_string("cacheFormat", operation.cache_format) &&
-        read_string("mapCatalogVersion", operation.map_catalog_version) &&
         read_string("visualSchema", operation.visual_schema) &&
         read_string("indexSchema", operation.index_schema) &&
-        read_string("provenanceSchema", operation.provenance_schema) &&
-        read_string("provenanceRepo", operation.provenance_repo) &&
         read_string("romVersionId", operation.rom_version_id) &&
         (operation.rom_version_id == "heartgold" || operation.rom_version_id == "soulsilver") &&
-        read_u32("manifestSchema", operation.manifest_schema) &&
         read_u32("graphicsAddress", operation.graphics_address) &&
         read_u32("expectedRecordCount", operation.expected_record_count) &&
         read_u32("expectedTerminatorOffset", operation.expected_terminator_offset) &&
@@ -2181,10 +2083,7 @@ static Result<std::monostate> decode_actor_visuals_layout(const InputValue& para
         read_u32("followerSpriteBase", operation.follower_sprite_base) &&
         read_u32("followerVisualBase", operation.follower_visual_base) &&
         read_u32("apricornDepletedTreeSpriteId", operation.apricorn_depleted_tree_sprite_id) &&
-        read_u32("variableBase", operation.variable_base) &&
-        read_archive_info(field(table, "modelsInfo"), operation.models_info) &&
-        read_archive_info(field(table, "staticsInfo"), operation.statics_info) &&
-        read_archive_info(field(table, "followerParamsInfo"), operation.follower_params_info);
+        read_u32("variableBase", operation.variable_base);
     if (!layout_ok)
         return Result<std::monostate>::failure(
             invalid_ctx("field-actor-visuals layout is invalid"));
@@ -2319,14 +2218,9 @@ Result<Operation> decode_field_actor_visuals(const InputValue& sources,
     if (!exact_fields(sources, {"overlay", "models", "statics", "followerParams", "zoneEvents"}) ||
         !exact_fields(parameters,
                       {
-                          "cacheFormat",
-                          "mapCatalogVersion",
                           "visualSchema",
                           "indexSchema",
-                          "provenanceSchema",
-                          "provenanceRepo",
                           "romVersionId",
-                          "manifestSchema",
                           "graphicsAddress",
                           "expectedRecordCount",
                           "expectedTerminatorOffset",
@@ -2372,9 +2266,6 @@ Result<Operation> decode_field_actor_visuals(const InputValue& sources,
                           "apricornDepletedTreeSpriteId",
                           "apricornTreePairs",
                           "apricornFruitPairs",
-                          "modelsInfo",
-                          "staticsInfo",
-                          "followerParamsInfo",
                       }) ||
         !exact_fields(outputs, {"visuals", "atlases"}))
         return Result<Operation>::failure(invalid_ctx("field-actor-visuals profile is invalid"));
@@ -2438,16 +2329,8 @@ Result<std::monostate> validate_field_actor_visuals_result(const FieldActorVisua
     bool valid = visuals != nullptr;
     if (valid) {
         const auto* index_table = std::get_if<LiteralValue::TableOwner>(&visuals->index.value);
-        const auto* provenance_table =
-            std::get_if<LiteralValue::TableOwner>(&visuals->provenance.value);
         valid = index_table != nullptr && *index_table != nullptr &&
-                !(*index_table)->entries.empty() && provenance_table != nullptr &&
-                *provenance_table != nullptr && !(*provenance_table)->entries.empty() &&
-                is_hex_sha1(visuals->overlay_span_sha1) &&
-                is_hex_sha1(visuals->effect_flags_sha1) && is_hex_sha1(visuals->archive.sha1) &&
-                is_hex_sha1(visuals->static_archive.sha1) &&
-                is_hex_sha1(visuals->follower_params.sha1) &&
-                strictly_ascending(visuals->actor_sprite_ids) &&
+                !(*index_table)->entries.empty() && strictly_ascending(visuals->actor_sprite_ids) &&
                 strictly_ascending(visuals->follower_visual_ids) &&
                 strictly_ascending(visuals->param_indexes) &&
                 visuals->param_indexes.size() == visuals->follower_visual_ids.size() &&
@@ -2495,100 +2378,8 @@ validate_field_actor_visuals_result_paths(const OperationResult& result,
 
 namespace {
 
-Result<FieldActorArchiveFact> archive_fact(const FieldActorArchiveInfo& info,
-                                           const std::string& path,
-                                           const rom::SourceOwner& source_owner,
-                                           std::span<const std::byte> bytes) {
-    auto file_id = rom::file_id_for_path(source_owner, path);
-    if (!file_id)
-        return Result<FieldActorArchiveFact>::failure(file_id.error());
-    FieldActorArchiveFact fact;
-    fact.symbol = info.symbol;
-    fact.alias = info.alias;
-    fact.narc_id = info.narc_id;
-    fact.file_id = file_id.value();
-    fact.path = path;
-    fact.sha1 = codec::sha1_hex(bytes);
-    return Result<FieldActorArchiveFact>::success(std::move(fact));
-}
-
 std::string id_path(const IdOutput& output, std::uint32_t id) {
     return output.directory + zero_padded(id + output.id_base, output.min_digits) + output.suffix;
-}
-
-LiteralValue provenance_literal(const FieldActorVisualsOperation& operation,
-                                const GraphicsTables& graphics, const LiteralValue& dependencies) {
-    std::vector<std::pair<std::uint32_t, LiteralValue>> record_entries;
-    record_entries.reserve(graphics.records.size());
-    for (const auto& [sprite_id, position] : graphics.by_sprite_id) {
-        const actors::GraphicsRecord& record = graphics.records[position];
-        record_entries.emplace_back(
-            sprite_id, literal_record({
-                           {"spriteId", literal_number(record.sprite_id)},
-                           {"mapModelId", literal_number(record.map_model_id)},
-                           {"packed", literal_number(record.packed)},
-                           {"effectFlagsIndex", literal_number(record.effect_flags_index)},
-                           {"actorFamily", literal_number(record.actor_family)},
-                           {"visualDescriptor", literal_number(record.visual_descriptor)},
-                           {"offset", literal_number(record.offset)},
-                           {"reflects", literal_boolean(record.reflects)},
-                       }));
-    }
-    std::vector<std::pair<std::uint32_t, LiteralValue>> descriptor_entries;
-    for (const actors::Descriptor& descriptor : graphics.descriptors) {
-        std::vector<LiteralValue> ranges;
-        ranges.reserve(descriptor.ranges.size());
-        for (const actors::RangeRecord& range : descriptor.ranges) {
-            ranges.push_back(literal_record({{"startFrame", literal_number(range.start_frame)},
-                                             {"endFrame", literal_number(range.end_frame)},
-                                             {"endMode", literal_number(range.end_mode)},
-                                             {"loop", literal_boolean(range.loop)}}));
-        }
-        descriptor_entries.emplace_back(
-            descriptor.index,
-            literal_record({
-                {"index", literal_number(descriptor.index)},
-                {"reserved", literal_array({literal_number(descriptor.reserved[0U]),
-                                            literal_number(descriptor.reserved[1U])})},
-                {"modelKey", literal_number(descriptor.model_key)},
-                {"timelineKey", literal_number(descriptor.timeline_key)},
-                {"rangesAddress", literal_number(descriptor.ranges_address)},
-                {"ranges", literal_array(std::move(ranges))},
-                {"modelMemberId", literal_number(descriptor.model_member_id)},
-                {"timelineMemberId", literal_number(descriptor.timeline_member_id)},
-            }));
-    }
-    const auto numeric_values = [](const std::map<std::uint32_t, std::uint32_t>& values) {
-        std::vector<std::pair<std::uint32_t, LiteralValue>> entries;
-        entries.reserve(values.size());
-        for (const auto& [key, value] : values)
-            entries.emplace_back(key, literal_number(value));
-        return literal_numeric_map(std::move(entries));
-    };
-    std::vector<std::pair<std::string, LiteralValue>> static_fields;
-    if (graphics.static_models) {
-        std::vector<std::pair<std::uint32_t, LiteralValue>> by_sprite;
-        for (const auto& [sprite_id, member_id] : graphics.static_models->by_sprite_id)
-            by_sprite.emplace_back(sprite_id, literal_number(member_id));
-        std::vector<LiteralValue> order;
-        for (const std::uint32_t sprite_id : graphics.static_models->order)
-            order.push_back(literal_number(sprite_id));
-        static_fields = {
-            {"descriptor", literal_number(graphics.static_models->descriptor)},
-            {"bySpriteId", literal_numeric_map(std::move(by_sprite))},
-            {"order", literal_array(std::move(order))},
-        };
-    }
-    return literal_record({
-        {"schema", literal_string(operation.provenance_schema)},
-        {"source", literal_record({{"repo", literal_string(operation.provenance_repo)}})},
-        {"dependencies", dependencies},
-        {"records", literal_numeric_map(std::move(record_entries))},
-        {"descriptors", literal_numeric_map(std::move(descriptor_entries))},
-        {"modelKeys", numeric_values(graphics.model_members_by_key)},
-        {"timelineKeys", numeric_values(graphics.timeline_members_by_key)},
-        {"staticModels", literal_record(std::move(static_fields))},
-    });
 }
 
 LiteralValue index_literal(const FieldActorVisualsOperation& operation,
@@ -2760,20 +2551,13 @@ Result<std::map<std::uint32_t, VisualOut>> static compile_actor_visuals(
 static Result<PreparedArtifact> finish_actor_visuals_artifact(
     const FieldActorVisualsOperation& operation, OperationExecutionContext context,
     FieldActorVisualsResult result, const std::map<std::uint32_t, VisualOut>& visuals,
-    const std::set<std::uint32_t>& deferred, const std::string& rom_sha1,
-    const actors::GraphicsTables& graphics, std::uint32_t ram_address,
-    const std::string& overlay_span_sha1, const std::string& effect_flags_sha1) {
+    const std::set<std::uint32_t>& deferred, const actors::GraphicsTables& graphics) {
     std::vector<std::uint32_t> merged_ids = result.actor_sprite_ids;
     merged_ids.insert(merged_ids.end(), result.follower_visual_ids.begin(),
                       result.follower_visual_ids.end());
     const std::vector<std::uint32_t> deferred_ids(deferred.begin(), deferred.end());
     result.index = index_literal(operation, merged_ids, deferred_ids,
                                  static_cast<std::uint32_t>(graphics.records.size()));
-    const LiteralValue dependencies = actors::dependencies_literal(
-        operation, rom_sha1, operation.overlay_cpu, operation.overlay_id, ram_address, graphics,
-        overlay_span_sha1, effect_flags_sha1, result.archive, result.static_archive, true,
-        result.actor_sprite_ids, result.param_indexes, result.follower_params);
-    result.provenance = provenance_literal(operation, graphics, dependencies);
 
     std::vector<PreparedOutput> outputs;
     std::vector<std::string> output_paths;
@@ -2828,8 +2612,6 @@ FieldActorVisualsOperation static make_shared_actor_visuals_operation(
     shared.overlay_id = operation.overlay_id;
     shared.models_path = operation.models_path;
     shared.statics_path = operation.statics_path;
-    shared.models_info = operation.models_info;
-    shared.statics_info = operation.statics_info;
     shared.graphics_address = operation.graphics_address;
     shared.expected_record_count = operation.expected_record_count;
     shared.expected_terminator_offset = operation.expected_terminator_offset;
@@ -2910,13 +2692,9 @@ Result<PreparedArtifact> static finish_actor_loader_artifact(
             if (direction.first == "east")
                 fact.east_walk = actors::pose_literal(direction.second.walk);
         }
-        const std::string& encoded = atlas_bytes.value();
-        fact.atlas_sha1 = codec::sha1_hex(std::span<const std::byte>(
-            static_cast<const std::byte*>(static_cast<const void*>(encoded.data())),
-            encoded.size()));
         result.subjects.push_back(std::move(fact));
         result.atlas_paths.push_back(path);
-        if (auto added = add_output(path, encoded); !added)
+        if (auto added = add_output(path, atlas_bytes.value()); !added)
             return Result<PreparedArtifact>::failure(added.error());
     }
 
@@ -2947,16 +2725,6 @@ Result<PreparedArtifact> execute_field_actor_visuals(const FieldActorVisualsOper
     if (!graphics)
         return Result<PreparedArtifact>::failure(graphics.error());
 
-    const auto read_archive = [&](const std::string& path) {
-        return rom::read_file(context.source_owner, path, context.accounting);
-    };
-    auto models_buffer = read_archive(operation.models_path);
-    auto statics_buffer = read_archive(operation.statics_path);
-    auto follower_buffer = read_archive(operation.follower_params_path);
-    auto zone_buffer = read_archive(operation.zone_events_path);
-    if (!models_buffer || !statics_buffer || !follower_buffer || !zone_buffer)
-        return Result<PreparedArtifact>::failure(
-            invalid_ctx("field-actor-visuals source archive is missing"));
     auto models_members = actors::narc_member_views(context.source_owner, operation.models_path);
     auto statics_members = actors::narc_member_views(context.source_owner, operation.statics_path);
     auto follower_members =
@@ -2965,23 +2733,6 @@ Result<PreparedArtifact> execute_field_actor_visuals(const FieldActorVisualsOper
     if (!models_members || !statics_members || !follower_members || !zone_members)
         return Result<PreparedArtifact>::failure(
             invalid_ctx("field-actor-visuals archive is malformed"));
-
-    auto archive = archive_fact(operation.models_info, operation.models_path, context.source_owner,
-                                models_buffer.value()->bytes());
-    auto static_archive = archive_fact(operation.statics_info, operation.statics_path,
-                                       context.source_owner, statics_buffer.value()->bytes());
-    auto follower_params =
-        archive_fact(operation.follower_params_info, operation.follower_params_path,
-                     context.source_owner, follower_buffer.value()->bytes());
-    if (!archive || !static_archive || !follower_params)
-        return Result<PreparedArtifact>::failure(
-            invalid_ctx("field-actor-visuals archive fact is unavailable"));
-
-    const std::string rom_sha1 = context.source_owner->sha1();
-    const std::string overlay_span_sha1 = codec::sha1_hex(
-        overlay.subspan(graphics.value().table_offset, graphics.value().span_bytes));
-    const std::string effect_flags_sha1 = codec::sha1_hex(overlay.subspan(
-        graphics.value().effect_flags_offset, graphics.value().effect_flags_span_bytes));
 
     auto reflection_standard = decode_actor_reflection_member(
         statics_members.value(), operation.reflection_member_id, operation.source_units_per_tile);
@@ -3011,16 +2762,6 @@ Result<PreparedArtifact> execute_field_actor_visuals(const FieldActorVisualsOper
         inputs.ripe_apricorn.insert(sprite_id);
 
     FieldActorVisualsResult result;
-    result.overlay_cpu = operation.overlay_cpu;
-    result.overlay_id = operation.overlay_id;
-    result.ram_address = ram_address;
-    result.table_offset = graphics.value().table_offset;
-    result.span_bytes = graphics.value().span_bytes;
-    result.overlay_span_sha1 = overlay_span_sha1;
-    result.effect_flags_sha1 = effect_flags_sha1;
-    result.archive = std::move(archive).value();
-    result.static_archive = std::move(static_archive).value();
-    result.follower_params = std::move(follower_params).value();
     result.actor_sprite_ids.assign(wanted.begin(), wanted.end());
     result.param_indexes = operation.param_indexes;
 
@@ -3031,8 +2772,7 @@ Result<PreparedArtifact> execute_field_actor_visuals(const FieldActorVisualsOper
     auto visuals = std::move(visuals_result).value();
 
     return finish_actor_visuals_artifact(operation, std::move(context), std::move(result), visuals,
-                                         deferred, rom_sha1, graphics.value(), ram_address,
-                                         overlay_span_sha1, effect_flags_sha1);
+                                         deferred, graphics.value());
 }
 
 namespace {
@@ -3110,8 +2850,6 @@ Result<std::monostate> read_loader_visuals_header(const InputValue& sources,
                           "facingShiftsLarge",
                           "facingShiftsStandard",
                           "subjects",
-                          "modelsInfo",
-                          "staticsInfo",
                       }) ||
         !exact_fields(outputs, {"atlases"}))
         return Result<std::monostate>::failure(
@@ -3176,9 +2914,7 @@ Result<std::monostate> read_loader_visuals_layout(const InputValue& parameters,
                      read_double("modelOffsetY", operation.model_offset_y) &&
                      read_double("modelOffsetZ", operation.model_offset_z) &&
                      read_double("followerDisplayOffset", operation.follower_display_offset) &&
-                     read_u32("largeModelKey", operation.large_model_key) &&
-                     read_archive_info(field(table, "modelsInfo"), operation.models_info) &&
-                     read_archive_info(field(table, "staticsInfo"), operation.statics_info);
+                     read_u32("largeModelKey", operation.large_model_key);
     if (!layout_ok)
         return Result<std::monostate>::failure(
             invalid_ctx("startup-loader-visuals layout is invalid"));
@@ -3331,9 +3067,7 @@ validate_field_actor_loader_visuals_result(const FieldActorLoaderVisualsOperatio
     const auto* loader = std::get_if<FieldActorLoaderVisualsResult>(&result);
     bool valid = loader != nullptr && !loader->subjects.empty() &&
                  loader->subjects.size() == loader->atlas_paths.size() &&
-                 loader->subjects.size() == operation.subjects.size() &&
-                 is_hex_sha1(loader->overlay_span_sha1) && is_hex_sha1(loader->effect_flags_sha1) &&
-                 is_hex_sha1(loader->archive.sha1) && is_hex_sha1(loader->static_archive.sha1);
+                 loader->subjects.size() == operation.subjects.size();
     if (valid) {
         std::set<std::string> paths;
         for (std::size_t index = 0; index < loader->subjects.size() && valid; ++index) {
@@ -3343,8 +3077,7 @@ validate_field_actor_loader_visuals_result(const FieldActorLoaderVisualsOperatio
                     fact.path == loader->atlas_paths[index] &&
                     (fact.kind == "atlas" || fact.kind == "staticModel") && fact.frame_width > 0U &&
                     fact.frame_height > 0U && fact.frame_count > 0U &&
-                    is_hex_sha1(fact.atlas_sha1) && valid_generated_file_path(fact.path) &&
-                    paths.insert(fact.path).second;
+                    valid_generated_file_path(fact.path) && paths.insert(fact.path).second;
             if (fact.east_walk) {
                 const auto* table = std::get_if<LiteralValue::TableOwner>(&fact.east_walk->value);
                 valid =
@@ -3398,31 +3131,11 @@ execute_field_actor_loader_visuals(const FieldActorLoaderVisualsOperation& opera
     if (!graphics)
         return Result<PreparedArtifact>::failure(graphics.error());
 
-    auto models_buffer =
-        rom::read_file(context.source_owner, operation.models_path, context.accounting);
-    auto statics_buffer =
-        rom::read_file(context.source_owner, operation.statics_path, context.accounting);
-    if (!models_buffer || !statics_buffer)
-        return Result<PreparedArtifact>::failure(
-            invalid_ctx("startup-loader-visuals source archive is missing"));
     auto models_members = actors::narc_member_views(context.source_owner, operation.models_path);
     auto statics_members = actors::narc_member_views(context.source_owner, operation.statics_path);
     if (!models_members || !statics_members)
         return Result<PreparedArtifact>::failure(
             invalid_ctx("startup-loader-visuals archive is malformed"));
-
-    auto archive = archive_fact(operation.models_info, operation.models_path, context.source_owner,
-                                models_buffer.value()->bytes());
-    auto static_archive = archive_fact(operation.statics_info, operation.statics_path,
-                                       context.source_owner, statics_buffer.value()->bytes());
-    if (!archive || !static_archive)
-        return Result<PreparedArtifact>::failure(
-            invalid_ctx("startup-loader-visuals archive fact is unavailable"));
-
-    const std::string overlay_span_sha1 = codec::sha1_hex(
-        overlay.subspan(graphics.value().table_offset, graphics.value().span_bytes));
-    const std::string effect_flags_sha1 = codec::sha1_hex(overlay.subspan(
-        graphics.value().effect_flags_offset, graphics.value().effect_flags_span_bytes));
 
     if (operation.reflection_member_id >= statics_members.value().size())
         return Result<PreparedArtifact>::failure(
@@ -3441,14 +3154,8 @@ execute_field_actor_loader_visuals(const FieldActorLoaderVisualsOperation& opera
                                                                  statics_members.value().size());
     inputs.reflection_standard = std::move(reflection_standard).value();
 
-    FieldActorLoaderVisualsResult result;
-    result.overlay_span_sha1 = overlay_span_sha1;
-    result.effect_flags_sha1 = effect_flags_sha1;
-    result.archive = std::move(archive).value();
-    result.static_archive = std::move(static_archive).value();
-
     return finish_actor_loader_artifact(operation, shared, inputs, std::move(context),
-                                        std::move(result));
+                                        FieldActorLoaderVisualsResult{});
 }
 
 } // namespace portemon::runtime::producer::operation_detail

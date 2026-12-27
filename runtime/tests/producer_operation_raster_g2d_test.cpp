@@ -23,6 +23,7 @@
 #include "runtime/src/producer/ui/easy_chat_data.hpp"
 #include "runtime/src/producer/ui/fonts.hpp"
 #include "runtime/src/producer/ui/footprint_atlas.hpp"
+#include "runtime/src/producer/ui/g2d_operation.hpp"
 #include "runtime/src/producer/ui/messages.hpp"
 #include "runtime/src/producer/ui/mon_indexed_portrait.hpp"
 #include "runtime/src/producer/ui/picture_tracks.hpp"
@@ -821,11 +822,9 @@ void g2d_animation_content_keyed_tests(const storage::ImmutableBuffer& palette,
             PORTEMON_CHECK(result != nullptr && result->frames.size() == 2);
             if (result != nullptr && result->frames.size() == 2) {
                 const auto& frame = result->frames.front();
-                PORTEMON_CHECK(frame.bytes_sha1.size() == 40U &&
-                               frame.path == "assets/generated/g2d/sha1-frames/" +
-                                                 frame.bytes_sha1 + ".g4im" &&
+                PORTEMON_CHECK(producer::operation_detail::valid_sha1_file_path(
+                                   frame.path, *operation.sha1_frames_output) &&
                                result->frames[1].path == frame.path &&
-                               result->frames[1].bytes_sha1 == frame.bytes_sha1 &&
                                artifact.value().outputs.front().path == frame.path);
                 PORTEMON_CHECK(producer::validate_operation_result(producer::Operation{operation},
                                                                    artifact.value().result));
@@ -1217,9 +1216,8 @@ void g2d_screen_content_keyed_tests(const storage::ImmutableBuffer& palette,
             const auto* result = std::get_if<producer::G2dScreenResult>(&artifact.value().result);
             PORTEMON_CHECK(result != nullptr);
             if (result != nullptr) {
-                PORTEMON_CHECK(result->bytes_sha1.size() == 40U &&
-                               result->path == "assets/generated/field/effects/textures/" +
-                                                   result->bytes_sha1 + ".g4im" &&
+                PORTEMON_CHECK(producer::operation_detail::valid_sha1_file_path(
+                                   result->path, *operation.sha1_output) &&
                                result->width == 16U && result->height == 16U &&
                                artifact.value().outputs.front().path == result->path);
                 PORTEMON_CHECK(producer::validate_operation_result(producer::Operation{operation},

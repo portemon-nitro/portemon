@@ -895,21 +895,15 @@ Result<Operation> decode_overlay_words(const InputValue& sources, const InputVal
 Result<Operation> decode_field_font(const InputValue& sources, const InputValue& parameters,
                                     const InputValue& outputs) {
     if (!exact_fields(sources, {"font"}) ||
-        !exact_fields(parameters, {"archive", "fontId", "glyphMemberId", "focusIndicatorMemberId",
-                                   "paletteMemberId", "atlasGlyphsPerRow", "focusFrameWidth",
-                                   "focusFrameHeight", "focusFrameCount", "colorVariantCount",
-                                   "foregroundPaletteIndex", "shadowPaletteIndex",
-                                   "focusPaletteSlots", "glyphs"}) ||
+        !exact_fields(parameters,
+                      {"fontId", "glyphMemberId", "focusIndicatorMemberId", "paletteMemberId",
+                       "atlasGlyphsPerRow", "focusFrameWidth", "focusFrameHeight",
+                       "focusFrameCount", "colorVariantCount", "foregroundPaletteIndex",
+                       "shadowPaletteIndex", "focusPaletteSlots", "glyphs"}) ||
         !exact_fields(outputs, {"atlas", "maskAtlas", "focusIndicators"}))
         return Result<Operation>::failure(invalid("field-font profile is invalid"));
     FieldFontOperation operation{};
-    const InputValue* archive = field(parameters.as_table(), "archive");
     if (!input_source_path(field(sources.as_table(), "font"), operation.archive_path) ||
-        archive == nullptr || !exact_fields(*archive, {"symbol", "alias", "narcId"}) ||
-        !input_string(field(archive->as_table(), "symbol"), operation.archive_symbol) ||
-        !input_string(field(archive->as_table(), "alias"), operation.archive_alias) ||
-        operation.archive_alias != "font" ||
-        !input_u32(field(archive->as_table(), "narcId"), operation.archive_narc_id) ||
         !input_u32(field(parameters.as_table(), "fontId"), operation.font_id) ||
         !input_u32(field(parameters.as_table(), "glyphMemberId"), operation.member_id) ||
         !input_u32(field(parameters.as_table(), "focusIndicatorMemberId"),
@@ -1186,17 +1180,8 @@ Result<std::monostate> validate_field_font_result(const FieldFontOperation& font
 Result<std::monostate> validate_source_facts_result(const SourceFactsOperation& facts_operation,
                                                     const OperationResult& result) {
     const auto* facts_result = std::get_if<SourceFactsResult>(&result);
-    const auto sha1_valid = [](std::string_view value) {
-        return value.size() == 40U &&
-               std::all_of(value.begin(), value.end(), [](unsigned char character) {
-                   return (character >= '0' && character <= '9') ||
-                          (character >= 'a' && character <= 'f');
-               });
-    };
-    bool valid = facts_result != nullptr &&
-                 facts_result->facts.size() == facts_operation.selections.size() &&
-                 std::all_of(facts_result->facts.begin(), facts_result->facts.end(),
-                             [&](const SourceFactResult& fact) { return sha1_valid(fact.sha1); });
+    bool valid =
+        facts_result != nullptr && facts_result->facts.size() == facts_operation.selections.size();
     if (valid) {
         for (std::size_t index = 0; index < facts_result->facts.size(); ++index) {
             if (facts_result->facts[index].role != facts_operation.selections[index].role)
@@ -1478,46 +1463,39 @@ Result<PreparedArtifact> execute_message_entries(const MessageEntriesOperation& 
     return Result<PreparedArtifact>::success(PreparedArtifact{
         context.job, std::move(context.depends), std::move(outputs), std::move(result)});
 }
-static Result<std::monostate> apply_source_fact_file_id(const OperationExecutionContext& context,
-                                                        const SourceFactSelection& selection,
-                                                        std::span<const std::byte> stored,
-                                                        SourceFactResult& fact) {
-    if (selection.source.rom_source && !selection.source.rom_source->member_id) {
-        auto file_id =
-            rom::file_id_for_path(context.source_owner, selection.source.rom_source->path);
-        if (!file_id)
-            return Result<std::monostate>::failure(file_id.error());
-        fact.file_id = file_id.value();
-        const codec::Reader header(stored);
-        const auto magic = header.ascii(0, 4);
-        if (magic && magic.value() == "NARC") {
-            const auto block_count = header.u16le(14);
-            if (!block_count)
-                return Result<std::monostate>::failure(
+
+// Reads the NARC member count (BTAF entry count) from a whole archive.
+static Result<std::optional<std::uint32_t>> narc_member_count(std::span<const std::byte> stored) {
+    const codec::Reader header(stored);
+    const auto magic = header.ascii(0, 4);
+    if (!magic || magic.value() != "NARC")
+        return Result<std::optional<std::uint32_t>>::success(std::nullopt);
+    const auto block_count = header.u16le(14);
+    if (!block_count)
+        return Result<std::optional<std::uint32_t>>::failure(
+            invalid("source-facts archive header is invalid"));
+    std::optional<std::uint32_t> member_count;
+    std::size_t cursor = 16;
+    for (std::uint32_t block = 0; block < block_count.value(); ++block) {
+        if (cursor + 8U > stored.size())
+            return Result<std::optional<std::uint32_t>>::failure(
+                invalid("source-facts archive blocks are missing"));
+        const auto block_magic = header.ascii(cursor, 4);
+        const auto block_size = header.u32le(cursor + 4U);
+        if (!block_magic || !block_size || block_size.value() < 8U ||
+            cursor + block_size.value() > stored.size())
+            return Result<std::optional<std::uint32_t>>::failure(
+                invalid("source-facts archive blocks are truncated"));
+        if (block_magic.value() == "BTAF") {
+            const auto count = header.u16le(cursor + 8U);
+            if (!count)
+                return Result<std::optional<std::uint32_t>>::failure(
                     invalid("source-facts archive header is invalid"));
-            std::size_t cursor = 16;
-            for (std::uint32_t block = 0; block < block_count.value(); ++block) {
-                if (cursor + 8U > stored.size())
-                    return Result<std::monostate>::failure(
-                        invalid("source-facts archive blocks are missing"));
-                const auto block_magic = header.ascii(cursor, 4);
-                const auto block_size = header.u32le(cursor + 4U);
-                if (!block_magic || !block_size || block_size.value() < 8U ||
-                    cursor + block_size.value() > stored.size())
-                    return Result<std::monostate>::failure(
-                        invalid("source-facts archive blocks are truncated"));
-                if (block_magic.value() == "BTAF") {
-                    const auto count = header.u16le(cursor + 8U);
-                    if (!count)
-                        return Result<std::monostate>::failure(
-                            invalid("source-facts archive header is invalid"));
-                    fact.member_count = count.value();
-                }
-                cursor += block_size.value();
-            }
+            member_count = count.value();
         }
+        cursor += block_size.value();
     }
-    return Result<std::monostate>::success();
+    return Result<std::optional<std::uint32_t>>::success(member_count);
 }
 
 Result<PreparedArtifact> execute_source_facts(const SourceFactsOperation& facts_operation,
@@ -1534,13 +1512,19 @@ Result<PreparedArtifact> execute_source_facts(const SourceFactsOperation& facts_
             // propagates instead of being recorded as a ROM fact.
             if (!selection.optional_values || bytes.error().code != ErrorCode::out_of_range)
                 return Result<PreparedArtifact>::failure(bytes.error());
-            facts_result.facts.push_back(SourceFactResult{
-                selection.role, codec::sha1_hex(std::span<const std::byte>{}), 0U, std::nullopt});
+            facts_result.facts.push_back(
+                SourceFactResult{selection.role, 0U, std::nullopt, std::nullopt});
             continue;
         }
         const auto stored = bytes.value()->bytes();
-        SourceFactResult fact{selection.role, codec::sha1_hex(stored),
-                              static_cast<std::uint32_t>(stored.size()), std::nullopt};
+        SourceFactResult fact{selection.role, static_cast<std::uint32_t>(stored.size()),
+                              std::nullopt, std::nullopt};
+        if (selection.source.rom_source && !selection.source.rom_source->member_id) {
+            auto member_count = narc_member_count(stored);
+            if (!member_count)
+                return Result<PreparedArtifact>::failure(member_count.error());
+            fact.member_count = member_count.value();
+        }
         if (selection.values) {
             returned_value_bytes += static_cast<std::uint32_t>(stored.size());
             if (returned_value_bytes > facts_operation.max_value_bytes)
@@ -1551,8 +1535,6 @@ Result<PreparedArtifact> execute_source_facts(const SourceFactsOperation& facts_
                 static_cast<const std::uint8_t*>(static_cast<const void*>(stored.data())) +
                     stored.size());
         }
-        if (auto step = apply_source_fact_file_id(context, selection, stored, fact); !step)
-            return Result<PreparedArtifact>::failure(step.error());
         facts_result.facts.push_back(std::move(fact));
     }
     OperationResult result{std::move(facts_result)};
@@ -1747,13 +1729,6 @@ Result<PreparedArtifact> execute_field_font(const FieldFontOperation& font_opera
     if (!context.source_owner)
         return Result<PreparedArtifact>::failure(
             invalid("field-font compilation requires a verified ROM"));
-    auto archive =
-        rom::read_file(context.source_owner, font_operation.archive_path, context.accounting);
-    if (!archive)
-        return Result<PreparedArtifact>::failure(archive.error());
-    auto directory = rom::inspect_narc(context.source_owner, font_operation.archive_path);
-    if (!directory)
-        return Result<PreparedArtifact>::failure(directory.error());
     auto focus_member =
         rom::read_narc_member(context.source_owner, font_operation.archive_path,
                               font_operation.focus_indicator_member_id, context.accounting);
@@ -1789,15 +1764,6 @@ Result<PreparedArtifact> execute_field_font(const FieldFontOperation& font_opera
     FieldFontResult result;
     result.font_id = font_operation.font_id;
     result.member_id = font_operation.member_id;
-    result.sha1 = codec::sha1_hex(member.value()->bytes());
-    result.focus_indicator_member_sha1 = codec::sha1_hex(focus_member.value()->bytes());
-    result.palette_member_sha1 = codec::sha1_hex(palette_member.value()->bytes());
-    result.archive_sha1 = codec::sha1_hex(archive.value()->bytes());
-    result.archive_file_id = directory.value()->file_id;
-    result.archive_symbol = font_operation.archive_symbol;
-    result.archive_alias = font_operation.archive_alias;
-    result.archive_narc_id = font_operation.archive_narc_id;
-    result.archive_path = font_operation.archive_path;
     result.line_height = font.line_height;
     result.glyph_count = font.glyph_count;
     result.fallback_code = font.fallback_code;

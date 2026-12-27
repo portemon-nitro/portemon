@@ -191,8 +191,8 @@ render_sequence(std::span<const std::byte> character, std::span<const std::byte>
         if (!logical_buffer)
             return Result<FollowerModelTextureSequenceResult>::failure(logical_buffer.error());
         const auto& logical = logical_buffer.value();
-        const std::string sha1 = codec::sha1_hex(logical->bytes());
-        std::string path = frames_output.directory + sha1 + frames_output.suffix;
+        std::string path =
+            frames_output.directory + codec::sha1_hex(logical->bytes()) + frames_output.suffix;
         if (!valid_generated_file_path(path))
             return Result<FollowerModelTextureSequenceResult>::failure(
                 invalid("follower model frame path is invalid"));
@@ -215,7 +215,6 @@ render_sequence(std::span<const std::byte> character, std::span<const std::byte>
         frame_result.height = dimensions.height;
         frame_result.origin_x = rendered.value().sprite.offset_x;
         frame_result.origin_y = rendered.value().sprite.offset_y;
-        frame_result.bytes_sha1 = sha1;
         result.frames.push_back(std::move(frame_result));
     }
     return Result<FollowerModelTextureSequenceResult>::success(std::move(result));
@@ -303,15 +302,15 @@ validate_follower_model_textures_result(const FollowerModelTexturesOperation& op
     if (textures == nullptr || textures->entries.size() != operation.entries.size())
         return Result<std::monostate>::failure(
             invalid("follower model textures result is invalid"));
-    const auto valid_sequence = [](const FollowerModelTextureSequenceResult& sequence) {
+    const auto valid_sequence = [&operation](const FollowerModelTextureSequenceResult& sequence) {
         if (sequence.frames.empty() || sequence.frames.size() > 4096U)
             return false;
         for (const FollowerModelTextureFrameResult& frame : sequence.frames) {
             if (frame.empty_cell) {
                 if (!frame.path.empty())
                     return false;
-            } else if (!valid_generated_file_path(frame.path) || frame.width == 0U ||
-                       frame.height == 0U || frame.bytes_sha1.size() != 40U) {
+            } else if (!valid_sha1_file_path(frame.path, operation.frames_output) ||
+                       frame.width == 0U || frame.height == 0U) {
                 return false;
             }
         }

@@ -24,18 +24,15 @@ struct RangeRecord final {
 struct GraphicsRecord final {
     std::uint32_t sprite_id = 0;
     std::uint32_t map_model_id = 0;
-    std::uint32_t packed = 0;
     std::uint32_t effect_flags_index = 0;
     std::uint32_t actor_family = 0;
     std::uint32_t visual_descriptor = 0;
-    std::uint32_t offset = 0;
     bool reflects = false;
     friend bool operator==(const GraphicsRecord&, const GraphicsRecord&) = default;
 };
 
 struct Descriptor final {
     std::uint32_t index = 0;
-    std::array<std::uint32_t, 2> reserved{0, 0};
     std::uint32_t model_key = 0;
     std::uint32_t timeline_key = 0;
     std::uint32_t ranges_address = 0;
@@ -59,10 +56,6 @@ struct GraphicsTables final {
     std::map<std::uint32_t, std::uint32_t> model_members_by_key;
     std::map<std::uint32_t, std::uint32_t> timeline_members_by_key;
     std::optional<StaticModelTable> static_models;
-    std::uint32_t table_offset = 0;
-    std::uint32_t span_bytes = 0;
-    std::uint32_t effect_flags_offset = 0;
-    std::uint32_t effect_flags_span_bytes = 0;
 };
 
 struct TimelineEntry final {

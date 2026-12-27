@@ -68,22 +68,13 @@ struct G3dModelOperation final {
     SelectorIdOutput texture_banks;
 };
 
-struct G3dModelClipHash final {
-    std::uint32_t member_id = 0;
-    std::string sha1;
-    friend bool operator==(const G3dModelClipHash&, const G3dModelClipHash&) = default;
-};
-
 struct G3dModelResult final {
     LiteralValue descriptor;
     std::vector<std::string> geometry_paths;
     std::vector<std::string> texture_paths;
     // Clips skipped under drop_empty, in clip order (empty by default).
     std::vector<G3dModelDroppedClip> dropped_clips;
-    // Raw source-member hashes (model plus included clips, in order).
-    std::string model_sha1;
     std::string model_name;
-    std::vector<G3dModelClipHash> clip_sha1s;
     friend bool operator==(const G3dModelResult&, const G3dModelResult&) = default;
 };
 
@@ -157,23 +148,12 @@ struct BuildingClipFrameCountResult final {
                            const BuildingClipFrameCountResult&) = default;
 };
 
-struct BuildingSourceHashResult final {
-    std::uint32_t member_id = 0;
-    std::string sha1;
-    friend bool operator==(const BuildingSourceHashResult&,
-                           const BuildingSourceHashResult&) = default;
-};
-
 struct BuildingSelectionResult final {
     std::uint32_t model_member_id = 0;
     std::string identity_key;
     LiteralValue descriptor;
     std::vector<BuildingClipFrameCountResult> clip_frame_counts;
-    std::string model_sha1;
-    std::string anim_list_sha1;
     std::vector<std::int64_t> placement_indices;
-    // Ordered [model, anim list, build_anim clips..., texture pack].
-    std::vector<BuildingSourceHashResult> source_hashes;
     friend bool operator==(const BuildingSelectionResult&,
                            const BuildingSelectionResult&) = default;
 };
@@ -181,7 +161,6 @@ struct BuildingSelectionResult final {
 struct BuildingModelResult final {
     std::vector<BuildingSelectionResult> selections;
     std::uint32_t texture_pack_member_id = 0;
-    std::string texture_pack_sha1;
     std::vector<std::string> geometry_paths;
     std::vector<std::string> texture_paths;
     friend bool operator==(const BuildingModelResult&, const BuildingModelResult&) = default;
@@ -191,11 +170,6 @@ struct PatternModelResult final {
     LiteralValue descriptor;
     std::vector<std::string> geometry_paths;
     std::vector<std::string> texture_paths;
-    std::string model_sha1;
-    // Empty when the embedded model pack supplied the textures.
-    std::string texture_pack_sha1;
-    // Empty when no selector pack was supplied.
-    std::string selector_pack_sha1;
     std::uint32_t clip_frame_count = 0;
     friend bool operator==(const PatternModelResult&, const PatternModelResult&) = default;
 };

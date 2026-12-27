@@ -28,9 +28,7 @@ struct FollowerReactionDefinition final {
 // hgss.follower_interactions: decode the four follower-interaction
 // archives plus the fashion/location name banks into the normalized
 // catalog literal. The leaf publishes no files; the catalog projection
-// exists solely so the Lua finalizer can reproduce the preserved marker
-// dependency hash (which covers the catalog itself) and emit the
-// catalog/provenance/marker bundle.
+// is the value the Lua finalizer emits as the catalog file.
 struct FollowerInteractionsOperation final {
     ItemsArchiveSource rules;
     ItemsArchiveSource programs;
@@ -64,8 +62,6 @@ struct FollowerInteractionsOperation final {
 
 struct FollowerInteractionsCatalogResult final {
     LiteralValue catalog;
-    // SHA-1 per message bank actually read, in increasing bank-id order.
-    std::vector<std::pair<std::uint32_t, std::string>> name_banks;
     friend bool operator==(const FollowerInteractionsCatalogResult&,
                            const FollowerInteractionsCatalogResult&) = default;
 };

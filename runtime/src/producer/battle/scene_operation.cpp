@@ -1,6 +1,6 @@
 // Battle-scene operation arms: decode/validate/exec for one persistent
 // scene compile. Mirrors BattlePresentationCompiler.compileScene plus
-// stageScene (minus record/marker, which the emit.bundle root owns):
+// stageScene (minus the record, which the emit.bundle root owns):
 // base-character terrain bake, combined-palette screen rasterization,
 // terrain sprite + source-index renders, palette-source assembly, and
 // encounter-particle staging.

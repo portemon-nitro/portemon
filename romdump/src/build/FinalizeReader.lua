@@ -13,8 +13,8 @@ local FinalizeReader = {}
 -- Each layout names the scalar fields and the arrays of one result family
 -- (exact name, or the prefix of a family group).
 local TRACK_TABLE = {
-  scalars = { "metadataSha1" },
-  arrays = { "headerPrograms", "programSha1s", "programsUsed", "tracks" },
+  scalars = {},
+  arrays = { "headerPrograms", "programsUsed", "tracks" },
 }
 local LAYOUTS = {
   ["battle-global.pictures-tracks"] = TRACK_TABLE,

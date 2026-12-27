@@ -6,12 +6,6 @@
 -- and validated byte-for-byte against every supported ROM at import time. Pure data; no love dependency.
 
 return {
-  schema = 1,
-
-  provenance = {
-    repo = "retail ROM",
-  },
-
   -- Overlay 1 (ARM9) holds every field-actor table. Runtime addresses only.
   overlay = { cpu = "arm9", overlayId = 1 },
 

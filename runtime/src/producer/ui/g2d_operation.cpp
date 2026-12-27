@@ -69,6 +69,19 @@ bool valid_pixels_file_path(std::string_view path, const PixelsFileOutput& outpu
     return valid_generated_file_path(path);
 }
 
+bool valid_sha1_file_path(std::string_view path, const Sha1FileOutput& output) {
+    if (!path.starts_with(output.directory) || !path.ends_with(output.suffix) ||
+        path.size() != output.directory.size() + 40U + output.suffix.size())
+        return false;
+    for (std::size_t index = output.directory.size(); index < output.directory.size() + 40U;
+         ++index) {
+        const char character = path[index];
+        if (!((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f')))
+            return false;
+    }
+    return valid_generated_file_path(path);
+}
+
 std::string pixels_file_path(const PixelsFileOutput& output, std::uint32_t width,
                              std::uint32_t height, std::span<const std::uint8_t> pixels) {
     const std::string key =
@@ -2303,10 +2316,9 @@ Result<std::monostate> validate_g2d_screen_result(const G2dScreen& screen_operat
                 valid = screen_operation.source_indices_output.has_value() &&
                         entry.source_index_path ==
                             screen_operation.source_indices_output->directory + render.key +
-                                screen_operation.source_indices_output->suffix &&
-                        sha1_valid(entry.source_index_sha1);
+                                screen_operation.source_indices_output->suffix;
             } else if (valid) {
-                valid = entry.source_index_path.empty() && entry.source_index_sha1.empty();
+                valid = entry.source_index_path.empty();
             }
         }
         if (!valid)
@@ -2317,7 +2329,7 @@ Result<std::monostate> validate_g2d_screen_result(const G2dScreen& screen_operat
         bool valid = screen_result != nullptr && !screen_result->path.empty() &&
                      screen_result->frames.size() == screen_operation.frame_characters.size() &&
                      !screen_result->frames.empty() && screen_result->indices_path.empty() &&
-                     screen_result->bytes_sha1.empty() && screen_result->pixels_sha1.empty() &&
+                     screen_result->pixels_sha1.empty() &&
                      screen_result->source_index_path.empty() && screen_result->mask_path.empty();
         std::set<std::string> seen_paths;
         for (std::size_t index = 0; valid && index < screen_result->frames.size(); ++index) {
@@ -2351,16 +2363,12 @@ Result<std::monostate> validate_g2d_screen_result(const G2dScreen& screen_operat
     }
     if (screen_result == nullptr || !screen_result->frames.empty() ||
         (screen_operation.gradient_reduce && screen_result->width != 1U) ||
-        (sha1_form
-             ? (!screen_operation.output.path.empty() || !sha1_valid(screen_result->bytes_sha1) ||
-                screen_result->path != screen_operation.sha1_output->directory +
-                                           screen_result->bytes_sha1 +
-                                           screen_operation.sha1_output->suffix)
+        (sha1_form ? (!screen_operation.output.path.empty() ||
+                      !valid_sha1_file_path(screen_result->path, *screen_operation.sha1_output))
          : pixels_form
-             ? (!screen_operation.output.path.empty() || !screen_result->bytes_sha1.empty() ||
+             ? (!screen_operation.output.path.empty() ||
                 !valid_pixels_file_path(screen_result->path, *screen_operation.pixels_output))
-             : (screen_result->path != screen_operation.output.path ||
-                !screen_result->bytes_sha1.empty())) ||
+             : screen_result->path != screen_operation.output.path) ||
         screen_result->width == 0U || screen_result->width > 4096U || screen_result->height == 0U ||
         screen_result->height > 4096U ||
         (screen_operation.indices_output.has_value()
@@ -2369,14 +2377,11 @@ Result<std::monostate> validate_g2d_screen_result(const G2dScreen& screen_operat
         (screen_operation.project_pixels_sha1 ? !sha1_valid(screen_result->pixels_sha1)
                                               : !screen_result->pixels_sha1.empty()) ||
         (screen_operation.source_index_output
-             ? (screen_result->source_index_path != screen_operation.source_index_output->path ||
-                !sha1_valid(screen_result->source_index_sha1))
-             : (!screen_result->source_index_path.empty() ||
-                !screen_result->source_index_sha1.empty())) ||
+             ? screen_result->source_index_path != screen_operation.source_index_output->path
+             : !screen_result->source_index_path.empty()) ||
         (screen_operation.mask_output
-             ? (screen_result->mask_path != screen_operation.mask_output->path ||
-                !sha1_valid(screen_result->mask_sha1))
-             : (!screen_result->mask_path.empty() || !screen_result->mask_sha1.empty())))
+             ? screen_result->mask_path != screen_operation.mask_output->path
+             : !screen_result->mask_path.empty()))
         return Result<std::monostate>::failure(invalid("G2D screen result is invalid"));
     return Result<std::monostate>::success();
 }
@@ -2384,21 +2389,11 @@ Result<std::monostate> validate_g2d_screen_result(const G2dScreen& screen_operat
 Result<std::monostate> validate_g2d_cell_result(const G2dCellOperation& cell_operation,
                                                 const OperationResult& result) {
     const auto* cell_result = std::get_if<G2dCellResult>(&result);
-    const auto sha1_valid = [](std::string_view value) {
-        return value.size() == 40U &&
-               std::all_of(value.begin(), value.end(), [](unsigned char character) {
-                   return (character >= '0' && character <= '9') ||
-                          (character >= 'a' && character <= 'f');
-               });
-    };
-    const bool sha1_form = cell_operation.sha1_output.has_value();
     if (cell_result == nullptr ||
-        (sha1_form ? (!cell_operation.output.path.empty() || !sha1_valid(cell_result->bytes_sha1) ||
-                      cell_result->path != cell_operation.sha1_output->directory +
-                                               cell_result->bytes_sha1 +
-                                               cell_operation.sha1_output->suffix)
-                   : (cell_result->path != cell_operation.output.path ||
-                      !cell_result->bytes_sha1.empty())) ||
+        (cell_operation.sha1_output
+             ? (!cell_operation.output.path.empty() ||
+                !valid_sha1_file_path(cell_result->path, *cell_operation.sha1_output))
+             : cell_result->path != cell_operation.output.path) ||
         cell_result->width == 0U || cell_result->width > 4096U || cell_result->height == 0U ||
         cell_result->height > 4096U)
         return Result<std::monostate>::failure(invalid("G2D cell result is invalid"));
@@ -2498,7 +2493,7 @@ validate_g2d_column_frames_result(const G2dColumnFramesOperation& column_operati
         if (frame.frame_id != index || frame.path != expected_path ||
             frame.width != column_operation.width || frame.height != column_operation.height ||
             frame.origin_x != 0 || frame.origin_y != 0 || frame.empty_cell ||
-            !sha1_valid(frame.pixels_sha1) || !sha1_valid(frame.bytes_sha1))
+            !sha1_valid(frame.pixels_sha1))
             return Result<std::monostate>::failure(invalid("G2D column frames result is invalid"));
     }
     return Result<std::monostate>::success();
@@ -2538,8 +2533,7 @@ static bool valid_g2d_animation_frame_indices(const G2dAnimationOperation& anima
     bool indices_valid = true;
     if (blank_frame) {
         indices_valid = frame.path.empty() && frame.width == 0U && frame.height == 0U &&
-                        frame.bytes_sha1.empty() && frame.pixels_sha1.empty() &&
-                        frame.source_indices.empty();
+                        frame.pixels_sha1.empty() && frame.source_indices.empty();
     } else if (animation_operation.source_index) {
         indices_valid =
             valid_sha1_digest(frame.pixels_sha1) &&
@@ -2553,8 +2547,7 @@ static bool valid_g2d_animation_frame_indices(const G2dAnimationOperation& anima
                                                     animation_operation.source_index->suffix;
             indices_valid =
                 variant.first_slot == animation_operation.source_index->first_slots[slot_index] &&
-                variant.path == expected_index_path && valid_sha1_digest(variant.sha1) &&
-                seen_index_paths.insert(variant.path).second;
+                variant.path == expected_index_path && seen_index_paths.insert(variant.path).second;
         }
     } else if (animation_operation.project_pixels_sha1) {
         indices_valid = valid_sha1_digest(frame.pixels_sha1) && frame.source_indices.empty();
@@ -2567,11 +2560,9 @@ static bool valid_g2d_animation_frame_indices(const G2dAnimationOperation& anima
 static std::string
 g2d_animation_frame_expected_path(const G2dAnimationOperation& animation_operation,
                                   const G2dAnimationFrameResult& frame) {
-    return animation_operation.sha1_frames_output
-               ? animation_operation.sha1_frames_output->directory + frame.bytes_sha1 +
-                     animation_operation.sha1_frames_output->suffix
-           : animation_operation.pixels_frames_output ? frame.path
-           : animation_operation.atlas_output         ? animation_operation.atlas_output->path
+    return animation_operation.sha1_frames_output || animation_operation.pixels_frames_output
+               ? frame.path
+           : animation_operation.atlas_output ? animation_operation.atlas_output->path
            : !animation_operation.frames_output.file.empty()
                ? animation_operation.frames_output.file
                : animation_operation.frames_output.directory +
@@ -2594,8 +2585,8 @@ static bool valid_g2d_animation_frame(const G2dAnimationOperation& animation_ope
              (!blank_frame &&
               (frame.path != expected_path || frame.width == 0U || frame.width > 4096U ||
                frame.height == 0U || frame.height > 4096U ||
-               (animation_operation.sha1_frames_output ? !valid_sha1_digest(frame.bytes_sha1)
-                                                       : !frame.bytes_sha1.empty()) ||
+               (animation_operation.sha1_frames_output &&
+                !valid_sha1_file_path(frame.path, *animation_operation.sha1_frames_output)) ||
                (animation_operation.pixels_frames_output &&
                 !valid_pixels_file_path(frame.path, *animation_operation.pixels_frames_output)) ||
                (animation_operation.atlas_output || animation_operation.sha1_frames_output ||
@@ -2659,10 +2650,8 @@ Result<std::monostate> validate_g2d_tiles_result(const G2dTilesOperation& tiles_
          (tiles_result->width != tiles_operation.width_tiles * 8U ||
           tiles_result->height != tiles_operation.height_tiles * 8U)) ||
         (tiles_operation.source_index_output
-             ? (tiles_result->source_index_path != tiles_operation.source_index_output->path ||
-                !sha1_valid(tiles_result->source_index_sha1))
-             : (!tiles_result->source_index_path.empty() ||
-                !tiles_result->source_index_sha1.empty())) ||
+             ? tiles_result->source_index_path != tiles_operation.source_index_output->path
+             : !tiles_result->source_index_path.empty()) ||
         (tiles_operation.project_pixels_sha1 ? !sha1_valid(tiles_result->pixels_sha1)
                                              : !tiles_result->pixels_sha1.empty()))
         return Result<std::monostate>::failure(invalid("G2D tiles result is invalid"));
@@ -2774,9 +2763,7 @@ Result<std::monostate> validate_g2d_picture_tracks_result(const Operation& opera
     const auto* tracks_result = std::get_if<PictureTracksResult>(&result);
     const auto* tracks_operation = std::get_if<PictureTracksOperation>(&operation);
     bool valid = tracks_result != nullptr && tracks_operation != nullptr &&
-                 tracks_result->metadata_sha1.size() == 40U &&
-                 tracks_result->tracks.size() == tracks_operation->selections.size() &&
-                 tracks_result->program_sha1s.size() == tracks_result->programs_used.size();
+                 tracks_result->tracks.size() == tracks_operation->selections.size();
     if (valid) {
         for (std::size_t index = 0; index < tracks_result->tracks.size() && valid; ++index) {
             const PictureTrackResultEntry& track = tracks_result->tracks[index];
@@ -2795,11 +2782,8 @@ Result<std::monostate> validate_g2d_picture_tracks_result(const Operation& opera
             }
         }
         for (std::size_t index = 0; index < tracks_result->programs_used.size() && valid; ++index) {
-            valid = tracks_result->program_sha1s[index].program_id ==
-                        tracks_result->programs_used[index] &&
-                    tracks_result->program_sha1s[index].sha1.size() == 40U &&
-                    (index == 0 ||
-                     tracks_result->programs_used[index] > tracks_result->programs_used[index - 1]);
+            valid = index == 0 ||
+                    tracks_result->programs_used[index] > tracks_result->programs_used[index - 1];
         }
         if (valid && tracks_operation->project_headers) {
             valid = tracks_result->header_programs.size() == tracks_result->programs_used.size();
@@ -3277,10 +3261,8 @@ Result<PreparedArtifact> execute_g2d_cell(const G2dCellOperation& cell_operation
         logical = std::move(published).value();
     }
     std::string cell_path = cell_operation.output.path;
-    std::string cell_bytes_sha1;
     if (cell_operation.sha1_output) {
-        cell_bytes_sha1 = codec::sha1_hex(logical->bytes());
-        cell_path = cell_operation.sha1_output->directory + cell_bytes_sha1 +
+        cell_path = cell_operation.sha1_output->directory + codec::sha1_hex(logical->bytes()) +
                     cell_operation.sha1_output->suffix;
         if (!valid_generated_file_path(cell_path) ||
             !valid_sha1_file_output(*cell_operation.sha1_output))
@@ -3290,8 +3272,7 @@ Result<PreparedArtifact> execute_g2d_cell(const G2dCellOperation& cell_operation
     auto blob = storage::StoredBlob::pack(logical, context.accounting);
     if (!blob)
         return Result<PreparedArtifact>::failure(blob.error());
-    G2dCellResult cell_value{cell_path, image_width, image_height,
-                             origin_x,  origin_y,    cell_bytes_sha1};
+    G2dCellResult cell_value{cell_path, image_width, image_height, origin_x, origin_y};
     OperationResult cell_result{cell_value};
     return Result<PreparedArtifact>::success(
         PreparedArtifact{context.job,
@@ -3735,7 +3716,6 @@ static Result<std::monostate> build_g2d_tiles_source_index_sidecar(
         if (!sidecar_blob)
             return Result<std::monostate>::failure(sidecar_blob.error());
         shaped.source_index_path = tiles_operation.source_index_output->path;
-        shaped.source_index_sha1 = codec::sha1_hex(std::as_bytes(std::span(raw)));
         shaped_outputs.push_back(PreparedOutput{tiles_operation.source_index_output->path,
                                                 std::move(sidecar_blob).value()});
     }
@@ -3995,9 +3975,8 @@ static Result<std::monostate> append_g2d_animation_sequence_source_indices(
             if (!variant_blob)
                 return Result<std::monostate>::failure(variant_blob.error());
             outputs.push_back(PreparedOutput{variant_path, std::move(variant_blob).value()});
-            frame_result.source_indices.push_back(G2dAnimationSourceIndexResult{
-                first_slot, variant_path,
-                codec::sha1_hex(std::as_bytes(std::span<const std::uint8_t>(variant)))});
+            frame_result.source_indices.push_back(
+                G2dAnimationSourceIndexResult{first_slot, variant_path});
         }
     }
     return Result<std::monostate>::success();
@@ -4343,9 +4322,8 @@ static Result<std::monostate> append_g2d_animation_frame_source_indices(
             if (!variant_blob)
                 return Result<std::monostate>::failure(variant_blob.error());
             outputs.push_back(PreparedOutput{variant_path, std::move(variant_blob).value()});
-            frame_result.source_indices.push_back(G2dAnimationSourceIndexResult{
-                first_slot, variant_path,
-                codec::sha1_hex(std::as_bytes(std::span<const std::uint8_t>(variant)))});
+            frame_result.source_indices.push_back(
+                G2dAnimationSourceIndexResult{first_slot, variant_path});
         }
     }
     return Result<std::monostate>::success();
@@ -4480,11 +4458,10 @@ static Result<std::monostate> publish_g2d_animation_frame(
 static Result<std::monostate>
 g2d_animation_frame_path(const G2dAnimationOperation& animation_operation,
                          const storage::ImmutableBuffer& logical, const raster::Image& dimensions,
-                         std::uint32_t frame_id, std::string& frame_sha1, std::string& path) {
+                         std::uint32_t frame_id, std::string& path) {
     if (animation_operation.sha1_frames_output) {
-        frame_sha1 = codec::sha1_hex(logical->bytes());
-        path = animation_operation.sha1_frames_output->directory + frame_sha1 +
-               animation_operation.sha1_frames_output->suffix;
+        path = animation_operation.sha1_frames_output->directory +
+               codec::sha1_hex(logical->bytes()) + animation_operation.sha1_frames_output->suffix;
     } else if (animation_operation.pixels_frames_output) {
         path =
             pixels_file_path(*animation_operation.pixels_frames_output, dimensions.width,
@@ -4580,10 +4557,9 @@ static Result<std::monostate> execute_g2d_animation_one_frame(
             return Result<std::monostate>::failure(published.error());
         logical = std::move(published).value();
     }
-    std::string frame_sha1;
     std::string path;
-    auto g2d_animation_frame_path_result = g2d_animation_frame_path(
-        animation_operation, logical, dimensions, frame_id, frame_sha1, path);
+    auto g2d_animation_frame_path_result =
+        g2d_animation_frame_path(animation_operation, logical, dimensions, frame_id, path);
     if (!g2d_animation_frame_path_result)
         return Result<std::monostate>::failure(g2d_animation_frame_path_result.error());
     if (!valid_generated_file_path(path))
@@ -4598,7 +4574,6 @@ static Result<std::monostate> execute_g2d_animation_one_frame(
     G2dAnimationFrameResult frame_result{frame_path, frame_id, dimensions.width, dimensions.height,
                                          origin_x,   origin_y, frame.duration,   empty_cell};
     frame_result.user_attr = frame.user_attr;
-    frame_result.bytes_sha1 = frame_sha1;
     auto append_g2d_animation_mask_frame_result = append_g2d_animation_mask_frame(
         animation_operation, context, character, palette, bank, sequence, frame_id,
         mask_window_remap, dimensions, empty_cell, frame_result, outputs);
@@ -4994,7 +4969,6 @@ static Result<PreparedArtifact> execute_g2d_column_frames_renders(
         frame.empty_cell = false;
         frame.pixels_sha1 =
             codec::sha1_hex(std::as_bytes(std::span<const std::uint8_t>(image.pixels)));
-        frame.bytes_sha1 = codec::sha1_hex(std::as_bytes(std::span(encoded.value())));
         result.frames.push_back(std::move(frame));
         outputs.push_back(PreparedOutput{path, std::move(blob).value()});
     }
@@ -5608,10 +5582,7 @@ Result<PreparedArtifact> execute_g2d_picture_tracks(const PictureTracksOperation
     if (!compiled)
         return Result<PreparedArtifact>::failure(compiled.error());
     PictureTracksResult result;
-    result.metadata_sha1 = codec::sha1_hex(metadata_member.value()->bytes());
     result.programs_used = compiled.value().programs_used;
-    for (const auto& [program_id, sha1] : compiled.value().program_sha1s)
-        result.program_sha1s.push_back(PictureProgramHashResult{program_id, sha1});
     for (picture_tracks::Track& track : compiled.value().tracks) {
         PictureTrackResultEntry entry;
         entry.key = track.key;
@@ -5995,10 +5966,9 @@ Result<std::monostate> build_g2d_screen_branch_result(const G2dScreen& resolved,
                                                       const raster::Image& current_image,
                                                       std::string& path,
                                                       OperationResult& branch_result) {
-    std::string bytes_sha1;
     if (resolved.sha1_output) {
-        bytes_sha1 = codec::sha1_hex(logical->bytes());
-        path = resolved.sha1_output->directory + bytes_sha1 + resolved.sha1_output->suffix;
+        path = resolved.sha1_output->directory + codec::sha1_hex(logical->bytes()) +
+               resolved.sha1_output->suffix;
         if (!valid_generated_file_path(path) || !valid_sha1_file_output(*resolved.sha1_output))
             return Result<std::monostate>::failure(
                 invalid("G2D screen content-keyed path is invalid"));
@@ -6015,7 +5985,6 @@ Result<std::monostate> build_g2d_screen_branch_result(const G2dScreen& resolved,
         branch_result = G2dScreenResult{path, current_image.width, current_image.height,
                                         resolved.indices_output ? resolved.indices_output->path
                                                                 : std::string{}};
-        std::get<G2dScreenResult>(branch_result).bytes_sha1 = bytes_sha1;
         if (resolved.project_pixels_sha1) {
             std::get<G2dScreenResult>(branch_result).pixels_sha1 =
                 codec::sha1_hex(std::as_bytes(std::span<const std::uint8_t>(current_image.pixels)));
@@ -6051,8 +6020,6 @@ Result<std::monostate> build_g2d_screen_mask_sidecar(const G2dScreen& resolved,
         return Result<std::monostate>::failure(invalid("G2D screen mask output is missing"));
     extra_path = resolved.mask_output->path;
     std::get<G2dScreenResult>(branch_result).mask_path = extra_path;
-    std::get<G2dScreenResult>(branch_result).mask_sha1 =
-        codec::sha1_hex(std::as_bytes(std::span<const std::uint8_t>(mask_image.pixels)));
     return Result<std::monostate>::success();
 }
 
@@ -6128,7 +6095,6 @@ append_g2d_screen_sidecar(const G2dScreen& resolved, const OperationExecutionCon
             extra_path = resolved.source_index_output->path;
             auto& screen_result = std::get<G2dScreenResult>(branch_result);
             screen_result.source_index_path = extra_path;
-            screen_result.source_index_sha1 = codec::sha1_hex(std::as_bytes(std::span(raw)));
         } else {
             auto mask_sidecar_result = build_g2d_screen_mask_sidecar(
                 resolved, context, sidecar_image, extra_logical, extra_path, branch_result);
@@ -6571,7 +6537,6 @@ static Result<std::monostate> append_g2d_render_source_index(
                 invalid("G2D screen source-index path is invalid"));
         entry.source_index_path = resolved.source_indices_output->directory + render.key +
                                   resolved.source_indices_output->suffix;
-        entry.source_index_sha1 = codec::sha1_hex(std::as_bytes(std::span(raw)));
         outputs.push_back(PreparedOutput{entry.source_index_path, std::move(blob).value()});
     }
     return Result<std::monostate>::success();
