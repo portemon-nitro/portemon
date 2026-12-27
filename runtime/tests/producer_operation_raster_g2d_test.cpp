@@ -71,6 +71,32 @@ void raster_white_alpha_blend_tests() {
     }
 }
 
+void raster_pack_auto_width_is_one_tight_row() {
+    // Width zero keeps every frame on one row however wide the row gets.
+    std::vector<producer::raster::Image> images;
+    for (std::uint32_t index = 0; index < 5U; ++index)
+        images.push_back(producer::raster::Image{
+            2500U, 2U + index, std::vector<std::uint8_t>(2500U * (2U + index) * 4U, 255U)});
+    auto packed = producer::raster::pack(0U, images);
+    PORTEMON_CHECK(packed);
+    if (!packed)
+        return;
+    PORTEMON_CHECK(packed.value().image.width == 12500U && packed.value().image.height == 6U);
+    PORTEMON_CHECK(packed.value().frames.size() == 5U);
+    for (std::uint32_t index = 0; index < packed.value().frames.size(); ++index) {
+        const auto& frame = packed.value().frames[index];
+        PORTEMON_CHECK(frame.x == index * 2500U && frame.y == 0U && frame.width == 2500U &&
+                       frame.height == 2U + index);
+    }
+    auto encoded = producer::raster::encode_g4im(packed.value().image);
+    PORTEMON_CHECK(encoded);
+    if (encoded) {
+        auto decoded = producer::raster::decode_g4im(std::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(encoded.value().data()), encoded.value().size()));
+        PORTEMON_CHECK(decoded && decoded.value().width == 12500U);
+    }
+}
+
 template <typename AssetLayer, typename ComposeWith, typename ReadRgba>
 void raster_alpha_over_tests(const std::string& base_path, const std::string& wash_path,
                              const producer::JobRef& leaf, const AssetLayer& asset_layer,
@@ -731,6 +757,65 @@ void g2d_tiles_arrangement_tests(const storage::ImmutableBuffer& palette,
         operation.entries.front().source_index = 9U;
         PORTEMON_CHECK(!execute(producer::Operation{operation}, "fixture.tiles"));
     }
+}
+
+template <typename Container, typename Execute, typename Source, typename U16le, typename U32le>
+void g2d_tiles_per_tile_bank_tests(const storage::ImmutableBuffer& palette,
+                                   const storage::ImmutableBuffer& character,
+                                   const Container& container, const Execute& execute,
+                                   const Source& source, const U16le& u16le, const U32le& u32le) {
+    // nitro.g2d.tiles per-tile source index: each tile renders under the
+    // OBJ palette bank of the cell objects that reference it.
+    const auto cell_bank = [&](const std::string& objects, std::uint16_t count) {
+        return bytes(container("RECN", "CEBK",
+                               u16le(1U) + u16le(0U) + u32le(0x18U) + u32le(0U) +
+                                   std::string(12U, '\0') + u16le(count) + u16le(0U) + u32le(0U) +
+                                   objects));
+    };
+    // Object attr2 = tile | bank << 12; attr1 = x.
+    const auto object = [&](std::uint16_t x, std::uint16_t tile, std::uint16_t bank) {
+        return u16le(0U) + u16le(x) + u16le(static_cast<std::uint16_t>(tile | (bank << 12U)));
+    };
+    producer::G2dTilesOperation operation;
+    operation.character = source(character);
+    operation.palette = source(palette);
+    operation.all_tiles = true;
+    operation.output = {"assets/generated/g2d/tiles.g4im"};
+    operation.source_index_palette_base = 3U;
+    operation.source_index_output = producer::FileOutput{"assets/generated/g2d/tiles.index.rgba8"};
+    operation.source_index_per_tile = true;
+    const auto sidecar = [](const producer::PreparedArtifact& artifact) {
+        std::string raw;
+        for (const auto& output : artifact.outputs) {
+            if (output.path != "assets/generated/g2d/tiles.index.rgba8")
+                continue;
+            auto body = output.blob.materialize();
+            if (body) {
+                for (const std::byte value : body.value()->bytes())
+                    raw.push_back(static_cast<char>(value));
+            }
+        }
+        return raw;
+    };
+    operation.bank_cells = source(cell_bank(object(0U, 1U, 1U) + object(8U, 0U, 0U), 2U));
+    auto artifact = execute(producer::Operation{operation}, "fixture.tiles-banks");
+    PORTEMON_CHECK(artifact);
+    if (artifact) {
+        const std::string raw = sidecar(artifact.value());
+        PORTEMON_CHECK(raw.size() == 3U * 256U);
+        if (raw.size() == 3U * 256U) {
+            const auto red = [&](std::size_t tile, std::size_t row, std::size_t column) {
+                return static_cast<std::uint8_t>(raw[tile * 256U + (row * 8U + column) * 4U]);
+            };
+            // Tile 0: value 1 under bank 0; tile 1: value 2 under bank 1; tile 2 is
+            // unreferenced (bank 0): value 1 then value 2.
+            PORTEMON_CHECK(red(0U, 0U, 0U) == 3U + 1U);
+            PORTEMON_CHECK(red(1U, 0U, 0U) == 3U + 16U + 2U);
+            PORTEMON_CHECK(red(2U, 0U, 0U) == 3U + 1U && red(2U, 0U, 1U) == 3U + 2U);
+        }
+    }
+    operation.bank_cells = source(cell_bank(object(0U, 1U, 1U) + object(8U, 1U, 0U), 2U));
+    PORTEMON_CHECK(!execute(producer::Operation{operation}, "fixture.tiles-banks"));
 }
 
 template <typename Execute, typename Source>
@@ -1709,6 +1794,7 @@ void g2d_extension_operation_tests() {
                         u32le);
     g2d_archive_scan_tests();
     g2d_tiles_arrangement_tests(palette, character, execute, pixel, read_rgba, source);
+    g2d_tiles_per_tile_bank_tests(palette, character, container, execute, source, u16le, u32le);
     g2d_animation_selection_tests(palette, character, cells, animation, execute, source);
     g2d_animation_content_keyed_tests(palette, character, cells, animation, execute, source);
     g2d_compose_palette_screen_tests(palette, character, execute, make_screen, pixel, read_rgba,
@@ -1888,6 +1974,7 @@ void lz10_auto_operation_tests() {
 
 void producer_operation_raster_g2d_tests() {
     raster_operation_tests();
+    raster_pack_auto_width_is_one_tight_row();
     g2d_extension_operation_tests();
     shared_g2d_screen_renderer_rejects_malformed_blocks();
     shared_g2d_renderer_uses_canonical_rgb555_expansion();

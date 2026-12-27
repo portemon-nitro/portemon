@@ -579,13 +579,17 @@ function BattleGlobal.families(version)
     if spec.sourceBase ~= nil then
       outputs.sourceIndex = sourceIndexFile(spec.image)
     end
+    local sources = {
+      character = member(SCENE, spec.role.ncgr),
+      palette = member(SCENE, spec.paletteMember),
+    }
+    if spec.sourceBase ~= nil then
+      sources.cells = member(SCENE, spec.role.ncer)
+    end
     addLeaf({
       name = "battle-global." .. spec.name,
       operation = "nitro.g2d.tiles",
-      sources = {
-        character = member(SCENE, spec.role.ncgr),
-        palette = member(SCENE, spec.paletteMember),
-      },
+      sources = sources,
       parameters = parameters,
       outputs = outputs,
       size = "normal",

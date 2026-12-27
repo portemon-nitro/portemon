@@ -353,6 +353,9 @@ struct G2dTilesOperation final {
     // strip and the raws concatenate tile-major (the retail HUD
     // sidecar layout) instead of the row-major arrangement.
     bool source_index_per_tile = false;
+    // Cell bank whose objects name the OBJ palette bank each tile renders
+    // under in the per-tile sidecar; tiles no object references use bank 0.
+    std::optional<RasterSourceInput> bank_cells;
     // When true, the result projects the SHA-1 of the rendered RGBA
     // pixels for value-equality dedupe by the Lua finalizer.
     bool project_pixels_sha1 = false;

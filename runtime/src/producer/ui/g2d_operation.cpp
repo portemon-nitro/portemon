@@ -1353,7 +1353,7 @@ Result<Operation> decode_g2d_tiles(const InputValue& sources, const InputValue& 
             return Result<Operation>::failure(sidecar.error());
         source_index_output = std::move(sidecar).value();
     }
-    if (!exact_fields(sources, {"character", "palette"}) ||
+    if (!optional_fields(sources, {"character", "palette", "cells"}, {"character", "palette"}) ||
         !optional_fields(parameters,
                          {"widthTiles", "heightTiles", "entries", "allTiles", "paletteBank",
                           "sourceIndex", "pixelsSha1", "appendTiles", "appendFillTile",
@@ -1429,6 +1429,15 @@ Result<Operation> decode_g2d_tiles(const InputValue& sources, const InputValue& 
         return Result<Operation>::failure(!character ? character.error() : palette.error());
     operation.character = std::move(character).value();
     operation.palette = std::move(palette).value();
+    if (const InputValue* cells_value = field(source_table, "cells")) {
+        if (!operation.source_index_per_tile)
+            return Result<Operation>::failure(
+                invalid("G2D tiles cells require a per-tile source index"));
+        auto cells = decode_raster_source(*cells_value);
+        if (!cells)
+            return Result<Operation>::failure(cells.error());
+        operation.bank_cells = std::move(cells).value();
+    }
     return Result<Operation>::success(Operation{std::move(operation)});
 }
 
@@ -3596,28 +3605,64 @@ static Result<std::monostate> apply_g2d_tiles_all_tiles(
     return Result<std::monostate>::success();
 }
 
+// The OBJ palette bank each tile renders under: the bank of the cell
+// objects that reference it. A tile shared by objects of different banks
+// has no single source-index bank and fails.
+static Result<std::vector<std::uint8_t>>
+g2d_tiles_object_banks(const G2dTilesOperation& tiles_operation,
+                       const OperationExecutionContext& context, std::size_t total_tiles) {
+    std::vector<std::uint8_t> banks(total_tiles, 0U);
+    if (!tiles_operation.bank_cells)
+        return Result<std::vector<std::uint8_t>>::success(std::move(banks));
+    auto cell_bytes = resolve_raster_source(*tiles_operation.bank_cells, context.source_owner,
+                                            context.accounting);
+    if (!cell_bytes)
+        return Result<std::vector<std::uint8_t>>::failure(cell_bytes.error());
+    auto bank = g2d::decode_cell_bank(cell_bytes.value()->bytes());
+    if (!bank)
+        return Result<std::vector<std::uint8_t>>::failure(bank.error());
+    std::vector<bool> assigned(total_tiles, false);
+    for (const g2d::Cell& cell : bank.value().cells) {
+        for (const g2d::CellObject& object : cell.objects) {
+            if (object.disabled)
+                continue;
+            if (object.width % 8U != 0U || object.height % 8U != 0U)
+                return Result<std::vector<std::uint8_t>>::failure(
+                    invalid("G2D tiles cell object does not use complete tiles"));
+            const std::size_t first = object.tile;
+            const std::size_t count = static_cast<std::size_t>(object.width / 8U) *
+                                      static_cast<std::size_t>(object.height / 8U);
+            for (std::size_t tile = first; tile < first + count && tile < total_tiles; ++tile) {
+                if (assigned[tile] && banks[tile] != object.palette)
+                    return Result<std::vector<std::uint8_t>>::failure(
+                        invalid("G2D tiles cell objects reuse a tile across palette banks"));
+                assigned[tile] = true;
+                banks[tile] = object.palette;
+            }
+        }
+    }
+    return Result<std::vector<std::uint8_t>>::success(std::move(banks));
+}
+
 static Result<std::monostate> build_g2d_tiles_per_tile_sidecar(
-    const G2dTilesOperation& tiles_operation,
+    const G2dTilesOperation& tiles_operation, const OperationExecutionContext& context,
     const Result<nitro::g2d::NcgrCharacter>& decoded_character,
     const Result<raster::Image>& color_image, bool has_appends,
     const std::vector<std::byte>& extended_tiles, std::uint32_t extended_depth,
     const std::vector<g2d::PaletteColor>& identity_colors, std::uint32_t tiles_width,
     std::uint32_t tiles_height, std::string& raw) {
     const std::size_t total_tiles = static_cast<std::size_t>(tiles_width) * tiles_height;
+    auto tile_banks = g2d_tiles_object_banks(tiles_operation, context, total_tiles);
+    if (!tile_banks)
+        return Result<std::monostate>::failure(tile_banks.error());
     raw.reserve(total_tiles * 256U);
     const std::span<const std::byte> source_tiles =
         has_appends ? std::span<const std::byte>(extended_tiles) : decoded_character.value().tiles;
     const std::uint32_t source_depth =
         has_appends ? extended_depth : decoded_character.value().depth;
     for (std::size_t tile = 0; tile < total_tiles; ++tile) {
-        const std::vector<g2d::TilePlacement> single = {
-            g2d::TilePlacement{static_cast<std::uint32_t>(tile),
-                               0U,
-                               0U,
-                               tiles_operation.palette_bank,
-                               false,
-                               false,
-                               {}}};
+        const std::vector<g2d::TilePlacement> single = {g2d::TilePlacement{
+            static_cast<std::uint32_t>(tile), 0U, 0U, tile_banks.value()[tile], false, false, {}}};
         auto identity_image = g2d::render_tile_arrangement_image(source_tiles, source_depth,
                                                                  identity_colors, 1U, 1U, single);
         if (!identity_image)
@@ -3676,8 +3721,8 @@ static Result<std::monostate> build_g2d_tiles_source_index_sidecar(
         std::string raw;
         if (tiles_operation.source_index_per_tile) {
             auto per_tile_result = build_g2d_tiles_per_tile_sidecar(
-                tiles_operation, decoded_character, color_image, has_appends, extended_tiles,
-                extended_depth, identity_colors, tiles_width, tiles_height, raw);
+                tiles_operation, context, decoded_character, color_image, has_appends,
+                extended_tiles, extended_depth, identity_colors, tiles_width, tiles_height, raw);
             if (!per_tile_result)
                 return Result<std::monostate>::failure(per_tile_result.error());
         } else {

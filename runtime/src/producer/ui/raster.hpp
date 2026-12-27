@@ -56,6 +56,9 @@ struct PlacedLayer final {
 [[nodiscard]] Result<Image> compose(std::uint32_t width, std::uint32_t height,
                                     std::span<const PlacedLayer> layers);
 
+// Largest width or height of any raster image or packed atlas.
+inline constexpr std::uint32_t kMaxSide = 16384U;
+
 struct PackedImage final {
     Image image;
     std::vector<Rect> frames;

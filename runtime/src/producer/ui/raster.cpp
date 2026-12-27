@@ -15,7 +15,8 @@ namespace {
 Error invalid(std::string message) { return Error{ErrorCode::invalid_input, std::move(message)}; }
 
 bool valid_image(const Image& image) noexcept {
-    return image.width > 0U && image.height > 0U && image.width <= 4096U && image.height <= 4096U &&
+    return image.width > 0U && image.height > 0U && image.width <= kMaxSide &&
+           image.height <= kMaxSide &&
            static_cast<std::uint64_t>(image.width) * image.height * 4U == image.pixels.size();
 }
 
@@ -58,7 +59,7 @@ void blend_over(std::vector<std::uint8_t>& buffer, std::size_t offset, std::uint
 } // namespace
 
 Result<Image> make_image(std::uint32_t width, std::uint32_t height) {
-    if (width == 0U || height == 0U || width > 4096U || height > 4096U)
+    if (width == 0U || height == 0U || width > kMaxSide || height > kMaxSide)
         return Result<Image>::failure(invalid("raster dimensions are invalid"));
     const std::uint64_t count = static_cast<std::uint64_t>(width) * height;
     if (count > (64ULL * 1024ULL * 1024ULL) / 4ULL)
@@ -82,7 +83,7 @@ Result<Image> decode_g4im(std::span<const std::byte> bytes) {
     const auto size = reader.u32le(20);
     if (!magic || magic.value() != "G4IM" || !version || version.value() != 1U || !mode || !width ||
         !height || !colors || !size || width.value() == 0U || height.value() == 0U ||
-        width.value() > 4096U || height.value() > 4096U)
+        width.value() > kMaxSide || height.value() > kMaxSide)
         return Result<Image>::failure(invalid("raster header is invalid"));
     const std::uint64_t count = static_cast<std::uint64_t>(width.value()) * height.value();
     if (count > (64ULL * 1024ULL * 1024ULL) / 4ULL)
@@ -297,18 +298,18 @@ Result<Image> compose(std::uint32_t width, std::uint32_t height,
 }
 
 Result<PackedImage> pack(std::uint32_t width, std::span<const Image> images) {
-    if (width > 4096U || images.empty() || images.size() > 4096U)
+    if (width > kMaxSide || images.empty() || images.size() > 4096U)
         return Result<PackedImage>::failure(invalid("atlas packing inputs are invalid"));
     if (width == 0U) {
-        // Auto width wraps rows at the 4096 texture limit instead of
-        // failing atlases whose frames sum wider than one row.
         std::uint64_t summed = 0U;
         for (const Image& image : images) {
             if (!valid_image(image))
                 return Result<PackedImage>::failure(invalid("atlas frame is malformed"));
             summed += image.width;
         }
-        width = static_cast<std::uint32_t>(summed > 4096U ? 4096U : summed);
+        if (summed > kMaxSide)
+            return Result<PackedImage>::failure(invalid("packed atlas is too large"));
+        width = static_cast<std::uint32_t>(summed);
     }
     PackedImage packed;
     packed.frames.reserve(images.size());
@@ -328,7 +329,7 @@ Result<PackedImage> pack(std::uint32_t width, std::span<const Image> images) {
         row_height = std::max(row_height, image.height);
     }
     const std::uint32_t height = cursor_y + row_height;
-    if (height == 0U || height > 4096U ||
+    if (height == 0U || height > kMaxSide ||
         static_cast<std::uint64_t>(width) * height * 4U > 64ULL * 1024ULL * 1024ULL)
         return Result<PackedImage>::failure(invalid("packed atlas is too large"));
     Image canvas{width, height,
