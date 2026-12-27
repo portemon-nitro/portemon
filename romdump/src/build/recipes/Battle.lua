@@ -3,11 +3,10 @@
 -- The families below are catalog-only in this slice: move battle
 -- facts, trainer records, and encounter tables normalized from NARC
 -- members, message banks, and Lua-owned config tables. They carry no
--- selectors (each family stages its whole semantic payload plus a
--- native completion marker). Presentation leaves (trainer pictures, balls,
--- scenes, effects) reuse distinct native pipelines and land as
--- follow-up slices with their own oracle parity; the evolution leaf
--- below is the first such slice.
+-- selectors (each family stages its whole semantic payload). Presentation
+-- leaves (trainer pictures, balls, scenes, effects) reuse distinct native
+-- pipelines and land as follow-up slices with their own oracle parity; the
+-- evolution leaf below is the first such slice.
 
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
@@ -929,7 +928,6 @@ local function battleEffectParameters(version)
     "TRANSITION_NARC",
     "VISUAL_TASK_KINDS",
     "VISUAL_UPDATE_KINDS",
-    "provenance",
   }) do
     effectSources["BAS." .. field] = BattleAnimationSources[field]
   end
@@ -997,7 +995,6 @@ function Battle.families(version)
       parameters = battleDataParameters(version),
       outputs = {
         catalog = { kind = "file", path = BattleDataCache.battleDataPath() },
-        marker = { kind = "file", path = BattleDataCache.battleDataMarkerPath() },
       },
       size = "normal",
     },
@@ -1014,7 +1011,6 @@ function Battle.families(version)
       parameters = trainersParameters(version),
       outputs = {
         catalog = { kind = "file", path = BattleDataCache.trainersPath() },
-        marker = { kind = "file", path = BattleDataCache.trainersMarkerPath() },
       },
       size = "normal",
     },
@@ -1086,11 +1082,6 @@ function Battle.families(version)
           directory = "data/generated/battle/scenes/",
           suffix = ".native-palettes.lua",
         },
-        provenance = {
-          kind = "key",
-          directory = "data/generated/battle/provenance/scenes/",
-          suffix = ".lua",
-        },
       },
       size = "normal",
     },
@@ -1145,7 +1136,6 @@ function Battle.families(version)
       parameters = encounters,
       outputs = {
         catalog = { kind = "file", path = BattleDataCache.encountersPath() },
-        marker = { kind = "file", path = BattleDataCache.encountersMarkerPath() },
       },
       size = "normal",
     },
@@ -1407,18 +1397,10 @@ Battle.buildBattleGlobalFinalize = BattleGlobal.buildBattleGlobalFinalize
 
 -- Explicit-audit helpers: the cache owner's reader walks the payload
 -- (payload self-consistency is what an audit can prove; generation
--- currency is the native lookup's job). The native-published families
--- carry a marker their reader checks, self-read from the cache here.
--- Returns true, or false plus a diagnostic.
-local function auditReady(cacheFs, family, isReady, markerPath)
-  local marker
-  if markerPath ~= nil then
-    marker = cacheFs:read(markerPath)
-    if type(marker) ~= "string" or marker == "" then
-      return false, family .. " audit: marker is missing"
-    end
-  end
-  local ok, ready = pcall(isReady, cacheFs, marker)
+-- currency is the native lookup's job). Returns true, or false plus a
+-- diagnostic.
+local function auditReady(cacheFs, family, isReady)
+  local ok, ready = pcall(isReady, cacheFs)
   if not ok then
     return false, family .. " audit: " .. tostring(ready)
   end
@@ -1485,15 +1467,15 @@ local function validateBattleEvolution(cacheFs)
 end
 
 local function validateBattleData(cacheFs)
-  return auditReady(cacheFs, "battle-data", BattleDataCache.isBattleDataReady, BattleDataCache.battleDataMarkerPath())
+  return auditReady(cacheFs, "battle-data", BattleDataCache.isBattleDataReady)
 end
 
 local function validateTrainers(cacheFs)
-  return auditReady(cacheFs, "trainers", BattleDataCache.isTrainersReady, BattleDataCache.trainersMarkerPath())
+  return auditReady(cacheFs, "trainers", BattleDataCache.isTrainersReady)
 end
 
 local function validateEncounters(cacheFs)
-  return auditReady(cacheFs, "encounters", BattleDataCache.isEncountersReady, BattleDataCache.encountersMarkerPath())
+  return auditReady(cacheFs, "encounters", BattleDataCache.isEncountersReady)
 end
 
 Battle.validators = {

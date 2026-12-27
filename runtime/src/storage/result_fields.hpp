@@ -106,7 +106,6 @@ PORTEMON_RESULT_FIELDS(producer::BattleEffectResult,
 PORTEMON_RESULT_FIELDS(producer::BattleSceneResult,
                        (scene_key, "sceneKey"),
                        (record, "record"),
-                       (marker, "marker"),
                        (paths, "paths"))
 PORTEMON_RESULT_FIELDS(producer::BuildingClipFrameCountResult, (name, "name"), (frame_count, "frameCount"))
 PORTEMON_RESULT_FIELDS(producer::BuildingModelResult,

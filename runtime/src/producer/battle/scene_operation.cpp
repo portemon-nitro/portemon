@@ -6,7 +6,6 @@
 // encounter-particle staging.
 #include "runtime/src/producer/battle/scene_operation.hpp"
 
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/nitro/g2d.hpp"
 #include "runtime/src/producer/g2d.hpp"
@@ -252,7 +251,7 @@ Result<Operation> decode_battle_scene(const InputValue& sources, const InputValu
                        "terrainPaletteBase", "hudPaletteBase", "hudAuxiliaryPaletteBase",
                        "safariHudPaletteBase", "encounterParticles", "encounterStartTicks"}) ||
         !exact_fields(outputs, {"images", "sourceIndices", "characters", "maps", "palettes",
-                                "nativePalettes", "provenance"}))
+                                "nativePalettes"}))
         return Result<Operation>::failure(invalid("battle scene inputs are invalid"));
     BattleSceneOperation operation;
     auto lower = decode_raster_source(*field(sources.as_table(), "lower"));
@@ -375,9 +374,7 @@ Result<Operation> decode_battle_scene(const InputValue& sources, const InputValu
         !read_key_binding(outputs, "palettes", "data/generated/battle/scenes/", ".bg3.palette.lua",
                           operation.palettes) ||
         !read_key_binding(outputs, "nativePalettes", "data/generated/battle/scenes/",
-                          ".native-palettes.lua", operation.native_palettes) ||
-        !read_key_binding(outputs, "provenance", "data/generated/battle/provenance/scenes/", ".lua",
-                          operation.provenance))
+                          ".native-palettes.lua", operation.native_palettes))
         return Result<Operation>::failure(invalid("battle scene outputs are invalid"));
     return Result<Operation>::success(Operation{std::move(operation)});
 }
@@ -390,7 +387,7 @@ Result<std::monostate> validate_battle_scene_result(const BattleSceneOperation& 
         return table != nullptr && *table != nullptr;
     };
     if (scene_result == nullptr || scene_result->scene_key.empty() ||
-        !is_table(scene_result->record) || !is_table(scene_result->marker))
+        !is_table(scene_result->record))
         return Result<std::monostate>::failure(invalid("battle scene result is invalid"));
     return Result<std::monostate>::success();
 }
@@ -497,15 +494,12 @@ struct TerrainSprite final {
 
 struct EncounterStaging final {
     std::vector<Literal> encounter_records;
-    std::vector<Literal> provenance_sets;
     std::vector<std::pair<std::string, std::string>> particle_files;
-    Literal particle_hashes;
 };
 
 struct ScenePayloads final {
     Literal map_payload;
     Literal palette_payload;
-    Literal build_metadata;
     Literal record;
 };
 
@@ -932,10 +926,7 @@ stage_encounter_particles(const OperationExecutionContext& context,
                           const BattleSceneOperation& operation, const SceneSelection& selection,
                           const SceneArchive& particle_archive, const std::string& stem) {
     std::vector<Literal> encounter_records;
-    std::vector<Literal> provenance_sets;
     std::vector<std::pair<std::string, std::string>> particle_files;
-    Literal particle_hashes = literal_record({});
-    std::vector<std::pair<std::string, std::string>> particle_hash_rows;
     for (std::size_t set_index = 0; set_index < selection.encounter->sets.size(); ++set_index) {
         const BattleSceneEncounterSet& set = selection.encounter->sets[set_index];
         auto particle_member = scene_member_at(context, particle_archive, set.member,
@@ -955,26 +946,11 @@ stage_encounter_particles(const OperationExecutionContext& context,
             {{"startTick", literal_number(operation.encounter_start_ticks[set_index])},
              {"emitters", compiled.value().emitters},
              {"textures", compiled.value().textures}}));
-        provenance_sets.push_back(literal_record(
-            {{"member", literal_number(set.member)},
-             {"particleMemberHash", literal_string(codec::sha1_hex(std::span<const std::byte>(
-                                        particle_member.value().plain)))}}));
-        for (const auto& [path, bytes] : compiled.value().files) {
-            particle_hash_rows.emplace_back(path, codec::sha1_hex(std::as_bytes(std::span(bytes))));
+        for (const auto& [path, bytes] : compiled.value().files)
             particle_files.emplace_back(path, bytes);
-        }
-    }
-    std::sort(particle_hash_rows.begin(), particle_hash_rows.end());
-    {
-        std::vector<std::pair<std::string, Literal>> rows;
-        rows.reserve(particle_hash_rows.size());
-        for (const auto& [path, hash] : particle_hash_rows)
-            rows.emplace_back(path, literal_string(hash));
-        particle_hashes = literal_record(std::move(rows));
     }
     return Result<EncounterStaging>::success(
-        EncounterStaging{std::move(encounter_records), std::move(provenance_sets),
-                         std::move(particle_files), std::move(particle_hashes)});
+        EncounterStaging{std::move(encounter_records), std::move(particle_files)});
 }
 
 [[nodiscard]] Literal
@@ -1044,11 +1020,12 @@ build_palette_source_payload(const BattleSceneOperation& operation, const SceneD
     });
 }
 
-[[nodiscard]] ScenePayloads
-build_scene_payloads(const BattleSceneOperation& operation, const SceneSelection& selection,
-                     const SceneDecoded& decoded, const std::vector<nitro::g2d::RgbColor>& combined,
-                     const std::vector<TerrainSprite>& sprites,
-                     std::vector<Literal> encounter_records, std::vector<Literal> provenance_sets) {
+[[nodiscard]] ScenePayloads build_scene_payloads(const BattleSceneOperation& operation,
+                                                 const SceneSelection& selection,
+                                                 const SceneDecoded& decoded,
+                                                 const std::vector<nitro::g2d::RgbColor>& combined,
+                                                 const std::vector<TerrainSprite>& sprites,
+                                                 std::vector<Literal> encounter_records) {
     std::vector<Literal> screen_entries;
     screen_entries.reserve(decoded.screen.entries.size());
     for (const nitro::g2d::NscrEntry& entry : decoded.screen.entries)
@@ -1066,35 +1043,6 @@ build_scene_payloads(const BattleSceneOperation& operation, const SceneSelection
         combined_records.push_back(scene_color_literal(color));
     const Literal palette_payload =
         literal_record({{"colors", literal_array(std::move(combined_records))}});
-    const Literal build_metadata = literal_record({
-        {"background", literal_record({{"archiveSymbol", literal_string(operation.lower_archive)},
-                                       {"id", literal_number(selection.background->id)},
-                                       {"charactersMember",
-                                        literal_number(selection.background->base_char_member)}})},
-        {"terrain",
-         literal_record({{"archiveSymbol", literal_string(operation.scene_archive)},
-                         {"paletteMember", literal_number(selection.terrain_member)},
-                         {"type0Member", literal_number(selection.terrain->type0)},
-                         {"type1Member", literal_number(selection.terrain->type1)},
-                         {"playerCharacterMember", literal_number(selection.terrain->player_char)},
-                         {"foeCharacterMember", literal_number(selection.terrain->foe_char)},
-                         {"playerCellMember", literal_number(operation.roles.terrain_cells0)},
-                         {"playerAnimationMember", literal_number(operation.roles.terrain_anim0)},
-                         {"foeCellMember", literal_number(operation.roles.terrain_cells1)},
-                         {"foeAnimationMember", literal_number(operation.roles.terrain_anim1)}})},
-        {"palette",
-         literal_record(
-             {{"archiveSymbol", literal_string(operation.lower_archive)},
-              {"member",
-               literal_number(selection.background->base_palette_members[selection.variant])},
-              {"variant", literal_number(selection.variant)},
-              {"selection", literal_string(selection.palette_selection)}})},
-        {"screen", literal_record({{"archiveSymbol", literal_string(operation.lower_archive)},
-                                   {"member", literal_number(operation.roles.backdrop_screen)}})},
-        {"encounterParticles",
-         literal_record({{"archiveSymbol", literal_string(operation.particle_archive)},
-                         {"sets", literal_array(std::move(provenance_sets))}})},
-    });
     const Literal layer = literal_record({
         {"key", literal_string("background")},
         {"backing", literal_record({{"width", literal_number(512U)},
@@ -1167,7 +1115,7 @@ build_scene_payloads(const BattleSceneOperation& operation, const SceneSelection
               {"format", literal_string("native-encounter-palettes-v1")}})},
         {"encounterParticles", literal_array(std::move(encounter_records))},
     });
-    return ScenePayloads{map_payload, palette_payload, build_metadata, record};
+    return ScenePayloads{map_payload, palette_payload, record};
 }
 
 [[nodiscard]] Result<PreparedArtifact>
@@ -1211,9 +1159,8 @@ assemble_scene_artifact(OperationExecutionContext context, const BattleSceneOper
     auto map_buffer = lua_buffer(payloads.map_payload);
     auto palette_buffer = lua_buffer(payloads.palette_payload);
     auto native_palettes_buffer = lua_buffer(palette_source_payload);
-    auto provenance_buffer = lua_buffer(payloads.build_metadata);
     if (!characters_buffer || !base_characters_buffer || !map_buffer || !palette_buffer ||
-        !native_palettes_buffer || !provenance_buffer)
+        !native_palettes_buffer)
         return Result<PreparedArtifact>::failure(invalid("battle scene payload buffer failed"));
     add_file(scene_image_path, images.scene_image);
     add_file(intro_image_path, images.intro_image);
@@ -1229,8 +1176,6 @@ assemble_scene_artifact(OperationExecutionContext context, const BattleSceneOper
     add_file(operation.native_palettes.directory + selection.stem +
                  operation.native_palettes.suffix,
              std::move(native_palettes_buffer).value());
-    add_file(operation.provenance.directory + selection.stem + operation.provenance.suffix,
-             std::move(provenance_buffer).value());
     for (const TerrainSprite& sprite : sprites) {
         add_file(sprite.image_path, sprite.image);
         auto index_buffer = buffer_from_string(sprite.index_pixels);
@@ -1260,49 +1205,9 @@ assemble_scene_artifact(OperationExecutionContext context, const BattleSceneOper
         paths.push_back(file.path);
         outputs.push_back(PreparedOutput{file.path, std::move(blob).value()});
     }
-    const auto pixels_sha1_of = [](const storage::ImmutableBuffer& buffer) -> Result<std::string> {
-        auto decoded = raster::decode_g4im(buffer->bytes());
-        if (!decoded)
-            return Result<std::string>::failure(decoded.error());
-        return Result<std::string>::success(
-            codec::sha1_hex(std::as_bytes(std::span(decoded.value().pixels))));
-    };
-    auto image_sha1 = pixels_sha1_of(images.scene_image);
-    auto intro_sha1 = pixels_sha1_of(images.intro_image);
-    auto player_sha1 = pixels_sha1_of(sprites[0].image);
-    auto foe_sha1 = pixels_sha1_of(sprites[1].image);
-    if (!image_sha1 || !intro_sha1 || !player_sha1 || !foe_sha1)
-        return Result<PreparedArtifact>::failure(
-            invalid("battle scene marker image decode failed"));
-    const Literal marker = literal_record({
-        {"buildMetadata", payloads.build_metadata},
-        {"paletteSourcePayload", palette_source_payload},
-        {"map", payloads.map_payload},
-        {"palette", payloads.palette_payload},
-        {"imageSha1", literal_string(image_sha1.value())},
-        {"introImageSha1", literal_string(intro_sha1.value())},
-        {"terrainSpritePixels", literal_record({{"player", literal_string(player_sha1.value())},
-                                                {"foe", literal_string(foe_sha1.value())}})},
-        {"terrainSpriteSourceIndexPixels",
-         literal_record({{"player", literal_string(codec::sha1_hex(
-                                        std::as_bytes(std::span(sprites[0].index_pixels))))},
-                         {"foe", literal_string(codec::sha1_hex(
-                                     std::as_bytes(std::span(sprites[1].index_pixels))))}})},
-        {"terrainSpriteSourceIndexSafariPixels",
-         literal_record({{"player", literal_string(codec::sha1_hex(
-                                        std::as_bytes(std::span(sprites[0].safari_index_pixels))))},
-                         {"foe", literal_string(codec::sha1_hex(
-                                     std::as_bytes(std::span(sprites[1].safari_index_pixels))))}})},
-        {"charactersSha1",
-         literal_string(codec::sha1_hex(std::span<const std::byte>(
-             static_cast<const std::byte*>(static_cast<const void*>(dest.data())), dest.size())))},
-        {"baseCharactersSha1", literal_string(codec::sha1_hex(base_characters.tiles))},
-        {"particleImageHashes", staging.particle_hashes},
-    });
     BattleSceneResult result;
     result.scene_key = selection.scene_key;
     result.record = payloads.record;
-    result.marker = marker;
     result.paths = paths;
     OperationResult operation_result{result};
     auto valid_result = validate_battle_scene_result(operation, context.selector, operation_result);
@@ -1362,9 +1267,8 @@ Result<PreparedArtifact> execute_battle_scene(const BattleSceneOperation& operat
     EncounterStaging staging = std::move(staging_result).value();
     Literal palette_source_payload =
         build_palette_source_payload(operation, decoded, images.combined);
-    ScenePayloads payloads =
-        build_scene_payloads(operation, selection, decoded, images.combined, sprites,
-                             staging.encounter_records, staging.provenance_sets);
+    ScenePayloads payloads = build_scene_payloads(operation, selection, decoded, images.combined,
+                                                  sprites, staging.encounter_records);
     return assemble_scene_artifact(std::move(context), operation, selection, images, sprites,
                                    staging, payloads, palette_source_payload, dest,
                                    decoded.base_characters);

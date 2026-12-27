@@ -1,6 +1,5 @@
 // Encounters, battle-data and trainers operation decode arms.
 #include "runtime/src/producer/battle/battle_operation.hpp"
-#include "runtime/src/codec/hash.hpp"
 #include "runtime/src/codec/lua.hpp"
 #include "runtime/src/producer/battle/data.hpp"
 #include "runtime/src/producer/battle/encounters.hpp"
@@ -42,22 +41,16 @@ namespace {
     return true;
 }
 
-[[nodiscard]] Result<std::monostate>
-decode_catalog_marker_outputs(const InputValue& outputs, std::string& catalog_path,
-                              std::string& marker_path, const char* catalog_expected,
-                              const char* marker_expected, const char* context) {
+[[nodiscard]] Result<std::monostate> decode_catalog_output(const InputValue& outputs,
+                                                           std::string& catalog_path,
+                                                           const char* catalog_expected,
+                                                           const char* context) {
     const InputValue* catalog_binding = field(outputs.as_table(), "catalog");
-    const InputValue* marker_binding = field(outputs.as_table(), "marker");
     std::string kind;
     if (catalog_binding == nullptr || !exact_fields(*catalog_binding, {"kind", "path"}) ||
         !input_string(field(catalog_binding->as_table(), "kind"), kind) || kind != "file" ||
         !input_string(field(catalog_binding->as_table(), "path"), catalog_path) ||
         catalog_path != catalog_expected)
-        return Result<std::monostate>::failure(invalid(context));
-    if (marker_binding == nullptr || !exact_fields(*marker_binding, {"kind", "path"}) ||
-        !input_string(field(marker_binding->as_table(), "kind"), kind) || kind != "file" ||
-        !input_string(field(marker_binding->as_table(), "path"), marker_path) ||
-        marker_path != marker_expected)
         return Result<std::monostate>::failure(invalid(context));
     return Result<std::monostate>::success();
 }
@@ -542,6 +535,25 @@ decode_encounters_safari_objects(EncountersOperation& operation, const InputValu
     return Result<std::monostate>::success();
 }
 
+[[nodiscard]] Result<PreparedArtifact> finish_catalog_artifact(OperationExecutionContext context,
+                                                               const std::string& path,
+                                                               const std::string& bytes) {
+    auto buffer = make_buffer(bytes, context.accounting);
+    if (!buffer)
+        return Result<PreparedArtifact>::failure(buffer.error());
+    auto blob = storage::StoredBlob::pack(std::move(buffer).value(), context.accounting);
+    if (!blob)
+        return Result<PreparedArtifact>::failure(blob.error());
+    std::vector<PreparedOutput> outputs;
+    outputs.push_back(PreparedOutput{path, std::move(blob).value()});
+    OperationResult result{std::monostate{}};
+    auto valid_paths = validate_operation_result_paths(result, {path});
+    if (!valid_paths)
+        return Result<PreparedArtifact>::failure(valid_paths.error());
+    return Result<PreparedArtifact>::success(PreparedArtifact{
+        context.job, std::move(context.depends), std::move(outputs), std::move(result)});
+}
+
 } // namespace
 
 Result<Operation> decode_encounters(const InputValue& sources, const InputValue& parameters,
@@ -552,8 +564,7 @@ Result<Operation> decode_encounters(const InputValue& sources, const InputValue&
         "versionId",   "encounterLayout", "slotWeights",  "replacementSlots",
         "speciesKeys", "roamerSources",   "safariObjects"};
     if (!exact_fields(sources, encounters_sources) ||
-        !exact_fields(parameters, encounters_parameters) ||
-        !exact_fields(outputs, {"catalog", "marker"}))
+        !exact_fields(parameters, encounters_parameters) || !exact_fields(outputs, {"catalog"}))
         return Result<Operation>::failure(invalid("encounters profile bindings are invalid"));
     EncountersOperation operation{};
     if (!input_archive_source(field(sources.as_table(), "encounters"), operation.encounters) ||
@@ -578,10 +589,9 @@ Result<Operation> decode_encounters(const InputValue& sources, const InputValue&
         return Result<Operation>::failure(checked.error());
     if (auto checked = decode_encounters_safari_objects(operation, parameters); !checked)
         return Result<Operation>::failure(checked.error());
-    if (auto checked = decode_catalog_marker_outputs(
-            outputs, operation.catalog.path, operation.marker.path,
-            "data/generated/battle/encounters.lua", "data/generated/battle/encounters.complete",
-            "encounters outputs are invalid");
+    if (auto checked = decode_catalog_output(outputs, operation.catalog.path,
+                                             "data/generated/battle/encounters.lua",
+                                             "encounters outputs are invalid");
         !checked)
         return Result<Operation>::failure(checked.error());
     return Result<Operation>::success(Operation{std::move(operation)});
@@ -594,7 +604,7 @@ Result<Operation> decode_battle_data(const InputValue& sources, const InputValue
         "versionId", "language",     "moveKeys",      "moveBindings", "damageCategories",
         "typeKeys",  "messageBanks", "messageCounts", "charmap"};
     if (!exact_fields(sources, source_names) || !exact_fields(parameters, parameter_names) ||
-        !exact_fields(outputs, {"catalog", "marker"}))
+        !exact_fields(outputs, {"catalog"}))
         return Result<Operation>::failure(invalid("battle-data profile is invalid"));
     BattleDataOperation operation{};
     if (!input_archive_source(field(sources.as_table(), "moves"), operation.moves) ||
@@ -615,10 +625,9 @@ Result<Operation> decode_battle_data(const InputValue& sources, const InputValue
         return Result<Operation>::failure(checked.error());
     if (auto checked = decode_battle_data_charmap(operation, parameters); !checked)
         return Result<Operation>::failure(checked.error());
-    if (auto checked = decode_catalog_marker_outputs(
-            outputs, operation.catalog.path, operation.marker.path,
-            "data/generated/battle/battle_data.lua", "data/generated/battle/battle_data.complete",
-            "battle-data outputs are invalid");
+    if (auto checked = decode_catalog_output(outputs, operation.catalog.path,
+                                             "data/generated/battle/battle_data.lua",
+                                             "battle-data outputs are invalid");
         !checked)
         return Result<Operation>::failure(checked.error());
     return Result<Operation>::success(Operation{std::move(operation)});
@@ -633,8 +642,7 @@ Result<Operation> decode_trainers(const InputValue& sources, const InputValue& p
         "movementTypes", "messageBanks",  "fieldMessages",   "itemKeys",
         "speciesKeys",   "moveKeys",      "charmap"};
     if (!exact_fields(sources, trainers_sources) ||
-        !exact_fields(parameters, trainers_parameters) ||
-        !exact_fields(outputs, {"catalog", "marker"}))
+        !exact_fields(parameters, trainers_parameters) || !exact_fields(outputs, {"catalog"}))
         return Result<Operation>::failure(invalid("trainers profile bindings are invalid"));
     TrainersOperation operation{};
     if (!input_archive_source(field(sources.as_table(), "trainerData"), operation.trainer_data) ||
@@ -660,10 +668,9 @@ Result<Operation> decode_trainers(const InputValue& sources, const InputValue& p
         return Result<Operation>::failure(invalid("trainers key config is invalid"));
     if (auto checked = decode_trainers_charmap(operation, parameters); !checked)
         return Result<Operation>::failure(checked.error());
-    if (auto checked = decode_catalog_marker_outputs(
-            outputs, operation.catalog.path, operation.marker.path,
-            "data/generated/battle/trainers.lua", "data/generated/battle/trainers.complete",
-            "trainers outputs are invalid");
+    if (auto checked = decode_catalog_output(outputs, operation.catalog.path,
+                                             "data/generated/battle/trainers.lua",
+                                             "trainers outputs are invalid");
         !checked)
         return Result<Operation>::failure(checked.error());
     return Result<Operation>::success(Operation{std::move(operation)});
@@ -715,29 +722,8 @@ Result<PreparedArtifact> execute_encounters(const EncountersOperation& encounter
     auto catalog_bytes = codec::encode_lua_data(catalog.value());
     if (!catalog_bytes)
         return Result<PreparedArtifact>::failure(catalog_bytes.error());
-    const std::string marker = "encounter-catalog-cache-v5:" + context.source_owner->sha1() + ":" +
-                               codec::sha1_hex(std::as_bytes(std::span(catalog_bytes.value())));
-    std::vector<PreparedOutput> outputs;
-    std::vector<std::string> output_paths;
-    const std::array<std::pair<std::string, std::string>, 2> payloads{
-        std::pair{encounters_operation.catalog.path, catalog_bytes.value()},
-        std::pair{encounters_operation.marker.path, marker}};
-    for (const auto& [path, bytes] : payloads) {
-        auto buffer = make_buffer(bytes, context.accounting);
-        if (!buffer)
-            return Result<PreparedArtifact>::failure(buffer.error());
-        auto blob = storage::StoredBlob::pack(std::move(buffer).value(), context.accounting);
-        if (!blob)
-            return Result<PreparedArtifact>::failure(blob.error());
-        output_paths.push_back(path);
-        outputs.push_back(PreparedOutput{path, std::move(blob).value()});
-    }
-    OperationResult result{std::monostate{}};
-    auto valid_paths = validate_operation_result_paths(result, output_paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
-    return Result<PreparedArtifact>::success(PreparedArtifact{
-        context.job, std::move(context.depends), std::move(outputs), std::move(result)});
+    return finish_catalog_artifact(std::move(context), encounters_operation.catalog.path,
+                                   catalog_bytes.value());
 }
 
 Result<PreparedArtifact> execute_battle_data(const BattleDataOperation& battle_operation,
@@ -775,29 +761,8 @@ Result<PreparedArtifact> execute_battle_data(const BattleDataOperation& battle_o
     auto catalog_bytes = codec::encode_lua_data(catalog.value());
     if (!catalog_bytes)
         return Result<PreparedArtifact>::failure(catalog_bytes.error());
-    const std::string marker = "battle-data-cache-v5:" + context.source_owner->sha1() + ":" +
-                               codec::sha1_hex(std::as_bytes(std::span(catalog_bytes.value())));
-    std::vector<PreparedOutput> outputs;
-    std::vector<std::string> output_paths;
-    const std::array<std::pair<std::string, std::string>, 2> payloads{
-        std::pair{battle_operation.catalog.path, catalog_bytes.value()},
-        std::pair{battle_operation.marker.path, marker}};
-    for (const auto& [path, bytes] : payloads) {
-        auto buffer = make_buffer(bytes, context.accounting);
-        if (!buffer)
-            return Result<PreparedArtifact>::failure(buffer.error());
-        auto blob = storage::StoredBlob::pack(std::move(buffer).value(), context.accounting);
-        if (!blob)
-            return Result<PreparedArtifact>::failure(blob.error());
-        output_paths.push_back(path);
-        outputs.push_back(PreparedOutput{path, std::move(blob).value()});
-    }
-    OperationResult result{std::monostate{}};
-    auto valid_paths = validate_operation_result_paths(result, output_paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
-    return Result<PreparedArtifact>::success(PreparedArtifact{
-        context.job, std::move(context.depends), std::move(outputs), std::move(result)});
+    return finish_catalog_artifact(std::move(context), battle_operation.catalog.path,
+                                   catalog_bytes.value());
 }
 
 Result<PreparedArtifact> execute_trainers(const TrainersOperation& trainers_operation,
@@ -854,28 +819,7 @@ Result<PreparedArtifact> execute_trainers(const TrainersOperation& trainers_oper
     auto catalog_bytes = codec::encode_lua_data(catalog.value());
     if (!catalog_bytes)
         return Result<PreparedArtifact>::failure(catalog_bytes.error());
-    const std::string marker = "trainer-catalog-cache-v3:" + context.source_owner->sha1() + ":" +
-                               codec::sha1_hex(std::as_bytes(std::span(catalog_bytes.value())));
-    std::vector<PreparedOutput> outputs;
-    std::vector<std::string> output_paths;
-    const std::array<std::pair<std::string, std::string>, 2> payloads{
-        std::pair{trainers_operation.catalog.path, catalog_bytes.value()},
-        std::pair{trainers_operation.marker.path, marker}};
-    for (const auto& [path, bytes] : payloads) {
-        auto buffer = make_buffer(bytes, context.accounting);
-        if (!buffer)
-            return Result<PreparedArtifact>::failure(buffer.error());
-        auto blob = storage::StoredBlob::pack(std::move(buffer).value(), context.accounting);
-        if (!blob)
-            return Result<PreparedArtifact>::failure(blob.error());
-        output_paths.push_back(path);
-        outputs.push_back(PreparedOutput{path, std::move(blob).value()});
-    }
-    OperationResult result{std::monostate{}};
-    auto valid_paths = validate_operation_result_paths(result, output_paths);
-    if (!valid_paths)
-        return Result<PreparedArtifact>::failure(valid_paths.error());
-    return Result<PreparedArtifact>::success(PreparedArtifact{
-        context.job, std::move(context.depends), std::move(outputs), std::move(result)});
+    return finish_catalog_artifact(std::move(context), trainers_operation.catalog.path,
+                                   catalog_bytes.value());
 }
 } // namespace portemon::runtime::producer::operation_detail

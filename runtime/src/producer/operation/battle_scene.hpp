@@ -68,8 +68,8 @@ struct BattleSceneEncounter final {
 // Member selection tables arrive as frozen Lua parameters; bake, palette
 // splicing, screen/sprite rasterization, palette-source assembly, and
 // encounter-particle staging are native mechanics. The leaf publishes
-// every staged payload file except the record and marker, which the
-// selector-scoped emit.bundle root writes from the result projection.
+// every staged payload file except the record, which the selector-scoped
+// emit.bundle root writes from the result projection.
 struct BattleSceneOperation final {
     RasterSourceInput lower;
     RasterSourceInput scene;
@@ -95,7 +95,6 @@ struct BattleSceneOperation final {
     SelectorIdOutput maps;
     SelectorIdOutput palettes;
     SelectorIdOutput native_palettes;
-    SelectorIdOutput provenance;
 };
 
 struct BattleSceneSelector final {
@@ -108,12 +107,6 @@ struct BattleSceneResult final {
     // The staged scene record (without pixels), exactly the oracle
     // stageScene record shape.
     LiteralValue record;
-    // Marker inputs and payload hashes the root finalizer hashes with the
-    // oracle sceneMarker formula: {buildMetadata, paletteSourcePayload,
-    // map, palette, imageSha1, introImageSha1, terrainSpritePixels{player,
-    // foe}, terrainSpriteSourceIndexPixels{player, foe}, charactersSha1,
-    // baseCharactersSha1, particleImageHashes}.
-    LiteralValue marker;
     // Published payload paths, sorted.
     std::vector<std::string> paths;
     friend bool operator==(const BattleSceneResult&, const BattleSceneResult&) = default;

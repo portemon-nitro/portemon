@@ -1605,7 +1605,7 @@ Result<Operation> decode_battle_effect(const InputValue& sources, const InputVal
     operation.effect_sources = decoded_sources.value();
     // Every table the resolvers read must arrive from Lua; a missing key
     // is a malformed parameter, never a silent default.
-    static constexpr std::array<const char*, 53> required_source_tables{
+    static constexpr std::array<const char*, 52> required_source_tables{
         "BAS.ANIMATION_NARCS",
         "BAS.BACKGROUND_MEMBER_ROWS",
         "BAS.BATTLER_PICTURE_TARGETS",
@@ -1645,7 +1645,6 @@ Result<Operation> decode_battle_effect(const InputValue& sources, const InputVal
         "BAS.TRANSITION_NARC",
         "BAS.VISUAL_TASK_KINDS",
         "BAS.VISUAL_UPDATE_KINDS",
-        "BAS.provenance",
         "BPS.FEEDBACK_DISPLAY_POLICY",
         "BPS.MAIN_OBJ_PALETTE_BASE",
         "BPS.MANAGED_SPRITE_SLOT_BY_ROLE",

@@ -140,7 +140,6 @@ InputValue battle_effect_sources() {
                              "BAS.TRANSITION_NARC",
                              "BAS.VISUAL_TASK_KINDS",
                              "BAS.VISUAL_UPDATE_KINDS",
-                             "BAS.provenance",
                              "BPS.FEEDBACK_DISPLAY_POLICY",
                              "BPS.MAIN_OBJ_PALETTE_BASE",
                              "BPS.MANAGED_SPRITE_SLOT_BY_ROLE",
@@ -250,15 +249,13 @@ InputValue battle_scene_sources() {
 InputValue battle_scene_outputs(const std::string& images_suffix) {
     return record(
         {std::string("images"), std::string("sourceIndices"), std::string("characters"),
-         std::string("maps"), std::string("palettes"), std::string("nativePalettes"),
-         std::string("provenance")},
+         std::string("maps"), std::string("palettes"), std::string("nativePalettes")},
         battle_decode_key_binding("assets/generated/battle/scenes/", images_suffix),
         battle_decode_key_binding("assets/generated/battle/scenes/", "-source-index.rgba8"),
         battle_decode_key_binding("data/generated/battle/scenes/", ".bg3.chars"),
         battle_decode_key_binding("data/generated/battle/scenes/", ".bg3.map.lua"),
         battle_decode_key_binding("data/generated/battle/scenes/", ".bg3.palette.lua"),
-        battle_decode_key_binding("data/generated/battle/scenes/", ".native-palettes.lua"),
-        battle_decode_key_binding("data/generated/battle/provenance/scenes/", ".lua"));
+        battle_decode_key_binding("data/generated/battle/scenes/", ".native-palettes.lua"));
 }
 InputValue battle_scene_parameters(bool valid_rows) {
     std::vector<InputValue> palette_members;

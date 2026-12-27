@@ -108,7 +108,6 @@ struct EncountersOperation final {
     std::vector<MonCatalogKey> species_keys;
     EncounterRoamers roamers;
     FileOutput catalog;
-    FileOutput marker;
 };
 
 struct BattleDataMoveBinding final {
@@ -133,7 +132,6 @@ struct BattleDataOperation final {
     std::vector<ItemsGlyph> glyphs;
     std::vector<ItemsTextControl> text_controls;
     FileOutput catalog;
-    FileOutput marker;
 };
 
 struct TrainersPrizeRate final {
@@ -186,7 +184,6 @@ struct TrainersOperation final {
     std::vector<ItemsGlyph> glyphs;
     std::vector<ItemsTextControl> text_controls;
     FileOutput catalog;
-    FileOutput marker;
 };
 
 } // namespace portemon::runtime::producer

@@ -305,13 +305,6 @@ end
 -- Explicit readiness still rejects malformed nested records per family,
 -- even when the completion marker matches, and accepts valid payloads.
 function T.battle_readiness_rejects_malformed_nested_records()
-  local sha = string.rep("c", 40)
-  local dep = "readiness-fixture"
-  local markers = {
-    battleData = BattleDataCache.marker(sha, dep),
-    trainers = BattleDataCache.trainersMarker(sha, dep),
-    encounters = BattleDataCache.encountersMarker(sha, dep),
-  }
   local malformed = {
     battleData = {
       schema = BattleDataCache.BATTLE_DATA_SCHEMA,
@@ -331,46 +324,22 @@ function T.battle_readiness_rejects_malformed_nested_records()
   }
   local bad = battleCacheFs()
   bad:writeLua(BattleDataCache.battleDataPath(), malformed.battleData)
-  bad:write(BattleDataCache.battleDataMarkerPath(), markers.battleData)
   bad:writeLua(BattleDataCache.trainersPath(), malformed.trainers)
-  bad:write(BattleDataCache.trainersMarkerPath(), markers.trainers)
   bad:writeLua(BattleDataCache.encountersPath(), malformed.encounters)
-  bad:write(BattleDataCache.encountersMarkerPath(), markers.encounters)
-  Assert.isFalse(
-    BattleDataCache.isBattleDataReady(bad, markers.battleData),
-    "malformed nested move facts fail readiness"
-  )
-  Assert.isFalse(
-    BattleDataCache.isTrainersReady(bad, markers.trainers),
-    "malformed nested trainer records fail readiness"
-  )
-  Assert.isFalse(
-    BattleDataCache.isEncountersReady(bad, markers.encounters),
-    "malformed nested encounter tables fail readiness"
-  )
+  Assert.isFalse(BattleDataCache.isBattleDataReady(bad), "malformed nested move facts fail readiness")
+  Assert.isFalse(BattleDataCache.isTrainersReady(bad), "malformed nested trainer records fail readiness")
+  Assert.isFalse(BattleDataCache.isEncountersReady(bad), "malformed nested encounter tables fail readiness")
   local payloads = validBattlePayloads()
   local good = battleCacheFs()
   good:writeLua(BattleDataCache.battleDataPath(), payloads.battleData)
-  good:write(BattleDataCache.battleDataMarkerPath(), markers.battleData)
   good:writeLua(BattleDataCache.trainersPath(), payloads.trainers)
-  good:write(BattleDataCache.trainersMarkerPath(), markers.trainers)
   good:writeLua(BattleDataCache.encountersPath(), payloads.encounters)
-  good:write(BattleDataCache.encountersMarkerPath(), markers.encounters)
-  Assert.isTrue(
-    BattleDataCache.isBattleDataReady(good, markers.battleData),
-    "valid move facts with a matching marker stay ready"
-  )
-  Assert.isTrue(
-    BattleDataCache.isTrainersReady(good, markers.trainers),
-    "valid trainer records with a matching marker stay ready"
-  )
-  Assert.isTrue(
-    BattleDataCache.isEncountersReady(good, markers.encounters),
-    "valid encounter tables with a matching marker stay ready"
-  )
-  -- A current-marker catalog missing any mandatory activity dataset
-  -- is incomplete and fails readiness (forcing a rebuild) instead of
-  -- being admitted and then failing field boot on the strict load.
+  Assert.isTrue(BattleDataCache.isBattleDataReady(good), "valid move facts stay ready")
+  Assert.isTrue(BattleDataCache.isTrainersReady(good), "valid trainer records stay ready")
+  Assert.isTrue(BattleDataCache.isEncountersReady(good), "valid encounter tables stay ready")
+  -- A catalog missing any mandatory activity dataset is incomplete and
+  -- fails readiness (forcing a rebuild) instead of being admitted and then
+  -- failing field boot on the strict load.
   for _, missingField in ipairs({ "bugContest", "safari", "pokeathlonTeams" }) do
     local incompleteEncounters = {
       schema = BattleDataCache.ENCOUNTER_SCHEMA,
@@ -383,39 +352,17 @@ function T.battle_readiness_rejects_malformed_nested_records()
     incompleteEncounters[missingField] = nil
     local incomplete = battleCacheFs()
     incomplete:writeLua(BattleDataCache.encountersPath(), incompleteEncounters)
-    incomplete:write(BattleDataCache.encountersMarkerPath(), markers.encounters)
     Assert.isFalse(
-      BattleDataCache.isEncountersReady(incomplete, markers.encounters),
-      "a catalog without " .. missingField .. " fails readiness even with a matching marker"
+      BattleDataCache.isEncountersReady(incomplete),
+      "a catalog without " .. missingField .. " fails readiness"
     )
   end
-  local unmarked = battleCacheFs()
-  unmarked:writeLua(BattleDataCache.battleDataPath(), payloads.battleData)
-  unmarked:writeLua(BattleDataCache.trainersPath(), payloads.trainers)
-  unmarked:writeLua(BattleDataCache.encountersPath(), payloads.encounters)
-  Assert.isFalse(
-    BattleDataCache.isBattleDataReady(unmarked, markers.battleData),
-    "a missing marker is never ready even when the payload exists"
-  )
-  Assert.isFalse(
-    BattleDataCache.isTrainersReady(unmarked, markers.trainers),
-    "a missing trainer marker is never ready even when the payload exists"
-  )
-  Assert.isFalse(
-    BattleDataCache.isEncountersReady(unmarked, markers.encounters),
-    "a missing encounter marker is never ready even when the payload exists"
-  )
   -- Failed readiness stages nothing: the malformed payload is preserved
   -- verbatim for diagnosis.
   Assert.deepEqual(
     bad:loadLua(BattleDataCache.battleDataPath()),
     malformed.battleData,
     "failed readiness preserves the staged payload"
-  )
-  Assert.equal(
-    bad:read(BattleDataCache.battleDataMarkerPath()),
-    markers.battleData,
-    "failed readiness preserves the staged marker"
   )
 end
 

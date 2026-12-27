@@ -52,7 +52,6 @@ local function expectedSources()
     "TRANSITION_NARC",
     "VISUAL_TASK_KINDS",
     "VISUAL_UPDATE_KINDS",
-    "provenance",
   }) do
     sources["BAS." .. field] = BAS[field]
   end

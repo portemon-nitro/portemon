@@ -4,18 +4,6 @@
 
 local BattleAnimationSources = {}
 
-BattleAnimationSources.provenance = {
-  repo = "pret/pokeheartgold",
-  commit = "9d8b7591f09b65804da2fb2dfd56f320633e0d36",
-  sources = {
-    "asm/overlay_07.s",
-    "asm/overlay_01_021EFB38.s",
-    "asm/overlay_12_battle_controller.s",
-    "src/battle/battle_command.c",
-    "src/battle/battle_system.c",
-  },
-}
-
 BattleAnimationSources.ANIMATION_NARCS = {
   "NARC_a_0_0_7",
   "NARC_a_0_0_8",

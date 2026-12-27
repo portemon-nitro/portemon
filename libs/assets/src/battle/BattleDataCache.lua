@@ -1,9 +1,8 @@
 -- Readiness and paths for the derived battle input class. The class carries
 -- three independently rebuildable families (move battle facts, trainer
 -- records, encounter tables) published by the native import pipeline. Each
--- family stages its whole semantic payload plus a completion marker; a
--- family reads as ready only when its marker is exact and its payload still
--- satisfies the semantic schema. Runtime loads trust the staged root
+-- family stages its whole semantic payload; a family reads as ready only
+-- when its payload still satisfies the semantic schema. Runtime loads trust the staged root
 -- identity and never rescan whole catalogs; explicit readiness revalidates
 -- the payload through its semantic schema. Paths are cache-relative; all IO goes
 -- through a CacheFs. No native decoding happens here and no ROM handle is
@@ -41,21 +40,6 @@ function BattleDataCache.encountersPath()
   return DATA_DIR .. "/encounters.lua"
 end
 
----@return string cache-relative battle-data completion marker path
-function BattleDataCache.battleDataMarkerPath()
-  return DATA_DIR .. "/battle_data.complete"
-end
-
----@return string cache-relative trainer-catalog completion marker path
-function BattleDataCache.trainersMarkerPath()
-  return DATA_DIR .. "/trainers.complete"
-end
-
----@return string cache-relative encounter-catalog completion marker path
-function BattleDataCache.encountersMarkerPath()
-  return DATA_DIR .. "/encounters.complete"
-end
-
 ---@return { battleData: string, trainers: string, encounters: string } cache-relative payload paths
 function BattleDataCache.paths()
   return {
@@ -63,27 +47,6 @@ function BattleDataCache.paths()
     trainers = BattleDataCache.trainersPath(),
     encounters = BattleDataCache.encountersPath(),
   }
-end
-
----@param romSha1 string
----@param depHash string
----@return string
-function BattleDataCache.marker(romSha1, depHash)
-  return string.format("%s:%s:%s", Contract.battleData.cacheFormat, romSha1, depHash)
-end
-
----@param romSha1 string
----@param depHash string
----@return string
-function BattleDataCache.trainersMarker(romSha1, depHash)
-  return string.format("%s:%s:%s", Contract.trainerCatalog.cacheFormat, romSha1, depHash)
-end
-
----@param romSha1 string
----@param depHash string
----@return string
-function BattleDataCache.encountersMarker(romSha1, depHash)
-  return string.format("%s:%s:%s", Contract.encounterCatalog.cacheFormat, romSha1, depHash)
 end
 
 ---@param cacheFs CacheFs
@@ -119,16 +82,11 @@ function BattleDataCache.loadEncounters(cacheFs)
   return compiled
 end
 
--- True only when the family marker is exact and the staged payload is
--- present and still satisfies its semantic schema. Marker presence alone
--- never reads as readiness.
+-- True only when the staged payload is present and still satisfies its
+-- semantic schema.
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function BattleDataCache.isBattleDataReady(cacheFs, expectedMarker)
-  if cacheFs:read(BattleDataCache.battleDataMarkerPath()) ~= expectedMarker then
-    return false
-  end
+function BattleDataCache.isBattleDataReady(cacheFs)
   local ok = pcall(function()
     BattleDataSchema.assertBattleData(assert(cacheFs:loadLua(BattleDataCache.battleDataPath())))
   end)
@@ -136,12 +94,8 @@ function BattleDataCache.isBattleDataReady(cacheFs, expectedMarker)
 end
 
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function BattleDataCache.isTrainersReady(cacheFs, expectedMarker)
-  if cacheFs:read(BattleDataCache.trainersMarkerPath()) ~= expectedMarker then
-    return false
-  end
+function BattleDataCache.isTrainersReady(cacheFs)
   local ok = pcall(function()
     BattleDataSchema.assertTrainerCatalog(assert(cacheFs:loadLua(BattleDataCache.trainersPath())))
   end)
@@ -149,15 +103,11 @@ function BattleDataCache.isTrainersReady(cacheFs, expectedMarker)
 end
 
 ---@param cacheFs CacheFs
----@param expectedMarker string
 ---@return boolean
-function BattleDataCache.isEncountersReady(cacheFs, expectedMarker)
-  if cacheFs:read(BattleDataCache.encountersMarkerPath()) ~= expectedMarker then
-    return false
-  end
+function BattleDataCache.isEncountersReady(cacheFs)
   local ok = pcall(function()
     -- Readiness attests the published shape, not the intermediate
-    -- compiler shape: a current-marker catalog missing its activity
+    -- compiler shape: a catalog missing its activity
     -- tables (bug contest, safari, pokeathlon teams) is incomplete
     -- and must rebuild instead of failing every field boot later.
     BattleDataSchema.assertEncounterCatalogComplete(assert(cacheFs:loadLua(BattleDataCache.encountersPath())))
