@@ -249,7 +249,7 @@ end
 builders["mon-summary"] = finalizeMonSummary
 local function finalizeSummary(plan, _, reader)
   return require("romdump.src.build.recipes.Mons").buildSummaryFinalize(
-    results(plan, reader, PlanRegistries.SUMMARY_LEAF_NAMES),
+    reader,
     reader.result(plan:reference("mon-catalog")),
     reader.inventory("mon-layout")
   )

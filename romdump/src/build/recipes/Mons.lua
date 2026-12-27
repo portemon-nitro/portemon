@@ -1132,10 +1132,18 @@ local function summaryLowerWindowRow(row, ink)
   }
 end
 
-function Mons.buildSummaryFinalize(results, catalog, layout)
+-- `leaves` reads the adopted summary leaves; the picture tracks' sample and
+-- placement data are referenced from their leaf rather than copied.
+function Mons.buildSummaryFinalize(leaves, catalog, layout)
   local SummaryAssetSchema = require("libs.assets.src.SummaryAssetSchema")
+  local results = {}
   local function resultOf(name)
-    return assert(results[name], "summary leaf result missing: " .. name)
+    local result = results[name]
+    if result == nil then
+      result = assert(leaves.field(name, {}), "summary leaf result missing: " .. name)
+      results[name] = result
+    end
+    return result
   end
   local function visualOf(name)
     local result = resultOf(name)
@@ -1679,10 +1687,20 @@ function Mons.buildSummaryFinalize(results, catalog, layout)
     return fallback
   end
 
-  local pictureResult = resultOf("summary.pictures")
-  local tracksByKey = {}
-  for _, track in ipairs(pictureResult.tracks) do
-    tracksByKey[track.key] = track
+  local trackIndexByKey = {}
+  local trackCount = 0
+  repeat
+    local key = leaves.field("summary.pictures", { "tracks", trackCount + 1, "key" })
+    if key ~= nil then
+      trackCount = trackCount + 1
+      trackIndexByKey[key] = trackCount
+    end
+  until key == nil
+  local function trackField(selection, name)
+    return leaves.field("summary.pictures", { "tracks", trackIndexByKey[selection.key], name })
+  end
+  local function trackLeaf(selection, name)
+    return leaves.leaf("summary.pictures", { "tracks", trackIndexByKey[selection.key], name })
   end
 
   local selections = {}
@@ -1699,27 +1717,27 @@ function Mons.buildSummaryFinalize(results, catalog, layout)
 
   local pictures = {}
   for _, selection in ipairs(selections) do
-    local track = assert(tracksByKey[selection.key], "picture closure drops its selection")
+    assert(trackIndexByKey[selection.key] ~= nil, "picture closure drops its selection")
     local record
     if selection.egg == true then
       record = {
         visual = SUMMARY_ASSET_DIR .. "/egg-f" .. selection.form .. ".g4im",
-        cryDelayTicks = track.cryDelayTicks,
-        samples = track.samples,
-        placement = track.placement,
+        cryDelayTicks = trackField(selection, "cryDelayTicks"),
+        samples = trackLeaf(selection, "samples"),
+        placement = trackLeaf(selection, "placement"),
       }
     else
       record = {
         portrait = representativePortrait(selection.key),
-        cryDelayTicks = track.cryDelayTicks,
-        samples = track.samples,
-        placement = track.placement,
+        cryDelayTicks = trackField(selection, "cryDelayTicks"),
+        samples = trackLeaf(selection, "samples"),
+        placement = trackLeaf(selection, "placement"),
       }
     end
-    if track.terminal then
+    if trackField(selection, "terminal") then
       record.terminal = {}
     else
-      record.loopFrom = track.loopFrom
+      record.loopFrom = trackField(selection, "loopFrom")
     end
     assert(record.terminal ~= nil or record.loopFrom ~= nil, "picture track ends nowhere")
     pictures[selection.key] = record
